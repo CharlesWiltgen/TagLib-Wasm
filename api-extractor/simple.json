@@ -1,0 +1,8 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/api-extractor/v7/api-extractor.schema.json",
+  "extends": "./base.json",
+  "mainEntryPointFilePath": "<projectFolder>/dist/simple.d.ts",
+  "apiReport": {
+    "reportFileName": "simple.api.md"
+  }
+}

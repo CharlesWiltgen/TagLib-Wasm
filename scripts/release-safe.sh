@@ -284,6 +284,24 @@ run_preflight_checks() {
     fi
     print_success "npm package artifacts built"
 
+    # The committed reports are the API-contract snapshot. Refuse to release
+    # when the built surface has drifted from them; the operator must review
+    # and commit the report diff, not let the release silently change the API.
+    print_step "Checking the public API report..."
+    if ! pnpm run api:check > /dev/null 2>&1; then
+        print_error "API report gate failed"
+        print_warning "Run 'pnpm run api:report' and commit the updated api-report/ files"
+        exit 1
+    fi
+    print_success "API report gate passed"
+
+    # Print the surface delta against the last published tag before the
+    # version prompt, so the semver decision is made with the API change in
+    # view rather than from the package version alone.
+    print_step "Public API delta since the last published release..."
+    bash scripts/api-report-diff.sh
+    print_warning "Choose the version bump from the API delta above."
+
     # publint (verify package.json)
     print_step "Running publint..."
     # `pnpm exec` never fetches — it resolves only from the local install — so a

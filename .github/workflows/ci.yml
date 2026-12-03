@@ -143,6 +143,44 @@ jobs:
         # the pins instead; also runs in the local check:all gate.
         run: bash scripts/check-toolchain-pins.sh
 
+  api-report:
+    name: API report
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup pnpm
+        # Version comes from packageManager in package.json — pnpm/action-setup
+        # reads it, so there is no version here to drift out of sync.
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check the public API report
+        run: pnpm run api:check
+
+      - name: Show the API report diff
+        # API Extractor writes the regenerated reports to its cache before
+        # comparing; surface the drift so a removal or rename is visible in the
+        # failed job's log, not just a "run api:report" instruction.
+        if: failure()
+        run: |
+          for report in api-report/*.api.md; do
+            name=$(basename "$report")
+            generated="node_modules/.cache/api-extractor/$name"
+            if [ -f "$generated" ]; then
+              diff -u "$report" "$generated" || true
+            fi
+          done
+
   bundle:
     name: Bundle (fast)
     runs-on: ubuntu-24.04
@@ -811,6 +849,7 @@ jobs:
     needs:
       [
         lint,
+        api-report,
         bundle,
         test-capi-cpp,
         build-embind,
@@ -830,10 +869,11 @@ jobs:
 
           # Required jobs (must pass)
           FAILED=false
-          for job in lint bundle test-capi-cpp build-embind test package-compat; do
+          for job in lint api-report bundle test-capi-cpp build-embind test package-compat; do
             result="${{ needs.lint.result }}"
             case "$job" in
               lint) result="${{ needs.lint.result }}" ;;
+              api-report) result="${{ needs.api-report.result }}" ;;
               bundle) result="${{ needs.bundle.result }}" ;;
               test-capi-cpp) result="${{ needs.test-capi-cpp.result }}" ;;
               build-embind) result="${{ needs.build-embind.result }}" ;;

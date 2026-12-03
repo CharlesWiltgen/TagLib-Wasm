@@ -641,6 +641,8 @@ pnpm exec vp test         # Tests (Vitest): 105 files across tests/ and src/
 pnpm exec tsc --noEmit -p tsconfig.check.json   # Type gate (includes tests/)
 pnpm exec tsc --noEmit -p tsconfig.examples.json # Examples type gate
 pnpm run check:examples   # Examples gate: resolution, run, working-tree guard
+pnpm run api:check        # API gate: committed reports match the six entry points
+pnpm run api:report       # Regenerate the reports after an intentional API change
 pnpm run build:ts         # Bundle gate: catches bundler-resolution breaks
 pnpm run build:wasm       # Rebuild both Wasm backends
 pnpm run build:wasm:wasi  # Rebuild WASI Wasm only (requires WASI SDK 34)
@@ -683,11 +685,22 @@ npm consumer (`scripts/verify-published.mjs`, `scripts/test-npm-package.sh`).
 Don't "fix" those to pnpm.
 
 `pnpm run check:all` is the authoritative gate: it runs format, lint, ast-grep,
-docs coverage, knip, the type check, the tests, the bundle, the emitted-tree
-resolution and Wasm-free guards, and the toolchain pins. The commands above are
-the individual gates for iterating — if you change the gate set, change
-`check:all`, not this list. `pnpm exec vpr static` is the cached commit-time
-subset (format + lint).
+docs coverage, knip, the public API report, the type check, the tests, the
+bundle, the emitted-tree resolution and Wasm-free guards, and the toolchain
+pins. The commands above are the individual gates for iterating — if you change
+the gate set, change `check:all`, not this list. `pnpm exec vpr static` is the
+cached commit-time subset (format + lint).
+
+**Public API reports.** `api-report/*.api.md` are committed API Extractor
+snapshots generated from the emitted `.d.ts` for all six public entry points
+(`.`, `simple`, `folder`, `web`, `rating`, `disc-folder`). `pnpm run api:check`
+runs in `check:all` and in the CI `API report` job; an export or signature change
+fails until `pnpm run api:report` regenerates the report, so the before/after
+surface is a reviewable diff. Do not hand-edit a report. The release preflight
+(`scripts/release-safe.sh`) checks the reports and prints
+`scripts/api-report-diff.sh` against the last published tag before the version
+prompt: removed or renamed exports/signatures = major, additions = minor, no
+surface change = patch.
 
 `pnpm exec vp test` is a **Vite+ built-in**, not the `test` script; use
 `pnpm test` (short for the script) to run the script itself.

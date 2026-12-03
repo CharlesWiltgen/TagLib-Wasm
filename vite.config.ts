@@ -110,6 +110,7 @@ export default defineConfig({
       "docs/index.html",
       ".ast-grep/rule-tests/__snapshots__/",
       ".superpowers/",
+      "api-report/",
     ],
   },
   lint: {

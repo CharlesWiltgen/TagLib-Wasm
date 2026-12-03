@@ -86,6 +86,7 @@ simulate an npm consumer in a scratch directory.
    pnpm exec vp check                            # format + lint gates
    pnpm exec tsc --noEmit -p tsconfig.check.json # type gate (tests included)
    pnpm exec vp test                             # tests (Vitest)
+   pnpm run api:check                            # public API report gate
    pnpm run build:ts                             # bundle gate (bundler-resolution check)
    ```
 
@@ -223,6 +224,7 @@ describe("Feature", () => {
    pnpm exec vp lint --type-aware                # lint gate
    pnpm exec tsc --noEmit -p tsconfig.check.json # type gate (tests included)
    pnpm exec vp test                             # tests (Vitest)
+   pnpm run api:check                            # public API report gate
    pnpm run build:ts                             # bundle gate (bundler-resolution check)
    ```
 
@@ -243,6 +245,27 @@ describe("Feature", () => {
    ```bash
    git push origin feat/your-feature-name
    ```
+
+### Public API Reports
+
+`api-report/*.api.md` are committed API Extractor snapshots for all six public
+entry points (`.`, `simple`, `folder`, `web`, `rating`, `disc-folder`). They are
+generated from the emitted `.d.ts` files, not hand-written.
+
+`pnpm run api:check` compares the built surface with the committed reports; it
+runs in `check:all` and in the CI `API report` job. If you intentionally change
+an export or a public signature, regenerate and commit the reports:
+
+```bash
+pnpm run api:report
+git diff -- api-report/   # the reviewable before/after API surface
+```
+
+Do not edit a report by hand. The report diff makes removals and renames visible
+in review; classify the change for the release: removed or renamed exports or
+signatures = major, additions = minor, no surface change = patch. The release
+preflight prints the report delta against the last published tag before it asks
+for a version.
 
 ### Commit Message Format
 
@@ -374,6 +397,7 @@ Brief description of changes
 - [ ] Follows code style
 - [ ] Updated documentation
 - [ ] Added to CHANGELOG (if applicable)
+- [ ] Regenerated `api-report/` if the public API surface changed
 ```
 
 ## 🔄 Updating TagLib
@@ -403,6 +427,11 @@ pnpm run release:quick -- 2.4.0 # same gates and same flow, but do not wait for 
 commit, **waits for CI to pass on that commit**, verifies the npm publish path
 (`scripts/check-publish-access.sh`), and then dispatches
 `publish-everywhere.yml` and waits for the result.
+
+Before the version prompt, the preflight verifies the committed API reports and
+prints the public API delta since the last published tag. Review that diff
+before choosing the version: a removed or renamed export or signature is a
+major bump, an addition is minor, and no API surface change is a patch.
 
 That workflow builds the package, publishes npm → GitHub Packages, and —
 **only once every registry has the version** – Creates the tag and the GitHub
