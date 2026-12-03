@@ -37,6 +37,7 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
+    --) ;; # pnpm forwards its `--` separator
     *)
       echo "refresh-wasi: unknown option: $1" >&2
       exit 2
