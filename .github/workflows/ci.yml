@@ -135,12 +135,12 @@ jobs:
         run: pnpm run knip && pnpm run knip:strict
 
       - name: Verify toolchain pins agree across files
-        # The wasm freshness gates byte-compare fresh builds against the
+        # The wasm reference checks byte-compare fresh builds against the
         # committed binaries, so a toolchain bump that misses one pin (three
-        # workflow files + build/setup-dev-env.sh for emsdk; ci.yml + setup
-        # scripts for wasi-sdk/binaryen) reds the pipeline with a confusing
-        # "binary is stale" error. This fails fast at the pins instead; also
-        # runs in the local check:all gate.
+        # workflow files + build/setup-dev-env.sh for emsdk; ci.yml and
+        # wasi-reference.yml + setup scripts for wasi-sdk/binaryen) reds a
+        # check with a confusing "binary is stale" error. This fails fast at
+        # the pins instead; also runs in the local check:all gate.
         run: bash scripts/check-toolchain-pins.sh
 
   bundle:
@@ -265,7 +265,7 @@ jobs:
 
       # The gate above fails on exactly the state a toolchain bump starts in
       # (committed bytes predate the new emsdk). Publish the fresh build as the
-      # reference to commit, mirroring wasi-fresh-reference below.
+      # reference to commit, mirroring the wasi-reference workflow.
       - name: Upload fresh Emscripten binaries (reference for the committed copy)
         if: failure()
         uses: actions/upload-artifact@v7
@@ -413,34 +413,13 @@ jobs:
           printf '#!/bin/bash\nexport WASI_SDK_PATH="%s"\nexport PATH="$WASI_SDK_PATH/bin:$PATH"\necho "WASI SDK environment configured"\n' "$WASI_SDK_PATH" > build/wasi-env.sh
           ./build/build-wasi.sh
 
-      # Byte-compare freshness gate (taglib-peml): the fresh rebuild must be
-      # byte-identical to the committed binary. This replaces the old
-      # git-diff heuristic (wasm-freshness job) — it catches stale commits,
-      # toolchain drift, and force-push artifacts equally, with zero
-      # heuristics. Comment-only C++ edits produce identical bytes and pass.
-      # NOTE: the WASI SDK's clang emits different bytes on macOS vs Linux
-      # (same version), so the committed reference is the CI/Linux build —
-      # download it from the wasi-fresh-reference artifact below.
-      - name: Verify committed WASI binary is fresh
-        run: |
-          if ! git diff --quiet -- build/taglib-wasi.wasm; then
-            echo "::error::build/taglib-wasi.wasm is stale — the fresh build differs from the committed binary."
-            echo "Rebuild with 'pnpm run build:wasm' (both backends) or 'pnpm run build:wasm:wasi',"
-            echo "then commit the updated binary."
-            echo "For the CI/Linux reference build: download the 'wasi-fresh-reference' artifact"
-            echo "from this run and commit dist/wasi/taglib-wasi.wasm as build/taglib-wasi.wasm."
-            git diff --stat -- build/taglib-wasi.wasm
-            exit 1
-          fi
-          echo "build/taglib-wasi.wasm matches the fresh build"
-
-      - name: Upload fresh WASI binary (reference for the committed copy)
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: wasi-fresh-reference
-          path: dist/wasi/taglib-wasi.wasm
-          retention-days: 1
+      # The committed-reference comparison lives in wasi-reference.yml: it runs
+      # as an advisory check on pushes that touch the WASI inputs, as an
+      # on-demand refresh, and as the hard pre-publish gate (mode: check).
+      # Keeping it out of this job means a source push tests the freshly built
+      # binary without waiting for a second binary-refresh commit.
+      # build/taglib-wasi.wasm is still the reference the main test job and the
+      # publish workflow ship; the publish gate proves it matches this source.
 
       - name: Verify WASI artifacts
         run: |
@@ -562,8 +541,10 @@ jobs:
         # so what build-wasi compiled was never executed — only size-reported.
         #
         # The committed binary still gets exercised: the main `test` job runs the
-        # full suite, which defaults to the WASI backend. So `test` covers what
-        # ships and this job covers what current source produces.
+        # full suite, which defaults to the WASI backend. So `test` covers the
+        # reference copy and this job covers what current source produces; the
+        # publish gate (wasi-reference.yml, mode: check) proves the two match
+        # before anything ships.
         run: |
           set -euo pipefail
           test -f dist/wasi/taglib-wasi.wasm

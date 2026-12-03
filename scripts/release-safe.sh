@@ -221,9 +221,9 @@ verify_wasm_freshness() {
     fi
     # The WASI reference binary is the CI/Linux build: wasi-sdk's clang emits
     # different bytes per host platform (taglib-peml), so a macOS rebuild can
-    # never match the committed reference. CI's byte-compare gate is the
-    # authority (release waits for CI green before tagging), so the local
-    # compare only applies on Linux hosts.
+    # never match the committed reference. The wasi-reference workflow is the
+    # authority; the publish workflow reruns it (mode: check) before any
+    # registry write, so the local compare only applies on Linux hosts.
     if [[ "$(uname -s)" == "Linux" ]]; then
         if ! git diff --quiet -- build/taglib-wasi.wasm; then
             print_error "build/taglib-wasi.wasm differs from the committed binary!"
@@ -235,7 +235,13 @@ verify_wasm_freshness() {
         print_success "build/taglib-wasi.wasm matches fresh build"
     else
         print_warning "Skipping local WASI byte-compare on $(uname -s) — the committed"
-        print_warning "reference is the CI/Linux build; CI validates freshness before tagging."
+        print_warning "reference is the CI/Linux build; the publish workflow reruns the"
+        print_warning "check (wasi-reference.yml, mode: check) and refuses to publish a mismatch."
+        print_warning "Refresh it with: pnpm run refresh:wasi"
+        if ! git diff --quiet -- build/taglib-wasi.wasm; then
+            print_warning "Restoring the committed CI/Linux reference (a local macOS build cannot match it)."
+            git checkout -- build/taglib-wasi.wasm
+        fi
     fi
 }
 

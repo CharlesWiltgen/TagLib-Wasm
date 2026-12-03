@@ -1,0 +1,196 @@
+name: WASI Reference
+
+# The committed build/taglib-wasi.wasm is the WASI binary the publish workflow
+# ships. It must be the CI/Linux build of the same source: the WASI SDK's
+# prebuilt libc++ archives embed the builder's paths, so a macOS build cannot
+# match (taglib-yk7j).
+#
+# This workflow is the one place that builds and compares the reference:
+#   * push to main (C++/WASI paths): advisory — reports a stale reference and
+#     uploads the fresh bytes, but never blocks the Tests workflow.
+#   * workflow_dispatch mode=refresh: builds and uploads the artifact that
+#     `pnpm run refresh:wasi` verifies and commits.
+#   * workflow_call mode=check: hard gate called by publish-everywhere.yml
+#     before any registry write.
+#
+# The artifact carries wasi-reference.json (source SHA + sha256) so the refresh
+# script can prove the bytes belong to the commit it is about to modify.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "advisory: warn on mismatch; check: fail on mismatch; refresh: build and upload the reference"
+        type: choice
+        options: [advisory, check, refresh]
+        default: refresh
+  push:
+    branches: [main]
+    paths:
+      - "build/taglib-wasi.wasm"
+      - "build/build-wasi.sh"
+      - "src/capi/**"
+      - "lib/taglib"
+      - "lib/taglib/**"
+      - "lib/mpack"
+      - "lib/mpack/**"
+      - ".github/workflows/wasi-reference.yml"
+  workflow_call:
+    inputs:
+      mode:
+        description: "advisory or check"
+        type: string
+        default: check
+
+permissions:
+  contents: read
+
+env:
+  # Quoted on purpose: unquoted, 34.0 parses as a YAML float and the runner
+  # stringifies it to "34", which breaks the download URL. Keep in sync with
+  # ci.yml; scripts/check-toolchain-pins.sh enforces that.
+  WASI_VERSION: "34.0"
+  MODE: ${{ github.event_name == 'push' && 'advisory' || inputs.mode || 'check' }}
+
+jobs:
+  reference:
+    name: Build and compare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      # ~100MB tarball from GitHub Releases on every run: cache the unpacked
+      # SDK so a transient download failure (429/503) cannot red the reference
+      # check, and cache hits skip the download entirely.
+      - name: Cache WASI SDK
+        uses: actions/cache@v6
+        with:
+          path: build/wasi-sdk/wasi-sdk-${{ env.WASI_VERSION }}-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-${{ env.WASI_VERSION }}
+
+      - name: Setup WASI SDK
+        run: |
+          set -euo pipefail
+          WASI_SDK_DIR="$(pwd)/build/wasi-sdk/wasi-sdk-${WASI_VERSION}-x86_64-linux"
+          if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
+            echo "Downloading WASI SDK ${WASI_VERSION}..."
+            mkdir -p build/wasi-sdk
+            cd build/wasi-sdk
+            WASI_URL="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_VERSION%%.*}/wasi-sdk-${WASI_VERSION}-x86_64-linux.tar.gz"
+            # Retry: GitHub release downloads from hosted runners occasionally
+            # 429/503; a transient fetch failure must not red the check.
+            for attempt in 1 2 3; do
+              if curl --proto '=https' --tlsv1.2 -fL --retry 3 --retry-delay 5 --retry-all-errors -o wasi-sdk.tar.gz "$WASI_URL" \
+                  && tar xf wasi-sdk.tar.gz; then
+                rm -f wasi-sdk.tar.gz
+                break
+              fi
+              echo "::warning::WASI SDK download attempt ${attempt} failed; retrying in 5s"
+              sleep 5
+            done
+            if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
+              echo "::error::Failed to download WASI SDK ${WASI_VERSION} (3 attempts)"
+              exit 1
+            fi
+          else
+            echo "WASI SDK ${WASI_VERSION} present (cache hit)"
+          fi
+          echo "WASI_SDK_PATH=$WASI_SDK_DIR" >> "$GITHUB_ENV"
+          echo "$WASI_SDK_DIR/bin" >> "$GITHUB_PATH"
+
+      - name: Install wasm-opt (binaryen) and ninja
+        # binaryen is pinned at 132.0.0 — the same version as emsdk 6.0.12's
+        # vendored Binaryen — so the rebuild is byte-deterministic. npm is the
+        # installer for global CLI tools; project dependencies are pnpm's.
+        run: |
+          npm install -g --ignore-scripts binaryen@132.0.0
+          # ninja-build ships on ubuntu-24.04 images; apt is only a fallback
+          # so a runner-image change never hard-fails on a package fetch.
+          if ! command -v ninja >/dev/null 2>&1; then
+            sudo apt-get install -y ninja-build
+          fi
+
+      - name: Cache WASI build
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/wasi
+          key: ${{ runner.os }}-wasi-${{ hashFiles('lib/taglib/**/*.cpp', 'lib/taglib/**/*.h', 'src/capi/**', 'build/build-wasi.sh') }}
+
+      - name: Build with WASI SDK
+        run: |
+          chmod +x build/build-wasi.sh
+          # The generated env script must contain literal $WASI_SDK_PATH
+          # expansions — only the %s is substituted here.
+          # shellcheck disable=SC2016
+          printf '#!/bin/bash\nexport WASI_SDK_PATH="%s"\nexport PATH="$WASI_SDK_PATH/bin:$PATH"\necho "WASI SDK environment configured"\n' "$WASI_SDK_PATH" > build/wasi-env.sh
+          ./build/build-wasi.sh
+
+      - name: Write reference metadata
+        run: |
+          set -euo pipefail
+          test -f dist/wasi/taglib-wasi.wasm
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          SHA256="$(sha256sum dist/wasi/taglib-wasi.wasm | awk '{print $1}')"
+          cat > dist/wasi/wasi-reference.json <<EOF
+          {
+            "source_sha": "$SOURCE_SHA",
+            "sha256": "$SHA256",
+            "wasi_sdk": "$WASI_VERSION",
+            "binaryen": "132.0.0",
+            "runner": "ubuntu-24.04"
+          }
+          EOF
+          {
+            echo "## WASI reference"
+            echo ""
+            echo "- mode: \`$MODE\`"
+            echo "- source: \`$SOURCE_SHA\`"
+            echo "- sha256: \`$SHA256\`"
+            echo "- size: $(stat -c%s dist/wasi/taglib-wasi.wasm) bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare with the committed reference
+        id: compare
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- build/taglib-wasi.wasm; then
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+            echo "build/taglib-wasi.wasm matches the CI/Linux build of ${GITHUB_SHA}"
+            exit 0
+          fi
+          echo "stale=true" >> "$GITHUB_OUTPUT"
+          echo "The committed reference differs from the CI/Linux build:"
+          git diff --stat -- build/taglib-wasi.wasm || true
+          case "$MODE" in
+            check)
+              echo "::error title=Stale WASI reference::build/taglib-wasi.wasm is not the CI/Linux build of this commit. Run 'pnpm run refresh:wasi' and commit the result before publishing."
+              exit 1
+              ;;
+            refresh)
+              echo "Fresh reference ready: the 'wasi-reference' artifact carries the rebuilt binary and its source metadata."
+              ;;
+            advisory)
+              echo "::warning title=Stale WASI reference::build/taglib-wasi.wasm is not the CI/Linux build of this commit; run 'pnpm run refresh:wasi'. This advisory check does not block Tests; the publish gate will."
+              ;;
+            *)
+              echo "::error::unknown mode '$MODE'"
+              exit 1
+              ;;
+          esac
+
+      - name: Upload the CI/Linux reference
+        if: always() && hashFiles('dist/wasi/taglib-wasi.wasm') != '' && (steps.compare.outputs.stale == 'true' || env.MODE == 'refresh')
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasi-reference
+          path: |
+            dist/wasi/taglib-wasi.wasm
+            dist/wasi/wasi-reference.json
+          retention-days: 1
+
+      - name: Note a current reference
+        if: env.MODE == 'refresh' && steps.compare.outputs.stale == 'false'
+        run: echo "The committed reference already matches this source; the artifact carries the same bytes."

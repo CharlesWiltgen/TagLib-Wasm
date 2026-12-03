@@ -643,7 +643,16 @@ pnpm run check:examples   # Examples gate: resolution, run, working-tree guard
 pnpm run build:ts         # Bundle gate: catches bundler-resolution breaks
 pnpm run build:wasm       # Rebuild both Wasm backends
 pnpm run build:wasm:wasi  # Rebuild WASI Wasm only (requires WASI SDK 34)
+pnpm run refresh:wasi     # Refresh build/taglib-wasi.wasm from a CI/Linux build
 ```
+
+The WASI reference binary is a **CI/Linux** build: wasi-sdk's prebuilt libc++
+archives embed the builder's paths, so a macOS build cannot match it
+(taglib-yk7j). Never commit a local macOS WASI rebuild. `.github/workflows/wasi-reference.yml`
+is the one place that builds and compares it: it runs advisory on pushes that
+touch the WASI inputs, build-and-upload for `pnpm run refresh:wasi` (which
+verifies the artifact's source SHA and sha256 before committing), and as a hard
+gate (`mode: check`) in the publish workflow before any registry write.
 
 **Which tool runs what.** pnpm owns this project's dependency graph, its
 lockfiles, and script/`exec` invocations. npm remains, deliberately, the
@@ -695,13 +704,15 @@ the shipped-Wasm resolver under Deno); the Publish workflow runs it on
 `publish-dir` _before_ the PUT and again from the registry afterwards.
 
 **The action artifacts are hand-offs, so they expire in a day.** Every
-`upload-artifact` step in `ci.yml` sets `retention-days: 1`: `embind-build`,
-`wasi-build` and `wasi-fresh-reference` are consumed by jobs in the same run
-(`download-artifact`), and `coverage-lcov` exists for a human download —
-SonarCloud computes its own lcov. Published bytes ship through npm/JSR/GitHub
-Releases, not through these, and the 90-day default had left 837 artifacts
-(476 MB) of superseded builds behind by 2026-10-12. A day covers the hand-off
-and a same-day rerun. `retention-days` is an `upload-artifact` input, not a
+`upload-artifact` step in `ci.yml` and `wasi-reference.yml` sets
+`retention-days: 1`: `embind-build` and `wasi-build` are consumed by jobs in
+the same run (`download-artifact`); `wasi-reference` is downloaded by
+`scripts/refresh-wasi-reference.sh` (and on a failed publish check as a
+recovery reference); `coverage-lcov` exists for a human download — SonarCloud
+computes its own lcov. Published bytes ship through npm/JSR/GitHub Releases,
+not through these, and the 90-day default had left 837 artifacts (476 MB) of
+superseded builds behind by 2026-10-12. A day covers the hand-off and a
+same-day rerun. `retention-days` is an `upload-artifact` input, not a
 workflow-level key — at the top level GitHub fails the workflow's validation
 run with no jobs and no logs, which reads as an unexplained red X.
 

@@ -54,12 +54,20 @@ simulate an npm consumer in a scratch directory.
    pnpm run build:wasm            # Rebuild both Wasm backends
    pnpm run build:wasm:emscripten # Rebuild Emscripten Wasm only
    pnpm run build:wasm:wasi       # Rebuild WASI Wasm only
+   pnpm run refresh:wasi          # Refresh the committed WASI reference from CI/Linux
    ```
 
-   > After changing `lib/taglib` or `src/capi/`, rebuild **both** backends and
-   > commit both binaries. They are committed artifacts, and shipping one built
-   > from a different TagLib than the other is a silent cross-backend skew. CI's
-   > `wasm-freshness` job fails a commit that moves `lib/taglib` without them.
+   > After changing `lib/taglib` or `src/capi/`, rebuild **both** backends.
+   > The Emscripten binary must match a local build; CI's `build-embind` still
+   > byte-compares it. The WASI reference is the **CI/Linux** build: wasi-sdk's
+   > prebuilt libc++ archives embed the builder's paths, so a macOS build
+   > cannot match it. Never commit a local WASI rebuild. Run
+   > `pnpm run refresh:wasi` after the source change lands; it builds the
+   > reference on CI, verifies the artifact's source SHA and sha256, and
+   > commits `build/taglib-wasi.wasm`. The `wasi-reference` workflow reports a
+   > stale reference on pushes that touch the WASI inputs (advisory), and the
+   > publish workflow reruns it as a hard gate (`mode: check`) before any
+   > registry write.
 
 5. **Run the pre-push gates**
 

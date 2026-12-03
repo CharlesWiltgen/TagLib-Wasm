@@ -28,12 +28,14 @@ concurrency:
 
 # Job execution order:
 # 1. prepare-and-build: Confirm CI passed, then build the package
-# 2. publish-jsr: Publish to JSR first (fail-fast if JSR OIDC is not working)
-# 3. verify-jsr: Instantiate both wasm backends from the published JSR package —
+# 2. verify-wasi-reference: Rebuild the WASI binary from this commit and
+#    byte-compare the committed reference before any registry write
+# 3. publish-jsr: Publish to JSR first (fail-fast if JSR OIDC is not working)
+# 4. verify-jsr: Instantiate both wasm backends from the published JSR package —
 #    the only check that can catch Deno's publish-time wasm import unfurl
-# 4. publish-npm: Publish to NPM (only if JSR succeeds)
-# 5. publish-github: Publish to GitHub Packages (only if JSR and NPM succeed)
-# 6. finalize: On success, create the release tag + GitHub release (notes from
+# 5. publish-npm: Publish to NPM (only if JSR succeeds)
+# 6. publish-github: Publish to GitHub Packages (only if JSR and NPM succeed)
+# 7. finalize: On success, create the release tag + GitHub release (notes from
 #    the `notes` dispatch input); on failure, write the failure summary with
 #    rollback commands.
 #    Tag/release creation lives here rather than in scripts/release-safe.sh so a
@@ -290,7 +292,9 @@ jobs:
       - name: Verify WASI binary exists
         if: steps.check.outputs.should-publish == 'true'
         run: |
-          # WASI binary must exist with reasonable size (not rebuilt in publish CI)
+          # WASI binary must exist with reasonable size. The verify-wasi-reference
+          # job rebuilds it from this commit and byte-compares before any registry
+          # write; this step only guards a missing or truncated committed file.
           if [ ! -f build/taglib-wasi.wasm ]; then
             echo "::error::build/taglib-wasi.wasm is missing from the repository"
             exit 1
@@ -317,9 +321,21 @@ jobs:
             legal/
           retention-days: 1
 
+  # Hard pre-publish gate: rebuild the WASI binary from this commit and
+  # byte-compare the committed reference. The same workflow backs the advisory
+  # push check and `pnpm run refresh:wasi`; here it must pass before any
+  # registry write, so a stale reference can never ship.
+  verify-wasi-reference:
+    name: Verify WASI reference
+    needs: prepare-and-build
+    if: needs.prepare-and-build.outputs.should-publish == 'true'
+    uses: ./.github/workflows/wasi-reference.yml
+    with:
+      mode: check
+
   publish-jsr:
     name: Publish to JSR
-    needs: prepare-and-build
+    needs: [prepare-and-build, verify-wasi-reference]
     if: needs.prepare-and-build.outputs.should-publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -813,7 +829,14 @@ jobs:
   finalize:
     name: Finalize Release
     needs:
-      [prepare-and-build, publish-jsr, verify-jsr, publish-npm, publish-github] # every publish leg is
+      [
+        prepare-and-build,
+        verify-wasi-reference,
+        publish-jsr,
+        verify-jsr,
+        publish-npm,
+        publish-github,
+      ] # every publish leg and the pre-publish gate is
     # listed so a failed leg cannot produce a tag/release (review findings
     # SEC-04 / rkx0 review finding 2, and verify-jsr so a failed post-publish
     # check cannot produce one either).
@@ -851,11 +874,13 @@ jobs:
           GITHUB_RESULT: ${{ needs.publish-github.result }}
           JSR_RESULT: ${{ needs.publish-jsr.result }}
           VERIFY_JSR_RESULT: ${{ needs.verify-jsr.result }}
+          VERIFY_WASI_RESULT: ${{ needs.verify-wasi-reference.result }}
         run: |
           SUCCESS=true
           FAILURES=""
 
           for entry in \
+            "WASI reference:${VERIFY_WASI_RESULT}" \
             "JSR:${JSR_RESULT}" \
             "JSR verification:${VERIFY_JSR_RESULT}" \
             "npm:${NPM_RESULT}" \
@@ -898,6 +923,7 @@ jobs:
           NPM_PUBLISHED="${{ needs.publish-npm.outputs.published }}"
           GITHUB_PUBLISHED="${{ needs.publish-github.outputs.published }}"
           JSR_PUBLISHED="${{ needs.publish-jsr.outputs.published }}"
+          VERIFY_WASI_RESULT="${{ needs.verify-wasi-reference.result }}"
 
           {
             echo "## ❌ Publication Failed for v${VERSION}"
@@ -911,6 +937,14 @@ jobs:
             echo "| NPM | $([ "$NPM_PUBLISHED" = "true" ] && echo "✅ Published" || echo "❌ Failed") |"
             echo "| GitHub Packages | $([ "$GITHUB_PUBLISHED" = "true" ] && echo "✅ Published" || echo "❌ Failed") |"
             echo ""
+
+            if [ "$VERIFY_WASI_RESULT" != "success" ]; then
+              echo "### WASI reference"
+              echo ""
+              echo "The committed build/taglib-wasi.wasm is not the CI/Linux build of this commit."
+              echo "Run pnpm run refresh:wasi, commit the result, and re-release."
+              echo ""
+            fi
 
             if [ "$JSR_PUBLISHED" = "true" ] || [ "$NPM_PUBLISHED" = "true" ] || [ "$GITHUB_PUBLISHED" = "true" ]; then
               echo "### ⚠️ Rollback Required"

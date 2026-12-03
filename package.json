@@ -115,6 +115,7 @@
     "build:wasm": "pnpm run build:wasm:emscripten && pnpm run build:wasm:wasi",
     "build:wasm:emscripten": "./build/build-wasm.sh",
     "build:wasm:wasi": "./build/build-wasi.sh",
+    "refresh:wasi": "./scripts/refresh-wasi-reference.sh",
     "build:ts": "tsc && pnpm run build:js",
     "postbuild": "node scripts/postbuild.mjs",
     "build:copy-wasm": "mkdir -p dist && cp build/taglib-web.wasm build/taglib-wasi.wasm build/taglib-wrapper.js build/taglib-wrapper.d.ts dist/",

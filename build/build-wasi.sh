@@ -345,7 +345,7 @@ echo "🔪 Step 4: Stripping debug information"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # wasm-strip (wasm-tools) has no npm package and its version is unpinned
-# everywhere, so the byte-compare freshness gate (taglib-peml) cannot rely
+# everywhere, so the WASI reference check (taglib-peml) cannot rely
 # on it. wasm-opt (binaryen, pinned in CI and setup-dev-env.sh at the same
 # version as emsdk's vendored Binaryen) covers both steps: binaryen's
 # --strip-debug removes debug info including the name section, matching

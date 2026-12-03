@@ -1,8 +1,9 @@
 #!/bin/bash
 # Verify the wasm-determinism toolchain pins agree across every file that
-# declares them. The wasm freshness gates (ci.yml) byte-compare fresh builds
-# against the committed binaries, so a toolchain bump that misses one pin
-# reds CI with a confusing "binary is stale" error — this has happened twice
+# declares them. The wasm reference checks (build-embind in ci.yml and
+# wasi-reference.yml) byte-compare fresh builds against the committed binaries,
+# so a toolchain bump that misses one pin reds a check with a confusing
+# "binary is stale" error — this has happened twice
 # (6.0.3->6.0.6 and 6.0.6->6.0.7 both left publish-everywhere.yml and/or
 # setup-dev-env.sh behind). This guard makes drift fail fast at the pins
 # themselves. Runs in CI (lint job) and locally (pnpm run check:all).
@@ -12,10 +13,12 @@
 #              (mymindstorm/setup-emsdk version:) and build/setup-dev-env.sh
 #              (emsdk install/activate). sonarcloud.yml carries no emsdk pin:
 #              that job tests the committed binaries instead of building.
-#   wasi-sdk — .github/workflows/ci.yml (WASI_VERSION), build/setup-dev-env.sh
-#              (WASI_VERSION), build/setup-wasi-sdk.sh (WASI_SDK_VERSION_FULL)
-#   binaryen — .github/workflows/ci.yml, build/setup-dev-env.sh (binaryen@),
-#              and mise.toml (npm:binaryen) when that local file exists
+#   wasi-sdk — .github/workflows/{ci,wasi-reference}.yml (WASI_VERSION),
+#              build/setup-dev-env.sh (WASI_VERSION),
+#              build/setup-wasi-sdk.sh (WASI_SDK_VERSION_FULL)
+#   binaryen — .github/workflows/{ci,wasi-reference}.yml, build/setup-dev-env.sh
+#              (binaryen@), and mise.toml (npm:binaryen) when that local file
+#              exists
 #   deno     — .github/workflows/{ci,publish-everywhere,sonarcloud}.yml
 #              (deno-version:); every workflow is scanned, so a new file
 #              declaring a second version also fails
@@ -75,18 +78,21 @@ require_pin "emsdk (build/setup-dev-env.sh)" "$emsdk_dev"
 check_family "emsdk" "$emsdk_wf
 $emsdk_dev"
 
-wasi_ci="$(grep -oE 'WASI_VERSION[:=][[:space:]]*"?[0-9]+\.[0-9]+' .github/workflows/ci.yml \
-  | head -1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+WASI_WF_FILES=(.github/workflows/ci.yml .github/workflows/wasi-reference.yml)
+wasi_wf=""
+for f in "${WASI_WF_FILES[@]}"; do
+  value="$(grep -oE 'WASI_VERSION[:=][[:space:]]*"?[0-9]+\.[0-9]+' "$f" \
+    | head -1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+  require_pin "wasi-sdk ($f)" "$value"
+  wasi_wf+="$value"$'\n'
+done
 wasi_dev="$(grep -oE 'WASI_VERSION="[0-9]+\.[0-9]+"' build/setup-dev-env.sh \
   | head -1 | sed -E 's/.*"([0-9.]+)"/\1/' || true)"
 wasi_local="$(grep -oE 'WASI_SDK_VERSION_FULL="[0-9]+\.[0-9]+"' build/setup-wasi-sdk.sh \
   | head -1 | sed -E 's/.*"([0-9.]+)"/\1/' || true)"
-require_pin "wasi-sdk (.github/workflows/ci.yml)" "$wasi_ci"
 require_pin "wasi-sdk (build/setup-dev-env.sh)" "$wasi_dev"
 require_pin "wasi-sdk (build/setup-wasi-sdk.sh)" "$wasi_local"
-check_family "wasi-sdk" "$wasi_ci
-$wasi_dev
-$wasi_local"
+check_family "wasi-sdk" "$(printf '%s\n' "$wasi_wf" "$wasi_dev" "$wasi_local" | grep .)"
 
 # mise.toml is gitignored (local toolchain manager), so its pins are checked
 # only when the file is present — CI checkouts have none. The workflow and
@@ -102,11 +108,15 @@ else
   bin_mise=""
 fi
 
-bin_ci="$(grep -oE 'binaryen@[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/ci.yml | sed 's/.*@//' || true)"
+bin_wf=""
+for f in "${WASI_WF_FILES[@]}"; do
+  value="$(grep -oE 'binaryen@[0-9]+\.[0-9]+\.[0-9]+' "$f" | sed 's/.*@//' || true)"
+  require_pin "binaryen ($f)" "$value"
+  bin_wf+="$value"$'\n'
+done
 bin_dev="$(grep -oE 'binaryen@[0-9]+\.[0-9]+\.[0-9]+' build/setup-dev-env.sh | sed 's/.*@//' || true)"
-require_pin "binaryen (.github/workflows/ci.yml)" "$bin_ci"
 require_pin "binaryen (build/setup-dev-env.sh)" "$bin_dev"
-check_family "binaryen" "$(printf '%s\n' "$bin_ci" "$bin_dev" "$bin_mise" | grep .)"
+check_family "binaryen" "$(printf '%s\n' "$bin_wf" "$bin_dev" "$bin_mise" | grep .)"
 
 # deno / bun — the runtime pins the test legs depend on. Deno is declared in
 # ci.yml, publish-everywhere.yml (four legs) and sonarcloud.yml; Bun in ci.yml
