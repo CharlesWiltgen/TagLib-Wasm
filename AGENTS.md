@@ -654,6 +654,22 @@ touch the WASI inputs, build-and-upload for `pnpm run refresh:wasi` (which
 verifies the artifact's source SHA and sha256 before committing), and as a hard
 gate (`mode: check`) in the publish workflow before any registry write.
 
+**Browser smoke (local/pre-release).** CI does not run a browser binary. The
+browser loader contract (`tests/browser-loader-config.test.ts`), the browser
+barrel graph (`tests/browser-entry-surface.test.ts`), and the Vite bundle check
+are the CI gates. For a real browser, run:
+
+```bash
+pnpm run build          # populate dist/
+pnpm run smoke:browser  # prints the harness URL
+```
+
+Open the printed URL with agent-browser and wait for
+`window.__taglibSmoke.ok === true`. The page reads, writes, adds cover art, and
+reads back against `dist/`. This is a release checklist item, not a CI job.
+`pnpm run smoke:workers` is currently blocked by `taglib-sipr`: workerd rejects
+runtime Wasm compilation, so the Emscripten backend cannot initialize there.
+
 **Which tool runs what.** pnpm owns this project's dependency graph, its
 lockfiles, and script/`exec` invocations. npm remains, deliberately, the
 _registry client_ and _consumer proxy_: `npm pack` (`scripts/check-package-files.sh`,

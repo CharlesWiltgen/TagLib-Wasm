@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TagLib-Wasm browser smoke</title>
+  </head>
+  <body>
+    <h1>TagLib-Wasm browser smoke</h1>
+    <p>
+      Exercises the built browser bundle: read, write, cover art, read back.
+      Serve the repository root and open this page; the result is also exposed
+      as <code>window.__taglibSmoke</code> for agent-browser.
+    </p>
+    <pre id="result">running…</pre>
+    <script type="module" src="./smoke.js"></script>
+  </body>
+</html>

@@ -15,10 +15,12 @@
 #     verified against); it is no longer the project's package manager.
 #
 # Build scripts: pnpm >=10 denies dependency lifecycle scripts by default.
-# esbuild ships a postinstall validator that must run, so it is allowed by
-# name (the shape `pnpm approve-builds` writes).
+# esbuild ships a postinstall validator that must run, and workerd's
+# postinstall installs the Workers runtime binary; both are allowed by name
+# (the shape `pnpm approve-builds` writes).
 allowBuilds:
   esbuild: true
+  workerd: true
 # knip 6.42.0 carries the smol-toml >=1.9.0 fix for GHSA-r4xh-jqrq-34v2 but is
 # newer than pnpm's default release-age window; drop this once it has aged.
 minimumReleaseAgeExclude:

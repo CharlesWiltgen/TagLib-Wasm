@@ -69,6 +69,15 @@ simulate an npm consumer in a scratch directory.
    > publish workflow reruns it as a hard gate (`mode: check`) before any
    > registry write.
 
+   **Browser smoke (local, pre-release).** CI has no browser binary: the loader
+   contract (`tests/browser-loader-config.test.ts`), the browser barrel graph,
+   and the Vite bundle check are the CI gates. For the real browser, build
+   `dist/`, run `pnpm run smoke:browser`, and open the printed URL with
+   agent-browser. Wait for `window.__taglibSmoke.ok === true`; the page reads,
+   writes, covers, and reads back. This is a release checklist item, not a CI
+   job. `pnpm run smoke:workers` is blocked by `taglib-sipr` (workerd rejects
+   runtime Wasm compilation).
+
 5. **Run the pre-push gates**
 
    ```bash
