@@ -16,6 +16,8 @@
     "exclude": [
       "**/*.test.ts",
       "AGENTS.md",
+      "api-extractor/",
+      "api-report/",
       "coverage/",
       "dist/*",
       "!dist/taglib-wrapper.js",

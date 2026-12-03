@@ -700,7 +700,9 @@ surface is a reviewable diff. Do not hand-edit a report. The release preflight
 (`scripts/release-safe.sh`) checks the reports and prints
 `scripts/api-report-diff.sh` against the last published tag before the version
 prompt: removed or renamed exports/signatures = major, additions = minor, no
-surface change = patch.
+surface change = patch. The reports and `api-extractor/` configs are repository
+review artifacts, kept out of the published packages by `package.json` `files`
+and `jsr.json` `publish.exclude`.
 
 `pnpm exec vp test` is a **Vite+ built-in**, not the `test` script; use
 `pnpm test` (short for the script) to run the script itself.

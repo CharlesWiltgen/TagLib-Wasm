@@ -265,7 +265,9 @@ Do not edit a report by hand. The report diff makes removals and renames visible
 in review; classify the change for the release: removed or renamed exports or
 signatures = major, additions = minor, no surface change = patch. The release
 preflight prints the report delta against the last published tag before it asks
-for a version.
+for a version. The reports and `api-extractor/` configs are repository review
+artifacts: `package.json` `files` and `jsr.json` `publish.exclude` keep them out
+of the published packages.
 
 ### Commit Message Format
 
