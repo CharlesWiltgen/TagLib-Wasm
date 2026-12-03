@@ -150,7 +150,7 @@ static void apply_ratings_to_file(TagLib::File* file,
         tag->removeFrames("POPM");
         for (uint32_t i = 0; i < count; i++) {
             auto* popm = new TagLib::ID3v2::PopularimeterFrame();
-            int popmRating = static_cast<int>(entries[i].rating * 255.0 + 0.5);
+            auto popmRating = static_cast<int>(entries[i].rating * 255.0 + 0.5);
             if (popmRating < 0) popmRating = 0;
             if (popmRating > 255) popmRating = 255;
             popm->setRating(popmRating);

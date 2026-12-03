@@ -61,7 +61,7 @@ void set_ixml(TagLib::File* file, const TagLib::String& data) {
 char* read_owned_str(mpack_reader_t* reader, uint32_t* out_len) {
     uint32_t vlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return nullptr;
-    char* buf = static_cast<char*>(malloc(vlen + 1));
+    auto* buf = static_cast<char*>(malloc(vlen + 1));
     if (!buf) return nullptr;
     mpack_read_bytes(reader, buf, vlen);
     mpack_done_str(reader);
@@ -126,7 +126,7 @@ tl_error_code apply_bwf_from_msgpack(
                 set_bext(file, TagLib::ByteVector());
             } else if (t == mpack_type_bin) {
                 uint32_t blen = mpack_expect_bin(&reader);
-                char* buf = static_cast<char*>(malloc(blen ? blen : 1));
+                auto* buf = static_cast<char*>(malloc(blen ? blen : 1));
                 if (!buf) { mpack_reader_destroy(&reader); return TL_ERROR_MEMORY_ALLOCATION; }
                 mpack_read_bytes(&reader, buf, blen);
                 mpack_done_bin(&reader);

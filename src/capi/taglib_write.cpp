@@ -160,7 +160,7 @@ static tl_error_code decode_msgpack_to_propmap(
                     sbuf[slen] = '\0';
                     list.append(TagLib::String(std::string(sbuf, slen), TagLib::String::UTF8));
                 } else if (slen <= MAX_STRING_VALUE_LEN) {
-                    char* heap = static_cast<char*>(malloc(slen + 1));
+                    auto* heap = static_cast<char*>(malloc(slen + 1));
                     if (!heap) { mpack_reader_destroy(&reader); return TL_ERROR_MEMORY_ALLOCATION; }
                     mpack_read_bytes(&reader, heap, slen);
                     mpack_done_str(&reader);
@@ -213,7 +213,7 @@ static tl_error_code decode_msgpack_to_propmap(
                     has_value = true;
                 }
             } else if (vlen <= MAX_STRING_VALUE_LEN) {
-                char* heap = static_cast<char*>(malloc(vlen + 1));
+                auto* heap = static_cast<char*>(malloc(vlen + 1));
                 if (!heap) { mpack_reader_destroy(&reader); return TL_ERROR_MEMORY_ALLOCATION; }
                 mpack_read_bytes(&reader, heap, vlen);
                 mpack_done_str(&reader);
@@ -513,7 +513,7 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
             } else if (vlen <= MAX_STRING_VALUE_LEN) {
                 // Same cap as the property decoder: a long raw item (lyrics,
                 // for example) must not be dropped silently.
-                char* heap = static_cast<char*>(malloc(vlen + 1));
+                auto* heap = static_cast<char*>(malloc(vlen + 1));
                 if (!heap) break;
                 mpack_read_bytes(&reader, heap, vlen);
                 mpack_done_str(&reader);

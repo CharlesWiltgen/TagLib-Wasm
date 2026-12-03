@@ -125,7 +125,7 @@ Mp4Style parse_mp4_style(const char* s) {
 
 char* read_owned_str(mpack_reader_t* reader, uint32_t* out_len) {
     uint32_t vlen = mpack_expect_str(reader);
-    char* buf = static_cast<char*>(malloc(vlen + 1));
+    auto* buf = static_cast<char*>(malloc(vlen + 1));
     if (!buf) return nullptr;
     mpack_read_bytes(reader, buf, vlen);
     mpack_done_str(reader);

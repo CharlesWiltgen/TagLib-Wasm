@@ -63,8 +63,8 @@ ExtendedAudioInfo get_extended_audio_info(
             if (firstFrame >= 0) {
                 f->seek(firstFrame);
                 TagLib::ByteVector frameBytes = f->readBlock(taglib_wasm::kRequiredFirstFrameBytes);
-                int rawVersion = static_cast<int>(props->version());
-                int rawChannelMode = static_cast<int>(props->channelMode());
+                auto rawVersion = static_cast<int>(props->version());
+                auto rawChannelMode = static_cast<int>(props->channelMode());
                 auto lame = taglib_wasm::parseLameInfo(
                     reinterpret_cast<const unsigned char*>(frameBytes.data()),
                     static_cast<size_t>(frameBytes.size()),

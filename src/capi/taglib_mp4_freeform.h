@@ -77,7 +77,7 @@ inline std::vector<MP4FreeformEntry> collect_mp4_freeform_entries(
         std::string mean, name;
         if (!split_mp4_freeform_atom(atom_name, mean, name)) continue;
 
-        int type = static_cast<int>(item.atomDataType());
+        auto type = static_cast<int>(item.atomDataType());
         if (type == static_cast<int>(TagLib::MP4::TypeUndefined) &&
             item.type() == TagLib::MP4::Item::Type::StringList) {
             // renderFreeForm() infers UTF-8 for an untyped StringList.

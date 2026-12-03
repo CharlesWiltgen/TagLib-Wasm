@@ -196,7 +196,7 @@ tl_error_code apply_pictures_from_msgpack(
                         mpack_done_str(&reader);
                     } else if (strcmp(fkey, "data") == 0) {
                         if (uint32_t blen = mpack_expect_bin(&reader); blen > 0) {
-                            char* buf = static_cast<char*>(malloc(blen));
+                            auto* buf = static_cast<char*>(malloc(blen));
                             if (!buf) {
                                 mpack_reader_destroy(&reader);
                                 return TL_ERROR_MEMORY_ALLOCATION;
