@@ -641,7 +641,9 @@ jobs:
 
       - name: NPM - arethetypeswrong
         run: |
-          pnpm exec attw --pack --profile esm-only
+          # taglib-web.wasm is a non-JS asset export for Cloudflare Workers;
+          # attw cannot type it, so exclude it from entrypoint analysis.
+          pnpm exec attw --pack --profile esm-only --exclude-entrypoints taglib-web.wasm
           echo "Note: Using esm-only profile (CJS dynamic import warnings are expected)"
 
       - name: Bun - import test
@@ -702,6 +704,12 @@ jobs:
           EOF
           node test.mjs
           echo ":: Node.js compatibility verified"
+
+      - name: Workers - workerd smoke
+        # Static Wasm module path: workerd rejects runtime Wasm compilation and
+        # code generation from strings, so the Emscripten backend is
+        # instantiated from a statically imported WebAssembly.Module.
+        run: pnpm run smoke:workers
 
       - name: Vite - browser bundle test
         # npm-backed scratch consumer again (see the Node.js import test).

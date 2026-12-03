@@ -82,9 +82,16 @@ echo "🔗 Compiling Wasm module with Embind..."
 # explicitly so old and new toolchains link C++ deterministically.
 # NOTE: Emscripten 6.0.2 dropped wasmBinary from the default INCOMING_MODULE_JS_API.
 # The runtime loaders (src/runtime/module-loader.ts, module-loader-browser.ts,
-# unified-loader/module-loading.ts) pass moduleConfig.wasmBinary and locateFile into
-# createTagLibModule(), so both must be re-listed below or the provided bytes are
-# silently ignored (ASSERTIONS=0 means no debug warning).
+# unified-loader/module-loading.ts) pass moduleConfig.wasmBinary, locateFile, and
+# instantiateWasm into createTagLibModule(), so all three must be re-listed below
+# or the provided values are silently ignored (ASSERTIONS=0 means no debug warning).
+# instantiateWasm is what lets a Cloudflare Worker instantiate a statically
+# imported WebAssembly.Module, which workerd allows where runtime compilation
+# does not.
+#
+# DYNAMIC_EXECUTION=0: Embind otherwise builds method invokers with
+# `new Function`, and workerd also rejects code generation from strings. The
+# fallback invoker in libembind.js keeps the same API without eval.
 emcc "$BUILD_DIR/taglib_wasm.cpp" \
   "$PROJECT_ROOT/src/capi/formats/taglib_lame.cpp" \
   -I"$PROJECT_ROOT/src/capi/formats" \
@@ -101,12 +108,13 @@ emcc "$BUILD_DIR/taglib_wasm.cpp" \
   -s MAXIMUM_MEMORY=4GB \
   -s EXPORTED_RUNTIME_METHODS='["getValue", "setValue", "UTF8ToString", "stringToUTF8", "lengthBytesUTF8"]' \
   -s NO_FILESYSTEM=1 \
-  -s INCOMING_MODULE_JS_API=wasmBinary,locateFile \
+  -s INCOMING_MODULE_JS_API=wasmBinary,locateFile,instantiateWasm \
   -s ENVIRONMENT='web,worker,node' \
   -s EXPORT_ES6=1 \
   -s SINGLE_FILE=0 \
   -s STACK_SIZE=1MB \
   -s ASSERTIONS=0 \
+  -s DYNAMIC_EXECUTION=0 \
   -fwasm-exceptions \
   -frtti \
   -lembind \

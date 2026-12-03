@@ -17,10 +17,14 @@ npm install taglib-wasm
 
 ## Basic Setup
 
+Workers cannot compile Wasm at runtime, so import the packaged Wasm as a
+module and pass it to `TagLib.initialize`. Wrangler compiles it at upload time.
+
 ### 1. Create a Worker
 
 ```typescript
 // src/index.ts
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
 let taglib: Awaited<ReturnType<typeof TagLib.initialize>> | null = null;
@@ -28,7 +32,7 @@ let taglib: Awaited<ReturnType<typeof TagLib.initialize>> | null = null;
 export default {
   async fetch(request: Request): Promise<Response> {
     if (!taglib) {
-      taglib = await TagLib.initialize();
+      taglib = await TagLib.initialize({ wasmModule: taglibWasm });
     }
 
     const url = new URL(request.url);
@@ -63,7 +67,17 @@ async function handleMetadata(request: Request): Promise<Response> {
 }
 ```
 
-### 2. Configure wrangler.toml
+### 2. Declare the Wasm module type
+
+```typescript
+// src/wasm.d.ts
+declare module "*.wasm" {
+  const module: WebAssembly.Module;
+  export default module;
+}
+```
+
+### 3. Configure wrangler.toml
 
 ```toml
 name = "audio-metadata-service"
@@ -74,12 +88,12 @@ compatibility_date = "2024-01-01"
 command = "npm run build"
 
 [[rules]]
-type = "Data"
+type = "CompiledWasm"
 globs = ["**/*.wasm"]
 fallthrough = true
 ```
 
-### 3. Deploy
+### 4. Deploy
 
 ```bash
 wrangler deploy
@@ -87,6 +101,15 @@ wrangler deploy
 # Test locally
 wrangler dev
 ```
+
+## Why the static module import
+
+Workerd rejects runtime Wasm compilation (`Wasm code generation disallowed by
+embedder`) and code generation from strings (`eval` / `new Function`). The
+`taglib-web.wasm` package export is a `WebAssembly.Module` compiled when the
+Worker is uploaded; `TagLib.initialize({ wasmModule })` instantiates it through
+Emscripten's `instantiateWasm` hook. Do not fetch or instantiate the wasm bytes
+inside a Worker.
 
 ## Writing Tags
 

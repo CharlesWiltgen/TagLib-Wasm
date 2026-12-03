@@ -144,8 +144,15 @@ const NODE_ONLY = Object.entries(CLASSIFICATION)
  * filesystem-bound and keeps failing loudly in a browser build (a build error
  * beats a stub that throws at runtime); `./disc-folder` and `./rating` are
  * single pure-JavaScript artifacts that are already browser-safe as shipped.
+ * `./taglib-web.wasm` is a Wasm asset for the browser/Workers loader, not a
+ * JS entry whose condition could differ.
  */
-const NO_BROWSER_CONDITION = ["./disc-folder", "./folder", "./rating"];
+const NO_BROWSER_CONDITION = [
+  "./disc-folder",
+  "./folder",
+  "./rating",
+  "./taglib-web.wasm",
+];
 
 // ---------------------------------------------------------------------------
 // Export-surface extraction

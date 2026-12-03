@@ -4,7 +4,7 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { loadTagLibModule } from "../src/index.ts";
 import { createTagLib, TagLib } from "../src/taglib.ts";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
@@ -159,6 +159,30 @@ describe("OfflineSupport", () => {
       const file = await taglib.open(testFile);
       expectDefined(file.tag());
       file.dispose();
+    },
+  );
+
+  it(
+    "TagLib.initialize with a precompiled wasmModule",
+    { skip: !emscriptenAvailable },
+    async () => {
+      const wasmPath = new URL("../build/taglib-web.wasm", import.meta.url);
+      const wasmBinary = await readFile(wasmPath);
+      const wasmModule = new WebAssembly.Module(wasmBinary);
+      const instantiate = vi.spyOn(WebAssembly, "instantiate");
+      try {
+        const taglib = await TagLib.initialize({ wasmModule } as never);
+        expectDefined(taglib);
+        const testFile = await readFile(
+          new URL("./test-files/mp3/kiss-snippet.mp3", import.meta.url),
+        );
+        const file = await taglib.open(testFile);
+        expect(file.tag().title).toStrictEqual("Kiss");
+        file.dispose();
+        expect(instantiate).toHaveBeenCalledWith(wasmModule, expect.anything());
+      } finally {
+        instantiate.mockRestore();
+      }
     },
   );
 

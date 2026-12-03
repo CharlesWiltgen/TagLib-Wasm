@@ -526,6 +526,7 @@ Error types: `TagLibInitializationError`, `FileOperationError`, `UnsupportedForm
 await TagLib.initialize(); // Default (auto)
 await TagLib.initialize({ wasmUrl: "https://cdn.example/t.wasm" }); // CDN streaming
 await TagLib.initialize({ wasmBinary: arrayBuffer }); // Embedded
+await TagLib.initialize({ wasmModule: importedWasm }); // Cloudflare Workers (static .wasm import)
 await TagLib.initialize({ forceWasmType: "emscripten" }); // Force backend
 ```
 
@@ -667,8 +668,9 @@ pnpm run smoke:browser  # prints the harness URL
 Open the printed URL with agent-browser and wait for
 `window.__taglibSmoke.ok === true`. The page reads, writes, adds cover art, and
 reads back against `dist/`. This is a release checklist item, not a CI job.
-`pnpm run smoke:workers` is currently blocked by `taglib-sipr`: workerd rejects
-runtime Wasm compilation, so the Emscripten backend cannot initialize there.
+`pnpm run smoke:workers` runs the Workerd static-module path in CI: a
+`CompiledWasm` import of `dist/taglib-web.wasm` is passed as `wasmModule`, so
+the Emscripten backend never compiles Wasm at runtime.
 
 **Which tool runs what.** pnpm owns this project's dependency graph, its
 lockfiles, and script/`exec` invocations. npm remains, deliberately, the

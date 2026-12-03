@@ -35,6 +35,11 @@ export interface UnifiedLoaderOptions {
    * Emscripten when set, and forcing "wasi" with it throws — use wasmUrl).
    */
   wasmBinary?: ArrayBuffer | Uint8Array;
+  /**
+   * Precompiled Wasm module (Emscripten only). Takes precedence over
+   * wasmBinary/wasmUrl; forcing "wasi" with it throws.
+   */
+  wasmModule?: WebAssembly.Module;
   /** Custom WASM URL */
   wasmUrl?: string;
   /** Enable debug output */

@@ -73,4 +73,37 @@ describe("browser module loader", () => {
       "wasm instantiation failed",
     );
   });
+
+  it("instantiates a precompiled wasmModule through instantiateWasm", async () => {
+    const wasmModule = {} as WebAssembly.Module;
+    const instance = {} as WebAssembly.Instance;
+    const instantiate = vi.fn(async () => instance);
+    const spy = vi
+      .spyOn(WebAssembly, "instantiate")
+      .mockImplementation(instantiate as never);
+    factory.mockResolvedValueOnce({ mocked: true });
+
+    try {
+      await loadTagLibModule({ wasmModule } as never);
+
+      const config = factory.mock.calls.at(-1)?.[0] as {
+        instantiateWasm?: (
+          imports: WebAssembly.Imports,
+          success: (i: WebAssembly.Instance, m: WebAssembly.Module) => void,
+        ) => unknown;
+        locateFile?: unknown;
+      };
+      expect(config.instantiateWasm).toBeTypeOf("function");
+      expect(config.locateFile).toBeUndefined();
+
+      const success = vi.fn();
+      config.instantiateWasm?.({}, success);
+      await vi.waitFor(() => {
+        expect(success).toHaveBeenCalledWith(instance, wasmModule);
+      });
+      expect(instantiate).toHaveBeenCalledWith(wasmModule, {});
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

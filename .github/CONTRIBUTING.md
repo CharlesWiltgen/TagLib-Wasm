@@ -75,8 +75,9 @@ simulate an npm consumer in a scratch directory.
    `dist/`, run `pnpm run smoke:browser`, and open the printed URL with
    agent-browser. Wait for `window.__taglibSmoke.ok === true`; the page reads,
    writes, covers, and reads back. This is a release checklist item, not a CI
-   job. `pnpm run smoke:workers` is blocked by `taglib-sipr` (workerd rejects
-   runtime Wasm compilation).
+   job. `pnpm run smoke:workers` runs the Workerd static-module path in CI
+   (`CompiledWasm` import + `wasmModule`), so runtime Wasm compilation is never
+   attempted.
 
 5. **Run the pre-push gates**
 

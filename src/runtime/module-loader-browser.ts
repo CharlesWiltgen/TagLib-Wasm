@@ -8,6 +8,7 @@
 import type { LoadTagLibOptions } from "./loader-types.ts";
 import type { TagLibModule } from "../wasm.ts";
 import { TagLibInitializationError } from "../errors/classes.ts";
+import { configureInstantiateWasm } from "./instantiate-wasm.ts";
 
 /**
  * Load the TagLib Wasm module using Emscripten only.
@@ -51,18 +52,18 @@ export async function loadTagLibModule(
   // (build/build-wasm.sh), or Emscripten 6.0.2+ silently ignores them (ASSERTIONS=0).
   const moduleConfig: Record<string, unknown> = {};
 
-  if (options?.wasmBinary) {
+  if (options?.wasmModule) {
+    configureInstantiateWasm(moduleConfig, options.wasmModule);
+  } else if (options?.wasmBinary) {
     moduleConfig.wasmBinary = options.wasmBinary;
-  }
-
-  if (options?.wasmUrl) {
+  } else if (options?.wasmUrl) {
     moduleConfig.locateFile = (path: string) => {
       if (path.endsWith(".wasm")) {
         return options.wasmUrl!;
       }
       return path;
     };
-  } else if (!options?.wasmBinary) {
+  } else {
     // Resolve relative to the bundle location (dist/)
     const wasmUrl = new URL("./taglib-web.wasm", import.meta.url);
     moduleConfig.locateFile = (path: string) =>

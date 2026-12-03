@@ -1,4 +1,5 @@
-import { createTagLib, loadTagLibModule } from "../../dist/index.browser.js";
+import taglibWasm from "../../dist/taglib-web.wasm";
+import { TagLib } from "../../dist/index.browser.js";
 
 /**
  * Decode a base64 binding into bytes.
@@ -15,31 +16,20 @@ function bytesFromBase64(value) {
 /**
  * Prove the package loads and reads tags inside workerd.
  *
- * `mode` selects the wasm URL the loader fetches:
- *   stream   — Content-Type: application/wasm (streaming compile)
- *   fallback — wrong MIME (Emscripten must fall back to ArrayBuffer)
- *   error    — garbage bytes (must reject, not crash the isolate)
+ * `taglibWasm` is a static import: workerd compiles it at upload time, so the
+ * Emscripten backend uses `instantiateWasm` instead of runtime compilation
+ * (which workerd rejects). This is the Cloudflare Workers path.
  */
 export default {
-  async fetch(request, env) {
-    const mode = new URL(request.url).searchParams.get("mode") ?? "stream";
-    const path =
-      mode === "fallback"
-        ? "wrong-mime"
-        : mode === "error"
-          ? "garbage"
-          : "wasm";
-
+  async fetch(_request, env) {
     try {
-      const module = await loadTagLibModule({
-        wasmUrl: `${env.WASM_BASE}/${path}`,
+      const taglib = await TagLib.initialize({
+        wasmModule: taglibWasm,
         forceWasmType: "emscripten",
       });
-      const taglib = await createTagLib(module);
       const file = await taglib.open(bytesFromBase64(env.FIXTURE_B64));
       try {
         return Response.json({
-          mode,
           ok: true,
           title: file.tag().title,
           artist: file.tag().artist,
@@ -49,7 +39,6 @@ export default {
       }
     } catch (error) {
       return Response.json({
-        mode,
         ok: false,
         error: error instanceof Error ? error.message : String(error),
       });

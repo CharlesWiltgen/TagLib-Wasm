@@ -15,6 +15,7 @@ import {
 } from "../errors/classes.ts";
 import { isDenoCompiled } from "./deno-detect.ts";
 import { checkNodeVersion } from "./detector.ts";
+import { configureInstantiateWasm } from "./instantiate-wasm.ts";
 
 /** Validate backend/version preconditions before loading. */
 function validateLoadPreconditions(options?: LoadTagLibOptions): void {
@@ -35,6 +36,14 @@ function validateLoadPreconditions(options?: LoadTagLibOptions): void {
       "wasmBinary is not supported by the WASI backend: it loads from a " +
         "filesystem path or URL. Use wasmUrl, or omit forceWasmType to " +
         "use the Emscripten backend",
+      { forceWasmType: "wasi" },
+    );
+  }
+
+  if (options?.forceWasmType === "wasi" && options?.wasmModule) {
+    throw new TagLibInitializationError(
+      "wasmModule is not supported by the WASI backend: it uses the " +
+        "Emscripten backend only. Omit forceWasmType or use wasmUrl",
       { forceWasmType: "wasi" },
     );
   }
@@ -78,6 +87,9 @@ async function loadUnified(options?: LoadTagLibOptions): Promise<TagLibModule> {
     return await loadUnifiedTagLibModule({
       ...(options?.wasmBinary !== undefined
         ? { wasmBinary: options.wasmBinary }
+        : {}),
+      ...(options?.wasmModule !== undefined
+        ? { wasmModule: options.wasmModule }
         : {}),
       ...(options?.wasmUrl !== undefined ? { wasmUrl: options.wasmUrl } : {}),
       ...(options?.forceWasmType !== undefined
@@ -147,6 +159,7 @@ export async function loadTagLibModule(
 
   if (
     !options?.wasmBinary &&
+    !options?.wasmModule &&
     !options?.wasmUrl &&
     !options?.forceWasmType &&
     isDenoCompiled()
@@ -189,18 +202,18 @@ async function loadBufferModeTagLibModule(
   // (build/build-wasm.sh), or Emscripten 6.0.2+ silently ignores them (ASSERTIONS=0).
   const moduleConfig: Record<string, unknown> = {};
 
-  if (options?.wasmBinary) {
+  if (options?.wasmModule) {
+    configureInstantiateWasm(moduleConfig, options.wasmModule);
+  } else if (options?.wasmBinary) {
     moduleConfig.wasmBinary = options.wasmBinary;
-  }
-
-  if (options?.wasmUrl) {
+  } else if (options?.wasmUrl) {
     moduleConfig.locateFile = (path: string) => {
       if (path.endsWith(".wasm")) {
         return options.wasmUrl!;
       }
       return path;
     };
-  } else if (!options?.wasmBinary) {
+  } else {
     const wasmUrl = new URL("../../build/taglib-web.wasm", import.meta.url);
     moduleConfig.locateFile = (path: string) =>
       path.endsWith(".wasm") ? wasmUrl.href : path;

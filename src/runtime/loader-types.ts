@@ -18,6 +18,15 @@ export interface LoadTagLibOptions {
   wasmBinary?: ArrayBuffer | Uint8Array;
 
   /**
+   * Precompiled Wasm module (Emscripten backend only).
+   *
+   * For hosts that cannot compile Wasm at runtime — Cloudflare Workers — where
+   * a static `.wasm` import is already a WebAssembly.Module. Takes precedence
+   * over `wasmBinary` and `wasmUrl`; forcing the WASI backend throws.
+   */
+  wasmModule?: WebAssembly.Module;
+
+  /**
    * Optional custom URL or path for the WASM file.
    * This is passed to the locateFile function.
    */

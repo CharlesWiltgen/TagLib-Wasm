@@ -19,6 +19,14 @@ export async function loadUnifiedTagLibModule(
     );
   }
 
+  if (options.forceWasmType === "wasi" && options.wasmModule) {
+    throw new ModuleLoadError(
+      "wasmModule is not supported by the WASI backend: it uses the " +
+        "Emscripten backend only. Omit forceWasmType or use wasmUrl",
+      "wasi",
+    );
+  }
+
   if (options.wasmBinary) {
     const problem = describeNonWasmBinary(options.wasmBinary);
     if (problem) throw new ModuleLoadError(problem, "emscripten");

@@ -924,6 +924,7 @@ Initialize the TagLib WebAssembly module.
 ```typescript
 static async initialize(options?: {
   wasmBinary?: ArrayBuffer | Uint8Array;
+  wasmModule?: WebAssembly.Module;
   wasmUrl?: string;
   forceWasmType?: "wasi" | "emscripten";
   disableOptimizations?: boolean;
@@ -934,6 +935,8 @@ static async initialize(options?: {
 
 - `options` (optional): Configuration for loading the WASM module
   - `wasmBinary`: Pre-loaded WASM binary (for offline usage)
+  - `wasmModule`: Precompiled Wasm module (Emscripten only; for Cloudflare
+    Workers, where runtime compilation is blocked)
   - `wasmUrl`: Custom WASM URL
   - `forceWasmType`: Explicitly select `"wasi"` or `"emscripten"` backend
   - `disableOptimizations`: Disable runtime optimizations
@@ -953,6 +956,10 @@ const offlineTaglib = await TagLib.initialize({ wasmBinary });
 
 // With custom WASM URL
 const cdnTaglib = await TagLib.initialize({ wasmUrl: "/assets/taglib.wasm" });
+
+// Cloudflare Workers: a statically imported module, compiled at upload time
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
+const workersTaglib = await TagLib.initialize({ wasmModule: taglibWasm });
 
 // Force Emscripten backend
 const emscriptenTaglib = await TagLib.initialize({
@@ -2257,17 +2264,20 @@ the Wasm module loads.
 ```typescript
 interface LoadTagLibOptions {
   wasmBinary?: ArrayBuffer | Uint8Array; // pre-loaded Wasm binary
+  wasmModule?: WebAssembly.Module; // precompiled module (Workers)
   wasmUrl?: string; // custom Wasm URL/path
   forceWasmType?: "wasi" | "emscripten"; // force a backend
   disableOptimizations?: boolean; // default false
 }
 ```
 
-`wasmBinary` is Emscripten-only: supplying it selects the Emscripten backend in
-auto mode, and combining it with `forceWasmType: "wasi"` throws — the WASI
-backend loads from a filesystem path or URL, so use `wasmUrl` with it. When a
-`forceWasmType` choice fails to load, initialization throws rather than silently
-serving the other backend.
+`wasmBinary` and `wasmModule` are Emscripten-only: supplying either selects the
+Emscripten backend in auto mode, and combining it with `forceWasmType: "wasi"`
+throws — the WASI backend loads from a filesystem path or URL, so use `wasmUrl`
+with it. `wasmModule` takes precedence over `wasmBinary` and `wasmUrl`; it is
+the path for Cloudflare Workers, where workerd rejects runtime Wasm compilation
+and code generation from strings. When a `forceWasmType` choice fails to load,
+initialization throws rather than silently serving the other backend.
 
 #### TagLibErrorCode
 

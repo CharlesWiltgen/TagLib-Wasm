@@ -75,6 +75,7 @@
         "default": "./dist/index.js"
       }
     },
+    "./taglib-web.wasm": "./dist/taglib-web.wasm",
     "./simple": {
       "browser": {
         "types": "./dist/simple.browser.d.ts",

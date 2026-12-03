@@ -304,9 +304,11 @@ run_preflight_checks() {
 
     # arethetypeswrong (verify type exports)
     print_step "Checking TypeScript type exports..."
-    if ! pnpm exec attw --pack --profile esm-only > /dev/null 2>&1; then
+    # The ./taglib-web.wasm export is an asset, not a JS entry; attw cannot
+    # type it, so it is excluded from entrypoint analysis.
+    if ! pnpm exec attw --pack --profile esm-only --exclude-entrypoints taglib-web.wasm > /dev/null 2>&1; then
         print_error "arethetypeswrong check failed"
-        print_warning "Run 'pnpm exec attw --pack --profile esm-only' to see details"
+        print_warning "Run 'pnpm exec attw --pack --profile esm-only --exclude-entrypoints taglib-web.wasm' to see details"
         exit 1
     fi
     print_success "Type exports check passed"
