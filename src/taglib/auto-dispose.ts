@@ -20,16 +20,22 @@ import type { FileHandle } from "../wasm.ts";
  * binding resets unique_ptrs), so even a double-destroy via the open()-failure
  * path plus a later finalizer run is harmless.
  */
-const registry = new FinalizationRegistry<FileHandle>((handle) => {
-  handle.destroy();
-});
+// Cloudflare Workers (workerd) does not expose FinalizationRegistry. The
+// registry is a best-effort safety net, so its absence is not an error: skip
+// automatic release and keep the explicit dispose() contract.
+const registry: FinalizationRegistry<FileHandle> | undefined =
+  typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry<FileHandle>((handle) => {
+        handle.destroy();
+      })
+    : undefined;
 
 /** @internal Register `handle` for release when `target` becomes garbage. */
 export function registerAutoDispose(target: object, handle: FileHandle): void {
-  registry.register(target, handle, target);
+  registry?.register(target, handle, target);
 }
 
 /** @internal Drop the pending registration for `target` (explicit dispose). */
 export function unregisterAutoDispose(target: object): void {
-  registry.unregister(target);
+  registry?.unregister(target);
 }
