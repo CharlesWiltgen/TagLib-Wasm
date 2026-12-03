@@ -688,8 +688,8 @@ static tl_error_code write_to_path(const char* path,
                                    const uint8_t* tags_msgpack, size_t tags_msgpack_len) {
     try {
         TagLib::PropertyMap propMap;
-        tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
-        if (rc != TL_SUCCESS) return rc;
+        if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
+            rc != TL_SUCCESS) return rc;
 
         TagLib::FileRef ref(path);
         if (ref.isNull() || !ref.tag()) return TL_ERROR_IO_WRITE;
@@ -750,8 +750,8 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
                                      uint8_t** out_buf, size_t* out_size) {
     try {
         TagLib::PropertyMap propMap;
-        tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
-        if (rc != TL_SUCCESS) return rc;
+        if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
+            rc != TL_SUCCESS) return rc;
 
         taglib_wasm::VectorStream stream(reinterpret_cast<const char*>(buf),
                                          static_cast<unsigned int>(len));

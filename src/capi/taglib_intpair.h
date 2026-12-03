@@ -45,8 +45,8 @@ static inline void merge_intpair_properties(TagLib::PropertyMap& propMap) {
         if (totalIt == propMap.end() || totalIt->second.isEmpty()) return;
 
         TagLib::String number = "0";
-        auto numIt = propMap.find(numberKey);
-        if (numIt != propMap.end() && !numIt->second.isEmpty()) {
+        if (auto numIt = propMap.find(numberKey);
+            numIt != propMap.end() && !numIt->second.isEmpty()) {
             number = numIt->second.front();
             // Already a pair — the raw value wins and the separate total is
             // redundant rather than additional.

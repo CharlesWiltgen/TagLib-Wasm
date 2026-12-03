@@ -29,9 +29,9 @@ namespace taglib_wasm {
 
 inline void merge_mp4_rtng_advisory(TagLib::File* file,
                                     TagLib::PropertyMap& props) {
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4) return;
-    auto* tag = static_cast<TagLib::MP4::Tag*>(mp4->tag());
+    auto const* tag = static_cast<TagLib::MP4::Tag*>(mp4->tag());
     if (!tag || !tag->contains("rtng")) return;
     const int v = tag->item("rtng").toByte();
     props["ITUNESADVISORY"] = TagLib::StringList(TagLib::String::number(v));
@@ -42,9 +42,8 @@ inline TagLib::PropertyMap normalize_advisory_write(
     auto it = propMap.find("ITUNESADVISORY");
     if (it == propMap.end()) return propMap;
     TagLib::PropertyMap effective = propMap;
-    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
-        auto* tag = static_cast<TagLib::MP4::Tag*>(mp4->tag());
-        if (tag) {
+    if (auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+        if (auto* tag = static_cast<TagLib::MP4::Tag*>(mp4->tag())) {
             if (it->second.isEmpty()) {
                 tag->removeItem("rtng");
                 // Freeform atoms are keyed by their full name in the item

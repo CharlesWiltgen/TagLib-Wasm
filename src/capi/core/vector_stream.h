@@ -50,8 +50,8 @@ public:
     void writeBlock(const TagLib::ByteVector& data) override {
         if (position_ < 0)
             return;
-        size_t end = static_cast<size_t>(position_) + data.size();
-        if (end > buf_.size())
+        if (size_t end = static_cast<size_t>(position_) + data.size();
+            end > buf_.size())
             buf_.resize(end);
         std::memcpy(buf_.data() + position_, data.data(), data.size());
         position_ += data.size();
@@ -59,9 +59,9 @@ public:
 
     void insert(const TagLib::ByteVector& data,
                 TagLib::offset_t start = 0, size_t replace = 0) override {
-        long long sizeDiff = static_cast<long long>(data.size()) -
-                             static_cast<long long>(replace);
-        if (sizeDiff < 0) {
+        if (long long sizeDiff = static_cast<long long>(data.size()) -
+                                 static_cast<long long>(replace);
+            sizeDiff < 0) {
             removeBlock(start + data.size(),
                         static_cast<size_t>(-sizeDiff));
         } else if (sizeDiff > 0) {
@@ -80,7 +80,7 @@ public:
 
     void removeBlock(TagLib::offset_t start = 0, size_t length = 0) override {
         size_t readPos = static_cast<size_t>(start) + length;
-        size_t writePos = static_cast<size_t>(start);
+        auto writePos = static_cast<size_t>(start);
         if (readPos < buf_.size()) {
             size_t toMove = buf_.size() - readPos;
             std::memmove(buf_.data() + writePos, buf_.data() + readPos, toMove);

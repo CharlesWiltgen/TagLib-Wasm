@@ -69,7 +69,7 @@ inline std::string make_mp4_freeform_atom(const std::string& mean,
 inline std::vector<MP4FreeformEntry> collect_mp4_freeform_entries(
     TagLib::File* file) {
     std::vector<MP4FreeformEntry> entries;
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return entries;
 
     for (const auto& [atom, item] : mp4->tag()->itemMap()) {
@@ -109,7 +109,7 @@ inline std::vector<MP4FreeformEntry> collect_mp4_freeform_entries(
 /** Replace every freeform item with \a entries (empty clears them). */
 inline void apply_mp4_freeform_entries(
     TagLib::File* file, const std::vector<MP4FreeformEntry>& entries) {
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return;
     auto* tag = mp4->tag();
 
@@ -170,7 +170,7 @@ inline void apply_mp4_freeform_entries(
 inline std::vector<MP4FreeformSnapshot> capture_mp4_freeform_items(
     TagLib::File* file) {
     std::vector<MP4FreeformSnapshot> items;
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return items;
     for (const auto& [atom, item] : mp4->tag()->itemMap()) {
         if (is_mp4_freeform_atom(atom.to8Bit(true))) {
@@ -230,7 +230,7 @@ inline void restore_mp4_freeform_items(
     TagLib::File* file,
     const std::vector<MP4FreeformSnapshot>& items,
     const TagLib::PropertyMap& incoming) {
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return;
     auto* tag = mp4->tag();
     for (const auto& snapshot : items) {

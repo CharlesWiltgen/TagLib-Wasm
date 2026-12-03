@@ -166,8 +166,7 @@ static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
                                              bool* out_needs_no_duplicate)
 {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    mpack_tag_t tag = mpack_peek_tag(reader);
-    if (tag.type != mpack_type_map) {
+    if (mpack_tag_t tag = mpack_peek_tag(reader); tag.type != mpack_type_map) {
         mpack_discard(reader);
         return TL_SUCCESS;
     }

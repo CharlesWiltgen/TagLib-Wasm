@@ -46,7 +46,7 @@ inline const char* MP4_FREEFORM_PREFIX = "----:com.apple.iTunes:";
 inline std::vector<std::string> capture_mp4_freeform_names(TagLib::File* file)
 {
     std::vector<std::string> names;
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return names;
 
     const size_t prefix_len = strlen(MP4_FREEFORM_PREFIX);
@@ -72,7 +72,7 @@ inline std::vector<std::pair<std::string, TagLib::StringList>>
 collect_mp4_foreign_items(TagLib::File* file)
 {
     std::vector<std::pair<std::string, TagLib::StringList>> items;
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return items;
 
     const size_t prefix_len = strlen(MP4_FREEFORM_PREFIX);
@@ -174,7 +174,7 @@ inline void apply_mp4_item_removals(TagLib::File* file,
                                     const std::vector<std::string>& removals)
 {
     if (removals.empty()) return;
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return;
     for (const auto& name : removals) {
         // Both channels record exact atom names: `----:mean:name` freeforms
@@ -208,7 +208,7 @@ inline void restore_mp4_freeform_names(TagLib::File* file,
                                        const std::vector<std::string>& names)
 {
     if (names.empty()) return;
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return;
     auto* tag = mp4->tag();
 
@@ -226,9 +226,9 @@ inline void restore_mp4_freeform_names(TagLib::File* file,
         // The round-trip form covers both cases: for an Apple-namespaced atom it
         // is the upper-cased twin, and for a foreign mean it is additionally
         // re-based into Apple's namespace.
-        const TagLib::String exactTwin(mp4_propertymap_roundtrip_name(name),
-                                       TagLib::String::UTF8);
-        if (exactTwin != target && tag->itemMap().contains(exactTwin)) {
+        if (const TagLib::String exactTwin(mp4_propertymap_roundtrip_name(name),
+                                           TagLib::String::UTF8);
+            exactTwin != target && tag->itemMap().contains(exactTwin)) {
             source = exactTwin;
             found = true;
         } else if (!tag->itemMap().contains(target) &&

@@ -14,8 +14,7 @@ namespace {
 //   MPEG-2/2.5 mono:      0x0D (13)
 size_t sideInfoOffset(int mpegVersion, int channelMode) {
     bool isMono = (channelMode == 3); // SingleChannel
-    bool isV1 = (mpegVersion == 0);   // Version1
-    if (isV1) {
+    if (bool isV1 = (mpegVersion == 0); isV1) { // Version1
         return isMono ? 0x15 : 0x24;
     }
     return isMono ? 0x0D : 0x15;
@@ -68,8 +67,7 @@ LameInfo parseLameInfo(const unsigned char* frame, size_t frameLen,
     if (!magicAt(frame + lameMagicOffset, frameLen - lameMagicOffset, "LAME")) return result;
 
     unsigned char methodByte = frame[methodByteOffset];
-    unsigned char vbrMethod = methodByte & 0x0F;
-    switch (vbrMethod) {
+    switch (unsigned char vbrMethod = methodByte & 0x0F; vbrMethod) {
         case 1: case 8: result.mode = BitrateMode::CBR; break;
         case 2: case 9: result.mode = BitrateMode::ABR; break;
         case 3: case 4: case 5: case 6: result.mode = BitrateMode::VBR; break;

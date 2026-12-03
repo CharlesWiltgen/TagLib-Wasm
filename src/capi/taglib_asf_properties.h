@@ -45,7 +45,7 @@ inline void merge_asf_unsupported_properties_into(
 inline void merge_asf_unsupported_properties(
     TagLib::File* file, TagLib::PropertyMap& props)
 {
-    auto* asf = dynamic_cast<TagLib::ASF::File*>(file);
+    auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
     if (!asf) return;
     merge_asf_unsupported_properties_into(
         static_cast<TagLib::ASF::Tag*>(asf->tag()), props);
@@ -73,7 +73,7 @@ inline void apply_asf_properties(
     const TagLib::PropertyMap& incoming,
     const TagLib::PropertyMap& ignored)
 {
-    auto* asf = dynamic_cast<TagLib::ASF::File*>(file);
+    auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
     if (!asf) return;
     auto* tag = static_cast<TagLib::ASF::Tag*>(asf->tag());
     if (!tag) return;
@@ -84,8 +84,9 @@ inline void apply_asf_properties(
         
     for (const auto& name : fileProps.unsupportedData()) {
         if (!tag->contains(name)) continue;
-        const auto it = incoming.find(name);
-        if (it != incoming.end() && !it->second.isEmpty()) continue;
+        if (const auto it = incoming.find(name);
+            it != incoming.end() && !it->second.isEmpty())
+            continue;
         
         tag->removeItem(name);
     }

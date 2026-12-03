@@ -32,10 +32,10 @@ struct Mp4Chapters {
 
 // QuickTime track wins; Nero chpl is the fallback. Empty list => no chapters.
 Mp4Chapters pick_mp4_chapters(TagLib::MP4::File* mp4) {
-    TagLib::MP4::ChapterList qt = mp4->qtChapters();
-    if (!qt.isEmpty()) return {qt, "quicktime"};
-    TagLib::MP4::ChapterList nero = mp4->neroChapters();
-    if (!nero.isEmpty()) return {nero, "nero"};
+    if (TagLib::MP4::ChapterList qt = mp4->qtChapters(); !qt.isEmpty())
+        return {qt, "quicktime"};
+    if (TagLib::MP4::ChapterList nero = mp4->neroChapters(); !nero.isEmpty())
+        return {nero, "nero"};
     return {TagLib::MP4::ChapterList(), ""};
 }
 
@@ -64,8 +64,8 @@ void encode_id3_chapters(mpack_writer_t* writer, TagLib::ID3v2::Tag* tag) {
         if (!chap) continue;
 
         TagLib::String title;
-        auto embedded = chap->embeddedFrameList("TIT2");
-        if (!embedded.isEmpty()) {
+        if (auto embedded = chap->embeddedFrameList("TIT2");
+            !embedded.isEmpty()) {
             auto* tit2 = dynamic_cast<const TagLib::ID3v2::TextIdentificationFrame*>(
                 embedded.front());
             if (tit2) title = tit2->toString();

@@ -53,7 +53,7 @@ ExtendedAudioInfo get_extended_audio_info(
     ExtendedAudioInfo info = {0, "", "", false, 0, 0, false, 0, nullptr, 0.0, false};
 
     if (auto* f = dynamic_cast<TagLib::MPEG::File*>(file)) {
-        auto* props = f->audioProperties();
+        auto const* props = f->audioProperties();
         if (props) {
             info.mpegVersion = props->version() == TagLib::MPEG::Header::Version1 ? 1 : 2;
             info.mpegLayer = props->layer();
@@ -87,18 +87,17 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::FLAC::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) info.bitsPerSample = props->bitsPerSample();
+    if (auto const* f = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        if (auto const* props = f->audioProperties())
+            info.bitsPerSample = props->bitsPerSample();
         info.codec = "FLAC";
         info.container = "FLAC";
         info.isLossless = true;
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::MP4::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) {
+    if (auto const* f = dynamic_cast<TagLib::MP4::File*>(file)) {
+        if (auto const* props = f->audioProperties()) {
             info.bitsPerSample = props->bitsPerSample();
             info.isEncrypted = props->isEncrypted();
             // TagLib 2.3.2 detects AC-3/E-AC-3/FLAC/DTS/Opus sample entries in
@@ -143,8 +142,8 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
-        if (auto* props = f->audioProperties()) {
+    if (auto const* f = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
+        if (auto const* props = f->audioProperties()) {
             // TagLib returns the raw Q7.8 fixed-point value; dB = raw / 256.0.
             info.outputGainDb = static_cast<double>(props->outputGain()) / 256.0;
             info.outputGainValid = true;
@@ -154,9 +153,10 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::Ogg::FLAC::File*>(file)) {
-        auto* props = dynamic_cast<TagLib::FLAC::Properties*>(f->audioProperties());
-        if (props) info.bitsPerSample = props->bitsPerSample();
+    if (auto const* f = dynamic_cast<TagLib::Ogg::FLAC::File*>(file)) {
+        if (auto const* props =
+                dynamic_cast<TagLib::FLAC::Properties*>(f->audioProperties()))
+            info.bitsPerSample = props->bitsPerSample();
         info.codec = "FLAC";
         info.container = "OGG";
         info.isLossless = true;
@@ -169,7 +169,7 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+    if (auto const* f = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
         auto* props = f->audioProperties();
         if (props) info.bitsPerSample = props->bitsPerSample();
         // Three-way codec mapping and the lossless flag that follows it, exactly
@@ -178,7 +178,7 @@ ExtendedAudioInfo get_extended_audio_info(
         // isLossless rule treats PCM and IEEEFloat as lossless, "WAV" as lossy).
         // Keep both backends in sync (taglib-e2cg).
         unsigned int format = 0;
-        if (auto* wavProps =
+        if (auto const* wavProps =
                 dynamic_cast<TagLib::RIFF::WAV::Properties*>(props)) {
             format = wavProps->format();
         }
@@ -196,7 +196,7 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
+    if (auto const* f = dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
         auto* props = f->audioProperties();
         if (props) info.bitsPerSample = props->bitsPerSample();
         info.container = "AIFF";
@@ -206,10 +206,10 @@ ExtendedAudioInfo get_extended_audio_info(
         // AIFF-C codec this layer cannot name. Twin of build/taglib_embind.cpp
         // codec() - keep both in sync (taglib-e2cg).
         std::string type;
-        if (auto* aiffProps =
+        if (auto const* aiffProps =
                 dynamic_cast<TagLib::RIFF::AIFF::Properties*>(props)) {
-            const TagLib::ByteVector typeBytes = aiffProps->compressionType();
-            if (!typeBytes.isEmpty()) {
+            if (const TagLib::ByteVector typeBytes = aiffProps->compressionType();
+                !typeBytes.isEmpty()) {
                 type.assign(typeBytes.data(), typeBytes.size());
             }
             for (char& c : type) {
@@ -233,9 +233,8 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::ASF::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) {
+    if (auto const* f = dynamic_cast<TagLib::ASF::File*>(file)) {
+        if (auto const* props = f->audioProperties()) {
             info.bitsPerSample = props->bitsPerSample();
             info.isEncrypted = props->isEncrypted();
             if (props->codec() == TagLib::ASF::Properties::WMA9Lossless) {
@@ -249,9 +248,8 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::APE::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) {
+    if (auto const* f = dynamic_cast<TagLib::APE::File*>(file)) {
+        if (auto const* props = f->audioProperties()) {
             info.bitsPerSample = props->bitsPerSample();
             info.version = props->version();
         }
@@ -261,27 +259,26 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::DSF::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) info.bitsPerSample = props->bitsPerSample();
+    if (auto const* f = dynamic_cast<TagLib::DSF::File*>(file)) {
+        if (auto const* props = f->audioProperties())
+            info.bitsPerSample = props->bitsPerSample();
         info.codec = "DSD";
         info.container = "DSF";
         info.isLossless = true;
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) info.bitsPerSample = props->bitsPerSample();
+    if (auto const* f = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        if (auto const* props = f->audioProperties())
+            info.bitsPerSample = props->bitsPerSample();
         info.codec = "DSD";
         info.container = "DSDIFF";
         info.isLossless = true;
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::WavPack::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) {
+    if (auto const* f = dynamic_cast<TagLib::WavPack::File*>(file)) {
+        if (auto const* props = f->audioProperties()) {
             info.bitsPerSample = props->bitsPerSample();
             info.isLossless = props->isLossless();
             info.version = props->version();
@@ -291,17 +288,16 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::MPC::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) info.version = props->mpcVersion();
+    if (auto const* f = dynamic_cast<TagLib::MPC::File*>(file)) {
+        if (auto const* props = f->audioProperties())
+            info.version = props->mpcVersion();
         info.codec = "MPC";
         info.container = "MPC";
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) {
+    if (auto const* f = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+        if (auto const* props = f->audioProperties()) {
             info.bitsPerSample = props->bitsPerSample();
             info.version = props->ttaVersion();
         }
@@ -311,9 +307,8 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::Shorten::File*>(file)) {
-        auto* props = f->audioProperties();
-        if (props) {
+    if (auto const* f = dynamic_cast<TagLib::Shorten::File*>(file)) {
+        if (auto const* props = f->audioProperties()) {
             info.bitsPerSample = props->bitsPerSample();
             info.version = props->shortenVersion();
         }
@@ -347,9 +342,9 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::Matroska::File*>(file)) {
-        auto* props = dynamic_cast<TagLib::Matroska::Properties*>(f->audioProperties());
-        if (props) {
+    if (auto const* f = dynamic_cast<TagLib::Matroska::File*>(file)) {
+        if (auto const* props =
+                dynamic_cast<TagLib::Matroska::Properties*>(f->audioProperties())) {
             info.bitsPerSample = props->bitsPerSample();
             TagLib::String cn = props->codecName();
             if (!cn.isEmpty()) {

@@ -110,7 +110,7 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg) {
 
     // ID3v1 -> ID3v2, the destructive half. Every string field keeps
     // Tag::duplicate's exact "only if the target is empty" semantics.
-    if (TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag()) {
+    if (TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag()) {
         if (v2->title().isEmpty()) v2->setTitle(v1->title());
         if (v2->artist().isEmpty()) v2->setArtist(v1->artist());
         if (v2->album().isEmpty()) v2->setAlbum(v1->album());
@@ -156,13 +156,14 @@ inline void merge_id3v1_only_properties(TagLib::File* file,
                                         TagLib::PropertyMap& props) {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return;
-    TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag();
+    TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
     if (!v1 || v1->isEmpty()) return;
 
     auto fill = [&props](const char* key, const TagLib::String& value) {
         if (value.isEmpty()) return;
-        auto it = props.find(key);
-        if (it != props.end() && !it->second.isEmpty()) return;
+        if (auto it = props.find(key);
+            it != props.end() && !it->second.isEmpty())
+            return;
         props[key] = TagLib::StringList(value);
     };
 
@@ -197,7 +198,7 @@ inline void merge_id3v1_only_properties(TagLib::File* file,
 inline bool id3v2_bare_comment(TagLib::ID3v2::Tag* tag, TagLib::String* text) {
     if (!tag) return false;
     for (const auto& frame : tag->frameList("COMM")) {
-        auto* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
+        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
         if (!comm || !comm->description().isEmpty()) continue;
         if (text) *text = comm->toString();
         return true;
@@ -209,7 +210,7 @@ inline bool id3v2_bare_comment(TagLib::ID3v2::Tag* tag, TagLib::String* text) {
 inline bool id3v2_has_described_comment(TagLib::ID3v2::Tag* tag) {
     if (!tag) return false;
     for (const auto& frame : tag->frameList("COMM")) {
-        auto* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
+        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
         if (comm && !comm->description().isEmpty()) return true;
     }
     return false;
@@ -237,7 +238,7 @@ inline Id3v2CommentGuard capture_id3v2_comment_guard(TagLib::File* file) {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return guard;
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
-    TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag();
+    TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
     if (!v2 || !v1) return guard;
     // Only when a described frame exists, no bare frame does, and ID3v1 has a
     // comment to have been merged in the first place.

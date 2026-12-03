@@ -20,12 +20,12 @@ bool is_bwf_file(TagLib::File* file) {
 }
 
 bool get_bext(TagLib::File* file, TagLib::ByteVector* out) {
-    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+    if (auto const* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
         if (!wav->hasBEXTData()) return false;
         *out = wav->BEXTData();
         return true;
     }
-    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+    if (auto const* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
         if (!flac->hasBEXTData()) return false;
         *out = flac->BEXTData();
         return true;
@@ -34,12 +34,12 @@ bool get_bext(TagLib::File* file, TagLib::ByteVector* out) {
 }
 
 bool get_ixml(TagLib::File* file, TagLib::String* out) {
-    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+    if (auto const* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
         if (!wav->hasiXMLData()) return false;
         *out = wav->iXMLData();
         return true;
     }
-    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+    if (auto const* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
         if (!flac->hasiXMLData()) return false;
         *out = flac->iXMLData();
         return true;
@@ -84,8 +84,7 @@ uint32_t count_bwf_keys(TagLib::File* file) {
 
 void encode_bwf(mpack_writer_t* writer, TagLib::File* file) {
     if (!is_bwf_file(file)) return;
-    TagLib::ByteVector bv;
-    if (get_bext(file, &bv)) {
+    if (TagLib::ByteVector bv; get_bext(file, &bv)) {
         mpack_write_cstr(writer, "bextData");
         mpack_write_bin(writer, bv.data(), static_cast<uint32_t>(bv.size()));
     }

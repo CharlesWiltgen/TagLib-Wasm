@@ -55,10 +55,10 @@ inline std::string mp4_item_value_string(const TagLib::MP4::Item& item) {
 /** Raw (non-freeform) items for the read snapshot, keyed by exact atom name. */
 inline std::vector<MP4ItemValue> collect_mp4_item_values(TagLib::File* file) {
     std::vector<MP4ItemValue> items;
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return items;
 
-    auto* factory = TagLib::MP4::ItemFactory::instance();
+    auto const* factory = TagLib::MP4::ItemFactory::instance();
     for (const auto& [atom, item] : mp4->tag()->itemMap()) {
         const std::string name = atom.to8Bit(true);
         if (name.compare(0, 5, "----:") == 0) continue;  // typed channel owns these
@@ -110,10 +110,10 @@ public:
 inline void apply_mp4_item_values(
     TagLib::File* file, const std::vector<MP4ItemValue>& values,
     TagLib::PropertyMap* propMap) {
-    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return;
 
-    auto* factory = TagLib::MP4::ItemFactory::instance();
+    auto const* factory = TagLib::MP4::ItemFactory::instance();
     static const MP4ItemTypeProbe probe;
     for (const auto& entry : values) {
         TagLib::String atom(entry.name, TagLib::String::UTF8);

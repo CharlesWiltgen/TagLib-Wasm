@@ -39,7 +39,7 @@ class ASFMultiValueRotationGuard {
 public:
     explicit ASFMultiValueRotationGuard(TagLib::File* file) : m_file(file)
     {
-        auto* asf = dynamic_cast<TagLib::ASF::File*>(file);
+        auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
         if (!asf) return;
         auto* tag = static_cast<TagLib::ASF::Tag*>(asf->tag());
         if (!tag) return;
@@ -58,7 +58,7 @@ public:
 
     ~ASFMultiValueRotationGuard()
     {
-        auto* asf = dynamic_cast<TagLib::ASF::File*>(m_file);
+        auto const* asf = dynamic_cast<TagLib::ASF::File*>(m_file);
         if (!asf) return;
         auto* tag = static_cast<TagLib::ASF::Tag*>(asf->tag());
         if (!tag) return;

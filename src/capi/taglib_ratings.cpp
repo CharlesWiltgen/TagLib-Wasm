@@ -35,11 +35,11 @@ static uint32_t collect_ratings(TagLib::File* file,
 
     if (auto* f = dynamic_cast<TagLib::MPEG::File*>(file)) {
         if (f->hasID3v2Tag()) {
-            TagLib::ID3v2::Tag* tag = f->ID3v2Tag();
+            TagLib::ID3v2::Tag const* tag = f->ID3v2Tag();
             const auto& frames = tag->frameList("POPM");
             for (const auto& frame : frames) {
                 if (count >= max_entries) break;
-                auto* popm =
+                auto const* popm =
                     dynamic_cast<TagLib::ID3v2::PopularimeterFrame*>(frame);
                 if (!popm) continue;
                 entries[count].rating = popm->rating() / 255.0;
@@ -54,13 +54,13 @@ static uint32_t collect_ratings(TagLib::File* file,
     }
 
     // FLAC, OGG Vorbis, Opus all use XiphComment RATING field
-    TagLib::Ogg::XiphComment* xiph = nullptr;
+    TagLib::Ogg::XiphComment const* xiph = nullptr;
 
     if (auto* f = dynamic_cast<TagLib::FLAC::File*>(file)) {
         xiph = f->xiphComment();
-    } else if (auto* f = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
+    } else if (auto const* f = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
         xiph = f->tag();
-    } else if (auto* f = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
+    } else if (auto const* f = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
         xiph = f->tag();
     }
 
@@ -81,9 +81,9 @@ static uint32_t collect_ratings(TagLib::File* file,
         return count;
     }
 
-    if (auto* f = dynamic_cast<TagLib::MP4::File*>(file)) {
-        TagLib::MP4::Tag* tag = f->tag();
-        if (tag && tag->contains("----:com.apple.iTunes:RATING")) {
+    if (auto const* f = dynamic_cast<TagLib::MP4::File*>(file)) {
+        if (TagLib::MP4::Tag const* tag = f->tag();
+            tag && tag->contains("----:com.apple.iTunes:RATING")) {
             TagLib::MP4::Item item = tag->item("----:com.apple.iTunes:RATING");
             if (item.isValid() && count < max_entries) {
                 double r = 0.0;
@@ -166,9 +166,9 @@ static void apply_ratings_to_file(TagLib::File* file,
     TagLib::Ogg::XiphComment* xiph = nullptr;
     if (auto* f = dynamic_cast<TagLib::FLAC::File*>(file)) {
         xiph = f->xiphComment(true);
-    } else if (auto* f = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
+    } else if (auto const* f = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
         xiph = f->tag();
-    } else if (auto* f = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
+    } else if (auto const* f = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
         xiph = f->tag();
     }
 
@@ -183,7 +183,7 @@ static void apply_ratings_to_file(TagLib::File* file,
         return;
     }
 
-    if (auto* f = dynamic_cast<TagLib::MP4::File*>(file)) {
+    if (auto const* f = dynamic_cast<TagLib::MP4::File*>(file)) {
         TagLib::MP4::Tag* tag = f->tag();
         if (!tag) return;
         tag->removeItem("----:com.apple.iTunes:RATING");
@@ -226,8 +226,8 @@ tl_error_code apply_ratings_from_msgpack(
 
         if (strcmp(key, "ratings") == 0) {
             found = true;
-            mpack_tag_t tag = mpack_peek_tag(&reader);
-            if (tag.type != mpack_type_array) {
+            if (mpack_tag_t tag = mpack_peek_tag(&reader);
+                tag.type != mpack_type_array) {
                 mpack_discard(&reader);
                 continue;
             }

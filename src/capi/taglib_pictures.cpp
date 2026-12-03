@@ -75,8 +75,7 @@ void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
 
         // mimeType
         mpack_write_cstr(writer, "mimeType");
-        auto mimeIt = pic.find("mimeType");
-        if (mimeIt != pic.end()) {
+        if (auto mimeIt = pic.find("mimeType"); mimeIt != pic.end()) {
             std::string mime = mimeIt->second.toString().to8Bit(true);
             mpack_write_str(writer, mime.c_str(),
                             static_cast<uint32_t>(mime.size()));
@@ -86,8 +85,7 @@ void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
 
         // data
         mpack_write_cstr(writer, "data");
-        auto dataIt = pic.find("data");
-        if (dataIt != pic.end()) {
+        if (auto dataIt = pic.find("data"); dataIt != pic.end()) {
             TagLib::ByteVector bv = dataIt->second.toByteVector();
             mpack_write_bin(writer, bv.data(),
                             static_cast<uint32_t>(bv.size()));
@@ -97,8 +95,7 @@ void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
 
         // type
         mpack_write_cstr(writer, "type");
-        auto typeIt = pic.find("pictureType");
-        if (typeIt != pic.end()) {
+        if (auto typeIt = pic.find("pictureType"); typeIt != pic.end()) {
             mpack_write_uint(writer, picture_type_to_int(
                 typeIt->second.toString()));
         } else if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
@@ -115,8 +112,7 @@ void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
 
         // description
         mpack_write_cstr(writer, "description");
-        auto descIt = pic.find("description");
-        if (descIt != pic.end()) {
+        if (auto descIt = pic.find("description"); descIt != pic.end()) {
             std::string desc = descIt->second.toString().to8Bit(true);
             mpack_write_str(writer, desc.c_str(),
                             static_cast<uint32_t>(desc.size()));
@@ -158,8 +154,8 @@ tl_error_code apply_pictures_from_msgpack(
 
         if (strcmp(key, "pictures") == 0) {
             found = true;
-            mpack_tag_t tag = mpack_peek_tag(&reader);
-            if (tag.type != mpack_type_array) {
+            if (mpack_tag_t tag = mpack_peek_tag(&reader);
+                tag.type != mpack_type_array) {
                 mpack_discard(&reader);
                 continue;
             }
@@ -190,8 +186,7 @@ tl_error_code apply_pictures_from_msgpack(
 
                     if (strcmp(fkey, "mimeType") == 0) {
                         uint32_t vlen = mpack_expect_str(&reader);
-                        char vbuf[256];
-                        if (vlen < sizeof(vbuf)) {
+                        if (char vbuf[256]; vlen < sizeof(vbuf)) {
                             mpack_read_bytes(&reader, vbuf, vlen);
                             vbuf[vlen] = '\0';
                             mimeType = TagLib::String(std::string(vbuf, vlen), TagLib::String::UTF8);
@@ -200,8 +195,7 @@ tl_error_code apply_pictures_from_msgpack(
                         }
                         mpack_done_str(&reader);
                     } else if (strcmp(fkey, "data") == 0) {
-                        uint32_t blen = mpack_expect_bin(&reader);
-                        if (blen > 0) {
+                        if (uint32_t blen = mpack_expect_bin(&reader); blen > 0) {
                             char* buf = static_cast<char*>(malloc(blen));
                             if (!buf) {
                                 mpack_reader_destroy(&reader);
@@ -216,8 +210,7 @@ tl_error_code apply_pictures_from_msgpack(
                         picType = static_cast<uint32_t>(mpack_expect_u64(&reader));
                     } else if (strcmp(fkey, "description") == 0) {
                         uint32_t vlen = mpack_expect_str(&reader);
-                        char vbuf[1024];
-                        if (vlen < sizeof(vbuf)) {
+                        if (char vbuf[1024]; vlen < sizeof(vbuf)) {
                             mpack_read_bytes(&reader, vbuf, vlen);
                             vbuf[vlen] = '\0';
                             description = TagLib::String(std::string(vbuf, vlen), TagLib::String::UTF8);
