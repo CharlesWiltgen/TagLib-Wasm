@@ -23,6 +23,9 @@ export * from "./chapters.ts";
 // BWF (Broadcast Wave) types — bext / iXML
 export * from "./bwf.ts";
 
+// Save-time tag controls
+export type { Id3v1SaveMode, SaveOptions } from "./save-options.ts";
+
 // Configuration types
 export * from "./config.ts";
 

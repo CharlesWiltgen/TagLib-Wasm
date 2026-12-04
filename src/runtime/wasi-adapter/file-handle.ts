@@ -8,7 +8,7 @@ import type {
   RawPicture,
 } from "../../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
-import type { AudioProperties } from "../../types.ts";
+import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "../wasmer-sdk-loader/types.ts";
 import { WasmerExecutionError } from "../wasmer-sdk-loader/types.ts";
 import {
@@ -57,9 +57,9 @@ export class WasiFileHandle implements FileHandle {
     return isValid(this.state);
   }
 
-  save(): boolean {
+  save(options?: SaveOptions): boolean {
     this.checkNotDestroyed();
-    return save(this.state);
+    return save(this.state, options);
   }
 
   getBuffer(): Uint8Array {

@@ -715,7 +715,13 @@ public:
         taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
     }
 
-    bool save() {
+    bool save() { return save_with_id3_options(4, 0, false); }
+
+    bool saveWithId3Options(int version, int id3v1Mode) {
+        return save_with_id3_options(version, id3v1Mode, true);
+    }
+
+    bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
         if (!fileRef) return false;
         bool saved = false;
         {
@@ -728,7 +734,48 @@ public:
             taglib_wasm::ASFMultiValueRotationGuard asfGuard(fileRef->file());
             auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
             if (!mpegFile) {
+                // Save options are MP3-only; every other format keeps its path.
                 saved = fileRef->save();
+            } else if (explicitOptions) {
+                const auto id3Version = version == 3 ? TagLib::ID3v2::v3
+                                                     : TagLib::ID3v2::v4;
+                switch (id3v1Mode) {
+                    case 2:  // remove: strip ID3v1, then write ID3v2 only
+                        mpegFile->strip(TagLib::MPEG::File::ID3v1);
+                        saved = mpegFile->save(
+                            TagLib::MPEG::File::ID3v2,
+                            TagLib::File::StripNone, id3Version,
+                            TagLib::File::DoNotDuplicate);
+                        break;
+                    case 1:  // keep: write ID3v2 only, leave ID3v1/APE alone
+                        saved = mpegFile->save(
+                            TagLib::MPEG::File::ID3v2,
+                            TagLib::File::StripNone, id3Version,
+                            TagLib::File::DoNotDuplicate);
+                        break;
+                    case 0:
+                    default:  // write: sync ID3v1 from ID3v2
+                        if (!rawMappedFrameIds.empty()) {  // taglib-b67
+                            saved = mpegFile->save(
+                                TagLib::MPEG::File::AllTags,
+                                TagLib::File::StripOthers, id3Version,
+                                TagLib::File::DoNotDuplicate);
+                        } else if (taglib_wasm::id3_duplicate_would_destroy(
+                                       mpegFile)) {
+                            // taglib-9m0w: run the sync losslessly.
+                            taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
+                            saved = mpegFile->save(
+                                TagLib::MPEG::File::AllTags,
+                                TagLib::File::StripOthers, id3Version,
+                                TagLib::File::DoNotDuplicate);
+                        } else {
+                            saved = mpegFile->save(
+                                TagLib::MPEG::File::AllTags,
+                                TagLib::File::StripOthers, id3Version,
+                                TagLib::File::Duplicate);
+                        }
+                        break;
+                }
             } else {
                 // Two separate reasons to suppress MPEG::File's default
                 // Duplicate sync, handled in this order because they are not
@@ -1986,6 +2033,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
+        .function("saveWithId3Options", &FileHandle::saveWithId3Options)
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setProperties", &FileHandle::setProperties)

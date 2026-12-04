@@ -650,6 +650,67 @@ read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
     return entries;
 }
 
+/*! MP3 save controls carried as `_id3v2Version` / `_id3v1Mode` pseudo-tags. */
+struct Id3SaveOptions {
+    int version = 4;     // 3 or 4
+    int id3v1_mode = 0;  // 0=write, 1=keep, 2=remove, 3=none
+    bool explicit_version = false;
+    bool explicit_id3v1 = false;
+
+    bool explicit_any() const { return explicit_version || explicit_id3v1; }
+};
+
+/*! Read the MP3 save directives; absent keys keep the historical defaults. */
+static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
+    Id3SaveOptions opts;
+    mpack_reader_t reader;
+    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    uint32_t map_count = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) {
+        mpack_reader_destroy(&reader);
+        return opts;
+    }
+    for (uint32_t i = 0; i < map_count; i++) {
+        uint32_t klen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        char key[64];
+        if (klen >= sizeof(key)) {
+            mpack_skip_bytes(&reader, klen);
+            mpack_done_str(&reader);
+            mpack_discard(&reader);
+            continue;
+        }
+        mpack_read_bytes(&reader, key, klen);
+        mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        key[klen] = '\0';
+
+        const bool is_version = strcmp(key, "_id3v2Version") == 0;
+        const bool is_mode = strcmp(key, "_id3v1Mode") == 0;
+        mpack_tag_t tag = mpack_peek_tag(&reader);
+        const bool numeric =
+            tag.type == mpack_type_uint || tag.type == mpack_type_int;
+        if ((is_version || is_mode) && numeric) {
+            int64_t value = tag.type == mpack_type_uint
+                                ? static_cast<int64_t>(mpack_expect_u64(&reader))
+                                : mpack_expect_i64(&reader);
+            if (is_version) {
+                if (value == 3 || value == 4) {
+                    opts.version = static_cast<int>(value);
+                    opts.explicit_version = true;
+                }
+            } else if (value >= 0 && value <= 2) {
+                opts.id3v1_mode = static_cast<int>(value);
+                opts.explicit_id3v1 = true;
+            }
+        } else {
+            mpack_discard(&reader);
+        }
+    }
+    mpack_reader_destroy(&reader);
+    return opts;
+}
+
 /*!
  * Save `file`, keeping MPEG's ID3v1<->ID3v2 sync from destroying tag data.
  *
@@ -665,13 +726,46 @@ read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
  *    then suppress TagLib's. Skipping it outright would be wrong here — the sync
  *    still has a job in both directions.
  */
-static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written) {
+static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written,
+                                const Id3SaveOptions& opts) {
     // ASF multi-value attributes are rotated by TagLib's render+parse
     // (ECDO/MLO split); right-rotate before render, restore after save
     // (taglib-ilrg). Inert for every other format.
     taglib_wasm::ASFMultiValueRotationGuard asfGuard(file);
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return file->save();
+    if (!mpeg) return file->save();  // save options are MP3-only
+
+    if (opts.explicit_any()) {
+        const auto version = opts.version == 3 ? TagLib::ID3v2::v3
+                                               : TagLib::ID3v2::v4;
+        switch (opts.id3v1_mode) {
+            case 2:  // remove: strip ID3v1, then write ID3v2 only
+                mpeg->strip(TagLib::MPEG::File::ID3v1);
+                return mpeg->save(TagLib::MPEG::File::ID3v2,
+                                  TagLib::File::StripNone, version,
+                                  TagLib::File::DoNotDuplicate);
+            case 1:  // keep: write ID3v2 only, leaving ID3v1/APE untouched
+                return mpeg->save(TagLib::MPEG::File::ID3v2,
+                                  TagLib::File::StripNone, version,
+                                  TagLib::File::DoNotDuplicate);
+            case 0:
+            default:  // write: sync ID3v1 from ID3v2 (default behavior)
+                if (raw_frames_written) {
+                    return mpeg->save(TagLib::MPEG::File::AllTags,
+                                      TagLib::File::StripOthers, version,
+                                      TagLib::File::DoNotDuplicate);
+                }
+                if (taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+                    taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
+                    return mpeg->save(TagLib::MPEG::File::AllTags,
+                                      TagLib::File::StripOthers, version,
+                                      TagLib::File::DoNotDuplicate);
+                }
+                return mpeg->save(TagLib::MPEG::File::AllTags,
+                                  TagLib::File::StripOthers, version,
+                                  TagLib::File::Duplicate);
+        }
+    }
 
     bool skip_taglib_duplicate = raw_frames_written;
     if (!skip_taglib_duplicate && taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
@@ -736,7 +830,9 @@ static tl_error_code write_to_path(const char* path,
         apply_id3v2_frames_from_msgpack(ref.file(), tags_msgpack,
                                          tags_msgpack_len, &needs_no_duplicate);
 
-        if (!save_preserving_id3(ref.file(), needs_no_duplicate)) {
+        const Id3SaveOptions id3_options =
+            read_id3_save_options(tags_msgpack, tags_msgpack_len);
+        if (!save_preserving_id3(ref.file(), needs_no_duplicate, id3_options)) {
             return TL_ERROR_IO_WRITE;
         }
         return TL_SUCCESS;
@@ -807,7 +903,10 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         apply_id3v2_frames_from_msgpack(f, tags_msgpack, tags_msgpack_len,
                                          &needs_no_duplicate);
 
-        if (!save_preserving_id3(f, needs_no_duplicate)) return TL_ERROR_IO_WRITE;
+        const Id3SaveOptions id3_options =
+            read_id3_save_options(tags_msgpack, tags_msgpack_len);
+        if (!save_preserving_id3(f, needs_no_duplicate, id3_options))
+            return TL_ERROR_IO_WRITE;
 
         *out_size = stream.bufSize();
         *out_buf = (uint8_t*)malloc(stream.bufSize());

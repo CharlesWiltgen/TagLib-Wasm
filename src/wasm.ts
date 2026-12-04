@@ -3,6 +3,7 @@
  */
 
 import type { RawMP4FreeformItem } from "./types/tags.ts";
+import type { SaveOptions } from "./types/save-options.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -95,7 +96,7 @@ export interface FileHandle {
   loadFromBuffer(data: Uint8Array): boolean;
   loadFromPath?(path: string): boolean;
   isValid(): boolean;
-  save(): boolean;
+  save(options?: SaveOptions): boolean;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: Record<string, string[]>): void;

@@ -38,6 +38,7 @@ export type {
   AudioFile,
   TypedAudioFile,
 } from "./taglib/audio-file-interface.ts";
+export type { Id3v1SaveMode, SaveOptions } from "./types/save-options.ts";
 export { AudioFileImpl, createTagLib, TagLib } from "./taglib.ts";
 export type { MutableTag } from "./taglib.ts";
 export { isNamedAudioInput } from "./types/audio-formats.ts";

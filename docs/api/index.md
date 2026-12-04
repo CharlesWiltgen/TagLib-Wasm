@@ -1889,10 +1889,21 @@ file.getProperty("appleGaplessInfo"); // string[] | undefined
 Save changes back to the in-memory buffer.
 
 ```typescript
-save(): boolean
+save(options?: SaveOptions): boolean
 ```
 
 Returns `true` if successful, `false` otherwise.
+
+`SaveOptions` is MP3/ID3-only and is ignored for other formats:
+
+- `id3v2Version?: 3 | 4` — version written for MP3 files (default `4`). v2.3
+  output is TagLib's documented lossy downgrade: TDRC becomes TYER+TDAT+TIME,
+  TDOR becomes TORY, TIPL/TMCL become IPLS, v2.4-only frames are dropped, and
+  UTF-8 text is coerced to UTF-16.
+- `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) syncs ID3v1 from
+  ID3v2; `"keep"` writes only ID3v2, leaving the on-disk ID3v1 block untouched;
+  `"remove"` deletes the ID3v1 block. The values are exported as the
+  `Id3v1SaveMode` type.
 
 **Note**: This modifies the in-memory representation only. To persist changes,
 you need to write the buffer to disk or use `saveToFile()`.
@@ -1902,13 +1913,15 @@ you need to write the buffer to disk or use `saveToFile()`.
 Save the modified audio file directly to disk.
 
 ```typescript
-saveToFile(path?: string): Promise<void>
+saveToFile(path?: string, options?: SaveOptions): Promise<void>
 ```
 
 ##### Parameters
 
 - `path` (optional): File path where the audio file will be saved. If not
   provided, saves to the original file path (if available).
+- `options` (optional): MP3/ID3 save controls — see `SaveOptions` under
+  `save()`; ignored for other formats.
 
 **Smart Save for Partial Loading**: When the file was opened with partial
 loading enabled, `saveToFile()` automatically loads the complete file before

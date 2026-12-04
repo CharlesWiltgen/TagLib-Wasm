@@ -30,6 +30,7 @@ import { getNodeFsSync } from "../utils/node-fs.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { isDeno } from "../runtime/detector.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
+import type { SaveOptions } from "../types/save-options.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
 import {
   type MediaChecksum,
@@ -98,7 +99,7 @@ export class AudioFileImpl extends BaseAudioFileImpl implements AudioFile {
     this.partiallyLoadedAtConstruction = isPartiallyLoaded;
   }
 
-  save(): boolean {
+  save(options?: SaveOptions): boolean {
     if (this.isPartiallyLoaded && this.originalSource) {
       throw new FileOperationError(
         "save",
@@ -110,7 +111,7 @@ export class AudioFileImpl extends BaseAudioFileImpl implements AudioFile {
     // taglib-a6c: drop the path-mode cache — save() rewrites the file on
     // disk, so a pre-save snapshot would be served as stale post-save data
     this.pathModeBuffer = null;
-    return this.handle.save();
+    return this.handle.save(options);
   }
 
   getFileBuffer(): Uint8Array {
@@ -167,7 +168,7 @@ export class AudioFileImpl extends BaseAudioFileImpl implements AudioFile {
     );
   }
 
-  async saveToFile(path?: string): Promise<void> {
+  async saveToFile(path?: string, options?: SaveOptions): Promise<void> {
     const targetPath = path ?? this.sourcePath;
     if (!targetPath) {
       throw new FileOperationError(
@@ -186,6 +187,7 @@ export class AudioFileImpl extends BaseAudioFileImpl implements AudioFile {
         targetPath,
         false,
         this.partialDeletedPropertyKeys(),
+        options,
       );
       this.isPartiallyLoaded = false;
       this.originalSource = undefined;
@@ -208,9 +210,11 @@ export class AudioFileImpl extends BaseAudioFileImpl implements AudioFile {
         this.sourcePath,
         targetPath,
         true,
+        undefined,
+        options,
       );
     } else {
-      if (!this.save()) {
+      if (!this.save(options)) {
         throw new FileOperationError(
           "save",
           "Failed to save changes to in-memory buffer",

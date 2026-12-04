@@ -7,6 +7,10 @@
  */
 
 import type { WasiModule } from "../wasmer-sdk-loader/types.ts";
+import {
+  id3SaveDirectives,
+  type SaveOptions,
+} from "../../types/save-options.ts";
 import { decodeTagData } from "../../msgpack/decoder.ts";
 import { clearMP4FreeformDirty, clearMp4ItemValues } from "./mp4-items.ts";
 import { preserveEmptyValues } from "./tag-keys.ts";
@@ -49,15 +53,19 @@ export function isValid(state: HandleState): boolean {
 
 /** Write the snapshot back; path mode writes in place, buffer mode returns
  * the new bytes (stored back into state.fileData on success). */
-export function save(state: HandleState): boolean {
+export function save(state: HandleState, options?: SaveOptions): boolean {
   if (!state.tagData) return false;
 
+  // Save options are one-shot write directives: ride a copy so they cannot
+  // leak into the next save. No set fields means the historical save path.
+  const directives = options ? id3SaveDirectives(options) : {};
+  const tagData =
+    Object.keys(directives).length > 0
+      ? { ...state.tagData, ...directives }
+      : state.tagData;
+
   if (state.filePath) {
-    const ok = wasmIo.writeTagsToWasmPath(
-      state.wasi,
-      state.filePath,
-      state.tagData,
-    );
+    const ok = wasmIo.writeTagsToWasmPath(state.wasi, state.filePath, tagData);
     if (ok) {
       state.tagData = clearMP4FreeformDirty(clearMp4ItemValues(state.tagData));
     }
@@ -65,11 +73,7 @@ export function save(state: HandleState): boolean {
   }
 
   if (!state.fileData) return false;
-  const result = wasmIo.writeTagsToWasm(
-    state.wasi,
-    state.fileData,
-    state.tagData,
-  );
+  const result = wasmIo.writeTagsToWasm(state.wasi, state.fileData, tagData);
   if (result) {
     state.fileData = result;
     state.tagData = clearMP4FreeformDirty(clearMp4ItemValues(state.tagData));

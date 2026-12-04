@@ -21,6 +21,10 @@ const CONTROL_KEYS = new Set([
   // Read-only raw item map (taglib-5y0s): the fresh handle's own read snapshot
   // supplies it, so there is no state to carry across a reconstruct.
   "_mp4Items",
+  // One-shot MP3 save directives (taglib-oxav), supplied per save() call and
+  // never part of handle state, so a reconstruct must not carry them.
+  "_id3v2Version",
+  "_id3v1Mode",
 ]);
 
 it("extra-state registry covers every passthrough data field", () => {

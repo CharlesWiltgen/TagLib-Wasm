@@ -113,8 +113,8 @@ export interface AudioFile {
     removeMP4Item(key: string): void;
     removePictures(): void;
     removeProperty(key: string): void;
-    save(): boolean;
-    saveToFile(path?: string): Promise<void>;
+    save(options?: SaveOptions): boolean;
+    saveToFile(path?: string, options?: SaveOptions): Promise<void>;
     setBext(bext: BroadcastAudioExtension): void;
     setBextData(data: Uint8Array | null): void;
     setChapters(chapters: Chapter[], options?: SetChaptersOptions): void;
@@ -177,9 +177,9 @@ export class AudioFileImpl extends BaseAudioFileImpl implements AudioFile {
     // (undocumented)
     removePictures(): void;
     // (undocumented)
-    save(): boolean;
+    save(options?: SaveOptions): boolean;
     // (undocumented)
-    saveToFile(path?: string): Promise<void>;
+    saveToFile(path?: string, options?: SaveOptions): Promise<void>;
     // (undocumented)
     setBext(bext: BroadcastAudioExtension): void;
     // (undocumented)
@@ -634,6 +634,11 @@ export interface GroupAlbumsOptions {
     scanRoot?: string;
 }
 
+// Warning: (ae-forgotten-export) The symbol "ID3V1_SAVE_MODES" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+export type Id3v1SaveMode = keyof typeof ID3V1_SAVE_MODES;
+
 // @public
 export interface Id3v2Frame {
     data: Uint8Array;
@@ -939,6 +944,12 @@ export function readTagsBatch(files: AudioFileInput[], options?: BatchOptions): 
 
 // @public
 export function replacePictureByType(file: AudioFileInput, newPicture: Picture): Promise<Uint8Array>;
+
+// @public (undocumented)
+export interface SaveOptions {
+    readonly id3v1?: Id3v1SaveMode;
+    readonly id3v2Version?: 3 | 4;
+}
 
 // @public
 export function savePictureToFile(picture: Picture, imagePath: string): Promise<void>;

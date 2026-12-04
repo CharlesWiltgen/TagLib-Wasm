@@ -40,6 +40,9 @@ export const PASSTHROUGH_KEYS = new Set([
   // Typed MP4 freeform values (taglib-gja) — raw entries, not properties.
   "_mp4Freeform",
   "_mp4FreeformDirty",
+  // Save-time ID3 controls (taglib-oxav): pseudo-tags the C++ write parses.
+  "_id3v2Version",
+  "_id3v1Mode",
 ]);
 
 const MSGPACK_ENCODE_OPTIONS: EncoderOptions = {

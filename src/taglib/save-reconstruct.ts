@@ -12,6 +12,7 @@ import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
 import { copyExtraState } from "./extra-state-registry.ts";
 import { mp4FreeformAtomNames } from "../constants/properties.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
+import type { SaveOptions } from "../types/save-options.ts";
 
 /**
  * Copy editable in-memory state from one handle onto another (e.g. a freshly
@@ -60,6 +61,7 @@ export async function saveViaFreshHandle(
   targetPath: string,
   sourceComplete: boolean,
   deletedKeys: ReadonlySet<string> = new Set(),
+  options?: SaveOptions,
 ): Promise<void> {
   const rawFullHandle = module.createFileHandle();
   const fullFileHandle: WasmFileHandle = module.isWasi
@@ -77,7 +79,7 @@ export async function saveViaFreshHandle(
       }
     }
     copyEditedState(fullFileHandle, editing, sourceComplete, deletedKeys);
-    if (!fullFileHandle.save()) {
+    if (!fullFileHandle.save(options)) {
       throw new FileOperationError(
         "save",
         "Failed to save changes to full file",

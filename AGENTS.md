@@ -219,6 +219,7 @@ props.bitrateMode; // "CBR" | "VBR" | "ABR" | undefined (MP3 only)
 
 // Save
 audioFile.save(); // Returns boolean
+audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2.4 + ID3v1 sync
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError if WASI path-mode read-back fails — never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from

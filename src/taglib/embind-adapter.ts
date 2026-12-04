@@ -8,6 +8,7 @@
 
 import type { FileHandle, RawLyrics, WasmFileHandle } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
+import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -59,6 +60,8 @@ interface EmbindAudioPropertiesWrapper {
 
 /** @internal The raw Embind FileHandle before adaptation. */
 export interface EmbindFileHandle {
+  save(): boolean;
+  saveWithId3Options?(version: number, mode: number): boolean;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4FreeformItems(): RawMP4FreeformItem[];
@@ -81,6 +84,22 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
 
   const overrides: Record<string, unknown> = {
+    save(options?: SaveOptions): boolean {
+      // No options (or an empty object) keeps the historical save path.
+      if (
+        options === undefined ||
+        (options.id3v2Version === undefined && options.id3v1 === undefined)
+      ) {
+        return raw.save();
+      }
+      if (raw.saveWithId3Options === undefined) return raw.save();
+      return raw.saveWithId3Options(
+        options.id3v2Version === 3 ? 3 : 4,
+        options.id3v1 === undefined
+          ? ID3V1_SAVE_MODES.write
+          : ID3V1_SAVE_MODES[options.id3v1],
+      );
+    },
     getTagData(): BasicTagData {
       const tw = raw.getTag();
       return {

@@ -1,3 +1,4 @@
+import type { SaveOptions } from "../types/save-options.ts";
 import type {
   AudioProperties,
   FileType,
@@ -112,8 +113,11 @@ export interface AudioFile {
    */
   setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
 
-  /** Save all changes to the in-memory buffer. */
-  save(): boolean;
+  /**
+   * Save all changes to the in-memory buffer.
+   * @param options - MP3/ID3 save controls; ignored for other formats.
+   */
+  save(options?: SaveOptions): boolean;
 
   /**
    * Get the current file data as a buffer, including any modifications.
@@ -142,8 +146,9 @@ export interface AudioFile {
   /**
    * Save all changes to a file on disk.
    * @param path - Optional file path. If not provided, saves to the original path.
+   * @param options - MP3/ID3 save controls; ignored for other formats.
    */
-  saveToFile(path?: string): Promise<void>;
+  saveToFile(path?: string, options?: SaveOptions): Promise<void>;
 
   /** Check if the file was loaded successfully and is valid. */
   isValid(): boolean;
