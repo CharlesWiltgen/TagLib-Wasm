@@ -220,6 +220,7 @@ interface AudioProperties {
 
   // Format-specific extras, absent when not meaningful for the format
   readonly durationMs?: number; // Duration in milliseconds (more precise than `duration`)
+  readonly codecId?: string; // MP4/M4A only — raw sample-entry four-CC ("mp4a", "alac", "ec-3", "fLaC")
   readonly mpegVersion?: number; // MPEG version (1 or 2, MP3 only)
   readonly mpegLayer?: number; // MPEG layer (1, 2, or 3, MP3 only)
   readonly isEncrypted?: boolean; // DRM-encrypted (when the format reports it; MP4/ASF always)
@@ -1239,6 +1240,7 @@ interface AudioProperties {
 
   // Format-specific extras, absent when not meaningful for the format
   readonly durationMs?: number; // Duration in milliseconds (more precise than `duration`)
+  readonly codecId?: string; // MP4/M4A only — raw sample-entry four-CC ("mp4a", "alac", "ec-3", "fLaC")
   readonly mpegVersion?: number; // MPEG version (1 or 2, MP3 only)
   readonly mpegLayer?: number; // MPEG layer (1, 2, or 3, MP3 only)
   readonly isEncrypted?: boolean; // DRM-encrypted (when the format reports it; MP4/ASF always)

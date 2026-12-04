@@ -225,6 +225,7 @@ export interface AudioProperties {
     readonly bitsPerSample: number;
     readonly channels: number;
     readonly codec: AudioCodec;
+    readonly codecId?: string;
     readonly containerFormat: ContainerFormat;
     readonly duration: number;
     readonly durationMs?: number;

@@ -356,6 +356,17 @@ public:
 
         return "unknown";
     }
+
+    // Raw MP4 sample-entry four-CC (e.g. "mp4a", "alac", "ec-3", "fLaC").
+    // Empty on every other container; twin of the WASI shim's codecId.
+    std::string codecId() const {
+        if (!props) return "";
+        if (TagLib::MP4::Properties* mp4Props =
+                dynamic_cast<TagLib::MP4::Properties*>(props)) {
+            return mp4Props->codecId().to8Bit(true);
+        }
+        return "";
+    }
     
     bool isLossless() const {
         std::string codecName = codec();
@@ -2095,6 +2106,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("channels", &AudioPropertiesWrapper::channels)
         .function("bitsPerSample", &AudioPropertiesWrapper::bitsPerSample)
         .function("codec", &AudioPropertiesWrapper::codec)
+        .function("codecId", &AudioPropertiesWrapper::codecId)
         .function("isLossless", &AudioPropertiesWrapper::isLossless)
         .function("containerFormat", &AudioPropertiesWrapper::containerFormat)
         .function("mpegVersion", &AudioPropertiesWrapper::mpegVersion)

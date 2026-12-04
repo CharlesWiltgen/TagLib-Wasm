@@ -5,6 +5,8 @@
 
 #ifdef __cplusplus
 
+#include <string>
+
 namespace TagLib {
   class File;
   class AudioProperties;
@@ -23,6 +25,9 @@ struct ExtendedAudioInfo {
     const char* bitrateMode;  // "CBR" | "VBR" | "ABR" | nullptr (MP3 only)
     double outputGainDb;      // OpusHead output gain in dB (valid iff outputGainValid)
     bool outputGainValid;     // true for Ogg::Opus files (even when the gain is 0)
+    // Raw MP4 sample-entry four-CC (e.g. "mp4a", "alac", "ec-3", "fLaC").
+    // Empty on every other container.
+    std::string codecId;
 };
 
 ExtendedAudioInfo get_extended_audio_info(TagLib::File* file,

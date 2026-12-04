@@ -74,7 +74,8 @@
 // PropertyMap would materialize junk frames (e.g. TXXX:bitrateMode).
 static const char* SKIP_KEYS[] = {
     "bextData", "bitrate", "bitrateMode", "bitsPerSample", "channels",
-    "chapters", "codec", "containerFormat", "duration", "formatVersion",
+    "chapters", "codec", "codecId", "containerFormat", "duration",
+    "formatVersion",
     "id3Tags", "id3v2Frames", "isEncrypted", "isLossless", "ixml", "length",
     // "lyrics" stays skipped: the batch encoder ships the raw structured
     // key and this list keeps it off the PropertyMap (taglib-0mx removed

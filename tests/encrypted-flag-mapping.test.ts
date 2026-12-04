@@ -44,6 +44,7 @@ function embindMapping(
   const pw = {
     containerFormat: () => containerFormat,
     codec: () => "MP3",
+    codecId: () => "",
     mpegVersion: () => 0,
     formatVersion: () => 0,
     bitrateMode: () => "",

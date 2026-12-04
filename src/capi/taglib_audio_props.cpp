@@ -100,6 +100,7 @@ ExtendedAudioInfo get_extended_audio_info(
         if (auto const* props = f->audioProperties()) {
             info.bitsPerSample = props->bitsPerSample();
             info.isEncrypted = props->isEncrypted();
+            info.codecId = props->codecId().to8Bit(true);
             // TagLib 2.3.2 detects AC-3/E-AC-3/FLAC/DTS/Opus sample entries in
             // MP4 (previously all non-ALAC tracks read as AAC). Twin of the
             // switch in build/taglib_embind.cpp — keep in sync.
@@ -377,6 +378,7 @@ uint32_t count_extended_audio_fields(const ExtendedAudioInfo& info) {
     if (info.version > 0) count++;
     if (info.bitrateMode != nullptr) count++;
     if (info.outputGainValid) count++;
+    if (!info.codecId.empty()) count++;
     return count;
 }
 
@@ -440,6 +442,13 @@ uint32_t encode_extended_audio(
     if (info.outputGainValid) {
         mpack_write_cstr(writer, "outputGainDb");
         mpack_write_double(writer, info.outputGainDb);
+        written++;
+    }
+
+    if (!info.codecId.empty()) {
+        mpack_write_cstr(writer, "codecId");
+        mpack_write_str(writer, info.codecId.c_str(),
+                        static_cast<uint32_t>(info.codecId.size()));
         written++;
     }
 

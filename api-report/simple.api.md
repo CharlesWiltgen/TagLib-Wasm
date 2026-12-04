@@ -30,6 +30,7 @@ export interface AudioProperties {
     readonly channels: number;
     // Warning: (ae-forgotten-export) The symbol "AudioCodec" needs to be exported by the entry point simple.d.ts
     readonly codec: AudioCodec;
+    readonly codecId?: string;
     // Warning: (ae-forgotten-export) The symbol "ContainerFormat" needs to be exported by the entry point simple.d.ts
     readonly containerFormat: ContainerFormat;
     readonly duration: number;

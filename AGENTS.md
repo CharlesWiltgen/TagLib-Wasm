@@ -212,6 +212,7 @@ props.bitrate;
 props.sampleRate;
 props.channels;
 props.codec;
+props.codecId; // raw MP4 sample-entry four-CC ("mp4a", "alac", …); MP4 only
 props.containerFormat;
 props.isLossless;
 props.bitsPerSample;

@@ -189,6 +189,13 @@ export interface AudioProperties {
   readonly bitsPerSample: number;
   /** Audio codec (e.g., "AAC", "ALAC", "MP3", "FLAC", "PCM") */
   readonly codec: AudioCodec;
+  /**
+   * Raw MP4 sample-entry four-character code (e.g. "mp4a", "alac", "ec-3",
+   * "fLaC"), exact case preserved. MP4/M4A only — undefined for every other
+   * container. Useful when `codec` is "unknown" or the container's exact
+   * codec identity matters.
+   */
+  readonly codecId?: string;
   /** Container format (e.g., "MP4", "OGG", "MP3", "FLAC") */
   readonly containerFormat: ContainerFormat;
   /** Whether the audio is lossless (uncompressed or losslessly compressed) */

@@ -14,6 +14,7 @@ export const AUDIO_KEYS = new Set([
   "bitsPerSample",
   "channels",
   "codec",
+  "codecId",
   "containerFormat",
   "formatVersion",
   "isEncrypted",

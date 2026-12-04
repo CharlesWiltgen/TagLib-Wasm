@@ -48,6 +48,7 @@ interface EmbindAudioPropertiesWrapper {
   channels(): number;
   bitsPerSample(): number;
   codec(): string;
+  codecId(): string;
   containerFormat(): string;
   isLossless(): boolean;
   mpegVersion(): number;
@@ -228,6 +229,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       const containerFormat = (pw.containerFormat() ||
         "unknown") as ContainerFormat;
       const codec = (pw.codec() || "unknown") as AudioCodec;
+      const codecId = pw.codecId();
       const mpegVersion = pw.mpegVersion();
       const formatVersion = pw.formatVersion();
       const bitrateMode = pw.bitrateMode();
@@ -244,6 +246,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         channels: pw.channels(),
         bitsPerSample: pw.bitsPerSample(),
         codec,
+        ...(codecId ? { codecId } : {}),
         containerFormat,
         isLossless: pw.isLossless(),
         ...(mpegVersion > 0 ? { mpegVersion, mpegLayer: pw.mpegLayer() } : {}),

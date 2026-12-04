@@ -85,6 +85,9 @@ export function getAudioProperties(
     channels: (d.channels as number) ?? 0,
     bitsPerSample: (d.bitsPerSample as number) ?? 0,
     codec: ((d.codec as string) || "unknown") as AudioCodec,
+    ...(typeof d.codecId === "string" && d.codecId.length > 0
+      ? { codecId: d.codecId }
+      : {}),
     containerFormat,
     isLossless: (d.isLossless as boolean) ?? false,
     ...(mpegVersion > 0

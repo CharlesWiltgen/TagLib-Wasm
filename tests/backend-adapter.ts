@@ -43,6 +43,7 @@ export type ExtendedAudioProps = BasicAudioProps & {
   codec: string;
   containerFormat: string;
   isLossless: boolean;
+  codecId?: string;
 };
 
 export interface BackendAdapter {
@@ -146,6 +147,7 @@ export class WasiBackendAdapter implements BackendAdapter {
       codec: props?.codec ?? "",
       containerFormat: props?.containerFormat ?? "",
       isLossless: props?.isLossless ?? false,
+      ...(props?.codecId ? { codecId: props.codecId } : {}),
     };
     handle.destroy();
     return result;
@@ -332,6 +334,7 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
         codec: props?.codec ?? "",
         containerFormat: props?.containerFormat ?? "",
         isLossless: props?.isLossless ?? false,
+        ...(props?.codecId ? { codecId: props.codecId } : {}),
       };
     } finally {
       file.dispose();
