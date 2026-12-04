@@ -83,6 +83,12 @@ jobs:
         # non-matrix job, and nothing here is OS-specific.
         run: pnpm run check:examples
 
+      - name: Docs snippets gate
+        # Type-checks every package-importing TypeScript fence in README/docs
+        # against the source entry points (scripts/check-docs-snippets.ts). Maps
+        # to src/, so it needs no dist build.
+        run: pnpm run docs:snippets
+
       - name: Install ast-grep
         # Global CLI tools stay on npm: npm's global bin dir is on PATH on every
         # runner. pnpm owns the project's dependency graph, not runner tooling.

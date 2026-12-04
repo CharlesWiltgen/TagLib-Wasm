@@ -83,6 +83,7 @@ simulate an npm consumer in a scratch directory.
 
    ```bash
    pnpm run check:all                            # every gate, in one command
+   pnpm run docs:snippets                        # type-check README/docs TS fences
    pnpm exec vp check                            # format + lint gates
    pnpm exec tsc --noEmit -p tsconfig.check.json # type gate (tests included)
    pnpm exec vp test                             # tests (Vitest)
@@ -91,7 +92,7 @@ simulate an npm consumer in a scratch directory.
    ```
 
    > `pnpm run check:all` is the authoritative gate set — it adds ast-grep, docs
-   > coverage, knip, the emitted-tree guards and the toolchain pins on top of the
+   > coverage, the docs-snippet type check, knip, the emitted-tree guards and the toolchain pins on top of the
    > five above. `pnpm exec vpr static` is the cached commit-time subset (format
    >
    > - lint).
