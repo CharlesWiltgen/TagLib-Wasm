@@ -60,17 +60,33 @@ function buildGetters(state: TagState, handle: FileHandle): MutableTag {
   return tag;
 }
 
-/** Preserve an existing "n/total" when setting a bare track number. */
-function stageTrackWrite(handle: FileHandle, value: number): void {
-  // ID3v2::Tag::setTrack replaces the whole TRCK frame, so setting the number
-  // over a "3/12" destroyed the total on Emscripten while WASI preserved it via
-  // its separate totalTracks field (taglib-eq3). When a total is present, write
-  // the pair through the property surface instead.
-  // WASI never reaches this branch for an int-pair format: it splits the pair
-  // on read, so its trackNumber holds no "/" and its own merge re-attaches the
-  // total on save.
+/**
+ * Apply a track write. An explicit total writes the pair the caller asked for
+ * (or the bare number when it is non-positive); an omitted total preserves a
+ * pair the file already states.
+ */
+function stageTrackWrite(
+  handle: FileHandle,
+  value: number,
+  total?: number,
+): void {
   // A non-positive value is a clear, not a renumbering, so it must reach
-  // setTagData rather than staging "0/12".
+  // setTagData rather than staging "0/12" — with or without a total.
+  if (value > 0 && total !== undefined) {
+    // The raw TRACKNUMBER is the one canonical pair field on both backends.
+    // A positive total writes "n/total"; a non-positive one must drop the
+    // denominator, and a bare value through the handle does exactly that
+    // (the AudioFile.setProperty facade is what re-attaches stated totals).
+    handle.setProperty(
+      RAW_TRACK_WIRE_KEY,
+      total > 0 ? `${value}/${total}` : String(value),
+    );
+    return;
+  }
+  // ID3v2::Tag::setTrack replaces the whole TRCK/trkn field, so a bare number
+  // over a stated "3/12" would destroy the total. When the raw field carries a
+  // pair, rewrite it through the property surface with the new numerator
+  // (taglib-eq3). A non-positive value is a clear and takes the setTagData path.
   const existing = value > 0 ? handle.getProperty(RAW_TRACK_WIRE_KEY) : "";
   const slash = existing.indexOf("/");
   if (slash !== -1) {
@@ -113,8 +129,8 @@ export function buildMutableTag(handle: FileHandle): MutableTag {
   tag.setComment = (value) => setBasic("comment", value);
   tag.setGenre = (value) => setBasic("genre", value);
   tag.setYear = (value) => setBasic("year", value);
-  tag.setTrack = (value) => {
-    stageTrackWrite(handle, value);
+  tag.setTrack = (value, total) => {
+    stageTrackWrite(handle, value, total);
     return refresh();
   };
   tag.setDate = (value) => {

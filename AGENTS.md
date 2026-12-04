@@ -202,6 +202,7 @@ tag.setTitle("New").setArtist("New").setAlbum("New");
 tag.setYear(2024);
 tag.setDate("1975-10-31"); // `year` resyncs to the leading year. `setDate("")` clears both date and year.
 tag.setTrack(5);
+tag.setTrack(5, 11); // Explicit "5/11" pair; omit the total to keep one the file states.
 
 // Audio properties (can be undefined — guard before dereferencing)
 const props = audioFile.audioProperties();

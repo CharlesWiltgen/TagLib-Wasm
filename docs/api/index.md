@@ -1286,7 +1286,7 @@ interface MutableTag {
   setGenre(value: string): MutableTag;
   setYear(value: number): MutableTag;
   setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears both date and year.
-  setTrack(value: number): MutableTag;
+  setTrack(value: number, total?: number): MutableTag; // Explicit total writes "n/total"; omitted keeps a stated pair; non-positive total clears the denominator.
 }
 ```
 

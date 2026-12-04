@@ -515,6 +515,93 @@ describe("setTrack() preserves an existing track total (taglib-eq3)", () => {
   }
 });
 
+describe("setTrack(value, total) writes an explicit pair (taglib-ix1s)", () => {
+  const PAIR_FORMATS = ["mp3", "m4a"] as const;
+  type PairFormat = (typeof PAIR_FORMATS)[number];
+
+  /** The on-disk track field: TRCK frame text for mp3, the trkn item for m4a. */
+  async function readRawTrack(
+    backend: Backend,
+    buf: Uint8Array,
+    format: PairFormat,
+  ): Promise<string | undefined> {
+    const file = await taglibs[backend].open(buf);
+    try {
+      if (format === "m4a") return file.getMP4Item("trkn");
+      const frames = file.getId3v2Frames("TRCK");
+      if (frames.length === 0) return undefined;
+      expect(frames.length, "expected exactly one TRCK frame").toStrictEqual(1);
+      // Text frame body: 1 encoding byte, then the value.
+      return new TextDecoder()
+        .decode(frames[0].data.slice(1))
+        .replace(/\0+$/, "");
+    } finally {
+      file.dispose();
+    }
+  }
+
+  /** Seed a stated pair (when given), apply setTrack, save, read the field back. */
+  async function rawAfterSetTrack(
+    backend: Backend,
+    format: PairFormat,
+    seed: string | undefined,
+    args: [value: number, total?: number],
+  ): Promise<string | undefined> {
+    const path = await tempCopy(format);
+    try {
+      if (seed !== undefined) {
+        await seedProperties("emscripten", path, { trackNumber: [seed] });
+      }
+      const file = await taglibs[backend].open(path);
+      let buf: Uint8Array;
+      try {
+        file.tag().setTrack(...args);
+        file.save();
+        buf = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      return await readRawTrack(backend, buf, format);
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  }
+
+  for (const format of PAIR_FORMATS) {
+    for (const backend of BACKENDS) {
+      it(`writes the explicit total [${format}][${backend}]`, async () => {
+        expect(
+          await rawAfterSetTrack(backend, format, undefined, [5, 11]),
+        ).toStrictEqual("5/11");
+        expect(
+          await rawAfterSetTrack(backend, format, "3/12", [5, 11]),
+        ).toStrictEqual("5/11");
+      });
+
+      it(`keeps the stated pair when total is omitted [${format}][${backend}]`, async () => {
+        expect(
+          await rawAfterSetTrack(backend, format, "3/12", [7]),
+        ).toStrictEqual("7/12");
+      });
+
+      it(`writes the bare number for a non-positive total [${format}][${backend}]`, async () => {
+        expect(
+          await rawAfterSetTrack(backend, format, "3/12", [7, 0]),
+        ).toStrictEqual("7");
+        expect(
+          await rawAfterSetTrack(backend, format, "3/12", [7, -1]),
+        ).toStrictEqual("7");
+      });
+
+      it(`clears on a non-positive value even with a total [${format}][${backend}]`, async () => {
+        expect(
+          await rawAfterSetTrack(backend, format, "3/12", [0, 11]),
+        ).toBeUndefined();
+      });
+    }
+  }
+});
+
 describe("the date/year mirror obeys the same rules as trackNumber/track", () => {
   // taglib-iyfr: the raw/mirror rule was hand-written at seven sites, and the
   // copies drifted — only the trackNumber/track copy had been fixed, so BOTH

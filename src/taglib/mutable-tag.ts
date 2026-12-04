@@ -55,6 +55,11 @@ export interface MutableTag {
    * leading year. `setDate("")` clears the date AND year together.
    */
   setDate(value: string): MutableTag;
-  /** Set the track number */
-  setTrack(value: number): MutableTag;
+  /**
+   * Set the track number. Pass `total` to write an explicit `"n/total"` pair;
+   * omit it to keep a total the file already states. A non-positive `total`
+   * writes the bare number, clearing any stated denominator. A non-positive
+   * `value` clears the field.
+   */
+  setTrack(value: number, total?: number): MutableTag;
 }

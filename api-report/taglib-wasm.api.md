@@ -777,7 +777,7 @@ export interface MutableTag {
     setDate(value: string): MutableTag;
     setGenre(value: string): MutableTag;
     setTitle(value: string): MutableTag;
-    setTrack(value: number): MutableTag;
+    setTrack(value: number, total?: number): MutableTag;
     setYear(value: number): MutableTag;
     readonly title: string | undefined;
     readonly track: number | undefined;
