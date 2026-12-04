@@ -27,7 +27,7 @@ function hasFsShape(fs: unknown): fs is NodeFsLike {
  * `process.getBuiltinModule("node:fs")` is the primary strategy: it is
  * synchronous, works in both ESM and CJS, and exists on every supported
  * runtime (added in Node 22.3.0, backported to 20.16.0; the package's
- * `engines` floor of node >= 22.6.0 gates installs, while Electron's
+ * `engines` floor of node >= 24.23.0 gates installs, while Electron's
  * embedded Node has shipped it since Electron 32). The legacy fallback
  * reads `globalThis.require` directly — equivalent to evaluating
  * `require(...)` in the global scope, which never resolves in standard

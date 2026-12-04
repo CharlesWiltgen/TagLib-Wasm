@@ -86,7 +86,7 @@ const tags = await readTags("song.mp3");
 await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
 ```
 
-**Requirements:** Node.js v24 or higher (the Active LTS line).
+**Requirements:** Node.js v24.23.0 or higher (the Node 24 LTS line).
 
 | Node.js version  | TypeScript support        |
 | ---------------- | ------------------------- |

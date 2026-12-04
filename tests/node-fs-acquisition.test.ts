@@ -6,7 +6,7 @@
  * context (ESM or CJS) — nor in Deno, which is what lets these tests
  * reproduce the failure mode faithfully. fs acquisition must instead go
  * through `process.getBuiltinModule("node:fs")` (sync, ESM+CJS-safe,
- * invisible to bundlers; guaranteed by engines node >= 22.6.0).
+ * invisible to bundlers; guaranteed by engines node >= 24.23.0).
  */
 
 import { describe, expect, it } from "vite-plus/test";

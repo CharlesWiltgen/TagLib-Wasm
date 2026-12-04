@@ -44,7 +44,7 @@ const audioData = await Bun.file("song.mp3").arrayBuffer();
 using file = await taglib.open(new Uint8Array(audioData));
 ```
 
-### ✅ Node.js 24+
+### ✅ Node.js 24.23.0+
 
 - **Status**: Fully supported
 - **Installation**: `npm install taglib-wasm`
@@ -250,7 +250,7 @@ pnpm test
 
 #### Node.js
 
-- Requires Node.js 24.0.0 or higher (the Active LTS line)
+- Requires Node.js 24.23.0 or higher (the Node 24 LTS release)
 - Node.js 24 LTS: add `--experimental-wasm-exnref` for optimal WASI performance
   (auto-falls back to Emscripten with a warning if omitted)
 - Node.js 25+: WASI works natively, no flag needed

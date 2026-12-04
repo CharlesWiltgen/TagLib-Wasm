@@ -94,24 +94,23 @@ describe("RuntimeDetector", () => {
     expect(canLoadWasmType("emscripten")).toStrictEqual(true);
   });
 
-  it("checkNodeVersion - accepts valid versions", () => {
-    expect(checkNodeVersion("22.6.0")).toStrictEqual(undefined);
-    expect(checkNodeVersion("22.11.0")).toStrictEqual(undefined);
-    expect(checkNodeVersion("23.0.0")).toStrictEqual(undefined);
-    expect(checkNodeVersion("24.1.3")).toStrictEqual(undefined);
+  it("checkNodeVersion - accepts v24.23.0 and later", () => {
+    expect(checkNodeVersion("24.23.0")).toStrictEqual(undefined);
+    expect(checkNodeVersion("24.24.0")).toStrictEqual(undefined);
+    expect(checkNodeVersion("25.0.0")).toStrictEqual(undefined);
   });
 
-  it("checkNodeVersion - rejects versions below 22.6.0", () => {
+  it("checkNodeVersion - rejects versions below 24.23.0", () => {
+    const err = checkNodeVersion("24.22.3");
+    expect(err !== undefined).toStrictEqual(true);
+    expect(err!.includes("24.23.0")).toStrictEqual(true);
+    expect(err!.includes("24.22.3")).toStrictEqual(true);
+
+    const err22 = checkNodeVersion("22.6.0");
+    expect(err22 !== undefined).toStrictEqual(true);
+
     const err20 = checkNodeVersion("20.18.1");
     expect(err20 !== undefined).toStrictEqual(true);
-    expect(err20!.includes("22.6.0")).toStrictEqual(true);
-    expect(err20!.includes("20.18.1")).toStrictEqual(true);
-
-    const err22old = checkNodeVersion("22.5.9");
-    expect(err22old !== undefined).toStrictEqual(true);
-
-    const err18 = checkNodeVersion("18.20.0");
-    expect(err18 !== undefined).toStrictEqual(true);
   });
 
   it("checkNodeVersion - returns undefined for non-Node environments", () => {

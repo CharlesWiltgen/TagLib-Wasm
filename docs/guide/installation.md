@@ -33,7 +33,7 @@ bun add taglib-wasm
 
 ### Node.js Requirements
 
-**Requirements:** Node.js v24.0.0 or higher (the Active LTS line)
+**Requirements:** Node.js v24.23.0 or higher (the Node 24 LTS line)
 
 TagLib-Wasm works out of the box on Node.js — the library automatically falls
 back to the Emscripten backend if WASI isn't available, and logs a warning that

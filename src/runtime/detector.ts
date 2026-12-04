@@ -85,13 +85,14 @@ export function environmentProfile(
 
 const g = globalThis as Record<string, unknown>;
 
-const MIN_NODE_MAJOR = 22;
-const MIN_NODE_MINOR = 6;
+const MIN_NODE_MAJOR = 24;
+const MIN_NODE_MINOR = 23;
 
 /**
- * Check if a Node.js version meets the minimum requirement (v22.6.0+).
- * Returns an error message string if the version is too old, or undefined if OK.
- * Pass undefined for non-Node environments (always returns undefined).
+ * Check if a Node.js version meets the minimum requirement (v24.23.0+, the
+ * Node 24 LTS release). Returns an error message string if the version is too
+ * old, or undefined if OK. Pass undefined for non-Node environments (always
+ * returns undefined).
  */
 export function checkNodeVersion(
   nodeVersion: string | undefined,
