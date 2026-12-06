@@ -8,6 +8,7 @@
 #include <riff/wav/wavfile.h>
 #include <flac/flacfile.h>
 
+#include <array>
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -70,6 +71,48 @@ char* read_owned_str(mpack_reader_t* reader, uint32_t* out_len) {
     return buf;
 }
 
+tl_error_code apply_bext_value(mpack_reader_t* reader, TagLib::File* file) {
+    mpack_type_t type = mpack_peek_tag(reader).type;
+    if (type == mpack_type_nil) {
+        mpack_expect_nil(reader);
+        set_bext(file, TagLib::ByteVector());
+        return TL_SUCCESS;
+    }
+    if (type != mpack_type_bin) {
+        mpack_discard(reader);
+        return TL_SUCCESS;
+    }
+
+    uint32_t len = mpack_expect_bin(reader);
+    auto* buffer = static_cast<char*>(malloc(len ? len : 1));
+    if (!buffer) return TL_ERROR_MEMORY_ALLOCATION;
+    mpack_read_bytes(reader, buffer, len);
+    mpack_done_bin(reader);
+    set_bext(file, TagLib::ByteVector(buffer, len));
+    free(buffer);
+    return TL_SUCCESS;
+}
+
+tl_error_code apply_ixml_value(mpack_reader_t* reader, TagLib::File* file) {
+    mpack_type_t type = mpack_peek_tag(reader).type;
+    if (type == mpack_type_nil) {
+        mpack_expect_nil(reader);
+        set_ixml(file, TagLib::String());
+        return TL_SUCCESS;
+    }
+    if (type != mpack_type_str) {
+        mpack_discard(reader);
+        return TL_SUCCESS;
+    }
+
+    uint32_t len = 0;
+    char* buffer = read_owned_str(reader, &len);
+    if (!buffer) return TL_ERROR_MEMORY_ALLOCATION;
+    set_ixml(file, TagLib::String(std::string(buffer, len), TagLib::String::UTF8));
+    free(buffer);
+    return TL_SUCCESS;
+}
+
 } // namespace
 
 uint32_t count_bwf_keys(TagLib::File* file) {
@@ -110,49 +153,32 @@ tl_error_code apply_bwf_from_msgpack(
     }
 
     for (uint32_t i = 0; i < map_count; i++) {
+        std::array<char, 256> key{};
         uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[256];
-        if (klen >= sizeof(key)) { mpack_reader_destroy(&reader); return TL_ERROR_PARSE_FAILED; }
-        mpack_read_bytes(&reader, key, klen);
+        if (klen >= key.size()) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
         key[klen] = '\0';
 
-        if (strcmp(key, "bextData") == 0) {
-            mpack_type_t t = mpack_peek_tag(&reader).type;
-            if (t == mpack_type_nil) {
-                mpack_expect_nil(&reader);
-                set_bext(file, TagLib::ByteVector());
-            } else if (t == mpack_type_bin) {
-                uint32_t blen = mpack_expect_bin(&reader);
-                auto* buf = static_cast<char*>(malloc(blen ? blen : 1));
-                if (!buf) { mpack_reader_destroy(&reader); return TL_ERROR_MEMORY_ALLOCATION; }
-                mpack_read_bytes(&reader, buf, blen);
-                mpack_done_bin(&reader);
-                set_bext(file, TagLib::ByteVector(buf, blen));
-                free(buf);
-            } else {
-                mpack_discard(&reader);
-            }
-        } else if (strcmp(key, "ixml") == 0) {
-            mpack_type_t t = mpack_peek_tag(&reader).type;
-            if (t == mpack_type_nil) {
-                mpack_expect_nil(&reader);
-                set_ixml(file, TagLib::String());
-            } else if (t == mpack_type_str) {
-                uint32_t vlen = 0;
-                char* buf = read_owned_str(&reader, &vlen);
-                if (!buf) { mpack_reader_destroy(&reader); return TL_ERROR_MEMORY_ALLOCATION; }
-                set_ixml(file, TagLib::String(std::string(buf, vlen), TagLib::String::UTF8));
-                free(buf);
-            } else {
-                mpack_discard(&reader);
-            }
+        tl_error_code result = TL_SUCCESS;
+        if (std::strcmp(key.data(), "bextData") == 0) {
+            result = apply_bext_value(&reader, file);
+        } else if (std::strcmp(key.data(), "ixml") == 0) {
+            result = apply_ixml_value(&reader, file);
         } else {
             mpack_discard(&reader);
         }
+        if (result != TL_SUCCESS) {
+            mpack_reader_destroy(&reader);
+            return result;
+        }
     }
+
     mpack_done_map(&reader);
     mpack_error_t error = mpack_reader_destroy(&reader);
     return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;

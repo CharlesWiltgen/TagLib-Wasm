@@ -9,14 +9,17 @@
 #include <mp4file.h>
 #include <mpack/mpack.h>
 
+#include <array>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 struct PictureTypeEntry {
     const char* name;
     uint32_t value;
 };
 
-static const PictureTypeEntry PICTURE_TYPES[] = {
+static const std::array<PictureTypeEntry, 21> PICTURE_TYPES = {{
     {"Artist",             8},
     {"Back Cover",         4},
     {"Band",               10},
@@ -38,27 +41,24 @@ static const PictureTypeEntry PICTURE_TYPES[] = {
     {"Other File Icon",    2},
     {"Publisher Logo",     20},
     {"Recording Location", 13},
-};
-
-static const size_t PICTURE_TYPES_SIZE =
-    sizeof(PICTURE_TYPES) / sizeof(PICTURE_TYPES[0]);
+}};
 
 static uint32_t picture_type_to_int(const TagLib::String& name) {
     std::string utf8 = name.to8Bit(true);
-    for (size_t i = 0; i < PICTURE_TYPES_SIZE; i++) {
-        if (utf8 == PICTURE_TYPES[i].name) return PICTURE_TYPES[i].value;
+    for (const auto& entry : PICTURE_TYPES) {
+        if (utf8 == entry.name) return entry.value;
     }
     return 0;
 }
 
 static const char* picture_type_to_string(uint32_t value) {
-    for (size_t i = 0; i < PICTURE_TYPES_SIZE; i++) {
-        if (PICTURE_TYPES[i].value == value) return PICTURE_TYPES[i].name;
+    for (const auto& entry : PICTURE_TYPES) {
+        if (entry.value == value) return entry.name;
     }
     return "Other";
 }
 
-uint32_t count_pictures(TagLib::File* file) {
+uint32_t count_pictures(const TagLib::File* file) {
     auto pictures = file->complexProperties("PICTURE");
     return static_cast<uint32_t>(pictures.size());
 }
@@ -126,6 +126,117 @@ void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
     mpack_finish_array(writer);
 }
 
+struct ParsedPicture {
+    TagLib::String mimeType;
+    TagLib::ByteVector data;
+    uint32_t type = 0;
+    TagLib::String description;
+};
+
+/** Read a msgpack str only when it fits the field's historical cap. */
+template <size_t N>
+static TagLib::String read_capped_string(mpack_reader_t* reader) {
+    uint32_t len = mpack_expect_str(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return {};
+
+    std::array<char, N> buffer{};
+    if (len < buffer.size()) {
+        mpack_read_bytes(reader, buffer.data(), len);
+        mpack_done_str(reader);
+        return TagLib::String(
+            std::string(buffer.data(), len), TagLib::String::UTF8);
+    }
+    mpack_skip_bytes(reader, len);
+    mpack_done_str(reader);
+    return {};
+}
+
+static tl_error_code read_picture_data(mpack_reader_t* reader,
+                                       TagLib::ByteVector& out) {
+    uint32_t len = mpack_expect_bin(reader);
+    if (len > 0) {
+        auto* buffer = static_cast<char*>(malloc(len));
+        if (!buffer) return TL_ERROR_MEMORY_ALLOCATION;
+        mpack_read_bytes(reader, buffer, len);
+        out = TagLib::ByteVector(buffer, len);
+        free(buffer);
+    }
+    mpack_done_bin(reader);
+    return TL_SUCCESS;
+}
+
+static tl_error_code parse_picture_field(mpack_reader_t* reader,
+                                         ParsedPicture& picture,
+                                         const char* key) {
+    if (std::strcmp(key, "mimeType") == 0) {
+        picture.mimeType = read_capped_string<256>(reader);
+        return TL_SUCCESS;
+    }
+    if (std::strcmp(key, "data") == 0) {
+        return read_picture_data(reader, picture.data);
+    }
+    if (std::strcmp(key, "type") == 0) {
+        picture.type = static_cast<uint32_t>(mpack_expect_u64(reader));
+        return TL_SUCCESS;
+    }
+    if (std::strcmp(key, "description") == 0) {
+        picture.description = read_capped_string<1024>(reader);
+        return TL_SUCCESS;
+    }
+    mpack_discard(reader);
+    return TL_SUCCESS;
+}
+
+static tl_error_code parse_picture_entry(mpack_reader_t* reader,
+                                         ParsedPicture& picture) {
+    uint32_t fields = mpack_expect_map(reader);
+    if (mpack_reader_error(reader) != mpack_ok) {
+        return TL_ERROR_PARSE_FAILED;
+    }
+
+    for (uint32_t i = 0; i < fields; i++) {
+        std::array<char, 64> key{};
+        uint32_t len = mpack_expect_str(reader);
+        if (mpack_reader_error(reader) != mpack_ok) {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (len >= key.size()) return TL_ERROR_PARSE_FAILED;
+        mpack_read_bytes(reader, key.data(), len);
+        mpack_done_str(reader);
+        key[len] = '\0';
+
+        tl_error_code result = parse_picture_field(reader, picture, key.data());
+        if (result != TL_SUCCESS) return result;
+    }
+
+    mpack_done_map(reader);
+    return TL_SUCCESS;
+}
+
+static tl_error_code parse_picture_array(mpack_reader_t* reader,
+                                         TagLib::File* file) {
+    uint32_t count = mpack_expect_array(reader);
+    TagLib::List<TagLib::VariantMap> pictures;
+
+    for (uint32_t i = 0; i < count; i++) {
+        ParsedPicture parsed;
+        tl_error_code result = parse_picture_entry(reader, parsed);
+        if (result != TL_SUCCESS) return result;
+
+        TagLib::VariantMap picture;
+        picture["data"] = parsed.data;
+        picture["mimeType"] = parsed.mimeType;
+        picture["pictureType"] = TagLib::String(
+            picture_type_to_string(parsed.type), TagLib::String::UTF8);
+        picture["description"] = parsed.description;
+        pictures.append(picture);
+    }
+
+    mpack_done_array(reader);
+    file->setComplexProperties("PICTURE", pictures);
+    return TL_SUCCESS;
+}
+
 tl_error_code apply_pictures_from_msgpack(
     TagLib::File* file, const uint8_t* data, size_t len)
 {
@@ -140,103 +251,33 @@ tl_error_code apply_pictures_from_msgpack(
 
     bool found = false;
     for (uint32_t i = 0; i < map_count; i++) {
+        std::array<char, 256> key{};
         uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-
-        char key[256];
-        if (klen >= sizeof(key)) {
+        if (klen >= key.size()) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        mpack_read_bytes(&reader, key, klen);
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         key[klen] = '\0';
 
-        if (strcmp(key, "pictures") == 0) {
-            found = true;
-            if (mpack_tag_t tag = mpack_peek_tag(&reader);
-                tag.type != mpack_type_array) {
-                mpack_discard(&reader);
-                continue;
-            }
-
-            uint32_t arr_count = mpack_expect_array(&reader);
-            TagLib::List<TagLib::VariantMap> picList;
-
-            for (uint32_t j = 0; j < arr_count; j++) {
-                uint32_t pic_fields = mpack_expect_map(&reader);
-                if (mpack_reader_error(&reader) != mpack_ok) break;
-
-                TagLib::String mimeType;
-                TagLib::ByteVector picData;
-                uint32_t picType = 0;
-                TagLib::String description;
-
-                for (uint32_t k = 0; k < pic_fields; k++) {
-                    uint32_t fklen = mpack_expect_str(&reader);
-                    if (mpack_reader_error(&reader) != mpack_ok) break;
-                    char fkey[64];
-                    if (fklen >= sizeof(fkey)) {
-                        mpack_reader_destroy(&reader);
-                        return TL_ERROR_PARSE_FAILED;
-                    }
-                    mpack_read_bytes(&reader, fkey, fklen);
-                    mpack_done_str(&reader);
-                    fkey[fklen] = '\0';
-
-                    if (strcmp(fkey, "mimeType") == 0) {
-                        uint32_t vlen = mpack_expect_str(&reader);
-                        if (char vbuf[256]; vlen < sizeof(vbuf)) {
-                            mpack_read_bytes(&reader, vbuf, vlen);
-                            vbuf[vlen] = '\0';
-                            mimeType = TagLib::String(std::string(vbuf, vlen), TagLib::String::UTF8);
-                        } else {
-                            mpack_skip_bytes(&reader, vlen);
-                        }
-                        mpack_done_str(&reader);
-                    } else if (strcmp(fkey, "data") == 0) {
-                        if (uint32_t blen = mpack_expect_bin(&reader); blen > 0) {
-                            auto* buf = static_cast<char*>(malloc(blen));
-                            if (!buf) {
-                                mpack_reader_destroy(&reader);
-                                return TL_ERROR_MEMORY_ALLOCATION;
-                            }
-                            mpack_read_bytes(&reader, buf, blen);
-                            picData = TagLib::ByteVector(buf, blen);
-                            free(buf);
-                        }
-                        mpack_done_bin(&reader);
-                    } else if (strcmp(fkey, "type") == 0) {
-                        picType = static_cast<uint32_t>(mpack_expect_u64(&reader));
-                    } else if (strcmp(fkey, "description") == 0) {
-                        uint32_t vlen = mpack_expect_str(&reader);
-                        if (char vbuf[1024]; vlen < sizeof(vbuf)) {
-                            mpack_read_bytes(&reader, vbuf, vlen);
-                            vbuf[vlen] = '\0';
-                            description = TagLib::String(std::string(vbuf, vlen), TagLib::String::UTF8);
-                        } else {
-                            mpack_skip_bytes(&reader, vlen);
-                        }
-                        mpack_done_str(&reader);
-                    } else {
-                        mpack_discard(&reader);
-                    }
-                }
-                mpack_done_map(&reader);
-
-                TagLib::VariantMap vm;
-                vm["data"] = picData;
-                vm["mimeType"] = mimeType;
-                vm["pictureType"] = TagLib::String(
-                    picture_type_to_string(picType), TagLib::String::UTF8);
-                vm["description"] = description;
-                picList.append(vm);
-            }
-            mpack_done_array(&reader);
-
-            file->setComplexProperties("PICTURE", picList);
-        } else {
+        if (std::strcmp(key.data(), "pictures") != 0) {
             mpack_discard(&reader);
+            continue;
+        }
+
+        found = true;
+        if (mpack_tag_t tag = mpack_peek_tag(&reader);
+            tag.type != mpack_type_array) {
+            mpack_discard(&reader);
+            continue;
+        }
+
+        tl_error_code result = parse_picture_array(&reader, file);
+        if (result != TL_SUCCESS) {
+            mpack_reader_destroy(&reader);
+            return result;
         }
     }
 

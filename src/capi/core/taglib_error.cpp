@@ -1,55 +1,53 @@
-// Error handling for TagLib-Wasm - Pure C to avoid std::string EH symbols
+// Error handling for TagLib-Wasm - Pure C-style state to avoid std::string EH symbols
 #include "taglib_core.h"
 #include <string.h>
 #include <stdlib.h>
 
-// Simple C error state (no thread_local, no std::string)
+// Simple C error state (no thread_local, no std::string).
+// These are mutable by design; Sonar S5421 is not applicable.
 static char g_last_error_message[256] = {0};
 static tl_error_code g_last_error_code = TL_SUCCESS;
+
+struct ErrorEntry {
+    tl_error_code code;
+    const char* message;
+};
+
+static const ErrorEntry ERROR_MESSAGES[] = {
+    {TL_SUCCESS, "Success"},
+    {TL_ERROR_INVALID_INPUT, "Invalid input: Null pointer or zero size"},
+    {TL_ERROR_UNSUPPORTED_FORMAT, "Unsupported audio format"},
+    {TL_ERROR_MEMORY_ALLOCATION, "Memory allocation failed"},
+    {TL_ERROR_IO_READ, "Failed to read file"},
+    {TL_ERROR_IO_WRITE, "Failed to write file"},
+    {TL_ERROR_PARSE_FAILED, "Failed to parse audio file"},
+    {TL_ERROR_SERIALIZE_FAILED, "Failed to serialize tag data"},
+    {TL_ERROR_NOT_IMPLEMENTED, "Feature not yet implemented"},
+};
+
+static const char* error_message_for(tl_error_code code) {
+    for (const auto& entry : ERROR_MESSAGES) {
+        if (entry.code == code) return entry.message;
+    }
+    return "Unknown error";
+}
+
+/** Bounded copy into the fixed error buffer (S5816-safe, no strncpy). */
+static void set_error_message(const char* message) {
+    size_t len = 0;
+    while (len + 1 < sizeof(g_last_error_message) && message[len] != '\0') {
+        g_last_error_message[len] = message[len];
+        len++;
+    }
+    g_last_error_message[len] = '\0';
+}
 
 extern "C" {
 
 // Set error with message
 void tl_set_error(tl_error_code code, const char* message) {
     g_last_error_code = code;
-    if (message) {
-        strncpy(g_last_error_message, message, sizeof(g_last_error_message) - 1);
-        g_last_error_message[sizeof(g_last_error_message) - 1] = '\0';
-    } else {
-        // Default messages for error codes
-        const char* default_msg = "Unknown error";
-        switch (code) {
-            case TL_SUCCESS:
-                default_msg = "Success";
-                break;
-            case TL_ERROR_INVALID_INPUT:
-                default_msg = "Invalid input: Null pointer or zero size";
-                break;
-            case TL_ERROR_UNSUPPORTED_FORMAT:
-                default_msg = "Unsupported audio format";
-                break;
-            case TL_ERROR_MEMORY_ALLOCATION:
-                default_msg = "Memory allocation failed";
-                break;
-            case TL_ERROR_IO_READ:
-                default_msg = "Failed to read file";
-                break;
-            case TL_ERROR_IO_WRITE:
-                default_msg = "Failed to write file";
-                break;
-            case TL_ERROR_PARSE_FAILED:
-                default_msg = "Failed to parse audio file";
-                break;
-            case TL_ERROR_SERIALIZE_FAILED:
-                default_msg = "Failed to serialize tag data";
-                break;
-            case TL_ERROR_NOT_IMPLEMENTED:
-                default_msg = "Feature not yet implemented";
-                break;
-        }
-        strncpy(g_last_error_message, default_msg, sizeof(g_last_error_message) - 1);
-        g_last_error_message[sizeof(g_last_error_message) - 1] = '\0';
-    }
+    set_error_message(message ? message : error_message_for(code));
 }
 
 // Get last error message
@@ -85,7 +83,7 @@ int tl_api_version(void) {
 // Capability detection - Pure C implementation
 bool tl_has_capability(const char* capability) {
     if (!capability) return false;
-    
+
     // List of supported capabilities - using strcmp instead of std::string
     if (strcmp(capability, "msgpack") == 0) return true;
     if (strcmp(capability, "json") == 0) return true;  // Legacy support
@@ -119,7 +117,7 @@ bool tl_has_capability(const char* capability) {
         return false;
         #endif
     }
-    
+
     return false;
 }
 
