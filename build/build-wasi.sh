@@ -112,6 +112,8 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "📚 Step 1: Building TagLib with WASI SDK"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
+rm -rf "$BUILD_DIR/taglib"
+mkdir -p "$BUILD_DIR/taglib"
 cd "$BUILD_DIR/taglib"
 
 # Clear stale cmake cache (CI cache may contain paths from a different SDK version)
@@ -151,13 +153,14 @@ cmake "$PROJECT_ROOT/scripts/taglib-cxx20" \
 echo "Building TagLib..."
 make -j$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
-if [ ! -f "$BUILD_DIR/taglib/taglib/libtag.a" ]; then
+TAGLIB_LIB="$BUILD_DIR/taglib/taglib/taglib/libtag.a"
+if [ ! -f "$TAGLIB_LIB" ]; then
     echo -e "${RED}❌ TagLib build failed${NC}"
     exit 1
 fi
 
 echo -e "${GREEN}✅ TagLib built successfully${NC}"
-ls -lh "$BUILD_DIR/taglib/taglib/libtag.a"
+ls -lh "$TAGLIB_LIB"
 
 # Step 1.5: Build mpack library (C MessagePack implementation)
 echo ""
@@ -282,7 +285,7 @@ done
 
 # Link everything together with Wasm EH support for TagLib
 "$WASI_SDK_PATH/bin/clang++" "${CAPI_OBJECTS[@]}" \
-    "$BUILD_DIR/taglib/taglib/libtag.a" \
+    "$TAGLIB_LIB" \
     "$MPACK_BUILD_DIR/libmpack.a" \
     "$ZLIB_BUILD_DIR/libz.a" \
     --target=wasm32-wasip1 \
