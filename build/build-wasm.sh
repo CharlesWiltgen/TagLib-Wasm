@@ -50,7 +50,8 @@ echo "📦 Configuring TagLib with Emscripten..."
 # NOTE: -fwasm-exceptions must match the final emcc link below (and the WASI
 # build). Mixing Wasm EH with the legacy JS exception model across objects
 # breaks linkage, so TagLib and the shim must be compiled the same way.
-emcmake cmake "$TAGLIB_DIR" \
+emcmake cmake "$PROJECT_ROOT/scripts/taglib-cxx20" \
+  -DTAGLIB_SOURCE_DIR="$TAGLIB_DIR" \
   -DCMAKE_WARN_DEPRECATED=OFF \
   -DCMAKE_CXX_FLAGS="-Wno-character-conversion -frtti -sUSE_ZLIB=1 -fwasm-exceptions" \
   -DCMAKE_C_FLAGS="-sUSE_ZLIB=1 -fwasm-exceptions" \
@@ -120,6 +121,7 @@ emcc "$BUILD_DIR/taglib_wasm.cpp" \
   -lembind \
   -sUSE_ZLIB=1 \
   --no-entry \
+  -std=c++20 \
   -O3
 
 # Apply the Deno compatibility patches (deno-environment-detection,

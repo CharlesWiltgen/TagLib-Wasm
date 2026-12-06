@@ -121,7 +121,8 @@ rm -f CMakeCache.txt
 echo "Configuring TagLib with CMake for WASI..."
 
 # Use WASI SDK compilers directly (more portable across SDK versions)
-cmake "$TAGLIB_DIR" \
+cmake "$PROJECT_ROOT/scripts/taglib-cxx20" \
+    -DTAGLIB_SOURCE_DIR="$TAGLIB_DIR" \
     -DCMAKE_SYSTEM_NAME=WASI \
     -DCMAKE_SYSTEM_VERSION=1 \
     -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
@@ -257,7 +258,7 @@ for src in "${CAPI_SOURCES[@]}"; do
             --target=wasm32-wasip1 \
             --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
             "${TAGLIB_INCLUDES[@]}" \
-            -O3 -std=c++17 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
+            -O3 -std=c++20 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
             -c -o "$BUILD_DIR/$obj_name"
     else
         echo "Compiling C++ support file with Wasm EH: $src"
@@ -268,7 +269,7 @@ for src in "${CAPI_SOURCES[@]}"; do
             -I"$SRC_DIR" \
             -I"$MPACK_DIR/src" \
             -DTAGLIB_VERSION=\"${TAGLIB_VER}\" \
-            -O3 -std=c++17 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
+            -O3 -std=c++20 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
             -c -o "$BUILD_DIR/$obj_name"
     fi
     CAPI_OBJECTS+=("$BUILD_DIR/$obj_name")
@@ -309,7 +310,7 @@ done
     -Wl,--initial-memory=16777216 \
     -Wl,--max-memory=2147483648 \
     -O3 \
-    -std=c++17 \
+    -std=c++20 \
     -fwasm-exceptions \
     -lunwind
 

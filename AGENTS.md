@@ -652,6 +652,11 @@ pnpm run build:wasm:wasi  # Rebuild WASI Wasm only (requires WASI SDK 34)
 pnpm run refresh:wasi     # Refresh build/taglib-wasi.wasm from a CI/Linux build
 ```
 
+The C++ sources build as **C++20**. TagLib upstream hardcodes C++17;
+`scripts/taglib-cxx20/CMakeLists.txt` wraps `add_subdirectory` and raises the
+`tag`/`tag_c` targets instead of forking `lib/taglib` or relying on `-std` flags
+(CMake appends its own `-std=gnu++17` last).
+
 The WASI reference binary is a **CI/Linux** build: wasi-sdk's prebuilt libc++
 archives embed the builder's paths, so a macOS build cannot match it
 (taglib-yk7j). Never commit a local macOS WASI rebuild. `.github/workflows/wasi-reference.yml`
