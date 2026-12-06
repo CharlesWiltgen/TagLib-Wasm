@@ -11,10 +11,13 @@
 #include <mpeg/id3v2/id3v2synchdata.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
 
+#include <array>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // taglib-b67: MPEG::File::save()'s default Duplicate mode synchronizes
@@ -29,7 +32,7 @@
 // RGAD, SYTC, ...) is invisible to Tag's typed interface and can never
 // trigger this, so only these IDs need the DoNotDuplicate escape hatch.
 // Twin of ID3V1_MAPPED_FRAME_IDS in build/taglib_embind.cpp — keep in sync.
-static const std::set<std::string> ID3V1_MAPPED_FRAME_IDS = {
+static const std::set<std::string, std::less<>> ID3V1_MAPPED_FRAME_IDS = {
     "TIT2", "TPE1", "TALB", "COMM", "TCON", "TDRC", "TRCK",
 };
 
@@ -37,8 +40,18 @@ static const std::set<std::string> ID3V1_MAPPED_FRAME_IDS = {
 static uint16_t frame_flags(const TagLib::ByteVector& rendered) {
     if (rendered.size() < 10) return 0;
     return static_cast<uint16_t>(
-        (static_cast<uint8_t>(rendered[8]) << 8) |
-        static_cast<uint8_t>(rendered[9]));
+        (std::to_integer<uint8_t>(static_cast<std::byte>(rendered[8])) << 8) |
+        std::to_integer<uint8_t>(static_cast<std::byte>(rendered[9])));
+}
+
+static bool frame_matches_filter(const TagLib::ID3v2::Frame* frame,
+                                   const char* filter, bool has_filter,
+                                   size_t filter_len)
+{
+    if (!has_filter) return true;
+    if (filter_len != 4) return false;
+    TagLib::ByteVector id = frame->frameID();
+    return id.size() == 4 && std::memcmp(id.data(), filter, 4) == 0;
 }
 
 tl_error_code read_id3v2_frames_to_msgpack(
@@ -48,20 +61,17 @@ tl_error_code read_id3v2_frames_to_msgpack(
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return TL_ERROR_UNSUPPORTED_FORMAT;
 
-    const size_t filter_len = id_filter ? strlen(id_filter) : 0;
+    size_t filter_len = 0;
+    if (id_filter) {
+        while (filter_len < 5 && id_filter[filter_len] != '\0') ++filter_len;
+    }
     const bool has_filter = filter_len > 0;
 
     std::vector<TagLib::ID3v2::Frame*> matched;
     if (mpeg->hasID3v2Tag() && (!has_filter || filter_len == 4)) {
         for (const auto& frame : mpeg->ID3v2Tag()->frameList()) {
-            if (has_filter) {
-                TagLib::ByteVector id = frame->frameID();
-                if (id.size() != 4 ||
-                    std::memcmp(id.data(), id_filter, 4) != 0) {
-                    continue;
-                }
-            }
-            matched.push_back(frame);
+            if (frame_matches_filter(frame, id_filter, has_filter, filter_len))
+                matched.push_back(frame);
         }
     }
 
@@ -107,7 +117,7 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
         return;
     }
     if (out_needs_no_duplicate &&
-        ID3V1_MAPPED_FRAME_IDS.count(std::string(id, 4))) {
+        ID3V1_MAPPED_FRAME_IDS.contains(std::string_view(id, 4))) {
         *out_needs_no_duplicate = true;
     }
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
@@ -133,9 +143,9 @@ static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
 {
     uint32_t idlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_SUCCESS;
-    char frame_id[5];
+    std::array<char, 5> frame_id{};
     if (idlen != 4) return TL_ERROR_PARSE_FAILED;
-    mpack_read_bytes(reader, frame_id, 4);
+    mpack_read_bytes(reader, frame_id.data(), 4);
     mpack_done_str(reader);
     frame_id[4] = '\0';
 
@@ -152,7 +162,7 @@ static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
     }
     mpack_done_array(reader);
 
-    if (mpeg) apply_frame_set(mpeg, frame_id, bodies, out_needs_no_duplicate);
+    if (mpeg) apply_frame_set(mpeg, frame_id.data(), bodies, out_needs_no_duplicate);
     return TL_SUCCESS;
 }
 
@@ -201,16 +211,16 @@ tl_error_code apply_id3v2_frames_from_msgpack(
     for (uint32_t i = 0; i < map_count; i++) {
         uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[256];
-        if (klen >= sizeof(key)) {
+        std::array<char, 256> key{};
+        if (klen >= key.size()) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        mpack_read_bytes(&reader, key, klen);
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         key[klen] = '\0';
 
-        if (strcmp(key, "id3v2Frames") != 0) {
+        if (std::strcmp(key.data(), "id3v2Frames") != 0) {
             mpack_discard(&reader);
             continue;
         }

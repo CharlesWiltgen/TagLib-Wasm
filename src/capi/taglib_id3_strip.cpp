@@ -4,6 +4,7 @@
 #include <flac/flacfile.h>
 #include <mpack/mpack.h>
 
+#include <array>
 #include <cstring>
 
 namespace {
@@ -12,8 +13,34 @@ TagLib::FLAC::File* as_flac(TagLib::File* file) {
     return dynamic_cast<TagLib::FLAC::File*>(file);
 }
 
-bool has_any_id3(TagLib::FLAC::File* flac) {
+bool has_any_id3(const TagLib::FLAC::File* flac) {
     return flac->hasID3v1Tag() || flac->hasID3v2Tag();
+}
+
+enum class FlagParse { Ok, Malformed, ReaderError };
+
+// The value is a {"v1": bool, "v2": bool} map.
+FlagParse read_strip_flags(mpack_reader_t* reader, bool& strip_v1,
+                           bool& strip_v2) {
+    uint32_t inner_count = mpack_expect_map(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return FlagParse::ReaderError;
+    for (uint32_t j = 0; j < inner_count; j++) {
+        uint32_t ilen = mpack_expect_str(reader);
+        if (mpack_reader_error(reader) != mpack_ok) return FlagParse::ReaderError;
+        std::array<char, 8> ikey{};
+        if (ilen >= ikey.size()) return FlagParse::Malformed;
+        mpack_read_bytes(reader, ikey.data(), ilen);
+        mpack_done_str(reader);
+        if (mpack_reader_error(reader) != mpack_ok) return FlagParse::ReaderError;
+        ikey[ilen] = '\0';
+        bool val = mpack_expect_bool(reader);
+        if (mpack_reader_error(reader) != mpack_ok) return FlagParse::ReaderError;
+        if (std::strcmp(ikey.data(), "v1") == 0) strip_v1 = val;
+        else if (std::strcmp(ikey.data(), "v2") == 0) strip_v2 = val;
+    }
+    mpack_done_map(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return FlagParse::ReaderError;
+    return FlagParse::Ok;
 }
 
 } // namespace
@@ -53,42 +80,28 @@ tl_error_code apply_id3_strip_from_msgpack(
     for (uint32_t i = 0; i < map_count; i++) {
         uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[64];
-        if (klen >= sizeof(key)) {
+        std::array<char, 64> key{};
+        if (klen >= key.size()) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        mpack_read_bytes(&reader, key, klen);
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
         key[klen] = '\0';
 
-        if (strcmp(key, "_stripId3") != 0) {
+        if (std::strcmp(key.data(), "_stripId3") != 0) {
             mpack_discard(&reader);
             continue;
         }
 
-        // Parse { "v1": bool, "v2": bool }
-        uint32_t inner_count = mpack_expect_map(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
         bool strip_v1 = false;
         bool strip_v2 = false;
-        for (uint32_t j = 0; j < inner_count; j++) {
-            uint32_t ilen = mpack_expect_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            char ikey[8];
-            if (ilen >= sizeof(ikey)) {
-                mpack_reader_destroy(&reader);
-                return TL_ERROR_PARSE_FAILED;
-            }
-            mpack_read_bytes(&reader, ikey, ilen);
-            mpack_done_str(&reader);
-            ikey[ilen] = '\0';
-            bool val = mpack_expect_bool(&reader);
-            if (strcmp(ikey, "v1") == 0) strip_v1 = val;
-            else if (strcmp(ikey, "v2") == 0) strip_v2 = val;
+        FlagParse flags = read_strip_flags(&reader, strip_v1, strip_v2);
+        if (flags != FlagParse::Ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
         }
-        mpack_done_map(&reader);
 
         int mask = 0;
         if (strip_v1) mask |= TagLib::FLAC::File::ID3v1;

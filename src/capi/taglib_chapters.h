@@ -3,9 +3,10 @@
 
 #include "core/taglib_core.h"
 #include <mpack/mpack.h>
-#include <span>
 
 #ifdef __cplusplus
+
+#include <span>
 
 namespace TagLib { class File; }
 
