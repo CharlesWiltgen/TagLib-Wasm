@@ -12,8 +12,9 @@
 #include <mp4/mp4file.h>
 #include <mp4/mp4chapter.h>
 
+#include <array>
 #include <cstring>
-#include <cstdlib>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -45,7 +46,7 @@ void write_str_field(mpack_writer_t* w, const char* key, const TagLib::String& v
     mpack_write_str(w, utf8.c_str(), static_cast<uint32_t>(utf8.size()));
 }
 
-uint32_t count_id3_chapters(TagLib::ID3v2::Tag* tag) {
+uint32_t count_id3_chapters(const TagLib::ID3v2::Tag* tag) {
     uint32_t count = 0;
     for (const auto* frame : tag->frameList("CHAP"))
         if (dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame)) count++;
@@ -116,22 +117,21 @@ struct ChapterEntry {
 };
 
 enum class Mp4Style { QuickTime, Nero, Both };
+using enum Mp4Style;
 
 Mp4Style parse_mp4_style(const char* s) {
-    if (s && strcmp(s, "nero") == 0) return Mp4Style::Nero;
-    if (s && strcmp(s, "both") == 0) return Mp4Style::Both;
-    return Mp4Style::QuickTime;
+    if (s && strcmp(s, "nero") == 0) return Nero;
+    if (s && strcmp(s, "both") == 0) return Both;
+    return QuickTime;
 }
 
-char* read_owned_str(mpack_reader_t* reader, uint32_t* out_len) {
+bool read_msgpack_string(mpack_reader_t* reader, std::string& out) {
     uint32_t vlen = mpack_expect_str(reader);
-    auto* buf = static_cast<char*>(malloc(vlen + 1));
-    if (!buf) return nullptr;
-    mpack_read_bytes(reader, buf, vlen);
+    if (mpack_reader_error(reader) != mpack_ok) return false;
+    out.resize(vlen);
+    if (vlen > 0) mpack_read_bytes(reader, out.data(), vlen);
     mpack_done_str(reader);
-    buf[vlen] = '\0';
-    if (out_len) *out_len = vlen;
-    return buf;
+    return mpack_reader_error(reader) == mpack_ok;
 }
 
 bool read_chapter_entry(mpack_reader_t* reader, ChapterEntry* entry) {
@@ -140,28 +140,24 @@ bool read_chapter_entry(mpack_reader_t* reader, ChapterEntry* entry) {
     for (uint32_t k = 0; k < entry_fields; k++) {
         uint32_t fklen = mpack_expect_str(reader);
         if (mpack_reader_error(reader) != mpack_ok) return false;
-        char fkey[64];
-        if (fklen >= sizeof(fkey)) return false;
-        mpack_read_bytes(reader, fkey, fklen);
+        std::array<char, 64> fkey{};
+        if (fklen >= fkey.size()) return false;
+        mpack_read_bytes(reader, fkey.data(), fklen);
         mpack_done_str(reader);
         fkey[fklen] = '\0';
 
-        if (strcmp(fkey, "id") == 0) {
-            uint32_t vlen = 0;
-            char* v = read_owned_str(reader, &vlen);
-            if (!v) return false;
-            entry->id.assign(v, vlen);
-            free(v);
-        } else if (strcmp(fkey, "startTimeMs") == 0) {
+        if (strcmp(fkey.data(), "id") == 0) {
+            std::string id;
+            if (!read_msgpack_string(reader, id)) return false;
+            entry->id = std::move(id);
+        } else if (strcmp(fkey.data(), "startTimeMs") == 0) {
             entry->startTimeMs = static_cast<unsigned int>(mpack_expect_u64(reader));
-        } else if (strcmp(fkey, "endTimeMs") == 0) {
+        } else if (strcmp(fkey.data(), "endTimeMs") == 0) {
             entry->endTimeMs = static_cast<unsigned int>(mpack_expect_u64(reader));
-        } else if (strcmp(fkey, "title") == 0) {
-            uint32_t vlen = 0;
-            char* v = read_owned_str(reader, &vlen);
-            if (!v) return false;
-            entry->title = TagLib::String(std::string(v, vlen), TagLib::String::UTF8);
-            free(v);
+        } else if (strcmp(fkey.data(), "title") == 0) {
+            std::string title;
+            if (!read_msgpack_string(reader, title)) return false;
+            entry->title = TagLib::String(title, TagLib::String::UTF8);
         } else {
             mpack_discard(reader);
         }
@@ -174,8 +170,10 @@ void write_id3_chapters(TagLib::ID3v2::Tag* tag, const std::vector<ChapterEntry>
     tag->removeFrames("CHAP");
     uint32_t j = 0;
     for (const auto& e : entries) {
+        std::string generated;
+        if (e.id.empty()) generated = std::format("chap{}", j);
         TagLib::ByteVector elementId = e.id.empty()
-            ? TagLib::ByteVector(("chap" + std::to_string(j)).c_str())
+            ? TagLib::ByteVector(generated.c_str())
             : TagLib::ByteVector(e.id.c_str(), static_cast<unsigned int>(e.id.size()));
         TagLib::ID3v2::FrameList embedded;
         if (!e.title.isEmpty()) {
@@ -195,8 +193,8 @@ void write_mp4_chapters(TagLib::MP4::File* mp4,
     for (const auto& e : entries)
         list.append(TagLib::MP4::Chapter(e.title, static_cast<long long>(e.startTimeMs)));
 
-    const bool wantQt = (style == Mp4Style::QuickTime || style == Mp4Style::Both);
-    const bool wantNero = (style == Mp4Style::Nero || style == Mp4Style::Both);
+    const bool wantQt = (style == QuickTime || style == Both);
+    const bool wantNero = (style == Nero || style == Both);
 
     mp4->setQtChapters(wantQt ? list : TagLib::MP4::ChapterList());
 
@@ -225,6 +223,30 @@ void encode_chapters(mpack_writer_t* writer, TagLib::File* file) {
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) encode_mp4_chapters(writer, mp4);
 }
 
+void read_mp4_style_value(mpack_reader_t* reader, Mp4Style& style) {
+    std::array<char, 16> sbuf{};
+    mpack_tag_t st = mpack_peek_tag(reader);
+    if (st.type == mpack_type_str && mpack_tag_str_length(&st) < sbuf.size()) {
+        uint32_t slen = mpack_expect_str_buf(reader, sbuf.data(), sbuf.size());
+        sbuf[slen] = '\0';
+        style = parse_mp4_style(sbuf.data());
+    } else {
+        mpack_discard(reader);
+    }
+}
+
+bool read_chapters_array(mpack_reader_t* reader,
+                         std::vector<ChapterEntry>& entries) {
+    uint32_t arr_count = mpack_expect_array(reader);
+    for (uint32_t j = 0; j < arr_count; j++) {
+        ChapterEntry e;
+        if (!read_chapter_entry(reader, &e)) break;
+        entries.push_back(std::move(e));
+    }
+    mpack_done_array(reader);
+    return mpack_reader_error(reader) == mpack_ok;
+}
+
 tl_error_code apply_chapters_from_msgpack(
     TagLib::File* file, std::span<const uint8_t> data)
 {
@@ -242,37 +264,30 @@ tl_error_code apply_chapters_from_msgpack(
     }
 
     bool found = false;
-    Mp4Style style = Mp4Style::QuickTime;
+    Mp4Style style = QuickTime;
     std::vector<ChapterEntry> entries;
     for (uint32_t i = 0; i < map_count; i++) {
         uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[256];
-        if (klen >= sizeof(key)) { mpack_reader_destroy(&reader); return TL_ERROR_PARSE_FAILED; }
-        mpack_read_bytes(&reader, key, klen);
+        std::array<char, 256> key{};
+        if (klen >= key.size()) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) break;
         key[klen] = '\0';
 
-        if (strcmp(key, "_mp4ChapterStyle") == 0) {
-            char sbuf[16] = {0};
-            mpack_tag_t st = mpack_peek_tag(&reader);
-            if (st.type == mpack_type_str && mpack_tag_str_length(&st) < sizeof(sbuf)) {
-                uint32_t slen = mpack_expect_str_buf(&reader, sbuf, sizeof(sbuf));
-                sbuf[slen] = '\0';
-                style = parse_mp4_style(sbuf);
-            } else {
+        if (strcmp(key.data(), "_mp4ChapterStyle") == 0) {
+            read_mp4_style_value(&reader, style);
+        } else if (strcmp(key.data(), "chapters") == 0) {
+            if (mpack_peek_tag(&reader).type != mpack_type_array) {
                 mpack_discard(&reader);
+                continue;
             }
-        } else if (strcmp(key, "chapters") == 0) {
-            if (mpack_peek_tag(&reader).type != mpack_type_array) { mpack_discard(&reader); continue; }
             found = true;
-            uint32_t arr_count = mpack_expect_array(&reader);
-            for (uint32_t j = 0; j < arr_count; j++) {
-                ChapterEntry e;
-                if (!read_chapter_entry(&reader, &e)) break;
-                entries.push_back(std::move(e));
-            }
-            mpack_done_array(&reader);
+            if (!read_chapters_array(&reader, entries)) break;
         } else {
             mpack_discard(&reader);
         }
