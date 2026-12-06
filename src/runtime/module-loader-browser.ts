@@ -50,8 +50,9 @@ export async function loadTagLibModule(
 
   const moduleConfig = configureEmscriptenModule(
     options,
-    // Resolve relative to the bundle location (dist/)
-    new URL("./taglib-web.wasm", import.meta.url),
+    // Resolve relative to the bundle location (dist/) only when needed:
+    // workerd has no import.meta.url, and the wasmModule path must not touch it.
+    () => new URL("./taglib-web.wasm", import.meta.url),
   );
 
   const module = (await createTagLibModule(moduleConfig)) as TagLibModule;

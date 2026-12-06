@@ -11,7 +11,9 @@ type EmscriptenSourceOptions = Pick<
  *
  * `defaultWasmUrl` is where the wrapper resolves `taglib-web.wasm` when no
  * explicit source is given: the build directory on Node, the bundle directory
- * in the browser, and the unified loader's build path.
+ * in the browser, and the unified loader's build path. It is a thunk because
+ * workerd has no `import.meta.url`: evaluating it eagerly would break the
+ * `wasmModule` path before `instantiateWasm` runs.
  *
  * Keys set here must also be listed in `INCOMING_MODULE_JS_API`
  * (build/build-wasm.sh), or Emscripten 6.0.2+ silently ignores them
@@ -21,7 +23,7 @@ type EmscriptenSourceOptions = Pick<
  */
 export function configureEmscriptenModule(
   options: EmscriptenSourceOptions | undefined,
-  defaultWasmUrl: URL,
+  defaultWasmUrl: () => URL,
 ): Record<string, unknown> {
   const moduleConfig: Record<string, unknown> = {};
   if (options?.wasmModule) {
@@ -32,7 +34,9 @@ export function configureEmscriptenModule(
     moduleConfig.wasmBinary = options.wasmBinary;
     return moduleConfig;
   }
-  const wasmUrl = options?.wasmUrl ?? defaultWasmUrl.href;
+  // Truthy, not nullish: an empty wasmUrl has always fallen through to the
+  // default (the old branches used `else if (options.wasmUrl)`).
+  const wasmUrl = options?.wasmUrl || defaultWasmUrl().href;
   moduleConfig.locateFile = (path: string) =>
     path.endsWith(".wasm") ? wasmUrl : path;
   return moduleConfig;

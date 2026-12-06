@@ -143,7 +143,7 @@ async function loadEmscriptenModule(
 
     const moduleConfig = configureEmscriptenModule(
       options,
-      new URL("../../../build/taglib-web.wasm", import.meta.url),
+      () => new URL("../../../build/taglib-web.wasm", import.meta.url),
     );
 
     const module = await createModule(moduleConfig);
