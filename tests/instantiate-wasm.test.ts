@@ -1,9 +1,11 @@
 /**
- * Shared Emscripten source-selection logic for all three loaders.
+ * Helper contract tests for `configureEmscriptenModule`.
  *
- * These pin the lazy default-URL contract: workerd has no `import.meta.url`,
- * so supplying a wasmModule, wasmBinary, or truthy wasmUrl must never resolve
- * the default. The empty-string case keeps the historical truthy fallback.
+ * These pin the helper's own laziness, precedence, and empty-string fallback.
+ * They cannot see the caller-side shape: the historical workerd defect built
+ * `new URL(..., import.meta.url)` *before* calling the helper. That shape is
+ * now a type error (the parameter is `() => URL`), and the Workers smoke is
+ * the runtime guard for a hoisted-then-wrapped URL.
  */
 
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -26,6 +28,27 @@ describe("configureEmscriptenModule", () => {
     const config = configureEmscriptenModule({ wasmModule }, defaultUrl);
 
     expect(config.instantiateWasm).toBeTypeOf("function");
+    expect(config).not.toHaveProperty("locateFile");
+    expect(defaultUrl).not.toHaveBeenCalled();
+  });
+
+  it("prefers wasmModule over wasmBinary and wasmUrl", () => {
+    const defaultUrl = vi.fn(throwingThunk);
+    const wasmModule = new WebAssembly.Module(
+      new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+    );
+
+    const config = configureEmscriptenModule(
+      {
+        wasmModule,
+        wasmBinary: new Uint8Array([0x00]),
+        wasmUrl: "https://cdn.test/taglib-web.wasm",
+      },
+      defaultUrl,
+    );
+
+    expect(config.instantiateWasm).toBeTypeOf("function");
+    expect(config).not.toHaveProperty("wasmBinary");
     expect(config).not.toHaveProperty("locateFile");
     expect(defaultUrl).not.toHaveBeenCalled();
   });
@@ -59,14 +82,15 @@ describe("configureEmscriptenModule", () => {
     expect(defaultUrl).not.toHaveBeenCalled();
   });
 
-  it("resolves the default for an empty wasmUrl", () => {
-    const config = configureEmscriptenModule(
-      { wasmUrl: "" },
-      () => new URL(DEFAULT_URL),
-    );
+  it("resolves the default once for an empty wasmUrl", () => {
+    const defaultUrl = vi.fn(() => new URL(DEFAULT_URL));
+
+    const config = configureEmscriptenModule({ wasmUrl: "" }, defaultUrl);
     const locateFile = config.locateFile as (path: string) => string;
 
     expect(locateFile("taglib-web.wasm")).toStrictEqual(DEFAULT_URL);
+    expect(locateFile("taglib-web.wasm")).toStrictEqual(DEFAULT_URL);
+    expect(defaultUrl).toHaveBeenCalledTimes(1);
   });
 
   it("resolves the default once when no source is given", () => {
@@ -75,6 +99,7 @@ describe("configureEmscriptenModule", () => {
     const config = configureEmscriptenModule(undefined, defaultUrl);
     const locateFile = config.locateFile as (path: string) => string;
 
+    expect(locateFile("taglib-web.wasm")).toStrictEqual(DEFAULT_URL);
     expect(locateFile("taglib-web.wasm")).toStrictEqual(DEFAULT_URL);
     expect(defaultUrl).toHaveBeenCalledTimes(1);
   });
