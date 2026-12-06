@@ -141,90 +141,68 @@ export function detectOggCodec(fileData: Uint8Array): string {
  * Format detection: container-based first (works for path and buffer modes),
  * magic-byte fallback for buffers.
  */
+/** True when `bytes` holds `expected` at `at` (bounds-checked). */
+function startsWithBytes(
+  bytes: Uint8Array,
+  expected: readonly number[],
+  at = 0,
+): boolean {
+  if (bytes.length < at + expected.length) return false;
+  for (let i = 0; i < expected.length; i++) {
+    if (bytes[at + i] !== expected[i]) return false;
+  }
+  return true;
+}
+
+/** Container/codec fields carried by the snapshot, when present. */
+function detectByContainer(
+  tagData: Record<string, unknown> | null,
+): string | undefined {
+  const container = tagData?.containerFormat as string | undefined;
+  if (!container) return undefined;
+  const codec = tagData?.codec as string | undefined;
+  if (container === "OGG" && codec && OGG_CODEC_TO_FORMAT[codec]) {
+    return OGG_CODEC_TO_FORMAT[codec];
+  }
+  return CONTAINER_TO_FORMAT[container];
+}
+
+/** Magic-byte fallback for buffer mode. */
+function detectByMagic(fileData: Uint8Array | null): string {
+  if (!fileData || fileData.length < 8) return "unknown";
+  if (fileData[0] === 0xff && (fileData[1] & 0xe0) === 0xe0) return "MP3";
+  if (startsWithBytes(fileData, [0x49, 0x44, 0x33])) return "MP3";
+  if (startsWithBytes(fileData, [0x66, 0x4c, 0x61, 0x43])) return "FLAC";
+  if (startsWithBytes(fileData, [0x4f, 0x67, 0x67, 0x53])) {
+    return detectOggCodec(fileData);
+  }
+  if (startsWithBytes(fileData, [0x52, 0x49, 0x46, 0x46])) return "WAV";
+  // WavPack: "wvpk"
+  if (startsWithBytes(fileData, [0x77, 0x76, 0x70, 0x6b])) return "WV";
+  // TrueAudio: "TTA1"
+  if (startsWithBytes(fileData, [0x54, 0x54, 0x41, 0x31])) return "TTA";
+  // ASF/WMA: ASF header object GUID
+  if (
+    fileData.length >= 16 &&
+    startsWithBytes(fileData, [0x30, 0x26, 0xb2, 0x75])
+  ) {
+    return "ASF";
+  }
+  // Matroska/WebM: EBML signature
+  if (startsWithBytes(fileData, [0x1a, 0x45, 0xdf, 0xa3])) return "MATROSKA";
+  if (startsWithBytes(fileData, [0x66, 0x74, 0x79, 0x70], 4)) return "MP4";
+  return "unknown";
+}
+
+/**
+ * Format detection: container-based first (works for path and buffer modes),
+ * magic-byte fallback for buffers.
+ */
 export function getFormat(
   tagData: Record<string, unknown> | null,
   fileData: Uint8Array | null,
 ): string {
-  // Container-based detection works for both path and buffer modes
-  const container = tagData?.containerFormat as string | undefined;
-  if (container) {
-    const codec = tagData?.codec as string | undefined;
-    if (container === "OGG" && codec && OGG_CODEC_TO_FORMAT[codec]) {
-      return OGG_CODEC_TO_FORMAT[codec];
-    }
-    if (CONTAINER_TO_FORMAT[container]) return CONTAINER_TO_FORMAT[container];
-  }
-
-  // Magic byte fallback requires buffer data
-  if (!fileData || fileData.length < 8) return "unknown";
-  const magic = fileData.slice(0, 4);
-  if (magic[0] === 0xff && (magic[1] & 0xe0) === 0xe0) return "MP3";
-  if (magic[0] === 0x49 && magic[1] === 0x44 && magic[2] === 0x33) {
-    return "MP3";
-  }
-  if (
-    magic[0] === 0x66 &&
-    magic[1] === 0x4c &&
-    magic[2] === 0x61 &&
-    magic[3] === 0x43
-  )
-    return "FLAC";
-  if (
-    magic[0] === 0x4f &&
-    magic[1] === 0x67 &&
-    magic[2] === 0x67 &&
-    magic[3] === 0x53
-  )
-    return detectOggCodec(fileData);
-  if (
-    magic[0] === 0x52 &&
-    magic[1] === 0x49 &&
-    magic[2] === 0x46 &&
-    magic[3] === 0x46
-  )
-    return "WAV";
-  // WavPack: "wvpk"
-  if (
-    magic[0] === 0x77 &&
-    magic[1] === 0x76 &&
-    magic[2] === 0x70 &&
-    magic[3] === 0x6b
-  )
-    return "WV";
-  // TrueAudio: "TTA1"
-  if (
-    magic[0] === 0x54 &&
-    magic[1] === 0x54 &&
-    magic[2] === 0x41 &&
-    magic[3] === 0x31
-  )
-    return "TTA";
-  // ASF/WMA: ASF header object GUID
-  if (
-    fileData.length >= 16 &&
-    magic[0] === 0x30 &&
-    magic[1] === 0x26 &&
-    magic[2] === 0xb2 &&
-    magic[3] === 0x75
-  )
-    return "ASF";
-  // Matroska/WebM: EBML signature
-  if (
-    magic[0] === 0x1a &&
-    magic[1] === 0x45 &&
-    magic[2] === 0xdf &&
-    magic[3] === 0xa3
-  )
-    return "MATROSKA";
-  const ftyp = fileData.slice(4, 8);
-  if (
-    ftyp[0] === 0x66 &&
-    ftyp[1] === 0x74 &&
-    ftyp[2] === 0x79 &&
-    ftyp[3] === 0x70
-  )
-    return "MP4";
-  return "unknown";
+  return detectByContainer(tagData) ?? detectByMagic(fileData);
 }
 
 /** MP4 detection: containerFormat (path mode) or ftyp box (buffer mode). */

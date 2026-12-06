@@ -2,7 +2,7 @@
  * File processing helpers for reading audio metadata
  */
 
-import type { TagLib } from "../taglib.ts";
+import type { AudioFile, TagLib } from "../taglib.ts";
 import type {
   AudioDynamics,
   AudioFileMetadata,
@@ -28,6 +28,47 @@ export async function processBatch<T>(
   return results;
 }
 
+/** ReplayGain/Apple Sound Check fields, or undefined when none are present. */
+function readDynamics(audioFile: AudioFile): AudioDynamics | undefined {
+  const dynamics: AudioDynamics = {};
+  for (const field of [
+    "replayGainTrackGain",
+    "replayGainTrackPeak",
+    "replayGainAlbumGain",
+    "replayGainAlbumPeak",
+  ] as const) {
+    const value = audioFile.getProperty(field)?.[0];
+    if (value !== undefined) dynamics[field] = value;
+  }
+  let appleSoundCheck = audioFile.getProperty("appleSoundCheck")?.[0];
+  if (!appleSoundCheck && audioFile.isMP4()) {
+    appleSoundCheck = audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM");
+  }
+  if (appleSoundCheck) dynamics.appleSoundCheck = appleSoundCheck;
+  return Object.keys(dynamics).length > 0 ? dynamics : undefined;
+}
+
+/** Audio properties when requested, else undefined. */
+function readProperties(
+  audioFile: AudioFile,
+  includeProperties: boolean,
+): AudioProperties | undefined {
+  return includeProperties ? audioFile.audioProperties() : undefined;
+}
+
+/** Bump the shared counter and report, when both arguments are supplied. */
+function reportProgress(
+  processed: { count: number } | undefined,
+  totalFound: number | undefined,
+  onProgress:
+    | ((processed: number, total: number, currentFile: string) => void)
+    | undefined,
+  filePath: string,
+): void {
+  if (processed === undefined || totalFound === undefined) return;
+  onProgress?.(++processed.count, totalFound, filePath);
+}
+
 export async function processFileWithTagLib(
   filePath: string,
   taglib: TagLib,
@@ -39,52 +80,17 @@ export async function processFileWithTagLib(
   const audioFile = await taglib.open(filePath);
   try {
     const tags = mapPropertiesToExtendedTag(audioFile.properties());
-    let properties: AudioProperties | undefined;
+    const properties = readProperties(audioFile, includeProperties);
+    const dynamics = readDynamics(audioFile);
+    const hasCoverArt = audioFile.getPictures().length > 0;
+    reportProgress(processed, totalFound, onProgress, filePath);
 
-    if (includeProperties) {
-      const props = audioFile.audioProperties();
-      if (props) {
-        properties = props;
-      }
-    }
-
-    const pictures = audioFile.getPictures();
-    const hasCoverArt = pictures.length > 0;
-
-    const dynamics: AudioDynamics = {};
-    const fieldNames = [
-      "replayGainTrackGain",
-      "replayGainTrackPeak",
-      "replayGainAlbumGain",
-      "replayGainAlbumPeak",
-    ];
-
-    for (const field of fieldNames) {
-      const value = audioFile.getProperty(field)?.[0];
-      if (value !== undefined) {
-        (dynamics as any)[field] = value;
-      }
-    }
-
-    let appleSoundCheck = audioFile.getProperty("appleSoundCheck")?.[0];
-    if (!appleSoundCheck && audioFile.isMP4()) {
-      appleSoundCheck = audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM");
-    }
-    if (appleSoundCheck) dynamics.appleSoundCheck = appleSoundCheck;
-
-    if (processed !== undefined && totalFound !== undefined) {
-      const current = ++processed.count;
-      onProgress?.(current, totalFound, filePath);
-    }
-
-    const withDynamics =
-      Object.keys(dynamics).length > 0 ? dynamics : undefined;
     return {
       path: filePath,
       tags,
       ...(properties !== undefined ? { properties } : {}),
       hasCoverArt,
-      ...(withDynamics !== undefined ? { dynamics: withDynamics } : {}),
+      ...(dynamics !== undefined ? { dynamics } : {}),
     };
   } finally {
     audioFile.dispose();

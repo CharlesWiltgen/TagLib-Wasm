@@ -146,6 +146,50 @@ function joinRanges(
 }
 
 /** FLAC STREAMINFO MD5 (`basis: "pcm"`), the only format that supports it. */
+/** STREAMINFO window: caller bytes, or a header read in path mode. */
+async function streamInfoWindow(
+  source: ChecksumHandleSource,
+  io: PlatformIO,
+): Promise<Uint8Array | undefined> {
+  // STREAMINFO sits at the very start of the *file*, so a partial image (which
+  // always begins at offset 0) already carries it. A handle with no bytes at
+  // all (WASI path mode) reads a header window first — never the file, since
+  // the digest is 16 bytes.
+  if (source.bytes.length > 0) return source.bytes;
+  if (source.path && io.readPartial) {
+    return await io.readPartial(source.path, STREAMINFO_WINDOW, 0);
+  }
+  return undefined;
+}
+
+/**
+ * Digest from the window, retrying with the full file when the marker is out of
+ * reach. `flacStreamInfoMd5`, not `walkFlac`: the digest wants the marker and
+ * the first block, while the walk ends the stream at the metadata chain's
+ * implied end, and `flacEnd` answers an offset past the bytes in hand rather
+ * than giving up. A chain larger than the window just read — a cover picture is
+ * enough — therefore walks as "no audio bytes" and carries no digest, even
+ * though the 16 bytes it wants are inside that window. Seeking straight to the
+ * marker and the first block is all the digest needs.
+ */
+async function streamInfoMd5(
+  source: ChecksumHandleSource,
+  io: PlatformIO,
+  windowed: Uint8Array | undefined,
+): Promise<string | undefined> {
+  let md5 = windowed === undefined ? undefined : flacStreamInfoMd5(windowed);
+  // A window that carries no digest means the *marker* is out of reach, not that
+  // the file has none: a prepended ID3v2 tag larger than the window puts it
+  // there (a tag with cover art routinely does), so read the source and try
+  // again. The source is not re-read when the window already WAS the source —
+  // the caller's own bytes are the file.
+  if (md5 === undefined && windowed !== source.bytes) {
+    md5 = flacStreamInfoMd5(await fileBytes(source, io));
+  }
+  return md5;
+}
+
+/** FLAC STREAMINFO MD5 (`basis: "pcm"`), the only format that supports it. */
 async function pcmChecksum(
   source: ChecksumHandleSource,
   format: string,
@@ -159,35 +203,8 @@ async function pcmChecksum(
       operation: "media checksum (basis: pcm)",
     });
   }
-  // STREAMINFO sits at the very start of the *file*, so a partial image (which
-  // always begins at offset 0) already carries it. A handle with no bytes at
-  // all (WASI path mode) reads a header window first — never the file, since
-  // the digest is 16 bytes.
-  let windowed: Uint8Array | undefined;
-  if (source.bytes.length > 0) {
-    windowed = source.bytes;
-  } else if (source.path && io.readPartial) {
-    windowed = await io.readPartial(source.path, STREAMINFO_WINDOW, 0);
-  }
-  // `flacStreamInfoMd5`, not `walkFlac`: the digest wants the marker and the
-  // first block, while the walk ends the stream at the metadata chain's
-  // implied end, and `flacEnd` answers an offset past the bytes in hand rather
-  // than giving up. A chain larger than the window
-  // just read — a cover picture is enough — therefore walks as "no audio
-  // bytes" and carries no digest, even though the 16 bytes it wants are inside
-  // that window. Seeking straight to the marker and the first block is all the
-  // digest needs.
-  //
-  // A window that carries no digest therefore means the *marker* is out of
-  // reach, not that the file has none: a prepended ID3v2 tag larger than the
-  // window puts it there (a tag with cover art routinely does), so read the
-  // source and try again instead of failing a file whose digest is present.
-  // The source is not re-read when the window already WAS the source — the
-  // caller's own bytes are the file.
-  let md5 = windowed === undefined ? undefined : flacStreamInfoMd5(windowed);
-  if (md5 === undefined && windowed !== source.bytes) {
-    md5 = flacStreamInfoMd5(await fileBytes(source, io));
-  }
+  const windowed = await streamInfoWindow(source, io);
+  const md5 = await streamInfoMd5(source, io, windowed);
   if (md5 === undefined) {
     throw new MetadataError("read", "STREAMINFO digest unavailable");
   }

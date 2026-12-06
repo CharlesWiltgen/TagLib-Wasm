@@ -1,0 +1,147 @@
+/**
+ * TagLib.open() implementation helpers (taglib-xhie split): path mapping,
+ * WASI path opens, and buffer opens.
+ */
+
+import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
+import type { AudioFileInput, OpenOptions } from "../types.ts";
+import type { NamedAudioInput } from "../types/audio-formats.ts";
+import { FileOperationError, InvalidFormatError } from "../errors.ts";
+import { isDeno } from "../runtime/detector.ts";
+import type { AudioFile } from "./audio-file-interface.ts";
+import { AudioFileImpl } from "./audio-file-impl.ts";
+import { loadAudioData } from "./load-audio-data.ts";
+import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
+
+type CreateFileHandle = NonNullable<TagLibModule["createFileHandle"]>;
+type UnwrappedAudioInput = Exclude<AudioFileInput, NamedAudioInput>;
+
+/** Drop trailing `/` or `\` separators without an end-anchored regex (S8786). */
+function trimTrailingSeparators(p: string): string {
+  let end = p.length;
+  while (end > 0) {
+    const c = p.charAt(end - 1);
+    if (c !== "/" && c !== "\\") break;
+    end--;
+  }
+  return p.slice(0, end);
+}
+
+function toWasiPath(osPath: string): string {
+  // Reject UNC paths (\\server\share\...) — not supported in WASI
+  if (osPath.startsWith("\\\\") || osPath.startsWith("//")) {
+    throw new FileOperationError(
+      "read",
+      `UNC paths are not supported. Path: ${osPath}`,
+    );
+  }
+
+  let p = osPath;
+
+  // Resolve relative paths against CWD
+  if (!p.startsWith("/") && !/^[A-Za-z]:/.test(p)) {
+    const g = globalThis as Record<string, unknown>;
+    const cwd = isDeno()
+      ? Deno.cwd()
+      : (g.process as { cwd(): string })?.cwd?.();
+    if (cwd) {
+      p = trimTrailingSeparators(cwd) + "/" + p;
+    }
+  }
+
+  // Normalize separators and map drive letter to virtual prefix
+  p = p.replaceAll("\\", "/");
+  const driveMatch = /^([A-Za-z]):\//.exec(p);
+  if (driveMatch) {
+    p = `/${driveMatch[1].toUpperCase()}${p.slice(2)}`;
+  }
+
+  // Collapse dot segments and ensure leading /
+  p = p.replaceAll("/./", "/").replace(/\/+/g, "/");
+  if (!p.startsWith("/")) p = "/" + p;
+
+  return p;
+}
+
+/**
+ * WASI path-based I/O: skip buffer loading entirely. Returns undefined when
+ * the backend cannot open by path, so the caller takes the buffer route.
+ *
+ * The content check lives with the WASI host that resolves the path, because a
+ * path open is decided by the extension before anything reads the bytes and
+ * the boundary's MPEG::File calls any bytes valid — see
+ * src/runtime/wasi-adapter/path-open.ts (taglib-j9ld).
+ */
+export async function openWasiPath(
+  module: TagLibModule,
+  input: string,
+): Promise<AudioFile | undefined> {
+  if (!module.isWasi || !module.loadAudioPath) return undefined;
+  const fileHandle = await module.loadAudioPath(toWasiPath(input), input);
+  return new AudioFileImpl(module, fileHandle, input, input, false);
+}
+
+/**
+ * Only copy when the caller passed a Uint8Array directly, since loadAudioData
+ * returns the same reference in that case and the WASI adapter stores the
+ * buffer. For all other inputs (path, File, ArrayBuffer), loadAudioData already
+ * returns an owned copy.
+ */
+function callerOwnedCopy(
+  input: UnwrappedAudioInput,
+  data: Uint8Array,
+): Uint8Array {
+  if (input instanceof Uint8Array && data.buffer === input.buffer) {
+    return new Uint8Array(
+      data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+    );
+  }
+  return data;
+}
+
+/** Load a buffer/File/path input into a handle and return the AudioFile. */
+export async function openFromBuffer(
+  module: TagLibModule,
+  input: UnwrappedAudioInput,
+  options: OpenOptions | undefined,
+  sourcePath: string | undefined,
+  createFileHandle: CreateFileHandle,
+): Promise<AudioFile> {
+  const opts = {
+    partial: true,
+    maxHeaderSize: 1024 * 1024,
+    maxFooterSize: 128 * 1024,
+    ...options,
+  };
+  const { data: audioData, isPartiallyLoaded } = await loadAudioData(
+    input,
+    opts,
+  );
+  const uint8Array = callerOwnedCopy(input, audioData);
+  const rawHandle = createFileHandle();
+  const fileHandle: WasmFileHandle = module.isWasi
+    ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
+    : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
+  try {
+    const success = fileHandle.loadFromBuffer(uint8Array);
+    if (!success) {
+      throw new InvalidFormatError(
+        "Failed to load audio file. File may be corrupted or in an unsupported format",
+        uint8Array.byteLength,
+      );
+    }
+    return new AudioFileImpl(
+      module,
+      fileHandle,
+      sourcePath,
+      input,
+      isPartiallyLoaded,
+      opts,
+    );
+  } catch (error) {
+    if (typeof fileHandle.destroy === "function") {
+      fileHandle.destroy();
+    }
+    throw error;
+  }
+}

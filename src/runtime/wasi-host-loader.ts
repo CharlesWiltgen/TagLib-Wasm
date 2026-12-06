@@ -42,14 +42,61 @@ async function resolveFs(
   return createNodeFsProvider();
 }
 
+function defaultWasiPath(): string {
+  const url = new URL("../../build/taglib-wasi.wasm", import.meta.url);
+  return url.protocol === "file:" ? fileUrlToPath(url) : url.href;
+}
+
+function createHostConfig(
+  preopens: Record<string, string>,
+  fs: FileSystemProvider,
+): WasiHostConfig {
+  return {
+    preopens,
+    fs,
+    stderr: (data) => {
+      const text = new TextDecoder().decode(data);
+      if (text.trim()) console.error(`[wasi-host] ${text}`);
+    },
+  };
+}
+
+function createImportObject(
+  wasiImports: WasiImportDisposable,
+): WebAssembly.Imports {
+  // The "./"-prefixed aliases tolerate Deno's wasm import-specifier unfurling
+  // (`deno publish` >= 2.8.2 rewrites the wasm's import module names to relative
+  // specifiers, e.g. "wasi_snapshot_preview1" -> "./wasi_snapshot_preview1").
+  // Harmless off-JSR; required for the JSR-published wasm. See jsr-io/jsr#1466.
+  return {
+    wasi_snapshot_preview1: wasiImports,
+    "./wasi_snapshot_preview1": wasiImports,
+    env: {},
+    "./env": {},
+  };
+}
+
+/** Instantiate, point the proxy at real memory, and run _initialize. */
+async function instantiateWasi(
+  wasmModule: WebAssembly.Module,
+  importObject: WebAssembly.Imports,
+  memoryProxy: { buffer: ArrayBuffer },
+): Promise<{ instance: WebAssembly.Instance; memory: WebAssembly.Memory }> {
+  const instance = await WebAssembly.instantiate(wasmModule, importObject);
+  const memory = instance.exports.memory as WebAssembly.Memory;
+  Object.defineProperty(memoryProxy, "buffer", {
+    get: () => memory.buffer,
+  });
+  if (instance.exports._initialize) {
+    (instance.exports._initialize as () => void)();
+  }
+  return { instance, memory };
+}
+
 export async function loadWasiHost(
   config: WasiHostLoaderConfig,
 ): Promise<WasiModule & Disposable> {
-  const defaultPath = (() => {
-    const url = new URL("../../build/taglib-wasi.wasm", import.meta.url);
-    return url.protocol === "file:" ? fileUrlToPath(url) : url.href;
-  })();
-  const wasmPath = config.wasmPath ?? defaultPath;
+  const wasmPath = config.wasmPath ?? defaultWasiPath();
   const preopens = config.preopens ?? {};
   const fs = await resolveFs(config.fs);
 
@@ -59,41 +106,15 @@ export async function loadWasiHost(
   // We need a Memory object before creating imports, but Wasm defines its own.
   // Create a placeholder that will be updated after instantiation.
   const memoryProxy = { buffer: new ArrayBuffer(0) };
-
-  const hostConfig: WasiHostConfig = {
-    preopens,
-    fs,
-    stderr: (data) => {
-      const text = new TextDecoder().decode(data);
-      if (text.trim()) console.error(`[wasi-host] ${text}`);
-    },
-  };
-
+  const hostConfig = createHostConfig(preopens, fs);
   const wasiImports = createWasiImports(memoryProxy, hostConfig);
+  const importObject = createImportObject(wasiImports);
 
-  // The "./"-prefixed aliases tolerate Deno's wasm import-specifier unfurling
-  // (`deno publish` >= 2.8.2 rewrites the wasm's import module names to relative
-  // specifiers, e.g. "wasi_snapshot_preview1" -> "./wasi_snapshot_preview1").
-  // Harmless off-JSR; required for the JSR-published wasm. See jsr-io/jsr#1466.
-  const importObject = {
-    wasi_snapshot_preview1: wasiImports,
-    "./wasi_snapshot_preview1": wasiImports,
-    env: {},
-    "./env": {},
-  };
-
-  const instance = await WebAssembly.instantiate(wasmModule, importObject);
-  const memory = instance.exports.memory as WebAssembly.Memory;
-
-  // Patch the memory proxy to point at real memory
-  Object.defineProperty(memoryProxy, "buffer", {
-    get: () => memory.buffer,
-  });
-
-  if (instance.exports._initialize) {
-    (instance.exports._initialize as () => void)();
-  }
-
+  const { instance, memory } = await instantiateWasi(
+    wasmModule,
+    importObject,
+    memoryProxy,
+  );
   return createWasiModuleFromInstance(instance, memory, wasiImports, preopens);
 }
 
@@ -117,32 +138,51 @@ async function loadWasmBinary(
   }
 }
 
-function createWasiModuleFromInstance(
-  instance: WebAssembly.Instance,
-  memory: WebAssembly.Memory,
-  wasiImports: WasiImportDisposable,
-  preopens: Record<string, string>,
-): WasiModule & Disposable {
-  const exports = instance.exports;
+/** Read a NUL-terminated string from guest memory at `ptr`. */
+function readCString(memory: WebAssembly.Memory, ptr: number): string {
+  if (!ptr) return "";
+  const u8 = new Uint8Array(memory.buffer);
+  let end = ptr;
+  while (end < u8.length && u8[end] !== 0) end++;
+  return new TextDecoder().decode(u8.slice(ptr, end));
+}
 
-  function readCString(ptr: number): string {
-    if (!ptr) return "";
-    const u8 = new Uint8Array(memory.buffer);
-    let end = ptr;
-    while (end < u8.length && u8[end] !== 0) end++;
-    return new TextDecoder().decode(u8.slice(ptr, end));
-  }
+type MetadataOps = Pick<
+  WasiModule,
+  | "tl_version"
+  | "tl_api_version"
+  | "malloc"
+  | "free"
+  | "tl_get_last_error"
+  | "tl_get_last_error_code"
+  | "tl_clear_error"
+>;
 
+function createMetadataOps(
+  exports: WebAssembly.Exports,
+  readCStringAt: (ptr: number) => string,
+): MetadataOps {
   return {
-    tl_version: () => {
-      const ptr = (exports.tl_version as () => number)();
-      return readCString(ptr);
-    },
+    tl_version: () => readCStringAt((exports.tl_version as () => number)()),
     tl_api_version: () =>
       exports.tl_api_version ? (exports.tl_api_version as () => number)() : 100,
     malloc: (size: number) =>
       (exports.tl_malloc as (size: number) => number)(size),
     free: (ptr: number) => (exports.tl_free as (ptr: number) => void)(ptr),
+    tl_get_last_error: () => (exports.tl_get_last_error as () => number)(),
+    tl_get_last_error_code: () =>
+      (exports.tl_get_last_error_code as () => number)(),
+    tl_clear_error: () => (exports.tl_clear_error as () => void)(),
+  };
+}
+
+type IoOps = Pick<
+  WasiModule,
+  "tl_read_tags" | "tl_read_id3v2_frames" | "tl_write_tags" | "tl_detect_format"
+>;
+
+function createIoOps(exports: WebAssembly.Exports): IoOps {
+  return {
     tl_read_tags: (pathPtr, bufPtr, len, outSizePtr) =>
       (
         exports.tl_read_tags as (
@@ -179,11 +219,20 @@ function createWasiModuleFromInstance(
         bufPtr,
         len,
       ),
+  };
+}
+
+function createWasiModuleFromInstance(
+  instance: WebAssembly.Instance,
+  memory: WebAssembly.Memory,
+  wasiImports: WasiImportDisposable,
+  preopens: Record<string, string>,
+): WasiModule & Disposable {
+  const exports = instance.exports;
+  return {
+    ...createMetadataOps(exports, (ptr) => readCString(memory, ptr)),
+    ...createIoOps(exports),
     hostPathFor: (wasiPath) => hostPathForPreopens(wasiPath, preopens),
-    tl_get_last_error: () => (exports.tl_get_last_error as () => number)(),
-    tl_get_last_error_code: () =>
-      (exports.tl_get_last_error_code as () => number)(),
-    tl_clear_error: () => (exports.tl_clear_error as () => void)(),
     memory,
     [Symbol.dispose]: () => wasiImports[Symbol.dispose](),
   };

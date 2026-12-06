@@ -1,4 +1,4 @@
-import type { AudioFile } from "../taglib.ts";
+import type { AudioFile, TagLib } from "../taglib.ts";
 import type { AudioDynamics } from "../folder-api/types.ts";
 import type {
   AudioFileInput,
@@ -40,6 +40,42 @@ export interface BatchResult<T> {
   duration: number;
 }
 
+/** The display path for a batch item: path, File name, or buffer-N. */
+function fileNameFor(file: AudioFileInput, index: number): string {
+  if (typeof file === "string") return file;
+  if (file instanceof File) return file.name;
+  if (isNamedAudioInput(file)) return file.name;
+  return `buffer-${index}`;
+}
+
+/** Open, validate, and process one file; the error item is the catch result. */
+async function processBatchFile<T>(
+  file: AudioFileInput,
+  index: number,
+  taglib: TagLib,
+  processor: (audioFile: AudioFile) => T,
+  continueOnError: boolean,
+): Promise<BatchItem<T>> {
+  const fileName = fileNameFor(file, index);
+  try {
+    const audioFile = await taglib.open(file);
+    try {
+      if (!audioFile.isValid()) {
+        throw new InvalidFormatError(
+          "File may be corrupted or in an unsupported format",
+        );
+      }
+      return { status: "ok", path: fileName, data: processor(audioFile) };
+    } finally {
+      audioFile.dispose();
+    }
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    if (!continueOnError) throw err;
+    return { status: "error", path: fileName, error: err };
+  }
+}
+
 async function executeBatch<T>(
   files: AudioFileInput[],
   options: BatchOptions,
@@ -61,43 +97,20 @@ async function executeBatch<T>(
   for (let i = 0; i < files.length; i += concurrency) {
     signal?.throwIfAborted();
     const chunk = files.slice(i, i + concurrency);
-    const chunkPromises = chunk.map(async (file, idx) => {
-      const index = i + idx;
-      let fileName: string;
-      if (typeof file === "string") {
-        fileName = file;
-      } else if (file instanceof File) {
-        fileName = file.name;
-      } else if (isNamedAudioInput(file)) {
-        fileName = file.name;
-      } else {
-        fileName = `buffer-${index}`;
-      }
-      try {
-        const audioFile = await taglib.open(file);
-        try {
-          if (!audioFile.isValid()) {
-            throw new InvalidFormatError(
-              "File may be corrupted or in an unsupported format",
-            );
-          }
-          items[index] = {
-            status: "ok",
-            path: fileName,
-            data: processor(audioFile),
-          };
-        } finally {
-          audioFile.dispose();
-        }
-      } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        items[index] = { status: "error", path: fileName, error: err };
-        if (!continueOnError) throw err;
-      }
-      processed++;
-      onProgress?.(processed, total, fileName);
-    });
-    await Promise.all(chunkPromises);
+    await Promise.all(
+      chunk.map(async (file, idx) => {
+        const item = await processBatchFile(
+          file,
+          i + idx,
+          taglib,
+          processor,
+          continueOnError,
+        );
+        items[i + idx] = item;
+        processed++;
+        onProgress?.(processed, total, item.path);
+      }),
+    );
   }
   return { items, duration: Date.now() - startTime };
 }

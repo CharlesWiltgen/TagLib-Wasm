@@ -146,52 +146,67 @@ export function decodeBext(
  * written as the EBU `0x7FFF` "not set" sentinel; UMID is written only for
  * version ≥ 1.
  */
-export function encodeBext(b: BroadcastAudioExtension): Uint8Array {
-  const codingHistory = b.codingHistory ?? "";
-  const bytes = new Uint8Array(FIXED_PREFIX_LEN + codingHistory.length);
-  const dv = new DataView(bytes.buffer);
-  const hasLoudness =
+/** True when any EBU loudness field is set. */
+function hasLoudnessFields(b: BroadcastAudioExtension): boolean {
+  return (
     b.loudnessValueDb !== undefined ||
     b.loudnessRangeDb !== undefined ||
     b.maxTruePeakLevelDbtp !== undefined ||
     b.maxMomentaryLoudnessDb !== undefined ||
-    b.maxShortTermLoudnessDb !== undefined;
-  let version: number;
-  if (Number.isInteger(b.version)) {
-    version = b.version;
-  } else if (hasLoudness) {
-    version = 2;
-  } else if (b.umid) {
-    version = 1;
-  } else {
-    version = 0;
-  }
+    b.maxShortTermLoudnessDb !== undefined
+  );
+}
+
+/** Explicit version, else 2 for loudness, 1 for UMID, else 0. */
+function resolveBextVersion(
+  b: BroadcastAudioExtension,
+  hasLoudness: boolean,
+): number {
+  if (Number.isInteger(b.version)) return b.version;
+  if (hasLoudness) return 2;
+  return b.umid ? 1 : 0;
+}
+
+/** Write the time reference, version and (when v2) five loudness fields. */
+function writeBextScalars(
+  dv: DataView,
+  b: BroadcastAudioExtension,
+  version: number,
+): void {
+  const tr = b.timeReferenceSamples ?? 0n;
+  dv.setUint32(338, Number(tr & 0xffffffffn), true);
+  dv.setUint32(342, Number((tr >> 32n) & 0xffffffffn), true);
+  dv.setUint16(VERSION_OFFSET, version, true);
+  if (version < 2) return;
+  dv.setInt16(LOUDNESS_OFFSET, loudnessRaw(b.loudnessValueDb), true);
+  dv.setInt16(LOUDNESS_OFFSET + 2, loudnessRaw(b.loudnessRangeDb), true);
+  dv.setInt16(LOUDNESS_OFFSET + 4, loudnessRaw(b.maxTruePeakLevelDbtp), true);
+  dv.setInt16(LOUDNESS_OFFSET + 6, loudnessRaw(b.maxMomentaryLoudnessDb), true);
+  dv.setInt16(LOUDNESS_OFFSET + 8, loudnessRaw(b.maxShortTermLoudnessDb), true);
+}
+
+/**
+ * Serialize a `bext` chunk. The result is always `602 + codingHistory.length`
+ * bytes. `version` defaults to 2 when any loudness field is present (else 1 if
+ * `umid` is set, else 0). Over-long string fields are truncated to their widths;
+ * loudness values are clamped to the Int16 range after ×100, with `undefined`
+ * written as the EBU `0x7FFF` "not set" sentinel; UMID is written only for
+ * version ≥ 1.
+ */
+export function encodeBext(b: BroadcastAudioExtension): Uint8Array {
+  const codingHistory = b.codingHistory ?? "";
+  const bytes = new Uint8Array(FIXED_PREFIX_LEN + codingHistory.length);
+  const dv = new DataView(bytes.buffer);
+  const version = resolveBextVersion(b, hasLoudnessFields(b));
+
   writeFixedString(bytes, 0, 256, b.description ?? "");
   writeFixedString(bytes, 256, 32, b.originator ?? "");
   writeFixedString(bytes, 288, 32, b.originatorReference ?? "");
   writeFixedString(bytes, 320, 10, b.originationDate ?? "");
   writeFixedString(bytes, 330, 8, b.originationTime ?? "");
-  const tr = b.timeReferenceSamples ?? 0n;
-  dv.setUint32(338, Number(tr & 0xffffffffn), true);
-  dv.setUint32(342, Number((tr >> 32n) & 0xffffffffn), true);
-  dv.setUint16(VERSION_OFFSET, version, true);
+  writeBextScalars(dv, b, version);
   if (version >= 1 && b.umid) {
     bytes.set(hexToBytes(b.umid, UMID_LEN), UMID_OFFSET);
-  }
-  if (version >= 2) {
-    dv.setInt16(LOUDNESS_OFFSET, loudnessRaw(b.loudnessValueDb), true);
-    dv.setInt16(LOUDNESS_OFFSET + 2, loudnessRaw(b.loudnessRangeDb), true);
-    dv.setInt16(LOUDNESS_OFFSET + 4, loudnessRaw(b.maxTruePeakLevelDbtp), true);
-    dv.setInt16(
-      LOUDNESS_OFFSET + 6,
-      loudnessRaw(b.maxMomentaryLoudnessDb),
-      true,
-    );
-    dv.setInt16(
-      LOUDNESS_OFFSET + 8,
-      loudnessRaw(b.maxShortTermLoudnessDb),
-      true,
-    );
   }
   writeFixedString(
     bytes,

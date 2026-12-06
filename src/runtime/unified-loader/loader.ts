@@ -7,9 +7,8 @@ import { describeNonWasmBinary } from "../loader-types.ts";
 import { selectWasmType } from "./module-selection.ts";
 import { loadModule } from "./module-loading.ts";
 
-export async function loadUnifiedTagLibModule(
-  options: UnifiedLoaderOptions = {},
-): Promise<UnifiedTagLibModule> {
+/** Reject unsupported source/backend combinations before loading. */
+function validateUnifiedOptions(options: UnifiedLoaderOptions): void {
   if (options.forceWasmType === "wasi" && options.wasmBinary) {
     throw new ModuleLoadError(
       "wasmBinary is not supported by the WASI backend: it loads from a " +
@@ -18,7 +17,6 @@ export async function loadUnifiedTagLibModule(
       "wasi",
     );
   }
-
   if (options.forceWasmType === "wasi" && options.wasmModule) {
     throw new ModuleLoadError(
       "wasmModule is not supported by the WASI backend: it uses the " +
@@ -26,12 +24,16 @@ export async function loadUnifiedTagLibModule(
       "wasi",
     );
   }
-
   if (options.wasmBinary) {
     const problem = describeNonWasmBinary(options.wasmBinary);
     if (problem) throw new ModuleLoadError(problem, "emscripten");
   }
+}
 
+export async function loadUnifiedTagLibModule(
+  options: UnifiedLoaderOptions = {},
+): Promise<UnifiedTagLibModule> {
+  validateUnifiedOptions(options);
   const startTime = performance.now();
   const runtime = detectRuntime();
 
