@@ -92,14 +92,13 @@ tl_error_code apply_bext_value(mpack_reader_t* reader, TagLib::File* file) {
         return TL_SUCCESS;
     }
 
-    if (uint32_t len = mpack_expect_bin(reader); len > 0) {
-        std::vector<char> buffer(len);
-        mpack_read_bytes(reader, buffer.data(), len);
-        mpack_done_bin(reader);
-        set_bext(file, TagLib::ByteVector(buffer.data(), len));
-        return TL_SUCCESS;
-    }
+    uint32_t len = mpack_expect_bin(reader);
+    std::vector<char> buffer(len);
+    if (len > 0) mpack_read_bytes(reader, buffer.data(), len);
     mpack_done_bin(reader);
+    // A zero-length bin is the documented clear, same as nil.
+    set_bext(file, len > 0 ? TagLib::ByteVector(buffer.data(), len)
+                           : TagLib::ByteVector());
     return TL_SUCCESS;
 }
 

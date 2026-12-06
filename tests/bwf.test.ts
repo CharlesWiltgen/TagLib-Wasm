@@ -106,6 +106,18 @@ for (const backend of BACKENDS) {
       }
     });
 
+    it(`[${backend}] ${F}: setBextData(empty) removes the chunk`, async () => {
+      const f = await reopened(backend, FILES[fmt], (x) =>
+        x.setBextData(new Uint8Array(0)),
+      );
+      try {
+        expect(f.getBextData()).toStrictEqual(undefined);
+        expect(f.getBext()).toStrictEqual(undefined);
+      } finally {
+        f.dispose();
+      }
+    });
+
     it(`[${backend}] ${F}: setIxml(null) removes the chunk`, async () => {
       const f = await reopened(backend, FILES[fmt], (x) => x.setIxml(null));
       try {

@@ -152,63 +152,70 @@ static TagLib::String read_capped_string(mpack_reader_t* reader) {
     return {};
 }
 
-static tl_error_code read_picture_data(mpack_reader_t* reader,
-                                       TagLib::ByteVector& out) {
+static void read_picture_data(mpack_reader_t* reader,
+                              TagLib::ByteVector& out) {
     if (uint32_t len = mpack_expect_bin(reader); len > 0) {
         std::vector<char> buffer(len);
         mpack_read_bytes(reader, buffer.data(), len);
         out = TagLib::ByteVector(buffer.data(), len);
     }
     mpack_done_bin(reader);
-    return TL_SUCCESS;
 }
 
-static tl_error_code parse_picture_field(mpack_reader_t* reader,
-                                         ParsedPicture& picture,
-                                         const char* key) {
+static void parse_picture_field(mpack_reader_t* reader,
+                                ParsedPicture& picture,
+                                const char* key) {
     if (std::strcmp(key, "mimeType") == 0) {
         picture.mimeType = read_capped_string<256>(reader);
-        return TL_SUCCESS;
-    }
-    if (std::strcmp(key, "data") == 0) {
-        return read_picture_data(reader, picture.data);
-    }
-    if (std::strcmp(key, "type") == 0) {
+    } else if (std::strcmp(key, "data") == 0) {
+        read_picture_data(reader, picture.data);
+    } else if (std::strcmp(key, "type") == 0) {
         picture.type = static_cast<uint32_t>(mpack_expect_u64(reader));
-        return TL_SUCCESS;
-    }
-    if (std::strcmp(key, "description") == 0) {
+    } else if (std::strcmp(key, "description") == 0) {
         picture.description = read_capped_string<1024>(reader);
-        return TL_SUCCESS;
+    } else {
+        mpack_discard(reader);
     }
-    mpack_discard(reader);
-    return TL_SUCCESS;
 }
 
-static tl_error_code parse_picture_entry(mpack_reader_t* reader,
-                                         ParsedPicture& picture) {
-    uint32_t fields = mpack_expect_map(reader);
-    if (mpack_reader_error(reader) != mpack_ok) {
-        return TL_ERROR_PARSE_FAILED;
-    }
+enum class PictureParse { Ok, Malformed, ReaderError };
 
+static PictureParse parse_picture_entry(mpack_reader_t* reader,
+                                        uint32_t fields,
+                                        ParsedPicture& picture) {
     for (uint32_t i = 0; i < fields; i++) {
         std::array<char, 64> key{};
         uint32_t len = mpack_expect_str(reader);
         if (mpack_reader_error(reader) != mpack_ok) {
-            return TL_ERROR_PARSE_FAILED;
+            return PictureParse::ReaderError;
         }
-        if (len >= key.size()) return TL_ERROR_PARSE_FAILED;
+        if (len >= key.size()) return PictureParse::Malformed;
         mpack_read_bytes(reader, key.data(), len);
         mpack_done_str(reader);
+        if (mpack_reader_error(reader) != mpack_ok) {
+            return PictureParse::ReaderError;
+        }
         key[len] = '\0';
 
-        tl_error_code result = parse_picture_field(reader, picture, key.data());
-        if (result != TL_SUCCESS) return result;
+        parse_picture_field(reader, picture, key.data());
+        if (mpack_reader_error(reader) != mpack_ok) {
+            return PictureParse::ReaderError;
+        }
     }
 
     mpack_done_map(reader);
-    return TL_SUCCESS;
+    return PictureParse::Ok;
+}
+
+static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
+                           const ParsedPicture& parsed) {
+    TagLib::VariantMap picture;
+    picture["data"] = parsed.data;
+    picture["mimeType"] = parsed.mimeType;
+    picture["pictureType"] = TagLib::String(
+        picture_type_to_string(parsed.type), TagLib::String::UTF8);
+    picture["description"] = parsed.description;
+    pictures.append(picture);
 }
 
 static tl_error_code parse_picture_array(mpack_reader_t* reader,
@@ -217,17 +224,24 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
     TagLib::List<TagLib::VariantMap> pictures;
 
     for (uint32_t i = 0; i < count; i++) {
-        ParsedPicture parsed;
-        tl_error_code result = parse_picture_entry(reader, parsed);
-        if (result != TL_SUCCESS) return result;
+        uint32_t fields = mpack_expect_map(reader);
+        if (mpack_reader_error(reader) != mpack_ok) {
+            file->setComplexProperties("PICTURE", pictures);
+            return TL_ERROR_PARSE_FAILED;
+        }
 
-        TagLib::VariantMap picture;
-        picture["data"] = parsed.data;
-        picture["mimeType"] = parsed.mimeType;
-        picture["pictureType"] = TagLib::String(
-            picture_type_to_string(parsed.type), TagLib::String::UTF8);
-        picture["description"] = parsed.description;
-        pictures.append(picture);
+        ParsedPicture parsed;
+        PictureParse result = parse_picture_entry(reader, fields, parsed);
+        if (result == PictureParse::Malformed) {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        append_picture(pictures, parsed);
+        if (result == PictureParse::ReaderError) {
+            // Match the old parser: apply the completed list plus the partial
+            // entry, then fail.
+            file->setComplexProperties("PICTURE", pictures);
+            return TL_ERROR_PARSE_FAILED;
+        }
     }
 
     mpack_done_array(reader);
