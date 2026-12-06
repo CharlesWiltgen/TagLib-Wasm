@@ -7,8 +7,8 @@
 #include <tpropertymap.h>
 #include <tstringlist.h>
 
-#include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // MP4 freeform atom-name fidelity (taglib-bnhl).
@@ -37,7 +37,7 @@
 // it, because setProperties both creates the twin and erases items whose keys
 // are absent from the incoming map.
 
-inline const char* MP4_FREEFORM_PREFIX = "----:com.apple.iTunes:";
+inline constexpr std::string_view MP4_FREEFORM_PREFIX = "----:com.apple.iTunes:";
 
 /*!
  * Exact names of every com.apple.iTunes freeform atom currently on \a file.
@@ -49,10 +49,9 @@ inline std::vector<std::string> capture_mp4_freeform_names(TagLib::File* file)
     auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return names;
 
-    const size_t prefix_len = strlen(MP4_FREEFORM_PREFIX);
     for (const auto& [name, item] : mp4->tag()->itemMap()) {
         std::string n = name.to8Bit(true);
-        if (n.compare(0, prefix_len, MP4_FREEFORM_PREFIX) == 0) {
+        if (n.starts_with(MP4_FREEFORM_PREFIX)) {
             names.push_back(n);
         }
     }
@@ -75,30 +74,30 @@ collect_mp4_foreign_items(TagLib::File* file)
     auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return items;
 
-    const size_t prefix_len = strlen(MP4_FREEFORM_PREFIX);
     for (const auto& [name, item] : mp4->tag()->itemMap()) {
         std::string n = name.to8Bit(true);
-        if (n.compare(0, 5, "----:") != 0) continue;
-        if (n.compare(0, prefix_len, MP4_FREEFORM_PREFIX) == 0) continue;
+        if (!n.starts_with("----:")) continue;
+        if (n.starts_with(MP4_FREEFORM_PREFIX)) continue;
         TagLib::StringList values;
+        using enum TagLib::MP4::Item::Type;
         switch (item.type()) {
-            case TagLib::MP4::Item::Type::StringList:
+            case StringList:
                 values = item.toStringList();
                 break;
-            case TagLib::MP4::Item::Type::Int:
+            case Int:
                 values.append(TagLib::String::number(item.toInt()));
                 break;
-            case TagLib::MP4::Item::Type::Bool:
+            case Bool:
                 values.append(TagLib::String(item.toBool() ? "true" : "false"));
                 break;
-            case TagLib::MP4::Item::Type::Byte:
+            case Byte:
                 values.append(TagLib::String::number(item.toByte()));
                 break;
             default:
                 continue;
         }
         if (!values.isEmpty()) {
-            items.emplace_back(std::move(n), std::move(values));
+            items.emplace_back(n, values);
         }
     }
     return items;
@@ -127,10 +126,9 @@ inline std::string mp4_fold_atom_name(const std::string& name)
  *  whenever the property key differs from the atom name by case alone. */
 inline std::string mp4_uppercased_twin(const std::string& name)
 {
-    const size_t prefix_len = strlen(MP4_FREEFORM_PREFIX);
-    if (name.compare(0, prefix_len, MP4_FREEFORM_PREFIX) != 0) return name;
+    if (!name.starts_with(MP4_FREEFORM_PREFIX)) return name;
     std::string twin = name;
-    for (size_t i = prefix_len; i < twin.size(); i++) {
+    for (size_t i = MP4_FREEFORM_PREFIX.size(); i < twin.size(); i++) {
         if (twin[i] >= 'a' && twin[i] <= 'z') twin[i] -= 32;
     }
     return twin;
@@ -147,10 +145,10 @@ inline std::string mp4_uppercased_twin(const std::string& name)
 inline std::string mp4_propertymap_roundtrip_name(const std::string& name)
 {
     const size_t colon = name.rfind(':');
-    if (name.compare(0, 5, "----:") != 0 || colon == std::string::npos) {
+    if (!name.starts_with("----:") || colon == std::string::npos) {
         return name;
     }
-    std::string rebuilt = MP4_FREEFORM_PREFIX;
+    std::string rebuilt{MP4_FREEFORM_PREFIX};
     for (size_t i = colon + 1; i < name.size(); i++) {
         const char c = name[i];
         rebuilt.push_back((c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c);
@@ -212,12 +210,11 @@ inline void restore_mp4_freeform_names(TagLib::File* file,
     if (!mp4 || !mp4->tag()) return;
     auto* tag = mp4->tag();
 
-    const size_t prefix_len = strlen(MP4_FREEFORM_PREFIX);
     for (const auto& name : names) {
         // Every freeform atom needs repair, not just Apple-namespaced ones: a
         // foreign mean is collapsed into Apple's namespace on the way through
         // the PropertyMap, so the caller's atom vanishes entirely (taglib-wkyi).
-        if (name.compare(0, 5, "----:") != 0) continue;
+        if (!name.starts_with("----:")) continue;
         const TagLib::String target(name, TagLib::String::UTF8);
 
         TagLib::String source;
@@ -232,7 +229,7 @@ inline void restore_mp4_freeform_names(TagLib::File* file,
             source = exactTwin;
             found = true;
         } else if (!tag->itemMap().contains(target) &&
-                   name.compare(0, prefix_len, MP4_FREEFORM_PREFIX) == 0) {
+                   name.starts_with(MP4_FREEFORM_PREFIX)) {
             // Only when the target is genuinely missing, and only within
             // Apple's namespace: a foreign mean has exactly one candidate (the
             // round-trip form above), and matching it by folded name alone
@@ -241,7 +238,7 @@ inline void restore_mp4_freeform_names(TagLib::File* file,
             int matches = 0;
             for (const auto& [itemName, item] : tag->itemMap()) {
                 const std::string n = itemName.to8Bit(true);
-                if (n.compare(0, prefix_len, MP4_FREEFORM_PREFIX) != 0) continue;
+                if (!n.starts_with(MP4_FREEFORM_PREFIX)) continue;
                 if (mp4_fold_atom_name(n) != folded) continue;
                 matches++;
                 source = itemName;

@@ -34,16 +34,17 @@ struct MP4ItemValue {
 
 /** The string form `getMP4Item()` reports, mirroring the Embind getter. */
 inline std::string mp4_item_value_string(const TagLib::MP4::Item& item) {
+    using enum TagLib::MP4::Item::Type;
     switch (item.type()) {
-        case TagLib::MP4::Item::Type::Int:
+        case Int:
             return std::to_string(item.toInt());
-        case TagLib::MP4::Item::Type::StringList:
+        case StringList:
             return item.toStringList().isEmpty()
                        ? std::string()
                        : item.toStringList().front().to8Bit(true);
-        case TagLib::MP4::Item::Type::Bool:
+        case Bool:
             return item.toBool() ? "true" : "false";
-        case TagLib::MP4::Item::Type::Byte:
+        case Byte:
             return std::to_string(item.toByte());
         default:
             // Freeform atoms use the typed channel; pairs, covers and UInt
@@ -72,7 +73,7 @@ inline std::vector<MP4ItemValue> collect_mp4_item_values(TagLib::File* file) {
         // matters: setMP4Item/removeMP4Item need the property key to reach the
         // slot TagLib writes (taglib-5y0s review).
         if (value.empty() && propertyKey.empty()) continue;
-        items.push_back({name, std::move(value), propertyKey});
+        items.emplace_back(name, std::move(value), propertyKey);
     }
     return items;
 }
@@ -85,13 +86,14 @@ inline std::vector<MP4ItemValue> collect_mp4_item_values(TagLib::File* file) {
 class MP4ItemTypeProbe : public TagLib::MP4::ItemFactory {
 public:
     bool storedAsInt(const TagLib::String& name) const {
+        using enum TagLib::MP4::ItemFactory::ItemHandlerType;
         switch (handlerTypeForName(name.data(TagLib::String::Latin1))) {
-            case ItemHandlerType::Bool:
-            case ItemHandlerType::Int:
-            case ItemHandlerType::UInt:
-            case ItemHandlerType::LongLong:
-            case ItemHandlerType::Byte:
-            case ItemHandlerType::Gnre:
+            case Bool:
+            case Int:
+            case UInt:
+            case LongLong:
+            case Byte:
+            case Gnre:
                 return true;
             default:
                 return false;

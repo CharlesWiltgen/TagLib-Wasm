@@ -21,6 +21,7 @@
 #include <cctype>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,8 +41,8 @@ struct MP4FreeformSnapshot {
     TagLib::MP4::Item item;
 };
 
-inline bool is_mp4_freeform_atom(const std::string& atom) {
-    return atom.compare(0, 5, "----:") == 0;
+inline bool is_mp4_freeform_atom(std::string_view atom) {
+    return atom.starts_with("----:");
 }
 
 /** Split `----:mean:name`; false when the name is malformed. */
@@ -74,7 +75,8 @@ inline std::vector<MP4FreeformEntry> collect_mp4_freeform_entries(
 
     for (const auto& [atom, item] : mp4->tag()->itemMap()) {
         const std::string atom_name = atom.to8Bit(true);
-        std::string mean, name;
+        std::string mean;
+        std::string name;
         if (!split_mp4_freeform_atom(atom_name, mean, name)) continue;
 
         auto type = static_cast<int>(item.atomDataType());
@@ -92,14 +94,14 @@ inline std::vector<MP4FreeformEntry> collect_mp4_freeform_entries(
 
         if (item.type() == TagLib::MP4::Item::Type::StringList) {
             for (const auto& value : item.toStringList()) {
-                entries.push_back({mean, name, type, value.to8Bit(true)});
+                entries.emplace_back(mean, name, type, value.to8Bit(true));
             }
         } else if (item.type() == TagLib::MP4::Item::Type::ByteVectorList) {
             for (const auto& value : item.toByteVectorList()) {
-                entries.push_back(
-                    {mean, name, type,
-                     std::string(value.data(),
-                                 static_cast<size_t>(value.size()))});
+                entries.emplace_back(
+                    mean, name, type,
+                    std::string(value.data(),
+                                static_cast<size_t>(value.size())));
             }
         }
     }
@@ -127,16 +129,15 @@ inline void apply_mp4_freeform_entries(
     };
     std::vector<Group> groups;
     for (const auto& entry : entries) {
-        auto it = std::find_if(
-            groups.begin(), groups.end(), [&](const Group& group) {
-                return group.mean == entry.mean && group.name == entry.name &&
-                       group.type == entry.type;
-            });
+        auto it = std::ranges::find_if(groups, [&](const Group& group) {
+            return group.mean == entry.mean && group.name == entry.name &&
+                   group.type == entry.type;
+        });
         if (it == groups.end()) {
-            groups.push_back({entry.mean, entry.name, entry.type,
-                              {entry.value}});
+            groups.emplace_back(entry.mean, entry.name, entry.type,
+                                std::vector<std::string>{entry.value});
         } else {
-            it->values.push_back(entry.value);
+            it->values.emplace_back(entry.value);
         }
     }
 
@@ -174,7 +175,7 @@ inline std::vector<MP4FreeformSnapshot> capture_mp4_freeform_items(
     if (!mp4 || !mp4->tag()) return items;
     for (const auto& [atom, item] : mp4->tag()->itemMap()) {
         if (is_mp4_freeform_atom(atom.to8Bit(true))) {
-            items.push_back({atom, item});
+            items.emplace_back(atom, item);
         }
     }
     return items;
