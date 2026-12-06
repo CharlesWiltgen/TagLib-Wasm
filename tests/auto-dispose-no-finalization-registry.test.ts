@@ -7,7 +7,8 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { FileHandle } from "../src/wasm.ts";
 
-const handle = { destroy: vi.fn() } as unknown as FileHandle;
+const destroy = vi.fn();
+const handle = { destroy } as unknown as FileHandle;
 
 describe("auto-dispose without FinalizationRegistry", () => {
   afterEach(() => {
@@ -27,6 +28,6 @@ describe("auto-dispose without FinalizationRegistry", () => {
     const target = {};
     expect(() => registerAutoDispose(target, handle)).not.toThrow();
     expect(() => unregisterAutoDispose(target)).not.toThrow();
-    expect(handle.destroy).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
   });
 });

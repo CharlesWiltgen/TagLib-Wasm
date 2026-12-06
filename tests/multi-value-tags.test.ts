@@ -100,7 +100,7 @@ describe("applyTags with TagInput", () => {
     const tags = await readTags(modified);
 
     const isEmpty = (val: string[] | undefined) =>
-      val === undefined || val.length === 0 || val.every((s) => s === "");
+      val === undefined || val.every((s) => s === "");
     expect(isEmpty(tags.artist)).toStrictEqual(true);
   });
 
@@ -138,7 +138,7 @@ describe("clearTags", () => {
     const tags = await readTags(cleared);
 
     const isEmpty = (val: string[] | undefined) =>
-      val === undefined || val.length === 0 || val.every((s) => s === "");
+      val === undefined || val.every((s) => s === "");
 
     expect(isEmpty(tags.title)).toStrictEqual(true);
     expect(isEmpty(tags.artist)).toStrictEqual(true);

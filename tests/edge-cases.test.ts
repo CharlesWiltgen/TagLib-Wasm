@@ -9,6 +9,7 @@ import { readFile } from "node:fs/promises";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib.ts";
+import type { AudioFileInput } from "../src/types.ts";
 import {
   readProperties,
   readTags,
@@ -52,26 +53,26 @@ describe("EdgeCases", () => {
 
     // Test Full API
     await expectRejects(
-      async () => await taglib.open(null as any),
+      async () => await taglib.open(null as unknown as AudioFileInput),
       Error,
       "[object Null]",
     );
 
     await expectRejects(
-      async () => await taglib.open(undefined as any),
+      async () => await taglib.open(undefined as unknown as AudioFileInput),
       Error,
       "[object Undefined]",
     );
 
     // Test Simple API
     await expectRejects(
-      async () => await readTags(null as any),
+      async () => await readTags(null as unknown as AudioFileInput),
       FileOperationError,
       "Invalid file input",
     );
 
     await expectRejects(
-      async () => await readTags(undefined as any),
+      async () => await readTags(undefined as unknown as AudioFileInput),
       FileOperationError,
       "Invalid file input",
     );
@@ -90,13 +91,13 @@ describe("EdgeCases", () => {
     for (const { value, type } of wrongInputs) {
       if (type === "String") {
         await expectRejects(
-          async () => await readTags(value as any),
+          async () => await readTags(value as unknown as AudioFileInput),
           FileOperationError,
           undefined,
         );
       } else {
         await expectRejects(
-          async () => await readTags(value as any),
+          async () => await readTags(value as unknown as AudioFileInput),
           FileOperationError,
           "Invalid file input",
         );

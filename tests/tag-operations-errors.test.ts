@@ -58,7 +58,7 @@ describe("applyTagsToFile error paths", () => {
   it("should throw FileOperationError when given a buffer instead of path", async () => {
     const buffer = new Uint8Array(100);
     await expectRejects(
-      () => applyTagsToFile(buffer as any, { title: "Test" }),
+      () => applyTagsToFile(buffer as unknown as string, { title: "Test" }),
       FileOperationError,
       "requires a file path string",
     );
@@ -67,7 +67,7 @@ describe("applyTagsToFile error paths", () => {
   it("should throw FileOperationError when given an ArrayBuffer instead of path", async () => {
     const buffer = new ArrayBuffer(100);
     await expectRejects(
-      () => applyTagsToFile(buffer as any, { title: "Test" }),
+      () => applyTagsToFile(buffer as unknown as string, { title: "Test" }),
       FileOperationError,
       "requires a file path string",
     );

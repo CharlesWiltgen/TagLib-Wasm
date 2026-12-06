@@ -53,7 +53,7 @@ async function executeBatch<T>(
     onProgress,
     signal,
   } = options;
-  const items: BatchItem<T>[] = new Array<BatchItem<T>>(files.length);
+  const items: BatchItem<T>[] = [];
   const taglib = await getTagLib();
   let processed = 0;
   const total = files.length;
@@ -283,7 +283,7 @@ async function executeWriteBatch(
     onProgress,
     signal,
   } = options;
-  const items: BatchItem<void>[] = new Array<BatchItem<void>>(entries.length);
+  const items: BatchItem<void>[] = [];
   let processed = 0;
   const total = entries.length;
 

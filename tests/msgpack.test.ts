@@ -53,7 +53,7 @@ const sampleAudioProperties: AudioProperties = {
 const samplePicture: Picture = {
   mimeType: "image/jpeg",
   data: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]),
-  type: "FrontCover" as PictureType, // Front cover
+  type: "FrontCover", // Front cover
   description: "Album cover",
 };
 
@@ -195,7 +195,7 @@ describe("MessagePack", () => {
     const jsonString = MessagePackUtils.toJson(encoded);
 
     expect(typeof jsonString).toStrictEqual("string");
-    const parsed = JSON.parse(jsonString);
+    const parsed = JSON.parse(jsonString) as Record<string, unknown>;
     expect(parsed.title).toStrictEqual(sampleTagData.title);
     expect(parsed.artist).toStrictEqual(sampleTagData.artist);
   });
@@ -257,7 +257,7 @@ describe("MessagePack", () => {
 
       for (const [key, value] of Object.entries(testData)) {
         if (value !== undefined) {
-          expect((decoded as any)[key]).toStrictEqual(value);
+          expect(decoded[key]).toStrictEqual(value);
         }
       }
     }
@@ -269,7 +269,7 @@ describe("MessagePack", () => {
       date: 0, // Zero value
       trackNumber: undefined, // Undefined (should be omitted)
       comment: "", // Empty string (should be omitted)
-      genre: null as any, // Null value
+      genre: null, // Null value
       albumArtist: "Valid Artist",
     } as unknown as ExtendedTag;
 

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { join, resolve } from "node:path";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
-import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
+import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
 import { encodeTagData } from "../src/msgpack/encoder.ts";
 import type { ExtendedTag } from "../src/types.ts";
@@ -91,7 +91,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       preopens: { "/test": TEST_FILES_DIR },
     });
 
-    using arena = new WasmArena(wasi as WasmExports);
+    using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/test/nonexistent.mp3");
     const outSizePtr = arena.allocUint32();
 
@@ -106,7 +106,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       preopens: { "/test": TEST_FILES_DIR },
     });
 
-    using arena = new WasmArena(wasi as WasmExports);
+    using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/etc/passwd");
     const outSizePtr = arena.allocUint32();
 
@@ -129,7 +129,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
       // Write new tags
       {
-        using arena = new WasmArena(wasi as WasmExports);
+        using arena = new WasmArena(wasi);
         const pathAlloc = arena.allocString("/tmp/test-write.flac");
         const tags = { title: "New Title" } as unknown as ExtendedTag;
         const tagBytes = encodeTagData(tags);
@@ -156,7 +156,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
       // Read tags back and verify
       {
-        using arena = new WasmArena(wasi2 as WasmExports);
+        using arena = new WasmArena(wasi2);
         const pathAlloc = arena.allocString("/tmp/test-write.flac");
         const outSizePtr = arena.allocUint32();
 
@@ -373,15 +373,15 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       const props = handle.getAudioProperties();
       expectDefined(props, `${format}: audioProperties should not be null`);
       expect(
-        props!.sampleRate,
+        props.sampleRate,
         `${format}: sampleRate should be > 0`,
       ).toBeGreaterThan(0);
       expect(
-        props!.channels,
+        props.channels,
         `${format}: channels should be > 0`,
       ).toBeGreaterThan(0);
       expect(
-        props!.durationMs ?? 0,
+        props.durationMs ?? 0,
         `${format}: durationMs should be > 0`,
       ).toBeGreaterThan(0);
 
@@ -401,11 +401,11 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         const props = audioFile.audioProperties();
         expectDefined(props, `${format}: audioProperties should not be null`);
         expect(
-          props!.sampleRate,
+          props.sampleRate,
           `${format}: sampleRate should be > 0`,
         ).toBeGreaterThan(0);
         expect(
-          props!.channels,
+          props.channels,
           `${format}: channels should be > 0`,
         ).toBeGreaterThan(0);
       } finally {
@@ -793,19 +793,17 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       };
 
       const exp = expected[format];
-      expect(props!.codec, `${format}: codec mismatch`).toStrictEqual(
-        exp.codec,
-      );
+      expect(props.codec, `${format}: codec mismatch`).toStrictEqual(exp.codec);
       expect(
-        props!.containerFormat,
+        props.containerFormat,
         `${format}: containerFormat mismatch`,
       ).toStrictEqual(exp.containerFormat);
-      expect(props!.isLossless, `${format}: isLossless mismatch`).toStrictEqual(
+      expect(props.isLossless, `${format}: isLossless mismatch`).toStrictEqual(
         exp.isLossless,
       );
       if (exp.hasBitsPerSample) {
         expect(
-          props!.bitsPerSample,
+          props.bitsPerSample,
           `${format}: bitsPerSample should be > 0`,
         ).toBeGreaterThan(0);
       }

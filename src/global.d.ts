@@ -39,6 +39,7 @@ declare global {
   // Structural subset of the Deno namespace used by src/; in Deno the real
   // types override this stub, in Node.js tsc it keeps the build typed.
   const Deno: {
+    test(name: string, fn: () => void | Promise<void>): void;
     readFile(path: string | URL): Promise<Uint8Array>;
     readFileSync(path: string | URL): Uint8Array;
     writeFile(path: string | URL, data: Uint8Array): Promise<void>;

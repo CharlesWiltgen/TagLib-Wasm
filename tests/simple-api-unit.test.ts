@@ -130,18 +130,18 @@ describe("findPictureByType", () => {
       {
         mimeType: "image/jpeg",
         data: new Uint8Array([1]),
-        type: "FrontCover" as PictureType,
+        type: "FrontCover",
       },
       {
         mimeType: "image/png",
         data: new Uint8Array([2]),
-        type: "BackCover" as PictureType,
+        type: "BackCover",
       },
     ];
 
     const front = findPictureByType(pictures, "FrontCover");
     expectDefined(front);
-    expect(front!.type).toStrictEqual("FrontCover");
+    expect(front.type).toStrictEqual("FrontCover");
   });
 
   it("should find picture by PictureType value", () => {
@@ -149,18 +149,18 @@ describe("findPictureByType", () => {
       {
         mimeType: "image/jpeg",
         data: new Uint8Array([1]),
-        type: "FrontCover" as PictureType,
+        type: "FrontCover",
       },
       {
         mimeType: "image/png",
         data: new Uint8Array([2]),
-        type: "BackCover" as PictureType,
+        type: "BackCover",
       },
     ];
 
     const back = findPictureByType(pictures, "BackCover");
     expectDefined(back);
-    expect(back!.type).toStrictEqual("BackCover");
+    expect(back.type).toStrictEqual("BackCover");
   });
 
   it("should return null when type not found", () => {
@@ -168,7 +168,7 @@ describe("findPictureByType", () => {
       {
         mimeType: "image/jpeg",
         data: new Uint8Array([1]),
-        type: "FrontCover" as PictureType,
+        type: "FrontCover",
       },
     ];
 
@@ -246,7 +246,7 @@ describe("readPropertiesBatch", () => {
     for (const item of result.items) {
       if (item.status === "ok") {
         expectDefined(item.data);
-        expect(typeof item.data!.duration).toStrictEqual("number");
+        expect(typeof item.data.duration).toStrictEqual("number");
       }
     }
   });
@@ -325,8 +325,8 @@ describe("readMetadata", () => {
     expectDefined(metadata.tags);
     expectDefined(metadata.properties);
     expect(typeof metadata.hasCoverArt).toStrictEqual("boolean");
-    expect(typeof metadata.properties!.duration).toStrictEqual("number");
-    expect(typeof metadata.properties!.bitrate).toStrictEqual("number");
+    expect(typeof metadata.properties.duration).toStrictEqual("number");
+    expect(typeof metadata.properties.bitrate).toStrictEqual("number");
     // dynamics may be undefined if no ReplayGain/Sound Check tags exist
     expect(
       metadata.dynamics === undefined || typeof metadata.dynamics === "object",
@@ -511,7 +511,7 @@ describe("readCoverArt", () => {
       {
         mimeType: "image/png",
         data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
-        type: "BackCover" as PictureType,
+        type: "BackCover",
       },
     ];
     const withBackCover = await applyPictures(
@@ -520,7 +520,7 @@ describe("readCoverArt", () => {
     );
     const coverArt = await readCoverArt(withBackCover);
     expectDefined(coverArt);
-    expect(coverArt!.length).toStrictEqual(4);
+    expect(coverArt.length).toStrictEqual(4);
   });
 });
 
@@ -549,7 +549,7 @@ describe("applyPictures", () => {
       {
         mimeType: "image/png",
         data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
-        type: "BackCover" as PictureType,
+        type: "BackCover",
       },
     ];
     const result = await applyPictures(new Uint8Array(mp3), newPictures);
@@ -566,7 +566,7 @@ describe("addPicture", () => {
     const picture: Picture = {
       mimeType: "image/jpeg",
       data: new Uint8Array([0xff, 0xd8]),
-      type: "FrontCover" as PictureType,
+      type: "FrontCover",
     };
     const result = await addPicture(cleared, picture);
     const pictures = await readPictures(result);
@@ -587,7 +587,7 @@ describe("replacePictureByType", () => {
     const newPicture: Picture = {
       mimeType: "image/png",
       data: new Uint8Array([0x89, 0x50]),
-      type: "FrontCover" as PictureType,
+      type: "FrontCover",
     };
     const result = await replacePictureByType(withCover, newPicture);
     const pictures = await readPictures(result);
@@ -645,8 +645,8 @@ describe("readMetadata with dynamics", () => {
 
       const metadata = await readMetadata(buffer);
       expectDefined(metadata.dynamics);
-      expect(metadata.dynamics!.replayGainTrackGain).toStrictEqual("-6.5 dB");
-      expect(metadata.dynamics!.replayGainTrackPeak).toStrictEqual("0.98765");
+      expect(metadata.dynamics.replayGainTrackGain).toStrictEqual("-6.5 dB");
+      expect(metadata.dynamics.replayGainTrackPeak).toStrictEqual("0.98765");
     } finally {
       audioFile.dispose();
     }
@@ -666,8 +666,8 @@ describe("readMetadata with dynamics", () => {
 
       const metadata = await readMetadata(buffer);
       expectDefined(metadata.dynamics);
-      expect(metadata.dynamics!.replayGainAlbumGain).toStrictEqual("-2.1 dB");
-      expect(metadata.dynamics!.replayGainAlbumPeak).toStrictEqual("0.99");
+      expect(metadata.dynamics.replayGainAlbumGain).toStrictEqual("-2.1 dB");
+      expect(metadata.dynamics.replayGainAlbumPeak).toStrictEqual("0.99");
     } finally {
       audioFile.dispose();
     }
@@ -791,7 +791,7 @@ describe("readMetadata with Sound Check", () => {
 
       const metadata = await readMetadata(buffer);
       expectDefined(metadata.dynamics);
-      expectDefined(metadata.dynamics!.appleSoundCheck);
+      expectDefined(metadata.dynamics.appleSoundCheck);
     } finally {
       audioFile.dispose();
     }

@@ -189,7 +189,7 @@ describe("alias resolution units (taglib-7ru2)", () => {
       TOTALTRACKS: ["12"],
       CONTENTADVISORY: ["1"],
       YEAR: ["1986"],
-    } as never);
+    });
     expect(tag.albumArtist).toStrictEqual(["VA"]);
     expect(tag.totalTracks).toStrictEqual(12);
     expect(tag.itunesAdvisory).toStrictEqual(["1"]);
@@ -204,7 +204,7 @@ describe("alias resolution units (taglib-7ru2)", () => {
     const tag = mapPropertiesToExtendedTag({
       date: ["2020-05-05"],
       YEAR: ["1986"],
-    } as never);
+    });
     expect(tag.year).toStrictEqual(2020);
     expect(tag.date).toStrictEqual("2020-05-05");
   });

@@ -179,7 +179,7 @@ describe("Full API", () => {
     }
     let threw = false;
     try {
-      fileRef!.isValid();
+      fileRef.isValid();
     } catch {
       threw = true;
     }

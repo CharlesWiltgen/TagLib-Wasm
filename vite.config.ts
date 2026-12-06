@@ -130,7 +130,9 @@ export default defineConfig({
     // deno.json `lint.exclude`), so nothing in them was ever enforced —
     // keeping them unlinted is the pre-existing scope, not a new exemption.
     // Same scope the old `eslint .` and `deno lint` had.
-    ignorePatterns: ["scripts/", "examples/", "tools/"],
+    // tests/workers/ is a build-artifact fixture (it imports the gitignored
+    // dist/ bundle and a .wasm module); the Workers smoke owns its execution.
+    ignorePatterns: ["scripts/", "examples/", "tools/", "tests/workers/"],
     // Rules that oxlint does NOT enable by default (category `pedantic`,
     // `style`, `restriction`, or `correctness` with `default: false`) but
     // that a retired linter ran at `error`. Two sources:
@@ -221,52 +223,6 @@ export default defineConfig({
       "no-unused-vars": "off",
     },
     overrides: [
-      {
-        // Tests were never type-checked by the retired eslint.config.mjs (it
-        // ignored `tests/` and `**/*.test.ts`), so rules carrying pre-existing
-        // findings there report at `warn`: new coverage, reported but not
-        // gating. Every rule below with a finding in `tests/` was verified
-        // against the pre-branch tree — the offending lines are byte-identical
-        // at the base commit, so nothing here is a regression introduced by
-        // this branch.
-        files: ["tests/**", "**/*.test.ts"],
-        rules: {
-          "typescript/no-base-to-string": "warn",
-          "typescript/no-floating-promises": "warn",
-          "typescript/no-implied-eval": "warn",
-          "typescript/no-redundant-type-constituents": "warn",
-          "typescript/no-unnecessary-type-assertion": "warn",
-          "typescript/no-unsafe-argument": "warn",
-          "typescript/no-unsafe-assignment": "warn",
-          "typescript/no-unsafe-call": "warn",
-          "typescript/no-unsafe-member-access": "warn",
-          "typescript/no-unsafe-return": "warn",
-          "typescript/restrict-template-expressions": "warn",
-          "typescript/unbound-method": "warn",
-          "no-unused-expressions": "warn",
-          "no-useless-escape": "warn",
-          "unicorn/no-new-array": "warn",
-          "unicorn/no-useless-length-check": "warn",
-        },
-      },
-      {
-        // taglib-pcl3: these files were fully typed, so the unsafe-* rules and
-        // the unnecessary-assertion rule are back at `error` here. A new
-        // `any` leak in them fails the lint gate instead of merely warning.
-        files: [
-          "tests/backend-adapter.ts",
-          "tests/wasi-adapter-unit.test.ts",
-          "tests/bun-integration.test.ts",
-        ],
-        rules: {
-          "typescript/no-unnecessary-type-assertion": "error",
-          "typescript/no-unsafe-argument": "error",
-          "typescript/no-unsafe-assignment": "error",
-          "typescript/no-unsafe-call": "error",
-          "typescript/no-unsafe-member-access": "error",
-          "typescript/no-unsafe-return": "error",
-        },
-      },
       {
         // The only rule with a genuine dist/ dependence: these two assertions
         // are flagged only while the gitignored `dist/taglib-wrapper.js` is

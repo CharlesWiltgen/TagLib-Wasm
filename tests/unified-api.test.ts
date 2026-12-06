@@ -107,8 +107,7 @@ describe("Unified loader", () => {
     const module = await loadUnifiedTagLibModule({ wasmBinary });
     expect(module.isEmscripten).toStrictEqual(true);
     expect(module.isWasi).toStrictEqual(false);
-    expect(module.createFileHandle).not.toBeNull();
-    expect(module.createFileHandle).toBeDefined();
+    expect(Object.hasOwn(module, "createFileHandle")).toStrictEqual(true);
   });
 
   it("rejects wasmBinary combined with forceWasmType 'wasi' (taglib-pbz)", async () => {

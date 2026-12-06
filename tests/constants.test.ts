@@ -153,7 +153,7 @@ describe("constants", () => {
 
     // Verify all returned properties support ID3v2
     for (const prop of id3v2Props) {
-      const metadata = getPropertyMetadata(prop as PropertyKey);
+      const metadata = getPropertyMetadata(prop);
       if (metadata) {
         expect(metadata.supportedFormats.includes("ID3v2")).toStrictEqual(true);
       }
@@ -253,7 +253,7 @@ describe("constants", () => {
     // Properties that claim ID3v2 support should have ID3v2 mappings
     const id3v2Props = getPropertiesByFormat("ID3v2");
     for (const propKey of id3v2Props) {
-      const prop = PROPERTIES[propKey as PropertyKey];
+      const prop = PROPERTIES[propKey];
       if (prop.mappings && "id3v2" in prop.mappings) {
         expectDefined(
           prop.mappings.id3v2,
@@ -265,7 +265,7 @@ describe("constants", () => {
     // Properties that claim Vorbis support should have Vorbis mappings
     const vorbisProps = getPropertiesByFormat("Vorbis");
     for (const propKey of vorbisProps) {
-      const prop = PROPERTIES[propKey as PropertyKey];
+      const prop = PROPERTIES[propKey];
       if (prop.mappings && "vorbis" in prop.mappings) {
         expectDefined(
           prop.mappings.vorbis,

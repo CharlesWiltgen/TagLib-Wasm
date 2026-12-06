@@ -89,7 +89,7 @@ export function readTagsViaPath(
   wasi: WasiModule,
   virtualPath: string,
 ): ReturnType<typeof decodeTagData> {
-  using arena = new WasmArena(wasi as WasmExports);
+  using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(virtualPath);
   const outSizePtr = arena.allocUint32();
 
@@ -111,7 +111,7 @@ export function readTagsViaBuffer(
   wasi: WasiModule,
   fileData: Uint8Array,
 ): ReturnType<typeof decodeTagData> {
-  using arena = new WasmArena(wasi as WasmExports);
+  using arena = new WasmArena(wasi);
   const inputBuf = arena.allocBuffer(fileData);
   const outSizePtr = arena.allocUint32();
 
@@ -139,7 +139,7 @@ export function writeTagsWasi(
   virtualPath: string,
   tags: ExtendedTag,
 ): void {
-  using arena = new WasmArena(wasi as WasmExports);
+  using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(virtualPath);
   const tagBytes = encodeTagData(tags);
   const tagBuf = arena.allocBuffer(tagBytes);

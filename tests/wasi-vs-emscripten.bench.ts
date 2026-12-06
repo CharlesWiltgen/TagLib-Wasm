@@ -119,11 +119,21 @@ process.on("exit", () => {
   }
 });
 
+function requireHost(
+  host: (WasiModule & Disposable) | null,
+  label: string,
+): WasiModule {
+  if (host === null) {
+    throw new Error(`${label} WASI host was not initialized`);
+  }
+  return host;
+}
+
 // --- Per-format benchmarks (data-driven) ---
 for (const [format, paths] of Object.entries(FORMAT_FILES)) {
   const group = `read-${format.toLowerCase()}`;
   await bench(`${group} :: WASI host (path I/O)`, () => {
-    readTagsViaPath(wasi!, paths.virtual);
+    readTagsViaPath(requireHost(wasi, "wasi"), paths.virtual);
   });
   // Emscripten needs the host to load the file itself. Resolve each
   // FORMAT_FILES entry's repo-relative `real` path — FORMAT_FILES covers
@@ -144,7 +154,7 @@ for (const [format, paths] of Object.entries(FORMAT_FILES)) {
 
 await bench("read-all-formats :: WASI host (path I/O)", () => {
   for (const paths of Object.values(FORMAT_FILES)) {
-    readTagsViaPath(wasi!, paths.virtual);
+    readTagsViaPath(requireHost(wasi, "wasi"), paths.virtual);
   }
 });
 
@@ -160,10 +170,10 @@ await bench("read-all-formats :: Emscripten (buffer I/O)", async () => {
 await bench("write-roundtrip :: WASI host (path I/O)", async () => {
   const dest = resolve(writeTempDir!, "bench-write.flac");
   await copyFile(WRITE_FLAC_SRC, dest);
-  writeTagsWasi(writeWasi!, "/tmp/bench-write.flac", {
+  writeTagsWasi(requireHost(writeWasi, "write"), "/tmp/bench-write.flac", {
     title: ["Bench Title"],
   });
-  readTagsViaPath(writeWasi!, "/tmp/bench-write.flac");
+  readTagsViaPath(requireHost(writeWasi, "write"), "/tmp/bench-write.flac");
 });
 
 await bench("write-roundtrip :: Emscripten (buffer I/O)", async () => {
@@ -187,7 +197,7 @@ await bench("write-roundtrip :: Emscripten (buffer I/O)", async () => {
 
 await bench("batch-10 :: WASI host (path I/O)", () => {
   for (let i = 0; i < 10; i++) {
-    readTagsViaPath(wasi!, "/test/flac/kiss-snippet.flac");
+    readTagsViaPath(requireHost(wasi, "wasi"), "/test/flac/kiss-snippet.flac");
   }
 });
 
@@ -202,7 +212,7 @@ await bench("batch-10 :: Emscripten (buffer I/O)", async () => {
 
 if (HAS_DEEZER) {
   await bench("read-real-flac :: WASI host (path I/O)", () => {
-    readTagsViaPath(realWasi!, "/real/real.flac");
+    readTagsViaPath(requireHost(realWasi, "real"), "/real/real.flac");
   });
 
   await bench("read-real-flac :: Emscripten (buffer I/O)", async () => {

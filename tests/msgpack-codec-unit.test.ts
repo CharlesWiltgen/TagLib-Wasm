@@ -191,7 +191,7 @@ describe("encodePicture / decodePicture", () => {
     const pic: Picture = {
       mimeType: "image/jpeg",
       data: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
-      type: "FrontCover" as PictureType,
+      type: "FrontCover",
       description: "Front Cover",
     };
     const encoded = encodePicture(pic);
@@ -217,12 +217,12 @@ describe("encodePictureArray / decodePictureArray", () => {
       {
         mimeType: "image/jpeg",
         data: new Uint8Array([1, 2]),
-        type: "FrontCover" as PictureType,
+        type: "FrontCover",
       },
       {
         mimeType: "image/png",
         data: new Uint8Array([3, 4]),
-        type: "BackCover" as PictureType,
+        type: "BackCover",
       },
     ];
     const encoded = encodePictureArray(pics);
@@ -574,7 +574,7 @@ describe("MessagePackUtils.safeDecodePicture", () => {
     const pic: Picture = {
       mimeType: "image/jpeg",
       data: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
-      type: "FrontCover" as PictureType,
+      type: "FrontCover",
       description: "Cover",
     };
     const encoded = encodePicture(pic);
@@ -614,7 +614,7 @@ describe("MessagePackUtils.toJson", () => {
     const tag = { title: "Test" } as unknown as ExtendedTag;
     const encoded = encodeTagData(tag);
     const json = MessagePackUtils.toJson(encoded);
-    const parsed = JSON.parse(json);
+    const parsed = JSON.parse(json) as Record<string, unknown>;
     expect(parsed.title).toStrictEqual("Test");
   });
 

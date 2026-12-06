@@ -9,15 +9,18 @@ import { TEST_FILES } from "./test-utils.ts";
 
 const TEST_FILE = TEST_FILES.mp3;
 
+/** TagLib keeps its Wasm module private; the memory test reads its heap. */
+type TagLibWithModule = {
+  module?: { HEAP8?: { byteLength: number } };
+};
+
 describe("Memory Management", () => {
   it("dispose() prevents memory accumulation", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
 
-    const getHeapSize = () => {
-      if ((taglib as any).module && (taglib as any).module.HEAP8) {
-        return (taglib as any).module.HEAP8.byteLength;
-      }
-      return 0;
+    const getHeapSize = (): number => {
+      const internal = taglib as unknown as TagLibWithModule;
+      return internal.module?.HEAP8?.byteLength ?? 0;
     };
 
     const initialHeap = getHeapSize();
@@ -77,11 +80,9 @@ describe("Memory Management", () => {
       TEST_FILES.mp3, // Smaller
     ];
 
-    const getHeapSize = () => {
-      if ((taglib as any).module && (taglib as any).module.HEAP8) {
-        return (taglib as any).module.HEAP8.byteLength;
-      }
-      return 0;
+    const getHeapSize = (): number => {
+      const internal = taglib as unknown as TagLibWithModule;
+      return internal.module?.HEAP8?.byteLength ?? 0;
     };
 
     for (const file of files) {

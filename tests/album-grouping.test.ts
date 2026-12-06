@@ -45,7 +45,7 @@ function toTags(seed: TagSeed): ExtendedTag {
   if (seed.totalDiscs !== undefined) tags.totalDiscs = seed.totalDiscs;
   if (seed.track !== undefined) tags.track = seed.track;
   if (seed.compilation !== undefined) tags.compilation = seed.compilation;
-  return tags as ExtendedTag;
+  return tags;
 }
 
 function okFile(path: string, tags: TagSeed = {}): FolderScanItem {

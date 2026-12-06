@@ -171,7 +171,7 @@ describe("OfflineSupport", () => {
       const wasmModule = new WebAssembly.Module(wasmBinary);
       const instantiate = vi.spyOn(WebAssembly, "instantiate");
       try {
-        const taglib = await TagLib.initialize({ wasmModule } as never);
+        const taglib = await TagLib.initialize({ wasmModule });
         expectDefined(taglib);
         const testFile = await readFile(
           new URL("./test-files/mp3/kiss-snippet.mp3", import.meta.url),

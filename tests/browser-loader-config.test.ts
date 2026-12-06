@@ -80,11 +80,11 @@ describe("browser module loader", () => {
     const instantiate = vi.fn(async () => instance);
     const spy = vi
       .spyOn(WebAssembly, "instantiate")
-      .mockImplementation(instantiate as never);
+      .mockImplementation(instantiate);
     factory.mockResolvedValueOnce({ mocked: true });
 
     try {
-      await loadTagLibModule({ wasmModule } as never);
+      await loadTagLibModule({ wasmModule });
 
       const config = factory.mock.calls.at(-1)?.[0] as {
         instantiateWasm?: (

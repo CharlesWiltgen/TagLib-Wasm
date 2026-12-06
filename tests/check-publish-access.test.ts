@@ -324,7 +324,7 @@ case "\${1:-}" in
     fi
     if [ -n "\${NPM_STUB_TRUST_RC:-}" ]; then
       printf '%s\\n' "\${NPM_STUB_TRUST_ERR:-npm error network request failed}" >&2
-      exit "\$NPM_STUB_TRUST_RC"
+      exit "$NPM_STUB_TRUST_RC"
     fi
     # npm reads \`json\` from npmrc (and \`npm_config_json\` from the environment) and
     # lets the command line override it. A guard that stops passing --no-json gets

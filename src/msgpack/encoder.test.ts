@@ -487,7 +487,7 @@ describe("encodeBatchTagData error path", () => {
   it("should throw MetadataError on unencodable data", () => {
     const unencodable = makeDeepNested();
     expectThrows(
-      () => encodeBatchTagData([unencodable] as unknown as ExtendedTag[]),
+      () => encodeBatchTagData([unencodable]),
       Error,
       "Failed to encode batch tag data",
     );

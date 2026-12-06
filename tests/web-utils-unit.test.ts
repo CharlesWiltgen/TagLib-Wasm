@@ -420,7 +420,7 @@ describe("displayPicture", () => {
 
   it("should revoke previous blob URL before setting new one", () => {
     const revokedURLs: string[] = [];
-    const originalRevoke = URL.revokeObjectURL;
+    const originalRevoke = URL.revokeObjectURL.bind(URL);
     URL.revokeObjectURL = (url: string) => {
       revokedURLs.push(url);
     };
@@ -445,7 +445,7 @@ describe("displayPicture", () => {
 
   it("should not revoke non-blob src", () => {
     const revokedURLs: string[] = [];
-    const originalRevoke = URL.revokeObjectURL;
+    const originalRevoke = URL.revokeObjectURL.bind(URL);
     URL.revokeObjectURL = (url: string) => {
       revokedURLs.push(url);
     };

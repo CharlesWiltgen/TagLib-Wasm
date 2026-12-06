@@ -628,7 +628,7 @@ describe("a path outside every preopen", () => {
       });
       const adapter = new WasiToTagLibAdapter(wasi);
       (adapter as { isWasi?: boolean }).isWasi = true;
-      const instance = new TagLib(adapter as unknown as WasmModule);
+      const instance = new TagLib(adapter);
 
       await expectRejects(
         () => instance.open("/outside/nothing.mp3"),

@@ -175,7 +175,13 @@ describe("MessagePack", () => {
           description: fc.option(fc.string(), { nil: undefined }),
         }),
         (picture) => {
-          const encoded = encodePicture(picture as Picture);
+          const { description } = picture;
+          const encoded = encodePicture({
+            mimeType: picture.mimeType,
+            data: picture.data,
+            type: picture.type,
+            ...(description === undefined ? {} : { description }),
+          });
           const decoded = decodePicture(encoded);
 
           // All properties should be preserved
@@ -207,7 +213,7 @@ describe("MessagePack", () => {
           const picture: Picture = {
             mimeType: "image/jpeg",
             data: input.data,
-            type: "FrontCover" as PictureType,
+            type: "FrontCover",
             description: input.title,
           };
 
@@ -271,7 +277,7 @@ describe("MessagePack", () => {
           date: fc.constantFrom(0, null, undefined),
         }),
         (tagData) => {
-          const encoded = encodeTagData(tagData as any);
+          const encoded = encodeTagData(tagData as unknown as ExtendedTag);
           const decoded = decodeTagData(encoded) as Record<string, unknown>;
 
           // Empty strings and undefined should be omitted

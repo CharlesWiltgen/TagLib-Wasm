@@ -102,11 +102,6 @@ async function runMerge(build: (dir: string) => Fixture): Promise<Result> {
     const args = [SCRIPT, "primary.lcov", ...secondaryPaths];
     if (!fixture.stdoutOnly) args.push("-o", "merged.info");
 
-    const settled = Promise.withResolvers<{
-      code: number;
-      stdout: string;
-      stderr: string;
-    }>();
     const child = spawn(process.execPath, args, {
       cwd: dir,
       stdio: ["ignore", "pipe", "pipe"],
@@ -115,14 +110,20 @@ async function runMerge(build: (dir: string) => Fixture): Promise<Result> {
     const err: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
-    child.on("close", (exitCode) => {
-      settled.resolve({
-        code: exitCode ?? -1,
-        stdout: Buffer.concat(out).toString("utf8"),
-        stderr: Buffer.concat(err).toString("utf8"),
+    const settled = new Promise<{
+      code: number;
+      stdout: string;
+      stderr: string;
+    }>((resolve) => {
+      child.on("close", (exitCode) => {
+        resolve({
+          code: exitCode ?? -1,
+          stdout: Buffer.concat(out).toString("utf8"),
+          stderr: Buffer.concat(err).toString("utf8"),
+        });
       });
     });
-    const { code, stdout, stderr } = await settled.promise;
+    const { code, stdout, stderr } = await settled;
 
     const merged = fixture.stdoutOnly
       ? stdout

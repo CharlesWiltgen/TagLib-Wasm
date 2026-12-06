@@ -198,7 +198,7 @@ describe("Error Handling", () => {
       0x08,
       0x00,
       0x00, // Subchunk2Size
-      ...new Array(2048).fill(0), // Audio data
+      ...Array.from({ length: 2048 }, () => 0), // Audio data
     ]);
 
     const props = await readProperties(wavHeader);

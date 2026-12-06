@@ -380,7 +380,7 @@ function flacBlock(
  * 64 KiB window a path-mode handle reads. Cover art of this size is ordinary.
  */
 function flacWithOversizedMetadata(): Uint8Array {
-  const streamInfo = new Array<number>(34).fill(0);
+  const streamInfo = Array.from({ length: 34 }, () => 0);
   // The digest sits at payload bytes 18..33 — where the digest lives, and
   // inside the window whatever the rest of the chain declares.
   for (let i = 0; i < 16; i++) streamInfo[18 + i] = 0x42 + i;
@@ -399,7 +399,7 @@ function flacWithOversizedMetadata(): Uint8Array {
     ...be32(0),
     ...be32(0), // width, height, depth, colours
     ...be32(80 * 1024),
-    ...new Array<number>(80 * 1024).fill(0x5a),
+    ...Array.from({ length: 80 * 1024 }, () => 0x5a),
   ];
 
   const parts = [

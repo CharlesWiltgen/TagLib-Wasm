@@ -27,15 +27,12 @@
     "dist",
     "lib",
     "build",
-    "examples",
+    "examples"
     // tests/test-files/_gen/make-bwf-fixtures.ts and
     // tests/wasi-vs-emscripten.bench.ts run on Node and type-check under this
     // config, so neither is excluded here.
-    // The Deno-gated tests use Deno's built-in test globals that the Node type
-    // check does not model; `pnpm run test:deno` runs them under Deno instead.
-    // Listing them here keeps this gate aligned with the files the Node test
-    // gate actually runs — it is not a way to hide a type error in code Node
-    // executes.
-    "tests/deno-*"
+    // Deno-gated tests are NOT excluded: src/global.d.ts stubs the Deno
+    // namespace (including Deno.test), so the type gate covers the same files
+    // `pnpm run test:deno` runs instead of letting them drift untyped.
   ]
 }

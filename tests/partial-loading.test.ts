@@ -29,7 +29,7 @@ function oversizedTagMp3(payloadSize: number, frameCount: number): Uint8Array {
   let audioStart = 0;
   if (String.fromCharCode(...src.slice(0, 3)) === "ID3") {
     audioStart =
-      10 + ((src[6]! << 21) | (src[7]! << 14) | (src[8]! << 7) | src[9]!);
+      10 + ((src[6] << 21) | (src[7] << 14) | (src[8] << 7) | src[9]);
   }
   const audio = src.slice(audioStart);
 

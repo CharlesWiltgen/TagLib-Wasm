@@ -203,7 +203,7 @@ describe.skipIf(!HAS_WASM)(
         });
         writeTagsWasi(wasi1, "/tmp/compilation.flac", {
           compilation: true,
-        } as unknown as ExtendedTag);
+        });
 
         // Read back: the raw surface must carry the canonical "1" string, not
         // the mpack bool (which the pre-fix binary surfaced as JS true and the
@@ -221,7 +221,7 @@ describe.skipIf(!HAS_WASM)(
         // Write false, read back "0".
         writeTagsWasi(wasi2, "/tmp/compilation.flac", {
           compilation: false,
-        } as unknown as ExtendedTag);
+        });
         const tagsFalse = readTagsViaPath(
           wasi2,
           "/tmp/compilation.flac",

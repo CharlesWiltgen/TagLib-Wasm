@@ -94,7 +94,7 @@ function writeRawTagBytes(
   fileData: Uint8Array,
   tagBytes: Uint8Array,
 ): Uint8Array | null {
-  using arena = new WasmArena(wasi as WasmExports);
+  using arena = new WasmArena(wasi);
   const inputBuf = arena.allocBuffer(fileData);
   const tagBuf = arena.allocBuffer(tagBytes);
   const outBufPtr = arena.allocUint32();

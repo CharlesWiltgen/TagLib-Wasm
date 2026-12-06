@@ -66,13 +66,13 @@ describe("folder-api", () => {
       (i) => i.status === "ok" && i.path.endsWith(".flac"),
     );
     expectDefined(flacItem);
-    if (flacItem!.status === "ok") expectDefined(flacItem!.tags);
+    if (flacItem.status === "ok") expectDefined(flacItem.tags);
 
     const mp3Item = result.items.find(
       (i) => i.status === "ok" && i.path.endsWith(".mp3"),
     );
     expectDefined(mp3Item);
-    if (mp3Item!.status === "ok") expectDefined(mp3Item!.tags);
+    if (mp3Item.status === "ok") expectDefined(mp3Item.tags);
   });
 
   it("scanFolder - respects file extension filter", async () => {
@@ -179,7 +179,18 @@ describe("folder-api", () => {
 
       // Read and parse the exported JSON
       const jsonData = await readFile(tempFile, "utf8");
-      const data = JSON.parse(jsonData);
+      const data = JSON.parse(jsonData) as {
+        folder: string;
+        scanDate: string;
+        summary: { totalFiles: number; processedFiles: number };
+        files: Array<{
+          path: string;
+          tags: unknown;
+          properties: unknown;
+          hasCoverArt: boolean;
+        }>;
+        errors: unknown[];
+      };
 
       expectDefined(data.folder);
       expectDefined(data.scanDate);

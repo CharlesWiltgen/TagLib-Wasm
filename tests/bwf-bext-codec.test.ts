@@ -207,7 +207,7 @@ it("encodeBext: version defaults to 2 when loudness fields are present", () => {
       originationDate: "",
       originationTime: "",
       timeReferenceSamples: 0n,
-      version: NaN as unknown as number,
+      version: NaN,
       codingHistory: "",
       loudnessValueDb: 1,
     }),
@@ -268,7 +268,7 @@ it("property: decodeBext(encodeBext(b)) === b for arbitrary valid structs", () =
           expected.maxMomentaryLoudnessDb = raw.maxMomentaryLoudnessDb;
           expected.maxShortTermLoudnessDb = raw.maxShortTermLoudnessDb;
         }
-        const got = decodeBext(encodeBext(raw as BroadcastAudioExtension))!;
+        const got = decodeBext(encodeBext(raw))!;
         return (
           JSON.stringify(got, bigintReplacer) ===
           JSON.stringify(expected, bigintReplacer)

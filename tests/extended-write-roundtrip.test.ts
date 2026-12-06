@@ -51,10 +51,7 @@ async function roundtrip(
       wasmPath: WASM_PATH,
       preopens: { "/tmp": tempDir },
     });
-    return readTagsViaPath(wasi2, `/tmp/${destFile}`) as Record<
-      string,
-      unknown
-    >;
+    return readTagsViaPath(wasi2, `/tmp/${destFile}`);
   } finally {
     await rm(tempDir, { recursive: true }).catch(() => {});
   }

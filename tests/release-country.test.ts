@@ -66,11 +66,9 @@ const WIRE_BYTES: Record<string, string | undefined> = {
 
 async function roundTrip(
   writeBackend: "wasi" | "emscripten",
-  format: keyof typeof FIXTURE_PATH & string,
+  format: keyof typeof FIXTURE_PATH,
 ): Promise<{ readBack: Record<string, string[]>; buffer: Uint8Array }> {
-  const src = new Uint8Array(
-    await readFile(FIXTURE_PATH[format as keyof typeof FIXTURE_PATH]),
-  );
+  const src = new Uint8Array(await readFile(FIXTURE_PATH[format]));
   const tl = await TagLib.initialize({ forceWasmType: writeBackend });
   const file = await tl.open(new Uint8Array(src));
   file.setProperties({ RELEASECOUNTRY: ["US"] });

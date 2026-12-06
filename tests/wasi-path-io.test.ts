@@ -116,9 +116,9 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       using file = await taglib.open(mp3Path);
       const props = file.audioProperties();
       expectDefined(props);
-      expectDefined(props!.duration);
-      expectDefined(props!.bitrate);
-      expectDefined(props!.sampleRate);
+      expectDefined(props.duration);
+      expectDefined(props.bitrate);
+      expectDefined(props.sampleRate);
     });
 
     it("save() writes in-place for path-opened files", async () => {

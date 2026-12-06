@@ -36,7 +36,7 @@ describe("API Realignment", () => {
       const withArt = await applyCoverArt(buffer, RED_PNG, "image/png");
       const cover = await readCoverArt(withArt);
       expectDefined(cover);
-      expect(cover!.length).toStrictEqual(RED_PNG.length);
+      expect(cover.length).toStrictEqual(RED_PNG.length);
     });
 
     it("applyCoverArt sets primary cover art", async () => {
@@ -62,7 +62,7 @@ describe("API Realignment", () => {
         {
           mimeType: "image/png",
           data: RED_PNG,
-          type: "FrontCover" as PictureType,
+          type: "FrontCover",
           description: "Cover",
         },
       ]);

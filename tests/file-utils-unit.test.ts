@@ -110,7 +110,7 @@ describe("savePictureToFile", () => {
       {
         mimeType: "image/jpeg",
         data: pictureData,
-        type: "FrontCover" as PictureType,
+        type: "FrontCover",
       },
       imagePath,
     );

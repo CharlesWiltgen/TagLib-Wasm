@@ -32,7 +32,7 @@ interface DisposableHandle {
 
 async function flushMacrotask(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
+  setTimeout(() => resolve(), 0);
   await promise;
 }
 
