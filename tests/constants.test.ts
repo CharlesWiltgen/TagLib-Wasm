@@ -87,6 +87,22 @@ describe("constants", () => {
     }
   });
 
+  it("uses TagLib's canonical TXXX descriptions for MusicBrainz release fields", () => {
+    // TagLib's txxxFrameTranslation table is the wire contract
+    // (lib/taglib/taglib/mpeg/id3v2/frames/textidentificationframe.cpp): these
+    // TXXX descriptions are uppercase. Title case can read back in some TagLib
+    // versions, but it is not what TagLib writes.
+    expect(PROPERTIES.releaseType.mappings.id3v2.description).toStrictEqual(
+      "MUSICBRAINZ ALBUM TYPE",
+    );
+    expect(PROPERTIES.releaseCountry.mappings.id3v2.description).toStrictEqual(
+      "MUSICBRAINZ ALBUM RELEASE COUNTRY",
+    );
+    expect(PROPERTIES.releaseStatus.mappings.id3v2.description).toStrictEqual(
+      "MUSICBRAINZ ALBUM STATUS",
+    );
+  });
+
   it("getAllPropertyKeys - returns all property keys", () => {
     const keys = getAllPropertyKeys();
 

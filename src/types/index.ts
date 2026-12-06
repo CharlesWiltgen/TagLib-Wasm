@@ -11,9 +11,6 @@ export * from "./audio-formats.ts";
 // Tag interfaces and PropertyMap
 export * from "./tags.ts";
 
-// Format-specific metadata mappings
-export * from "./metadata-mappings.ts";
-
 // Picture types and bitrate control modes
 export * from "./pictures.ts";
 

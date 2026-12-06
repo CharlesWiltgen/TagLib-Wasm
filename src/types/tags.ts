@@ -311,6 +311,28 @@ export interface ExtendedTag extends Tag {
 }
 
 /**
+ * Format-specific storage mapping for one metadata field.
+ *
+ * This is the shape of `PROPERTIES.<key>.mappings`: it names the ID3v2 frame
+ * (and TXXX description), Vorbis comment, MP4 atom, or WAV INFO chunk where a
+ * field is stored. It is descriptive metadata; reads and writes go through the
+ * property key and TagLib's `PropertyMap` translation.
+ */
+export interface FieldMapping {
+  /** MP3 ID3v2 mapping */
+  id3v2?: {
+    frame: string;
+    description?: string; // For TXXX frames
+  };
+  /** FLAC/OGG Vorbis Comments mapping */
+  vorbis?: string;
+  /** MP4/M4A atom mapping */
+  mp4?: string;
+  /** WAV INFO chunk mapping */
+  wav?: string;
+}
+
+/**
  * Extended metadata properties map with known-key autocomplete.
  * Known keys (from PROPERTIES) are optional and provide IDE autocomplete.
  * Arbitrary string keys are also supported for non-standard fields.

@@ -13,7 +13,6 @@
  */
 
 import { PROPERTIES, TagLib } from "../../src/index.ts";
-import { METADATA_MAPPINGS } from "../../src/types.ts";
 import { isMainModule } from "./is-main.ts";
 
 async function demonstrateAdvancedMetadata() {
@@ -79,9 +78,10 @@ async function demonstrateAdvancedMetadata() {
       // Show where these would be stored for this format
       console.log(`\n📋 Format-specific storage for ${format}:`);
 
-      const acoustidFingerprintMapping = METADATA_MAPPINGS.acoustidFingerprint;
-      const acoustidIdMapping = METADATA_MAPPINGS.acoustidId;
-      const mbTrackIdMapping = METADATA_MAPPINGS.musicbrainzTrackId;
+      const acoustidFingerprintMapping =
+        PROPERTIES.acoustidFingerprint.mappings;
+      const acoustidIdMapping = PROPERTIES.acoustidId.mappings;
+      const mbTrackIdMapping = PROPERTIES.musicbrainzTrackId.mappings;
 
       if (format === "MP3") {
         console.log(

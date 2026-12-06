@@ -18,8 +18,7 @@
  * - MP4: ----:com.apple.iTunes:iTunNORM atom
  */
 
-import { TagLib } from "../../src/index.ts";
-import { METADATA_MAPPINGS } from "../../src/types.ts";
+import { PROPERTIES, TagLib } from "../../src/index.ts";
 import { isMainModule } from "./is-main.ts";
 
 async function demonstrateReplayGainAndSoundCheck() {
@@ -112,11 +111,11 @@ async function demonstrateReplayGainAndSoundCheck() {
       // Show where these would be stored for this format
       console.log(`\\n📋 Format-specific storage for ${format}:`);
 
-      const trackGainMapping = METADATA_MAPPINGS.replayGainTrackGain;
-      const trackPeakMapping = METADATA_MAPPINGS.replayGainTrackPeak;
-      const albumGainMapping = METADATA_MAPPINGS.replayGainAlbumGain;
-      const albumPeakMapping = METADATA_MAPPINGS.replayGainAlbumPeak;
-      const soundCheckMapping = METADATA_MAPPINGS.appleSoundCheck;
+      const trackGainMapping = PROPERTIES.replayGainTrackGain.mappings;
+      const trackPeakMapping = PROPERTIES.replayGainTrackPeak.mappings;
+      const albumGainMapping = PROPERTIES.replayGainAlbumGain.mappings;
+      const albumPeakMapping = PROPERTIES.replayGainAlbumPeak.mappings;
+      const soundCheckMapping = PROPERTIES.appleSoundCheck.mappings;
 
       if (format === "MP3") {
         console.log("  ReplayGain fields stored as ID3v2 TXXX frames:");

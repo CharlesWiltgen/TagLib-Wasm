@@ -62,7 +62,7 @@ export const SPECIALIZED_PROPERTIES = {
       "Matroska",
     ] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "MusicBrainz Album Type" },
+      id3v2: { frame: "TXXX", description: "MUSICBRAINZ ALBUM TYPE" },
       vorbis: "RELEASETYPE",
       mp4: "----:com.apple.iTunes:MusicBrainz Album Type",
     },
@@ -84,7 +84,7 @@ export const SPECIALIZED_PROPERTIES = {
     mappings: {
       id3v2: {
         frame: "TXXX",
-        description: "MusicBrainz Album Release Country",
+        description: "MUSICBRAINZ ALBUM RELEASE COUNTRY",
       },
       vorbis: "RELEASECOUNTRY",
       mp4: "----:com.apple.iTunes:MusicBrainz Album Release Country",
@@ -104,7 +104,7 @@ export const SPECIALIZED_PROPERTIES = {
       "Matroska",
     ] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "MusicBrainz Album Status" },
+      id3v2: { frame: "TXXX", description: "MUSICBRAINZ ALBUM STATUS" },
       vorbis: "RELEASESTATUS",
       mp4: "----:com.apple.iTunes:MusicBrainz Album Status",
     },

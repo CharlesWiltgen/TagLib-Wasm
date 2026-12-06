@@ -204,18 +204,21 @@ console.log("All metadata:", allProperties);
 
 ### Metadata Mapping System
 
-The library uses a comprehensive mapping system defined in `METADATA_MAPPINGS`:
+Every entry in `PROPERTIES` carries a `mappings` object (`FieldMapping`) that
+describes where the property is stored in each format:
 
 ```typescript
-export const METADATA_MAPPINGS: Record<keyof ExtendedTag, FieldMapping> = {
-  acoustidFingerprint: {
-    id3v2: { frame: "TXXX", description: "Acoustid Fingerprint" },
-    vorbis: "ACOUSTID_FINGERPRINT",
-    mp4: "----:com.apple.iTunes:Acoustid Fingerprint",
-  },
-  // ... more mappings
-};
+PROPERTIES.acoustidFingerprint.mappings;
+// {
+//   id3v2: { frame: "TXXX", description: "Acoustid Fingerprint" },
+//   vorbis: "ACOUSTID_FINGERPRINT",
+//   mp4: "----:com.apple.iTunes:Acoustid Fingerprint",
+// }
 ```
+
+`mappings` is descriptive metadata. Reads and writes go through the property
+key (`PROPERTIES.<key>.key`) and TagLib's `PropertyMap` translation; the
+strings above are not a separate write path.
 
 ### Format Detection
 
