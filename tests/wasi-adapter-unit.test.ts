@@ -7,6 +7,7 @@ import {
 } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
 import type { ExtendedTag } from "../src/types.ts";
+import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 
 describe("WasiToTagLibAdapter", () => {
   it("should create adapter from mock WASI module", () => {
@@ -131,8 +132,12 @@ describe("WasiToTagLibAdapter", () => {
 
     expect(() => adapter.addFunction(() => {})).toThrow();
     expect(() => adapter.removeFunction(0)).toThrow();
-    expect(() => adapter.cwrap("fn", null, [])).toThrow();
-    expect(() => adapter.ccall("fn", null, [], [])).toThrow();
+    expect(() => {
+      adapter.cwrap("fn", null, []);
+    }).toThrow();
+    expect(() => {
+      adapter.ccall("fn", null, [], []);
+    }).toThrow();
   });
 
   it("should throw when constructing FileHandle directly", () => {
@@ -167,7 +172,11 @@ describe("WasiFileHandle", () => {
     const mock = createMockWasiModule();
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
-    expect(() => (fh as any).loadFromPath("/test.mp3")).toThrow();
+    expect(() =>
+      (fh as unknown as { loadFromPath(path: string): void }).loadFromPath(
+        "/test.mp3",
+      ),
+    ).toThrow();
   });
 
   it("should detect MP3 format from magic bytes", () => {
@@ -670,10 +679,10 @@ describe("writeTagsToWasm", () => {
     };
 
     const fileData = new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0]);
-    const tagData = { title: "Test" } as unknown as ExtendedTag;
+    const tagData: ExtendedTag = { title: ["Test"] };
     const result = writeTagsToWasm(mock, fileData, tagData);
     expectDefined(result);
-    expect(result!.length).toStrictEqual(outputData.length);
+    expect(result.length).toStrictEqual(outputData.length);
   });
 
   it("should return null when tl_write_tags returns non-zero", () => {
@@ -681,7 +690,7 @@ describe("writeTagsToWasm", () => {
     mock.tl_write_tags = () => 1; // failure
 
     const fileData = new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0]);
-    const tagData = { title: "Test" } as unknown as ExtendedTag;
+    const tagData: ExtendedTag = { title: ["Test"] };
     const result = writeTagsToWasm(mock, fileData, tagData);
     expect(result).toStrictEqual(null);
   });
@@ -704,7 +713,7 @@ describe("writeTagsToWasm", () => {
     };
 
     const fileData = new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0]);
-    const tagData = { title: "Test" } as unknown as ExtendedTag;
+    const tagData: ExtendedTag = { title: ["Test"] };
     expect(writeTagsToWasm(mock, fileData, tagData)).toStrictEqual(null);
   });
 });
@@ -724,7 +733,7 @@ function oggPageWithSignature(sig: readonly number[]): Uint8Array {
   return page;
 }
 
-function createMockWasiModule(): any {
+function createMockWasiModule(): WasiModule {
   const memory = new WebAssembly.Memory({ initial: 1 });
   return {
     memory,
@@ -734,7 +743,7 @@ function createMockWasiModule(): any {
     tl_read_tags: () => 0,
     tl_write_tags: () => 0,
     tl_get_last_error_code: () => 0,
-  };
+  } as unknown as WasiModule;
 }
 
 /**
@@ -742,7 +751,7 @@ function createMockWasiModule(): any {
  * Matches the real C API: returns a pointer to msgpack data (non-zero = success),
  * writes size to *outPtr. Returns 0 (NULL) on failure.
  */
-function stubTlReadTags(mock: any) {
+function stubTlReadTags(mock: WasiModule) {
   const DATA_PTR = 4096;
   return (
     _pathPtr: number,
@@ -765,7 +774,7 @@ function stubTlReadTags(mock: any) {
  * Stub that returns msgpack with both tag and audio property data.
  * Map: { "title": "Test", "sampleRate": 44100 }
  */
-function stubTlReadTagsWithAudio(mock: any) {
+function stubTlReadTagsWithAudio(mock: WasiModule) {
   const DATA_PTR = 4096;
   // Hand-encoded msgpack: fixmap(2), "title"->"Test", "sampleRate"->44100
   const msgpack = new Uint8Array([

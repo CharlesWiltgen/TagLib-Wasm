@@ -10,6 +10,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe } from "vite-plus/test";
 import type { AudioProperties } from "../src/types.ts";
+import type { TagLib } from "../src/taglib.ts";
+import type { RawTagData } from "../src/msgpack/types.ts";
+import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { mediaChecksum } from "../src/taglib/audio-file-checksum.ts";
 import type {
   MediaChecksum,
@@ -90,9 +93,18 @@ export interface BackendAdapter {
 const WASM_PATH = resolve(process.cwd(), "dist/wasi/taglib-wasi.wasm");
 export const HAS_WASI = fileExists(WASM_PATH);
 
+type WasiHost = WasiModule & Disposable;
+
 export class WasiBackendAdapter implements BackendAdapter {
   readonly kind = "wasi" as const;
-  #wasi: any = null;
+  #wasi: WasiHost | null = null;
+
+  get #module(): WasiHost {
+    if (this.#wasi === null) {
+      throw new Error("WASI backend adapter is not initialized");
+    }
+    return this.#wasi;
+  }
 
   async init(): Promise<void> {
     const { loadWasiHost } = await import("../src/runtime/wasi-host-loader.ts");
@@ -111,7 +123,7 @@ export class WasiBackendAdapter implements BackendAdapter {
 
   async readTags(buffer: Uint8Array, _ext: string): Promise<BasicTags> {
     const { readTagsViaBuffer } = await import("./wasi-test-helpers.ts");
-    const raw = readTagsViaBuffer(this.#wasi, buffer);
+    const raw = readTagsViaBuffer(this.#module, buffer);
     return normalizeTags(raw);
   }
 
@@ -120,12 +132,12 @@ export class WasiBackendAdapter implements BackendAdapter {
     _ext: string,
   ): Promise<BasicAudioProps> {
     const { readTagsViaBuffer } = await import("./wasi-test-helpers.ts");
-    const raw: any = readTagsViaBuffer(this.#wasi, buffer);
+    const raw = readTagsViaBuffer(this.#module, buffer);
     return {
-      duration: raw.length ?? 0,
-      bitrate: raw.bitrate ?? 0,
-      sampleRate: raw.sampleRate ?? 0,
-      channels: raw.channels ?? 0,
+      duration: readNumber(raw, "length"),
+      bitrate: readNumber(raw, "bitrate"),
+      sampleRate: readNumber(raw, "sampleRate"),
+      channels: readNumber(raw, "channels"),
     };
   }
 
@@ -135,7 +147,7 @@ export class WasiBackendAdapter implements BackendAdapter {
   ): Promise<ExtendedAudioProps> {
     const { WasiFileHandle } =
       await import("../src/runtime/wasi-adapter/file-handle.ts");
-    const handle = new WasiFileHandle(this.#wasi);
+    const handle = new WasiFileHandle(this.#module);
     handle.loadFromBuffer(buffer);
     const props = handle.getAudioProperties();
     const result: ExtendedAudioProps = {
@@ -160,7 +172,7 @@ export class WasiBackendAdapter implements BackendAdapter {
     const { WasiFileHandle } =
       await import("../src/runtime/wasi-adapter/file-handle.ts");
     const { fromTagLibKey } = await import("../src/constants/properties.ts");
-    const handle = new WasiFileHandle(this.#wasi);
+    const handle = new WasiFileHandle(this.#module);
     handle.loadFromBuffer(buffer);
     const raw = handle.getProperties();
     handle.destroy();
@@ -174,7 +186,7 @@ export class WasiBackendAdapter implements BackendAdapter {
   async readFormat(buffer: Uint8Array, _ext: string): Promise<string> {
     const { WasiFileHandle } =
       await import("../src/runtime/wasi-adapter/file-handle.ts");
-    const handle = new WasiFileHandle(this.#wasi);
+    const handle = new WasiFileHandle(this.#module);
     handle.loadFromBuffer(buffer);
     const format = handle.getFormat();
     handle.destroy();
@@ -184,7 +196,7 @@ export class WasiBackendAdapter implements BackendAdapter {
   async readPictureCount(buffer: Uint8Array, _ext: string): Promise<number> {
     const { WasiFileHandle } =
       await import("../src/runtime/wasi-adapter/file-handle.ts");
-    const handle = new WasiFileHandle(this.#wasi);
+    const handle = new WasiFileHandle(this.#module);
     handle.loadFromBuffer(buffer);
     const count = handle.getPictures().length;
     handle.destroy();
@@ -194,7 +206,7 @@ export class WasiBackendAdapter implements BackendAdapter {
   async readRatingCount(buffer: Uint8Array, _ext: string): Promise<number> {
     const { WasiFileHandle } =
       await import("../src/runtime/wasi-adapter/file-handle.ts");
-    const handle = new WasiFileHandle(this.#wasi);
+    const handle = new WasiFileHandle(this.#module);
     handle.loadFromBuffer(buffer);
     const count = handle.getRatings().length;
     handle.destroy();
@@ -271,7 +283,14 @@ export const HAS_EMSCRIPTEN =
 
 export class EmscriptenBackendAdapter implements BackendAdapter {
   readonly kind = "emscripten" as const;
-  #taglib: any = null;
+  #taglib: TagLib | null = null;
+
+  get #lib(): TagLib {
+    if (this.#taglib === null) {
+      throw new Error("Emscripten backend adapter is not initialized");
+    }
+    return this.#taglib;
+  }
 
   async init(): Promise<void> {
     const { TagLib } = await import("../src/taglib.ts");
@@ -283,7 +302,7 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
   }
 
   async readTags(buffer: Uint8Array, _ext: string): Promise<BasicTags> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
       const tag = file.tag();
       return {
@@ -304,7 +323,7 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
     buffer: Uint8Array,
     _ext: string,
   ): Promise<BasicAudioProps> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
       const props = file.audioProperties();
       return {
@@ -322,7 +341,7 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
     buffer: Uint8Array,
     _ext: string,
   ): Promise<ExtendedAudioProps> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
       const props = file.audioProperties();
       return {
@@ -345,16 +364,20 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
     buffer: Uint8Array,
     _ext: string,
   ): Promise<Record<string, string[]>> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
-      return file.properties();
+      const result: Record<string, string[]> = {};
+      for (const [key, values] of Object.entries(file.properties())) {
+        if (values !== undefined) result[key] = values;
+      }
+      return result;
     } finally {
       file.dispose();
     }
   }
 
   async readFormat(buffer: Uint8Array, _ext: string): Promise<string> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
       return file.getFormat();
     } finally {
@@ -363,7 +386,7 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
   }
 
   async readPictureCount(buffer: Uint8Array, _ext: string): Promise<number> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
       const pics = file.getPictures();
       return pics?.length ?? 0;
@@ -373,7 +396,7 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
   }
 
   async readRatingCount(buffer: Uint8Array, _ext: string): Promise<number> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
       const ratings = file.getRatings();
       return ratings?.length ?? 0;
@@ -387,7 +410,7 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
     tags: Partial<BasicTags>,
     _ext: string,
   ): Promise<Uint8Array | null> {
-    const file = await this.#taglib.open(buffer.buffer);
+    const file = await this.#lib.open(buffer);
     try {
       const tag = file.tag();
       if (tags.title !== undefined) tag.setTitle(tags.title);
@@ -443,15 +466,25 @@ export class EmscriptenBackendAdapter implements BackendAdapter {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function normalizeTags(raw: any): BasicTags {
+function readString(raw: RawTagData, key: string): string {
+  const value = raw[key];
+  return typeof value === "string" ? value : "";
+}
+
+function readNumber(raw: RawTagData, key: string): number {
+  const value = raw[key];
+  return typeof value === "number" ? value : 0;
+}
+
+function normalizeTags(raw: RawTagData): BasicTags {
   return {
-    title: raw.title ?? "",
-    artist: raw.artist ?? "",
-    album: raw.album ?? "",
-    genre: raw.genre ?? "",
-    comment: raw.comment ?? "",
-    year: raw.year ?? 0,
-    track: raw.track ?? 0,
+    title: readString(raw, "title"),
+    artist: readString(raw, "artist"),
+    album: readString(raw, "album"),
+    genre: readString(raw, "genre"),
+    comment: readString(raw, "comment"),
+    year: readNumber(raw, "year"),
+    track: readNumber(raw, "track"),
   };
 }
 

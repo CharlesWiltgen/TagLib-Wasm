@@ -250,6 +250,24 @@ export default defineConfig({
         },
       },
       {
+        // taglib-pcl3: these files were fully typed, so the unsafe-* rules and
+        // the unnecessary-assertion rule are back at `error` here. A new
+        // `any` leak in them fails the lint gate instead of merely warning.
+        files: [
+          "tests/backend-adapter.ts",
+          "tests/wasi-adapter-unit.test.ts",
+          "tests/bun-integration.test.ts",
+        ],
+        rules: {
+          "typescript/no-unnecessary-type-assertion": "error",
+          "typescript/no-unsafe-argument": "error",
+          "typescript/no-unsafe-assignment": "error",
+          "typescript/no-unsafe-call": "error",
+          "typescript/no-unsafe-member-access": "error",
+          "typescript/no-unsafe-return": "error",
+        },
+      },
+      {
         // The only rule with a genuine dist/ dependence: these two assertions
         // are flagged only while the gitignored `dist/taglib-wrapper.js` is
         // present, so at `error` the local gate reds on a build artifact while

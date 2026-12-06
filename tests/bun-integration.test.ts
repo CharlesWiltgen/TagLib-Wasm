@@ -30,7 +30,13 @@ import {
 } from "../src/index.ts";
 import { createPlatformIOFor } from "../src/runtime/platform-io.ts";
 
-const TEST_FILES_DIR = resolve(import.meta.dir, "test-files");
+// Bun supplies `import.meta.dir`; Node's ImportMeta type does not.
+type BunImportMeta = ImportMeta & { readonly dir: string };
+
+const TEST_FILES_DIR = resolve(
+  (import.meta as BunImportMeta).dir,
+  "test-files",
+);
 
 const FIXTURE_PATH = {
   mp3: resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3"),
