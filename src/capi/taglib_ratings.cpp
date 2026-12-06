@@ -319,11 +319,9 @@ static bool parse_rating_field(mpack_reader_t* reader, RatingEntry& entry,
 }
 
 static EntryParse parse_rating_entry(mpack_reader_t* reader,
+                                     uint32_t fields,
                                      RatingEntry& entry)
 {
-    uint32_t fields = mpack_expect_map(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return EntryParse::ReaderError;
-
     for (uint32_t i = 0; i < fields; i++) {
         std::array<char, 64> key{};
         KeyRead key_result = read_map_key(reader, key);
@@ -347,9 +345,21 @@ static EntryParse parse_ratings_array(mpack_reader_t* reader,
     parsed = 0;
 
     for (uint32_t i = 0; i < array_count; i++) {
+        uint32_t fields = mpack_expect_map(reader);
+        if (mpack_reader_error(reader) != mpack_ok) {
+            return EntryParse::ReaderError;
+        }
+
         RatingEntry entry{};
-        EntryParse result = parse_rating_entry(reader, entry);
-        if (result != EntryParse::Ok) return result;
+        EntryParse result = parse_rating_entry(reader, fields, entry);
+        if (result != EntryParse::Ok) {
+            // The old parser still applied fields read before a reader error;
+            // keep the partial entry, but never append one that was not read.
+            if (result == EntryParse::ReaderError && parsed < max_entries) {
+                entries[parsed++] = std::move(entry);
+            }
+            return result;
+        }
         if (parsed < max_entries) {
             entries[parsed++] = std::move(entry);
         }
@@ -402,7 +412,8 @@ tl_error_code apply_ratings_from_msgpack(
             return TL_ERROR_PARSE_FAILED;
         }
 
-        // Match the old reader-error path: apply what parsed, then fail.
+        // Match the old reader-error path: apply what parsed (including the
+        // partial entry), then fail.
         apply_ratings_to_file(file, entries.data(), parsed);
         if (result == EntryParse::ReaderError) break;
     }
