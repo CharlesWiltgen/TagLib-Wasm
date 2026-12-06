@@ -140,58 +140,84 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
 
-    if (this.isPartiallyLoaded && this.originalSource) {
-      // Partial source: the editing handle read only header+footer, so an empty
-      // extra field may just be unread — do not let it wipe the original.
-      await saveViaFreshHandle(
-        this.module,
-        this.handle,
-        this.originalSource,
-        targetPath,
-        false,
-        this.partialDeletedPropertyKeys(),
-        options,
-      );
-      this.isPartiallyLoaded = false;
-      this.originalSource = undefined;
+    const source = this.originalSource;
+    if (this.isPartiallyLoaded && source) {
+      await this.savePartialSource(targetPath, source, options);
     } else if (
       this.module.isWasi &&
       this.sourcePath &&
       targetPath !== this.sourcePath
     ) {
-      // taglib-cd0: WASI path-mode "save as". this.save() writes in-place to the
-      // source path and getBuffer() is empty in path mode, so the else branch
-      // would silently mutate the source and never produce targetPath. Rebuild
-      // the full file from the source bytes and write it to the target instead.
-      // The editing handle is a full load, so explicit clears must propagate.
-      // Exact-string compare (no @std/path resolve — that JSR import doesn't
-      // bundle for browser/npm): any difference safely routes here, and a
-      // same-file-via-different-string just reconstructs in place, still correct.
-      await saveViaFreshHandle(
-        this.module,
-        this.handle,
-        this.sourcePath,
-        targetPath,
-        true,
-        undefined,
-        options,
-      );
+      await this.saveWasiAs(this.sourcePath, targetPath, options);
     } else {
-      if (!this.save(options)) {
-        throw new FileOperationError(
-          "save",
-          "Failed to save changes to in-memory buffer",
-        );
-      }
-      // Path-mode WASI: save() wrote directly to disk via filesystem
-      // syscalls — getFileBuffer() will be empty. Skip writeFileData.
-      const buffer = this.handle.getBuffer();
-      if (buffer.length > 0) {
-        await writeFileData(targetPath, buffer);
-      }
+      await this.saveInMemory(targetPath, options);
     }
     // taglib-a6c: the saveViaFreshHandle branches may have rewritten the
     // source on disk; a pre-save snapshot must not survive any save path
     this.pathModeBuffer = null;
+  }
+
+  /** Partial source: preserve the unread middle, then clear the partial flag. */
+  private async savePartialSource(
+    targetPath: string,
+    source: string | Uint8Array | ArrayBuffer | File,
+    options?: SaveOptions,
+  ): Promise<void> {
+    // The editing handle read only header+footer, so an empty extra field may
+    // just be unread — do not let it wipe the original.
+    await saveViaFreshHandle(
+      this.module,
+      this.handle,
+      source,
+      targetPath,
+      false,
+      this.partialDeletedPropertyKeys(),
+      options,
+    );
+    this.isPartiallyLoaded = false;
+    this.originalSource = undefined;
+  }
+
+  /** WASI path-mode "save as" (taglib-cd0): rebuild from the source bytes. */
+  private async saveWasiAs(
+    sourcePath: string,
+    targetPath: string,
+    options?: SaveOptions,
+  ): Promise<void> {
+    // this.save() writes in-place to the source path and getBuffer() is empty
+    // in path mode, so the in-memory branch would mutate the source and never
+    // produce targetPath. The editing handle is a full load, so explicit clears
+    // must propagate. Exact-string compare (no @std/path resolve — that JSR
+    // import doesn't bundle for browser/npm): any difference safely routes
+    // here, and a same-file-via-different-string just reconstructs in place,
+    // still correct.
+    await saveViaFreshHandle(
+      this.module,
+      this.handle,
+      sourcePath,
+      targetPath,
+      true,
+      undefined,
+      options,
+    );
+  }
+
+  /** Save the in-memory handle, writing the resulting bytes to targetPath. */
+  private async saveInMemory(
+    targetPath: string,
+    options?: SaveOptions,
+  ): Promise<void> {
+    if (!this.save(options)) {
+      throw new FileOperationError(
+        "save",
+        "Failed to save changes to in-memory buffer",
+      );
+    }
+    // Path-mode WASI: save() wrote directly to disk via filesystem syscalls —
+    // getFileBuffer() will be empty. Skip writeFileData.
+    const buffer = this.handle.getBuffer();
+    if (buffer.length > 0) {
+      await writeFileData(targetPath, buffer);
+    }
   }
 }

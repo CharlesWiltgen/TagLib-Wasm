@@ -40,10 +40,22 @@ export function setPropertiesOnHandle(
       translated[wireKey] = emptyTotal ? [] : values;
     }
   }
-  // A total-only write pairs with the number the file already has: without the
-  // numerator, the int-pair fold keeps the old denominator under WASI's merge
-  // model and Emscripten's replace model writes "0/<total>". A pair in the
-  // same map still wins (the w53y read-modify-write rule).
+  pairTotalsWithExistingNumbers(handle, translated);
+  preserveLyricsSlot(handle, translated);
+  appendMp4AtomNames(translated);
+  handle.setProperties(translated);
+}
+
+/**
+ * A total-only write pairs with the number the file already has: without the
+ * numerator, the int-pair fold keeps the old denominator under WASI's merge
+ * model and Emscripten's replace model writes "0/<total>". A pair in the same
+ * map still wins (the w53y read-modify-write rule).
+ */
+function pairTotalsWithExistingNumbers(
+  handle: WasmFileHandle,
+  translated: Record<string, string[]>,
+): void {
   for (const [totalKey, rawKey] of [
     ["TRACKTOTAL", "TRACKNUMBER"],
     ["DISCTOTAL", "DISCNUMBER"],
@@ -54,21 +66,32 @@ export function setPropertiesOnHandle(
     const numerator = handle.getProperty(rawKey).split("/")[0];
     if (numerator !== "") translated[rawKey] = [numerator];
   }
-  // Lyrics is owned by get/setLyrics(), not the properties() surface; when a
-  // text-only setProperties (e.g. the applyTags read-modify-write) omits it,
-  // preserve the existing frame so the replace-style Emscripten setProperties
-  // can't drop it. WASI keeps lyrics in tagData, so its handle never returns
-  // this key and the branch is a no-op there (taglib-eyp).
-  if (!(LYRICS_WIRE_KEY in translated)) {
-    const existing = handle.getProperties()[LYRICS_WIRE_KEY];
-    if (existing !== undefined) translated[LYRICS_WIRE_KEY] = existing;
-  }
-  // Properties backed by a mixed-case MP4 freeform atom lose their casing in
-  // TagLib's PropertyMap. C++ repairs it, but for an atom not yet on disk it
-  // needs the name, and the PROPERTIES table is where we keep it (taglib-bnhl).
+}
+
+/**
+ * Lyrics is owned by get/setLyrics(), not the properties() surface; when a
+ * text-only setProperties (e.g. the applyTags read-modify-write) omits it,
+ * preserve the existing frame so the replace-style Emscripten setProperties
+ * can't drop it. WASI keeps lyrics in tagData, so its handle never returns this
+ * key and the branch is a no-op there (taglib-eyp).
+ */
+function preserveLyricsSlot(
+  handle: WasmFileHandle,
+  translated: Record<string, string[]>,
+): void {
+  if (LYRICS_WIRE_KEY in translated) return;
+  const existing = handle.getProperties()[LYRICS_WIRE_KEY];
+  if (existing !== undefined) translated[LYRICS_WIRE_KEY] = existing;
+}
+
+/**
+ * Properties backed by a mixed-case MP4 freeform atom lose their casing in
+ * TagLib's PropertyMap. C++ repairs it, but for an atom not yet on disk it
+ * needs the name, and the PROPERTIES table is where we keep it (taglib-bnhl).
+ */
+function appendMp4AtomNames(translated: Record<string, string[]>): void {
   const atomNames = mp4FreeformAtomNames(Object.keys(translated));
   if (atomNames.length > 0) translated[MP4_ITEM_NAMES_KEY] = atomNames;
-  handle.setProperties(translated);
 }
 
 export function setPropertyOnHandle(
