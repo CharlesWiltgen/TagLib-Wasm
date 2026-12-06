@@ -41,7 +41,9 @@ const PURE_GRAPH = new Set([
   "src/folder-api/album-grouping.ts",
   "src/folder-api/album-identity.ts",
   "src/folder-api/album-discs.ts",
+  "src/folder-api/album-evidence.ts",
   "src/folder-api/album-corroborate.ts",
+  "src/folder-api/disc-name-parse.ts",
   "src/folder-api/folder-disc.ts",
   "src/utils/path.ts",
 ]);
