@@ -192,7 +192,7 @@ function applyExtendedField(
     // untouched: a raw setProperties({ BPM: ["120.5"] }) still stores the
     // decimal verbatim on text frames (ID3v2, Vorbis).
     props[field] = [String(Math.trunc(val as number))];
-  } else if (NUMERIC_FIELDS[field]) {
+  } else if (Object.hasOwn(NUMERIC_FIELDS, field)) {
     props[field] = [String(val)];
   } else if (field === "r128TrackGain" || field === "r128AlbumGain") {
     // A number is decibels -> Q7.8 (dB x 256, rounded); a string[] is the raw
@@ -213,7 +213,7 @@ function applyExtendedInput(
   props: Record<string, string[]>,
 ): void {
   for (const [field, val] of Object.entries(input)) {
-    if (BASIC_FIELDS[field] || val === undefined) continue;
+    if (Object.hasOwn(BASIC_FIELDS, field) || val === undefined) continue;
     // Read-only output of includeProperties (taglib-3s1f): a readTags() ->
     // applyTags() round-trip must not invent an EXTRAPROPERTIES wire key.
     if (field === "extraProperties") continue;

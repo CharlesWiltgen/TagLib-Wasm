@@ -154,7 +154,7 @@ function applyExtendedProperty(
   values: string[],
   tag: Record<string, unknown>,
 ): void {
-  if (NUMERIC_FIELDS[camelKey]) {
+  if (Object.hasOwn(NUMERIC_FIELDS, camelKey)) {
     const num = parseNumeric(values[0]);
     if (num !== undefined) tag[camelKey] = num;
   } else if (camelKey === "compilation") {

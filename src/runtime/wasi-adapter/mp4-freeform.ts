@@ -6,7 +6,10 @@
 import { fromTagLibKey, PROPERTIES } from "../../constants/properties.ts";
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
 
-/** Split a full `----:mean:name` atom key, or undefined when malformed. */
+/**
+ * Split a full `----:mean:name` atom key, or undefined when malformed. Split at
+ * the first colon after the prefix: the name may itself contain colons.
+ */
 function splitFreeformAtom(
   atomKey: string,
 ): { mean: string; name: string } | undefined {
