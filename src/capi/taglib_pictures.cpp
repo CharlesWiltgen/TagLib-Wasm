@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 struct PictureTypeEntry {
     const char* name;
@@ -153,13 +154,10 @@ static TagLib::String read_capped_string(mpack_reader_t* reader) {
 
 static tl_error_code read_picture_data(mpack_reader_t* reader,
                                        TagLib::ByteVector& out) {
-    uint32_t len = mpack_expect_bin(reader);
-    if (len > 0) {
-        auto* buffer = static_cast<char*>(malloc(len));
-        if (!buffer) return TL_ERROR_MEMORY_ALLOCATION;
-        mpack_read_bytes(reader, buffer, len);
-        out = TagLib::ByteVector(buffer, len);
-        free(buffer);
+    if (uint32_t len = mpack_expect_bin(reader); len > 0) {
+        std::vector<char> buffer(len);
+        mpack_read_bytes(reader, buffer.data(), len);
+        out = TagLib::ByteVector(buffer.data(), len);
     }
     mpack_done_bin(reader);
     return TL_SUCCESS;
@@ -274,8 +272,8 @@ tl_error_code apply_pictures_from_msgpack(
             continue;
         }
 
-        tl_error_code result = parse_picture_array(&reader, file);
-        if (result != TL_SUCCESS) {
+        if (tl_error_code result = parse_picture_array(&reader, file);
+            result != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return result;
         }

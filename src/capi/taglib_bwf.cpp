@@ -12,6 +12,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -58,17 +59,25 @@ void set_ixml(TagLib::File* file, const TagLib::String& data) {
     if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) flac->setiXMLData(data);
 }
 
-// Reads a msgpack str into a heap buffer (caller frees). nullptr on OOM/error.
-char* read_owned_str(mpack_reader_t* reader, uint32_t* out_len) {
-    uint32_t vlen = mpack_expect_str(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return nullptr;
-    auto* buf = static_cast<char*>(malloc(vlen + 1));
-    if (!buf) return nullptr;
-    mpack_read_bytes(reader, buf, vlen);
+bool read_msgpack_string(mpack_reader_t* reader, std::string& out) {
+    uint32_t len = mpack_expect_str(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return false;
+    out.resize(len);
+    if (len > 0) mpack_read_bytes(reader, out.data(), len);
     mpack_done_str(reader);
-    buf[vlen] = '\0';
-    if (out_len) *out_len = vlen;
-    return buf;
+    return true;
+}
+
+enum class KeyRead { Ok, Malformed, ReaderError };
+
+KeyRead read_bwf_key(mpack_reader_t* reader, std::array<char, 256>& key) {
+    uint32_t len = mpack_expect_str(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return KeyRead::ReaderError;
+    if (len >= key.size()) return KeyRead::Malformed;
+    mpack_read_bytes(reader, key.data(), len);
+    mpack_done_str(reader);
+    key[len] = '\0';
+    return KeyRead::Ok;
 }
 
 tl_error_code apply_bext_value(mpack_reader_t* reader, TagLib::File* file) {
@@ -83,13 +92,14 @@ tl_error_code apply_bext_value(mpack_reader_t* reader, TagLib::File* file) {
         return TL_SUCCESS;
     }
 
-    uint32_t len = mpack_expect_bin(reader);
-    auto* buffer = static_cast<char*>(malloc(len ? len : 1));
-    if (!buffer) return TL_ERROR_MEMORY_ALLOCATION;
-    mpack_read_bytes(reader, buffer, len);
+    if (uint32_t len = mpack_expect_bin(reader); len > 0) {
+        std::vector<char> buffer(len);
+        mpack_read_bytes(reader, buffer.data(), len);
+        mpack_done_bin(reader);
+        set_bext(file, TagLib::ByteVector(buffer.data(), len));
+        return TL_SUCCESS;
+    }
     mpack_done_bin(reader);
-    set_bext(file, TagLib::ByteVector(buffer, len));
-    free(buffer);
     return TL_SUCCESS;
 }
 
@@ -105,11 +115,9 @@ tl_error_code apply_ixml_value(mpack_reader_t* reader, TagLib::File* file) {
         return TL_SUCCESS;
     }
 
-    uint32_t len = 0;
-    char* buffer = read_owned_str(reader, &len);
-    if (!buffer) return TL_ERROR_MEMORY_ALLOCATION;
-    set_ixml(file, TagLib::String(std::string(buffer, len), TagLib::String::UTF8));
-    free(buffer);
+    std::string value;
+    if (!read_msgpack_string(reader, value)) return TL_ERROR_PARSE_FAILED;
+    set_ixml(file, TagLib::String(value, TagLib::String::UTF8));
     return TL_SUCCESS;
 }
 
@@ -154,16 +162,12 @@ tl_error_code apply_bwf_from_msgpack(
 
     for (uint32_t i = 0; i < map_count; i++) {
         std::array<char, 256> key{};
-        uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        if (klen >= key.size()) {
+        KeyRead key_result = read_bwf_key(&reader, key);
+        if (key_result == KeyRead::Malformed) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        mpack_read_bytes(&reader, key.data(), klen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        key[klen] = '\0';
+        if (key_result == KeyRead::ReaderError) break;
 
         tl_error_code result = TL_SUCCESS;
         if (std::strcmp(key.data(), "bextData") == 0) {
