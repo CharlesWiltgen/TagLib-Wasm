@@ -9,6 +9,7 @@
 #include "taglib_shim.h"
 #include "taglib_shim_common.h"
 #include "core/vector_stream.h"
+#include <span>
 #include "taglib_pictures.h"
 #include "taglib_ratings.h"
 #include "taglib_chapters.h"
@@ -820,10 +821,11 @@ static tl_error_code write_to_path(const char* path,
             &propMap);
         apply_propmap(ref.file(), propMap);
         restore_mp4_freeform_names(ref.file(), mp4_names);
-        apply_pictures_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
-        apply_ratings_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
-        apply_chapters_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
-        apply_bwf_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
+        auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
+        apply_pictures_from_msgpack(ref.file(), tags_span);
+        apply_ratings_from_msgpack(ref.file(), tags_span);
+        apply_chapters_from_msgpack(ref.file(), tags_span);
+        apply_bwf_from_msgpack(ref.file(), tags_span);
         apply_id3_strip_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
         // Raw id3v2Frames apply runs after propmap/strip so a raw write always
         // wins over a same-save typed write to the same ID (see I3 spec note).
@@ -850,8 +852,8 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
             rc != TL_SUCCESS) return rc;
 
-        taglib_wasm::VectorStream stream(reinterpret_cast<const char*>(buf),
-                                         static_cast<unsigned int>(len));
+        taglib_wasm::VectorStream stream(
+            std::span<const char>(reinterpret_cast<const char*>(buf), len));
 
         tl_format format = tl_detect_format(buf, len);
         std::unique_ptr<TagLib::File> file(create_file_for_format(format, &stream));
@@ -893,10 +895,11 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
             &propMap);
         apply_propmap(f, propMap);
         restore_mp4_freeform_names(f, mp4_names);
-        apply_pictures_from_msgpack(f, tags_msgpack, tags_msgpack_len);
-        apply_ratings_from_msgpack(f, tags_msgpack, tags_msgpack_len);
-        apply_chapters_from_msgpack(f, tags_msgpack, tags_msgpack_len);
-        apply_bwf_from_msgpack(f, tags_msgpack, tags_msgpack_len);
+        auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
+        apply_pictures_from_msgpack(f, tags_span);
+        apply_ratings_from_msgpack(f, tags_span);
+        apply_chapters_from_msgpack(f, tags_span);
+        apply_bwf_from_msgpack(f, tags_span);
         apply_id3_strip_from_msgpack(f, tags_msgpack, tags_msgpack_len);
         // Raw id3v2Frames apply runs after propmap/strip so a raw write always
         // wins over a same-save typed write to the same ID (see I3 spec note).

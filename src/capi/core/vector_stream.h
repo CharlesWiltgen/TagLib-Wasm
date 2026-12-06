@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <span>
 #include <vector>
 
 #include <taglib.h>
@@ -26,8 +27,8 @@ namespace taglib_wasm {
 
 class VectorStream : public TagLib::IOStream {
 public:
-    VectorStream(const char* data, unsigned int length)
-        : buf_(data, data + length), position_(0) {}
+    explicit VectorStream(std::span<const char> data)
+        : buf_(data.begin(), data.end()), position_(0) {}
 
     VectorStream(std::vector<char>&& data)
         : buf_(std::move(data)), position_(0) {}

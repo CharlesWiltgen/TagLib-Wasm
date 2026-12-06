@@ -243,8 +243,8 @@ extern "C" tl_error_code taglib_read_id3v2_frames_shim(
                 ref.file(), id_filter, out_buf, out_size);
         }
         if (!buf || len == 0) return TL_ERROR_INVALID_INPUT;
-        taglib_wasm::VectorStream stream(reinterpret_cast<const char*>(buf),
-                                         static_cast<unsigned int>(len));
+        taglib_wasm::VectorStream stream(
+            std::span<const char>(reinterpret_cast<const char*>(buf), len));
         TagLib::FileRef ref(&stream);
         if (ref.isNull()) return TL_ERROR_PARSE_FAILED;
         return read_id3v2_frames_to_msgpack(

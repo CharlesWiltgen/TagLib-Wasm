@@ -325,8 +325,8 @@ static tl_error_code read_from_buffer(const uint8_t* buf, size_t len,
                                       tl_format format,
                                       uint8_t** out_buf, size_t* out_size) {
     try {
-        taglib_wasm::VectorStream stream(reinterpret_cast<const char*>(buf),
-                                         static_cast<unsigned int>(len));
+        taglib_wasm::VectorStream stream(
+            std::span<const char>(reinterpret_cast<const char*>(buf), len));
 
         if (format == TL_FORMAT_AUTO) {
             format = tl_detect_format(buf, len);

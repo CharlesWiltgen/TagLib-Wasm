@@ -226,14 +226,15 @@ void encode_chapters(mpack_writer_t* writer, TagLib::File* file) {
 }
 
 tl_error_code apply_chapters_from_msgpack(
-    TagLib::File* file, const uint8_t* data, size_t len)
+    TagLib::File* file, std::span<const uint8_t> data)
 {
     auto* id3 = get_id3v2_tag(file);
     auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!id3 && !mp4) return TL_SUCCESS; // Other formats: silently skip.
 
     mpack_reader_t reader;
-    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    mpack_reader_init_data(
+        &reader, reinterpret_cast<const char*>(data.data()), data.size());
     uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);

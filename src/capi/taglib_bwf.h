@@ -3,6 +3,7 @@
 
 #include "core/taglib_core.h"
 #include <mpack/mpack.h>
+#include <span>
 
 #ifdef __cplusplus
 
@@ -22,7 +23,7 @@ void encode_bwf(mpack_writer_t* writer, TagLib::File* file);
 // nil => remove) from the tag blob; other keys discarded. No-op for
 // non-WAV/FLAC files.
 tl_error_code apply_bwf_from_msgpack(
-    TagLib::File* file, const uint8_t* data, size_t len);
+    TagLib::File* file, std::span<const uint8_t> data);
 
 #endif
 
