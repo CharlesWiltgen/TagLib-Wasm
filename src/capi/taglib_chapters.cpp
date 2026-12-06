@@ -14,7 +14,6 @@
 
 #include <array>
 #include <cstring>
-#include <format>
 #include <string>
 #include <vector>
 
@@ -171,7 +170,7 @@ void write_id3_chapters(TagLib::ID3v2::Tag* tag, const std::vector<ChapterEntry>
     uint32_t j = 0;
     for (const auto& e : entries) {
         std::string generated;
-        if (e.id.empty()) generated = std::format("chap{}", j);
+        if (e.id.empty()) generated = "chap" + std::to_string(j);
         TagLib::ByteVector elementId = e.id.empty()
             ? TagLib::ByteVector(generated.c_str())
             : TagLib::ByteVector(e.id.c_str(), static_cast<unsigned int>(e.id.size()));

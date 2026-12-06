@@ -98,14 +98,20 @@ tl_error_code apply_id3_strip_from_msgpack(
         bool strip_v1 = false;
         bool strip_v2 = false;
         FlagParse flags = read_strip_flags(&reader, strip_v1, strip_v2);
-        if (flags != FlagParse::Ok) {
-            mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
-        }
-
         int mask = 0;
         if (strip_v1) mask |= TagLib::FLAC::File::ID3v1;
         if (strip_v2) mask |= TagLib::FLAC::File::ID3v2;
+        if (flags == FlagParse::ReaderError) {
+            // Base behavior: fields parsed before the reader error still strip;
+            // a malformed key does not.
+            if (mask) flac->strip(mask);
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (flags == FlagParse::Malformed) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
         if (mask) flac->strip(mask);
     }
     mpack_done_map(&reader);
