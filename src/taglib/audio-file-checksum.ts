@@ -145,7 +145,6 @@ function joinRanges(
   return out;
 }
 
-/** FLAC STREAMINFO MD5 (`basis: "pcm"`), the only format that supports it. */
 /** STREAMINFO window: caller bytes, or a header read in path mode. */
 async function streamInfoWindow(
   source: ChecksumHandleSource,

@@ -138,14 +138,6 @@ export function decodeBext(
   return result;
 }
 
-/**
- * Serialize a `bext` chunk. The result is always `602 + codingHistory.length`
- * bytes. `version` defaults to 2 when any loudness field is present (else 1 if
- * `umid` is set, else 0). Over-long string fields are truncated to their widths;
- * loudness values are clamped to the Int16 range after ×100, with `undefined`
- * written as the EBU `0x7FFF` "not set" sentinel; UMID is written only for
- * version ≥ 1.
- */
 /** True when any EBU loudness field is set. */
 function hasLoudnessFields(b: BroadcastAudioExtension): boolean {
   return (
