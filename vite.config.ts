@@ -281,10 +281,6 @@ export default defineConfig({
       // commit, so `warn` keeps the pre-existing finding visible instead of
       // gating the branch on it.
       {
-        files: ["src/simple/batch-operations.ts"],
-        rules: { "unicorn/no-new-array": "warn" },
-      },
-      {
         files: ["src/folder-api/folder-disc.ts"],
         rules: { "no-useless-escape": "warn" },
       },
