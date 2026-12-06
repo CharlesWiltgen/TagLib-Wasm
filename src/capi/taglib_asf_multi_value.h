@@ -41,7 +41,7 @@ public:
     {
         auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
         if (!asf) return;
-        auto* tag = static_cast<TagLib::ASF::Tag*>(asf->tag());
+        auto* tag = asf->tag();
         if (!tag) return;
         auto& map = tag->attributeListMap();
         for (auto& [name, attrs] : map) {
@@ -60,7 +60,7 @@ public:
     {
         auto const* asf = dynamic_cast<TagLib::ASF::File*>(m_file);
         if (!asf) return;
-        auto* tag = static_cast<TagLib::ASF::Tag*>(asf->tag());
+        auto* tag = asf->tag();
         if (!tag) return;
         auto& map = tag->attributeListMap();
         for (const auto& [name, attrs] : m_saved)

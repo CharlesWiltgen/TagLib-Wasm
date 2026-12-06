@@ -83,7 +83,7 @@ namespace taglib_wasm {
 inline void resolve_mp4_genre_precedence(TagLib::File* file) {
     auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4) return;
-    auto* tag = static_cast<TagLib::MP4::Tag*>(mp4->tag());
+    auto* tag = mp4->tag();
     if (!tag) return;
 
     // TagLib keeps its atom tree private, so re-walk it here. Mirroring

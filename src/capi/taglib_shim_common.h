@@ -8,6 +8,7 @@
 #ifndef TAGLIB_SHIM_COMMON_H
 #define TAGLIB_SHIM_COMMON_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -25,9 +26,9 @@
 // numeric field type here: encoding a track as an int discards the original
 // string irrecoverably, and on formats with no int-pair split (FLAC/Ogg/WAV)
 // that silently destroyed the total on a read-modify-write.
-enum FieldType : uint8_t {
-    FIELD_STRING  = 0,
-    FIELD_BOOLEAN = 1,
+enum class FieldType : uint8_t {
+    String  = 0,
+    Boolean = 1,
 };
 
 struct FieldMapping {
@@ -36,9 +37,9 @@ struct FieldMapping {
     FieldType type;     // how to encode/decode the value
 };
 
-
-extern const FieldMapping FIELD_MAP[];
-extern const size_t FIELD_MAP_SIZE;
+inline constexpr size_t FIELD_MAP_COUNT = 32;
+extern const std::array<FieldMapping, FIELD_MAP_COUNT> FIELD_MAP;
+inline constexpr size_t FIELD_MAP_SIZE = FIELD_MAP_COUNT;
 
 /** Binary-search the sorted FIELD_MAP; nullptr when the key is not a modeled property. */
 const FieldMapping* find_by_prop(const char* key);

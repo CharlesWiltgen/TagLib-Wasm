@@ -190,7 +190,7 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
 
         mpack_write_cstr(&writer, outKey);
 
-        if (mapping && mapping->type == FIELD_BOOLEAN) {
+        if (mapping && mapping->type == FieldType::Boolean) {
             // Canonical "1"/"0" strings end to end (taglib-c9b): the raw
             // surface contract is string[] ("1"/"0" — what the write side
             // emits), so a bool here made JS String() it to "true"/"false"

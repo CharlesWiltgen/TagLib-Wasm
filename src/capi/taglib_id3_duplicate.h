@@ -53,7 +53,7 @@ namespace taglib_wasm {
  * passed in so this stays the single definition of "hidden" for both TRCK
  * (track()) and TDRC (year(), which narrows only the first four characters).
  */
-inline bool id3v2_value_is_hidden(TagLib::ID3v2::Tag* tag, const char* frameId,
+inline bool id3v2_value_is_hidden(const TagLib::ID3v2::Tag* tag, const char* frameId,
                                   unsigned int narrowed) {
     if (!tag || narrowed != 0) return false;
     const TagLib::ID3v2::FrameList& frames = tag->frameList(frameId);
@@ -61,11 +61,11 @@ inline bool id3v2_value_is_hidden(TagLib::ID3v2::Tag* tag, const char* frameId,
     return !frames.front()->toString().isEmpty();
 }
 
-inline bool id3v2_track_is_hidden(TagLib::ID3v2::Tag* tag) {
+inline bool id3v2_track_is_hidden(const TagLib::ID3v2::Tag* tag) {
     return id3v2_value_is_hidden(tag, "TRCK", tag ? tag->track() : 0);
 }
 
-inline bool id3v2_year_is_hidden(TagLib::ID3v2::Tag* tag) {
+inline bool id3v2_year_is_hidden(const TagLib::ID3v2::Tag* tag) {
     return id3v2_value_is_hidden(tag, "TDRC", tag ? tag->year() : 0);
 }
 
@@ -78,7 +78,7 @@ inline bool id3v2_year_is_hidden(TagLib::ID3v2::Tag* tag) {
  * id3v2tag.cpp:274-279 defines as removeFrames("TCON"). The value narrows to an
  * empty STRING rather than to zero, so it needs its own test.
  */
-inline bool id3v2_genre_is_hidden(TagLib::ID3v2::Tag* tag) {
+inline bool id3v2_genre_is_hidden(const TagLib::ID3v2::Tag* tag) {
     if (!tag || !tag->genre().isEmpty()) return false;
     const TagLib::ID3v2::FrameList& frames = tag->frameList("TCON");
     if (frames.isEmpty() || !frames.front()) return false;

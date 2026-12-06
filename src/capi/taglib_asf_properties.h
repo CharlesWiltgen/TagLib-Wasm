@@ -14,7 +14,7 @@ namespace taglib_wasm {
  * hold the ASF::Tag but not the File (the embind TagWrapper).
  */
 inline void merge_asf_unsupported_properties_into(
-    TagLib::ASF::Tag* tag, TagLib::PropertyMap& props)
+    const TagLib::ASF::Tag* tag, TagLib::PropertyMap& props)
 {
     if (!tag) return;
     for (const auto& name : props.unsupportedData()) {
@@ -47,8 +47,7 @@ inline void merge_asf_unsupported_properties(
 {
     auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
     if (!asf) return;
-    merge_asf_unsupported_properties_into(
-        static_cast<TagLib::ASF::Tag*>(asf->tag()), props);
+    merge_asf_unsupported_properties_into(asf->tag(), props);
 }
 
 /*!
@@ -75,7 +74,7 @@ inline void apply_asf_properties(
 {
     auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
     if (!asf) return;
-    auto* tag = static_cast<TagLib::ASF::Tag*>(asf->tag());
+    auto* tag = asf->tag();
     if (!tag) return;
 
     // Removals: unknown attributes in the file, absent or emptied in the

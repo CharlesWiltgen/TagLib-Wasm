@@ -202,6 +202,24 @@ inline void apply_mp4_item_removals(TagLib::File* file,
  *      destroy one; leave the mangled name in place instead. Wrong casing is
  *      recoverable, a deleted value is not.
  */
+inline bool find_unique_freeform_match(const TagLib::MP4::Tag* tag,
+                                        const std::string& folded,
+                                        TagLib::String* source)
+{
+    int matches = 0;
+    TagLib::String candidate;
+    for (const auto& [itemName, item] : tag->itemMap()) {
+        const std::string n = itemName.to8Bit(true);
+        if (!n.starts_with(MP4_FREEFORM_PREFIX)) continue;
+        if (mp4_fold_atom_name(n) != folded) continue;
+        matches++;
+        candidate = itemName;
+    }
+    if (matches != 1) return false;
+    *source = candidate;
+    return true;
+}
+
 inline void restore_mp4_freeform_names(TagLib::File* file,
                                        const std::vector<std::string>& names)
 {
@@ -234,16 +252,8 @@ inline void restore_mp4_freeform_names(TagLib::File* file,
             // Apple's namespace: a foreign mean has exactly one candidate (the
             // round-trip form above), and matching it by folded name alone
             // could steal an unrelated atom.
-            const std::string folded = mp4_fold_atom_name(name);
-            int matches = 0;
-            for (const auto& [itemName, item] : tag->itemMap()) {
-                const std::string n = itemName.to8Bit(true);
-                if (!n.starts_with(MP4_FREEFORM_PREFIX)) continue;
-                if (mp4_fold_atom_name(n) != folded) continue;
-                matches++;
-                source = itemName;
-            }
-            found = (matches == 1);
+            found = find_unique_freeform_match(
+                tag, mp4_fold_atom_name(name), &source);
         }
         if (!found) continue;
 

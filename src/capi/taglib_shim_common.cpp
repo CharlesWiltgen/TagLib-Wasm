@@ -32,52 +32,53 @@
 #include <xmfile.h>
 #include <matroskafile.h>
 
-const FieldMapping FIELD_MAP[] = {
-    {"ACOUSTID_FINGERPRINT", "acoustidFingerprint", FIELD_STRING},
-    {"ACOUSTID_ID",          "acoustidId",          FIELD_STRING},
-    {"ALBUM",                "album",               FIELD_STRING},
-    {"ALBUMARTIST",          "albumArtist",          FIELD_STRING},
-    {"ALBUMSORT",            "albumSort",            FIELD_STRING},
-    {"ARTIST",               "artist",              FIELD_STRING},
-    {"ARTISTSORT",           "artistSort",           FIELD_STRING},
-    {"BPM",                  "bpm",                 FIELD_STRING},
-    {"COMMENT",              "comment",             FIELD_STRING},
-    {"COMPILATION",          "compilation",          FIELD_BOOLEAN},
-    {"COMPOSER",             "composer",            FIELD_STRING},
-    {"CONDUCTOR",            "conductor",           FIELD_STRING},
-    {"COPYRIGHT",            "copyright",           FIELD_STRING},
-    {"DATE",                 "date",                FIELD_STRING},
-    {"DISCNUMBER",           "discNumber",          FIELD_STRING},
-    {"DISCTOTAL",            "totalDiscs",          FIELD_STRING},
-    {"ENCODEDBY",            "encodedBy",           FIELD_STRING},
-    {"GENRE",                "genre",               FIELD_STRING},
-    {"ISRC",                 "isrc",                FIELD_STRING},
-    {"LYRICIST",             "lyricist",            FIELD_STRING},
-    {"MUSICBRAINZ_ALBUMID",  "musicbrainzReleaseId",     FIELD_STRING},
-    {"MUSICBRAINZ_ARTISTID", "musicbrainzArtistId",      FIELD_STRING},
-    {"MUSICBRAINZ_RELEASEGROUPID", "musicbrainzReleaseGroupId", FIELD_STRING},
-    {"MUSICBRAINZ_TRACKID",  "musicbrainzTrackId",       FIELD_STRING},
-    {"REPLAYGAIN_ALBUM_GAIN", "replayGainAlbumGain",     FIELD_STRING},
-    {"REPLAYGAIN_ALBUM_PEAK", "replayGainAlbumPeak",     FIELD_STRING},
-    {"REPLAYGAIN_TRACK_GAIN", "replayGainTrackGain",     FIELD_STRING},
-    {"REPLAYGAIN_TRACK_PEAK", "replayGainTrackPeak",     FIELD_STRING},
-    {"TITLE",                "title",               FIELD_STRING},
-    {"TITLESORT",            "titleSort",            FIELD_STRING},
+#include <numeric>
+
+const std::array<FieldMapping, FIELD_MAP_COUNT> FIELD_MAP = {{
+    {"ACOUSTID_FINGERPRINT", "acoustidFingerprint", FieldType::String},
+    {"ACOUSTID_ID",          "acoustidId",          FieldType::String},
+    {"ALBUM",                "album",               FieldType::String},
+    {"ALBUMARTIST",          "albumArtist",          FieldType::String},
+    {"ALBUMSORT",            "albumSort",            FieldType::String},
+    {"ARTIST",               "artist",              FieldType::String},
+    {"ARTISTSORT",           "artistSort",           FieldType::String},
+    {"BPM",                  "bpm",                 FieldType::String},
+    {"COMMENT",              "comment",             FieldType::String},
+    {"COMPILATION",          "compilation",          FieldType::Boolean},
+    {"COMPOSER",             "composer",            FieldType::String},
+    {"CONDUCTOR",            "conductor",           FieldType::String},
+    {"COPYRIGHT",            "copyright",           FieldType::String},
+    {"DATE",                 "date",                FieldType::String},
+    {"DISCNUMBER",           "discNumber",          FieldType::String},
+    {"DISCTOTAL",            "totalDiscs",          FieldType::String},
+    {"ENCODEDBY",            "encodedBy",           FieldType::String},
+    {"GENRE",                "genre",               FieldType::String},
+    {"ISRC",                 "isrc",                FieldType::String},
+    {"LYRICIST",             "lyricist",            FieldType::String},
+    {"MUSICBRAINZ_ALBUMID",  "musicbrainzReleaseId",     FieldType::String},
+    {"MUSICBRAINZ_ARTISTID", "musicbrainzArtistId",      FieldType::String},
+    {"MUSICBRAINZ_RELEASEGROUPID", "musicbrainzReleaseGroupId", FieldType::String},
+    {"MUSICBRAINZ_TRACKID",  "musicbrainzTrackId",       FieldType::String},
+    {"REPLAYGAIN_ALBUM_GAIN", "replayGainAlbumGain",     FieldType::String},
+    {"REPLAYGAIN_ALBUM_PEAK", "replayGainAlbumPeak",     FieldType::String},
+    {"REPLAYGAIN_TRACK_GAIN", "replayGainTrackGain",     FieldType::String},
+    {"REPLAYGAIN_TRACK_PEAK", "replayGainTrackPeak",     FieldType::String},
+    {"TITLE",                "title",               FieldType::String},
+    {"TITLESORT",            "titleSort",            FieldType::String},
     // camel is "trackNumber", NOT "track": "track" is the numeric tag()-surface
     // mirror emitted separately below, and keeping the names distinct is what
     // lets the raw string and the narrowed int coexist (same shape as
     // DATE/"date" + "year"). It also makes map_camel_to_prop("track") return
     // null, so the mirror is correctly ignored on the write path.
-    {"TRACKNUMBER",          "trackNumber",         FIELD_STRING},
-    {"TRACKTOTAL",           "totalTracks",         FIELD_STRING},
-};
-
-const size_t FIELD_MAP_SIZE = sizeof(FIELD_MAP) / sizeof(FIELD_MAP[0]);
+    {"TRACKNUMBER",          "trackNumber",         FieldType::String},
+    {"TRACKTOTAL",           "totalTracks",         FieldType::String},
+}};
 
 const FieldMapping* find_by_prop(const char* key) {
-    int left = 0, right = static_cast<int>(FIELD_MAP_SIZE) - 1;
+    int left = 0;
+    int right = static_cast<int>(FIELD_MAP.size()) - 1;
     while (left <= right) {
-        int mid = left + (right - left) / 2;
+        int mid = std::midpoint(left, right);
         int cmp = strcmp(key, FIELD_MAP[mid].prop);
         if (cmp == 0) return &FIELD_MAP[mid];
         if (cmp < 0) right = mid - 1;
