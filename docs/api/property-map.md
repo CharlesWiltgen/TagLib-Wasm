@@ -95,17 +95,17 @@ Object.values(PROPERTIES).forEach((prop) => {
 
 | Field           | MP3 (ID3v2)                                             | FLAC/OGG (Vorbis)      | MP4/M4A (Atoms)                              |
 | --------------- | ------------------------------------------------------- | ---------------------- | -------------------------------------------- |
-| **Fingerprint** | `TXXX` frame with description: `"Acoustid Fingerprint"` | `ACOUSTID_FINGERPRINT` | `----:com.apple.iTunes:Acoustid Fingerprint` |
-| **AcoustID**    | `TXXX` frame with description: `"Acoustid Id"`          | `ACOUSTID_ID`          | `----:com.apple.iTunes:Acoustid Id`          |
+| **Fingerprint** | `TXXX` frame with description: `"ACOUSTID FINGERPRINT"` | `ACOUSTID_FINGERPRINT` | `----:com.apple.iTunes:Acoustid Fingerprint` |
+| **AcoustID**    | `TXXX` frame with description: `"ACOUSTID ID"`          | `ACOUSTID_ID`          | `----:com.apple.iTunes:Acoustid Id`          |
 
 ### MusicBrainz Fields
 
 | Field                | MP3 (ID3v2)                                         | FLAC/OGG (Vorbis)            | MP4/M4A (Atoms)                                           |
 | -------------------- | --------------------------------------------------- | ---------------------------- | --------------------------------------------------------- |
 | **Track ID**         | `UFID` frame: `"http://musicbrainz.org"`            | `MUSICBRAINZ_TRACKID`        | `----:com.apple.iTunes:MusicBrainz Track Id`              |
-| **Release ID**       | `TXXX` frame: `"MusicBrainz Album Id"`              | `MUSICBRAINZ_ALBUMID`        | `----:com.apple.iTunes:MusicBrainz Album Id`              |
-| **Artist ID**        | `TXXX` frame: `"MusicBrainz Artist Id"`             | `MUSICBRAINZ_ARTISTID`       | `----:com.apple.iTunes:MusicBrainz Artist Id`             |
-| **Release Group ID** | `TXXX` frame: `"MusicBrainz Release Group Id"`      | `MUSICBRAINZ_RELEASEGROUPID` | `----:com.apple.iTunes:MusicBrainz Release Group Id`      |
+| **Release ID**       | `TXXX` frame: `"MUSICBRAINZ ALBUM ID"`              | `MUSICBRAINZ_ALBUMID`        | `----:com.apple.iTunes:MusicBrainz Album Id`              |
+| **Artist ID**        | `TXXX` frame: `"MUSICBRAINZ ARTIST ID"`             | `MUSICBRAINZ_ARTISTID`       | `----:com.apple.iTunes:MusicBrainz Artist Id`             |
+| **Release Group ID** | `TXXX` frame: `"MUSICBRAINZ RELEASE GROUP ID"`      | `MUSICBRAINZ_RELEASEGROUPID` | `----:com.apple.iTunes:MusicBrainz Release Group Id`      |
 | **Release Type**     | `TXXX` frame: `"MUSICBRAINZ ALBUM TYPE"`            | `RELEASETYPE`                | `----:com.apple.iTunes:MusicBrainz Album Type`            |
 | **Release Status**   | `TXXX` frame: `"MUSICBRAINZ ALBUM STATUS"`          | `RELEASESTATUS`              | `----:com.apple.iTunes:MusicBrainz Album Status`          |
 | **Release Country**  | `TXXX` frame: `"MUSICBRAINZ ALBUM RELEASE COUNTRY"` | `RELEASECOUNTRY`             | `----:com.apple.iTunes:MusicBrainz Album Release Country` |
@@ -210,7 +210,7 @@ describes where the property is stored in each format:
 ```typescript
 PROPERTIES.acoustidFingerprint.mappings;
 // {
-//   id3v2: { frame: "TXXX", description: "Acoustid Fingerprint" },
+//   id3v2: { frame: "TXXX", description: "ACOUSTID FINGERPRINT" },
 //   vorbis: "ACOUSTID_FINGERPRINT",
 //   mp4: "----:com.apple.iTunes:Acoustid Fingerprint",
 // }

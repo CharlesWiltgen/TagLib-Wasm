@@ -10,7 +10,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "MusicBrainz Artist Id" },
+      id3v2: { frame: "TXXX", description: "MUSICBRAINZ ARTIST ID" },
       vorbis: "MUSICBRAINZ_ARTISTID",
       mp4: "----:com.apple.iTunes:MusicBrainz Artist Id",
     },
@@ -21,7 +21,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "MusicBrainz Album Id" },
+      id3v2: { frame: "TXXX", description: "MUSICBRAINZ ALBUM ID" },
       vorbis: "MUSICBRAINZ_ALBUMID",
       mp4: "----:com.apple.iTunes:MusicBrainz Album Id",
     },
@@ -43,7 +43,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "MusicBrainz Release Group Id" },
+      id3v2: { frame: "TXXX", description: "MUSICBRAINZ RELEASE GROUP ID" },
       vorbis: "MUSICBRAINZ_RELEASEGROUPID",
       mp4: "----:com.apple.iTunes:MusicBrainz Release Group Id",
     },
@@ -199,7 +199,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "Acoustid Fingerprint" },
+      id3v2: { frame: "TXXX", description: "ACOUSTID FINGERPRINT" },
       vorbis: "ACOUSTID_FINGERPRINT",
       mp4: "----:com.apple.iTunes:Acoustid Fingerprint",
     },
@@ -210,7 +210,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "Acoustid Id" },
+      id3v2: { frame: "TXXX", description: "ACOUSTID ID" },
       vorbis: "ACOUSTID_ID",
       mp4: "----:com.apple.iTunes:Acoustid Id",
     },

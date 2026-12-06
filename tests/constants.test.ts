@@ -87,20 +87,34 @@ describe("constants", () => {
     }
   });
 
-  it("uses TagLib's canonical TXXX descriptions for MusicBrainz release fields", () => {
+  it("uses TagLib's canonical TXXX descriptions for MusicBrainz and AcoustID fields", () => {
     // TagLib's txxxFrameTranslation table is the wire contract
-    // (lib/taglib/taglib/mpeg/id3v2/frames/textidentificationframe.cpp): these
-    // TXXX descriptions are uppercase. Title case can read back in some TagLib
-    // versions, but it is not what TagLib writes.
-    expect(PROPERTIES.releaseType.mappings.id3v2.description).toStrictEqual(
-      "MUSICBRAINZ ALBUM TYPE",
-    );
-    expect(PROPERTIES.releaseCountry.mappings.id3v2.description).toStrictEqual(
-      "MUSICBRAINZ ALBUM RELEASE COUNTRY",
-    );
-    expect(PROPERTIES.releaseStatus.mappings.id3v2.description).toStrictEqual(
-      "MUSICBRAINZ ALBUM STATUS",
-    );
+    // (lib/taglib/taglib/mpeg/id3v2/frames/textidentificationframe.cpp:147-157):
+    // these TXXX descriptions are uppercase. Title case can read back in some
+    // TagLib versions, but it is not what TagLib writes.
+    const canonical: Record<string, string> = {
+      acoustidFingerprint: "ACOUSTID FINGERPRINT",
+      acoustidId: "ACOUSTID ID",
+      musicbrainzArtistId: "MUSICBRAINZ ARTIST ID",
+      musicbrainzReleaseArtistId: "MUSICBRAINZ ALBUM ARTIST ID",
+      musicbrainzReleaseGroupId: "MUSICBRAINZ RELEASE GROUP ID",
+      musicbrainzReleaseId: "MUSICBRAINZ ALBUM ID",
+      musicbrainzReleaseTrackId: "MUSICBRAINZ RELEASE TRACK ID",
+      musicbrainzWorkId: "MUSICBRAINZ WORK ID",
+      releaseCountry: "MUSICBRAINZ ALBUM RELEASE COUNTRY",
+      releaseStatus: "MUSICBRAINZ ALBUM STATUS",
+      releaseType: "MUSICBRAINZ ALBUM TYPE",
+    };
+
+    for (const [key, description] of Object.entries(canonical)) {
+      const meta = getPropertyMetadata(key as PropertyKey);
+      expectDefined(meta);
+      const id3v2 = meta.mappings.id3v2;
+      expect(typeof id3v2, key).toStrictEqual("object");
+      if (typeof id3v2 === "object") {
+        expect(id3v2.description, key).toStrictEqual(description);
+      }
+    }
   });
 
   it("getAllPropertyKeys - returns all property keys", () => {

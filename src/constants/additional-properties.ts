@@ -90,7 +90,7 @@ export const ADDITIONAL_PROPERTIES = {
     mappings: {
       id3v2: {
         frame: "TXXX",
-        description: "MusicBrainz Album Artist Id",
+        description: "MUSICBRAINZ ALBUM ARTIST ID",
       },
       vorbis: "MUSICBRAINZ_ALBUMARTISTID",
       mp4: "----:com.apple.iTunes:MusicBrainz Album Artist Id",
@@ -102,7 +102,7 @@ export const ADDITIONAL_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "MusicBrainz Work Id" },
+      id3v2: { frame: "TXXX", description: "MUSICBRAINZ WORK ID" },
       vorbis: "MUSICBRAINZ_WORKID",
       mp4: "----:com.apple.iTunes:MusicBrainz Work Id",
     },
@@ -115,7 +115,7 @@ export const ADDITIONAL_PROPERTIES = {
     mappings: {
       id3v2: {
         frame: "TXXX",
-        description: "MusicBrainz Release Track Id",
+        description: "MUSICBRAINZ RELEASE TRACK ID",
       },
       vorbis: "MUSICBRAINZ_RELEASETRACKID",
       mp4: "----:com.apple.iTunes:MusicBrainz Release Track Id",
