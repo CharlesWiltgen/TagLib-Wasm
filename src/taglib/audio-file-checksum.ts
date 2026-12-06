@@ -71,7 +71,7 @@ const STREAMINFO_WINDOW = 65536;
  *    them, i.e. no path, no blob, and not partial (Uint8Array/ArrayBuffer inputs
  *    have no partial mode by construction);
  * 4. otherwise throw. That last case is real: saving a *partial* File handle drops
- *    both its original source and its partial flag (`audio-file-impl.ts:155-156`)
+ *    both its original source and its partial flag (`AudioFileImpl.savePartialSource`)
  *    while the in-memory bytes stay a spliced image — returning them would hash a
  *    truncated file and label it source: "audio-payload".
  *
@@ -172,7 +172,7 @@ async function pcmChecksum(
   // `flacStreamInfoMd5`, not `walkFlac`: the digest wants the marker and the
   // first block, while the walk ends the stream at the metadata chain's
   // implied end, and `flacEnd` answers an offset past the bytes in hand rather
-  // than giving up (metadata-extent.ts:78-81). A chain larger than the window
+  // than giving up. A chain larger than the window
   // just read — a cover picture is enough — therefore walks as "no audio
   // bytes" and carries no digest, even though the 16 bytes it wants are inside
   // that window. Seeking straight to the marker and the first block is all the

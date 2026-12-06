@@ -42,7 +42,7 @@ const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
 
 /**
  * Base implementation with core read/property operations.
- * Extended by AudioFileImpl to add save/picture/rating/extended methods.
+ * Extended by AudioFileSurface (tag surfaces) and AudioFileImpl (save/state).
  *
  * @internal Not exported from the public API.
  */

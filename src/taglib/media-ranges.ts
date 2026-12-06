@@ -319,7 +319,7 @@ export function walkWav(bytes: Uint8Array): RangeWalk {
  */
 export function mediaRanges(format: string, bytes: Uint8Array): RangeWalk {
   // Normalize once, here: the AudioFile reports its format uppercase
-  // (audio-file-base.ts:101 → the detector's "MP3"/"FLAC"/"WAV"), while callers
+  // (`getFormat` → the detector's "MP3"/"FLAC"/"WAV"), while callers
   // pass extensions ("mp3", "wav"). A case mismatch would land every one of them
   // on the whole-file fallback — a silently weaker guarantee, not an error.
   const walked = ((): RangeWalk => {
