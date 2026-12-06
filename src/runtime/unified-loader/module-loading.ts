@@ -6,7 +6,7 @@ import { ModuleLoadError } from "./types.ts";
 import { errorMessage } from "../../errors/classes.ts";
 import { fileUrlToPath } from "../../utils/path.ts";
 import { getNodeFsSync } from "../../utils/node-fs.ts";
-import { configureInstantiateWasm } from "../instantiate-wasm.ts";
+import { configureEmscriptenModule } from "../instantiate-wasm.ts";
 
 function isWindows(): boolean {
   if (isDeno()) return Deno.build.os === "windows";
@@ -141,25 +141,10 @@ async function loadEmscriptenModule(
       }
     }
 
-    // Keys set on moduleConfig must also be listed in INCOMING_MODULE_JS_API
-    // (build/build-wasm.sh), or Emscripten 6.0.2+ silently ignores them (ASSERTIONS=0).
-    const moduleConfig: Record<string, unknown> = {};
-    if (options.wasmModule) {
-      configureInstantiateWasm(moduleConfig, options.wasmModule);
-    } else if (options.wasmBinary) {
-      moduleConfig.wasmBinary = options.wasmBinary;
-    } else if (options.wasmUrl) {
-      moduleConfig.locateFile = (path: string) => {
-        return path.endsWith(".wasm") ? options.wasmUrl! : path;
-      };
-    } else {
-      const wasmUrl = new URL(
-        "../../../build/taglib-web.wasm",
-        import.meta.url,
-      );
-      moduleConfig.locateFile = (path: string) =>
-        path.endsWith(".wasm") ? wasmUrl.href : path;
-    }
+    const moduleConfig = configureEmscriptenModule(
+      options,
+      new URL("../../../build/taglib-web.wasm", import.meta.url),
+    );
 
     const module = await createModule(moduleConfig);
     return module;

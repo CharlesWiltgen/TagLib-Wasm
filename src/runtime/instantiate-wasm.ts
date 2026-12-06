@@ -1,3 +1,43 @@
+import type { LoadTagLibOptions } from "./loader-types.ts";
+
+/** Wasm source fields shared by LoadTagLibOptions and UnifiedLoaderOptions. */
+type EmscriptenSourceOptions = Pick<
+  LoadTagLibOptions,
+  "wasmBinary" | "wasmModule" | "wasmUrl"
+>;
+
+/**
+ * Build the Emscripten module config from the selected Wasm source.
+ *
+ * `defaultWasmUrl` is where the wrapper resolves `taglib-web.wasm` when no
+ * explicit source is given: the build directory on Node, the bundle directory
+ * in the browser, and the unified loader's build path.
+ *
+ * Keys set here must also be listed in `INCOMING_MODULE_JS_API`
+ * (build/build-wasm.sh), or Emscripten 6.0.2+ silently ignores them
+ * (ASSERTIONS=0).
+ *
+ * @internal
+ */
+export function configureEmscriptenModule(
+  options: EmscriptenSourceOptions | undefined,
+  defaultWasmUrl: URL,
+): Record<string, unknown> {
+  const moduleConfig: Record<string, unknown> = {};
+  if (options?.wasmModule) {
+    configureInstantiateWasm(moduleConfig, options.wasmModule);
+    return moduleConfig;
+  }
+  if (options?.wasmBinary) {
+    moduleConfig.wasmBinary = options.wasmBinary;
+    return moduleConfig;
+  }
+  const wasmUrl = options?.wasmUrl ?? defaultWasmUrl.href;
+  moduleConfig.locateFile = (path: string) =>
+    path.endsWith(".wasm") ? wasmUrl : path;
+  return moduleConfig;
+}
+
 /**
  * Configure Emscripten's `instantiateWasm` hook from a precompiled module.
  *
@@ -8,7 +48,7 @@
  *
  * @internal
  */
-export function configureInstantiateWasm(
+function configureInstantiateWasm(
   moduleConfig: Record<string, unknown>,
   wasmModule: WebAssembly.Module,
 ): void {

@@ -15,7 +15,7 @@ import {
 } from "../errors/classes.ts";
 import { isDenoCompiled } from "./deno-detect.ts";
 import { checkNodeVersion } from "./detector.ts";
-import { configureInstantiateWasm } from "./instantiate-wasm.ts";
+import { configureEmscriptenModule } from "./instantiate-wasm.ts";
 
 /** Validate backend/version preconditions before loading. */
 function validateLoadPreconditions(options?: LoadTagLibOptions): void {
@@ -198,26 +198,10 @@ async function loadBufferModeTagLibModule(
     }
   }
 
-  // Keys set on moduleConfig must also be listed in INCOMING_MODULE_JS_API
-  // (build/build-wasm.sh), or Emscripten 6.0.2+ silently ignores them (ASSERTIONS=0).
-  const moduleConfig: Record<string, unknown> = {};
-
-  if (options?.wasmModule) {
-    configureInstantiateWasm(moduleConfig, options.wasmModule);
-  } else if (options?.wasmBinary) {
-    moduleConfig.wasmBinary = options.wasmBinary;
-  } else if (options?.wasmUrl) {
-    moduleConfig.locateFile = (path: string) => {
-      if (path.endsWith(".wasm")) {
-        return options.wasmUrl!;
-      }
-      return path;
-    };
-  } else {
-    const wasmUrl = new URL("../../build/taglib-web.wasm", import.meta.url);
-    moduleConfig.locateFile = (path: string) =>
-      path.endsWith(".wasm") ? wasmUrl.href : path;
-  }
+  const moduleConfig = configureEmscriptenModule(
+    options,
+    new URL("../../build/taglib-web.wasm", import.meta.url),
+  );
 
   const module = await createTagLibModule(moduleConfig);
   return module as TagLibModule;
