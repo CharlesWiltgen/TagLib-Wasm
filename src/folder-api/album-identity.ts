@@ -6,17 +6,20 @@
  * walk, and folder-derived groups merge into matching tag-keyed groups.
  */
 
-import { basename } from "../utils/path.ts";
 import { dirname } from "./folder-disc.ts";
 import type { AudioFileMetadata } from "./types.ts";
 import type {
   AlbumAccumulator,
   AlbumGroupKey,
-  DiscConfidence,
-  DiscParse,
   FileDiscEvidence,
   OkItem,
 } from "./album-types.ts";
+import {
+  type ConfirmedDiscs,
+  type FolderIdentity,
+  evidenceFor,
+  folderIdentity,
+} from "./album-evidence.ts";
 
 function normalizeKey(s: string): string {
   return s.trim().toLowerCase().replace(/\s+/g, " ");
@@ -28,178 +31,101 @@ function isGenericAlbumArtist(albumArtist: string | undefined): boolean {
   return n === "various artists" || n === "va";
 }
 
-type ConfirmedDiscs = Map<
-  string,
-  { parse: DiscParse; confidence: DiscConfidence }
->;
-
 export interface AlbumIdentity {
   albums: Map<AlbumGroupKey, AlbumAccumulator>;
   unmatched: AudioFileMetadata[];
 }
 
-/** Resolve the per-file disc evidence (own/ancestor parse, flat prefix). */
-function evidenceFor(
+/** Record a file on an accumulator with its resolved albumDir/discNumber. */
+function appendItem(
+  acc: AlbumAccumulator,
   item: OkItem,
-  confirmedDiscs: ConfirmedDiscs,
-  flatSubdivisions: Map<string, Map<string, number>>,
-): FileDiscEvidence | undefined {
-  const dir = dirname(item.path);
-  // 1. Own directory parses as a confirmed disc folder.
-  const own = confirmedDiscs.get(dir);
-  if (own) {
-    return {
-      folderDiscNumber: own.parse.number,
-      total: own.parse.total,
-      folderDiscTitle: own.parse.discTitle,
-      confidence: own.confidence,
-      albumDir: dirname(dir),
-    };
-  }
-  // 2. Nearest confirmed disc ancestor.
-  let cursor = dirname(dir);
-  while (cursor !== undefined) {
-    const entry = confirmedDiscs.get(cursor);
-    if (entry) {
-      return {
-        folderDiscNumber: entry.parse.number,
-        total: entry.parse.total,
-        folderDiscTitle: entry.parse.discTitle,
-        confidence: entry.confidence,
-        albumDir: dirname(cursor),
-      };
-    }
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
-  // 3. Flat-prefix subdivision of the file's own directory.
-  const flat = flatSubdivisions.get(dir)?.get(item.path);
-  if (flat !== undefined) {
-    return {
-      folderDiscNumber: flat,
-      total: undefined,
-      folderDiscTitle: undefined,
-      confidence: "medium",
-      albumDir: dir,
-    };
-  }
-  return undefined;
+  evidence: FileDiscEvidence | undefined,
+  dir: string,
+): void {
+  acc.evidence.set(item.path, evidence);
+  acc.items.push({
+    ...item.metadata,
+    albumDir: evidence?.albumDir ?? dir,
+    discNumber: evidence?.folderDiscNumber,
+  });
 }
 
-/** The folder-derived album title for a directory, when evidence exists. */
-function folderIdentity(
-  dir: string,
+/** Add a tagged file to its normalized (albumArtist, album) group. */
+function addTaggedItem(
+  item: OkItem,
+  albums: Map<AlbumGroupKey, AlbumAccumulator>,
   confirmedDiscs: ConfirmedDiscs,
-  scanRoot: string | undefined,
-): { title: string; titleSource: string } | undefined {
-  // The file's own directory is the album folder unless it parses as a
-  // confirmed disc folder (beets: any folder with audio is an album).
-  const own = confirmedDiscs.get(dir);
-  if (!own) {
-    const title = basename(dir);
-    return title ? { title, titleSource: dir } : undefined;
+  flatSubdivisions: Map<string, Map<string, number>>,
+): void {
+  const dir = dirname(item.path);
+  const albumTag = item.tags.album?.[0]?.trim();
+  if (!albumTag) return;
+  const albumArtistTag = item.tags.albumArtist?.[0]?.trim();
+  const generic = isGenericAlbumArtist(albumArtistTag);
+  const artistPart = generic ? "" : normalizeKey(albumArtistTag ?? "");
+  const key = `${artistPart}::${normalizeKey(albumTag)}` as AlbumGroupKey;
+  let acc = albums.get(key);
+  if (!acc) {
+    acc = {
+      key,
+      album: albumTag,
+      albumArtist: generic ? undefined : albumArtistTag,
+      source: "tags",
+      directory: undefined,
+      items: [],
+      evidence: new Map(),
+    };
+    albums.set(key, acc);
   }
-  // Own directory is a disc folder: an embedded name yields its stripped
-  // title; otherwise the title is the parent's basename — and a parent
-  // that is the scan root provides no title evidence (bare "CD1/" at the
-  // scan root is unmatched).
-  if (own.parse.title !== undefined) {
-    return { title: own.parse.title, titleSource: dirname(dir) };
+  appendItem(
+    acc,
+    item,
+    evidenceFor(item, confirmedDiscs, flatSubdivisions),
+    dir,
+  );
+}
+
+/** Add an untagged file to its folder-derived album group. */
+function addFolderItem(
+  item: OkItem,
+  dir: string,
+  identity: FolderIdentity,
+  albums: Map<AlbumGroupKey, AlbumAccumulator>,
+  confirmedDiscs: ConfirmedDiscs,
+  flatSubdivisions: Map<string, Map<string, number>>,
+): void {
+  const key = `${identity.titleSource}::${normalizeKey(
+    identity.title,
+  )}` as AlbumGroupKey;
+  let acc = albums.get(key);
+  if (!acc) {
+    acc = {
+      key,
+      album: identity.title,
+      albumArtist: undefined,
+      source: "folder",
+      directory: identity.titleSource,
+      items: [],
+      evidence: new Map(),
+    };
+    albums.set(key, acc);
   }
-  const source = dirname(dir);
-  if (source === scanRoot || source === dir) return undefined;
-  const title = basename(source);
-  return title ? { title, titleSource: source } : undefined;
+  appendItem(
+    acc,
+    item,
+    evidenceFor(item, confirmedDiscs, flatSubdivisions),
+    dir,
+  );
 }
 
 /**
- * Build the album map (spec step 5): tag-keyed groups first, folder fallback
- * for untagged files, then mixed-folder merges into tag-keyed groups.
+ * Mixed folders: an untagged folder-derived group merges into a tag-keyed
+ * group when normalized titles match and the tag-keyed files live under the
+ * folder group's album directory (its title source — the parent that hosts
+ * the disc folders). The tag key and source "tags" win.
  */
-export function buildAlbumIdentity(
-  okItems: OkItem[],
-  confirmedDiscs: ConfirmedDiscs,
-  flatSubdivisions: Map<string, Map<string, number>>,
-  options: { scanRoot?: string | undefined; useFolderFallback: boolean },
-): AlbumIdentity {
-  const albums = new Map<AlbumGroupKey, AlbumAccumulator>();
-  const unmatched: AudioFileMetadata[] = [];
-
-  for (const item of okItems) {
-    const dir = dirname(item.path);
-    const albumTag = item.tags.album?.[0]?.trim();
-    const albumArtistTag = item.tags.albumArtist?.[0]?.trim();
-
-    if (albumTag) {
-      const artistPart = isGenericAlbumArtist(albumArtistTag)
-        ? ""
-        : normalizeKey(albumArtistTag ?? "");
-      const key = `${artistPart}::${normalizeKey(albumTag)}` as AlbumGroupKey;
-      let acc = albums.get(key);
-      if (!acc) {
-        acc = {
-          key,
-          album: albumTag,
-          albumArtist: isGenericAlbumArtist(albumArtistTag)
-            ? undefined
-            : albumArtistTag,
-          source: "tags",
-          directory: undefined,
-          items: [],
-          evidence: new Map(),
-        };
-        albums.set(key, acc);
-      }
-      const evidence = evidenceFor(item, confirmedDiscs, flatSubdivisions);
-      acc.evidence.set(item.path, evidence);
-      acc.items.push({
-        ...item.metadata,
-        albumDir: evidence?.albumDir ?? dir,
-        discNumber: evidence?.folderDiscNumber,
-      });
-      continue;
-    }
-
-    // Folder fallback for untagged files.
-    if (!options.useFolderFallback) {
-      unmatched.push(item.metadata);
-      continue;
-    }
-    const identity = folderIdentity(dir, confirmedDiscs, options.scanRoot);
-    if (!identity) {
-      unmatched.push(item.metadata);
-      continue;
-    }
-    const key = `${identity.titleSource}::${normalizeKey(
-      identity.title,
-    )}` as AlbumGroupKey;
-    let acc = albums.get(key);
-    if (!acc) {
-      acc = {
-        key,
-        album: identity.title,
-        albumArtist: undefined,
-        source: "folder",
-        directory: identity.titleSource,
-        items: [],
-        evidence: new Map(),
-      };
-      albums.set(key, acc);
-    }
-    const evidence = evidenceFor(item, confirmedDiscs, flatSubdivisions);
-    acc.evidence.set(item.path, evidence);
-    acc.items.push({
-      ...item.metadata,
-      albumDir: evidence?.albumDir ?? dir,
-      discNumber: evidence?.folderDiscNumber,
-    });
-  }
-
-  // Mixed folders: an untagged folder-derived group merges into a tag-keyed
-  // group when normalized titles match and the tag-keyed files live under the
-  // folder group's album directory (its title source — the parent that hosts
-  // the disc folders). The tag key and source "tags" win.
+function mergeMixedFolders(albums: Map<AlbumGroupKey, AlbumAccumulator>): void {
   for (const [key, acc] of albums) {
     if (acc.source === "tags") continue;
     for (const other of albums.values()) {
@@ -221,6 +147,48 @@ export function buildAlbumIdentity(
       break;
     }
   }
+}
 
+/**
+ * Build the album map (spec step 5): tag-keyed groups first, folder fallback
+ * for untagged files, then mixed-folder merges into tag-keyed groups.
+ */
+export function buildAlbumIdentity(
+  okItems: OkItem[],
+  confirmedDiscs: ConfirmedDiscs,
+  flatSubdivisions: Map<string, Map<string, number>>,
+  options: { scanRoot?: string | undefined; useFolderFallback: boolean },
+): AlbumIdentity {
+  const albums = new Map<AlbumGroupKey, AlbumAccumulator>();
+  const unmatched: AudioFileMetadata[] = [];
+
+  for (const item of okItems) {
+    const albumTag = item.tags.album?.[0]?.trim();
+    if (albumTag) {
+      addTaggedItem(item, albums, confirmedDiscs, flatSubdivisions);
+      continue;
+    }
+
+    if (!options.useFolderFallback) {
+      unmatched.push(item.metadata);
+      continue;
+    }
+    const dir = dirname(item.path);
+    const identity = folderIdentity(dir, confirmedDiscs, options.scanRoot);
+    if (!identity) {
+      unmatched.push(item.metadata);
+      continue;
+    }
+    addFolderItem(
+      item,
+      dir,
+      identity,
+      albums,
+      confirmedDiscs,
+      flatSubdivisions,
+    );
+  }
+
+  mergeMixedFolders(albums);
   return { albums, unmatched };
 }
