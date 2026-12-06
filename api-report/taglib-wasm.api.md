@@ -136,73 +136,21 @@ export interface AudioFile {
     tag(): MutableTag;
 }
 
-// Warning: (ae-forgotten-export) The symbol "BaseAudioFileImpl" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "AudioFileSurface" needs to be exported by the entry point index.d.ts
 // Warning: (ae-internal-missing-underscore) The name "AudioFileImpl" should be prefixed with an underscore because the declaration is marked as @internal
 //
 // @internal
-export class AudioFileImpl extends BaseAudioFileImpl implements AudioFile {
+export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // Warning: (ae-forgotten-export) The symbol "WasmFileHandle" needs to be exported by the entry point index.d.ts
     constructor(module: TagLibModule, fileHandle: WasmFileHandle, sourcePath?: string, originalSource?: string | Uint8Array | ArrayBuffer | File, isPartiallyLoaded?: boolean, partialLoadOptions?: OpenOptions);
     // (undocumented)
-    addPicture(picture: Picture): void;
-    // (undocumented)
-    getBext(): BroadcastAudioExtension | undefined;
-    // (undocumented)
-    getBextData(): Uint8Array | undefined;
-    // (undocumented)
-    getChapters(): Chapter[];
-    // (undocumented)
     getFileBuffer(): Uint8Array;
     // (undocumented)
-    getId3v2Frames(id?: string): Id3v2Frame[];
-    // (undocumented)
-    getIxml(): string | undefined;
-    // (undocumented)
-    getLyrics(): UnsyncedLyrics[];
-    // (undocumented)
-    getPictures(): Picture[];
-    // (undocumented)
-    getRating(): NormalizedRating | undefined;
-    // (undocumented)
-    getRatings(): Rating[];
-    // (undocumented)
-    hasId3Tags(): {
-        v1: boolean;
-        v2: boolean;
-    };
-    // (undocumented)
     mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
-    // (undocumented)
-    removeId3v2Frames(id: string): void;
-    // (undocumented)
-    removePictures(): void;
     // (undocumented)
     save(options?: SaveOptions): boolean;
     // (undocumented)
     saveToFile(path?: string, options?: SaveOptions): Promise<void>;
-    // (undocumented)
-    setBext(bext: BroadcastAudioExtension): void;
-    // (undocumented)
-    setBextData(data: Uint8Array | null): void;
-    // (undocumented)
-    setChapters(chapters: Chapter[], options?: SetChaptersOptions): void;
-    // (undocumented)
-    setId3v2Frames(id: string, data: Uint8Array[]): void;
-    // (undocumented)
-    setIxml(data: string | null): void;
-    // (undocumented)
-    setLyrics(lyrics: UnsyncedLyrics[]): void;
-    // (undocumented)
-    setPictures(pictures: Picture[]): void;
-    // (undocumented)
-    setRating(rating: number, email?: string): void;
-    // (undocumented)
-    setRatings(ratings: Rating[]): void;
-    // (undocumented)
-    stripId3Tags(opts?: {
-        v1?: boolean;
-        v2?: boolean;
-    }): void;
 }
 
 // @public
