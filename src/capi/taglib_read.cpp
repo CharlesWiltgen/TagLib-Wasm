@@ -28,6 +28,9 @@
 #include "core/taglib_msgpack.h"
 #include "core/taglib_core.h"
 
+#include <array>
+#include <exception>
+
 #include <fileref.h>
 #include <tag.h>
 #include <tpropertymap.h>
@@ -87,78 +90,41 @@ static void write_mpack_string(mpack_writer_t* w, const TagLib::String& s) {
 // a pair into number + total is the typed surface's job and happens in
 // src/utils/tag-mapping.ts, where it is additive and cannot destroy the raw value.
 
-static tl_error_code encode_file_to_msgpack(TagLib::File* file,
-                                            uint8_t** out_buf, size_t* out_size) {
-    TagLib::PropertyMap props = file->properties();
-    // TagUnion reports ID3v2's map alone, so an MP3 value living only in ID3v1
-    // would be invisible here — and therefore absent from the snapshot the save
-    // path writes back, which erased it (taglib-nft5).
-    taglib_wasm::merge_id3v1_only_properties(file, props);
-    // Untranslated ASF attributes (ReplayGain, ITUNESADVISORY, ...) never
-    // crossed the wire before; surface them verbatim (taglib-984r).
-    taglib_wasm::merge_asf_unsupported_properties(file, props);
-    // MP4 content advisory lives in the rtng item, invisible to the property
-    // map; surface it under the ITUNESADVISORY key (native wins) (taglib-an30).
-    taglib_wasm::merge_mp4_rtng_advisory(file, props);
-    TagLib::AudioProperties* audio = file->audioProperties();
+struct NumericMirror {
+    const char* prop_key;
+    const char* out_key;
+    int value = 0;
+    bool emit = false;
+};
 
+struct PayloadData {
     uint32_t count = 0;
-    for (auto it = props.begin(); it != props.end(); ++it) {
-        if (!it->second.isEmpty()) count++;
-    }
-    if (audio) count += 5;
-
-    // Foreign-mean freeform atoms ride the snapshot under their full atom
-    // names — the PropertyMap cannot carry them at all (taglib-5ibr).
-    const auto foreign_items = collect_mp4_foreign_items(file);
-    count += static_cast<uint32_t>(foreign_items.size());
-
-    // Typed freeform values (taglib-gja): one reserved key carrying all values
-    // with their raw bytes + AtomDataType, so binary atoms survive a save.
-    const auto freeform_entries = taglib_wasm::collect_mp4_freeform_entries(file);
-    if (!freeform_entries.empty()) count++;
-
-    // Raw 4CC items with no PropertyMap mapping (taglib-5y0s): the exact atom
-    // name and its string form, so getMP4Item() can read them after a reopen.
-    const auto item_values = taglib_wasm::collect_mp4_item_values(file);
-    if (!item_values.empty()) count++;
-
-    uint32_t pic_count = count_pictures(file);
-    if (pic_count > 0) count++;  // "pictures" key + array
-
-    uint32_t rating_count = count_ratings(file);
-    if (rating_count > 0) count++;  // "ratings" key + array
-
-
-    uint32_t chapter_count = count_chapters(file);
-    if (chapter_count > 0) count++;  // "chapters" key + array
-
-    uint32_t bwf_keys = count_bwf_keys(file);
-    count += bwf_keys;  // "bextData" and/or "ixml" keys (WAV/FLAC)
-
-    uint32_t id3_strip_keys = count_id3_strip_keys(file);
-    count += id3_strip_keys;  // "id3Tags" key (FLAC with ID3 attached)
-
-    // DATE and TRACKNUMBER cross the wire as their raw strings ("1975-10-31",
-    // "3/12"). Each also gets a numeric mirror so Tag.year / tag().track and the
-    // fast-read path keep getting a number without re-parsing; the leading
-    // integer is exactly what those surfaces promise. Guarded on a parseable,
-    // non-zero value.
-    //
-    // Resolved ONCE here and reused when writing below: looking the keys up
-    // again in the write phase both repeated the map traversal and let the two
-    // phases drift, which would desync mpack_start_map(count) from the keys
-    // actually written and corrupt the stream (taglib-iyfr).
-    struct NumericMirror {
-        const char* prop_key;   // uppercase PropertyMap key holding the raw value
-        const char* out_key;    // camelCase mirror key on the wire
-        int value;              // narrowed value, only valid when emit is true
-        bool emit;
-    };
-    NumericMirror mirrors[] = {
+    std::array<NumericMirror, 2> mirrors{{
         {"DATE", "year", 0, false},
         {"TRACKNUMBER", "track", 0, false},
-    };
+    }};
+    std::vector<std::pair<std::string, TagLib::StringList>> foreign_items;
+    std::vector<taglib_wasm::MP4FreeformEntry> freeform_entries;
+    std::vector<taglib_wasm::MP4ItemValue> item_values;
+    uint32_t pic_count = 0;
+    uint32_t rating_count = 0;
+    uint32_t chapter_count = 0;
+    uint32_t bwf_keys = 0;
+    uint32_t id3_strip_keys = 0;
+    ExtendedAudioInfo ext_info = {0, "", "", false, 0, 0, false, 0, nullptr};
+};
+
+uint32_t count_properties(const TagLib::PropertyMap& props) {
+    uint32_t count = 0;
+    for (const auto& entry : props) {
+        if (!entry.second.isEmpty()) count++;
+    }
+    return count;
+}
+
+void build_numeric_mirrors(const TagLib::PropertyMap& props,
+                           std::array<NumericMirror, 2>& mirrors,
+                           uint32_t& count) {
     for (auto& mirror : mirrors) {
         auto it = props.find(mirror.prop_key);
         if (it == props.end() || it->second.isEmpty()) continue;
@@ -168,154 +134,190 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
         mirror.emit = true;
         count++;
     }
+}
 
-    ExtendedAudioInfo ext_info = {0, "", "", false, 0, 0, false, 0, nullptr};
+PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props,
+                            TagLib::AudioProperties* audio) {
+    PayloadData payload;
+    payload.count = count_properties(props);
+    if (audio) payload.count += 5;
+
+    payload.foreign_items = collect_mp4_foreign_items(file);
+    payload.count += static_cast<uint32_t>(payload.foreign_items.size());
+
+    payload.freeform_entries =
+        taglib_wasm::collect_mp4_freeform_entries(file);
+    if (!payload.freeform_entries.empty()) payload.count++;
+
+    payload.item_values = taglib_wasm::collect_mp4_item_values(file);
+    if (!payload.item_values.empty()) payload.count++;
+
+    payload.pic_count = count_pictures(file);
+    if (payload.pic_count > 0) payload.count++;
+    payload.rating_count = count_ratings(file);
+    if (payload.rating_count > 0) payload.count++;
+    payload.chapter_count = count_chapters(file);
+    if (payload.chapter_count > 0) payload.count++;
+    payload.bwf_keys = count_bwf_keys(file);
+    payload.count += payload.bwf_keys;
+    payload.id3_strip_keys = count_id3_strip_keys(file);
+    payload.count += payload.id3_strip_keys;
+
+    build_numeric_mirrors(props, payload.mirrors, payload.count);
     if (audio) {
-        ext_info = get_extended_audio_info(file, audio);
-        count += count_extended_audio_fields(ext_info);
+        payload.ext_info = get_extended_audio_info(file, audio);
+        payload.count += count_extended_audio_fields(payload.ext_info);
     }
+    return payload;
+}
+
+void write_string_list(mpack_writer_t* writer,
+                       const TagLib::StringList& values) {
+    if (values.size() == 1) {
+        write_mpack_string(writer, values.front());
+        return;
+    }
+    mpack_start_array(writer, static_cast<uint32_t>(values.size()));
+    for (const auto& value : values) write_mpack_string(writer, value);
+    mpack_finish_array(writer);
+}
+
+void write_property_entry(
+    mpack_writer_t* writer,
+    const std::pair<const TagLib::String, TagLib::StringList>& entry) {
+    if (entry.second.isEmpty()) return;
+    std::string prop_key = entry.first.to8Bit(true);
+    const FieldMapping* mapping = find_by_prop(prop_key.c_str());
+    const char* out_key = mapping ? mapping->camel : prop_key.c_str();
+    mpack_write_cstr(writer, out_key);
+
+    if (mapping && mapping->type == FieldType::Boolean) {
+        TagLib::String raw = entry.second.front();
+        write_mpack_string(writer, raw == "1" || raw == "true" ? "1" : "0");
+        return;
+    }
+    write_string_list(writer, entry.second);
+}
+
+void write_properties(mpack_writer_t* writer,
+                      const TagLib::PropertyMap& props) {
+    for (const auto& entry : props) write_property_entry(writer, entry);
+}
+
+void write_foreign_items(
+    mpack_writer_t* writer,
+    const std::vector<std::pair<std::string, TagLib::StringList>>& items) {
+    for (const auto& [name, values] : items) {
+        mpack_write_cstr(writer, name.c_str());
+        write_string_list(writer, values);
+    }
+}
+
+void write_mp4_items(mpack_writer_t* writer,
+                     const std::vector<taglib_wasm::MP4ItemValue>& items) {
+    if (items.empty()) return;
+    mpack_write_cstr(writer, "_mp4Items");
+    mpack_start_map(writer, static_cast<uint32_t>(items.size()));
+    for (const auto& entry : items) {
+        write_mpack_string(writer,
+                           TagLib::String(entry.name, TagLib::String::UTF8));
+        mpack_start_map(writer, entry.property.empty() ? 1 : 2);
+        mpack_write_cstr(writer, "value");
+        write_mpack_string(writer,
+                           TagLib::String(entry.value, TagLib::String::UTF8));
+        if (!entry.property.empty()) {
+            mpack_write_cstr(writer, "property");
+            write_mpack_string(
+                writer,
+                TagLib::String(entry.property, TagLib::String::UTF8));
+        }
+        mpack_finish_map(writer);
+    }
+    mpack_finish_map(writer);
+}
+
+void write_freeform(
+    mpack_writer_t* writer,
+    const std::vector<taglib_wasm::MP4FreeformEntry>& entries) {
+    if (entries.empty()) return;
+    mpack_write_cstr(writer, "_mp4Freeform");
+    mpack_start_array(writer, static_cast<uint32_t>(entries.size()));
+    for (const auto& entry : entries) {
+        mpack_start_map(writer, 4);
+        mpack_write_cstr(writer, "mean");
+        write_mpack_string(writer,
+                           TagLib::String(entry.mean, TagLib::String::UTF8));
+        mpack_write_cstr(writer, "name");
+        write_mpack_string(writer,
+                           TagLib::String(entry.name, TagLib::String::UTF8));
+        mpack_write_cstr(writer, "type");
+        mpack_write_uint(writer, static_cast<uint32_t>(entry.type));
+        mpack_write_cstr(writer, "value");
+        mpack_write_bin(writer, entry.value.data(),
+                        static_cast<uint32_t>(entry.value.size()));
+        mpack_finish_map(writer);
+    }
+    mpack_finish_array(writer);
+}
+
+void write_mirrors(mpack_writer_t* writer,
+                   const std::array<NumericMirror, 2>& mirrors) {
+    for (const auto& mirror : mirrors) {
+        if (!mirror.emit) continue;
+        mpack_write_cstr(writer, mirror.out_key);
+        mpack_write_uint(writer, static_cast<uint32_t>(mirror.value));
+    }
+}
+
+void write_audio(mpack_writer_t* writer, TagLib::AudioProperties* audio,
+                 const ExtendedAudioInfo& ext_info) {
+    mpack_write_cstr(writer, "bitrate");
+    mpack_write_uint(writer, audio->bitrate());
+    mpack_write_cstr(writer, "sampleRate");
+    mpack_write_uint(writer, audio->sampleRate());
+    mpack_write_cstr(writer, "channels");
+    mpack_write_uint(writer, audio->channels());
+    mpack_write_cstr(writer, "length");
+    mpack_write_uint(writer, audio->lengthInSeconds());
+    mpack_write_cstr(writer, "lengthMs");
+    mpack_write_uint(writer, audio->lengthInMilliseconds());
+    encode_extended_audio(writer, ext_info);
+}
+
+static tl_error_code encode_file_to_msgpack(TagLib::File* file,
+                                            uint8_t** out_buf, size_t* out_size) {
+    TagLib::PropertyMap props = file->properties();
+    taglib_wasm::merge_id3v1_only_properties(file, props);
+    taglib_wasm::merge_asf_unsupported_properties(file, props);
+    taglib_wasm::merge_mp4_rtng_advisory(file, props);
+    TagLib::AudioProperties* audio = file->audioProperties();
+
+    PayloadData payload = collect_payload(file, props, audio);
 
     mpack_writer_t writer;
     char* data = nullptr;
     size_t size = 0;
     mpack_writer_init_growable(&writer, &data, &size);
-    mpack_start_map(&writer, count);
+    mpack_start_map(&writer, payload.count);
 
-    for (auto it = props.begin(); it != props.end(); ++it) {
-        if (it->second.isEmpty()) continue;
-
-        std::string propKey = it->first.to8Bit(true);
-        const FieldMapping* mapping = find_by_prop(propKey.c_str());
-        const char* outKey = mapping ? mapping->camel : propKey.c_str();
-
-        mpack_write_cstr(&writer, outKey);
-
-        if (mapping && mapping->type == FieldType::Boolean) {
-            // Canonical "1"/"0" strings end to end (taglib-c9b): the raw
-            // surface contract is string[] ("1"/"0" — what the write side
-            // emits), so a bool here made JS String() it to "true"/"false"
-            // and the typed mapper's "1" check read written-true as false.
-            // The "true" spelling is accepted for free-text COMPILATION
-            // fields written by other tools (TagLib's own MP4 Bool items
-            // render as "1"/"0", mp4itemfactory.cpp); normalizing it here
-            // keeps WASI's raw surface canonical like Emscripten's.
-            TagLib::String raw = it->second.front();
-            write_mpack_string(&writer, raw == "1" || raw == "true" ? "1" : "0");
-        } else {
-            const TagLib::StringList& values = it->second;
-            if (values.size() == 1) {
-                write_mpack_string(&writer, values.front());
-            } else {
-                mpack_start_array(&writer, static_cast<uint32_t>(values.size()));
-                for (const auto& s : values) {
-                    write_mpack_string(&writer, s);
-                }
-                mpack_finish_array(&writer);
-            }
-        }
-    }
-
-    for (const auto& [name, values] : foreign_items) {
-        mpack_write_cstr(&writer, name.c_str());
-        if (values.size() == 1) {
-            write_mpack_string(&writer, values.front());
-        } else {
-            mpack_start_array(&writer, static_cast<uint32_t>(values.size()));
-            for (const auto& s : values) {
-                write_mpack_string(&writer, s);
-            }
-            mpack_finish_array(&writer);
-        }
-    }
-
-    if (!item_values.empty()) {
-        mpack_write_cstr(&writer, "_mp4Items");
-        mpack_start_map(&writer, static_cast<uint32_t>(item_values.size()));
-        for (const auto& entry : item_values) {
-            write_mpack_string(
-                &writer, TagLib::String(entry.name, TagLib::String::UTF8));
-            mpack_start_map(&writer, entry.property.empty() ? 1 : 2);
-            mpack_write_cstr(&writer, "value");
-            write_mpack_string(
-                &writer, TagLib::String(entry.value, TagLib::String::UTF8));
-            if (!entry.property.empty()) {
-                mpack_write_cstr(&writer, "property");
-                write_mpack_string(
-                    &writer, TagLib::String(entry.property, TagLib::String::UTF8));
-            }
-            mpack_finish_map(&writer);
-        }
-        mpack_finish_map(&writer);
-    }
-
-    if (!freeform_entries.empty()) {
-        mpack_write_cstr(&writer, "_mp4Freeform");
-        mpack_start_array(
-            &writer, static_cast<uint32_t>(freeform_entries.size()));
-        for (const auto& entry : freeform_entries) {
-            mpack_start_map(&writer, 4);
-            mpack_write_cstr(&writer, "mean");
-            write_mpack_string(
-                &writer, TagLib::String(entry.mean, TagLib::String::UTF8));
-            mpack_write_cstr(&writer, "name");
-            write_mpack_string(
-                &writer, TagLib::String(entry.name, TagLib::String::UTF8));
-            mpack_write_cstr(&writer, "type");
-            mpack_write_uint(&writer, static_cast<uint32_t>(entry.type));
-            mpack_write_cstr(&writer, "value");
-            mpack_write_bin(&writer, entry.value.data(),
-                            static_cast<uint32_t>(entry.value.size()));
-            mpack_finish_map(&writer);
-        }
-        mpack_finish_array(&writer);
-    }
-
-    for (const auto& mirror : mirrors) {
-        if (!mirror.emit) continue;
-        mpack_write_cstr(&writer, mirror.out_key);
-        mpack_write_uint(&writer, static_cast<uint32_t>(mirror.value));
-    }
-
-    if (audio) {
-        mpack_write_cstr(&writer, "bitrate");
-        mpack_write_uint(&writer, audio->bitrate());
-        mpack_write_cstr(&writer, "sampleRate");
-        mpack_write_uint(&writer, audio->sampleRate());
-        mpack_write_cstr(&writer, "channels");
-        mpack_write_uint(&writer, audio->channels());
-        mpack_write_cstr(&writer, "length");
-        mpack_write_uint(&writer, audio->lengthInSeconds());
-        mpack_write_cstr(&writer, "lengthMs");
-        mpack_write_uint(&writer, audio->lengthInMilliseconds());
-
-        encode_extended_audio(&writer, ext_info);
-    }
-
-    if (pic_count > 0) {
-        encode_pictures(&writer, file);
-    }
-
-    if (rating_count > 0) {
-        encode_ratings(&writer, file);
-    }
-
-
-    if (chapter_count > 0) {
-        encode_chapters(&writer, file);
-    }
-
-    encode_bwf(&writer, file);  // emits exactly `bwf_keys` keys (self-guards)
-
-    encode_id3_strip(&writer, file);  // emits "id3Tags" if FLAC has any ID3
+    write_properties(&writer, props);
+    write_foreign_items(&writer, payload.foreign_items);
+    write_mp4_items(&writer, payload.item_values);
+    write_freeform(&writer, payload.freeform_entries);
+    write_mirrors(&writer, payload.mirrors);
+    if (audio) write_audio(&writer, audio, payload.ext_info);
+    if (payload.pic_count > 0) encode_pictures(&writer, file);
+    if (payload.rating_count > 0) encode_ratings(&writer, file);
+    if (payload.chapter_count > 0) encode_chapters(&writer, file);
+    encode_bwf(&writer, file);
+    encode_id3_strip(&writer, file);
 
     mpack_finish_map(&writer);
-
     if (mpack_writer_error(&writer) != mpack_ok) {
         mpack_writer_destroy(&writer);
         return TL_ERROR_SERIALIZE_FAILED;
     }
     mpack_writer_destroy(&writer);
-
     *out_buf = reinterpret_cast<uint8_t*>(data);
     *out_size = size;
     return TL_SUCCESS;
@@ -347,7 +349,7 @@ static tl_error_code read_from_buffer(const uint8_t* buf, size_t len,
         if (ref.isNull()) return TL_ERROR_PARSE_FAILED;
         taglib_wasm::resolve_mp4_genre_precedence(ref.file());
         return encode_file_to_msgpack(ref.file(), out_buf, out_size);
-    } catch (...) {
+    } catch (const std::exception&) {
         return TL_ERROR_PARSE_FAILED;
     }
 }
@@ -362,7 +364,7 @@ static tl_error_code read_from_path(const char* path,
         // why the fix lives in this boundary rather than above it).
         taglib_wasm::resolve_mp4_genre_precedence(ref.file());
         return encode_file_to_msgpack(ref.file(), out_buf, out_size);
-    } catch (...) {
+    } catch (const std::exception&) {
         return TL_ERROR_PARSE_FAILED;
     }
 }
