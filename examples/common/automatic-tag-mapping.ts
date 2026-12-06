@@ -146,10 +146,10 @@ function showMetadataMappingTable() {
     "├─────────────────┼──────────────────────────────────────┼─────────────────────┼──────────────────────────────────────┤",
   );
   console.log(
-    "│ Fingerprint     │ TXXX:Acoustid Fingerprint           │ ACOUSTID_FINGERPRINT│ ----:com.apple.iTunes:Acoustid...   │",
+    "│ Fingerprint     │ TXXX:ACOUSTID FINGERPRINT           │ ACOUSTID_FINGERPRINT│ ----:com.apple.iTunes:Acoustid...   │",
   );
   console.log(
-    "│ AcoustID        │ TXXX:Acoustid Id                    │ ACOUSTID_ID         │ ----:com.apple.iTunes:Acoustid Id   │",
+    "│ AcoustID        │ TXXX:ACOUSTID ID                    │ ACOUSTID_ID         │ ----:com.apple.iTunes:Acoustid Id   │",
   );
   console.log(
     "└─────────────────┴──────────────────────────────────────┴─────────────────────┴──────────────────────────────────────┘",
@@ -169,10 +169,10 @@ function showMetadataMappingTable() {
     "│ Track ID        │ UFID:http://musicbrainz.org         │ MUSICBRAINZ_TRACKID │ ----:com.apple.iTunes:MusicBrainz...│",
   );
   console.log(
-    "│ Release ID      │ TXXX:MusicBrainz Album Id           │ MUSICBRAINZ_ALBUMID │ ----:com.apple.iTunes:MusicBrainz...│",
+    "│ Release ID      │ TXXX:MUSICBRAINZ ALBUM ID           │ MUSICBRAINZ_ALBUMID │ ----:com.apple.iTunes:MusicBrainz...│",
   );
   console.log(
-    "│ Artist ID       │ TXXX:MusicBrainz Artist Id          │ MUSICBRAINZ_ARTISTID│ ----:com.apple.iTunes:MusicBrainz...│",
+    "│ Artist ID       │ TXXX:MUSICBRAINZ ARTIST ID          │ MUSICBRAINZ_ARTISTID│ ----:com.apple.iTunes:MusicBrainz...│",
   );
   console.log(
     "└─────────────────┴──────────────────────────────────────┴─────────────────────┴──────────────────────────────────────┘",
@@ -186,7 +186,7 @@ function showMetadataMappingTable() {
   );
   console.log("");
   console.log("// Automatically stores as:");
-  console.log("// • MP3: TXXX frame with 'Acoustid Fingerprint' description");
+  console.log("// • MP3: TXXX frame with 'ACOUSTID FINGERPRINT' description");
   console.log("// • FLAC: ACOUSTID_FINGERPRINT Vorbis comment");
   console.log("// • MP4: ----:com.apple.iTunes:Acoustid Fingerprint atom");
   console.log("");

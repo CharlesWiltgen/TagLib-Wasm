@@ -106,6 +106,9 @@ Object.values(PROPERTIES).forEach((prop) => {
 | **Release ID**       | `TXXX` frame: `"MUSICBRAINZ ALBUM ID"`              | `MUSICBRAINZ_ALBUMID`        | `----:com.apple.iTunes:MusicBrainz Album Id`              |
 | **Artist ID**        | `TXXX` frame: `"MUSICBRAINZ ARTIST ID"`             | `MUSICBRAINZ_ARTISTID`       | `----:com.apple.iTunes:MusicBrainz Artist Id`             |
 | **Release Group ID** | `TXXX` frame: `"MUSICBRAINZ RELEASE GROUP ID"`      | `MUSICBRAINZ_RELEASEGROUPID` | `----:com.apple.iTunes:MusicBrainz Release Group Id`      |
+| **Album Artist ID**  | `TXXX` frame: `"MUSICBRAINZ ALBUM ARTIST ID"`       | `MUSICBRAINZ_ALBUMARTISTID`  | `----:com.apple.iTunes:MusicBrainz Album Artist Id`       |
+| **Work ID**          | `TXXX` frame: `"MUSICBRAINZ WORK ID"`               | `MUSICBRAINZ_WORKID`         | `----:com.apple.iTunes:MusicBrainz Work Id`               |
+| **Release Track ID** | `TXXX` frame: `"MUSICBRAINZ RELEASE TRACK ID"`      | `MUSICBRAINZ_RELEASETRACKID` | `----:com.apple.iTunes:MusicBrainz Release Track Id`      |
 | **Release Type**     | `TXXX` frame: `"MUSICBRAINZ ALBUM TYPE"`            | `RELEASETYPE`                | `----:com.apple.iTunes:MusicBrainz Album Type`            |
 | **Release Status**   | `TXXX` frame: `"MUSICBRAINZ ALBUM STATUS"`          | `RELEASESTATUS`              | `----:com.apple.iTunes:MusicBrainz Album Status`          |
 | **Release Country**  | `TXXX` frame: `"MUSICBRAINZ ALBUM RELEASE COUNTRY"` | `RELEASECOUNTRY`             | `----:com.apple.iTunes:MusicBrainz Album Release Country` |

@@ -53,6 +53,20 @@ describe("configureEmscriptenModule", () => {
     expect(defaultUrl).not.toHaveBeenCalled();
   });
 
+  it("prefers wasmBinary over wasmUrl", () => {
+    const defaultUrl = vi.fn(throwingThunk);
+    const wasmBinary = new Uint8Array([0x00]);
+
+    const config = configureEmscriptenModule(
+      { wasmBinary, wasmUrl: "https://cdn.test/taglib-web.wasm" },
+      defaultUrl,
+    );
+
+    expect(config.wasmBinary).toBe(wasmBinary);
+    expect(config).not.toHaveProperty("locateFile");
+    expect(defaultUrl).not.toHaveBeenCalled();
+  });
+
   it("does not resolve the default URL for wasmBinary", () => {
     const defaultUrl = vi.fn(throwingThunk);
 
