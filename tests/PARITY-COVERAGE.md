@@ -41,7 +41,7 @@ on a real divergence) over separate per-backend tests.
 | --------------------- | :--: | :--------: | :----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `getFormat`           |  ✓   |     ✓      |   ✓    | format-detection, id3-format-detection (`forEachBackend`); ogg-flavor-parity (Vorbis/FLAC/Speex/Opus all four Ogg flavours); format-detection niche nine (uat8)                                   |
 | `isFormat`            |  ✓   |     ✓      |   ✓    | format-narrowing `[wasi]`/`[emscripten]`                                                                                                                                                          |
-| `isValid`             |  ✓   |     ✓      |   —    | wasi-host (wasi) + taglib.test (emscripten); unpaired                                                                                                                                             |
+| `isValid`             |  ✓   |     ✓      |   ✓    | audio-file-parity-gaps (valid fixture + disposed on both); wasi-host (wasi) + taglib.test (emscripten) as baselines                                                                               |
 | `isMP4`               |  ✓   |     ✓      |   ✓    | mp4-items isMP4 parity (`[${backend}]` loop)                                                                                                                                                      |
 | `properties`          |  ✓   |     ✓      |   ✓    | cross-backend-parity, tag-roundtrip-property, property-raw-values (qpl, yc1x); MP4 genre precedence (lna2)                                                                                        |
 | `getProperty`         |  ✓   |     ✓      |   ✓    | format-narrowing (typed); remap fallback for MP4 atom keys (bnhl)                                                                                                                                 |
@@ -53,7 +53,7 @@ on a real divergence) over separate per-backend tests.
 | `tag()` write         |  ✓   |     ✓      |   ✓    | basic-tags, BackendAdapter.writeTags; setTrack keeps the total (eq3), explicit pair and denominator clear (ix1s); MP4 setGenre wins (lna2)                                                        |
 | `save`                |  ✓   |     ✓      |   ✓    | audio-file-save, all `forEachBackend` suites; MPEG ID3v1 sync must not delete a TRCK/TDRC narrowing to 0 (9m0w); MP4 genre precedence (lna2); MP3 `id3v2Version`/`id3v1` save options (oxav)      |
 | `getFileBuffer`       |  ✓   |     ✓      |   ✓    | audio-file-save loops both; 0sv read-failure throws (WASI) vs in-memory (EM)                                                                                                                      |
-| `saveToFile`          |  ✓   |     ✓      |   —    | backend-specific paths: EM full-load (0iq) + EM partial + WASI save-as                                                                                                                            |
+| `saveToFile`          |  ✓   |     ✓      |   ✓    | audio-file-parity-gaps (path save-as target + no-path error on both); backend-specific paths: EM full-load (0iq) + EM partial + WASI save-as                                                      |
 | `getPictures`         |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both; MP4 covr→FrontCover (cvr, WASI boundary maps missing pictureType for MP4)                                                                                         |
 | `setPictures`         |  ✓   |     ✓      |   ✓    | picture-api 1dr loops both (replace round-trip)                                                                                                                                                   |
 | `addPicture`          |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both                                                                                                                                                                    |
@@ -211,8 +211,8 @@ suite's `beforeAll` — it pins the backend and asserts the loaded one
    fallback can be deleted. Behavior is byte-identical; this parity test
    remains the guard.
 
-Minor/unpaired (tracked here, not filed): `isValid` (covered both, unpaired);
-`getProperty` string-overload (single-backend each).
+Minor/unpaired (tracked here, not filed): `getProperty` string-overload
+(single-backend each).
 
 ## Resolved divergence: the int-pair split (MP3/MP4)
 
