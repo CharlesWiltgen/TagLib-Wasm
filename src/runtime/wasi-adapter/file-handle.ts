@@ -9,8 +9,8 @@ import type {
 } from "../../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
-import type { WasiModule } from "../wasmer-sdk-loader/types.ts";
-import { WasmerExecutionError } from "../wasmer-sdk-loader/types.ts";
+import type { WasiModule } from "./types.ts";
+import { WasiExecutionError } from "./types.ts";
 import {
   createHandleState,
   destroy,
@@ -36,7 +36,7 @@ export class WasiFileHandle implements FileHandle {
 
   private checkNotDestroyed(): void {
     if (this.destroyed) {
-      throw new WasmerExecutionError("FileHandle has been destroyed");
+      throw new WasiExecutionError("FileHandle has been destroyed");
     }
   }
 

@@ -1,7 +1,7 @@
 /**
  * @fileoverview Browser-only module loader for TagLib Wasm
  *
- * Emscripten-only loader with zero imports of WASI, Wasmer, node:fs, or Deno modules.
+ * Emscripten-only loader with zero imports of WASI, node:fs, or Deno modules.
  * Used by browser entry points to avoid bundler errors from server-only code paths.
  */
 

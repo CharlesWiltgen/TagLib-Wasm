@@ -1,5 +1,5 @@
 import type { RuntimeDetectionResult } from "../detector.ts";
-import type { WasiModule } from "../wasmer-sdk-loader/types.ts";
+import type { WasiModule } from "../wasi-adapter/types.ts";
 import type { TagLibModule } from "../../wasm.ts";
 import { TagLibError } from "../../errors/base.ts";
 
@@ -8,7 +8,6 @@ export class UnifiedLoaderError extends TagLibError {
     super("MODULE_LOAD", message, cause ? { cause } : undefined);
     this.name = "UnifiedLoaderError";
     if (cause) this.cause = cause;
-    Object.setPrototypeOf(this, UnifiedLoaderError.prototype);
   }
 }
 
@@ -21,7 +20,6 @@ export class ModuleLoadError extends TagLibError {
     super("MODULE_LOAD", message, cause ? { cause, wasmType } : { wasmType });
     this.name = "ModuleLoadError";
     if (cause) this.cause = cause;
-    Object.setPrototypeOf(this, ModuleLoadError.prototype);
   }
 }
 

@@ -6,8 +6,8 @@
  */
 
 import type { FileHandle, TagLibModule, WasmFileHandle } from "../../wasm.ts";
-import type { WasiModule } from "../wasmer-sdk-loader/types.ts";
-import { WasmerExecutionError } from "../wasmer-sdk-loader/types.ts";
+import type { WasiModule } from "./types.ts";
+import { WasiExecutionError } from "./types.ts";
 import { MemoryError } from "../../errors/classes.ts";
 import { WasiFileHandle } from "./file-handle.ts";
 import { openAudioPath } from "./path-open.ts";
@@ -23,7 +23,7 @@ export class WasiToTagLibAdapter implements TagLibModule {
 
   FileHandle = class {
     constructor() {
-      throw new WasmerExecutionError(
+      throw new WasiExecutionError(
         "Use createFileHandle() instead of new FileHandle()",
       );
     }
@@ -135,15 +135,15 @@ export class WasiToTagLibAdapter implements TagLibModule {
   }
 
   addFunction(_func: any): number {
-    throw new WasmerExecutionError("addFunction not supported in WASI mode");
+    throw new WasiExecutionError("addFunction not supported in WASI mode");
   }
 
   removeFunction(_ptr: number): void {
-    throw new WasmerExecutionError("removeFunction not supported in WASI mode");
+    throw new WasiExecutionError("removeFunction not supported in WASI mode");
   }
 
   cwrap(_name: string, _returnType: string | null, _argTypes: string[]): any {
-    throw new WasmerExecutionError(
+    throw new WasiExecutionError(
       "cwrap not supported in WASI mode - use direct exports",
     );
   }
@@ -154,7 +154,7 @@ export class WasiToTagLibAdapter implements TagLibModule {
     _argTypes: string[],
     _args: any[],
   ): any {
-    throw new WasmerExecutionError(
+    throw new WasiExecutionError(
       "ccall not supported in WASI mode - use direct exports",
     );
   }

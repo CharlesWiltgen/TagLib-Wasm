@@ -4,12 +4,19 @@
 
 import { TagLibError } from "../../errors/base.ts";
 
-export class WasmerExecutionError extends TagLibError {
+/**
+ * Unsupported or invalid operation against the WASI adapter.
+ *
+ * Covers the Embind-only calls (`addFunction`, `removeFunction`, `cwrap`,
+ * `ccall`), direct construction of a `FileHandle`, and use of a destroyed
+ * handle. The public error code stays `WASM_MEMORY` for backward
+ * compatibility; these internal paths never mean a memory failure.
+ */
+export class WasiExecutionError extends TagLibError {
   constructor(message: string, cause?: unknown) {
     super("WASM_MEMORY", message, cause ? { cause } : undefined);
-    this.name = "WasmerExecutionError";
+    this.name = "WasiExecutionError";
     if (cause) this.cause = cause;
-    Object.setPrototypeOf(this, WasmerExecutionError.prototype);
   }
 }
 

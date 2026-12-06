@@ -6,7 +6,7 @@
  * stub state/wasi). Extracted from file-handle.ts in the taglib-1dfc split.
  */
 
-import type { WasiModule } from "../wasmer-sdk-loader/types.ts";
+import type { WasiModule } from "./types.ts";
 import {
   id3SaveDirectives,
   type SaveOptions,

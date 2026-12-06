@@ -11,7 +11,7 @@ import {
   type WasiImportDisposable,
 } from "./wasi-host.ts";
 import type { FileSystemProvider } from "./wasi-fs-provider.ts";
-import type { WasiModule } from "./wasmer-sdk-loader/types.ts";
+import type { WasiModule } from "./wasi-adapter/types.ts";
 import { TagLibError } from "../errors/base.ts";
 import { fileUrlToPath, hostPathForPreopens } from "../utils/path.ts";
 import { isDeno } from "./detector.ts";
@@ -27,7 +27,6 @@ export class WasiHostLoadError extends TagLibError {
     super("WASI_HOST", message, cause ? { cause } : undefined);
     this.name = "WasiHostLoadError";
     if (cause) this.cause = cause;
-    Object.setPrototypeOf(this, WasiHostLoadError.prototype);
   }
 }
 

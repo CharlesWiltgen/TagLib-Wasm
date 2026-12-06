@@ -30,7 +30,6 @@ export class TagLibInitializationError extends TagLibError {
       details,
     );
     this.name = "TagLibInitializationError";
-    Object.setPrototypeOf(this, TagLibInitializationError.prototype);
   }
 }
 
@@ -65,7 +64,6 @@ export class InvalidFormatError extends TagLibError {
       bufferSize,
     });
     this.name = "InvalidFormatError";
-    Object.setPrototypeOf(this, InvalidFormatError.prototype);
   }
 }
 
@@ -92,7 +90,6 @@ export class UnsupportedFormatError extends TagLibError {
       { ...details, format, supportedFormats },
     );
     this.name = "UnsupportedFormatError";
-    Object.setPrototypeOf(this, UnsupportedFormatError.prototype);
   }
 }
 
@@ -125,7 +122,6 @@ export class FileOperationError extends TagLibError {
       path,
     });
     this.name = "FileOperationError";
-    Object.setPrototypeOf(this, FileOperationError.prototype);
   }
 }
 
@@ -158,7 +154,6 @@ export class MetadataError extends TagLibError {
       field,
     });
     this.name = "MetadataError";
-    Object.setPrototypeOf(this, MetadataError.prototype);
   }
 }
 
@@ -178,7 +173,6 @@ export class MemoryError extends TagLibError {
       details,
     );
     this.name = "MemoryError";
-    Object.setPrototypeOf(this, MemoryError.prototype);
   }
 }
 
@@ -202,6 +196,5 @@ export class EnvironmentError extends TagLibError {
       : `Environment '${environment}' ${reason}.`;
     super("ENVIRONMENT", message);
     this.name = "EnvironmentError";
-    Object.setPrototypeOf(this, EnvironmentError.prototype);
   }
 }

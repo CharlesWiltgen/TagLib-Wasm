@@ -230,6 +230,5 @@ export class WasmMemoryError extends TagLibError {
       }`,
     );
     this.name = "WasmMemoryError";
-    Object.setPrototypeOf(this, WasmMemoryError.prototype);
   }
 }

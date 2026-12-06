@@ -43,7 +43,7 @@
  */
 
 import type { FileHandle, WasmFileHandle } from "../../wasm.ts";
-import type { WasiModule } from "../wasmer-sdk-loader/types.ts";
+import type { WasiModule } from "./types.ts";
 import {
   FileOperationError,
   InvalidFormatError,

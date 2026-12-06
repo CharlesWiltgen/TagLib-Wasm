@@ -24,7 +24,7 @@ import {
 import type { ExtendedTag } from "../src/types/tags.ts";
 import type { RawId3v2Frame } from "../src/wasm.ts";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
-import type { WasiModule } from "../src/runtime/wasmer-sdk-loader/types.ts";
+import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { Id3v2Frame } from "../src/index.ts";
 

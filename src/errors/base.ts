@@ -76,6 +76,5 @@ export class TagLibError extends Error {
   ) {
     super(message);
     this.name = "TagLibError";
-    Object.setPrototypeOf(this, TagLibError.prototype);
   }
 }
