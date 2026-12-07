@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
 const REPO = process.cwd();
-const PNPM = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const TSC = join(REPO, "node_modules", "typescript", "lib", "tsc.js");
 
 /**
  * Declaration kinds, matching what the old TypeChecker walk reported.
@@ -191,14 +191,25 @@ function resolveExport(
   return info.declarations.get(local) ?? "unknown";
 }
 
-/** Emit declarations to a temp directory with the project tsconfig. */
-function emitDeclarations(): string {
+/**
+ * Emit declarations to a temp directory with the project tsconfig.
+ *
+ * Runs the installed compiler through Node rather than the `pnpm` shim: on
+ * Windows the shim is a `.cmd`, which Node refuses to spawn without a shell.
+ * `tsc` still writes declarations when the tree has unrelated semantic errors
+ * (e.g. a fresh checkout without the gitignored dist glue), so a non-zero exit
+ * is not fatal by itself — the diagnostics only surface if an entry file is
+ * actually missing.
+ */
+function emitDeclarations(): {
+  readonly outDir: string;
+  readonly diagnostics: string;
+} {
   const outDir = mkdtempSync(join(tmpdir(), "taglib-docs-exports-"));
   const result = spawnSync(
-    PNPM,
+    process.execPath,
     [
-      "exec",
-      "tsc",
+      TSC,
       "-p",
       "tsconfig.json",
       "--outDir",
@@ -210,14 +221,11 @@ function emitDeclarations(): string {
     ],
     { cwd: REPO, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
-  if (result.status !== 0) {
-    rmSync(outDir, { recursive: true, force: true });
-    throw new Error(
-      "Declaration emit failed: " +
-        `${result.error?.message ?? ""}${result.stdout ?? ""}${result.stderr ?? ""}`,
-    );
-  }
-  return outDir;
+  const diagnostics =
+    result.status === 0
+      ? ""
+      : `${result.error?.message ?? ""}${result.stdout ?? ""}${result.stderr ?? ""}`;
+  return { outDir, diagnostics };
 }
 
 /**
@@ -227,7 +235,7 @@ function emitDeclarations(): string {
 export function collectPublicExports(
   entries: readonly string[],
 ): Map<string, ExportKind> {
-  const outDir = emitDeclarations();
+  const { outDir, diagnostics } = emitDeclarations();
   try {
     const all = new Map<string, ExportKind>();
     const srcDir = resolve(REPO, "src");
@@ -235,7 +243,10 @@ export function collectPublicExports(
       const relativeEntry = relative(srcDir, resolve(REPO, entry));
       const declaration = join(outDir, relativeEntry.replace(/\.ts$/, ".d.ts"));
       if (!existsSync(declaration)) {
-        throw new Error(`Missing emitted declaration for ${entry}`);
+        throw new Error(
+          `Missing emitted declaration for ${entry}` +
+            (diagnostics === "" ? "" : `:\n${diagnostics}`),
+        );
       }
       for (const [name, kind] of moduleExports(declaration)) {
         if (!all.has(name)) all.set(name, kind);
