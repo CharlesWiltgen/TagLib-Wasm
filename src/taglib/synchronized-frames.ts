@@ -68,7 +68,8 @@ const ETCO_EVENT_CODES = new Map<EtcoEventType, number>(
 
 /** SYLT/ETCO times are unsigned integers on the wire: round and clamp. */
 function wireTimeMs(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(4_294_967_295, Math.max(0, Math.round(value)));
 }
 
 /** Map a raw SYLT frame onto the public shape. */

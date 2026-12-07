@@ -263,6 +263,62 @@ int main() {
               "Xing without LAME has no extension");
     }
     {
+        // Positive peak and ReplayGain values (bit layouts per LAME/Mutagen).
+        auto f = buildFullLameFrame();
+        const size_t l = 0x24 + 0x78;
+        // peak = 0x00800000 -> 1.0
+        f.data[l + 0x0B] = 0x00; f.data[l + 0x0C] = 0x80;
+        f.data[l + 0x0D] = 0x00; f.data[l + 0x0E] = 0x00;
+        // track gain: type 1, origin 0, sign 0, +3.0 dB -> 0x201E
+        f.data[l + 0x0F] = 0x20; f.data[l + 0x10] = 0x1E;
+        // album gain: type 2, origin 0, sign 1, 5.5 dB -> 0x4237
+        f.data[l + 0x11] = 0x42; f.data[l + 0x12] = 0x37;
+        auto info = parseLameInfo(f.data, f.len, 0, 0);
+        check(info.lame.hasPeak && info.lame.peak == 1.0, "LAME peak 1.0");
+        check(info.lame.hasTrackGain && info.lame.trackGainDb == 3.0,
+              "LAME track gain +3.0 dB");
+        check(info.lame.hasAlbumGain && info.lame.albumGainDb == -5.5,
+              "LAME album gain -5.5 dB");
+    }
+    {
+        // Unsupported LAME revision: mode is still detected, extension is not surfaced.
+        auto f = buildFrame("Xing", true, 0x21);
+        auto info = parseLameInfo(f.data, f.len, 0, 0);
+        check(info.valid && !info.lame.valid,
+              "LAME revision != 0 is not surfaced");
+    }
+    {
+        // L3.99 version strings are accepted (Mutagen-compatible).
+        auto f = buildFullLameFrame();
+        const size_t l = 0x24 + 0x78;
+        std::memcpy(f.data + l, "L3.990000", 9);
+        auto info = parseLameInfo(f.data, f.len, 0, 0);
+        check(info.lame.valid &&
+                  std::strcmp(info.lame.encoder, "L3.990000") == 0,
+              "L3.99 version accepted");
+    }
+    {
+        // VBRI: bytes at +10, frames at +14 from the magic.
+        Frame f{};
+        f.len = sizeof(f.data);
+        std::memset(f.data, 0, f.len);
+        std::memcpy(f.data + 0x24, "VBRI", 4);
+        f.data[0x28] = 0x00; f.data[0x29] = 0x01; // version 1
+        f.data[0x2E] = 0x00; f.data[0x2F] = 0x01;
+        f.data[0x30] = 0x02; f.data[0x31] = 0x03; // bytes 66051
+        f.data[0x32] = 0x00; f.data[0x33] = 0x00;
+        f.data[0x34] = 0x01; f.data[0x35] = 0x02; // frames 258
+        auto info = parseLameInfo(f.data, f.len, 0, 0);
+        check(info.valid && info.header &&
+                  std::strcmp(info.header, "vbri") == 0,
+              "VBRI header type");
+        check(info.hasTotalBytes && info.totalBytes == 66051,
+              "VBRI total bytes");
+        check(info.hasTotalFrames && info.totalFrames == 258,
+              "VBRI total frames");
+        check(!info.lame.valid, "VBRI has no LAME extension");
+    }
+    {
         // modeString sanity
         check(std::strcmp(modeString(BitrateMode::CBR), "CBR") == 0, "modeString CBR");
         check(std::strcmp(modeString(BitrateMode::VBR), "VBR") == 0, "modeString VBR");

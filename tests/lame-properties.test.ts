@@ -12,7 +12,14 @@ import type { MpegAudioProperties } from "../src/index.ts";
 
 const MP3 = join("tests", "test-files", "mp3", "kiss-snippet.mp3");
 const INFO = join("tests", "test-files", "mp3", "chapters-id3.mp3");
-const NO_HEADER = join("tests", "test-files", "mp3", "tags-only.mp3");
+const VBRI = join("tests", "test-files", "mp3", "bitrate-mode", "vbri.mp3");
+const NO_HEADER = join(
+  "tests",
+  "test-files",
+  "mp3",
+  "bitrate-mode",
+  "no-xing.mp3",
+);
 const FLAC = join("tests", "test-files", "flac", "kiss-snippet.flac");
 const BACKENDS = ["wasi", "emscripten"] as const;
 
@@ -53,6 +60,13 @@ const INFO_PROPS: MpegAudioProperties = {
   vbrScale: 0,
 };
 
+const VBRI_PROPS: MpegAudioProperties = {
+  header: "vbri",
+  totalFrames: 8506,
+  totalBytes: 6478737,
+  tocPresent: false,
+};
+
 async function mpegProps(
   backend: (typeof BACKENDS)[number],
   path: string,
@@ -73,6 +87,10 @@ for (const backend of BACKENDS) {
 
   it(`[${backend}] parses an Info header without a LAME extension`, async () => {
     expect(await mpegProps(backend, INFO)).toStrictEqual(INFO_PROPS);
+  });
+
+  it(`[${backend}] parses a VBRI header`, async () => {
+    expect(await mpegProps(backend, VBRI)).toStrictEqual(VBRI_PROPS);
   });
 
   it(`[${backend}] omits mpeg for an MP3 without a VBR header`, async () => {

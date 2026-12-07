@@ -64,8 +64,10 @@ props?.mpeg?.lame?.albumGainDb;
 The public types are `MpegAudioProperties` and `LameExtension`. LAME's
 stream-embedded ReplayGain is independent of tag-level `REPLAYGAIN_*`
 properties (RVA2/TXXX/APE); the tag values remain authoritative for taggers,
-while `mpeg.lame` reports what the encoder wrote. `mpeg` is absent for streams
-without a recognized header and for non-MPEG containers.
+while `mpeg.lame` reports what the encoder wrote. Only `LAME`/`L3.9` version
+strings are surfaced, matching Mutagen; a tag written by another encoder with
+the same layout (for example FFmpeg's `Lavf`) is reported as absent. `mpeg` is
+absent for streams without a recognized header and for non-MPEG containers.
 
 ## Container vs Codec
 

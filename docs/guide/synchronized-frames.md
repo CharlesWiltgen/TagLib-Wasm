@@ -90,7 +90,7 @@ Notes:
   unrecognized content-type bytes to `"other"`, so every file-derived frame
   carries a name.
 - `timeMs` is rounded to the nearest integer; negative values clamp to 0. This
-  keeps the WASI wire format unsigned and matches the Emscripten truncation.
+  keeps the WASI wire format unsigned and rounds identically on both backends.
 - `EtcoEventType` covers the predefined ETCO events. Custom events (the
   `0xE0`–`0xEF` user range) and unrecognized codes read back as numbers and
   round-trip numerically.

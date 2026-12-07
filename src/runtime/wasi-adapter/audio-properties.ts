@@ -103,7 +103,7 @@ export function getAudioProperties(
     ...(d.outputGainDb !== undefined
       ? { outputGainDb: d.outputGainDb as number }
       : {}),
-    ...(d.mpeg !== undefined && d.mpeg !== null
+    ...(typeof d.mpeg === "object" && d.mpeg !== null
       ? { mpeg: d.mpeg as MpegAudioProperties }
       : {}),
   };

@@ -22,6 +22,7 @@ export const AUDIO_KEYS = new Set([
   "duration",
   "length",
   "lengthMs",
+  "mpeg",
   "mpegLayer",
   "mpegVersion",
   "outputGainDb",

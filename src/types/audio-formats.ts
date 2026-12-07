@@ -226,7 +226,11 @@ export interface MpegAudioProperties {
   readonly tocPresent: boolean;
   /** VBR quality scale (0-100), when present. */
   readonly vbrScale?: number;
-  /** The LAME extension, when the first frame carries one. */
+  /**
+   * The LAME extension, when the first frame carries a `LAME`/`L3.9` version
+   * string. Other encoders' LAME-layout tags (for example FFmpeg's `Lavf`)
+   * are not surfaced.
+   */
   readonly lame?: LameExtension;
 }
 

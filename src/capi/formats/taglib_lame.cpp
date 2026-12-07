@@ -32,10 +32,6 @@ bool hasBytes(size_t frameLen, size_t offset, size_t count) {
     return offset <= frameLen && count <= frameLen - offset;
 }
 
-unsigned readU16BE(const unsigned char* p) {
-    return (static_cast<unsigned>(p[0]) << 8) | p[1];
-}
-
 unsigned readU32BE(const unsigned char* p) {
     return (static_cast<unsigned>(p[0]) << 24)
         | (static_cast<unsigned>(p[1]) << 16)

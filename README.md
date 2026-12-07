@@ -482,9 +482,11 @@ console.log(props?.mpeg?.lame?.trackGainDb); // stream-level ReplayGain, if writ
 ```
 
 LAME's stream ReplayGain is separate from tag-level `REPLAYGAIN_*` properties
-(RVA2/TXXX/APE) and is not merged into them. `mpeg` is absent when the stream
-has no recognized header (for example, many CBR MP3s) and for every non-MPEG
-container.
+(RVA2/TXXX/APE) and is not merged into them. Only `LAME`/`L3.9` version strings
+are surfaced (matching Mutagen); tags written by other encoders with the same
+layout, such as FFmpeg's `Lavf`, are reported as absent. `mpeg` is absent when
+the stream has no recognized header (for example, many CBR MP3s) and for every
+non-MPEG container.
 
 Container format vs Codec:
 
