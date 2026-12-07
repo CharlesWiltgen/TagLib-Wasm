@@ -227,6 +227,7 @@ interface AudioProperties {
   readonly formatVersion?: number; // Format-specific version number (APE, WavPack, TTA, …)
   readonly bitrateMode?: BitrateMode; // Bitrate mode (MP3 only)
   readonly outputGainDb?: number; // OpusHead output gain in decibels (Opus only)
+  readonly mpeg?: MpegAudioProperties; // Xing/Info/VBRI + LAME extension (MPEG only)
 }
 ```
 
@@ -1247,8 +1248,52 @@ interface AudioProperties {
   readonly formatVersion?: number; // Format-specific version number (APE, WavPack, TTA, …)
   readonly bitrateMode?: BitrateMode; // Bitrate mode (MP3 only)
   readonly outputGainDb?: number; // OpusHead output gain in decibels (Opus only)
+  readonly mpeg?: MpegAudioProperties; // Xing/Info/VBRI + LAME extension (MPEG only)
 }
 ```
+
+For MP3/ADTS AAC streams, `mpeg` carries the first frame's Xing/Info/VBRI
+header and, when present, the LAME extension:
+
+```typescript
+interface MpegAudioProperties {
+  readonly header: "xing" | "info" | "vbri";
+  readonly totalFrames?: number;
+  readonly totalBytes?: number;
+  readonly tocPresent: boolean;
+  readonly vbrScale?: number;
+  readonly lame?: LameExtension;
+}
+
+interface LameExtension {
+  readonly encoder: string; // e.g. "LAME3.100"
+  readonly revision: number;
+  readonly vbrMethod: number;
+  readonly lowpassHz: number;
+  readonly peak?: number;
+  readonly trackGainDb?: number;
+  readonly albumGainDb?: number;
+  readonly encodingFlags: number;
+  readonly athType: number;
+  readonly bitrateKbps: number;
+  readonly encoderDelay: number;
+  readonly encoderPadding: number;
+  readonly sourceSampleFrequency: number;
+  readonly unwiseSettingUsed: boolean;
+  readonly stereoMode: number;
+  readonly noiseShaping: number;
+  readonly mp3Gain: number;
+  readonly surroundInfo: number;
+  readonly preset: number;
+  readonly musicLength: number;
+  readonly musicCrc: number;
+  readonly headerCrc: number;
+}
+```
+
+LAME's stream-embedded ReplayGain is separate from tag-level `REPLAYGAIN_*`
+properties; the tag values are not merged into `mpeg`. `mpeg` is absent for
+streams without a recognized header and for non-MPEG containers.
 
 When the file is narrowed to a specific format (`file.isFormat("OPUS")`), extra
 format-specific fields appear. For Opus, that is `outputGainDb` — the OpusHead
