@@ -48,8 +48,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const repoRoot = process.cwd();
-/** Node's execFile does not resolve a bare `pnpm` to pnpm.cmd on Windows. */
-const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+// Spawned through Node: pnpm's .cmd shim cannot be spawned without a shell on
+// Windows (Node >=18.20.2 refuses .cmd without shell: true).
+const tsx = join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
 
 /** The example files under `dir`, recursively, as repo-relative paths. */
 function walkExamples(dir: string): string[] {
@@ -112,7 +113,7 @@ console.log(`resolution: ${importTargets.length} example modules imported`);
 const runTargets = walkExamples("examples/common").sort();
 for (const file of runTargets) {
   try {
-    execFileSync(pnpm, ["exec", "tsx", file], {
+    execFileSync(process.execPath, [tsx, file], {
       cwd: repoRoot,
       stdio: "pipe",
       timeout: 120_000,

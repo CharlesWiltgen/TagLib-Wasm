@@ -44,7 +44,9 @@ import { join, relative, resolve } from "node:path";
 import { ALLOWLIST } from "./docs-snippet-allowlist.ts";
 
 const REPO = process.cwd();
-const PNPM = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+// Spawned through Node: pnpm's .cmd shim cannot be spawned without a shell on
+// Windows (Node >=18.20.2 refuses .cmd without shell: true).
+const TSC = join(REPO, "node_modules", "typescript", "lib", "tsc.js");
 const DOC_ROOTS = ["README.md", "docs"];
 const SKIP_DIRS = new Set(["node_modules", ".vitepress", "dist", "cache"]);
 
@@ -179,7 +181,7 @@ function buildPreamble(code: string, missing: ReadonlySet<string>): string {
 }
 
 function runTsc(project: string): string {
-  const result = spawnSync(PNPM, ["exec", "tsc", "-p", project], {
+  const result = spawnSync(process.execPath, [TSC, "-p", project], {
     cwd: REPO,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
