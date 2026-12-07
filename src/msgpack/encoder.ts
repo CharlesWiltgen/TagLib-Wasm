@@ -22,6 +22,8 @@ export const PASSTHROUGH_KEYS = new Set([
   "id3v2Frames",
   "lyrics",
   "chapters",
+  "synchronizedLyrics",
+  "eventTimingCodes",
   "_mp4ChapterStyle",
   "bextData",
   "ixml",

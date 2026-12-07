@@ -218,6 +218,7 @@ CAPI_SOURCES=(
     "$SRC_DIR/taglib_pictures.cpp"        # C++ picture encode/decode via complexProperties
     "$SRC_DIR/taglib_ratings.cpp"         # C++ rating encode/decode via format-specific APIs
     "$SRC_DIR/taglib_chapters.cpp"        # C++ chapter encode/decode via ID3v2 CHAP frames
+    "$SRC_DIR/taglib_synchronized.cpp"    # C++ typed ID3v2 SYLT/ETCO frame encode/decode
     "$SRC_DIR/taglib_bwf.cpp"             # C++ BWF bext/iXML passthrough for WAV+FLAC
     "$SRC_DIR/taglib_id3_strip.cpp"       # C++ FLAC ID3v1/v2 strip detection + directive
     "$SRC_DIR/taglib_id3v2_frames.cpp"    # C++ raw ID3v2 frame read/apply (taglib-b67)
@@ -246,6 +247,7 @@ for src in "${CAPI_SOURCES[@]}"; do
          [[ "$(basename "$src")" == "taglib_pictures.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_ratings.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_chapters.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_synchronized.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_bwf.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_id3_strip.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_id3v2_frames.cpp" ]] || \

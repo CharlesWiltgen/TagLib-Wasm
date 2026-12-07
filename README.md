@@ -342,6 +342,47 @@ structure(s) to write (the Nero atom is capped at 255 chapters). `endTimeMs` is
 explicit for ID3v2 chapters and inferred for MP4 (the next chapter's start, or
 the track duration for the last chapter).
 
+### Working with Synchronized Lyrics and Event Timing
+
+```typescript
+import { TagLib } from "taglib-wasm";
+
+const taglib = await TagLib.initialize();
+using file = await taglib.open("karaoke.mp3");
+
+// SYLT: timed lyrics (one entry per frame)
+file.setSynchronizedLyrics([
+  {
+    language: "eng",
+    type: "lyrics",
+    timestampFormat: "ms",
+    lines: [
+      { timeMs: 0, text: "First line" },
+      { timeMs: 1_500, text: "Second line" },
+    ],
+  },
+]);
+
+// ETCO: timed events (one frame per tag)
+file.setEventTimingCodes({
+  timestampFormat: "ms",
+  events: [
+    { timeMs: 0, type: "introStart" },
+    { timeMs: 2_000, type: "audioEnd" },
+  ],
+});
+file.save();
+```
+
+`getSynchronizedLyrics()` returns `SynchronizedLyrics[]` in file order;
+`setSynchronizedLyrics([])` clears every SYLT frame. `getEventTimingCodes()`
+returns `EventTimingCodes | null`; `setEventTimingCodes(null)` removes the
+frame. Predefined `SyltType` / `EtcoEventType` names are used for known values,
+and custom ETCO event codes read back as numbers. Both APIs are MP3/ADTS AAC
+only and throw `UnsupportedFormatError` elsewhere. See the
+[Synchronized Lyrics & Timing Guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/synchronized-frames.html)
+for the full type shapes.
+
 ### Broadcast metadata (BWF `bext` / iXML)
 
 ```typescript

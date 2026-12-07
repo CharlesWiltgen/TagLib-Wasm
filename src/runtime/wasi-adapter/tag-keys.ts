@@ -41,6 +41,8 @@ export const INTERNAL_KEYS = new Set([
   "ratings",
   "lyrics",
   "chapters",
+  "synchronizedLyrics",
+  "eventTimingCodes",
   "_mp4ChapterStyle",
   "bextData",
   "ixml",

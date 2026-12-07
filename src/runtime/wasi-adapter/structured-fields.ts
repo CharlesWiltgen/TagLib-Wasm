@@ -7,9 +7,11 @@
 
 import type {
   RawChapter,
+  RawEventTimingCodes,
   RawId3v2Frame,
   RawLyrics,
   RawPicture,
+  RawSynchronizedLyrics,
 } from "../../wasm.ts";
 import type { HandleState } from "./handle-state.ts";
 import { readId3v2FramesFromWasm } from "./wasm-io.ts";
@@ -59,6 +61,36 @@ export function setChapters(
     _mp4ChapterStyle: mp4ChapterStyle,
     chapters,
   };
+}
+
+export function getSynchronizedLyrics(
+  tagData: Record<string, unknown> | null,
+): RawSynchronizedLyrics[] {
+  return (
+    (tagData?.synchronizedLyrics as RawSynchronizedLyrics[] | undefined) ?? []
+  );
+}
+
+export function setSynchronizedLyrics(
+  tagData: Record<string, unknown> | null,
+  entries: RawSynchronizedLyrics[],
+): Record<string, unknown> {
+  return { ...tagData, synchronizedLyrics: entries };
+}
+
+export function getEventTimingCodes(
+  tagData: Record<string, unknown> | null,
+): RawEventTimingCodes | undefined {
+  return tagData?.eventTimingCodes as RawEventTimingCodes | undefined;
+}
+
+export function setEventTimingCodes(
+  tagData: Record<string, unknown> | null,
+  codes: RawEventTimingCodes | null,
+): Record<string, unknown> {
+  // null is a wire directive (clear the frame); undefined would be dropped by
+  // the encoder and read as "leave unchanged".
+  return { ...tagData, eventTimingCodes: codes };
 }
 
 export function getBextData(

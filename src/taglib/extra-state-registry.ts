@@ -73,6 +73,21 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
     },
   },
   {
+    name: "synchronizedLyrics",
+    copy(target, source, complete) {
+      const v = source.getSynchronizedLyrics();
+      if (complete || v.length > 0) target.setSynchronizedLyrics(v);
+    },
+  },
+  {
+    name: "eventTimingCodes",
+    copy(target, source, complete) {
+      const v = source.getEventTimingCodes();
+      if (v !== undefined) target.setEventTimingCodes(v);
+      else if (complete) target.setEventTimingCodes(null);
+    },
+  },
+  {
     name: "bextData",
     copy(target, source, complete) {
       const v = source.getBextData();

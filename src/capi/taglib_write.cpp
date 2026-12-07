@@ -13,6 +13,7 @@
 #include "taglib_pictures.h"
 #include "taglib_ratings.h"
 #include "taglib_chapters.h"
+#include "taglib_synchronized.h"
 #include "taglib_bwf.h"
 #include "taglib_id3_strip.h"
 #include "taglib_id3v2_frames.h"
@@ -76,13 +77,13 @@
 static const char* SKIP_KEYS[] = {
     "bextData", "bitrate", "bitrateMode", "bitsPerSample", "channels",
     "chapters", "codec", "codecId", "containerFormat", "duration",
-    "formatVersion",
+    "eventTimingCodes", "formatVersion",
     "id3Tags", "id3v2Frames", "isEncrypted", "isLossless", "ixml", "length",
     // "lyrics" stays skipped: the batch encoder ships the raw structured
     // key and this list keeps it off the PropertyMap (taglib-0mx removed
     // the dead complexProperties path, not this guard).
     "lengthMs", "lyrics", "mpegLayer", "mpegVersion", "outputGainDb",
-    "pictures", "ratings", "sampleRate", "track", "year",
+    "pictures", "ratings", "sampleRate", "synchronizedLyrics", "track", "year",
 };
 
 static const size_t SKIP_KEYS_SIZE = sizeof(SKIP_KEYS) / sizeof(SKIP_KEYS[0]);
@@ -825,6 +826,7 @@ static tl_error_code write_to_path(const char* path,
         apply_pictures_from_msgpack(ref.file(), tags_span);
         apply_ratings_from_msgpack(ref.file(), tags_span);
         apply_chapters_from_msgpack(ref.file(), tags_span);
+        apply_synchronized_from_msgpack(ref.file(), tags_span);
         apply_bwf_from_msgpack(ref.file(), tags_span);
         apply_id3_strip_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
         // Raw id3v2Frames apply runs after propmap/strip so a raw write always
@@ -833,9 +835,9 @@ static tl_error_code write_to_path(const char* path,
         apply_id3v2_frames_from_msgpack(ref.file(), tags_msgpack,
                                          tags_msgpack_len, &needs_no_duplicate);
 
-        const Id3SaveOptions id3_options =
-            read_id3_save_options(tags_msgpack, tags_msgpack_len);
-        if (!save_preserving_id3(ref.file(), needs_no_duplicate, id3_options)) {
+        if (const Id3SaveOptions id3_options =
+                read_id3_save_options(tags_msgpack, tags_msgpack_len);
+            !save_preserving_id3(ref.file(), needs_no_duplicate, id3_options)) {
             return TL_ERROR_IO_WRITE;
         }
         return TL_SUCCESS;
@@ -899,6 +901,7 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         apply_pictures_from_msgpack(f, tags_span);
         apply_ratings_from_msgpack(f, tags_span);
         apply_chapters_from_msgpack(f, tags_span);
+        apply_synchronized_from_msgpack(f, tags_span);
         apply_bwf_from_msgpack(f, tags_span);
         apply_id3_strip_from_msgpack(f, tags_msgpack, tags_msgpack_len);
         // Raw id3v2Frames apply runs after propmap/strip so a raw write always
@@ -907,9 +910,9 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         apply_id3v2_frames_from_msgpack(f, tags_msgpack, tags_msgpack_len,
                                          &needs_no_duplicate);
 
-        const Id3SaveOptions id3_options =
-            read_id3_save_options(tags_msgpack, tags_msgpack_len);
-        if (!save_preserving_id3(f, needs_no_duplicate, id3_options))
+        if (const Id3SaveOptions id3_options =
+                read_id3_save_options(tags_msgpack, tags_msgpack_len);
+            !save_preserving_id3(f, needs_no_duplicate, id3_options))
             return TL_ERROR_IO_WRITE;
 
         *out_size = stream.bufSize();

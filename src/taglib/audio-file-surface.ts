@@ -8,6 +8,16 @@ import type { RawChapter, RawLyrics } from "../wasm.ts";
 import type { Picture } from "../types.ts";
 import { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";
 import type { Chapter, SetChaptersOptions } from "../types/chapters.ts";
+import type {
+  EventTimingCodes,
+  SynchronizedLyrics,
+} from "../types/synchronized.ts";
+import {
+  toPublicEventTimingCodes,
+  toPublicSynchronizedLyrics,
+  toRawEventTimingCodes,
+  toRawSynchronizedLyrics,
+} from "./synchronized-frames.ts";
 import type { BroadcastAudioExtension } from "../types/bwf.ts";
 import * as bwf from "./audio-file-bwf.ts";
 import type {
@@ -125,6 +135,29 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       source,
     }));
     this.handle.setChapters(raw, style);
+  }
+
+  getSynchronizedLyrics(): SynchronizedLyrics[] {
+    assertMp3(this.getFormat());
+    return this.handle.getSynchronizedLyrics().map(toPublicSynchronizedLyrics);
+  }
+
+  setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void {
+    assertMp3(this.getFormat());
+    this.handle.setSynchronizedLyrics(lyrics.map(toRawSynchronizedLyrics));
+  }
+
+  getEventTimingCodes(): EventTimingCodes | null {
+    assertMp3(this.getFormat());
+    const raw = this.handle.getEventTimingCodes();
+    return raw === undefined ? null : toPublicEventTimingCodes(raw);
+  }
+
+  setEventTimingCodes(codes: EventTimingCodes | null): void {
+    assertMp3(this.getFormat());
+    this.handle.setEventTimingCodes(
+      codes === null ? null : toRawEventTimingCodes(codes),
+    );
   }
 
   getBext(): BroadcastAudioExtension | undefined {

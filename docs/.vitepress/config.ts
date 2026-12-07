@@ -61,6 +61,10 @@ export default defineConfig({
             { text: "Track Ratings", link: "/guide/ratings" },
             { text: "Chapters", link: "/guide/chapters" },
             {
+              text: "Synchronized Lyrics & Timing",
+              link: "/guide/synchronized-frames",
+            },
+            {
               text: "Broadcast Metadata (BWF)",
               link: "/guide/broadcast-metadata",
             },

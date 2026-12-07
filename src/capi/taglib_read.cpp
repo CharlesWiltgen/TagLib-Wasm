@@ -12,6 +12,7 @@
 #include "taglib_pictures.h"
 #include "taglib_ratings.h"
 #include "taglib_chapters.h"
+#include "taglib_synchronized.h"
 #include "taglib_bwf.h"
 #include "taglib_id3_strip.h"
 #include "taglib_id3v2_frames.h"
@@ -109,6 +110,7 @@ struct PayloadData {
     uint32_t pic_count = 0;
     uint32_t rating_count = 0;
     uint32_t chapter_count = 0;
+    uint32_t synchronized_keys = 0;
     uint32_t bwf_keys = 0;
     uint32_t id3_strip_keys = 0;
     ExtendedAudioInfo ext_info = {0, "", "", false, 0, 0, false, 0, nullptr};
@@ -116,8 +118,8 @@ struct PayloadData {
 
 uint32_t count_properties(const TagLib::PropertyMap& props) {
     uint32_t count = 0;
-    for (const auto& entry : props) {
-        if (!entry.second.isEmpty()) count++;
+    for (const auto& [key, values] : props) {
+        if (!values.isEmpty()) count++;
     }
     return count;
 }
@@ -158,6 +160,8 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     if (payload.rating_count > 0) payload.count++;
     payload.chapter_count = count_chapters(file);
     if (payload.chapter_count > 0) payload.count++;
+    payload.synchronized_keys = count_synchronized_keys(file);
+    payload.count += payload.synchronized_keys;
     payload.bwf_keys = count_bwf_keys(file);
     payload.count += payload.bwf_keys;
     payload.id3_strip_keys = count_id3_strip_keys(file);
@@ -269,7 +273,7 @@ void write_mirrors(mpack_writer_t* writer,
     }
 }
 
-void write_audio(mpack_writer_t* writer, TagLib::AudioProperties* audio,
+void write_audio(mpack_writer_t* writer, const TagLib::AudioProperties* audio,
                  const ExtendedAudioInfo& ext_info) {
     mpack_write_cstr(writer, "bitrate");
     mpack_write_uint(writer, audio->bitrate());
@@ -309,6 +313,8 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     if (payload.pic_count > 0) encode_pictures(&writer, file);
     if (payload.rating_count > 0) encode_ratings(&writer, file);
     if (payload.chapter_count > 0) encode_chapters(&writer, file);
+    if (payload.synchronized_keys > 0)
+        encode_synchronized_keys(&writer, file);
     encode_bwf(&writer, file);
     encode_id3_strip(&writer, file);
 

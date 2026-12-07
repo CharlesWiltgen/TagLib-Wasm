@@ -43,6 +43,7 @@ await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
   boundary)?** → Simple API: `readMediaChecksum()`
 - **Ratings?** → Full API: `audioFile.getRating()`, `audioFile.setRating(0.8)`
 - **Chapters?** → Full API: `audioFile.getChapters()`, `audioFile.setChapters([...])` (MP3 + MP4)
+- **Synchronized lyrics / event timing (SYLT/ETCO)?** → Full API: `audioFile.getSynchronizedLyrics()` / `setSynchronizedLyrics(...)` and `getEventTimingCodes()` / `setEventTimingCodes(...)` (MP3/AAC)
 - **Broadcast metadata (BWF `bext`/iXML)?** → Full API: `audioFile.getBext()` / `setBext(...)` / `getIxml()` / `setIxml(...)` (WAV + FLAC)
 - **Raw/vendor ID3v2 frames (RGAD, NCON, custom TXXX, …)?** → Full API: `audioFile.getId3v2Frames(id)` / `setId3v2Frames(id, data)` / `removeId3v2Frames(id)` (MP3 only)
 - **MP4 freeform atoms (typed or binary)?** → Full API: `audioFile.getMP4FreeformItems()` / `setMP4FreeformItems(items)` (MP4 only)
@@ -269,6 +270,21 @@ audioFile.setChapters([{ startTimeMs: 0, title: "Intro" }], {
   mp4ChapterStyle: "both",
 });
 audioFile.setChapters([]); // clears all chapters
+
+// Synchronized ID3v2 frames (MP3/ADTS AAC only): SYLT + ETCO
+audioFile.getSynchronizedLyrics(); // SynchronizedLyrics[] (one per SYLT frame)
+audioFile.setSynchronizedLyrics([
+  {
+    language: "eng",
+    type: "lyrics", // SyltType; timestampFormat: "ms" | "mpegFrames"
+    lines: [{ timeMs: 0, text: "First line" }],
+  },
+]); // replaces every SYLT frame; [] clears
+audioFile.getEventTimingCodes(); // EventTimingCodes | null
+audioFile.setEventTimingCodes({
+  timestampFormat: "ms",
+  events: [{ timeMs: 0, type: "introStart" }], // EtcoEventType | number
+}); // null removes the ETCO frame
 
 // Opus: audioProperties() also exposes outputGainDb (OpusHead gain, RFC 7845)
 

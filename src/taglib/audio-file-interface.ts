@@ -18,6 +18,10 @@ import type {
   MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import type { FormatPropertyKey } from "../types/format-property-keys.ts";
+import type {
+  EventTimingCodes,
+  SynchronizedLyrics,
+} from "../types/synchronized.ts";
 import type { NormalizedRating } from "../utils/rating.ts";
 
 /**
@@ -181,6 +185,31 @@ export interface AudioFile {
     chapters: import("../types/chapters.ts").Chapter[],
     options?: import("../types/chapters.ts").SetChaptersOptions,
   ): void;
+
+  /**
+   * Get typed synchronized lyrics (ID3v2 SYLT), one entry per frame, in file
+   * order. MP3/ADTS AAC only; other formats throw. Payloads TagLib does not
+   * model stay reachable through {@link getId3v2Frames}.
+   */
+  getSynchronizedLyrics(): SynchronizedLyrics[];
+
+  /**
+   * Replace every SYLT frame. Pass `[]` to clear. MP3/ADTS AAC only; other
+   * formats throw.
+   */
+  setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void;
+
+  /**
+   * Get the typed event timing codes frame (ID3v2 ETCO), or `null` when the
+   * tag has none. MP3/ADTS AAC only; other formats throw.
+   */
+  getEventTimingCodes(): EventTimingCodes | null;
+
+  /**
+   * Replace the ETCO frame; `null` removes it. MP3/ADTS AAC only; other
+   * formats throw.
+   */
+  setEventTimingCodes(codes: EventTimingCodes | null): void;
 
   /**
    * Parsed BWF `bext` (Broadcast Audio Extension) chunk, or `undefined` if the

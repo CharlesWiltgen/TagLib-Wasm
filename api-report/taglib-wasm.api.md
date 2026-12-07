@@ -88,6 +88,7 @@ export interface AudioFile {
     getBext(): BroadcastAudioExtension | undefined;
     getBextData(): Uint8Array | undefined;
     getChapters(): Chapter[];
+    getEventTimingCodes(): EventTimingCodes | null;
     getFileBuffer(): Uint8Array;
     getFormat(): FileType;
     getId3v2Frames(id?: string): Id3v2Frame[];
@@ -100,6 +101,7 @@ export interface AudioFile {
     getProperty(key: string): string[] | undefined;
     getRating(): NormalizedRating | undefined;
     getRatings(): Rating[];
+    getSynchronizedLyrics(): SynchronizedLyrics[];
     hasId3Tags(): {
         v1: boolean;
         v2: boolean;
@@ -118,6 +120,7 @@ export interface AudioFile {
     setBext(bext: BroadcastAudioExtension): void;
     setBextData(data: Uint8Array | null): void;
     setChapters(chapters: Chapter[], options?: SetChaptersOptions): void;
+    setEventTimingCodes(codes: EventTimingCodes | null): void;
     setId3v2Frames(id: string, data: Uint8Array[]): void;
     setIxml(data: string | null): void;
     setLyrics(lyrics: UnsyncedLyrics[]): void;
@@ -129,6 +132,7 @@ export interface AudioFile {
     setProperty(key: string, value: string): void;
     setRating(rating: number, email?: string): void;
     setRatings(ratings: Rating[]): void;
+    setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void;
     stripId3Tags(opts?: {
         v1?: boolean;
         v2?: boolean;
@@ -347,6 +351,21 @@ export class EnvironmentError extends TagLibError {
     readonly reason: string;
     // (undocumented)
     readonly requiredFeature?: string | undefined;
+}
+
+// @public
+export type EtcoEventType = "padding" | "endOfInitialSilence" | "introStart" | "mainPartStart" | "outroStart" | "outroEnd" | "verseStart" | "refrainStart" | "interludeStart" | "themeStart" | "variationStart" | "keyChange" | "timeChange" | "momentaryUnwantedNoise" | "sustainedNoise" | "sustainedNoiseEnd" | "introEnd" | "mainPartEnd" | "verseEnd" | "refrainEnd" | "themeEnd" | "profanity" | "profanityEnd" | "audioEnd" | "audioFileEnds";
+
+// @public
+export interface EventTimingCode {
+    timeMs: number;
+    type: EtcoEventType | number;
+}
+
+// @public
+export interface EventTimingCodes {
+    events: EventTimingCode[];
+    timestampFormat?: SynchronizedTimestampFormat;
 }
 
 // @public
@@ -930,6 +949,28 @@ export function setCoverArtFromCanvas(file: string | Uint8Array | ArrayBuffer | 
 
 // @public
 export const SUPPORTED_FORMATS: readonly ["MP3", "AAC", "MP4", "M4A", "FLAC", "OGG", "OPUS", "OggFLAC", "SPEEX", "WAV", "AIFF", "ASF", "APE", "DSF", "DSDIFF", "WV", "MPC", "TTA", "SHN", "MOD", "S3M", "IT", "XM", "MATROSKA", "MKA"];
+
+// @public
+export type SyltType = "other" | "lyrics" | "textTranscription" | "movement" | "events" | "chord" | "trivia" | "webpageUrls" | "imageUrls";
+
+// @public
+export interface SynchronizedLyrics {
+    description?: string;
+    language: string;
+    lines: SynchronizedLyricsLine[];
+    timestampFormat?: SynchronizedTimestampFormat;
+    type?: SyltType;
+}
+
+// @public
+export interface SynchronizedLyricsLine {
+    // (undocumented)
+    text: string;
+    timeMs: number;
+}
+
+// @public
+export type SynchronizedTimestampFormat = "ms" | "mpegFrames";
 
 // @public
 export interface Tag {

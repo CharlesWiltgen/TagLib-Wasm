@@ -3,9 +3,11 @@
 import type {
   FileHandle,
   RawChapter,
+  RawEventTimingCodes,
   RawId3v2Frame,
   RawLyrics,
   RawPicture,
+  RawSynchronizedLyrics,
 } from "../../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
@@ -203,6 +205,29 @@ export class WasiFileHandle implements FileHandle {
       chapters,
       mp4ChapterStyle,
     );
+  }
+
+  getSynchronizedLyrics(): RawSynchronizedLyrics[] {
+    this.checkNotDestroyed();
+    return fields.getSynchronizedLyrics(this.state.tagData);
+  }
+
+  setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): void {
+    this.checkNotDestroyed();
+    this.state.tagData = fields.setSynchronizedLyrics(
+      this.state.tagData,
+      entries,
+    );
+  }
+
+  getEventTimingCodes(): RawEventTimingCodes | undefined {
+    this.checkNotDestroyed();
+    return fields.getEventTimingCodes(this.state.tagData);
+  }
+
+  setEventTimingCodes(codes: RawEventTimingCodes | null): void {
+    this.checkNotDestroyed();
+    this.state.tagData = fields.setEventTimingCodes(this.state.tagData, codes);
   }
 
   getBextData(): Uint8Array | undefined {

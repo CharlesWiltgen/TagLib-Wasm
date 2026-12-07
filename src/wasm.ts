@@ -35,6 +35,22 @@ export interface RawLyrics {
   language: string;
 }
 
+/** Raw SYLT frame as carried across the C++ boundary (numeric enums). */
+export interface RawSynchronizedLyrics {
+  language: string;
+  /** Omitted when the frame description is empty. */
+  description?: string;
+  type: number;
+  timestampFormat: number;
+  lines: { timeMs: number; text: string }[];
+}
+
+/** Raw ETCO frame as carried across the C++ boundary (numeric enums). */
+export interface RawEventTimingCodes {
+  timestampFormat: number;
+  events: { timeMs: number; type: number }[];
+}
+
 /** Raw ID3v2 frame: body bytes without the 10-byte header. @see taglib-b67 */
 export interface RawId3v2Frame {
   /** 4-character frame ID, e.g. "TIT2", "TXXX", "RGAD" */
@@ -118,6 +134,12 @@ export interface FileHandle {
   removePictures(): void;
   getChapters(): RawChapter[];
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void;
+  getSynchronizedLyrics(): RawSynchronizedLyrics[];
+  setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): void;
+  /** The tag's ETCO frame, or undefined when absent. */
+  getEventTimingCodes(): RawEventTimingCodes | undefined;
+  /** Replace the ETCO frame; null removes it. */
+  setEventTimingCodes(codes: RawEventTimingCodes | null): void;
   getBextData(): Uint8Array | undefined;
   setBextData(data: Uint8Array | null): void;
   getIxml(): string | undefined;

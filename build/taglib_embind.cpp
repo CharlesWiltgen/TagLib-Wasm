@@ -54,6 +54,8 @@
 #include <attachedpictureframe.h>
 #include <popularimeterframe.h>
 #include <chapterframe.h>
+#include <eventtimingcodesframe.h>
+#include <synchronizedlyricsframe.h>
 #include <textidentificationframe.h>
 #include <mp4chapter.h>
 #include <xiphcomment.h>
@@ -1616,6 +1618,148 @@ public:
         }
     }
 
+    // Typed ID3v2 synchronized lyrics (SYLT). Returns an array of
+    // {language, description, type, timestampFormat, lines:[{timeMs,text}]}.
+    val getSynchronizedLyrics() const {
+        val result = val::array();
+        if (!fileRef || !fileRef->file()) return result;
+        auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
+        if (!mpeg || !mpeg->hasID3v2Tag()) return result;
+
+        for (const auto& frame : mpeg->ID3v2Tag()->frameList("SYLT")) {
+            auto* sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame*>(frame);
+            if (!sylt) continue;
+            val obj = val::object();
+            const TagLib::ByteVector language = sylt->language();
+            obj.set("language", std::string(language.data(), language.size()));
+            obj.set("description", std::string(sylt->description().toCString(true)));
+            obj.set("type", static_cast<int>(sylt->type()));
+            obj.set("timestampFormat", static_cast<int>(sylt->timestampFormat()));
+            val lines = val::array();
+            for (const auto& line : sylt->synchedText()) {
+                val entry = val::object();
+                entry.set("timeMs", static_cast<double>(line.time));
+                entry.set("text", std::string(line.text.toCString(true)));
+                lines.call<void>("push", entry);
+            }
+            obj.set("lines", lines);
+            result.call<void>("push", obj);
+        }
+        return result;
+    }
+
+    // Replace every SYLT frame; [] clears them.
+    void setSynchronizedLyrics(const val& entries) {
+        if (!fileRef || !fileRef->file() || !entries.isArray()) return;
+        auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
+        if (!mpeg) return;
+        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
+        tag->removeFrames("SYLT");
+
+        const int count = entries["length"].as<int>();
+        for (int i = 0; i < count; i++) {
+            val entry = entries[i];
+            auto* frame = new TagLib::ID3v2::SynchronizedLyricsFrame(
+                TagLib::String::UTF8);
+            if (!entry["language"].isUndefined() && !entry["language"].isNull()) {
+                std::string language = entry["language"].as<std::string>();
+                frame->setLanguage(
+                    TagLib::ByteVector(language.data(), language.size()));
+            }
+            if (!entry["description"].isUndefined() &&
+                !entry["description"].isNull()) {
+                frame->setDescription(TagLib::String(
+                    entry["description"].as<std::string>(),
+                    TagLib::String::UTF8));
+            }
+            const int type = entry["type"].isUndefined()
+                ? 0 : entry["type"].as<int>();
+            frame->setType(static_cast<TagLib::ID3v2::SynchronizedLyricsFrame::Type>(
+                type >= 0 && type <= 8 ? type
+                                       : TagLib::ID3v2::SynchronizedLyricsFrame::Other));
+            const int format = entry["timestampFormat"].isUndefined()
+                ? 2 : entry["timestampFormat"].as<int>();
+            frame->setTimestampFormat(
+                static_cast<TagLib::ID3v2::SynchronizedLyricsFrame::TimestampFormat>(
+                    format == 1
+                        ? TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMpegFrames
+                        : TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds));
+
+            TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList lines;
+            val rawLines = entry["lines"];
+            const int lineCount = rawLines.isArray()
+                ? rawLines["length"].as<int>() : 0;
+            for (int j = 0; j < lineCount; j++) {
+                val line = rawLines[j];
+                lines.append(TagLib::ID3v2::SynchronizedLyricsFrame::SynchedText(
+                    static_cast<unsigned int>(line["timeMs"].as<double>()),
+                    TagLib::String(line["text"].as<std::string>(),
+                                   TagLib::String::UTF8)));
+            }
+            frame->setSynchedText(lines);
+            tag->addFrame(frame);
+        }
+    }
+
+    // Typed event timing codes (ETCO): {timestampFormat, events:[{timeMs,type}]}.
+    val getEventTimingCodes() const {
+        if (!fileRef || !fileRef->file()) return val::undefined();
+        auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
+        if (!mpeg || !mpeg->hasID3v2Tag()) return val::undefined();
+
+        for (const auto& frame : mpeg->ID3v2Tag()->frameList("ETCO")) {
+            auto* etco = dynamic_cast<TagLib::ID3v2::EventTimingCodesFrame*>(frame);
+            if (!etco) continue;
+            val obj = val::object();
+            obj.set("timestampFormat", static_cast<int>(etco->timestampFormat()));
+            val events = val::array();
+            for (const auto& event : etco->synchedEvents()) {
+                val entry = val::object();
+                entry.set("timeMs", static_cast<double>(event.time));
+                entry.set("type", static_cast<int>(event.type));
+                events.call<void>("push", entry);
+            }
+            obj.set("events", events);
+            return obj;
+        }
+        return val::undefined();
+    }
+
+    // Replace the ETCO frame; null/undefined removes it.
+    void setEventTimingCodes(const val& codes) {
+        if (!fileRef || !fileRef->file()) return;
+        auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
+        if (!mpeg) return;
+        if (codes.isUndefined() || codes.isNull()) {
+            if (mpeg->hasID3v2Tag()) mpeg->ID3v2Tag()->removeFrames("ETCO");
+            return;
+        }
+        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
+        tag->removeFrames("ETCO");
+        auto* frame = new TagLib::ID3v2::EventTimingCodesFrame();
+        const int format = codes["timestampFormat"].isUndefined()
+            ? 2 : codes["timestampFormat"].as<int>();
+        frame->setTimestampFormat(
+            static_cast<TagLib::ID3v2::EventTimingCodesFrame::TimestampFormat>(
+                format == 1
+                    ? TagLib::ID3v2::EventTimingCodesFrame::AbsoluteMpegFrames
+                    : TagLib::ID3v2::EventTimingCodesFrame::AbsoluteMilliseconds));
+
+        TagLib::ID3v2::EventTimingCodesFrame::SynchedEventList events;
+        val rawEvents = codes["events"];
+        const int count = rawEvents.isArray()
+            ? rawEvents["length"].as<int>() : 0;
+        for (int i = 0; i < count; i++) {
+            val event = rawEvents[i];
+            events.append(TagLib::ID3v2::EventTimingCodesFrame::SynchedEvent(
+                static_cast<unsigned int>(event["timeMs"].as<double>()),
+                static_cast<TagLib::ID3v2::EventTimingCodesFrame::EventType>(
+                    event["type"].as<int>())));
+        }
+        frame->setSynchedEvents(events);
+        tag->addFrame(frame);
+    }
+
     // BWF bext/iXML — raw passthrough for WAV and FLAC. Parsing is done in TS.
     val getBextData() const {
         if (!fileRef || !fileRef->file()) return val::undefined();
@@ -2065,6 +2209,10 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("removePictures", &FileHandle::removePictures)
         .function("getChapters", &FileHandle::getChapters)
         .function("setChapters", &FileHandle::setChapters)
+        .function("getSynchronizedLyrics", &FileHandle::getSynchronizedLyrics)
+        .function("setSynchronizedLyrics", &FileHandle::setSynchronizedLyrics)
+        .function("getEventTimingCodes", &FileHandle::getEventTimingCodes)
+        .function("setEventTimingCodes", &FileHandle::setEventTimingCodes)
         .function("getBextData", &FileHandle::getBextData)
         .function("setBextData", &FileHandle::setBextData)
         .function("getIxml", &FileHandle::getIxml)

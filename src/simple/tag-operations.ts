@@ -183,6 +183,14 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     audioFile.setLyrics([]);
     audioFile.setRatings([]);
     if (audioFile.getChapters().length > 0) audioFile.setChapters([]);
+    // SYLT/ETCO are ID3v2-only; their accessors throw on other formats.
+    const format = audioFile.getFormat();
+    if (format === "MP3" || format === "AAC") {
+      if (audioFile.getSynchronizedLyrics().length > 0)
+        audioFile.setSynchronizedLyrics([]);
+      if (audioFile.getEventTimingCodes() !== null)
+        audioFile.setEventTimingCodes(null);
+    }
     if (audioFile.getBextData() !== undefined) audioFile.setBextData(null);
     if (audioFile.getIxml() !== undefined) audioFile.setIxml(null);
   });

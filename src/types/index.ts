@@ -17,6 +17,9 @@ export * from "./pictures.ts";
 // Chapter / cue-marker types
 export * from "./chapters.ts";
 
+// Typed ID3v2 synchronized frames (SYLT / ETCO)
+export * from "./synchronized.ts";
+
 // BWF (Broadcast Wave) types — bext / iXML
 export * from "./bwf.ts";
 
