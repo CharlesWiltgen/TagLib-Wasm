@@ -410,6 +410,58 @@ read_changelog_section() {
     ' "$changelog"
 }
 
+# GitHub release bodies turn a single source newline into <br>. The ledger is
+# hard-wrapped for source readability, so join soft-wrapped prose before it is
+# sent as the dispatch's `notes` input. Fenced code blocks pass through verbatim.
+unwrap_release_notes() {
+    awk '
+        function flush() {
+            if (buf != "") {
+                sub(/[[:space:]]+$/, "", buf)
+                print buf
+                buf = ""
+            }
+        }
+        BEGIN { fence = 0; buf = "" }
+        {
+            line = $0
+            if (line ~ /^[[:space:]]*(```|~~~)/) {
+                flush()
+                print line
+                fence = !fence
+                next
+            }
+            if (fence) {
+                print line
+                next
+            }
+            if (line ~ /^[[:space:]]*$/) {
+                flush()
+                print ""
+                next
+            }
+            if (line ~ /^#{1,6}[[:space:]]/) {
+                flush()
+                print line
+                next
+            }
+            if (line ~ /^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]/) {
+                flush()
+                buf = line
+                next
+            }
+            if (buf == "") {
+                buf = line
+                next
+            }
+            sub(/^[[:space:]]+/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            buf = buf " " line
+        }
+        END { flush() }
+    '
+}
+
 cut_changelog_section() {
     local new_version=$1
     local changelog="CHANGELOG.md"
@@ -563,7 +615,8 @@ publish_release() {
     # The release body is the ledger's section for this version, read here
     # because the ledger is local and never reaches the CI checkout.
     local notes dispatch_args
-    notes=$(read_changelog_section "$version")
+    # GitHub renders a single newline as <br>; unwrap the ledger's soft wraps.
+    notes=$(read_changelog_section "$version" | unwrap_release_notes)
     dispatch_args=(-f "version=$version")
     if [ -n "$notes" ]; then
         dispatch_args+=(-f "notes=$notes")
