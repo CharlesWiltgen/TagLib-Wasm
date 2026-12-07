@@ -205,7 +205,7 @@ function parseDiagnostics(output: string): Diagnostic[] {
 function missingNames(output: string): Map<string, Set<string>> {
   const missing = new Map<string, Set<string>>();
   const pattern =
-    /snippets[/\\]([^()]+\.ts)\(\d+,\d+\): error TS(?:2304|2580|2868): Cannot find name '([^']+)'/g;
+    /snippets[/\\]([^()]+\.ts)\(\d+,\d+\): error TS(?:2304|2552|2580|2868): Cannot find name '([^']+)'/g;
   for (const match of output.matchAll(pattern)) {
     const names = missing.get(match[1]) ?? new Set<string>();
     names.add(match[2]);
