@@ -42,9 +42,19 @@ jobs:
           # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
           # would install.
           cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            docs/pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Install docs dependencies
+        # The type-aware linter resolves docs/.vitepress/config.ts's `vitepress`
+        # import. Without docs/node_modules that import is an error type, and
+        # `defineConfig(...)` trips typescript/no-unsafe-call. The docs build
+        # installs the same frozen lockfile.
+        run: cd docs && pnpm install --frozen-lockfile
 
       - name: Check formatting
         run: pnpm exec vp fmt --check
