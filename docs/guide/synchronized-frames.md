@@ -86,8 +86,11 @@ Notes:
 
 - `timestampFormat` is omitted when the frame declares an unknown format;
   writes default to `"ms"`.
-- `SyltType` covers all nine predefined SYLT content types. Unrecognized values
-  are omitted from the public shape.
+- `SyltType` covers all nine predefined SYLT content types. TagLib normalizes
+  unrecognized content-type bytes to `"other"`, so every file-derived frame
+  carries a name.
+- `timeMs` is rounded to the nearest integer; negative values clamp to 0. This
+  keeps the WASI wire format unsigned and matches the Emscripten truncation.
 - `EtcoEventType` covers the predefined ETCO events. Custom events (the
   `0xE0`–`0xEF` user range) and unrecognized codes read back as numbers and
   round-trip numerically.

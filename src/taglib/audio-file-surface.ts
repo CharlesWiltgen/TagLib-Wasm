@@ -138,23 +138,23 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   getSynchronizedLyrics(): SynchronizedLyrics[] {
-    assertMp3(this.getFormat());
+    assertMp3(this.getFormat(), "getSynchronizedLyrics");
     return this.handle.getSynchronizedLyrics().map(toPublicSynchronizedLyrics);
   }
 
   setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void {
-    assertMp3(this.getFormat());
+    assertMp3(this.getFormat(), "setSynchronizedLyrics");
     this.handle.setSynchronizedLyrics(lyrics.map(toRawSynchronizedLyrics));
   }
 
   getEventTimingCodes(): EventTimingCodes | null {
-    assertMp3(this.getFormat());
+    assertMp3(this.getFormat(), "getEventTimingCodes");
     const raw = this.handle.getEventTimingCodes();
     return raw === undefined ? null : toPublicEventTimingCodes(raw);
   }
 
   setEventTimingCodes(codes: EventTimingCodes | null): void {
-    assertMp3(this.getFormat());
+    assertMp3(this.getFormat(), "setEventTimingCodes");
     this.handle.setEventTimingCodes(
       codes === null ? null : toRawEventTimingCodes(codes),
     );

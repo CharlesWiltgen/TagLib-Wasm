@@ -24,7 +24,10 @@ export type SyltType =
 
 /** One timed line of synchronized lyrics. */
 export interface SynchronizedLyricsLine {
-  /** Line start, in the frame's timestamp unit. */
+  /**
+   * Line start, in the frame's timestamp unit. Rounded to the nearest integer
+   * and clamped to 0 on write.
+   */
   timeMs: number;
   text: string;
 }
@@ -38,7 +41,10 @@ export interface SynchronizedLyrics {
   language: string;
   /** Frame description; omitted when empty. */
   description?: string;
-  /** Content type; omitted when the frame's value is unrecognized. */
+  /**
+   * Content type. TagLib normalizes unrecognized content-type bytes to
+   * `"other"`, so file-derived frames always carry a name.
+   */
   type?: SyltType;
   /**
    * Timestamp unit; omitted when the frame declares an unknown format. Writes
@@ -83,7 +89,10 @@ export type EtcoEventType =
 
 /** One timed ETCO event. */
 export interface EventTimingCode {
-  /** Event time, in the frame's timestamp unit. */
+  /**
+   * Event time, in the frame's timestamp unit. Rounded to the nearest integer
+   * and clamped to 0 on write.
+   */
   timeMs: number;
   /** Predefined name, or the numeric code for custom/unknown events. */
   type: EtcoEventType | number;

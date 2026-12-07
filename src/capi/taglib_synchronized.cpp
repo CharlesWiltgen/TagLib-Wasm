@@ -155,7 +155,8 @@ bool read_string(mpack_reader_t* reader, std::string& out) {
     return mpack_reader_error(reader) == mpack_ok;
 }
 
-bool read_key(mpack_reader_t* reader, std::array<char, 64>& key) {
+template <std::size_t N>
+bool read_key(mpack_reader_t* reader, std::array<char, N>& key) {
     const uint32_t length = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok || length >= key.size())
         return false;
@@ -322,7 +323,10 @@ bool parse_synchronized_map(mpack_reader_t* reader, bool& sylt_found,
     const uint32_t map_count = mpack_expect_map(reader);
     if (mpack_reader_error(reader) != mpack_ok) return false;
     for (uint32_t i = 0; i < map_count; i++) {
-        std::array<char, 64> key{};
+        // Outer keys are PropertyMap keys (e.g. "TXXX:<description>"), which
+        // TagLib accepts up to 255 bytes. A smaller buffer would fail the whole
+        // parse and silently drop the synchronized frames on save.
+        std::array<char, 256> key{};
         if (!read_key(reader, key)) return false;
         if (strcmp(key.data(), "synchronizedLyrics") == 0) {
             if (mpack_peek_tag(reader).type != mpack_type_array) {

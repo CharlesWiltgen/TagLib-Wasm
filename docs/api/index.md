@@ -1517,6 +1517,108 @@ file.setChapters(
 file.save();
 ```
 
+#### Synchronized Frame Methods (MP3 / ADTS AAC)
+
+Typed ID3v2 synchronized lyrics (SYLT) and event timing codes (ETCO). Neither
+frame is a text property, and both are MP3/ADTS AAC only — every other format
+throws `UnsupportedFormatError`. Raw payloads remain reachable through
+`getId3v2Frames("SYLT")` / `getId3v2Frames("ETCO")`. `timeMs` values are
+rounded to the nearest integer and clamped to 0 on write.
+
+##### getSynchronizedLyrics()
+
+One entry per SYLT frame, in file order.
+
+```typescript
+getSynchronizedLyrics(): SynchronizedLyrics[]
+
+interface SynchronizedLyrics {
+  language: string; // ISO-639-2, e.g. "eng"
+  description?: string; // omitted when empty
+  type?: SyltType; // TagLib normalizes unrecognized values to "other"
+  timestampFormat?: SynchronizedTimestampFormat; // omitted when unknown
+  lines: SynchronizedLyricsLine[];
+}
+
+interface SynchronizedLyricsLine {
+  timeMs: number;
+  text: string;
+}
+
+type SyltType =
+  | "other"
+  | "lyrics"
+  | "textTranscription"
+  | "movement"
+  | "events"
+  | "chord"
+  | "trivia"
+  | "webpageUrls"
+  | "imageUrls";
+
+type SynchronizedTimestampFormat = "ms" | "mpegFrames";
+```
+
+##### setSynchronizedLyrics()
+
+Replace every SYLT frame; `[]` clears them.
+
+```typescript
+setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void
+```
+
+##### getEventTimingCodes()
+
+The tag's ETCO frame, or `null` when absent.
+
+```typescript
+getEventTimingCodes(): EventTimingCodes | null
+
+interface EventTimingCodes {
+  timestampFormat?: SynchronizedTimestampFormat; // omitted when unknown
+  events: EventTimingCode[];
+}
+
+interface EventTimingCode {
+  timeMs: number;
+  type: EtcoEventType | number; // numeric for custom/unknown codes
+}
+```
+
+`EtcoEventType` covers the predefined ID3v2 events (`"padding"` through
+`"audioFileEnds"`). The `0xE0`–`0xEF` user range and unrecognized codes read
+back as numbers and round-trip numerically.
+
+##### setEventTimingCodes()
+
+Replace the ETCO frame; `null` removes it.
+
+```typescript
+setEventTimingCodes(codes: EventTimingCodes | null): void
+```
+
+```typescript
+file.setSynchronizedLyrics([
+  {
+    language: "eng",
+    type: "lyrics",
+    timestampFormat: "ms",
+    lines: [
+      { timeMs: 0, text: "First line" },
+      { timeMs: 1_500, text: "Second line" },
+    ],
+  },
+]);
+file.setEventTimingCodes({
+  timestampFormat: "ms",
+  events: [
+    { timeMs: 0, type: "introStart" },
+    { timeMs: 2_000, type: "audioEnd" },
+  ],
+});
+file.save();
+```
+
 #### BWF / Broadcast Metadata Methods (WAV and FLAC only)
 
 ##### getBext()

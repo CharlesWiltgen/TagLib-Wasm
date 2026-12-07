@@ -8,13 +8,11 @@ import type { Id3v2Frame } from "../constants/complex-properties.ts";
 
 const FRAME_ID_PATTERN = /^[A-Z0-9]{4}$/;
 
-export function assertMp3(format: string): void {
+export function assertMp3(format: string, operation = "id3v2Frames"): void {
   // ADTS / raw AAC carries ID3v2 as well (TagLib parses both through
   // MPEG::File), so the frame API accepts "AAC" too (taglib-v4n).
   if (format !== "MP3" && format !== "AAC") {
-    throw new UnsupportedFormatError(format, ["MP3", "AAC"], {
-      operation: "id3v2Frames",
-    });
+    throw new UnsupportedFormatError(format, ["MP3", "AAC"], { operation });
   }
 }
 

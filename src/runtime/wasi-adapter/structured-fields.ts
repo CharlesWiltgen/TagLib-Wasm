@@ -81,7 +81,12 @@ export function setSynchronizedLyrics(
 export function getEventTimingCodes(
   tagData: Record<string, unknown> | null,
 ): RawEventTimingCodes | undefined {
-  return tagData?.eventTimingCodes as RawEventTimingCodes | undefined;
+  const value = tagData?.eventTimingCodes;
+  // setEventTimingCodes(null) stages a clear as null; the public getter
+  // represents absence as undefined so the surface maps it to null once.
+  return value === null || value === undefined
+    ? undefined
+    : (value as RawEventTimingCodes);
 }
 
 export function setEventTimingCodes(

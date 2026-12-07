@@ -66,6 +66,11 @@ const ETCO_EVENT_CODES = new Map<EtcoEventType, number>(
   ),
 );
 
+/** SYLT/ETCO times are unsigned integers on the wire: round and clamp. */
+function wireTimeMs(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
+
 /** Map a raw SYLT frame onto the public shape. */
 export function toPublicSynchronizedLyrics(
   raw: RawSynchronizedLyrics,
@@ -101,7 +106,7 @@ export function toRawSynchronizedLyrics(
     type: entry.type === undefined ? 0 : (SYLT_TYPE_CODES.get(entry.type) ?? 0),
     timestampFormat: entry.timestampFormat === "mpegFrames" ? 1 : 2,
     lines: entry.lines.map((line) => ({
-      timeMs: line.timeMs,
+      timeMs: wireTimeMs(line.timeMs),
       text: line.text,
     })),
   };
@@ -133,7 +138,7 @@ export function toRawEventTimingCodes(
   return {
     timestampFormat: codes.timestampFormat === "mpegFrames" ? 1 : 2,
     events: codes.events.map((event) => ({
-      timeMs: event.timeMs,
+      timeMs: wireTimeMs(event.timeMs),
       type:
         typeof event.type === "number"
           ? event.type
