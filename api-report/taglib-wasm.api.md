@@ -1001,7 +1001,6 @@ export interface SynchronizedLyrics {
 
 // @public
 export interface SynchronizedLyricsLine {
-    // (undocumented)
     text: string;
     timeMs: number;
 }

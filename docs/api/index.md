@@ -1292,8 +1292,11 @@ interface LameExtension {
 ```
 
 LAME's stream-embedded ReplayGain is separate from tag-level `REPLAYGAIN_*`
-properties; the tag values are not merged into `mpeg`. `mpeg` is absent for
-streams without a recognized header and for non-MPEG containers.
+properties; the tag values are not merged into `mpeg`. The raw bitfields
+(`encodingFlags`, `athType`, `sourceSampleFrequency`, `stereoMode`,
+`noiseShaping`, `surroundInfo`) follow the
+[LAME tag specification](http://gabriel.mp3-tech.org/mp3infotag.html). `mpeg`
+is absent for streams without a recognized header and for non-MPEG containers.
 
 When the file is narrowed to a specific format (`file.isFormat("OPUS")`), extra
 format-specific fields appear. For Opus, that is `outputGainDb` — the OpusHead
@@ -1606,7 +1609,7 @@ type SynchronizedTimestampFormat = "ms" | "mpegFrames";
 
 ##### setSynchronizedLyrics()
 
-Replace every SYLT frame; `[]` clears them.
+Replace every SYLT frame; `[]` clears them. Call `save()` to persist.
 
 ```typescript
 setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void
@@ -1636,7 +1639,7 @@ back as numbers and round-trip numerically.
 
 ##### setEventTimingCodes()
 
-Replace the ETCO frame; `null` removes it.
+Replace the ETCO frame; `null` removes it. Call `save()` to persist.
 
 ```typescript
 setEventTimingCodes(codes: EventTimingCodes | null): void
@@ -1745,7 +1748,7 @@ file.setIxml("<BWFXML>…</BWFXML>");
 file.save();
 ```
 
-#### Raw ID3v2 Frame Methods (MP3 only)
+#### Raw ID3v2 Frame Methods (MP3 / ADTS AAC)
 
 Escape hatch for reading/writing raw ID3v2 frame bodies by frame ID — for vendor
 or unmodeled frames (`RGAD`, `NCON`, `SYTC`, custom `TXXX`, …) that have no

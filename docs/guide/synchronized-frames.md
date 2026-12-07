@@ -7,11 +7,11 @@ ID3v2 tags carry two timed frame types that are not text properties:
 - **ETCO** — event timing codes: timed cues such as intro/verse/refrain starts,
   key changes, and profanity markers.
 
-TagLib-Wasm exposes both as typed frames. Neither rides the text `PropertyMap`,
-so they have dedicated accessors on `AudioFile`. They exist only on MP3 and
-ADTS AAC; every other format throws `UnsupportedFormatError`. Payloads that
-TagLib does not model remain reachable through `getId3v2Frames("SYLT")` /
-`getId3v2Frames("ETCO")`.
+TagLib-Wasm exposes both as typed frames. Neither is represented in the text
+`PropertyMap`, so they have dedicated accessors on `AudioFile`. They exist only
+on MP3 and ADTS AAC; every other format throws `UnsupportedFormatError`.
+Payloads that TagLib does not model remain reachable through
+`getId3v2Frames("SYLT")` / `getId3v2Frames("ETCO")`.
 
 ## Reading
 
@@ -67,20 +67,22 @@ file.save();
 
 `setSynchronizedLyrics()` replaces **all** SYLT frames (`[]` clears them).
 `setEventTimingCodes()` replaces the tag's single ETCO frame; `null` removes it.
-Writes are staged until `save()` on the WASI backend and applied immediately on
-the Emscripten backend, as with the other `AudioFile` setters.
+Writes are staged until `save()` on the WASI backend; the Emscripten backend
+applies them to the open handle immediately. Both backends require `save()` to
+persist them, as with the other `AudioFile` setters.
 
 ## Types
 
-| Type                          | Shape                                                                                                                         |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `SynchronizedLyrics`          | `{ language, description?, type?, timestampFormat?, lines }` — one SYLT frame                                                 |
-| `SynchronizedLyricsLine`      | `{ timeMs, text }`                                                                                                            |
-| `SyltType`                    | `"other" \| "lyrics" \| "textTranscription" \| "movement" \| "events" \| "chord" \| "trivia" \| "webpageUrls" \| "imageUrls"` |
-| `SynchronizedTimestampFormat` | `"ms" \| "mpegFrames"`                                                                                                        |
-| `EventTimingCodes`            | `{ timestampFormat?, events }` — the tag's ETCO frame                                                                         |
-| `EventTimingCode`             | `{ timeMs, type }`                                                                                                            |
-| `EtcoEventType`               | Predefined event names from `"padding"` through `"audioFileEnds"`                                                             |
+- `SynchronizedLyrics` — one SYLT frame:
+  `{ language, description?, type?, timestampFormat?, lines }`.
+- `SynchronizedLyricsLine` — `{ timeMs, text }`.
+- `SyltType` — `"other" | "lyrics" | "textTranscription" | "movement" |
+  "events" | "chord" | "trivia" | "webpageUrls" | "imageUrls"`.
+- `SynchronizedTimestampFormat` — `"ms" | "mpegFrames"`.
+- `EventTimingCodes` — the tag's ETCO frame: `{ timestampFormat?, events }`.
+- `EventTimingCode` — `{ timeMs, type }`.
+- `EtcoEventType` — predefined event names from `"padding"` through
+  `"audioFileEnds"`.
 
 Notes:
 

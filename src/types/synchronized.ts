@@ -29,6 +29,7 @@ export interface SynchronizedLyricsLine {
    * and clamped to 0 on write.
    */
   timeMs: number;
+  /** Line text. */
   text: string;
 }
 

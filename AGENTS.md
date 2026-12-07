@@ -45,7 +45,7 @@ await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
 - **Chapters?** → Full API: `audioFile.getChapters()`, `audioFile.setChapters([...])` (MP3 + MP4)
 - **Synchronized lyrics / event timing (SYLT/ETCO)?** → Full API: `audioFile.getSynchronizedLyrics()` / `setSynchronizedLyrics(...)` and `getEventTimingCodes()` / `setEventTimingCodes(...)` (MP3/AAC)
 - **Broadcast metadata (BWF `bext`/iXML)?** → Full API: `audioFile.getBext()` / `setBext(...)` / `getIxml()` / `setIxml(...)` (WAV + FLAC)
-- **Raw/vendor ID3v2 frames (RGAD, NCON, custom TXXX, …)?** → Full API: `audioFile.getId3v2Frames(id)` / `setId3v2Frames(id, data)` / `removeId3v2Frames(id)` (MP3 only)
+- **Raw/vendor ID3v2 frames (RGAD, NCON, custom TXXX, …)?** → Full API: `audioFile.getId3v2Frames(id)` / `setId3v2Frames(id, data)` / `removeId3v2Frames(id)` (MP3/ADTS AAC)
 - **MP4 freeform atoms (typed or binary)?** → Full API: `audioFile.getMP4FreeformItems()` / `setMP4FreeformItems(items)` (MP4 only)
 
 ## Simple API Reference
@@ -325,7 +325,7 @@ audioFile.setMP4FreeformItems([
 // integer, and bytes for every other type. An untyped binary atom reads as
 // "implicit"; a non-4-byte integer reads as "other" with typeCode + raw bytes.
 
-// Raw ID3v2 frames (escape hatch, MP3 only): { id, data, flags? }[]
+// Raw ID3v2 frames (escape hatch, MP3/ADTS AAC): { id, data, flags? }[]
 audioFile.getId3v2Frames("TXXX"); // every frame with this ID
 const rgadBody = new Uint8Array([/* raw frame body bytes */]);
 audioFile.setId3v2Frames("RGAD", [rgadBody]); // replaces ALL frames with this ID

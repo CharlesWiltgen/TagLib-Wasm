@@ -93,6 +93,10 @@ Each new feature pays the doubled-implementation tax and exposes new
 opportunities for silent backend divergence. Pre-emptive consolidation is
 cheaper than retrofitting.
 
+> **Status update (2026-12-07):** This backlog is historical. SYLT, ETCO, raw
+> ID3v2 frames, ID3 version save options, MP4 freeform types, the LAME
+> extension, and media checksum have all shipped.
+
 ## Decision drivers
 
 In rough priority order:

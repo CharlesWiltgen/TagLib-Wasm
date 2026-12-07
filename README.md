@@ -421,7 +421,7 @@ import { TagLib } from "taglib-wasm";
 const taglib = await TagLib.initialize();
 using file = await taglib.open("song.mp3");
 
-// Escape hatch: read/write raw ID3v2 frame bytes by ID (MP3 only)
+// Escape hatch: read/write raw ID3v2 frame bytes by ID (MP3/ADTS AAC)
 const frames = file.getId3v2Frames("TXXX"); // [{ id, data, flags? }]
 const rgadBody = new Uint8Array([/* raw frame body bytes */]);
 file.setId3v2Frames("RGAD", [rgadBody]); // replaces ALL RGAD frames
@@ -529,6 +529,7 @@ Supported formats:
 - [Working with Cover Art](https://charleswiltgen.github.io/TagLib-Wasm/guide/cover-art.html)
 - [Track Ratings](https://charleswiltgen.github.io/TagLib-Wasm/guide/ratings.html)
 - [Chapters](https://charleswiltgen.github.io/TagLib-Wasm/guide/chapters.html)
+- [Synchronized Lyrics & Timing](https://charleswiltgen.github.io/TagLib-Wasm/guide/synchronized-frames.html)
 - [Broadcast Metadata (BWF bext / iXML)](https://charleswiltgen.github.io/TagLib-Wasm/guide/broadcast-metadata.html)
 - [Cloudflare Workers](https://charleswiltgen.github.io/TagLib-Wasm/advanced/cloudflare-workers.html)
 - [Error Handling](https://charleswiltgen.github.io/TagLib-Wasm/concepts/error-handling.html)

@@ -162,6 +162,10 @@ export type BitrateMode = "CBR" | "VBR" | "ABR";
 /**
  * LAME extension ("LAME tag") written into the first MPEG frame. Values are
  * stream metadata, independent of tag-level ReplayGain properties.
+ *
+ * Raw bitfields (`encodingFlags`, `athType`, `sourceSampleFrequency`,
+ * `stereoMode`, `noiseShaping`, `surroundInfo`) follow the LAME tag
+ * specification: http://gabriel.mp3-tech.org/mp3infotag.html
  */
 export interface LameExtension {
   /** Encoder version string, e.g. `"LAME3.100"`. */

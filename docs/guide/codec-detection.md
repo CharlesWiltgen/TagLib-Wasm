@@ -27,6 +27,9 @@ interface AudioProperties {
 
   /** Bitrate mode (MP3 only — undefined for formats where it is not meaningful or detectable) */
   readonly bitrateMode?: "CBR" | "VBR" | "ABR";
+
+  /** Xing/Info/VBRI + LAME stream properties (MP3/ADTS AAC only) */
+  readonly mpeg?: MpegAudioProperties;
 }
 ```
 
@@ -66,8 +69,11 @@ stream-embedded ReplayGain is independent of tag-level `REPLAYGAIN_*`
 properties (RVA2/TXXX/APE); the tag values remain authoritative for taggers,
 while `mpeg.lame` reports what the encoder wrote. Only `LAME`/`L3.9` version
 strings are surfaced, matching Mutagen; a tag written by another encoder with
-the same layout (for example FFmpeg's `Lavf`) is reported as absent. `mpeg` is
-absent for streams without a recognized header and for non-MPEG containers.
+the same layout (for example FFmpeg's `Lavf`) is reported as absent. The raw
+bitfields (`encodingFlags`, `athType`, `sourceSampleFrequency`, `stereoMode`,
+`noiseShaping`, `surroundInfo`) follow the
+[LAME tag specification](http://gabriel.mp3-tech.org/mp3infotag.html). `mpeg`
+is absent for streams without a recognized header and for non-MPEG containers.
 
 ## Container vs Codec
 
