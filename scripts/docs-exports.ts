@@ -136,6 +136,26 @@ function resolveSpecifier(
   return candidates.find((candidate) => existsSync(candidate));
 }
 
+/**
+ * Resolve a relative export edge. Bare specifiers are external (kind unknown);
+ * a missing relative target means the declaration graph is incomplete, and
+ * continuing would silently under-report public exports.
+ */
+function resolveModule(
+  fromDir: string,
+  specifier: string,
+  importer: string,
+): string | undefined {
+  if (!specifier.startsWith(".")) return undefined;
+  const target = resolveSpecifier(fromDir, specifier);
+  if (target === undefined) {
+    throw new Error(
+      `Unresolved relative declaration "${specifier}" imported by ${importer}`,
+    );
+  }
+  return target;
+}
+
 const cache = new Map<string, Map<string, ExportKind>>();
 
 /** Exports of one d.ts module, with re-exports followed and stars merged. */
@@ -157,7 +177,7 @@ function moduleExports(
     exports.set(exported, resolveExport(file, info, local, from, next));
   }
   for (const specifier of info.stars) {
-    const target = resolveSpecifier(dirname(file), specifier);
+    const target = resolveModule(dirname(file), specifier, file);
     if (target === undefined) continue;
     for (const [name, kind] of moduleExports(target, next)) {
       if (!exports.has(name)) exports.set(name, kind);
@@ -176,14 +196,14 @@ function resolveExport(
 ): ExportKind {
   const dir = dirname(file);
   if (from !== undefined) {
-    const target = resolveSpecifier(dir, from);
+    const target = resolveModule(dir, from, file);
     return target === undefined
       ? "unknown"
       : (moduleExports(target, visiting).get(local) ?? "unknown");
   }
   const imported = info.imported.get(local);
   if (imported !== undefined) {
-    const target = resolveSpecifier(dir, imported.from);
+    const target = resolveModule(dir, imported.from, file);
     return target === undefined
       ? "unknown"
       : (moduleExports(target, visiting).get(imported.name) ?? "unknown");
@@ -222,9 +242,11 @@ function emitDeclarations(): {
     { cwd: REPO, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
   const diagnostics =
-    result.status === 0
+    result.error === undefined && result.status === 0
       ? ""
-      : `${result.error?.message ?? ""}${result.stdout ?? ""}${result.stderr ?? ""}`;
+      : `${result.error?.message ?? ""}exit ${result.status ?? "none"}` +
+        `${result.signal === null ? "" : ` (${result.signal})`}` +
+        `\n${result.stdout ?? ""}${result.stderr ?? ""}`;
   return { outDir, diagnostics };
 }
 
