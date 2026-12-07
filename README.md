@@ -467,6 +467,25 @@ OpusHead output gain in decibels (RFC 7845). Players apply this unconditionally;
 it is separate from, and stacks with, ReplayGain / R128 tags, and is almost
 always `0`.
 
+For MP3/ADTS AAC streams, `audioProperties().mpeg` carries the Xing/Info/VBRI
+header and, when present, the LAME extension (`MpegAudioProperties`,
+`LameExtension`):
+
+```typescript
+const props = file.audioProperties();
+console.log(props?.mpeg?.header); // "xing" | "info" | "vbri"
+console.log(props?.mpeg?.totalFrames, props?.mpeg?.totalBytes);
+console.log(props?.mpeg?.lame?.encoder); // e.g. "LAME3.100"
+console.log(props?.mpeg?.lame?.encoderDelay); // gapless delay, samples
+console.log(props?.mpeg?.lame?.encoderPadding); // gapless padding, samples
+console.log(props?.mpeg?.lame?.trackGainDb); // stream-level ReplayGain, if written
+```
+
+LAME's stream ReplayGain is separate from tag-level `REPLAYGAIN_*` properties
+(RVA2/TXXX/APE) and is not merged into them. `mpeg` is absent when the stream
+has no recognized header (for example, many CBR MP3s) and for every non-MPEG
+container.
+
 Container format vs Codec:
 
 - **Container format** – How audio data and metadata are packaged (e.g., MP4, OGG)

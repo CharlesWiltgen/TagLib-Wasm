@@ -20,11 +20,56 @@ Frame buildFrame(const char* magicAt0x24, bool withLame, unsigned char vbrMethod
     std::memset(f.data, 0, f.len);
     if (magicAt0x24) {
         std::memcpy(f.data + 0x24, magicAt0x24, 4);
+        // The LAME tag offset is derived from the Xing flags (taglib-8lg).
+        // Set all four so the tag stays at the historical 0x78 offset.
+        if (std::strcmp(magicAt0x24, "Xing") == 0 ||
+            std::strcmp(magicAt0x24, "Info") == 0) {
+            f.data[0x2B] = 0x0F;
+        }
     }
     if (withLame) {
         std::memcpy(f.data + 0x9C, "LAME", 4); // 0x24 + 0x78
         f.data[0xA5] = vbrMethodByte;          // 0x24 + 0x81
     }
+    return f;
+}
+
+// A real-world-shaped frame: flag-complete Xing header + LAME 3.100
+// extension. Values match tests/test-files/mp3/kiss-snippet.mp3.
+Frame buildFullLameFrame() {
+    Frame f{};
+    f.len = sizeof(f.data);
+    std::memset(f.data, 0, f.len);
+    const size_t m = 0x24; // MPEG-1 stereo side-info offset
+    std::memcpy(f.data + m, "Xing", 4);
+    const unsigned char flags[4] = {0, 0, 0, 0x0F};
+    std::memcpy(f.data + m + 4, flags, 4);
+    // frames = 0x000001F4, bytes = 0x00014B83
+    const unsigned char framesBytes[8] = {0, 0, 1, 0xF4, 0, 1, 0x4B, 0x83};
+    std::memcpy(f.data + m + 8, framesBytes, 8);
+    // TOC 100 bytes (zeros), then vbr scale = 0x00000035 (big-endian)
+    f.data[m + 0x77] = 0x35;
+    // LAME tag at magic+0x78.
+    const size_t l = m + 0x78;
+    std::memcpy(f.data + l, "LAME3.100", 9);
+    f.data[l + 0x09] = 0x04; // revision 0, VBR method 4
+    f.data[l + 0x0A] = 0xDD; // lowpass 22100 Hz
+    // peak = 0 (unknown)
+    f.data[l + 0x13] = 0x35; // encoding flags 3, ATH 5
+    f.data[l + 0x14] = 0x20; // bitrate 32
+    // delay 576, padding 599 packed as 0x240257.
+    f.data[l + 0x15] = 0x24;
+    f.data[l + 0x16] = 0x02;
+    f.data[l + 0x17] = 0x57;
+    f.data[l + 0x18] = 0x4D; // misc
+    // preset 500 = 0x01F4
+    f.data[l + 0x1A] = 0x01;
+    f.data[l + 0x1B] = 0xF4;
+    // music length 0x00014B83
+    const unsigned char length[4] = {0, 1, 0x4B, 0x83};
+    std::memcpy(f.data + l + 0x1C, length, 4);
+    f.data[l + 0x20] = 0xF6; f.data[l + 0x21] = 0xD4; // music CRC
+    f.data[l + 0x22] = 0xD0; f.data[l + 0x23] = 0xC7; // header CRC
     return f;
 }
 
@@ -153,6 +198,69 @@ int main() {
         auto info = parseLameInfo(f.data, f.len, 1, 0);
         check(info.valid && info.mode == BitrateMode::VBR,
               "MPEG-2 stereo Xing at 0x15 -> VBR");
+    }
+    {
+        auto f = buildFullLameFrame();
+        auto info = parseLameInfo(f.data, f.len, 0, 0);
+        check(info.valid, "full LAME frame valid");
+        check(info.header && std::strcmp(info.header, "xing") == 0,
+              "Xing header type");
+        check(info.hasTotalFrames && info.totalFrames == 0x1F4,
+              "Xing total frames");
+        check(info.hasTotalBytes && info.totalBytes == 0x14B83,
+              "Xing total bytes");
+        check(info.tocPresent, "Xing TOC present");
+        check(info.hasVbrScale && info.vbrScale == 0x35,
+              "Xing VBR scale");
+        check(info.lame.valid, "LAME extension parsed");
+        check(std::strcmp(info.lame.encoder, "LAME3.100") == 0,
+              "LAME encoder string");
+        check(info.lame.revision == 0 && info.lame.vbrMethod == 4,
+              "LAME revision + VBR method");
+        check(info.lame.lowpassHz == 22100, "LAME lowpass");
+        check(!info.lame.hasPeak, "LAME peak absent");
+        check(info.lame.encodingFlags == 3 && info.lame.athType == 5,
+              "LAME encoding flags + ATH");
+        check(info.lame.bitrateKbps == 32, "LAME bitrate");
+        check(info.lame.encoderDelay == 576 && info.lame.encoderPadding == 599,
+              "LAME delay + padding");
+        check(!info.lame.hasTrackGain && !info.lame.hasAlbumGain,
+              "LAME gains absent");
+        check(info.lame.preset == 500, "LAME preset");
+        check(info.lame.musicLength == 0x14B83, "LAME music length");
+        check(info.lame.musicCrc == 0xF6D4 && info.lame.headerCrc == 0xD0C7,
+              "LAME CRCs");
+    }
+    {
+        // taglib-8lg: only the frames flag is set, so the LAME tag starts at
+        // magic + 8 + 4 instead of magic + 0x78.
+        Frame f{};
+        f.len = sizeof(f.data);
+        std::memset(f.data, 0, f.len);
+        std::memcpy(f.data + 0x24, "Xing", 4);
+        f.data[0x2B] = 0x01; // flags: frames only
+        f.data[0x2C] = 0x00; f.data[0x2D] = 0x00;
+        f.data[0x2E] = 0x00; f.data[0x2F] = 0x01; // frames = 1
+        const size_t l = 0x30;
+        std::memcpy(f.data + l, "LAME3.100", 9);
+        f.data[l + 0x09] = 0x04;
+        f.data[l + 0x15] = 0x24;
+        f.data[l + 0x16] = 0x02;
+        f.data[l + 0x17] = 0x57;
+        auto info = parseLameInfo(f.data, f.len, 0, 0);
+        check(info.lame.valid &&
+                  std::strcmp(info.lame.encoder, "LAME3.100") == 0,
+              "dynamic LAME offset from Xing flags (taglib-8lg)");
+        check(info.lame.encoderDelay == 576 && info.lame.encoderPadding == 599,
+              "dynamic-offset delay + padding");
+        check(info.hasTotalFrames && info.totalFrames == 1,
+              "dynamic-offset frame count");
+    }
+    {
+        auto f = buildFrame("Xing", false, 0);
+        auto info = parseLameInfo(f.data, f.len, 0, 0);
+        check(info.valid && !info.lame.valid,
+              "Xing without LAME has no extension");
     }
     {
         // modeString sanity

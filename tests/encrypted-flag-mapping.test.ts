@@ -48,6 +48,7 @@ function embindMapping(
     mpegVersion: () => 0,
     formatVersion: () => 0,
     bitrateMode: () => "",
+    mpeg: () => undefined,
     lengthInSeconds: () => 1,
     lengthInMilliseconds: () => 1000,
     bitrate: () => 128,

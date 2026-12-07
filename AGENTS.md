@@ -218,6 +218,9 @@ props.containerFormat;
 props.isLossless;
 props.bitsPerSample;
 props.bitrateMode; // "CBR" | "VBR" | "ABR" | undefined (MP3 only)
+props.mpeg?.header; // "xing" | "info" | "vbri" (MP3/AAC; undefined without a header)
+props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains, CRCs
+// LAME stream ReplayGain is separate from tag-level REPLAYGAIN_* properties.
 
 // Save
 audioFile.save(); // Returns boolean

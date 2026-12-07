@@ -38,6 +38,8 @@ export interface AudioProperties {
     readonly formatVersion?: number;
     readonly isEncrypted?: boolean;
     readonly isLossless: boolean;
+    // Warning: (ae-forgotten-export) The symbol "MpegAudioProperties" needs to be exported by the entry point simple.d.ts
+    readonly mpeg?: MpegAudioProperties;
     readonly mpegLayer?: number;
     readonly mpegVersion?: number;
     readonly outputGainDb?: number;

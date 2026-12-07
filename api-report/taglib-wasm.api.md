@@ -184,6 +184,7 @@ export interface AudioProperties {
     readonly formatVersion?: number;
     readonly isEncrypted?: boolean;
     readonly isLossless: boolean;
+    readonly mpeg?: MpegAudioProperties;
     readonly mpegLayer?: number;
     readonly mpegVersion?: number;
     readonly outputGainDb?: number;
@@ -673,6 +674,32 @@ export function isValidAudioFile(file: AudioFileInput): Promise<boolean>;
 export function isValidProperty(key: string): key is PropertyKey_2;
 
 // @public
+export interface LameExtension {
+    readonly albumGainDb?: number;
+    readonly athType: number;
+    readonly bitrateKbps: number;
+    readonly encoder: string;
+    readonly encoderDelay: number;
+    readonly encoderPadding: number;
+    readonly encodingFlags: number;
+    readonly headerCrc: number;
+    readonly lowpassHz: number;
+    readonly mp3Gain: number;
+    readonly musicCrc: number;
+    readonly musicLength: number;
+    readonly noiseShaping: number;
+    readonly peak?: number;
+    readonly preset: number;
+    readonly revision: number;
+    readonly sourceSampleFrequency: number;
+    readonly stereoMode: number;
+    readonly surroundInfo: number;
+    readonly trackGainDb?: number;
+    readonly unwiseSettingUsed: boolean;
+    readonly vbrMethod: number;
+}
+
+// @public
 export function loadPictureFromFile(imagePath: string, type?: PictureType, options?: {
     mimeType?: string;
     description?: string;
@@ -736,6 +763,16 @@ export interface MP4FreeformItem {
 
 // @public
 export type MP4FreeformType = "implicit" | "utf8" | "utf16" | "jpeg" | "png" | "integer" | "bmp" | "undefined" | "other";
+
+// @public
+export interface MpegAudioProperties {
+    readonly header: "xing" | "info" | "vbri";
+    readonly lame?: LameExtension;
+    readonly tocPresent: boolean;
+    readonly totalBytes?: number;
+    readonly totalFrames?: number;
+    readonly vbrScale?: number;
+}
 
 // @public
 export interface MutableTag {

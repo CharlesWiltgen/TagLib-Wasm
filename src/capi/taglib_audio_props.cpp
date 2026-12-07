@@ -69,6 +69,7 @@ ExtendedAudioInfo get_extended_audio_info(
                     reinterpret_cast<const unsigned char*>(frameBytes.data()),
                     static_cast<size_t>(frameBytes.size()),
                     rawVersion, rawChannelMode);
+                info.mpegInfo = lame;
                 if (lame.valid && lame.mode != taglib_wasm::BitrateMode::Unknown) {
                     info.bitrateMode = taglib_wasm::modeString(lame.mode);
                 }
@@ -366,6 +367,105 @@ ExtendedAudioInfo get_extended_audio_info(
     return info;
 }
 
+static uint32_t count_lame_fields(const taglib_wasm::LameExtension& lame) {
+    uint32_t count = 19; // core fields, all always written
+    if (lame.hasPeak) count++;
+    if (lame.hasTrackGain) count++;
+    if (lame.hasAlbumGain) count++;
+    return count;
+}
+
+static void encode_lame(mpack_writer_t* writer,
+                        const taglib_wasm::LameExtension& lame) {
+    mpack_start_map(writer, count_lame_fields(lame));
+    mpack_write_cstr(writer, "encoder");
+    mpack_write_cstr(writer, lame.encoder);
+    mpack_write_cstr(writer, "revision");
+    mpack_write_uint(writer, lame.revision);
+    mpack_write_cstr(writer, "vbrMethod");
+    mpack_write_uint(writer, lame.vbrMethod);
+    mpack_write_cstr(writer, "lowpassHz");
+    mpack_write_uint(writer, lame.lowpassHz);
+    if (lame.hasPeak) {
+        mpack_write_cstr(writer, "peak");
+        mpack_write_double(writer, lame.peak);
+    }
+    if (lame.hasTrackGain) {
+        mpack_write_cstr(writer, "trackGainDb");
+        mpack_write_double(writer, lame.trackGainDb);
+    }
+    if (lame.hasAlbumGain) {
+        mpack_write_cstr(writer, "albumGainDb");
+        mpack_write_double(writer, lame.albumGainDb);
+    }
+    mpack_write_cstr(writer, "encodingFlags");
+    mpack_write_uint(writer, lame.encodingFlags);
+    mpack_write_cstr(writer, "athType");
+    mpack_write_uint(writer, lame.athType);
+    mpack_write_cstr(writer, "bitrateKbps");
+    mpack_write_uint(writer, lame.bitrateKbps);
+    mpack_write_cstr(writer, "encoderDelay");
+    mpack_write_uint(writer, lame.encoderDelay);
+    mpack_write_cstr(writer, "encoderPadding");
+    mpack_write_uint(writer, lame.encoderPadding);
+    mpack_write_cstr(writer, "sourceSampleFrequency");
+    mpack_write_uint(writer, lame.sourceSampleFrequency);
+    mpack_write_cstr(writer, "unwiseSettingUsed");
+    mpack_write_bool(writer, lame.unwiseSettingUsed);
+    mpack_write_cstr(writer, "stereoMode");
+    mpack_write_uint(writer, lame.stereoMode);
+    mpack_write_cstr(writer, "noiseShaping");
+    mpack_write_uint(writer, lame.noiseShaping);
+    mpack_write_cstr(writer, "mp3Gain");
+    mpack_write_int(writer, lame.mp3Gain);
+    mpack_write_cstr(writer, "surroundInfo");
+    mpack_write_uint(writer, lame.surroundInfo);
+    mpack_write_cstr(writer, "preset");
+    mpack_write_uint(writer, lame.preset);
+    mpack_write_cstr(writer, "musicLength");
+    mpack_write_uint(writer, lame.musicLength);
+    mpack_write_cstr(writer, "musicCrc");
+    mpack_write_uint(writer, lame.musicCrc);
+    mpack_write_cstr(writer, "headerCrc");
+    mpack_write_uint(writer, lame.headerCrc);
+    mpack_finish_map(writer);
+}
+
+static uint32_t count_mpeg_fields(const taglib_wasm::LameInfo& mpeg) {
+    uint32_t count = 2; // header, tocPresent
+    if (mpeg.hasTotalFrames) count++;
+    if (mpeg.hasTotalBytes) count++;
+    if (mpeg.hasVbrScale) count++;
+    if (mpeg.lame.valid) count++;
+    return count;
+}
+
+static void encode_mpeg(mpack_writer_t* writer,
+                        const taglib_wasm::LameInfo& mpeg) {
+    mpack_start_map(writer, count_mpeg_fields(mpeg));
+    mpack_write_cstr(writer, "header");
+    mpack_write_cstr(writer, mpeg.header ? mpeg.header : "unknown");
+    if (mpeg.hasTotalFrames) {
+        mpack_write_cstr(writer, "totalFrames");
+        mpack_write_uint(writer, mpeg.totalFrames);
+    }
+    if (mpeg.hasTotalBytes) {
+        mpack_write_cstr(writer, "totalBytes");
+        mpack_write_uint(writer, mpeg.totalBytes);
+    }
+    mpack_write_cstr(writer, "tocPresent");
+    mpack_write_bool(writer, mpeg.tocPresent);
+    if (mpeg.hasVbrScale) {
+        mpack_write_cstr(writer, "vbrScale");
+        mpack_write_uint(writer, mpeg.vbrScale);
+    }
+    if (mpeg.lame.valid) {
+        mpack_write_cstr(writer, "lame");
+        encode_lame(writer, mpeg.lame);
+    }
+    mpack_finish_map(writer);
+}
+
 uint32_t count_extended_audio_fields(const ExtendedAudioInfo& info) {
     uint32_t count = 0;
     if (info.bitsPerSample > 0) count++;
@@ -379,6 +479,7 @@ uint32_t count_extended_audio_fields(const ExtendedAudioInfo& info) {
     if (info.bitrateMode != nullptr) count++;
     if (info.outputGainValid) count++;
     if (!info.codecId.empty()) count++;
+    if (info.mpegInfo.valid) count++;
     return count;
 }
 
@@ -449,6 +550,12 @@ uint32_t encode_extended_audio(
         mpack_write_cstr(writer, "codecId");
         mpack_write_str(writer, info.codecId.c_str(),
                         static_cast<uint32_t>(info.codecId.size()));
+        written++;
+    }
+
+    if (info.mpegInfo.valid) {
+        mpack_write_cstr(writer, "mpeg");
+        encode_mpeg(writer, info.mpegInfo);
         written++;
     }
 

@@ -6,6 +6,7 @@
 #ifdef __cplusplus
 
 #include <string>
+#include "formats/taglib_lame.h"
 
 namespace TagLib {
   class File;
@@ -28,6 +29,8 @@ struct ExtendedAudioInfo {
     // Raw MP4 sample-entry four-CC (e.g. "mp4a", "alac", "ec-3", "fLaC").
     // Empty on every other container.
     std::string codecId;
+    // Xing/Info/VBRI + LAME extension (MPEG only; valid == false elsewhere).
+    taglib_wasm::LameInfo mpegInfo;
 };
 
 ExtendedAudioInfo get_extended_audio_info(TagLib::File* file,

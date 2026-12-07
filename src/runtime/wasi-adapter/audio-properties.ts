@@ -10,6 +10,7 @@ import type {
   AudioCodec,
   AudioProperties,
   ContainerFormat,
+  MpegAudioProperties,
 } from "../../types.ts";
 
 /**
@@ -101,6 +102,9 @@ export function getAudioProperties(
     ...(formatVersion > 0 ? { formatVersion } : {}),
     ...(d.outputGainDb !== undefined
       ? { outputGainDb: d.outputGainDb as number }
+      : {}),
+    ...(d.mpeg !== undefined && d.mpeg !== null
+      ? { mpeg: d.mpeg as MpegAudioProperties }
       : {}),
   };
 }

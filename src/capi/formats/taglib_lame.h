@@ -19,9 +19,51 @@ enum class BitrateMode {
     ABR,
 };
 
+// LAME extension ("LAME tag") fields, parsed from the 27-byte payload that
+// follows the 9-byte encoder version string.
+struct LameExtension {
+    bool valid = false;
+    char encoder[10] = {};
+    unsigned revision = 0;
+    unsigned vbrMethod = 0;
+    unsigned lowpassHz = 0;
+    bool hasPeak = false;
+    double peak = 0.0;
+    bool hasTrackGain = false;
+    double trackGainDb = 0.0;
+    bool hasAlbumGain = false;
+    double albumGainDb = 0.0;
+    unsigned encodingFlags = 0;
+    unsigned athType = 0;
+    unsigned bitrateKbps = 0;
+    unsigned encoderDelay = 0;
+    unsigned encoderPadding = 0;
+    unsigned sourceSampleFrequency = 0;
+    bool unwiseSettingUsed = false;
+    unsigned stereoMode = 0;
+    unsigned noiseShaping = 0;
+    int mp3Gain = 0;
+    unsigned surroundInfo = 0;
+    unsigned preset = 0;
+    unsigned musicLength = 0;
+    unsigned musicCrc = 0;
+    unsigned headerCrc = 0;
+};
+
+// A recognized Xing/Info/VBRI header plus, when present, the LAME extension.
 struct LameInfo {
     BitrateMode mode = BitrateMode::Unknown;
     bool valid = false;
+    // "xing", "info", or "vbri"; nullptr when no recognized magic.
+    const char* header = nullptr;
+    bool hasTotalFrames = false;
+    unsigned totalFrames = 0;
+    bool hasTotalBytes = false;
+    unsigned totalBytes = 0;
+    bool tocPresent = false;
+    bool hasVbrScale = false;
+    unsigned vbrScale = 0;
+    LameExtension lame;
 };
 
 // Parses Xing/Info/VBRI + LAME extension from the bytes of the first MPEG frame.

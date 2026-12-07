@@ -14,6 +14,7 @@ import type {
   AudioProperties,
   BitrateMode,
   ContainerFormat,
+  MpegAudioProperties,
 } from "../types.ts";
 
 /** @internal Type guard for `BitrateMode` strings emitted by the Embind layer. */
@@ -56,6 +57,7 @@ interface EmbindAudioPropertiesWrapper {
   isEncrypted(): boolean;
   formatVersion(): number;
   bitrateMode(): string;
+  mpeg(): MpegAudioProperties | undefined;
   outputGainDb(): number;
 }
 
@@ -233,6 +235,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       const mpegVersion = pw.mpegVersion();
       const formatVersion = pw.formatVersion();
       const bitrateMode = pw.bitrateMode();
+      const mpeg = pw.mpeg();
       // isEncrypted: true is reported only for formats whose properties carry
       // the flag, so pass it through whatever the container; MP4/ASF always
       // report it, defaulting to false. The WASI adapter evaluates the same
@@ -257,6 +260,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           : {}),
         ...(formatVersion > 0 ? { formatVersion } : {}),
         ...(isValidBitrateMode(bitrateMode) ? { bitrateMode } : {}),
+        ...(mpeg !== undefined ? { mpeg } : {}),
         // OpusHead gain exists only in an Ogg Opus stream. Gating on codec
         // alone fabricated outputGainDb: 0 for MP4 tracks once the MP4 codec
         // enum was mapped (the WASI side never emitted it there) — taglib-kswf.

@@ -435,6 +435,75 @@ public:
         return "";
     }
 
+    // Xing/Info/VBRI header + LAME extension, or undefined for non-MPEG.
+    val mpeg() const {
+        if (!props || !file) return val::undefined();
+        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(file);
+        auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props);
+        if (!mpegFile || !mpegProps) return val::undefined();
+
+        long firstFrame = mpegFile->firstFrameOffset();
+        if (firstFrame < 0) return val::undefined();
+        mpegFile->seek(firstFrame);
+        TagLib::ByteVector frameBytes =
+            mpegFile->readBlock(taglib_wasm::kRequiredFirstFrameBytes);
+        auto info = taglib_wasm::parseLameInfo(
+            reinterpret_cast<const unsigned char*>(frameBytes.data()),
+            static_cast<size_t>(frameBytes.size()),
+            static_cast<int>(mpegProps->version()),
+            static_cast<int>(mpegProps->channelMode()));
+        if (!info.valid) return val::undefined();
+
+        val obj = val::object();
+        obj.set("header", std::string(info.header ? info.header : "unknown"));
+        if (info.hasTotalFrames)
+            obj.set("totalFrames", static_cast<unsigned>(info.totalFrames));
+        if (info.hasTotalBytes)
+            obj.set("totalBytes", static_cast<unsigned>(info.totalBytes));
+        obj.set("tocPresent", info.tocPresent);
+        if (info.hasVbrScale)
+            obj.set("vbrScale", static_cast<unsigned>(info.vbrScale));
+
+        if (info.lame.valid) {
+            val lame = val::object();
+            lame.set("encoder", std::string(info.lame.encoder));
+            lame.set("revision", static_cast<unsigned>(info.lame.revision));
+            lame.set("vbrMethod", static_cast<unsigned>(info.lame.vbrMethod));
+            lame.set("lowpassHz", static_cast<unsigned>(info.lame.lowpassHz));
+            if (info.lame.hasPeak) lame.set("peak", info.lame.peak);
+            if (info.lame.hasTrackGain)
+                lame.set("trackGainDb", info.lame.trackGainDb);
+            if (info.lame.hasAlbumGain)
+                lame.set("albumGainDb", info.lame.albumGainDb);
+            lame.set("encodingFlags",
+                     static_cast<unsigned>(info.lame.encodingFlags));
+            lame.set("athType", static_cast<unsigned>(info.lame.athType));
+            lame.set("bitrateKbps",
+                     static_cast<unsigned>(info.lame.bitrateKbps));
+            lame.set("encoderDelay",
+                     static_cast<unsigned>(info.lame.encoderDelay));
+            lame.set("encoderPadding",
+                     static_cast<unsigned>(info.lame.encoderPadding));
+            lame.set("sourceSampleFrequency",
+                     static_cast<unsigned>(info.lame.sourceSampleFrequency));
+            lame.set("unwiseSettingUsed", info.lame.unwiseSettingUsed);
+            lame.set("stereoMode",
+                     static_cast<unsigned>(info.lame.stereoMode));
+            lame.set("noiseShaping",
+                     static_cast<unsigned>(info.lame.noiseShaping));
+            lame.set("mp3Gain", info.lame.mp3Gain);
+            lame.set("surroundInfo",
+                     static_cast<unsigned>(info.lame.surroundInfo));
+            lame.set("preset", static_cast<unsigned>(info.lame.preset));
+            lame.set("musicLength",
+                     static_cast<unsigned>(info.lame.musicLength));
+            lame.set("musicCrc", static_cast<unsigned>(info.lame.musicCrc));
+            lame.set("headerCrc", static_cast<unsigned>(info.lame.headerCrc));
+            obj.set("lame", lame);
+        }
+        return obj;
+    }
+
     bool isEncrypted() const {
         if (!props) return false;
         if (auto* mp4Props = dynamic_cast<TagLib::MP4::Properties*>(props)) {
@@ -2260,6 +2329,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("mpegVersion", &AudioPropertiesWrapper::mpegVersion)
         .function("mpegLayer", &AudioPropertiesWrapper::mpegLayer)
         .function("bitrateMode", &AudioPropertiesWrapper::bitrateMode)
+        .function("mpeg", &AudioPropertiesWrapper::mpeg)
         .function("isEncrypted", &AudioPropertiesWrapper::isEncrypted)
         .function("formatVersion", &AudioPropertiesWrapper::formatVersion)
         .function("outputGainDb", &AudioPropertiesWrapper::outputGainDb);

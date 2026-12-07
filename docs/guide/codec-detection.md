@@ -41,6 +41,32 @@ The field is `undefined` for non-MP3 formats and for headerless MP3 files where
 the mode cannot be determined. Lossless formats (FLAC, WAV, AIFF, ALAC) are not
 reported as VBR/CBR — use `isLossless` instead.
 
+## Stream Headers and the LAME Extension (MP3/AAC)
+
+`audioProperties().mpeg` exposes the first frame's Xing/Info/VBRI header and,
+when present, the LAME extension:
+
+```typescript
+const props = file.audioProperties();
+props?.mpeg?.header; // "xing" | "info" | "vbri"
+props?.mpeg?.totalFrames;
+props?.mpeg?.totalBytes;
+props?.mpeg?.tocPresent;
+props?.mpeg?.vbrScale;
+props?.mpeg?.lame?.encoder; // "LAME3.100"
+props?.mpeg?.lame?.lowpassHz;
+props?.mpeg?.lame?.encoderDelay; // gapless delay, samples
+props?.mpeg?.lame?.encoderPadding; // gapless padding, samples
+props?.mpeg?.lame?.trackGainDb; // stream-level ReplayGain, if written
+props?.mpeg?.lame?.albumGainDb;
+```
+
+The public types are `MpegAudioProperties` and `LameExtension`. LAME's
+stream-embedded ReplayGain is independent of tag-level `REPLAYGAIN_*`
+properties (RVA2/TXXX/APE); the tag values remain authoritative for taggers,
+while `mpeg.lame` reports what the encoder wrote. `mpeg` is absent for streams
+without a recognized header and for non-MPEG containers.
+
 ## Container vs Codec
 
 Understanding the difference between container formats and codecs is important:

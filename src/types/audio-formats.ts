@@ -160,6 +160,77 @@ export type AudioCodec =
 export type BitrateMode = "CBR" | "VBR" | "ABR";
 
 /**
+ * LAME extension ("LAME tag") written into the first MPEG frame. Values are
+ * stream metadata, independent of tag-level ReplayGain properties.
+ */
+export interface LameExtension {
+  /** Encoder version string, e.g. `"LAME3.100"`. */
+  readonly encoder: string;
+  /** LAME tag revision (0 for the documented layout). */
+  readonly revision: number;
+  /** VBR method byte (1/8 CBR, 2/9 ABR, 3-6 VBR, 0 unknown). */
+  readonly vbrMethod: number;
+  /** Lowpass filter frequency in Hz (0 when unknown). */
+  readonly lowpassHz: number;
+  /** Peak signal amplitude (1.0 = full scale); absent when the encoder wrote 0. */
+  readonly peak?: number;
+  /** Track ReplayGain adjustment in dB; absent unless the encoder wrote one. */
+  readonly trackGainDb?: number;
+  /** Album ReplayGain adjustment in dB; absent unless the encoder wrote one. */
+  readonly albumGainDb?: number;
+  /** Encoder flags (4 bits). */
+  readonly encodingFlags: number;
+  /** ATH type (4 bits). */
+  readonly athType: number;
+  /** Bitrate: minimum for VBR, target for CBR/ABR (kb/s). */
+  readonly bitrateKbps: number;
+  /** Encoder delay in samples (gapless playback). */
+  readonly encoderDelay: number;
+  /** Encoder padding in samples (gapless playback). */
+  readonly encoderPadding: number;
+  /** Source sample-frequency enum (2 bits). */
+  readonly sourceSampleFrequency: number;
+  /** Whether the encoder marked the settings as unwise. */
+  readonly unwiseSettingUsed: boolean;
+  /** Stereo mode (3 bits). */
+  readonly stereoMode: number;
+  /** Noise-shaping (2 bits). */
+  readonly noiseShaping: number;
+  /** Applied MP3 gain, -127..127 (factor `2 ** (mp3Gain / 4)`). */
+  readonly mp3Gain: number;
+  /** Surround info (3 bits). */
+  readonly surroundInfo: number;
+  /** LAME preset number (11 bits). */
+  readonly preset: number;
+  /** Music length in bytes, excluding ID3 tags. */
+  readonly musicLength: number;
+  /** CRC16 of the music data. */
+  readonly musicCrc: number;
+  /** CRC16 of the LAME header. */
+  readonly headerCrc: number;
+}
+
+/**
+ * MPEG stream header information (MP3/ADTS only): the Xing/Info/VBRI header
+ * and, when present, the LAME extension. Absent for files without a recognized
+ * header and for every non-MPEG container.
+ */
+export interface MpegAudioProperties {
+  /** Which VBR header the encoder wrote. */
+  readonly header: "xing" | "info" | "vbri";
+  /** Total MPEG frames, when the header carries the frame count. */
+  readonly totalFrames?: number;
+  /** Total stream bytes, when the header carries the byte count. */
+  readonly totalBytes?: number;
+  /** Whether the header carries the 100-entry seek TOC. */
+  readonly tocPresent: boolean;
+  /** VBR quality scale (0-100), when present. */
+  readonly vbrScale?: number;
+  /** The LAME extension, when the first frame carries one. */
+  readonly lame?: LameExtension;
+}
+
+/**
  * Audio properties containing technical information about the file.
  * All properties are read-only and represent the actual audio stream data.
  *
@@ -214,6 +285,12 @@ export interface AudioProperties {
   readonly formatVersion?: number;
   /** Bitrate mode (MP3 only — undefined for formats where it is not meaningful or detectable) */
   readonly bitrateMode?: BitrateMode;
+  /**
+   * Xing/Info/VBRI header and LAME extension (MPEG streams only). This is
+   * stream-level data written by the encoder; tag-level ReplayGain
+   * (`REPLAYGAIN_*` properties / RVA2) is separate and is not merged here.
+   */
+  readonly mpeg?: MpegAudioProperties;
   /**
    * OpusHead output gain in decibels (Opus only, RFC 7845 §5.1). Players apply
    * this unconditionally; it is independent of, and stacks with, ReplayGain /
