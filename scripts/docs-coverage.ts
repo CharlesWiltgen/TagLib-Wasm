@@ -14,7 +14,7 @@
  */
 
 import { readdir, readFile, stat } from "node:fs/promises";
-import ts from "typescript";
+import { collectPublicExports } from "./docs-exports.ts";
 
 const ENTRY_POINTS = [
   "src/index.ts",
@@ -62,48 +62,11 @@ function category(kind: string): string {
 
 /** Map of public export name -> report category, across all entry points. */
 function publicExports(): Map<string, string> {
-  const program = ts.createProgram({
-    rootNames: ENTRY_POINTS.map((p) => ts.sys.resolvePath(p)),
-    options: {
-      target: ts.ScriptTarget.ESNext,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      allowImportingTsExtensions: true,
-      noEmit: true,
-      skipLibCheck: true,
-    },
-  });
-  const checker = program.getTypeChecker();
   const exports = new Map<string, string>();
-  for (const entry of ENTRY_POINTS) {
-    const sf = program.getSourceFile(ts.sys.resolvePath(entry));
-    if (!sf) continue;
-    const moduleSymbol = checker.getSymbolAtLocation(sf);
-    if (!moduleSymbol) continue;
-    for (const sym of checker.getExportsOfModule(moduleSymbol)) {
-      const name = sym.getName();
-      if (exports.has(name)) continue;
-      exports.set(name, category(tsSymbolKind(sym, checker)));
-    }
+  for (const [name, kind] of collectPublicExports(ENTRY_POINTS)) {
+    exports.set(name, category(kind));
   }
   return exports;
-}
-
-/** Classify an exported symbol into the same kind keywords deno doc used. */
-function tsSymbolKind(sym: ts.Symbol, checker: ts.TypeChecker): string {
-  const decl =
-    sym.flags & ts.SymbolFlags.Alias
-      ? checker.getAliasedSymbol(sym).getDeclarations()?.[0]
-      : sym.getDeclarations()?.[0];
-  if (!decl) return "unknown";
-  if (ts.isFunctionDeclaration(decl)) return "function";
-  if (ts.isClassDeclaration(decl)) return "class";
-  if (ts.isInterfaceDeclaration(decl)) return "interface";
-  if (ts.isTypeAliasDeclaration(decl)) return "type";
-  if (ts.isEnumDeclaration(decl)) return "enum";
-  if (ts.isModuleDeclaration(decl)) return "namespace";
-  if (ts.isVariableDeclaration(decl)) return "const";
-  return "unknown";
 }
 
 async function collectDocText(path: string, sink: string[]): Promise<void> {
