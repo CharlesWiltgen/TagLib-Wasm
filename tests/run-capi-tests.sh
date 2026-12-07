@@ -42,7 +42,7 @@ $COMPILER \
     "$SRC_DIR/formats/taglib_lame.cpp" \
     -I"$SRC_DIR" \
     -I"$SRC_DIR/formats" \
-    -std=c++17 \
+    -std=c++20 \
     -O2 \
     -Wall \
     -Wextra \
