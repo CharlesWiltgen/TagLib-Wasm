@@ -1101,5 +1101,5 @@ jobs:
           FLAGS="--latest"
           case "$VERSION" in *-*) FLAGS="--prerelease" ;; esac
 
-          gh release create "$TAG" --title "Release ${TAG}" --notes-file "$NOTES" "$FLAGS"
+          gh release create "$TAG" --title "TagLib-Wasm ${TAG}" --notes-file "$NOTES" "$FLAGS"
           echo "Published GitHub release ${TAG} with the dispatched notes"
