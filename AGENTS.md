@@ -857,11 +857,13 @@ written against one silently misbehaves on the other.
   writes only through the tag. On files carrying two tag types, a double-write
   through a `TagUnion` can reach tags the other backend never touches.
 - **Write-time directives riding the tag snapshot.** WASI has no side channel,
-  so control flags travel as `_`-prefixed pseudo-tags: `_mp4ChapterStyle`
-  (`file-handle.ts:458` → `taglib_chapters.cpp:254`) and `_stripId3`
-  (`file-handle.ts:506-519` → `taglib_id3_strip.cpp:66`). They are filtered
-  from real tag data by allowlists (`src/msgpack/encoder.ts:24`,
-  `file-handle.ts:54`). Emscripten needs no equivalent.
+  so control flags travel as `_`-prefixed pseudo-tags. `_mp4ChapterStyle` is
+  assembled in `src/runtime/wasi-adapter/structured-fields.ts` and consumed by
+  `taglib_chapters.cpp` (`scan_chapters_map_entry`); `_stripId3` is assembled
+  in the same TS module and consumed by `taglib_id3_strip.cpp`
+  (`scan_id3_strip_entry`). They are filtered from real tag data by allowlists
+  (`src/msgpack/encoder.ts`, `src/runtime/wasi-adapter/tag-keys.ts`).
+  Emscripten needs no equivalent.
 - **Optimistic cache updates.** Because WASI cannot ask C++ mid-session, some
   writes update the cache to predict what C++ will do. When the prediction is
   wrong, the backends diverge until save/reopen.

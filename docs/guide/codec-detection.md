@@ -179,7 +179,9 @@ if (props) {
 - Container format detection uses TagLib's file type identification
 - Codec detection leverages TagLib's native properties classes
 - M4A files are identified as MP4 containers (ISOBMFF) since M4A is just a file extension convention
-- Bits per sample is only available for formats that support it (FLAC, WAV, AIFF, MP4)
+- Bits per sample is reported when the container exposes it: FLAC (including
+  FLAC-in-Ogg), WAV, AIFF, MP4, WavPack, TTA, ASF, and Matroska on both
+  backends; the WASI backend also reports it for APE, DSF, DSDIFF, and Shorten.
 - The two backends do not describe every format alike. On the Emscripten
   backend — browsers, Web Workers, and Cloudflare Workers — the sniffer only
   places the containers it recognizes, so nine of the formats the library reads
