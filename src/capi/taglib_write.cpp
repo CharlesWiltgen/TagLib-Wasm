@@ -161,42 +161,53 @@ static tl_error_code read_string_list(mpack_reader_t& reader,
                : TL_ERROR_PARSE_FAILED;
 }
 
+/*! Read a msgpack string scalar into \a value. */
+static tl_error_code read_string_scalar(mpack_reader_t& reader,
+                                        TagLib::String& value,
+                                        bool& has_value) {
+    const uint32_t vlen = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (!taglib_wasm::msgpack_has_remaining(&reader, vlen)) {
+        taglib_wasm::msgpack_flag_malformed(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+
+    if (vlen < 4096) {
+        std::array<char, 4096> vbuf{};
+        mpack_read_bytes(&reader, vbuf.data(), vlen);
+        mpack_done_str(&reader);
+        vbuf[vlen] = '\0';
+        if (vlen > 0) {
+            value = TagLib::String(std::string(vbuf.data(), vlen),
+                                   TagLib::String::UTF8);
+            has_value = true;
+        }
+    } else if (vlen <= MAX_STRING_VALUE_LEN) {
+        auto* heap = static_cast<char*>(malloc(vlen + 1));
+        if (!heap) return TL_ERROR_MEMORY_ALLOCATION;
+        mpack_read_bytes(&reader, heap, vlen);
+        mpack_done_str(&reader);
+        heap[vlen] = '\0';
+        value = TagLib::String(std::string(heap, vlen), TagLib::String::UTF8);
+        has_value = true;
+        free(heap);
+    } else {
+        return TL_ERROR_PARSE_FAILED;
+    }
+
+    return (mpack_reader_error(&reader) == mpack_ok)
+               ? TL_SUCCESS
+               : TL_ERROR_PARSE_FAILED;
+}
+
 /*! Read a string/number/bool scalar; \a has_value false means "do not write". */
 static tl_error_code read_scalar_value(mpack_reader_t& reader, mpack_tag_t tag,
                                        TagLib::String& value, bool& has_value) {
     has_value = false;
-
     if (tag.type == mpack_type_str) {
-        const uint32_t vlen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-        if (!taglib_wasm::msgpack_has_remaining(&reader, vlen)) {
-            taglib_wasm::msgpack_flag_malformed(&reader);
-            return TL_ERROR_PARSE_FAILED;
-        }
-        if (vlen < 4096) {
-            std::array<char, 4096> vbuf{};
-            mpack_read_bytes(&reader, vbuf.data(), vlen);
-            mpack_done_str(&reader);
-            vbuf[vlen] = '\0';
-            if (vlen > 0) {
-                value = TagLib::String(std::string(vbuf.data(), vlen),
-                                       TagLib::String::UTF8);
-                has_value = true;
-            }
-        } else if (vlen <= MAX_STRING_VALUE_LEN) {
-            auto* heap = static_cast<char*>(malloc(vlen + 1));
-            if (!heap) return TL_ERROR_MEMORY_ALLOCATION;
-            mpack_read_bytes(&reader, heap, vlen);
-            mpack_done_str(&reader);
-            heap[vlen] = '\0';
-            value = TagLib::String(std::string(heap, vlen),
-                                   TagLib::String::UTF8);
-            has_value = true;
-            free(heap);
-        } else {
-            return TL_ERROR_PARSE_FAILED;
-        }
-    } else if (tag.type == mpack_type_uint) {
+        return read_string_scalar(reader, value, has_value);
+    }
+    if (tag.type == mpack_type_uint) {
         const uint64_t num = mpack_expect_u64(&reader);
         if (num > 0 && num <= INT32_MAX) {
             value = TagLib::String::number(static_cast<int>(num));
@@ -212,7 +223,6 @@ static tl_error_code read_scalar_value(mpack_reader_t& reader, mpack_tag_t tag,
         value = TagLib::String(mpack_expect_bool(&reader) ? "1" : "0");
         has_value = true;
     }
-
     return (mpack_reader_error(&reader) == mpack_ok)
                ? TL_SUCCESS
                : TL_ERROR_PARSE_FAILED;

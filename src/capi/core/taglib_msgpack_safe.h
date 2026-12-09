@@ -30,6 +30,29 @@ inline void msgpack_flag_malformed(mpack_reader_t* reader) {
     mpack_reader_flag_error(reader, mpack_error_data);
 }
 
+/*! Skip a str/bin/ext payload after checking it exists. */
+inline bool discard_blob(mpack_reader_t* reader, uint32_t len,
+                         mpack_type_t type) {
+    if (!msgpack_has_remaining(reader, len)) {
+        msgpack_flag_malformed(reader);
+        return false;
+    }
+    mpack_skip_bytes(reader, len);
+    switch (type) {
+    case mpack_type_str: mpack_done_str(reader); break;
+    case mpack_type_bin: mpack_done_bin(reader); break;
+#if MPACK_EXTENSIONS
+    case mpack_type_ext: mpack_done_ext(reader); break;
+#endif
+    default: break;
+    }
+    return mpack_reader_error(reader) == mpack_ok;
+}
+
+inline bool discard_array(mpack_reader_t* reader, uint32_t count,
+                          unsigned depth);
+inline bool discard_map(mpack_reader_t* reader, uint32_t count, unsigned depth);
+
 /*!
  * Discard one value, with a depth limit. Returns false after flagging a
  * malformed reader when the value is nested deeper than kMaxMsgpackDepth or
@@ -46,57 +69,45 @@ inline bool discard_value(mpack_reader_t* reader, unsigned depth = 0) {
 
     switch (tag.type) {
     case mpack_type_str:
-        if (!msgpack_has_remaining(reader, tag.v.l)) {
-            msgpack_flag_malformed(reader);
-            return false;
-        }
-        mpack_skip_bytes(reader, tag.v.l);
-        mpack_done_str(reader);
-        break;
     case mpack_type_bin:
-        if (!msgpack_has_remaining(reader, tag.v.l)) {
-            msgpack_flag_malformed(reader);
-            return false;
-        }
-        mpack_skip_bytes(reader, tag.v.l);
-        mpack_done_bin(reader);
-        break;
 #if MPACK_EXTENSIONS
     case mpack_type_ext:
-        if (!msgpack_has_remaining(reader, tag.v.l)) {
-            msgpack_flag_malformed(reader);
-            return false;
-        }
-        mpack_skip_bytes(reader, tag.v.l);
-        mpack_done_ext(reader);
-        break;
 #endif
+        return discard_blob(reader, tag.v.l, tag.type);
     case mpack_type_array:
-        if (tag.v.n > mpack_reader_remaining(reader, nullptr)) {
-            msgpack_flag_malformed(reader);
-            return false;
-        }
-        for (uint32_t i = 0; i < tag.v.n; i++) {
-            if (!discard_value(reader, depth + 1)) return false;
-        }
-        mpack_done_array(reader);
-        break;
+        return discard_array(reader, tag.v.n, depth);
     case mpack_type_map:
-        // Every pair needs at least a key and a value byte.
-        if (tag.v.n > mpack_reader_remaining(reader, nullptr) / 2) {
-            msgpack_flag_malformed(reader);
-            return false;
-        }
-        for (uint32_t i = 0; i < tag.v.n; i++) {
-            if (!discard_value(reader, depth + 1)) return false;
-            if (!discard_value(reader, depth + 1)) return false;
-        }
-        mpack_done_map(reader);
-        break;
+        return discard_map(reader, tag.v.n, depth);
     default:
-        break;
+        return true;
     }
+}
 
+inline bool discard_array(mpack_reader_t* reader, uint32_t count,
+                          unsigned depth) {
+    if (count > mpack_reader_remaining(reader, nullptr)) {
+        msgpack_flag_malformed(reader);
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (!discard_value(reader, depth + 1)) return false;
+    }
+    mpack_done_array(reader);
+    return mpack_reader_error(reader) == mpack_ok;
+}
+
+inline bool discard_map(mpack_reader_t* reader, uint32_t count,
+                        unsigned depth) {
+    // Every pair needs at least a key and a value byte.
+    if (count > mpack_reader_remaining(reader, nullptr) / 2) {
+        msgpack_flag_malformed(reader);
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (!discard_value(reader, depth + 1)) return false;
+        if (!discard_value(reader, depth + 1)) return false;
+    }
+    mpack_done_map(reader);
     return mpack_reader_error(reader) == mpack_ok;
 }
 

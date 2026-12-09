@@ -273,8 +273,7 @@ static KeyRead read_map_key(mpack_reader_t* reader,
 }
 
 static void parse_rating_value(mpack_reader_t* reader, RatingEntry& entry) {
-    mpack_tag_t tag = mpack_peek_tag(reader);
-    switch (tag.type) {
+    switch (mpack_tag_t tag = mpack_peek_tag(reader); tag.type) {
     case mpack_type_double:
         entry.rating = mpack_expect_double(reader);
         break;
