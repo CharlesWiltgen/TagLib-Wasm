@@ -9,7 +9,6 @@
 #define TAGLIB_SHIM_H
 
 #include "core/taglib_core.h"
-#include "core/taglib_msgpack.h"
 
 #ifdef __cplusplus
 extern "C" {

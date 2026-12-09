@@ -26,7 +26,6 @@
 #include "taglib_mp4_advisory.h"
 #include "taglib_mp4_genre.h"
 #include "taglib_intpair.h"
-#include "core/taglib_msgpack.h"
 #include "core/taglib_core.h"
 
 #include <array>

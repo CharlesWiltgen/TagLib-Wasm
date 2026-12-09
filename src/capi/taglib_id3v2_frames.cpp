@@ -1,5 +1,6 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_shim.h"
+#include "core/taglib_msgpack_safe.h"
 #include "core/vector_stream.h"
 
 #include <tfile.h>
@@ -149,12 +150,21 @@ static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
     mpack_done_str(reader);
     frame_id[4] = '\0';
 
-    uint32_t body_count = mpack_expect_array(reader);
+    const uint32_t body_count = mpack_expect_array(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (body_count > mpack_reader_remaining(reader, nullptr)) {
+        taglib_wasm::msgpack_flag_malformed(reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
     std::vector<TagLib::ByteVector> bodies;
     bodies.reserve(body_count);
     for (uint32_t k = 0; k < body_count; k++) {
-        uint32_t blen = mpack_expect_bin(reader);
+        const uint32_t blen = mpack_expect_bin(reader);
         if (mpack_reader_error(reader) != mpack_ok) break;
+        if (!taglib_wasm::msgpack_has_remaining(reader, blen)) {
+            taglib_wasm::msgpack_flag_malformed(reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
         std::vector<char> body(blen);
         if (blen > 0) mpack_read_bytes(reader, body.data(), blen);
         mpack_done_bin(reader);
@@ -177,7 +187,7 @@ static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
 {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpack_tag_t tag = mpack_peek_tag(reader); tag.type != mpack_type_map) {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
         return TL_SUCCESS;
     }
 
@@ -221,7 +231,7 @@ tl_error_code apply_id3v2_frames_from_msgpack(
         key[klen] = '\0';
 
         if (std::strcmp(key.data(), "id3v2Frames") != 0) {
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
         found = true;

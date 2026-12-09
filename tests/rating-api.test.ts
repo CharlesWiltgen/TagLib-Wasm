@@ -202,4 +202,30 @@ describe("getRating/setRating cross-backend parity (taglib-86z)", () => {
       results.emscripten,
     );
   });
+
+  it("clamps non-finite and out-of-range ratings on both backends", async () => {
+    const cases = [
+      { input: Number.NaN, expected: 0 },
+      { input: Number.POSITIVE_INFINITY, expected: 1 },
+      { input: Number.NEGATIVE_INFINITY, expected: 0 },
+      { input: 1e9, expected: 1 },
+      { input: -1, expected: 0 },
+    ] as const;
+
+    for (const backend of ["wasi", "emscripten"] as const) {
+      for (const { input, expected } of cases) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(
+          new Uint8Array(await readFile(TEST_FILES.mp3)),
+        );
+        file.setRating(input);
+        file.save();
+        expect(
+          file.getRating(),
+          `${backend}: setRating(${String(input)}) must clamp to ${expected}`,
+        ).toStrictEqual(expected);
+        file.dispose();
+      }
+    }
+  });
 });

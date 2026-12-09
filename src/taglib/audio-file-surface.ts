@@ -35,6 +35,13 @@ import { UnsupportedFormatError } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
 
+/** Normalize to the documented 0..1 scale; NaN maps to unrated. */
+function sanitizeRatingValue(value: number): number {
+  if (Number.isNaN(value) || value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value;
+}
+
 function sortChapters<T extends { startTimeMs: number }>(
   list: readonly T[],
 ): T[] {
@@ -198,7 +205,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   setRatings(ratings: Rating[]): void {
     this.handle.setRatings(
       ratings.map((r) => ({
-        rating: r.rating,
+        rating: sanitizeRatingValue(r.rating),
         email: r.email ?? "",
         counter: r.counter ?? 0,
       })),

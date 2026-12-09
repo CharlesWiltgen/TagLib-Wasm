@@ -27,7 +27,7 @@
 #include "taglib_mp4_advisory.h"
 #include "taglib_mp4_genre.h"
 #include "taglib_intpair.h"
-#include "core/taglib_msgpack.h"
+#include "core/taglib_msgpack_safe.h"
 #include "core/taglib_core.h"
 
 #include <fileref.h>
@@ -128,6 +128,10 @@ static tl_error_code read_string_list(mpack_reader_t& reader,
     for (uint32_t j = 0; j < arr_count; j++) {
         const uint32_t slen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+        if (!taglib_wasm::msgpack_has_remaining(&reader, slen)) {
+            taglib_wasm::msgpack_flag_malformed(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
 
         if (slen < 4096) {
             std::array<char, 4096> sbuf{};
@@ -165,6 +169,10 @@ static tl_error_code read_scalar_value(mpack_reader_t& reader, mpack_tag_t tag,
     if (tag.type == mpack_type_str) {
         const uint32_t vlen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+        if (!taglib_wasm::msgpack_has_remaining(&reader, vlen)) {
+            taglib_wasm::msgpack_flag_malformed(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
         if (vlen < 4096) {
             std::array<char, 4096> vbuf{};
             mpack_read_bytes(&reader, vbuf.data(), vlen);
@@ -224,7 +232,7 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
 
     if (should_skip(key.data())) {
-        mpack_discard(&reader);
+        taglib_wasm::discard_value(&reader);
         return TL_SUCCESS;
     }
 
@@ -262,7 +270,7 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
 
     if (tag.type != mpack_type_str && tag.type != mpack_type_uint &&
         tag.type != mpack_type_int && tag.type != mpack_type_bool) {
-        mpack_discard(&reader);
+        taglib_wasm::discard_value(&reader);
         return TL_SUCCESS;
     }
 
@@ -441,7 +449,7 @@ static bool read_mp4_key_list_entry(mpack_reader_t& reader, const char* want,
         mpack_skip_bytes(&reader, klen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return false;
-        mpack_discard(&reader);
+        taglib_wasm::discard_value(&reader);
         return true;
     }
     mpack_read_bytes(&reader, key.data(), klen);
@@ -450,7 +458,7 @@ static bool read_mp4_key_list_entry(mpack_reader_t& reader, const char* want,
     key[klen] = '\0';
 
     if (strcmp(key.data(), want) != 0) {
-        mpack_discard(&reader);
+        taglib_wasm::discard_value(&reader);
         return true;
     }
 
@@ -530,7 +538,7 @@ static void read_mp4_item_entries(
             mpack_skip_bytes(&reader, nlen);
             mpack_done_str(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) return;
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
         mpack_read_bytes(&reader, name.data(), nlen);
@@ -540,6 +548,10 @@ static void read_mp4_item_entries(
 
         const uint32_t vlen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return;
+        if (!taglib_wasm::msgpack_has_remaining(&reader, vlen)) {
+            taglib_wasm::msgpack_flag_malformed(&reader);
+            return;
+        }
         std::string value;
         if (vlen < 4096) {
             std::array<char, 4096> buf{};
@@ -596,7 +608,7 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
         if (klen >= key.size()) {
             mpack_skip_bytes(&reader, klen);
             mpack_done_str(&reader);
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
         mpack_read_bytes(&reader, key.data(), klen);
@@ -607,7 +619,7 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
         }
         key[klen] = '\0';
         if (strcmp(key.data(), "_mp4ItemValues") != 0) {
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
         read_mp4_item_entries(reader, values);
@@ -626,6 +638,10 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
 static bool read_freeform_string(mpack_reader_t& reader, std::string& out) {
     const uint32_t n = mpack_expect_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return false;
+    if (!taglib_wasm::msgpack_has_remaining(&reader, n)) {
+        taglib_wasm::msgpack_flag_malformed(&reader);
+        return false;
+    }
     out.assign(n, '\0');
     if (n > 0) mpack_read_bytes(&reader, out.data(), n);
     mpack_done_str(&reader);
@@ -643,12 +659,16 @@ static bool read_freeform_field(mpack_reader_t& reader, const char* field,
     if (strcmp(field, "value") == 0) {
         const uint32_t n = mpack_expect_bin(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return false;
+        if (!taglib_wasm::msgpack_has_remaining(&reader, n)) {
+            taglib_wasm::msgpack_flag_malformed(&reader);
+            return false;
+        }
         entry.value.assign(n, '\0');
         if (n > 0) mpack_read_bytes(&reader, entry.value.data(), n);
         mpack_done_bin(&reader);
         return mpack_reader_error(&reader) == mpack_ok;
     }
-    mpack_discard(&reader);
+    taglib_wasm::discard_value(&reader);
     return mpack_reader_error(&reader) == mpack_ok;
 }
 
@@ -666,7 +686,7 @@ static bool read_freeform_entry(mpack_reader_t& reader,
             mpack_skip_bytes(&reader, flen);
             mpack_done_str(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) return false;
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
         mpack_read_bytes(&reader, field.data(), flen);
@@ -713,7 +733,7 @@ static bool scan_mp4_freeform_map(
             mpack_skip_bytes(&reader, klen);
             mpack_done_str(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) return false;
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
         mpack_read_bytes(&reader, key.data(), klen);
@@ -727,7 +747,7 @@ static bool scan_mp4_freeform_map(
             continue;
         }
         if (strcmp(key.data(), "_mp4Freeform") != 0) {
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
 
@@ -771,7 +791,7 @@ static void apply_id3_save_option(mpack_reader_t& reader, const char* key,
     if (const bool numeric =
             tag.type == mpack_type_uint || tag.type == mpack_type_int;
         !numeric || (!is_version && !is_mode)) {
-        mpack_discard(&reader);
+        taglib_wasm::discard_value(&reader);
         return;
     }
 
@@ -811,7 +831,7 @@ static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
         if (klen >= key.size()) {
             mpack_skip_bytes(&reader, klen);
             mpack_done_str(&reader);
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
         mpack_read_bytes(&reader, key.data(), klen);

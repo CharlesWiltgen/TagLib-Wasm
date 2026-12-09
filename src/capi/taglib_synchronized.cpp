@@ -8,6 +8,7 @@
  */
 
 #include "taglib_synchronized.h"
+#include "core/taglib_msgpack_safe.h"
 
 #include <tbytevector.h>
 #include <tfile.h>
@@ -151,6 +152,10 @@ struct EtcoEntry {
 bool read_string(mpack_reader_t* reader, std::string& out) {
     const uint32_t length = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return false;
+    if (!taglib_wasm::msgpack_has_remaining(reader, length)) {
+        taglib_wasm::msgpack_flag_malformed(reader);
+        return false;
+    }
     out.resize(length);
     if (length > 0) mpack_read_bytes(reader, out.data(), length);
     mpack_done_str(reader);
@@ -179,7 +184,7 @@ bool read_sylt_line(mpack_reader_t* reader, SyltLine& line) {
         else if (strcmp(key.data(), "text") == 0) {
             if (!read_string(reader, line.text)) return false;
         } else {
-            mpack_discard(reader);
+            taglib_wasm::discard_value(reader);
         }
     }
     mpack_done_map(reader);
@@ -214,7 +219,7 @@ bool read_sylt_field(mpack_reader_t* reader, SyltEntry& entry,
         return true;
     }
     if (strcmp(key, "lines") == 0) return read_sylt_lines(reader, entry.lines);
-    mpack_discard(reader);
+    taglib_wasm::discard_value(reader);
     return true;
 }
 
@@ -253,7 +258,7 @@ bool read_etco_event(mpack_reader_t* reader, EtcoEvent& event) {
         else if (strcmp(key.data(), "type") == 0)
             event.type = static_cast<unsigned int>(mpack_expect_u64(reader));
         else
-            mpack_discard(reader);
+            taglib_wasm::discard_value(reader);
     }
     mpack_done_map(reader);
     return mpack_reader_error(reader) == mpack_ok;
@@ -280,7 +285,7 @@ bool read_etco_field(mpack_reader_t* reader, EtcoEntry& entry,
     }
     if (strcmp(key, "events") == 0)
         return read_etco_events(reader, entry.events);
-    mpack_discard(reader);
+    taglib_wasm::discard_value(reader);
     return true;
 }
 
@@ -352,7 +357,7 @@ bool read_synchronized_etco(mpack_reader_t* reader, bool& etco_found,
                             bool& etco_clear, EtcoEntry& etco) {
     const auto type = mpack_peek_tag(reader).type;
     if (type == mpack_type_nil) {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
         etco_found = true;
         etco_clear = true;
         return true;
@@ -361,7 +366,7 @@ bool read_synchronized_etco(mpack_reader_t* reader, bool& etco_found,
         etco_found = true;
         return read_etco_entry(reader, etco);
     }
-    mpack_discard(reader);
+    taglib_wasm::discard_value(reader);
     return true;
 }
 
@@ -371,7 +376,7 @@ bool read_synchronized_key(mpack_reader_t* reader, const char* key,
                            EtcoEntry& etco) {
     if (strcmp(key, "synchronizedLyrics") == 0) {
         if (mpack_peek_tag(reader).type != mpack_type_array) {
-            mpack_discard(reader);
+            taglib_wasm::discard_value(reader);
             return true;
         }
         sylt_found = true;
@@ -379,7 +384,7 @@ bool read_synchronized_key(mpack_reader_t* reader, const char* key,
     }
     if (strcmp(key, "eventTimingCodes") == 0)
         return read_synchronized_etco(reader, etco_found, etco_clear, etco);
-    mpack_discard(reader);
+    taglib_wasm::discard_value(reader);
     return true;
 }
 

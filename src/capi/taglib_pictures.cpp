@@ -1,4 +1,5 @@
 #include "taglib_pictures.h"
+#include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
 #include <tvariant.h>
@@ -153,7 +154,13 @@ static TagLib::String read_capped_string(mpack_reader_t* reader) {
 
 static void read_picture_data(mpack_reader_t* reader,
                               TagLib::ByteVector& out) {
-    if (uint32_t len = mpack_expect_bin(reader); len > 0) {
+    const uint32_t len = mpack_expect_bin(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return;
+    if (len > 0) {
+        if (!taglib_wasm::msgpack_has_remaining(reader, len)) {
+            taglib_wasm::msgpack_flag_malformed(reader);
+            return;
+        }
         std::vector<char> buffer(len);
         mpack_read_bytes(reader, buffer.data(), len);
         out = TagLib::ByteVector(buffer.data(), len);
@@ -173,7 +180,7 @@ static void parse_picture_field(mpack_reader_t* reader,
     } else if (std::strcmp(key, "description") == 0) {
         picture.description = read_capped_string<1024>(reader);
     } else {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
     }
 }
 
@@ -276,14 +283,14 @@ tl_error_code apply_pictures_from_msgpack(
         key[klen] = '\0';
 
         if (std::strcmp(key.data(), "pictures") != 0) {
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
 
         found = true;
         if (mpack_tag_t tag = mpack_peek_tag(&reader);
             tag.type != mpack_type_array) {
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
             continue;
         }
 

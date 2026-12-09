@@ -1,4 +1,5 @@
 #include "taglib_chapters.h"
+#include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
 #include <tstring.h>
@@ -125,8 +126,12 @@ Mp4Style parse_mp4_style(const char* s) {
 }
 
 bool read_msgpack_string(mpack_reader_t* reader, std::string& out) {
-    uint32_t vlen = mpack_expect_str(reader);
+    const uint32_t vlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return false;
+    if (!taglib_wasm::msgpack_has_remaining(reader, vlen)) {
+        taglib_wasm::msgpack_flag_malformed(reader);
+        return false;
+    }
     out.resize(vlen);
     if (vlen > 0) mpack_read_bytes(reader, out.data(), vlen);
     mpack_done_str(reader);
@@ -158,7 +163,7 @@ bool read_chapter_entry(mpack_reader_t* reader, ChapterEntry* entry) {
             if (!read_msgpack_string(reader, title)) return false;
             entry->title = TagLib::String(title, TagLib::String::UTF8);
         } else {
-            mpack_discard(reader);
+            taglib_wasm::discard_value(reader);
         }
     }
     mpack_done_map(reader);
@@ -230,7 +235,7 @@ void read_mp4_style_value(mpack_reader_t* reader, Mp4Style& style) {
         sbuf[slen] = '\0';
         style = parse_mp4_style(sbuf.data());
     } else {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
     }
 }
 
@@ -265,13 +270,13 @@ static MapEntryScan scan_chapters_map_entry(mpack_reader_t* reader, bool& found,
         read_mp4_style_value(reader, style);
     } else if (strcmp(key.data(), "chapters") == 0) {
         if (mpack_peek_tag(reader).type != mpack_type_array) {
-            mpack_discard(reader);
+            taglib_wasm::discard_value(reader);
             return Continue;
         }
         found = true;
         if (!read_chapters_array(reader, entries)) return Stop;
     } else {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
     }
     return Continue;
 }

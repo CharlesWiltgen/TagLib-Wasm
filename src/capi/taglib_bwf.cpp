@@ -1,4 +1,5 @@
 #include "taglib_bwf.h"
+#include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
 #include <tstring.h>
@@ -60,8 +61,12 @@ void set_ixml(TagLib::File* file, const TagLib::String& data) {
 }
 
 bool read_msgpack_string(mpack_reader_t* reader, std::string& out) {
-    uint32_t len = mpack_expect_str(reader);
+    const uint32_t len = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return false;
+    if (!taglib_wasm::msgpack_has_remaining(reader, len)) {
+        taglib_wasm::msgpack_flag_malformed(reader);
+        return false;
+    }
     out.resize(len);
     if (len > 0) mpack_read_bytes(reader, out.data(), len);
     mpack_done_str(reader);
@@ -89,11 +94,16 @@ tl_error_code apply_bext_value(mpack_reader_t* reader, TagLib::File* file) {
         return TL_SUCCESS;
     }
     if (type != mpack_type_bin) {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
         return TL_SUCCESS;
     }
 
-    uint32_t len = mpack_expect_bin(reader);
+    const uint32_t len = mpack_expect_bin(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (!taglib_wasm::msgpack_has_remaining(reader, len)) {
+        taglib_wasm::msgpack_flag_malformed(reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
     std::vector<char> buffer(len);
     if (len > 0) mpack_read_bytes(reader, buffer.data(), len);
     mpack_done_bin(reader);
@@ -111,7 +121,7 @@ tl_error_code apply_ixml_value(mpack_reader_t* reader, TagLib::File* file) {
         return TL_SUCCESS;
     }
     if (type != mpack_type_str) {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
         return TL_SUCCESS;
     }
 
@@ -176,7 +186,7 @@ tl_error_code apply_bwf_from_msgpack(
         } else if (std::strcmp(key.data(), "ixml") == 0) {
             result = apply_ixml_value(&reader, file);
         } else {
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
         }
         if (result != TL_SUCCESS) {
             mpack_reader_destroy(&reader);

@@ -7,7 +7,6 @@
 
 #include "taglib_shim.h"
 #include "core/taglib_core.h" 
-#include "core/taglib_msgpack.h"
 #include <stdlib.h>
 #include <string.h>
 

@@ -1,4 +1,5 @@
 #include "taglib_id3_strip.h"
+#include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
 #include <flac/flacfile.h>
@@ -62,7 +63,7 @@ MapEntryScan scan_id3_strip_entry(mpack_reader_t* reader,
     key[klen] = '\0';
 
     if (std::strcmp(key.data(), "_stripId3") != 0) {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
         return Continue;
     }
 

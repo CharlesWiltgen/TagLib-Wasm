@@ -1,4 +1,5 @@
 #include "taglib_ratings.h"
+#include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
 #include <tstring.h>
@@ -16,7 +17,9 @@
 #include <mp4/mp4tag.h>
 #include <mp4/mp4item.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,11 +47,14 @@ static double normalize_rating(double value) {
     return clamp_unit(value);
 }
 
+/*! Normalize to 0..1; NaN and out-of-range values must not reach a cast. */
+static double sanitize_rating(double rating) {
+    if (std::isnan(rating)) return 0.0;
+    return std::clamp(rating, 0.0, 1.0);
+}
+
 static int to_byte_rating(double rating) {
-    auto value = static_cast<int>(rating * 255.0 + 0.5);
-    if (value < 0) return 0;
-    if (value > 255) return 255;
-    return value;
+    return static_cast<int>(sanitize_rating(rating) * 255.0 + 0.5);
 }
 
 static void reset_entry(RatingEntry& entry, double rating) {
@@ -282,9 +288,10 @@ static void parse_rating_value(mpack_reader_t* reader, RatingEntry& entry) {
         entry.rating = static_cast<double>(mpack_expect_i64(reader)) / 255.0;
         break;
     default:
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
         break;
     }
+    entry.rating = sanitize_rating(entry.rating);
 }
 
 static bool parse_email(mpack_reader_t* reader, RatingEntry& entry) {
@@ -292,6 +299,10 @@ static bool parse_email(mpack_reader_t* reader, RatingEntry& entry) {
     if (mpack_reader_error(reader) != mpack_ok) return false;
 
     if (len < 256) {
+        if (!taglib_wasm::msgpack_has_remaining(reader, len)) {
+            taglib_wasm::msgpack_flag_malformed(reader);
+            return false;
+        }
         entry.email.resize(len);
         if (len > 0) mpack_read_bytes(reader, entry.email.data(), len);
     } else {
@@ -316,7 +327,7 @@ static bool parse_rating_field(mpack_reader_t* reader, RatingEntry& entry,
         entry.counter = static_cast<uint32_t>(mpack_expect_u64(reader));
         return true;
     }
-    mpack_discard(reader);
+    taglib_wasm::discard_value(reader);
     return true;
 }
 
@@ -377,7 +388,7 @@ static KeyOutcome apply_ratings_key(TagLib::File* file, mpack_reader_t* reader,
     using enum KeyOutcome;
     found = true;
     if (mpack_peek_tag(reader).type != mpack_type_array) {
-        mpack_discard(reader);
+        taglib_wasm::discard_value(reader);
         return Continue;
     }
 
@@ -419,7 +430,7 @@ tl_error_code apply_ratings_from_msgpack(
         if (key_result == ReaderError) {
             stop = true;
         } else if (std::strcmp(key.data(), "ratings") != 0) {
-            mpack_discard(&reader);
+            taglib_wasm::discard_value(&reader);
         } else {
             const KeyOutcome outcome = apply_ratings_key(file, &reader, found);
             if (outcome == KeyOutcome::ParseFailed) {

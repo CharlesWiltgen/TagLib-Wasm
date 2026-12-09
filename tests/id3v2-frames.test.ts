@@ -118,6 +118,37 @@ function writeRawTagBytes(
   return out;
 }
 
+describe("WASI MessagePack boundary hardening", () => {
+  it("rejects an over-deep skipped value instead of exhausting the stack", async () => {
+    using wasi = await loadWasiHost({});
+    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
+
+    // {"track": [[[...nil]]]}: `track` is skipped by the property decoder, so
+    // the whole value goes through discard_value. Before the depth cap this
+    // recursed until the Wasm stack trapped.
+    const depth = 100_000;
+    const key = new TextEncoder().encode("track");
+    const tagBytes = new Uint8Array(2 + key.length + depth + 1);
+    tagBytes[0] = 0x81; // fixmap with one entry
+    tagBytes[1] = 0xa5; // fixstr length 5
+    tagBytes.set(key, 2);
+    tagBytes.fill(0x91, 2 + key.length, 2 + key.length + depth); // nested array
+    tagBytes[tagBytes.length - 1] = 0xc0; // nil leaf
+
+    expect(writeRawTagBytes(wasi, buffer, tagBytes)).toStrictEqual(null);
+  });
+
+  it("does not trap on non-finite rating doubles", async () => {
+    using wasi = await loadWasiHost({});
+    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
+    const tagBytes = encode({
+      ratings: [{ rating: Number.NaN }, { rating: Number.POSITIVE_INFINITY }],
+    });
+
+    expectDefined(writeRawTagBytes(wasi, buffer, tagBytes));
+  });
+});
+
 describe("apply_id3v2_frames_from_msgpack (write contract)", () => {
   it("writes two TXXX frames byte-identically via per-ID replace", async () => {
     using wasi = await loadWasiHost({});

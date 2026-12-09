@@ -1,6 +1,7 @@
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 #include <cctype>
+#include <cmath>
 #include <string>
 #include <taglib.h>
 #include <fileref.h>
@@ -2082,8 +2083,12 @@ public:
 
                 auto* popmFrame = new TagLib::ID3v2::PopularimeterFrame();
 
-                // Convert normalized 0.0-1.0 to 0-255
+                // Convert normalized 0.0-1.0 to 0-255. Clamp before the cast:
+                // NaN/Infinity/out-of-range would otherwise trap the Wasm
+                // conversion (no C++ exception can catch it).
                 double normalized = r["rating"].as<double>();
+                if (std::isnan(normalized) || normalized <= 0) normalized = 0;
+                else if (normalized >= 1) normalized = 1;
                 popmFrame->setRating(static_cast<int>(normalized * 255));
 
                 if (r.hasOwnProperty("email") && !r["email"].isNull() && !r["email"].isUndefined()) {
