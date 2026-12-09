@@ -253,12 +253,12 @@ static MapEntryScan scan_chapters_map_entry(mpack_reader_t* reader, bool& found,
                                             Mp4Style& style,
                                             std::vector<ChapterEntry>& entries) {
     uint32_t klen = mpack_expect_str(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return MapEntryScan::Stop;
+    if (mpack_reader_error(reader) != mpack_ok) return Stop;
     std::array<char, 256> key{};
-    if (klen >= key.size()) return MapEntryScan::Malformed;
+    if (klen >= key.size()) return Malformed;
     mpack_read_bytes(reader, key.data(), klen);
     mpack_done_str(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return MapEntryScan::Stop;
+    if (mpack_reader_error(reader) != mpack_ok) return Stop;
     key[klen] = '\0';
 
     if (strcmp(key.data(), "_mp4ChapterStyle") == 0) {
@@ -266,14 +266,14 @@ static MapEntryScan scan_chapters_map_entry(mpack_reader_t* reader, bool& found,
     } else if (strcmp(key.data(), "chapters") == 0) {
         if (mpack_peek_tag(reader).type != mpack_type_array) {
             mpack_discard(reader);
-            return MapEntryScan::Continue;
+            return Continue;
         }
         found = true;
-        if (!read_chapters_array(reader, entries)) return MapEntryScan::Stop;
+        if (!read_chapters_array(reader, entries)) return Stop;
     } else {
         mpack_discard(reader);
     }
-    return MapEntryScan::Continue;
+    return Continue;
 }
 
 tl_error_code apply_chapters_from_msgpack(

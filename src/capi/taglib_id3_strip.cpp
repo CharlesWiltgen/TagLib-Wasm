@@ -53,17 +53,17 @@ using enum MapEntryScan;
 MapEntryScan scan_id3_strip_entry(mpack_reader_t* reader,
                                   TagLib::FLAC::File* flac) {
     uint32_t klen = mpack_expect_str(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return MapEntryScan::Stop;
+    if (mpack_reader_error(reader) != mpack_ok) return Stop;
     std::array<char, 64> key{};
-    if (klen >= key.size()) return MapEntryScan::Malformed;
+    if (klen >= key.size()) return Malformed;
     mpack_read_bytes(reader, key.data(), klen);
     mpack_done_str(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return MapEntryScan::Stop;
+    if (mpack_reader_error(reader) != mpack_ok) return Stop;
     key[klen] = '\0';
 
     if (std::strcmp(key.data(), "_stripId3") != 0) {
         mpack_discard(reader);
-        return MapEntryScan::Continue;
+        return Continue;
     }
 
     bool strip_v1 = false;
@@ -74,11 +74,11 @@ MapEntryScan scan_id3_strip_entry(mpack_reader_t* reader,
     if (strip_v2) mask |= TagLib::FLAC::File::ID3v2;
     if (flags == FlagParse::ReaderError) {
         if (mask) flac->strip(mask);
-        return MapEntryScan::Malformed;
+        return Malformed;
     }
-    if (flags == FlagParse::Malformed) return MapEntryScan::Malformed;
+    if (flags == FlagParse::Malformed) return Malformed;
     if (mask) flac->strip(mask);
-    return MapEntryScan::Continue;
+    return Continue;
 }
 
 } // namespace
