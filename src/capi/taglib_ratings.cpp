@@ -255,14 +255,15 @@ template <size_t N>
 static KeyRead read_map_key(mpack_reader_t* reader,
                             std::array<char, N>& key)
 {
+    using enum KeyRead;
     uint32_t len = mpack_expect_str(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return KeyRead::ReaderError;
-    if (len >= N) return KeyRead::Malformed;
+    if (mpack_reader_error(reader) != mpack_ok) return ReaderError;
+    if (len >= N) return Malformed;
 
     mpack_read_bytes(reader, key.data(), len);
     mpack_done_str(reader);
     key[len] = '\0';
-    return KeyRead::Ok;
+    return Ok;
 }
 
 static void parse_rating_value(mpack_reader_t* reader, RatingEntry& entry) {
@@ -373,23 +374,23 @@ static EntryParse parse_ratings_array(mpack_reader_t* reader,
 /** Handles the "ratings" value; Stop reports a reader error after applying. */
 static KeyOutcome apply_ratings_key(TagLib::File* file, mpack_reader_t* reader,
                                     bool& found) {
+    using enum KeyOutcome;
     found = true;
     if (mpack_peek_tag(reader).type != mpack_type_array) {
         mpack_discard(reader);
-        return KeyOutcome::Continue;
+        return Continue;
     }
 
     std::array<RatingEntry, MAX_RATING_ENTRIES> entries{};
     uint32_t parsed = 0;
     const EntryParse result = parse_ratings_array(
         reader, entries.data(), MAX_RATING_ENTRIES, parsed);
-    if (result == EntryParse::Malformed) return KeyOutcome::ParseFailed;
+    if (result == EntryParse::Malformed) return ParseFailed;
 
     // Match the old reader-error path: apply what parsed (including the partial
     // entry), then fail.
     apply_ratings_to_file(file, entries.data(), parsed);
-    return result == EntryParse::ReaderError ? KeyOutcome::Stop
-                                             : KeyOutcome::Continue;
+    return result == EntryParse::ReaderError ? Stop : Continue;
 }
 
 tl_error_code apply_ratings_from_msgpack(
@@ -407,6 +408,7 @@ tl_error_code apply_ratings_from_msgpack(
     }
 
     bool found = false;
+    bool stop = false;
     for (uint32_t i = 0; i < map_count; i++) {
         std::array<char, 256> key{};
         const KeyRead key_result = read_map_key(&reader, key);
@@ -414,19 +416,19 @@ tl_error_code apply_ratings_from_msgpack(
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        if (key_result == ReaderError) break;
-
-        if (std::strcmp(key.data(), "ratings") != 0) {
+        if (key_result == ReaderError) {
+            stop = true;
+        } else if (std::strcmp(key.data(), "ratings") != 0) {
             mpack_discard(&reader);
-            continue;
+        } else {
+            const KeyOutcome outcome = apply_ratings_key(file, &reader, found);
+            if (outcome == KeyOutcome::ParseFailed) {
+                mpack_reader_destroy(&reader);
+                return TL_ERROR_PARSE_FAILED;
+            }
+            stop = outcome == KeyOutcome::Stop;
         }
-
-        const KeyOutcome outcome = apply_ratings_key(file, &reader, found);
-        if (outcome == KeyOutcome::ParseFailed) {
-            mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
-        }
-        if (outcome == KeyOutcome::Stop) break;
+        if (stop) break;
     }
 
     mpack_done_map(&reader);

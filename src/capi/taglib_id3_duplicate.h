@@ -237,7 +237,7 @@ inline Id3v2CommentGuard capture_id3v2_comment_guard(TagLib::File* file) {
     Id3v2CommentGuard guard;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return guard;
-    TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
+    const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
     TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
     if (!v2 || !v1) return guard;
     // Only when a described frame exists, no bare frame does, and ID3v1 has a

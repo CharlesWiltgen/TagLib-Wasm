@@ -275,8 +275,7 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
     }
     if (!has_value) return TL_SUCCESS;
 
-    const char* mapped = map_camel_to_prop(key.data());
-    if (mapped) {
+    if (const char* mapped = map_camel_to_prop(key.data()); mapped) {
         propMap[mapped] = TagLib::StringList(value);
     } else {
         // Same verbatim rule as the array branch: should_skip filters
@@ -498,8 +497,8 @@ static std::vector<std::string> read_mp4_key_list(const uint8_t* data, size_t le
 
     for (uint32_t i = 0; i < map_count; i++) {
         bool matched = false;
-        if (!read_mp4_key_list_entry(reader, want, names, matched)) break;
-        if (matched) break;
+        if (!read_mp4_key_list_entry(reader, want, names, matched) || matched)
+            break;
     }
 
     mpack_reader_destroy(&reader);
@@ -525,22 +524,22 @@ static void read_mp4_item_entries(
 
     for (uint32_t j = 0; j < count; j++) {
         const uint32_t nlen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) return;
         std::array<char, 64> name{};
         if (nlen >= name.size()) {
             mpack_skip_bytes(&reader, nlen);
             mpack_done_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
+            if (mpack_reader_error(&reader) != mpack_ok) return;
             mpack_discard(&reader);
             continue;
         }
         mpack_read_bytes(&reader, name.data(), nlen);
         mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) return;
         name[nlen] = '\0';
 
         const uint32_t vlen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) return;
         std::string value;
         if (vlen < 4096) {
             std::array<char, 4096> buf{};
@@ -552,7 +551,7 @@ static void read_mp4_item_entries(
             // Same cap as the property decoder: a long raw item (lyrics,
             // for example) must not be dropped silently.
             auto* heap = static_cast<char*>(malloc(vlen + 1));
-            if (!heap) break;
+            if (!heap) return;
             mpack_read_bytes(&reader, heap, vlen);
             mpack_done_str(&reader);
             heap[vlen] = '\0';
@@ -566,7 +565,7 @@ static void read_mp4_item_entries(
             mpack_done_str(&reader);
             continue;
         }
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) return;
         values.emplace_back(name.data(), std::move(value), std::string());
     }
     mpack_done_map(&reader);
@@ -589,7 +588,10 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
     }
     for (uint32_t i = 0; i < map_count; i++) {
         const uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return values;
+        }
         std::array<char, 64> key{};
         if (klen >= key.size()) {
             mpack_skip_bytes(&reader, klen);
@@ -599,7 +601,10 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
         }
         mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return values;
+        }
         key[klen] = '\0';
         if (strcmp(key.data(), "_mp4ItemValues") != 0) {
             mpack_discard(&reader);
@@ -693,40 +698,32 @@ static bool read_freeform_list(
     return mpack_reader_error(&reader) == mpack_ok;
 }
 
-static std::vector<taglib_wasm::MP4FreeformEntry>
-read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
-    std::vector<taglib_wasm::MP4FreeformEntry> entries;
-    *apply = false;
-    bool dirty = false;
-    bool saw_list = false;
-    mpack_reader_t reader;
-    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+static bool scan_mp4_freeform_map(
+    mpack_reader_t& reader, bool& dirty, bool& saw_list,
+    std::vector<taglib_wasm::MP4FreeformEntry>& entries) {
     const uint32_t map_count = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) {
-        mpack_reader_destroy(&reader);
-        return entries;
-    }
+    if (mpack_reader_error(&reader) != mpack_ok) return false;
 
     for (uint32_t i = 0; i < map_count; i++) {
         const uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
 
         std::array<char, 64> key{};
         if (klen >= key.size()) {
             mpack_skip_bytes(&reader, klen);
             mpack_done_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
+            if (mpack_reader_error(&reader) != mpack_ok) return false;
             mpack_discard(&reader);
             continue;
         }
         mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
         key[klen] = '\0';
 
         if (strcmp(key.data(), "_mp4FreeformDirty") == 0) {
             dirty = mpack_expect_bool(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
+            if (mpack_reader_error(&reader) != mpack_ok) return false;
             continue;
         }
         if (strcmp(key.data(), "_mp4Freeform") != 0) {
@@ -735,11 +732,22 @@ read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
         }
 
         saw_list = true;
-        if (!read_freeform_list(reader, entries)) break;
+        if (!read_freeform_list(reader, entries)) return false;
     }
+    return true;
+}
 
+static std::vector<taglib_wasm::MP4FreeformEntry>
+read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
+    std::vector<taglib_wasm::MP4FreeformEntry> entries;
+    *apply = false;
+    bool dirty = false;
+    bool saw_list = false;
+    mpack_reader_t reader;
+    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    const bool scanned = scan_mp4_freeform_map(reader, dirty, saw_list, entries);
     mpack_done_map(&reader);
-    *apply = dirty && saw_list &&
+    *apply = scanned && dirty && saw_list &&
              mpack_reader_error(&reader) == mpack_ok;
     mpack_reader_destroy(&reader);
     return entries;
@@ -760,9 +768,9 @@ static void apply_id3_save_option(mpack_reader_t& reader, const char* key,
                                   mpack_tag_t tag, Id3SaveOptions& opts) {
     const bool is_version = strcmp(key, "_id3v2Version") == 0;
     const bool is_mode = strcmp(key, "_id3v1Mode") == 0;
-    const bool numeric =
-        tag.type == mpack_type_uint || tag.type == mpack_type_int;
-    if (!numeric || (!is_version && !is_mode)) {
+    if (const bool numeric =
+            tag.type == mpack_type_uint || tag.type == mpack_type_int;
+        !numeric || (!is_version && !is_mode)) {
         mpack_discard(&reader);
         return;
     }
@@ -794,7 +802,10 @@ static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
     }
     for (uint32_t i = 0; i < map_count; i++) {
         const uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return opts;
+        }
 
         std::array<char, 64> key{};
         if (klen >= key.size()) {
@@ -805,7 +816,10 @@ static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
         }
         mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return opts;
+        }
         key[klen] = '\0';
 
         apply_id3_save_option(reader, key.data(), mpack_peek_tag(&reader),

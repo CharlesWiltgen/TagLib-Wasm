@@ -18,11 +18,11 @@ bool has_any_id3(const TagLib::FLAC::File* flac) {
 }
 
 enum class FlagParse { Ok, Malformed, ReaderError };
-using enum FlagParse;
 
 // The value is a {"v1": bool, "v2": bool} map.
 FlagParse read_strip_flags(mpack_reader_t* reader, bool& strip_v1,
                            bool& strip_v2) {
+    using enum FlagParse;
     uint32_t inner_count = mpack_expect_map(reader);
     if (mpack_reader_error(reader) != mpack_ok) return ReaderError;
     for (uint32_t j = 0; j < inner_count; j++) {
@@ -45,6 +45,7 @@ FlagParse read_strip_flags(mpack_reader_t* reader, bool& strip_v1,
 }
 
 enum class MapEntryScan { Continue, Stop, Malformed };
+using enum MapEntryScan;
 
 // Consumes one key/value pair of the outer map. Malformed and ReaderError both
 // end parsing at the caller, but a reader error still applies the flags parsed
@@ -71,11 +72,11 @@ MapEntryScan scan_id3_strip_entry(mpack_reader_t* reader,
     int mask = 0;
     if (strip_v1) mask |= TagLib::FLAC::File::ID3v1;
     if (strip_v2) mask |= TagLib::FLAC::File::ID3v2;
-    if (flags == ReaderError) {
+    if (flags == FlagParse::ReaderError) {
         if (mask) flac->strip(mask);
         return MapEntryScan::Malformed;
     }
-    if (flags == Malformed) return MapEntryScan::Malformed;
+    if (flags == FlagParse::Malformed) return MapEntryScan::Malformed;
     if (mask) flac->strip(mask);
     return MapEntryScan::Continue;
 }
@@ -114,10 +115,12 @@ tl_error_code apply_id3_strip_from_msgpack(
         return TL_ERROR_PARSE_FAILED;
     }
 
-    MapEntryScan scan = MapEntryScan::Continue;
-    for (uint32_t i = 0; i < map_count && scan == MapEntryScan::Continue; i++)
+    MapEntryScan scan = Continue;
+    for (uint32_t i = 0; i < map_count; i++) {
         scan = scan_id3_strip_entry(&reader, flac);
-    if (scan == MapEntryScan::Malformed) {
+        if (scan != Continue) break;
+    }
+    if (scan == Malformed) {
         mpack_reader_destroy(&reader);
         return TL_ERROR_PARSE_FAILED;
     }

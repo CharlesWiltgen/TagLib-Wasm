@@ -218,7 +218,7 @@ uint32_t count_chapters(TagLib::File* file) {
 }
 
 void encode_chapters(mpack_writer_t* writer, TagLib::File* file) {
-    if (auto* tag = get_id3v2_tag(file)) { encode_id3_chapters(writer, tag); return; }
+    if (const auto* tag = get_id3v2_tag(file)) { encode_id3_chapters(writer, tag); return; }
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) encode_mp4_chapters(writer, mp4);
 }
 
@@ -247,6 +247,7 @@ bool read_chapters_array(mpack_reader_t* reader,
 }
 
 enum class MapEntryScan { Continue, Stop, Malformed };
+using enum MapEntryScan;
 
 static MapEntryScan scan_chapters_map_entry(mpack_reader_t* reader, bool& found,
                                             Mp4Style& style,
@@ -294,10 +295,12 @@ tl_error_code apply_chapters_from_msgpack(
     bool found = false;
     Mp4Style style = QuickTime;
     std::vector<ChapterEntry> entries;
-    MapEntryScan scan = MapEntryScan::Continue;
-    for (uint32_t i = 0; i < map_count && scan == MapEntryScan::Continue; i++)
+    MapEntryScan scan = Continue;
+    for (uint32_t i = 0; i < map_count; i++) {
         scan = scan_chapters_map_entry(&reader, found, style, entries);
-    if (scan == MapEntryScan::Malformed) {
+        if (scan != Continue) break;
+    }
+    if (scan == Malformed) {
         mpack_reader_destroy(&reader);
         return TL_ERROR_PARSE_FAILED;
     }

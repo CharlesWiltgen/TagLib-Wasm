@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <string>
+#include <string_view>
 
 #include <tfile.h>
 #include <audioproperties.h>
@@ -214,7 +215,7 @@ static std::string aiff_compression_type(
     return type;
 }
 
-static void apply_aiff_codec(ExtendedAudioInfo& info, const std::string& type)
+static void apply_aiff_codec(ExtendedAudioInfo& info, std::string_view type)
 {
     if (type.empty() || type == "NONE" || type == "SOWT") {
         info.codec = "PCM";
@@ -360,15 +361,15 @@ static void fill_xm(ExtendedAudioInfo& info)
 }
 
 static void apply_matroska_codec(ExtendedAudioInfo& info,
-                                 const std::string& name)
+                                 std::string_view name)
 {
-    if (name.find("OPUS") != std::string::npos) info.codec = "Opus";
-    else if (name.find("VORBIS") != std::string::npos) info.codec = "Vorbis";
-    else if (name.find("FLAC") != std::string::npos) { info.codec = "FLAC"; info.isLossless = true; }
-    else if (name.find("PCM") != std::string::npos) { info.codec = "PCM"; info.isLossless = true; }
-    else if (name.find("TRUEHD") != std::string::npos) { info.codec = "TrueHD"; info.isLossless = true; }
-    else if (name.find("AAC") != std::string::npos) info.codec = "AAC";
-    else if (name.find("MPEG") != std::string::npos) info.codec = "MP3";
+    if (name.find("OPUS") != std::string_view::npos) info.codec = "Opus";
+    else if (name.find("VORBIS") != std::string_view::npos) info.codec = "Vorbis";
+    else if (name.find("FLAC") != std::string_view::npos) { info.codec = "FLAC"; info.isLossless = true; }
+    else if (name.find("PCM") != std::string_view::npos) { info.codec = "PCM"; info.isLossless = true; }
+    else if (name.find("TRUEHD") != std::string_view::npos) { info.codec = "TrueHD"; info.isLossless = true; }
+    else if (name.find("AAC") != std::string_view::npos) info.codec = "AAC";
+    else if (name.find("MPEG") != std::string_view::npos) info.codec = "MP3";
 }
 
 static void fill_matroska(ExtendedAudioInfo& info,
@@ -496,7 +497,7 @@ ExtendedAudioInfo get_extended_audio_info(
         return info;
     }
 
-    if (auto* f = dynamic_cast<TagLib::Matroska::File*>(file)) {
+    if (auto const* f = dynamic_cast<TagLib::Matroska::File*>(file)) {
         fill_matroska(info, f);
         return info;
     }
