@@ -817,7 +817,7 @@ this project. Every parity bug found so far is an instance of it.
 A write crosses into C++ immediately, and a subsequent read reflects it:
 
 ```ts
-// src/taglib/embind-adapter.ts:91-99
+// src/taglib/embind-adapter.ts — setTagData
 setTagData(data) {
   const tw = raw.getTag();      // live C++ TagWrapper
   if (data.title !== undefined) tw.setTitle(data.title);  // applied now
@@ -829,9 +829,9 @@ mutate a JS-side cache; nothing reaches C++ until `save()` ships the whole
 snapshot back and C++ rebuilds the file from it:
 
 ```ts
-// src/runtime/wasi-adapter/file-handle.ts:184-194
+// src/runtime/wasi-adapter/file-handle.ts — setTagData
 setTagData(data) {
-  const merged = { ...this.tagData, ...data };  // JS object, line 105
+  const merged = { ...this.tagData, ...data };  // JS object
   this.tagData = merged;                        // nothing crossed to C++
 }
 // ...and only at save() (:161):
@@ -867,16 +867,16 @@ written against one silently misbehaves on the other.
 - **Optimistic cache updates.** Because WASI cannot ask C++ mid-session, some
   writes update the cache to predict what C++ will do. When the prediction is
   wrong, the backends diverge until save/reopen.
-- **Staging to imitate the other model.** It runs both directions —
-  `embind-adapter.ts:74-76` keeps a `stagedId3v2Frames` mirror so the
-  imperative side can present deferred-style semantics.
+- **Staging to imitate the other model.** It runs both directions — the
+  Embind adapter keeps a `stagedId3v2Frames` mirror so the imperative side can
+  present deferred-style semantics.
 
 #### Rules when adding or changing an `AudioFile` method
 
 1. Implement it on **both** backends, or make it fail loudly on the one that
    lacks it. Silent no-ops are how backend-specific bugs hide.
 2. Add a parity test that runs the **same scenario** on both backends —
-   `forEachBackend()` / `BackendAdapter` (`tests/backend-adapter.ts:435`), or
+   `forEachBackend()` / `BackendAdapter` (`tests/backend-adapter.ts`), or
    a loop over `TagLib.initialize({ forceWasmType })`. Without `forceWasmType`
    the detector selects the WASI backend, so such a test is _not_ parity coverage.
 3. Prefer one seed-then-assert scenario looped over both backends, so the test
