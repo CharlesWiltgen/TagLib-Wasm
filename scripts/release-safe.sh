@@ -563,6 +563,52 @@ announce_approval_gate() {
     fi
 }
 
+# Wait for a publish run without treating a transient GitHub API error as a
+# workflow failure. `gh run watch` exits nonzero for both a failed run and an
+# API/network error (the 2.7.1 release hit a 502 while the run was still
+# publishing), so every nonzero is re-checked against the run itself. Only a
+# completed conclusion is evidence; an unreachable API is retried and, if it
+# stays unreachable, reported as "unknown", never as "failed".
+#
+# Returns 0 success, 1 confirmed workflow failure, 2 status undeterminable.
+watch_publish_run() {
+    local run_id=$1
+    local attempt=0
+    local status conclusion state
+    local max_attempts=${PUBLISH_WATCH_MAX_ERRORS:-40}
+    local retry_delay=${PUBLISH_WATCH_RETRY_DELAY:-15}
+
+    while true; do
+        if gh run watch "$run_id" --exit-status; then
+            return 0
+        fi
+
+        # Distinguish an actual failure from an API error. A successful run
+        # that `gh run watch` lost contact with is still a success.
+        if state=$(gh run view "$run_id" --json status,conclusion \
+            --jq -r '"\(.status) \(.conclusion)"' 2>/dev/null); then
+            read -r status conclusion <<<"$state"
+            if [[ "$status" == "completed" ]]; then
+                if [[ "$conclusion" == "success" ]]; then
+                    return 0
+                fi
+                print_error "Publish workflow completed with conclusion: ${conclusion:-unknown}"
+                return 1
+            fi
+        fi
+
+        attempt=$((attempt + 1))
+        if (( attempt >= max_attempts )); then
+            print_error "Could not determine the publish run's status after ${attempt} GitHub API errors."
+            print_warning "The run may still be in progress:"
+            print_warning "  https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+            return 2
+        fi
+        print_warning "GitHub API error while watching the publish run; retrying in ${retry_delay}s..."
+        sleep "$retry_delay"
+    done
+}
+
 # Function to dispatch the publish workflow and report the outcome
 publish_release() {
     local version=$1
@@ -671,31 +717,52 @@ publish_release() {
     fi
 
     print_step "Waiting for the publish result..."
-    if ! gh run watch "$run_id" --exit-status; then
-        print_error "Publish workflow failed — no release was created"
-        print_warning "The run's step summary says which legs published. Note the two cases it covers:"
-        print_warning "  • a post-publish verification failure blocks the tag while a version may already"
-        print_warning "    be live on npm (unpublish is restricted to a short window)"
-        print_warning "  • a tag conflict means a v$version tag already exists at another commit, so the"
-        print_warning "    registries may carry the version with no release to show for it"
-        print_warning "Read the summary, then either: gh run rerun $run_id --failed — or, for a tag"
-        print_warning "conflict, resolve the tag first; re-running alone would fail identically."
+    local watch_rc=0
+    watch_publish_run "$run_id" || watch_rc=$?
+    if (( watch_rc != 0 )); then
+        if (( watch_rc == 2 )); then
+            print_error "Could not confirm the publish result — GitHub API unavailable"
+            print_warning "The workflow may still be running. Do not treat this as a failed release."
+            print_warning "Check the run before retrying:"
+            print_warning "  https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+        else
+            print_error "Publish workflow failed — no release was created"
+            print_warning "The run's step summary says which legs published. Note the two cases it covers:"
+            print_warning "  • a post-publish verification failure blocks the tag while a version may already"
+            print_warning "    be live on npm (unpublish is restricted to a short window)"
+            print_warning "  • a tag conflict means a v$version tag already exists at another commit, so the"
+            print_warning "    registries may carry the version with no release to show for it"
+            print_warning "Read the summary, then either: gh run rerun $run_id --failed — or, for a tag"
+            print_warning "conflict, resolve the tag first; re-running alone would fail identically."
+        fi
         exit 1
     fi
 
     # A green run is not proof: the workflow's should-publish gate skips every
     # publish job (and finalize) when npm already carries the version, and a
-    # skipped job does not fail a run. Verify the release object itself.
-    if gh release view "v$version" >/dev/null 2>&1; then
+    # skipped job does not fail a run. Verify the release object itself, but
+    # retry: a 502 here is an API outage, not evidence that the release is
+    # missing.
+    local release_ok=0
+    for _ in $(seq 1 6); do
+        if gh release view "v$version" >/dev/null 2>&1; then
+            release_ok=1
+            break
+        fi
+        sleep 5
+    done
+    if (( release_ok == 1 )); then
         echo
         print_success "🎉 v$version published to JSR, npm and GitHub Packages; tag and GitHub release created"
     else
-        print_error "The run finished green but no GitHub release exists for v$version"
-        print_warning "That is what a fully skipped run looks like: the version is already on npm, so"
-        print_warning "every publish leg and finalize were skipped (expected idempotence — nothing to do)."
+        print_error "Could not confirm a GitHub release for v$version"
+        print_warning "This is either a missing release — what a fully skipped run looks like when"
+        print_warning "npm already carries the version — or a GitHub API outage. Check the run"
+        print_warning "and the release page before retrying:"
+        print_warning "  https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+        print_warning "  https://github.com/CharlesWiltgen/TagLib-Wasm/releases/tag/v$version"
         print_warning "If some registry is actually missing the version, re-run only the failed legs:"
-        print_warning "  gh run rerun $run_id --failed   (in the fully-skipped case there are none to re-run)"
-        print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+        print_warning "  gh run rerun $run_id --failed"
         exit 1
     fi
 }
