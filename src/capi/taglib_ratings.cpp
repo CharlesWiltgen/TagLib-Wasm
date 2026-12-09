@@ -45,7 +45,7 @@ static double normalize_rating(double value) {
 }
 
 static int to_byte_rating(double rating) {
-    int value = static_cast<int>(rating * 255.0 + 0.5);
+    auto value = static_cast<int>(rating * 255.0 + 0.5);
     if (value < 0) return 0;
     if (value > 255) return 255;
     return value;
@@ -97,7 +97,7 @@ static uint32_t collect_xiph_ratings(TagLib::Ogg::XiphComment const* xiph,
     return count;
 }
 
-static uint32_t collect_mp4_ratings(TagLib::MP4::File* file,
+static uint32_t collect_mp4_ratings(const TagLib::MP4::File* file,
                                     RatingEntry* entries,
                                     uint32_t max_entries)
 {
@@ -139,7 +139,7 @@ static uint32_t collect_ratings(TagLib::File* file,
     if (auto const* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
         return collect_xiph_ratings(opus->tag(), entries, max_entries);
     }
-    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+    if (auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         return collect_mp4_ratings(mp4, entries, max_entries);
     }
     return 0;
@@ -205,7 +205,7 @@ static void apply_xiph_ratings(TagLib::Ogg::XiphComment* xiph,
     }
 }
 
-static void apply_mp4_ratings(TagLib::MP4::File* file,
+static void apply_mp4_ratings(const TagLib::MP4::File* file,
                               const RatingEntry* entries, uint32_t count)
 {
     TagLib::MP4::Tag* tag = file->tag();
@@ -242,13 +242,14 @@ static void apply_ratings_to_file(TagLib::File* file,
         return;
     }
 
-    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+    if (auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         apply_mp4_ratings(mp4, entries, count);
     }
 }
 
 enum class KeyRead { Ok, Malformed, ReaderError };
 enum class EntryParse { Ok, Malformed, ReaderError };
+enum class KeyOutcome { Continue, Stop, ParseFailed };
 
 template <size_t N>
 static KeyRead read_map_key(mpack_reader_t* reader,
@@ -351,8 +352,8 @@ static EntryParse parse_ratings_array(mpack_reader_t* reader,
         }
 
         RatingEntry entry{};
-        EntryParse result = parse_rating_entry(reader, fields, entry);
-        if (result != EntryParse::Ok) {
+        if (const EntryParse result = parse_rating_entry(reader, fields, entry);
+            result != EntryParse::Ok) {
             // The old parser still applied fields read before a reader error;
             // keep the partial entry, but never append one that was not read.
             if (result == EntryParse::ReaderError && parsed < max_entries) {
@@ -369,9 +370,32 @@ static EntryParse parse_ratings_array(mpack_reader_t* reader,
     return EntryParse::Ok;
 }
 
+/** Handles the "ratings" value; Stop reports a reader error after applying. */
+static KeyOutcome apply_ratings_key(TagLib::File* file, mpack_reader_t* reader,
+                                    bool& found) {
+    found = true;
+    if (mpack_peek_tag(reader).type != mpack_type_array) {
+        mpack_discard(reader);
+        return KeyOutcome::Continue;
+    }
+
+    std::array<RatingEntry, MAX_RATING_ENTRIES> entries{};
+    uint32_t parsed = 0;
+    const EntryParse result = parse_ratings_array(
+        reader, entries.data(), MAX_RATING_ENTRIES, parsed);
+    if (result == EntryParse::Malformed) return KeyOutcome::ParseFailed;
+
+    // Match the old reader-error path: apply what parsed (including the partial
+    // entry), then fail.
+    apply_ratings_to_file(file, entries.data(), parsed);
+    return result == EntryParse::ReaderError ? KeyOutcome::Stop
+                                             : KeyOutcome::Continue;
+}
+
 tl_error_code apply_ratings_from_msgpack(
     TagLib::File* file, std::span<const uint8_t> data)
 {
+    using enum KeyRead;
     mpack_reader_t reader;
     mpack_reader_init_data(
         &reader, reinterpret_cast<const char*>(data.data()), data.size());
@@ -385,38 +409,24 @@ tl_error_code apply_ratings_from_msgpack(
     bool found = false;
     for (uint32_t i = 0; i < map_count; i++) {
         std::array<char, 256> key{};
-        KeyRead key_result = read_map_key(&reader, key);
-        if (key_result == KeyRead::Malformed) {
+        const KeyRead key_result = read_map_key(&reader, key);
+        if (key_result == Malformed) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        if (key_result == KeyRead::ReaderError) break;
+        if (key_result == ReaderError) break;
 
         if (std::strcmp(key.data(), "ratings") != 0) {
             mpack_discard(&reader);
             continue;
         }
 
-        found = true;
-        if (mpack_tag_t tag = mpack_peek_tag(&reader);
-            tag.type != mpack_type_array) {
-            mpack_discard(&reader);
-            continue;
-        }
-
-        std::array<RatingEntry, MAX_RATING_ENTRIES> entries{};
-        uint32_t parsed = 0;
-        EntryParse result = parse_ratings_array(
-            &reader, entries.data(), MAX_RATING_ENTRIES, parsed);
-        if (result == EntryParse::Malformed) {
+        const KeyOutcome outcome = apply_ratings_key(file, &reader, found);
+        if (outcome == KeyOutcome::ParseFailed) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-
-        // Match the old reader-error path: apply what parsed (including the
-        // partial entry), then fail.
-        apply_ratings_to_file(file, entries.data(), parsed);
-        if (result == EntryParse::ReaderError) break;
+        if (outcome == KeyOutcome::Stop) break;
     }
 
     mpack_done_map(&reader);

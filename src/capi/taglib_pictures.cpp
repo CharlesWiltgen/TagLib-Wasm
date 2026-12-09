@@ -140,8 +140,7 @@ static TagLib::String read_capped_string(mpack_reader_t* reader) {
     uint32_t len = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return {};
 
-    std::array<char, N> buffer{};
-    if (len < buffer.size()) {
+    if (std::array<char, N> buffer{}; len < buffer.size()) {
         mpack_read_bytes(reader, buffer.data(), len);
         mpack_done_str(reader);
         return TagLib::String(
@@ -179,6 +178,7 @@ static void parse_picture_field(mpack_reader_t* reader,
 }
 
 enum class PictureParse { Ok, Malformed, ReaderError };
+using enum PictureParse;
 
 static PictureParse parse_picture_entry(mpack_reader_t* reader,
                                         uint32_t fields,
@@ -187,24 +187,24 @@ static PictureParse parse_picture_entry(mpack_reader_t* reader,
         std::array<char, 64> key{};
         uint32_t len = mpack_expect_str(reader);
         if (mpack_reader_error(reader) != mpack_ok) {
-            return PictureParse::ReaderError;
+            return ReaderError;
         }
-        if (len >= key.size()) return PictureParse::Malformed;
+        if (len >= key.size()) return Malformed;
         mpack_read_bytes(reader, key.data(), len);
         mpack_done_str(reader);
         if (mpack_reader_error(reader) != mpack_ok) {
-            return PictureParse::ReaderError;
+            return ReaderError;
         }
         key[len] = '\0';
 
         parse_picture_field(reader, picture, key.data());
         if (mpack_reader_error(reader) != mpack_ok) {
-            return PictureParse::ReaderError;
+            return ReaderError;
         }
     }
 
     mpack_done_map(reader);
-    return PictureParse::Ok;
+    return Ok;
 }
 
 static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
@@ -232,11 +232,11 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
 
         ParsedPicture parsed;
         PictureParse result = parse_picture_entry(reader, fields, parsed);
-        if (result == PictureParse::Malformed) {
+        if (result == Malformed) {
             return TL_ERROR_PARSE_FAILED;
         }
         append_picture(pictures, parsed);
-        if (result == PictureParse::ReaderError) {
+        if (result == ReaderError) {
             // Match the old parser: apply the completed list plus the partial
             // entry, then fail.
             file->setComplexProperties("PICTURE", pictures);

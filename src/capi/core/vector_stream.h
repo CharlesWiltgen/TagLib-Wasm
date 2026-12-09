@@ -28,10 +28,10 @@ namespace taglib_wasm {
 class VectorStream : public TagLib::IOStream {
 public:
     explicit VectorStream(std::span<const char> data)
-        : buf_(data.begin(), data.end()), position_(0) {}
+        : buf_(data.begin(), data.end()) {}
 
-    VectorStream(std::vector<char>&& data)
-        : buf_(std::move(data)), position_(0) {}
+    explicit VectorStream(std::vector<char>&& data)
+        : buf_(std::move(data)) {}
 
     TagLib::FileName name() const override { return ""; }
 
@@ -102,7 +102,9 @@ public:
         }
     }
 
-    void clear() override {}
+    void clear() override {
+        // No error or end-of-stream flags to reset: this stream has no such state.
+    }
 
     TagLib::offset_t tell() const override { return position_; }
     TagLib::offset_t length() override {
@@ -118,7 +120,7 @@ public:
 
 private:
     std::vector<char> buf_;
-    TagLib::offset_t position_;
+    TagLib::offset_t position_ = 0;
 };
 
 } // namespace taglib_wasm

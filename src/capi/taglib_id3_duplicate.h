@@ -93,7 +93,7 @@ inline bool id3v2_genre_is_hidden(const TagLib::ID3v2::Tag* tag) {
 inline bool id3_duplicate_would_destroy(TagLib::File* file) {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return false;
-    TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
+    const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
     return id3v2_track_is_hidden(v2) || id3v2_year_is_hidden(v2) ||
            id3v2_genre_is_hidden(v2);
 }
@@ -195,7 +195,7 @@ inline void merge_id3v1_only_properties(TagLib::File* file,
  * CommentsFrame keys a DESCRIBED frame as "COMMENT:<DESC>", so only the bare
  * frame corresponds to the plain COMMENT property key.
  */
-inline bool id3v2_bare_comment(TagLib::ID3v2::Tag* tag, TagLib::String* text) {
+inline bool id3v2_bare_comment(const TagLib::ID3v2::Tag* tag, TagLib::String* text) {
     if (!tag) return false;
     for (const auto& frame : tag->frameList("COMM")) {
         auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
@@ -207,7 +207,7 @@ inline bool id3v2_bare_comment(TagLib::ID3v2::Tag* tag, TagLib::String* text) {
 }
 
 /*! True when ID3v2 carries a COMM frame that has a description. */
-inline bool id3v2_has_described_comment(TagLib::ID3v2::Tag* tag) {
+inline bool id3v2_has_described_comment(const TagLib::ID3v2::Tag* tag) {
     if (!tag) return false;
     for (const auto& frame : tag->frameList("COMM")) {
         auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);

@@ -19,9 +19,11 @@
 #include <mpeg/id3v2/id3v2tag.h>
 #include <mpeg/mpegfile.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -45,9 +47,9 @@ uint32_t count_sylt(const TagLib::ID3v2::Tag* tag) {
 }
 
 bool has_etco(const TagLib::ID3v2::Tag* tag) {
-    for (const auto* frame : tag->frameList("ETCO"))
-        if (dynamic_cast<const EtcoFrame*>(frame)) return true;
-    return false;
+    return std::ranges::any_of(tag->frameList("ETCO"), [](const auto* frame) {
+        return dynamic_cast<const EtcoFrame*>(frame) != nullptr;
+    });
 }
 
 void write_string(mpack_writer_t* writer, const TagLib::String& value) {
@@ -55,7 +57,7 @@ void write_string(mpack_writer_t* writer, const TagLib::String& value) {
     mpack_write_str(writer, utf8.c_str(), static_cast<uint32_t>(utf8.size()));
 }
 
-void encode_sylt(mpack_writer_t* writer, TagLib::ID3v2::Tag* tag) {
+void encode_sylt(mpack_writer_t* writer, const TagLib::ID3v2::Tag* tag) {
     const uint32_t valid = count_sylt(tag);
     if (valid == 0) return;
 
@@ -97,7 +99,7 @@ void encode_sylt(mpack_writer_t* writer, TagLib::ID3v2::Tag* tag) {
     mpack_finish_array(writer);
 }
 
-void encode_etco(mpack_writer_t* writer, TagLib::ID3v2::Tag* tag) {
+void encode_etco(mpack_writer_t* writer, const TagLib::ID3v2::Tag* tag) {
     for (const auto* frame : tag->frameList("ETCO")) {
         const auto* etco = dynamic_cast<const EtcoFrame*>(frame);
         if (!etco) continue;
@@ -184,33 +186,45 @@ bool read_sylt_line(mpack_reader_t* reader, SyltLine& line) {
     return mpack_reader_error(reader) == mpack_ok;
 }
 
+bool read_sylt_lines(mpack_reader_t* reader, std::vector<SyltLine>& lines) {
+    const uint32_t count = mpack_expect_array(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        SyltLine line;
+        if (!read_sylt_line(reader, line)) return false;
+        lines.push_back(std::move(line));
+    }
+    mpack_done_array(reader);
+    return mpack_reader_error(reader) == mpack_ok;
+}
+
+bool read_sylt_field(mpack_reader_t* reader, SyltEntry& entry,
+                     const char* key) {
+    if (strcmp(key, "language") == 0)
+        return read_string(reader, entry.language);
+    if (strcmp(key, "description") == 0)
+        return read_string(reader, entry.description);
+    if (strcmp(key, "type") == 0) {
+        entry.type = static_cast<unsigned int>(mpack_expect_u64(reader));
+        return true;
+    }
+    if (strcmp(key, "timestampFormat") == 0) {
+        entry.timestampFormat =
+            static_cast<unsigned int>(mpack_expect_u64(reader));
+        return true;
+    }
+    if (strcmp(key, "lines") == 0) return read_sylt_lines(reader, entry.lines);
+    mpack_discard(reader);
+    return true;
+}
+
 bool read_sylt_entry(mpack_reader_t* reader, SyltEntry& entry) {
     const uint32_t fields = mpack_expect_map(reader);
     if (mpack_reader_error(reader) != mpack_ok) return false;
     for (uint32_t i = 0; i < fields; i++) {
         std::array<char, 64> key{};
         if (!read_key(reader, key)) return false;
-        if (strcmp(key.data(), "language") == 0) {
-            if (!read_string(reader, entry.language)) return false;
-        } else if (strcmp(key.data(), "description") == 0) {
-            if (!read_string(reader, entry.description)) return false;
-        } else if (strcmp(key.data(), "type") == 0) {
-            entry.type = static_cast<unsigned int>(mpack_expect_u64(reader));
-        } else if (strcmp(key.data(), "timestampFormat") == 0) {
-            entry.timestampFormat =
-                static_cast<unsigned int>(mpack_expect_u64(reader));
-        } else if (strcmp(key.data(), "lines") == 0) {
-            const uint32_t count = mpack_expect_array(reader);
-            if (mpack_reader_error(reader) != mpack_ok) return false;
-            for (uint32_t j = 0; j < count; j++) {
-                SyltLine line;
-                if (!read_sylt_line(reader, line)) return false;
-                entry.lines.push_back(std::move(line));
-            }
-            mpack_done_array(reader);
-        } else {
-            mpack_discard(reader);
-        }
+        if (!read_sylt_field(reader, entry, key.data())) return false;
     }
     mpack_done_map(reader);
     return mpack_reader_error(reader) == mpack_ok;
@@ -245,27 +259,38 @@ bool read_etco_event(mpack_reader_t* reader, EtcoEvent& event) {
     return mpack_reader_error(reader) == mpack_ok;
 }
 
+bool read_etco_events(mpack_reader_t* reader, std::vector<EtcoEvent>& events) {
+    const uint32_t count = mpack_expect_array(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        EtcoEvent event;
+        if (!read_etco_event(reader, event)) return false;
+        events.push_back(event);
+    }
+    mpack_done_array(reader);
+    return mpack_reader_error(reader) == mpack_ok;
+}
+
+bool read_etco_field(mpack_reader_t* reader, EtcoEntry& entry,
+                     const char* key) {
+    if (strcmp(key, "timestampFormat") == 0) {
+        entry.timestampFormat =
+            static_cast<unsigned int>(mpack_expect_u64(reader));
+        return true;
+    }
+    if (strcmp(key, "events") == 0)
+        return read_etco_events(reader, entry.events);
+    mpack_discard(reader);
+    return true;
+}
+
 bool read_etco_entry(mpack_reader_t* reader, EtcoEntry& entry) {
     const uint32_t fields = mpack_expect_map(reader);
     if (mpack_reader_error(reader) != mpack_ok) return false;
     for (uint32_t i = 0; i < fields; i++) {
         std::array<char, 64> key{};
         if (!read_key(reader, key)) return false;
-        if (strcmp(key.data(), "timestampFormat") == 0) {
-            entry.timestampFormat =
-                static_cast<unsigned int>(mpack_expect_u64(reader));
-        } else if (strcmp(key.data(), "events") == 0) {
-            const uint32_t count = mpack_expect_array(reader);
-            if (mpack_reader_error(reader) != mpack_ok) return false;
-            for (uint32_t j = 0; j < count; j++) {
-                EtcoEvent event;
-                if (!read_etco_event(reader, event)) return false;
-                entry.events.push_back(event);
-            }
-            mpack_done_array(reader);
-        } else {
-            mpack_discard(reader);
-        }
+        if (!read_etco_field(reader, entry, key.data())) return false;
     }
     mpack_done_map(reader);
     return mpack_reader_error(reader) == mpack_ok;
@@ -285,11 +310,17 @@ EtcoFrame::TimestampFormat etco_format(unsigned int code) {
                      : EtcoFrame::AbsoluteMilliseconds;
 }
 
+/** addFrame takes ownership of the passed frame. */
+void add_owned_frame(TagLib::ID3v2::Tag* tag,
+                     std::unique_ptr<TagLib::ID3v2::Frame> frame) {
+    tag->addFrame(frame.release());
+}
+
 void write_sylt(TagLib::ID3v2::Tag* tag,
                 const std::vector<SyltEntry>& entries) {
     tag->removeFrames("SYLT");
     for (const auto& entry : entries) {
-        auto* frame = new SyltFrame(TagLib::String::UTF8);
+        auto frame = std::make_unique<SyltFrame>(TagLib::String::UTF8);
         frame->setLanguage(
             TagLib::ByteVector(entry.language.data(), entry.language.size()));
         frame->setTimestampFormat(sylt_format(entry.timestampFormat));
@@ -301,20 +332,55 @@ void write_sylt(TagLib::ID3v2::Tag* tag,
             lines.append(SyltFrame::SynchedText(
                 line.timeMs, TagLib::String(line.text, TagLib::String::UTF8)));
         frame->setSynchedText(lines);
-        tag->addFrame(frame);
+        add_owned_frame(tag, std::move(frame));
     }
 }
 
 void write_etco(TagLib::ID3v2::Tag* tag, const EtcoEntry& entry) {
     tag->removeFrames("ETCO");
-    auto* frame = new EtcoFrame();
+    auto frame = std::make_unique<EtcoFrame>();
     frame->setTimestampFormat(etco_format(entry.timestampFormat));
     EtcoFrame::SynchedEventList events;
     for (const auto& event : entry.events)
         events.append(EtcoFrame::SynchedEvent(
             event.timeMs, static_cast<EtcoFrame::EventType>(event.type)));
     frame->setSynchedEvents(events);
-    tag->addFrame(frame);
+    add_owned_frame(tag, std::move(frame));
+}
+
+bool read_synchronized_etco(mpack_reader_t* reader, bool& etco_found,
+                            bool& etco_clear, EtcoEntry& etco) {
+    const auto type = mpack_peek_tag(reader).type;
+    if (type == mpack_type_nil) {
+        mpack_discard(reader);
+        etco_found = true;
+        etco_clear = true;
+        return true;
+    }
+    if (type == mpack_type_map) {
+        etco_found = true;
+        return read_etco_entry(reader, etco);
+    }
+    mpack_discard(reader);
+    return true;
+}
+
+bool read_synchronized_key(mpack_reader_t* reader, const char* key,
+                           bool& sylt_found, std::vector<SyltEntry>& sylt,
+                           bool& etco_found, bool& etco_clear,
+                           EtcoEntry& etco) {
+    if (strcmp(key, "synchronizedLyrics") == 0) {
+        if (mpack_peek_tag(reader).type != mpack_type_array) {
+            mpack_discard(reader);
+            return true;
+        }
+        sylt_found = true;
+        return read_sylt_array(reader, sylt);
+    }
+    if (strcmp(key, "eventTimingCodes") == 0)
+        return read_synchronized_etco(reader, etco_found, etco_clear, etco);
+    mpack_discard(reader);
+    return true;
 }
 
 bool parse_synchronized_map(mpack_reader_t* reader, bool& sylt_found,
@@ -328,27 +394,9 @@ bool parse_synchronized_map(mpack_reader_t* reader, bool& sylt_found,
         // parse and silently drop the synchronized frames on save.
         std::array<char, 256> key{};
         if (!read_key(reader, key)) return false;
-        if (strcmp(key.data(), "synchronizedLyrics") == 0) {
-            if (mpack_peek_tag(reader).type != mpack_type_array) {
-                mpack_discard(reader);
-                continue;
-            }
-            sylt_found = true;
-            if (!read_sylt_array(reader, sylt)) return false;
-        } else if (strcmp(key.data(), "eventTimingCodes") == 0) {
-            if (mpack_peek_tag(reader).type == mpack_type_nil) {
-                mpack_discard(reader);
-                etco_found = true;
-                etco_clear = true;
-            } else if (mpack_peek_tag(reader).type == mpack_type_map) {
-                etco_found = true;
-                if (!read_etco_entry(reader, etco)) return false;
-            } else {
-                mpack_discard(reader);
-            }
-        } else {
-            mpack_discard(reader);
-        }
+        if (!read_synchronized_key(reader, key.data(), sylt_found, sylt,
+                                   etco_found, etco_clear, etco))
+            return false;
     }
     mpack_done_map(reader);
     return mpack_reader_error(reader) == mpack_ok;
@@ -366,7 +414,7 @@ uint32_t count_synchronized_keys(TagLib::File* file) {
 }
 
 void encode_synchronized_keys(mpack_writer_t* writer, TagLib::File* file) {
-    auto* tag = get_id3_tag(file);
+    const auto* tag = get_id3_tag(file);
     if (!tag) return;
     encode_sylt(writer, tag);
     encode_etco(writer, tag);
@@ -385,8 +433,9 @@ tl_error_code apply_synchronized_from_msgpack(
     EtcoEntry etco;
     const bool parsed = parse_synchronized_map(&reader, sylt_found, sylt,
                                                etco_found, etco_clear, etco);
-    const mpack_error_t error = mpack_reader_destroy(&reader);
-    if (!parsed || error != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (const mpack_error_t error = mpack_reader_destroy(&reader);
+        !parsed || error != mpack_ok)
+        return TL_ERROR_PARSE_FAILED;
     if (!sylt_found && !etco_found) return TL_SUCCESS;
 
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);

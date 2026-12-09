@@ -203,7 +203,7 @@ inline void apply_mp4_item_removals(TagLib::File* file,
  *      recoverable, a deleted value is not.
  */
 inline bool find_unique_freeform_match(const TagLib::MP4::Tag* tag,
-                                        const std::string& folded,
+                                        std::string_view folded,
                                         TagLib::String* source)
 {
     int matches = 0;

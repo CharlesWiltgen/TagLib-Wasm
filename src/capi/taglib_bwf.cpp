@@ -69,15 +69,16 @@ bool read_msgpack_string(mpack_reader_t* reader, std::string& out) {
 }
 
 enum class KeyRead { Ok, Malformed, ReaderError };
+using enum KeyRead;
 
 KeyRead read_bwf_key(mpack_reader_t* reader, std::array<char, 256>& key) {
     uint32_t len = mpack_expect_str(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return KeyRead::ReaderError;
-    if (len >= key.size()) return KeyRead::Malformed;
+    if (mpack_reader_error(reader) != mpack_ok) return ReaderError;
+    if (len >= key.size()) return Malformed;
     mpack_read_bytes(reader, key.data(), len);
     mpack_done_str(reader);
     key[len] = '\0';
-    return KeyRead::Ok;
+    return Ok;
 }
 
 tl_error_code apply_bext_value(mpack_reader_t* reader, TagLib::File* file) {
@@ -163,11 +164,11 @@ tl_error_code apply_bwf_from_msgpack(
     for (uint32_t i = 0; i < map_count; i++) {
         std::array<char, 256> key{};
         KeyRead key_result = read_bwf_key(&reader, key);
-        if (key_result == KeyRead::Malformed) {
+        if (key_result == Malformed) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        if (key_result == KeyRead::ReaderError) break;
+        if (key_result == ReaderError) break;
 
         tl_error_code result = TL_SUCCESS;
         if (std::strcmp(key.data(), "bextData") == 0) {

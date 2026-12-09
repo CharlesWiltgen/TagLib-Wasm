@@ -31,10 +31,31 @@ inline void merge_mp4_rtng_advisory(TagLib::File* file,
                                     TagLib::PropertyMap& props) {
     auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4) return;
-    auto const* tag = static_cast<TagLib::MP4::Tag*>(mp4->tag());
+    // MP4::File::tag() is covariant (returns MP4::Tag*), so no downcast.
+    auto const* tag = mp4->tag();
     if (!tag || !tag->contains("rtng")) return;
     const int v = tag->item("rtng").toByte();
     props["ITUNESADVISORY"] = TagLib::StringList(TagLib::String::number(v));
+}
+
+/*! Write the native rtng item (or clear it) from the incoming values. */
+inline void write_mp4_advisory(const TagLib::MP4::File* mp4,
+                               const TagLib::StringList& values) {
+    auto* tag = mp4->tag();
+    if (!tag) return;
+    if (values.isEmpty()) {
+        tag->removeItem("rtng");
+        // Freeform atoms are keyed by their full name in the item map; the
+        // bare name would be a silent no-op (taglib-an30 review). Removes any
+        // third-party ITUNESADVISORY atom.
+        tag->removeItem("----:com.apple.iTunes:ITUNESADVISORY");
+        return;
+    }
+    bool ok = false;
+    const int v = values.front().toInt(&ok);
+    if (ok && v >= 0 && v <= 255) {
+        tag->setItem("rtng", TagLib::MP4::Item(static_cast<unsigned char>(v)));
+    }
 }
 
 inline TagLib::PropertyMap normalize_advisory_write(
@@ -43,22 +64,7 @@ inline TagLib::PropertyMap normalize_advisory_write(
     if (it == propMap.end()) return propMap;
     TagLib::PropertyMap effective = propMap;
     if (auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
-        if (auto* tag = static_cast<TagLib::MP4::Tag*>(mp4->tag())) {
-            if (it->second.isEmpty()) {
-                tag->removeItem("rtng");
-                // Freeform atoms are keyed by their full name in the item
-                // map; the bare name would be a silent no-op (taglib-an30
-                // review). Removes any third-party ITUNESADVISORY atom.
-                tag->removeItem("----:com.apple.iTunes:ITUNESADVISORY");
-            } else {
-                bool ok = false;
-                const int v = it->second.front().toInt(&ok);
-                if (ok && v >= 0 && v <= 255) {
-                    tag->setItem("rtng",
-                                 TagLib::MP4::Item(static_cast<unsigned char>(v)));
-                }
-            }
-        }
+        write_mp4_advisory(mp4, it->second);
         // rtng is the representation on MP4; never write a freeform atom.
         effective.erase("ITUNESADVISORY");
     } else if (it->second.isEmpty()) {

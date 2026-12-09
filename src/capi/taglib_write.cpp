@@ -62,11 +62,12 @@
 
 #include <mpack/mpack.h>
 
-#include <memory>
-#include <cstring>
+#include <array>
 #include <cstdlib>
-
-
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -74,7 +75,7 @@
 // Audio/derived keys ride the same wire as tags (the WASI read merges them
 // into the snapshot) but are never properties: writing them through the
 // PropertyMap would materialize junk frames (e.g. TXXX:bitrateMode).
-static const char* SKIP_KEYS[] = {
+static constexpr std::array<const char*, 29> SKIP_KEYS = {{
     "bextData", "bitrate", "bitrateMode", "bitsPerSample", "channels",
     "chapters", "codec", "codecId", "containerFormat", "duration",
     "eventTimingCodes", "formatVersion",
@@ -84,9 +85,7 @@ static const char* SKIP_KEYS[] = {
     // the dead complexProperties path, not this guard).
     "lengthMs", "lyrics", "mpegLayer", "mpegVersion", "outputGainDb",
     "pictures", "ratings", "sampleRate", "synchronizedLyrics", "track", "year",
-};
-
-static const size_t SKIP_KEYS_SIZE = sizeof(SKIP_KEYS) / sizeof(SKIP_KEYS[0]);
+}};
 
 static bool should_skip(const char* key) {
     // A full `----:mean:name` key is the foreign-atom read channel
@@ -99,10 +98,11 @@ static bool should_skip(const char* key) {
     // `_`+lowercase convention those keys use, so a legitimate user property
     // like an all-uppercase "_FOO" still round-trips (taglib-984r review).
     if (key[0] == '_' && key[1] >= 'a' && key[1] <= 'z') return true;
-    int left = 0, right = static_cast<int>(SKIP_KEYS_SIZE) - 1;
+    int left = 0;
+    int right = static_cast<int>(std::size(SKIP_KEYS)) - 1;
     while (left <= right) {
-        int mid = left + (right - left) / 2;
-        int cmp = strcmp(key, SKIP_KEYS[mid]);
+        const int mid = std::midpoint(left, right);
+        const int cmp = strcmp(key, SKIP_KEYS[static_cast<size_t>(mid)]);
         if (cmp == 0) return true;
         if (cmp < 0) right = mid - 1;
         else left = mid + 1;
@@ -119,147 +119,192 @@ static const char* map_camel_to_prop(const char* key) {
 
 static const uint32_t MAX_STRING_VALUE_LEN = 1024 * 1024;  // 1 MB
 
+/*! Read a msgpack string array into \a list, capped by the value limit. */
+static tl_error_code read_string_list(mpack_reader_t& reader,
+                                      TagLib::StringList& list) {
+    const uint32_t arr_count = mpack_expect_array(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    for (uint32_t j = 0; j < arr_count; j++) {
+        const uint32_t slen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+        if (slen < 4096) {
+            std::array<char, 4096> sbuf{};
+            mpack_read_bytes(&reader, sbuf.data(), slen);
+            mpack_done_str(&reader);
+            sbuf[slen] = '\0';
+            list.append(TagLib::String(std::string(sbuf.data(), slen),
+                                       TagLib::String::UTF8));
+        } else if (slen <= MAX_STRING_VALUE_LEN) {
+            auto* heap = static_cast<char*>(malloc(slen + 1));
+            if (!heap) return TL_ERROR_MEMORY_ALLOCATION;
+            mpack_read_bytes(&reader, heap, slen);
+            mpack_done_str(&reader);
+            heap[slen] = '\0';
+            list.append(TagLib::String(std::string(heap, slen),
+                                       TagLib::String::UTF8));
+            free(heap);
+        } else {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    }
+
+    mpack_done_array(&reader);
+    return (mpack_reader_error(&reader) == mpack_ok)
+               ? TL_SUCCESS
+               : TL_ERROR_PARSE_FAILED;
+}
+
+/*! Read a string/number/bool scalar; \a has_value false means "do not write". */
+static tl_error_code read_scalar_value(mpack_reader_t& reader, mpack_tag_t tag,
+                                       TagLib::String& value, bool& has_value) {
+    has_value = false;
+
+    if (tag.type == mpack_type_str) {
+        const uint32_t vlen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+        if (vlen < 4096) {
+            std::array<char, 4096> vbuf{};
+            mpack_read_bytes(&reader, vbuf.data(), vlen);
+            mpack_done_str(&reader);
+            vbuf[vlen] = '\0';
+            if (vlen > 0) {
+                value = TagLib::String(std::string(vbuf.data(), vlen),
+                                       TagLib::String::UTF8);
+                has_value = true;
+            }
+        } else if (vlen <= MAX_STRING_VALUE_LEN) {
+            auto* heap = static_cast<char*>(malloc(vlen + 1));
+            if (!heap) return TL_ERROR_MEMORY_ALLOCATION;
+            mpack_read_bytes(&reader, heap, vlen);
+            mpack_done_str(&reader);
+            heap[vlen] = '\0';
+            value = TagLib::String(std::string(heap, vlen),
+                                   TagLib::String::UTF8);
+            has_value = true;
+            free(heap);
+        } else {
+            return TL_ERROR_PARSE_FAILED;
+        }
+    } else if (tag.type == mpack_type_uint) {
+        const uint64_t num = mpack_expect_u64(&reader);
+        if (num > 0 && num <= INT32_MAX) {
+            value = TagLib::String::number(static_cast<int>(num));
+            has_value = true;
+        }
+    } else if (tag.type == mpack_type_int) {
+        const int64_t num = mpack_expect_i64(&reader);
+        if (num != 0 && num >= INT32_MIN && num <= INT32_MAX) {
+            value = TagLib::String::number(static_cast<int>(num));
+            has_value = true;
+        }
+    } else if (tag.type == mpack_type_bool) {
+        value = TagLib::String(mpack_expect_bool(&reader) ? "1" : "0");
+        has_value = true;
+    }
+
+    return (mpack_reader_error(&reader) == mpack_ok)
+               ? TL_SUCCESS
+               : TL_ERROR_PARSE_FAILED;
+}
+
+/*! Decode one top-level `{key: value}` entry into the PropertyMap. */
+static tl_error_code decode_property_entry(mpack_reader_t& reader,
+                                           TagLib::PropertyMap& propMap) {
+    const uint32_t klen = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    std::array<char, 256> key{};
+    if (klen >= key.size()) return TL_ERROR_PARSE_FAILED;
+    mpack_read_bytes(&reader, key.data(), klen);
+    mpack_done_str(&reader);
+    key[klen] = '\0';
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    if (should_skip(key.data())) {
+        mpack_discard(&reader);
+        return TL_SUCCESS;
+    }
+
+    const mpack_tag_t tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    if (tag.type == mpack_type_array) {
+        TagLib::StringList list;
+        if (const tl_error_code rc = read_string_list(reader, list);
+            rc != TL_SUCCESS) {
+            return rc;
+        }
+        if (!list.isEmpty()) {
+            const char* mapped = map_camel_to_prop(key.data());
+            if (mapped) {
+                propMap[mapped] = list;
+            } else {
+                // Any non-skipped key reaches the PropertyMap verbatim.
+                // Channel/pseudo keys are filtered by should_skip, so
+                // raw lowercase wire names (ASF attributes like
+                // "replaygain_track_gain", Xiph fields) survive the
+                // round-trip — the old uppercase gate dropped them,
+                // which made a no-op save DELETE the attribute
+                // (taglib-984r review).
+                propMap[key.data()] = list;
+            }
+        } else if (strcmp(key.data(), "ITUNESADVISORY") == 0) {
+            // An empty advisory list is the clear signal for MP4's rtng
+            // item, which is invisible to the property map (taglib-an30);
+            // the generic decoder treats [] as absent, so keep it here.
+            propMap[key.data()] = list;
+        }
+        return TL_SUCCESS;
+    }
+
+    if (tag.type != mpack_type_str && tag.type != mpack_type_uint &&
+        tag.type != mpack_type_int && tag.type != mpack_type_bool) {
+        mpack_discard(&reader);
+        return TL_SUCCESS;
+    }
+
+    TagLib::String value;
+    bool has_value = false;
+    if (const tl_error_code rc =
+            read_scalar_value(reader, tag, value, has_value);
+        rc != TL_SUCCESS) {
+        return rc;
+    }
+    if (!has_value) return TL_SUCCESS;
+
+    const char* mapped = map_camel_to_prop(key.data());
+    if (mapped) {
+        propMap[mapped] = TagLib::StringList(value);
+    } else {
+        // Same verbatim rule as the array branch: should_skip filters
+        // channel/pseudo keys, everything else is a real wire name.
+        propMap[key.data()] = TagLib::StringList(value);
+    }
+    return TL_SUCCESS;
+}
+
 static tl_error_code decode_msgpack_to_propmap(
     const uint8_t* data, size_t len, TagLib::PropertyMap& propMap)
 {
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
 
-    uint32_t count = mpack_expect_map(&reader);
+    const uint32_t count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
         return TL_ERROR_PARSE_FAILED;
     }
 
     for (uint32_t i = 0; i < count; i++) {
-        uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[256];
-        if (klen >= sizeof(key)) { mpack_reader_destroy(&reader); return TL_ERROR_PARSE_FAILED; }
-        mpack_read_bytes(&reader, key, klen);
-        mpack_done_str(&reader);
-        key[klen] = '\0';
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-
-        if (should_skip(key)) {
-            mpack_discard(&reader);
-            continue;
+        if (const tl_error_code rc = decode_property_entry(reader, propMap);
+            rc != TL_SUCCESS) {
+            mpack_reader_destroy(&reader);
+            return rc;
         }
-
-        mpack_tag_t tag = mpack_peek_tag(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-
-        if (tag.type == mpack_type_array) {
-            uint32_t arr_count = mpack_expect_array(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            TagLib::StringList list;
-            for (uint32_t j = 0; j < arr_count; j++) {
-                uint32_t slen = mpack_expect_str(&reader);
-                if (mpack_reader_error(&reader) != mpack_ok) break;
-                char sbuf[4096];
-                if (slen < sizeof(sbuf)) {
-                    mpack_read_bytes(&reader, sbuf, slen);
-                    mpack_done_str(&reader);
-                    sbuf[slen] = '\0';
-                    list.append(TagLib::String(std::string(sbuf, slen), TagLib::String::UTF8));
-                } else if (slen <= MAX_STRING_VALUE_LEN) {
-                    auto* heap = static_cast<char*>(malloc(slen + 1));
-                    if (!heap) { mpack_reader_destroy(&reader); return TL_ERROR_MEMORY_ALLOCATION; }
-                    mpack_read_bytes(&reader, heap, slen);
-                    mpack_done_str(&reader);
-                    heap[slen] = '\0';
-                    list.append(TagLib::String(std::string(heap, slen), TagLib::String::UTF8));
-                    free(heap);
-                } else {
-                    mpack_reader_destroy(&reader);
-                    return TL_ERROR_PARSE_FAILED;
-                }
-            }
-            mpack_done_array(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            if (!list.isEmpty()) {
-                const char* mapped = map_camel_to_prop(key);
-                if (mapped) {
-                    propMap[mapped] = list;
-                } else {
-                    // Any non-skipped key reaches the PropertyMap verbatim.
-                    // Channel/pseudo keys are filtered by should_skip, so
-                    // raw lowercase wire names (ASF attributes like
-                    // "replaygain_track_gain", Xiph fields) survive the
-                    // round-trip — the old uppercase gate dropped them,
-                    // which made a no-op save DELETE the attribute
-                    // (taglib-984r review).
-                    propMap[key] = list;
-                }
-            } else if (strcmp(key, "ITUNESADVISORY") == 0) {
-                // An empty advisory list is the clear signal for MP4's rtng
-                // item, which is invisible to the property map (taglib-an30);
-                // the generic decoder treats [] as absent, so keep it here.
-                propMap[key] = list;
-            }
-            continue;
-        }
-
-        TagLib::String value;
-        bool has_value = false;
-
-        if (tag.type == mpack_type_str) {
-            uint32_t vlen = mpack_expect_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            char vbuf[4096];
-            if (vlen < sizeof(vbuf)) {
-                mpack_read_bytes(&reader, vbuf, vlen);
-                mpack_done_str(&reader);
-                vbuf[vlen] = '\0';
-                if (vlen > 0) {
-                    value = TagLib::String(std::string(vbuf, vlen), TagLib::String::UTF8);
-                    has_value = true;
-                }
-            } else if (vlen <= MAX_STRING_VALUE_LEN) {
-                auto* heap = static_cast<char*>(malloc(vlen + 1));
-                if (!heap) { mpack_reader_destroy(&reader); return TL_ERROR_MEMORY_ALLOCATION; }
-                mpack_read_bytes(&reader, heap, vlen);
-                mpack_done_str(&reader);
-                heap[vlen] = '\0';
-                value = TagLib::String(std::string(heap, vlen), TagLib::String::UTF8);
-                has_value = true;
-                free(heap);
-            } else {
-                mpack_reader_destroy(&reader);
-                return TL_ERROR_PARSE_FAILED;
-            }
-        } else if (tag.type == mpack_type_uint) {
-            uint64_t num = mpack_expect_u64(&reader);
-            if (num > 0 && num <= INT32_MAX) {
-                value = TagLib::String::number(static_cast<int>(num));
-                has_value = true;
-            }
-        } else if (tag.type == mpack_type_int) {
-            int64_t num = mpack_expect_i64(&reader);
-            if (num != 0 && num >= INT32_MIN && num <= INT32_MAX) {
-                value = TagLib::String::number(static_cast<int>(num));
-                has_value = true;
-            }
-        } else if (tag.type == mpack_type_bool) {
-            bool bval = mpack_expect_bool(&reader);
-            value = TagLib::String(bval ? "1" : "0");
-            has_value = true;
-        } else {
-            mpack_discard(&reader);
-            continue;
-        }
-
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        if (!has_value) continue;
-
-        const char* mapped = map_camel_to_prop(key);
-        if (mapped) {
-            propMap[mapped] = TagLib::StringList(value);
-        } else {
-            // Same verbatim rule as the array branch: should_skip filters
-            // channel/pseudo keys, everything else is a real wire name.
-            propMap[key] = TagLib::StringList(value);
-        }
     }
 
     mpack_done_map(&reader);
@@ -322,7 +367,8 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     struct PriorCache {
         bool built = false;
         TagLib::PropertyMap map;
-    } prior;
+    };
+    PriorCache prior;
     auto echoesPriorEmpty = [&prior, file](const char* key,
                                            const TagLib::String& incoming) {
         if (!incoming.isEmpty()) return false;
@@ -347,13 +393,13 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
         const char* key;
         void (TagLib::Tag::*setter)(const TagLib::String&);
     };
-    static constexpr Mirror MIRRORS[] = {
+    static constexpr std::array<Mirror, 5> MIRRORS = {{
         {"TITLE", &TagLib::Tag::setTitle},
         {"ARTIST", &TagLib::Tag::setArtist},
         {"ALBUM", &TagLib::Tag::setAlbum},
         {"COMMENT", &TagLib::Tag::setComment},
         {"GENRE", &TagLib::Tag::setGenre},
-    };
+    }};
     for (const auto& m : MIRRORS) {
         auto it = propMap.find(m.key);
         if (it != propMap.end() && it->second.size() == 1 &&
@@ -380,6 +426,57 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // setProperties() just stored correctly as a bare "3".
 }
 
+/*! Read one top-level entry; \a matched reports the wanted key was consumed. */
+static bool read_mp4_key_list_entry(mpack_reader_t& reader, const char* want,
+                                    std::vector<std::string>& names,
+                                    bool& matched) {
+    const uint32_t klen = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return false;
+
+    std::array<char, 64> key{};
+    if (klen >= key.size()) {
+        // A key too long to be ours: SKIP it and keep scanning. Breaking out
+        // here abandoned the rest of the map, so one long user property key
+        // encoded before "_mp4ItemNames" silently reverted the atom-casing
+        // fix with no error (taglib-bnhl review).
+        mpack_skip_bytes(&reader, klen);
+        mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+        mpack_discard(&reader);
+        return true;
+    }
+    mpack_read_bytes(&reader, key.data(), klen);
+    mpack_done_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return false;
+    key[klen] = '\0';
+
+    if (strcmp(key.data(), want) != 0) {
+        mpack_discard(&reader);
+        return true;
+    }
+
+    const uint32_t count = mpack_expect_array(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return false;
+    for (uint32_t j = 0; j < count; j++) {
+        const uint32_t nlen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+        if (nlen > 512) {
+            mpack_skip_bytes(&reader, nlen);
+            mpack_done_str(&reader);
+            continue;
+        }
+        std::array<char, 513> nbuf{};
+        mpack_read_bytes(&reader, nbuf.data(), nlen);
+        mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+        nbuf[nlen] = '\0';
+        names.emplace_back(nbuf.data());
+    }
+    mpack_done_array(&reader);
+    matched = true;
+    return mpack_reader_error(&reader) == mpack_ok;
+}
+
 /*!
  * Exact MP4 atom names the JS layer is creating this save, sent under the
  * reserved "_mp4ItemNames" key (setMP4Item's argument, or the canonical atom
@@ -393,52 +490,16 @@ static std::vector<std::string> read_mp4_key_list(const uint8_t* data, size_t le
     std::vector<std::string> names;
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    uint32_t map_count = mpack_expect_map(&reader);
+    const uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
         return names;
     }
 
     for (uint32_t i = 0; i < map_count; i++) {
-        uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[64];
-        if (klen >= sizeof(key)) {
-            // A key too long to be ours: SKIP it and keep scanning. Breaking out
-            // here abandoned the rest of the map, so one long user property key
-            // encoded before "_mp4ItemNames" silently reverted the atom-casing
-            // fix with no error (taglib-bnhl review).
-            mpack_skip_bytes(&reader, klen);
-            mpack_done_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            mpack_discard(&reader);
-            continue;
-        }
-        mpack_read_bytes(&reader, key, klen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        key[klen] = '\0';
-
-        if (strcmp(key, want) != 0) {
-            mpack_discard(&reader);
-            continue;
-        }
-
-        uint32_t count = mpack_expect_array(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        for (uint32_t j = 0; j < count; j++) {
-            uint32_t nlen = mpack_expect_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            if (nlen > 512) { mpack_skip_bytes(&reader, nlen); mpack_done_str(&reader); continue; }
-            char nbuf[513];
-            mpack_read_bytes(&reader, nbuf, nlen);
-            mpack_done_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            nbuf[nlen] = '\0';
-            names.push_back(std::string(nbuf));
-        }
-        mpack_done_array(&reader);
-        break;
+        bool matched = false;
+        if (!read_mp4_key_list_entry(reader, want, names, matched)) break;
+        if (matched) break;
     }
 
     mpack_reader_destroy(&reader);
@@ -456,6 +517,61 @@ static std::vector<std::string> read_mp4_item_removals(const uint8_t* data, size
     return read_mp4_key_list(data, len, "_mp4ItemRemovals");
 }
 
+/*! Read one `{atomName: stringValue}` map into \a values. */
+static void read_mp4_item_entries(
+    mpack_reader_t& reader, std::vector<taglib_wasm::MP4ItemValue>& values) {
+    const uint32_t count = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return;
+
+    for (uint32_t j = 0; j < count; j++) {
+        const uint32_t nlen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        std::array<char, 64> name{};
+        if (nlen >= name.size()) {
+            mpack_skip_bytes(&reader, nlen);
+            mpack_done_str(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) break;
+            mpack_discard(&reader);
+            continue;
+        }
+        mpack_read_bytes(&reader, name.data(), nlen);
+        mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        name[nlen] = '\0';
+
+        const uint32_t vlen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        std::string value;
+        if (vlen < 4096) {
+            std::array<char, 4096> buf{};
+            mpack_read_bytes(&reader, buf.data(), vlen);
+            mpack_done_str(&reader);
+            buf[vlen] = '\0';
+            value.assign(buf.data(), vlen);
+        } else if (vlen <= MAX_STRING_VALUE_LEN) {
+            // Same cap as the property decoder: a long raw item (lyrics,
+            // for example) must not be dropped silently.
+            auto* heap = static_cast<char*>(malloc(vlen + 1));
+            if (!heap) break;
+            mpack_read_bytes(&reader, heap, vlen);
+            mpack_done_str(&reader);
+            heap[vlen] = '\0';
+            value.assign(heap, vlen);
+            free(heap);
+        } else {
+            // The value is a string, fully consumed by skip+done_str; a
+            // discard here would eat the NEXT entry's key and misalign the
+            // whole map (taglib-5y0s review). Drop this entry only.
+            mpack_skip_bytes(&reader, vlen);
+            mpack_done_str(&reader);
+            continue;
+        }
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        values.emplace_back(name.data(), std::move(value), std::string());
+    }
+    mpack_done_map(&reader);
+}
+
 /*!
  * Exact-name raw MP4 item writes (`_mp4ItemValues`, taglib-5y0s): one entry
  * per atom name. The PropertyMap cannot express an unmapped 4CC — TagLib files
@@ -466,75 +582,30 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
     std::vector<taglib_wasm::MP4ItemValue> values;
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    uint32_t map_count = mpack_expect_map(&reader);
+    const uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
         return values;
     }
     for (uint32_t i = 0; i < map_count; i++) {
-        uint32_t klen = mpack_expect_str(&reader);
+        const uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[64];
-        if (klen >= sizeof(key)) {
+        std::array<char, 64> key{};
+        if (klen >= key.size()) {
             mpack_skip_bytes(&reader, klen);
             mpack_done_str(&reader);
             mpack_discard(&reader);
             continue;
         }
-        mpack_read_bytes(&reader, key, klen);
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
         key[klen] = '\0';
-        if (strcmp(key, "_mp4ItemValues") != 0) {
+        if (strcmp(key.data(), "_mp4ItemValues") != 0) {
             mpack_discard(&reader);
             continue;
         }
-        uint32_t count = mpack_expect_map(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        for (uint32_t j = 0; j < count; j++) {
-            uint32_t nlen = mpack_expect_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            char name[64];
-            if (nlen >= sizeof(name)) {
-                mpack_skip_bytes(&reader, nlen);
-                mpack_done_str(&reader);
-                mpack_discard(&reader);
-                continue;
-            }
-            mpack_read_bytes(&reader, name, nlen);
-            mpack_done_str(&reader);
-            name[nlen] = '\0';
-            uint32_t vlen = mpack_expect_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            std::string value;
-            if (vlen < 4096) {
-                char buf[4096];
-                mpack_read_bytes(&reader, buf, vlen);
-                mpack_done_str(&reader);
-                buf[vlen] = '\0';
-                value.assign(buf, vlen);
-            } else if (vlen <= MAX_STRING_VALUE_LEN) {
-                // Same cap as the property decoder: a long raw item (lyrics,
-                // for example) must not be dropped silently.
-                auto* heap = static_cast<char*>(malloc(vlen + 1));
-                if (!heap) break;
-                mpack_read_bytes(&reader, heap, vlen);
-                mpack_done_str(&reader);
-                heap[vlen] = '\0';
-                value.assign(heap, vlen);
-                free(heap);
-            } else {
-                // The value is a string, fully consumed by skip+done_str; a
-                // discard here would eat the NEXT entry's key and misalign the
-                // whole map (taglib-5y0s review). Drop this entry only.
-                mpack_skip_bytes(&reader, vlen);
-                mpack_done_str(&reader);
-                continue;
-            }
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            values.push_back({std::string(name), std::move(value), {}});
-        }
-        mpack_done_map(&reader);
+        read_mp4_item_entries(reader, values);
         break;
     }
     mpack_reader_destroy(&reader);
@@ -547,6 +618,81 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
  * a plain read snapshot carries the list for `getMP4FreeformItems()` but must
  * not replace items that a property-map write just updated (taglib-gja).
  */
+static bool read_freeform_string(mpack_reader_t& reader, std::string& out) {
+    const uint32_t n = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return false;
+    out.assign(n, '\0');
+    if (n > 0) mpack_read_bytes(&reader, out.data(), n);
+    mpack_done_str(&reader);
+    return mpack_reader_error(&reader) == mpack_ok;
+}
+
+static bool read_freeform_field(mpack_reader_t& reader, const char* field,
+                                taglib_wasm::MP4FreeformEntry& entry) {
+    if (strcmp(field, "mean") == 0) return read_freeform_string(reader, entry.mean);
+    if (strcmp(field, "name") == 0) return read_freeform_string(reader, entry.name);
+    if (strcmp(field, "type") == 0) {
+        entry.type = static_cast<int>(mpack_expect_u32(&reader));
+        return mpack_reader_error(&reader) == mpack_ok;
+    }
+    if (strcmp(field, "value") == 0) {
+        const uint32_t n = mpack_expect_bin(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+        entry.value.assign(n, '\0');
+        if (n > 0) mpack_read_bytes(&reader, entry.value.data(), n);
+        mpack_done_bin(&reader);
+        return mpack_reader_error(&reader) == mpack_ok;
+    }
+    mpack_discard(&reader);
+    return mpack_reader_error(&reader) == mpack_ok;
+}
+
+static bool read_freeform_entry(mpack_reader_t& reader,
+                                taglib_wasm::MP4FreeformEntry& entry) {
+    const uint32_t fields = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return false;
+
+    for (uint32_t k = 0; k < fields; k++) {
+        const uint32_t flen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+
+        std::array<char, 32> field{};
+        if (flen >= field.size()) {
+            mpack_skip_bytes(&reader, flen);
+            mpack_done_str(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) return false;
+            mpack_discard(&reader);
+            continue;
+        }
+        mpack_read_bytes(&reader, field.data(), flen);
+        mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+        field[flen] = '\0';
+
+        if (!read_freeform_field(reader, field.data(), entry)) return false;
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+    }
+
+    mpack_done_map(&reader);
+    return mpack_reader_error(&reader) == mpack_ok;
+}
+
+static bool read_freeform_list(
+    mpack_reader_t& reader,
+    std::vector<taglib_wasm::MP4FreeformEntry>& entries) {
+    const uint32_t count = mpack_expect_array(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return false;
+
+    for (uint32_t j = 0; j < count; j++) {
+        taglib_wasm::MP4FreeformEntry entry;
+        if (!read_freeform_entry(reader, entry)) return false;
+        if (!entry.name.empty()) entries.push_back(std::move(entry));
+    }
+
+    mpack_done_array(&reader);
+    return mpack_reader_error(&reader) == mpack_ok;
+}
+
 static std::vector<taglib_wasm::MP4FreeformEntry>
 read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
     std::vector<taglib_wasm::MP4FreeformEntry> entries;
@@ -555,95 +701,41 @@ read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
     bool saw_list = false;
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    uint32_t map_count = mpack_expect_map(&reader);
+    const uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
         return entries;
     }
 
     for (uint32_t i = 0; i < map_count; i++) {
-        uint32_t klen = mpack_expect_str(&reader);
+        const uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[64];
-        if (klen >= sizeof(key)) {
+
+        std::array<char, 64> key{};
+        if (klen >= key.size()) {
             mpack_skip_bytes(&reader, klen);
             mpack_done_str(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) break;
             mpack_discard(&reader);
             continue;
         }
-        mpack_read_bytes(&reader, key, klen);
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
         key[klen] = '\0';
 
-        if (strcmp(key, "_mp4FreeformDirty") == 0) {
+        if (strcmp(key.data(), "_mp4FreeformDirty") == 0) {
             dirty = mpack_expect_bool(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) break;
             continue;
         }
-        if (strcmp(key, "_mp4Freeform") != 0) {
+        if (strcmp(key.data(), "_mp4Freeform") != 0) {
             mpack_discard(&reader);
             continue;
         }
 
         saw_list = true;
-        uint32_t count = mpack_expect_array(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        auto read_string = [&reader](std::string& out) -> bool {
-            uint32_t n = mpack_expect_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) return false;
-            out.assign(n, '\0');
-            if (n > 0) mpack_read_bytes(&reader, out.data(), n);
-            mpack_done_str(&reader);
-            return mpack_reader_error(&reader) == mpack_ok;
-        };
-
-        for (uint32_t j = 0; j < count; j++) {
-            uint32_t fields = mpack_expect_map(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            taglib_wasm::MP4FreeformEntry entry;
-            for (uint32_t k = 0; k < fields; k++) {
-                uint32_t flen = mpack_expect_str(&reader);
-                if (mpack_reader_error(&reader) != mpack_ok) break;
-                char field[32];
-                if (flen >= sizeof(field)) {
-                    mpack_skip_bytes(&reader, flen);
-                    mpack_done_str(&reader);
-                    if (mpack_reader_error(&reader) != mpack_ok) break;
-                    mpack_discard(&reader);
-                    continue;
-                }
-                mpack_read_bytes(&reader, field, flen);
-                mpack_done_str(&reader);
-                if (mpack_reader_error(&reader) != mpack_ok) break;
-                field[flen] = '\0';
-
-                if (strcmp(field, "mean") == 0) {
-                    if (!read_string(entry.mean)) break;
-                } else if (strcmp(field, "name") == 0) {
-                    if (!read_string(entry.name)) break;
-                } else if (strcmp(field, "type") == 0) {
-                    entry.type = static_cast<int>(mpack_expect_u32(&reader));
-                } else if (strcmp(field, "value") == 0) {
-                    uint32_t n = mpack_expect_bin(&reader);
-                    if (mpack_reader_error(&reader) != mpack_ok) break;
-                    entry.value.assign(n, '\0');
-                    if (n > 0) {
-                        mpack_read_bytes(&reader, entry.value.data(), n);
-                    }
-                    mpack_done_bin(&reader);
-                } else {
-                    mpack_discard(&reader);
-                }
-                if (mpack_reader_error(&reader) != mpack_ok) break;
-            }
-            mpack_done_map(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            if (!entry.name.empty()) entries.push_back(std::move(entry));
-        }
-        mpack_done_array(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (!read_freeform_list(reader, entries)) break;
     }
 
     mpack_done_map(&reader);
@@ -663,52 +755,61 @@ struct Id3SaveOptions {
     bool explicit_any() const { return explicit_version || explicit_id3v1; }
 };
 
+/*! Consume one key's value; only the two known numeric directives apply. */
+static void apply_id3_save_option(mpack_reader_t& reader, const char* key,
+                                  mpack_tag_t tag, Id3SaveOptions& opts) {
+    const bool is_version = strcmp(key, "_id3v2Version") == 0;
+    const bool is_mode = strcmp(key, "_id3v1Mode") == 0;
+    const bool numeric =
+        tag.type == mpack_type_uint || tag.type == mpack_type_int;
+    if (!numeric || (!is_version && !is_mode)) {
+        mpack_discard(&reader);
+        return;
+    }
+
+    const int64_t value =
+        tag.type == mpack_type_uint
+            ? static_cast<int64_t>(mpack_expect_u64(&reader))
+            : mpack_expect_i64(&reader);
+    if (is_version) {
+        if (value != 3 && value != 4) return;
+        opts.version = static_cast<int>(value);
+        opts.explicit_version = true;
+        return;
+    }
+    if (value < 0 || value > 2) return;
+    opts.id3v1_mode = static_cast<int>(value);
+    opts.explicit_id3v1 = true;
+}
+
 /*! Read the MP3 save directives; absent keys keep the historical defaults. */
 static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
     Id3SaveOptions opts;
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    uint32_t map_count = mpack_expect_map(&reader);
+    const uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
         return opts;
     }
     for (uint32_t i = 0; i < map_count; i++) {
-        uint32_t klen = mpack_expect_str(&reader);
+        const uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
-        char key[64];
-        if (klen >= sizeof(key)) {
+
+        std::array<char, 64> key{};
+        if (klen >= key.size()) {
             mpack_skip_bytes(&reader, klen);
             mpack_done_str(&reader);
             mpack_discard(&reader);
             continue;
         }
-        mpack_read_bytes(&reader, key, klen);
+        mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
         key[klen] = '\0';
 
-        const bool is_version = strcmp(key, "_id3v2Version") == 0;
-        const bool is_mode = strcmp(key, "_id3v1Mode") == 0;
-        mpack_tag_t tag = mpack_peek_tag(&reader);
-        const bool numeric =
-            tag.type == mpack_type_uint || tag.type == mpack_type_int;
-        if ((is_version || is_mode) && numeric) {
-            int64_t value = tag.type == mpack_type_uint
-                                ? static_cast<int64_t>(mpack_expect_u64(&reader))
-                                : mpack_expect_i64(&reader);
-            if (is_version) {
-                if (value == 3 || value == 4) {
-                    opts.version = static_cast<int>(value);
-                    opts.explicit_version = true;
-                }
-            } else if (value >= 0 && value <= 2) {
-                opts.id3v1_mode = static_cast<int>(value);
-                opts.explicit_id3v1 = true;
-            }
-        } else {
-            mpack_discard(&reader);
-        }
+        apply_id3_save_option(reader, key.data(), mpack_peek_tag(&reader),
+                              opts);
     }
     mpack_reader_destroy(&reader);
     return opts;
@@ -842,6 +943,8 @@ static tl_error_code write_to_path(const char* path,
         }
         return TL_SUCCESS;
     } catch (...) {
+        // Boundary catch: TagLib can throw from any format's parser; no
+        // exception may cross the extern "C" surface (S2738 deliberate).
         return TL_ERROR_PARSE_FAILED;
     }
 }
@@ -921,6 +1024,7 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         memcpy(*out_buf, stream.bufData(), stream.bufSize());
         return TL_SUCCESS;
     } catch (...) {
+        // Boundary catch: same rule as write_to_path (S2738 deliberate).
         return TL_ERROR_PARSE_FAILED;
     }
 }

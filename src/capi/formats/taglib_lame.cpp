@@ -74,12 +74,12 @@ private:
     bool ok_ = true;
 };
 
-// The 27-byte LAME payload follows the 9-byte encoder version string.
-// Payload layout (MSB-first bit fields):
-//   revision(4) vbrMethod(4) lowpass(8) peak(32)
-//   trackGain(16) albumGain(16) encodingFlags(4) athType(4)
-//   bitrate(8) delay(12) padding(12) misc(16) mp3Gain(8)
-//   surround/preset(16) musicLength(32) musicCrc(16) headerCrc(16)
+// The 27-byte LAME payload follows the 9-byte encoder version string and is a
+// sequence of MSB-first bit fields: 4 bits each of revision and vbr method,
+// 8 bits of lowpass, 32 of peak, 16 each of track and album gain, 4 each of
+// encoding flags and ATH type, 8 of bitrate, 12 each of delay and padding,
+// 16 of misc, 8 of MP3 gain, 16 of surround/preset, 32 of music length,
+// and 16 each of music and header CRC.
 bool parseLamePayload(const unsigned char* tag, LameExtension& ext) {
     std::memcpy(ext.encoder, tag, 9);
     ext.encoder[9] = '\0';
@@ -93,8 +93,7 @@ bool parseLamePayload(const unsigned char* tag, LameExtension& ext) {
     ext.vbrMethod = reader.read(4);
     ext.lowpassHz = reader.read(8) * 100;
 
-    const unsigned peak = reader.read(32);
-    if (peak != 0) {
+    if (const unsigned peak = reader.read(32); peak != 0) {
         ext.hasPeak = true;
         ext.peak = static_cast<double>(peak) / 8388608.0;
     }
@@ -235,9 +234,10 @@ LameInfo parseLameInfo(const unsigned char* frame, size_t frameLen,
 
     const bool isInfo = magicAt(frame + magicOffset, frameLen - magicOffset,
                                 "Info");
-    const bool isXing = magicAt(frame + magicOffset, frameLen - magicOffset,
-                                "Xing");
-    if (!isInfo && !isXing) return result;
+    if (const bool isXing = magicAt(frame + magicOffset,
+                                    frameLen - magicOffset, "Xing");
+        !isInfo && !isXing)
+        return result;
 
     result.mode = isInfo ? BitrateMode::CBR : BitrateMode::VBR;
     result.valid = true;
