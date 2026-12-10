@@ -2101,6 +2101,10 @@ Returns the complete audio file with any modifications.
 
 ###### Throws
 
+- `FileOperationError`: If the file is partially loaded (the default for a
+  `File` or path larger than the header and footer windows): only those windows
+  are in memory, so there is no complete file to return. Use `saveToFile()`, or
+  open with `{ partial: false }`.
 - `FileOperationError`: If the file was opened from a path on the WASI backend
   (path mode) and the data cannot be read back from disk — for example, the
   source file was moved or deleted after opening. The buffer is never silently

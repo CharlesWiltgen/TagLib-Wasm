@@ -15,7 +15,8 @@ export interface OpenOptions {
   /**
    * Enable partial file loading for better performance with large files.
    * When enabled, only the header and footer sections are loaded initially.
-   * The full file is loaded automatically when save() is called.
+   * save() and getFileBuffer() then throw; saveToFile() rebuilds the complete
+   * file from its source. Pass `false` when you need the bytes in memory.
    *
    * @default true
    */

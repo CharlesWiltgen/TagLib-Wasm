@@ -10,7 +10,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
-import { expectDefined, expectRejects } from "./_assert-helpers.ts";
+import {
+  expectDefined,
+  expectRejects,
+  expectThrows,
+} from "./_assert-helpers.ts";
 import {
   type BackendAdapter,
   forEachBackend,
@@ -26,7 +30,11 @@ import type { ByteRange } from "../src/taglib/media-ranges.ts";
 import { mediaChecksum } from "../src/taglib/audio-file-checksum.ts";
 import { getPlatformIO } from "../src/runtime/platform-io.ts";
 import type { PlatformIO } from "../src/runtime/platform-io.ts";
-import { MetadataError, UnsupportedFormatError } from "../src/errors.ts";
+import {
+  FileOperationError,
+  MetadataError,
+  UnsupportedFormatError,
+} from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import { readMediaChecksum } from "../src/simple/index.ts";
 
@@ -567,6 +575,8 @@ it("readMediaChecksum returns the FLAC PCM digest for basis: pcm", async () => {
  * bytes. Built by `make-media-range-fixtures.py --large`.
  */
 const LARGE_PATH = "tests/test-files/mp3/large-1_2MiB.mp3";
+const DEFAULT_HEADER_WINDOW = 1024 * 1024;
+const DEFAULT_FOOTER_WINDOW = 128 * 1024;
 
 // The spec's item 3 — a File, a Uint8Array and a path must agree — asserted
 // where it can actually fail: on a fixture that splices. On a small file the
@@ -595,11 +605,20 @@ it("a partial handle hashes the file, not its window image", async () => {
     const file = new File([full], "large.mp3");
     using handle = await taglib.open(file);
 
-    const loaded = handle.getFileBuffer();
-    expect(
-      loaded.length < full.length,
-      `${forceWasmType}: fixture did not partial-load (${loaded.length} of ${full.length} bytes) — fix the fixture size or format, not the source rule`,
-    ).toBeTruthy();
+    // A partial handle refuses to hand back its window image, so the refusal is
+    // the proof the fixture spliced: a full load would return the buffer. If
+    // this fails, fix the fixture size or format, not the source rule.
+    expectThrows(
+      () => handle.getFileBuffer(),
+      FileOperationError,
+      "partially loaded",
+    );
+    // The image the handle holds: the default header and footer windows, cut
+    // exactly as loadAudioData cuts a File.
+    const loaded = new Uint8Array([
+      ...full.subarray(0, DEFAULT_HEADER_WINDOW),
+      ...full.subarray(full.length - DEFAULT_FOOTER_WINDOW),
+    ]);
 
     const byHandle = await handle.mediaChecksum();
     expect(byHandle.source, `${forceWasmType}: source`).toStrictEqual(

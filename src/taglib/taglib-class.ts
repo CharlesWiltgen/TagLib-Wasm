@@ -90,7 +90,12 @@ export class TagLib {
     input: AudioFileInput,
     fn: (file: AudioFile) => void | Promise<void>,
   ): Promise<void | Uint8Array> {
-    const file = await this.open(input);
+    // A path is saved back through saveToFile(), which rebuilds a partial load
+    // from disk; any other input returns its bytes, so it must load in full.
+    const file = await this.open(
+      input,
+      typeof input === "string" ? undefined : { partial: false },
+    );
     try {
       await fn(file);
       if (typeof input === "string") {

@@ -40,7 +40,7 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
-  /** How the handle was loaded — `isPartiallyLoaded` is mutated by saveToFile(). */
+  /** How the handle was loaded; saveToFile() never reloads it. */
   private readonly partiallyLoadedAtConstruction: boolean;
 
   constructor(
@@ -78,6 +78,15 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   getFileBuffer(): Uint8Array {
+    // The handle holds only the header and footer windows: returning that
+    // image as the file would drop every byte of audio in between.
+    if (this.isPartiallyLoaded) {
+      throw new FileOperationError(
+        "read",
+        "Cannot return the file buffer of a partially loaded file: only its header and footer are in memory. Use saveToFile(), or open it with { partial: false }",
+        this.sourcePath,
+      );
+    }
     const buffer = this.handle.getBuffer();
     if (buffer.length > 0) return buffer;
     // Path-mode WASI: file data lives on disk, not in memory.
@@ -120,9 +129,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         ...(this.originalSource instanceof Blob
           ? { blob: this.originalSource }
           : {}),
-        // Captured at construction, NOT this.isPartiallyLoaded: saveToFile() sets
-        // that flag false (and clears originalSource) while the handle still holds
-        // the spliced image, which would make the source rule hash the image.
+        // Captured at construction: saveToFile() repoints originalSource at the
+        // saved file, so it is no longer the Blob the source rule reads.
         partiallyLoaded: this.partiallyLoadedAtConstruction,
       },
       this.getFormat(),
@@ -174,8 +182,10 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       this.partialDeletedPropertyKeys(),
       options,
     );
-    this.isPartiallyLoaded = false;
-    this.originalSource = undefined;
+    // The handle still holds only the spliced windows, so the file stays
+    // partially loaded; the complete, current file is now the one just written,
+    // so the next saveToFile() rebuilds from it rather than from the original.
+    this.originalSource = targetPath;
   }
 
   /** WASI path-mode "save as" (taglib-cd0): rebuild from the source bytes. */

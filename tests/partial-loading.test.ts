@@ -5,7 +5,9 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { expectDefined } from "./_assert-helpers.ts";
+import { createHash } from "node:crypto";
+import { expectDefined, expectThrows } from "./_assert-helpers.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
 import { join } from "node:path";
@@ -373,6 +375,98 @@ describe("Partial Loading", () => {
       } finally {
         await rm(path).catch(() => {});
       }
+    });
+  }
+});
+
+// A partial load hands TagLib only the header and footer windows. An API that
+// returns or writes that spliced image as "the file" destroys the audio in
+// between, so every such path must load the full file or refuse loudly.
+describe("a spliced partial image never escapes as the file", () => {
+  const BACKENDS = ["wasi", "emscripten"] as const;
+  const TARGET_BYTES = 1_500_000;
+
+  // Repeats the fixture's MPEG frames past the default 1 MiB + 128 KiB windows.
+  function largeMp3(): Uint8Array {
+    const mp3 = readFileSync(join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3"));
+    const tagEnd =
+      10 + ((mp3[6] << 21) | (mp3[7] << 14) | (mp3[8] << 7) | mp3[9]);
+    const audio = mp3.subarray(tagEnd);
+    const copies = Math.ceil(TARGET_BYTES / audio.length);
+    const out = new Uint8Array(tagEnd + audio.length * copies);
+    out.set(mp3.subarray(0, tagEnd), 0);
+    for (let i = 0; i < copies; i++) out.set(audio, tagEnd + i * audio.length);
+    return out;
+  }
+
+  // The MPEG frames between the ID3v2 tag and any ID3v1 trailer. Duration is
+  // no proxy for them: the fixture's Xing header fixes it whatever the length.
+  function audioPayload(bytes: Uint8Array): { length: number; sha256: string } {
+    const tagEnd =
+      10 + ((bytes[6] << 21) | (bytes[7] << 14) | (bytes[8] << 7) | bytes[9]);
+    const v1 = bytes.length - 128;
+    const hasV1 =
+      bytes[v1] === 0x54 && bytes[v1 + 1] === 0x41 && bytes[v1 + 2] === 0x47;
+    const payload = bytes.subarray(tagEnd, hasV1 ? v1 : bytes.length);
+    return {
+      length: payload.length,
+      sha256: createHash("sha256").update(payload).digest("hex"),
+    };
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] getFileBuffer() refuses a partially loaded File`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const big = largeMp3();
+      const file = await tl.open(new File([big.slice()], "big.mp3"));
+      try {
+        file.tag().setTitle("edited");
+        expectThrows(() => file.getFileBuffer(), FileOperationError, "partial");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] edit(File) returns the complete edited file`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const big = largeMp3();
+      const edited = await tl.edit(
+        new File([big.slice()], "big.mp3"),
+        (file) => {
+          file.tag().setTitle("edited");
+        },
+      );
+      const reopened = await tl.open(edited.slice(), { partial: false });
+      const title = reopened.tag().title;
+      reopened.dispose();
+      expect({ title, audio: audioPayload(edited) }).toStrictEqual({
+        title: "edited",
+        audio: audioPayload(big),
+      });
+    });
+
+    it(`[${backend}] a second saveToFile() of a partially opened path keeps the audio`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const big = largeMp3();
+      const path = await createTempFile(".mp3");
+      await writeFile(path, big);
+      const file = await tl.open(path);
+      try {
+        file.tag().setTitle("first");
+        await file.saveToFile();
+        file.tag().setTitle("second");
+        await file.saveToFile();
+      } finally {
+        file.dispose();
+      }
+      const saved = new Uint8Array(await readFile(path));
+      const reopened = await tl.open(saved.slice(), { partial: false });
+      const title = reopened.tag().title;
+      reopened.dispose();
+      expect({ title, audio: audioPayload(saved) }).toStrictEqual({
+        title: "second",
+        audio: audioPayload(big),
+      });
     });
   }
 });

@@ -621,10 +621,10 @@ await file.saveToFile(); // Full file loaded only here
 
 taglib-wasm auto-selects the fastest available backend — no configuration needed:
 
-| Environment              | Backend           | How it works                                                                                             | Performance |
-| ------------------------ | ----------------- | -------------------------------------------------------------------------------------------------------- | ----------- |
-| **Node.js / Deno / Bun** | WASI (auto)       | Seek-based filesystem I/O; reads only headers and tags                                                   | Fastest     |
-| **Browsers / Workers**   | Emscripten (auto) | Buffer-based: the whole file by default, or a header/footer window for a `File` with `{ partial: true }` | Baseline    |
+| Environment              | Backend           | How it works                                                                                           | Performance |
+| ------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------ | ----------- |
+| **Node.js / Deno / Bun** | WASI (auto)       | Seek-based filesystem I/O; reads only headers and tags                                                 | Fastest     |
+| **Browsers / Workers**   | Emscripten (auto) | Buffer-based: a header/footer window for a `File` by default, the whole file with `{ partial: false }` | Baseline    |
 
 On Node.js, Deno, and Bun you get WASI automatically — nothing to configure.
 Partial loading (`{ partial: true }`) works on both paths; see the
@@ -785,10 +785,11 @@ under every bundler:
 
 ## Known Limitations
 
-- **Memory Usage (browsers)** – By default, browser environments load the entire
-  file into memory; with `{ partial: true }` a `File` reads only the
+- **Memory Usage (browsers)** – By default a `File` reads only the
   header/footer window through `File.slice()`, falling back to the whole file
-  when the metadata overruns that window. On Node.js/Deno, WASI reads only
+  when the metadata overruns that window. A partially loaded file cannot hand
+  back its bytes: `getFileBuffer()` throws, so open with `{ partial: false }`
+  when you need the edited file in memory. On Node.js/Deno, WASI reads only
   headers and tags from disk. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
   mitigates this)
