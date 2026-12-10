@@ -203,28 +203,39 @@ describe("getRating/setRating cross-backend parity (taglib-86z)", () => {
     );
   });
 
-  it("clamps non-finite and out-of-range ratings on both backends", async () => {
+  // Asserts on a REOPENED file: on WASI the saving handle answers from its JS
+  // cache, so a same-handle read cannot see what C++ persisted.
+  it("persists integral, non-finite and out-of-range ratings clamped to 0..1 on both backends", async () => {
     const cases = [
+      { input: 1, expected: 1 },
+      { input: 0, expected: 0 },
       { input: Number.NaN, expected: 0 },
       { input: Number.POSITIVE_INFINITY, expected: 1 },
       { input: Number.NEGATIVE_INFINITY, expected: 0 },
       { input: 1e9, expected: 1 },
       { input: -1, expected: 0 },
     ] as const;
+    const formats = ["mp3", "flac", "ogg", "m4a"] as const;
 
     for (const backend of ["wasi", "emscripten"] as const) {
-      for (const { input, expected } of cases) {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file = await tl.open(
-          new Uint8Array(await readFile(TEST_FILES.mp3)),
-        );
-        file.setRating(input);
-        file.save();
-        expect(
-          file.getRating(),
-          `${backend}: setRating(${String(input)}) must clamp to ${expected}`,
-        ).toStrictEqual(expected);
-        file.dispose();
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const format of formats) {
+        for (const { input, expected } of cases) {
+          const file = await tl.open(
+            new Uint8Array(await readFile(TEST_FILES[format])),
+          );
+          file.setRating(input);
+          file.save();
+          const saved = file.getFileBuffer();
+          file.dispose();
+
+          const reopened = await tl.open(saved);
+          expect(
+            reopened.getRating(),
+            `${backend}/${format}: setRating(${String(input)}) must persist as ${expected}`,
+          ).toStrictEqual(expected);
+          reopened.dispose();
+        }
       }
     }
   });

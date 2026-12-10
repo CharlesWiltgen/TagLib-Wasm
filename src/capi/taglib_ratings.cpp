@@ -280,11 +280,13 @@ static void parse_rating_value(mpack_reader_t* reader, RatingEntry& entry) {
     case mpack_type_float:
         entry.rating = static_cast<double>(mpack_expect_float(reader));
         break;
+    // An integral normalized rating (0 or 1) arrives as a msgpack int, not a
+    // raw 0-255 byte: the JS encoder emits integers for whole-number doubles.
     case mpack_type_uint:
-        entry.rating = static_cast<double>(mpack_expect_u64(reader)) / 255.0;
+        entry.rating = static_cast<double>(mpack_expect_u64(reader));
         break;
     case mpack_type_int:
-        entry.rating = static_cast<double>(mpack_expect_i64(reader)) / 255.0;
+        entry.rating = static_cast<double>(mpack_expect_i64(reader));
         break;
     default:
         taglib_wasm::discard_value(reader);
