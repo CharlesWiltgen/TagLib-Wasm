@@ -164,6 +164,28 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
     }
   });
 
+  // removeProperty(key) is setProperty(key, ""), and the contract says an
+  // empty value removes. Emscripten wrote it as a value instead: [""] on MP4
+  // and Matroska, and the WMA title survived outright.
+  for (const format of ["m4a", "wma", "mka", "mp3", "flac"] as const) {
+    it(`${format}: removeProperty removes the key on both backends`, async () => {
+      const fixture = new Uint8Array(await readFile(FIXTURE_PATH[format]));
+      for (const backend of BACKENDS) {
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        const control = await propertiesAfterSave(taglib, fixture, () => {});
+        expect(
+          control.title,
+          `${backend}/${format}: precondition`,
+        ).toBeDefined();
+        const { title: _removed, ...withoutTitle } = control;
+        const removed = await propertiesAfterSave(taglib, fixture, (file) =>
+          file.removeProperty("title"),
+        );
+        expect(removed, `${backend}/${format}`).toStrictEqual(withoutTitle);
+      }
+    });
+  }
+
   for (const format of FORMATS) {
     it(`${format}: omitted keys survive and an empty list removes on both backends`, async () => {
       const fixture = new Uint8Array(await readFile(FIXTURE_PATH[format]));

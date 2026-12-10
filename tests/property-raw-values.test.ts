@@ -15,7 +15,11 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
+import {
+  cleanupTempFiles,
+  createTempFile,
+  patchFlacComments,
+} from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
 import {
   applyTags,
@@ -1961,6 +1965,412 @@ describe("getProperty array shape (taglib-sip2)", () => {
       // Absent keys read as undefined, not [].
       expect(reopened.getProperty("totallyAbsentKey")).toStrictEqual(undefined);
       reopened.dispose();
+    });
+  }
+});
+
+// A comment write targets the BARE (description-less) COMM frame only. Described
+// frames such as iTunNORM (Sound Check) and iTunSMPB (gapless) are separate data.
+// ID3v2::Tag::setComment("") deletes EVERY COMM frame, and with no bare frame it
+// overwrites the first described one, so no write path may reach it carrying "",
+// or carrying a value while no bare frame exists. The save-time ID3v1 -> ID3v2
+// sync reaches it too, whenever the bare frame reads empty.
+describe("comment writes leave described COMM frames alone", () => {
+  const enc = new TextEncoder();
+  const cat = (...parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
+  const synchsafe = (n: number) =>
+    new Uint8Array([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127]);
+  const frame = (id: string, body: Uint8Array) =>
+    cat(enc.encode(id), synchsafe(body.length), new Uint8Array(2), body);
+  const comm = (description: string, text: string) =>
+    frame(
+      "COMM",
+      cat(
+        new Uint8Array([3]),
+        enc.encode("eng"),
+        enc.encode(`${description}\0`),
+        enc.encode(text),
+      ),
+    );
+  const occurrences = (hay: Uint8Array, needle: string): number => {
+    const n = enc.encode(needle);
+    let found = 0;
+    outer: for (let i = 0; i + n.length <= hay.length; i++) {
+      for (let j = 0; j < n.length; j++)
+        if (hay[i + j] !== n[j]) continue outer;
+      found++;
+    }
+    return found;
+  };
+
+  /** ID3v1.1 tag whose 28-byte comment field holds `comment`. */
+  function id3v1(comment: string, genre = 255): Uint8Array {
+    const tag = new Uint8Array(128);
+    tag.set(enc.encode("TAG"), 0);
+    tag.set(enc.encode("Song"), 3);
+    tag.set(enc.encode(comment).subarray(0, 28), 97);
+    tag[127] = genre;
+    return tag;
+  }
+
+  async function mp3With(
+    bare: string | null,
+    options: {
+      described?: Uint8Array[];
+      extra?: Uint8Array[];
+      noTitle?: boolean;
+      v1Comment?: string;
+      v1Genre?: number;
+    } = {},
+  ): Promise<Uint8Array> {
+    const plain = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    const tagEnd =
+      10 + ((plain[6] << 21) | (plain[7] << 14) | (plain[8] << 7) | plain[9]);
+    const frames = cat(
+      ...(options.noTitle
+        ? []
+        : [frame("TIT2", cat(new Uint8Array([3]), enc.encode("Song")))]),
+      ...(bare === null ? [] : [comm("", bare)]),
+      ...(options.described ?? [
+        comm("iTunNORM", " 00000A6B NORM-MARKER"),
+        comm("iTunSMPB", " 00000210 SMPB-MARKER"),
+      ]),
+      ...(options.extra ?? []),
+    );
+    const audio = plain.subarray(tagEnd);
+    const hasV1 =
+      audio[audio.length - 128] === 0x54 &&
+      audio[audio.length - 127] === 0x41 &&
+      audio[audio.length - 126] === 0x47;
+    const body = hasV1 ? audio.subarray(0, audio.length - 128) : audio;
+    return cat(
+      enc.encode("ID3"),
+      new Uint8Array([4, 0, 0]),
+      synchsafe(frames.length),
+      frames,
+      body,
+      ...(options.v1Comment === undefined
+        ? []
+        : [id3v1(options.v1Comment, options.v1Genre)]),
+    );
+  }
+
+  const v1CommentOf = (bytes: Uint8Array) =>
+    new TextDecoder()
+      .decode(bytes.slice(bytes.length - 31, bytes.length - 3))
+      .replace(/\0/g, "")
+      .trim();
+
+  async function markersAfter(
+    backend: Backend,
+    seed: Uint8Array,
+    edit: (file: AudioFile) => void,
+  ): Promise<Record<string, number>> {
+    const file = await taglibs[backend].open(seed.slice());
+    try {
+      edit(file);
+      expect(file.save(), `${backend}: save() must succeed`).toStrictEqual(
+        true,
+      );
+      const saved = file.getFileBuffer();
+      return {
+        bare: occurrences(saved, "BARE-MARKER"),
+        norm: occurrences(saved, "NORM-MARKER"),
+        smpb: occurrences(saved, "SMPB-MARKER"),
+        added: occurrences(saved, "NEW-MARKER"),
+      };
+    } finally {
+      file.dispose();
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    it(`tag().setComment("") clears only the bare frame [${backend}]`, async () => {
+      const seed = await mp3With("BARE-MARKER");
+      expect(
+        await markersAfter(backend, seed, (f) => f.tag().setComment("")),
+      ).toStrictEqual({ bare: 0, norm: 1, smpb: 1, added: 0 });
+    });
+
+    it(`setProperty("comment", "") clears only the bare frame [${backend}]`, async () => {
+      const seed = await mp3With("BARE-MARKER");
+      expect(
+        await markersAfter(backend, seed, (f) => f.setProperty("comment", "")),
+      ).toStrictEqual({ bare: 0, norm: 1, smpb: 1, added: 0 });
+    });
+
+    it(`tag().setComment(value) with no bare frame adds one [${backend}]`, async () => {
+      const seed = await mp3With(null);
+      const result = await markersAfter(backend, seed, (f) =>
+        f.tag().setComment("NEW-MARKER"),
+      );
+      // NEW-MARKER also lands in ID3v1's comment field, hence "at least one".
+      expect({ ...result, added: result.added > 0 }).toStrictEqual({
+        bare: 0,
+        norm: 1,
+        smpb: 1,
+        added: true,
+      });
+    });
+
+    // The guard withdraws a bare frame that only echoes ID3v1's comment; a
+    // setComment mirror that ran after it found no bare frame and overwrote
+    // iTunNORM instead (id3v2tag.cpp:265).
+    it(`setting the comment ID3v1 already holds keeps iTunNORM [${backend}]`, async () => {
+      const seed = await mp3With(null, { v1Comment: "V1C" });
+      const result = await markersAfter(backend, seed, (f) =>
+        f.tag().setComment("V1C"),
+      );
+      expect({ norm: result.norm, smpb: result.smpb }).toStrictEqual({
+        norm: 1,
+        smpb: 1,
+      });
+    });
+
+    // The ID3v1 clear must only undo a value copied in this save, never a
+    // comment ID3v1 already held that happens to equal a described payload.
+    it(`a no-op save keeps an ID3v1 comment that equals a described frame [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        described: [comm("ID3v1 Comment", "Nice track")],
+        v1Comment: "Nice track",
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.tag().setTitle("title only");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(v1CommentOf(file.getFileBuffer())).toStrictEqual("Nice track");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // An empty bare COMM holds nothing, so ID3v1's comment must stay visible
+    // and must survive a save rather than be overwritten with "".
+    it(`an empty bare COMM neither hides nor erases ID3v1's comment [${backend}]`, async () => {
+      const seed = await mp3With("", { v1Comment: "V1C" });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        const read = file.tag().comment;
+        file.tag().setTitle("title only");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect({
+          read,
+          id3v1: v1CommentOf(file.getFileBuffer()),
+        }).toStrictEqual({ read: "V1C", id3v1: "V1C" });
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // A TCON holding a number outside the ID3v1 list reads as GENRE [""], but
+    // the frame holds a value: ID3v1's genre must not be filled over it.
+    it(`a hidden numeric TCON survives a save beside an ID3v1 genre [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("artist", "Someone");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const reopened = await taglibs[backend].open(file.getFileBuffer());
+        const tcon = reopened
+          .getId3v2Frames("TCON")
+          .map((f) =>
+            new TextDecoder().decode(f.data.subarray(1)).replace(/\0+$/, ""),
+          );
+        reopened.dispose();
+        expect(tcon).toStrictEqual(["200"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // A value read from ID3v1 alone, written back, must land in ID3v2: the
+    // write is not an echo of a multi-value field, so it is not skipped.
+    it(`writing back an ID3v1-only title stores it in ID3v2 [${backend}]`, async () => {
+      const seed = await mp3With(null, { noTitle: true, v1Comment: "V1C" });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        const tag = file.tag();
+        tag.setTitle(tag.title ?? "");
+        expect(
+          file.save({ id3v1: "remove" }),
+          `${backend}: save`,
+        ).toStrictEqual(true);
+        const reopened = await taglibs[backend].open(file.getFileBuffer());
+        const title = reopened.tag().title;
+        reopened.dispose();
+        expect(title).toStrictEqual("Song");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // tag().comment is the bare frame (or ID3v1's comment), never a described
+    // payload, so writing it back unchanged must not add a comment frame.
+    it(`echoing tag().comment back writes no Sound Check text [${backend}]`, async () => {
+      const seed = await mp3With(null);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        const echoed = file.tag().comment;
+        file.tag().setComment(echoed ?? "");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect({
+          echoed: echoed ?? "",
+          norm: occurrences(saved, "NORM-MARKER"),
+        }).toStrictEqual({ echoed: "", norm: 1 });
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`an unrelated save keeps described frames beside an empty bare one [${backend}]`, async () => {
+      const seed = await mp3With("");
+      expect(
+        await markersAfter(backend, seed, (f) =>
+          f.tag().setTitle("title only"),
+        ),
+      ).toStrictEqual({ bare: 0, norm: 1, smpb: 1, added: 0 });
+    });
+  }
+});
+
+// Writing back what a tag read returns must not change the file, and a save
+// must not rewrite a comment field the caller never touched. XiphComment's
+// setComment writes DESCRIPTION whenever the file has one, so the typed comment
+// mirror overwrote DESCRIPTION with COMMENT's value; tag().comment is a single
+// string, so echoing it collapsed a multi-value field; and an empty bare COMM
+// hid (then let a save erase) the comment ID3v1 holds.
+describe("comment and basic-field write-backs leave the file intact", () => {
+  const flacWith = async (fields: Array<[string, string]>) =>
+    patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      fields,
+      ["COMMENT", "DESCRIPTION", "TITLE"],
+    );
+
+  /** The FLAC with its VORBIS_COMMENT block removed (STREAMINFO becomes last). */
+  function withoutVorbisCommentBlock(flac: Uint8Array): Uint8Array {
+    const blocks: Uint8Array[] = [];
+    let at = 4;
+    for (;;) {
+      const header = flac[at];
+      const length = (flac[at + 1] << 16) | (flac[at + 2] << 8) | flac[at + 3];
+      if ((header & 0x7f) !== 4) blocks.push(flac.slice(at, at + 4 + length));
+      at += 4 + length;
+      if (header & 0x80) break;
+    }
+    blocks.forEach((block, i) => {
+      block[0] = (block[0] & 0x7f) | (i === blocks.length - 1 ? 0x80 : 0);
+    });
+    const head = flac.subarray(0, 4);
+    const parts = [head, ...blocks, flac.subarray(at)];
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) {
+      out.set(p, o);
+      o += p.length;
+    }
+    return out;
+  }
+
+  async function propertiesAfter(
+    backend: Backend,
+    seed: Uint8Array,
+    edit: (file: AudioFile) => void,
+  ): Promise<Record<string, string[] | undefined>> {
+    const file = await taglibs[backend].open(seed.slice());
+    edit(file);
+    expect(file.save(), `${backend}: save`).toStrictEqual(true);
+    const reopened = await taglibs[backend].open(file.getFileBuffer());
+    file.dispose();
+    const props = reopened.properties() as Record<string, string[] | undefined>;
+    reopened.dispose();
+    return props;
+  }
+
+  for (const backend of BACKENDS) {
+    it(`a FLAC save keeps DESCRIPTION beside COMMENT [${backend}]`, async () => {
+      const seed = await flacWith([
+        ["TITLE", "Song"],
+        ["COMMENT", "CMT"],
+        ["DESCRIPTION", "DESC"],
+      ]);
+      const titleOnly = await propertiesAfter(backend, seed, (f) =>
+        f.tag().setTitle("title only"),
+      );
+      const echoed = await propertiesAfter(backend, seed, (f) =>
+        f.tag().setComment(f.tag().comment ?? ""),
+      );
+      const changed = await propertiesAfter(backend, seed, (f) =>
+        f.tag().setComment("NEW"),
+      );
+      expect({
+        titleOnly: [titleOnly.comment, titleOnly.DESCRIPTION],
+        echoed: [echoed.comment, echoed.DESCRIPTION],
+        changed: [changed.comment, changed.DESCRIPTION],
+      }).toStrictEqual({
+        titleOnly: [["CMT"], ["DESC"]],
+        echoed: [["CMT"], ["DESC"]],
+        changed: [["NEW"], ["DESC"]],
+      });
+    });
+
+    // hasXiphComment() reflects the file as read, so a FLAC with no comment
+    // block still had its new DESCRIPTION overwritten by the comment mirror.
+    it(`a FLAC with no comment block keeps a DESCRIPTION written beside COMMENT [${backend}]`, async () => {
+      const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const seed = withoutVorbisCommentBlock(flac);
+      const viaMap = await propertiesAfter(backend, seed, (f) =>
+        f.setProperties({ comment: ["A"], DESCRIPTION: ["D"] }),
+      );
+      const viaTag = await propertiesAfter(backend, seed, (f) => {
+        f.setProperties({ comment: ["A"], DESCRIPTION: ["D"] });
+        f.tag().setComment("B");
+      });
+      expect({
+        viaMap: [viaMap.comment, viaMap.DESCRIPTION],
+        viaTag: [viaTag.comment, viaTag.DESCRIPTION],
+      }).toStrictEqual({ viaMap: [["A"], ["D"]], viaTag: [["B"], ["D"]] });
+    });
+
+    // A tag() object held across other writes must not skip a real change.
+    it(`a held tag() still writes after setProperty changed the field [${backend}]`, async () => {
+      const seed = await flacWith([["TITLE", "A"]]);
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        f.setProperty("title", "B");
+        tag.setTitle("A");
+      });
+      expect(after.title).toStrictEqual(["A"]);
+    });
+
+    it(`writing back tag() values keeps multi-value fields [${backend}]`, async () => {
+      const seed = await flacWith([
+        ["TITLE", "T1"],
+        ["TITLE", "T2"],
+        ["COMMENT", "C1"],
+        ["COMMENT", "C2"],
+      ]);
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        tag.setTitle(tag.title ?? "").setComment(tag.comment ?? "");
+      });
+      expect({ title: after.title, comment: after.comment }).toStrictEqual({
+        title: ["T1", "T2"],
+        comment: ["C1", "C2"],
+      });
     });
   }
 });

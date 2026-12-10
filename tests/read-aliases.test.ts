@@ -28,89 +28,13 @@ import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { applyTags, readTags, writeTagsBatch } from "../src/simple/index.ts";
 import { mapPropertiesToExtendedTag } from "../src/utils/tag-mapping.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { patchFlacComments } from "./test-utils.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 const OTHER: Record<string, "wasi" | "emscripten"> = {
   wasi: "emscripten",
   emscripten: "wasi",
 };
-
-/** Insert Vorbis comments into (or remove them from) a FLAC file's
- * VORBIS_COMMENT metadata block. FLAC metadata has no CRC, so the patch is
- * byte-exact. */
-function patchFlacComments(
-  src: Uint8Array,
-  add: Array<[string, string]>,
-  remove: string[],
-): Uint8Array {
-  const dv = new DataView(src.buffer, src.byteOffset, src.byteLength);
-  let off = 4;
-  let blockHeader = -1;
-  let blockLen = 0;
-  while (off < src.length) {
-    const h = src[off];
-    const len = (src[off + 1] << 16) | (src[off + 2] << 8) | src[off + 3];
-    if ((h & 0x7f) === 4) {
-      blockHeader = off;
-      blockLen = len;
-      break;
-    }
-    off += 4 + len;
-    if (h & 0x80) throw new Error("no vorbis comment block in fixture");
-  }
-  const d = blockHeader + 4;
-  const vl = dv.getUint32(d, true);
-  let p = d + 4 + vl;
-  const count = dv.getUint32(p, true);
-  p += 4;
-  const fields: string[] = [];
-  for (let i = 0; i < count; i++) {
-    const fl = dv.getUint32(p, true);
-    p += 4;
-    const field = new TextDecoder().decode(src.slice(p, p + fl));
-    p += fl;
-    const name = field.slice(0, field.indexOf("="));
-    if (!remove.includes(name)) fields.push(field);
-  }
-  for (const [name, value] of add) fields.push(`${name}=${value}`);
-
-  const enc = new TextEncoder();
-  const vendor = src.slice(d + 4, d + 4 + vl);
-  // Block layout: vendor_len(4 LE) + vendor + count(4 LE) + [len(4 LE) + field]*.
-  const vlBuf = new Uint8Array(4);
-  new DataView(vlBuf.buffer).setUint32(0, vl, true);
-  const chunks: Uint8Array[] = [vlBuf, vendor];
-  const countBuf = new Uint8Array(4);
-  new DataView(countBuf.buffer).setUint32(0, fields.length, true);
-  chunks.push(countBuf);
-  for (const f of fields) {
-    const fb = enc.encode(f);
-    const lenBuf = new Uint8Array(4);
-    new DataView(lenBuf.buffer).setUint32(0, fb.length, true);
-    chunks.push(lenBuf, fb);
-  }
-  const total = chunks.reduce((n, c) => n + c.length, 0);
-  const newBlock = new Uint8Array(total);
-  let q = 0;
-  for (const c of chunks) {
-    newBlock.set(c, q);
-    q += c.length;
-  }
-  if (newBlock.length > 0xffffff) throw new Error("comment block too large");
-
-  const out = new Uint8Array(src.length - blockLen + newBlock.length);
-  out.set(src.slice(0, blockHeader), 0);
-  out[blockHeader] = src[blockHeader];
-  out[blockHeader + 1] = (newBlock.length >> 16) & 0xff;
-  out[blockHeader + 2] = (newBlock.length >> 8) & 0xff;
-  out[blockHeader + 3] = newBlock.length & 0xff;
-  out.set(newBlock, blockHeader + 4);
-  out.set(
-    src.slice(blockHeader + 4 + blockLen),
-    blockHeader + 4 + newBlock.length,
-  );
-  return out;
-}
 
 let legacyFixture: Uint8Array | undefined;
 function legacyFlac(): Promise<Uint8Array> {

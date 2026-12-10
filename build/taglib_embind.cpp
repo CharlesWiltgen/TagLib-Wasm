@@ -1059,6 +1059,41 @@ public:
         return "";
     }
     
+    // tag().setComment() as WASI's save performs it (taglib_write.cpp
+    // apply_propmap): the PropertyMap carries COMMENT, which is the bare COMM
+    // frame only, then the typed setComment mirror runs, and the ID3v1-merge
+    // guard runs LAST. The order is load-bearing: with no bare frame,
+    // ID3v2::Tag::setComment overwrites a described frame such as iTunNORM
+    // (id3v2tag.cpp:265), and setComment("") deletes every COMM frame, so the
+    // mirror only ever sees a non-empty value with a bare frame to land in.
+    void writeComment(const std::string& value) {
+        if (!fileRef || !fileRef->file()) return;
+        TagLib::File* file = fileRef->file();
+        TagLib::PropertyMap properties = file->properties();
+        taglib_wasm::merge_id3v1_only_properties(file, properties);
+        taglib_wasm::merge_asf_unsupported_properties(file, properties);
+        const TagLib::String text(value, TagLib::String::UTF8);
+        if (text.isEmpty()) {
+            properties.erase("COMMENT");
+        } else {
+            properties["COMMENT"] = TagLib::StringList(text);
+        }
+        auto captured = capture_mp4_freeform_names(file);
+        const auto commentGuard = taglib_wasm::capture_id3v2_comment_guard(file);
+        const TagLib::PropertyMap effective =
+            taglib_wasm::normalize_advisory_write(file, properties);
+        auto freeformItems = taglib_wasm::capture_mp4_freeform_items(file);
+        const TagLib::PropertyMap ignored = file->setProperties(effective);
+        taglib_wasm::apply_asf_properties(file, effective, ignored);
+        restore_mp4_freeform_names(file, captured);
+        taglib_wasm::restore_mp4_freeform_items(file, freeformItems, effective);
+        if (!text.isEmpty() && file->tag() &&
+            !taglib_wasm::has_xiph_comment(file)) {
+            file->tag()->setComment(text);
+        }
+        taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
+    }
+
     void setProperty(const std::string& key, const std::string& value) {
         if (!fileRef || !fileRef->file()) return;
         
@@ -2268,6 +2303,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("setProperties", &FileHandle::setProperties)
         .function("getProperty", &FileHandle::getProperty)
         .function("setProperty", &FileHandle::setProperty)
+        .function("writeComment", &FileHandle::writeComment)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)
         .function("setMP4Item", &FileHandle::setMP4Item)

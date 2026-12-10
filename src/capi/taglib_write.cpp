@@ -417,7 +417,9 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
         {"COMMENT", &TagLib::Tag::setComment},
         {"GENRE", &TagLib::Tag::setGenre},
     }};
+    const bool xiphComment = taglib_wasm::has_xiph_comment(file);
     for (const auto& m : MIRRORS) {
+        if (xiphComment && m.setter == &TagLib::Tag::setComment) continue;
         auto it = propMap.find(m.key);
         if (it != propMap.end() && it->second.size() == 1 &&
             !echoesPriorEmpty(m.key, it->second.front())) {

@@ -105,6 +105,35 @@ function stageDateWrite(handle: FileHandle, value: string): void {
   }
 }
 
+const BASIC_WIRE_KEYS: Partial<Record<keyof BasicTagData, string>> = {
+  title: "TITLE",
+  artist: "ARTIST",
+  album: "ALBUM",
+  comment: "COMMENT",
+  genre: "GENRE",
+};
+
+/**
+ * A multi-value field reads as one string, so writing that read back would
+ * collapse the field to it. Only that echo is skipped: a single-value write,
+ * including one that only restates a value read from a secondary tag (ID3v1
+ * under ID3v2), still goes through, so it lands in the primary tag.
+ */
+function echoesMultiValue(
+  handle: FileHandle,
+  field: keyof BasicTagData,
+  value: unknown,
+): boolean {
+  const wireKey = BASIC_WIRE_KEYS[field];
+  if (wireKey === undefined || typeof value !== "string") return false;
+  const values = handle.getProperties()[wireKey];
+  return (
+    values !== undefined &&
+    values.length > 1 &&
+    value === handle.getTagData()[field]
+  );
+}
+
 /** Build the mutable tag facade. Reads re-snapshot after every write. */
 export function buildMutableTag(handle: FileHandle): MutableTag {
   const state: TagState = { data: handle.getTagData() };
@@ -119,6 +148,7 @@ export function buildMutableTag(handle: FileHandle): MutableTag {
     field: K,
     value: BasicTagData[K],
   ) => {
+    if (echoesMultiValue(handle, field, value)) return refresh();
     handle.setTagData({ [field]: value });
     return refresh();
   };

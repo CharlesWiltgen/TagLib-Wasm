@@ -38,8 +38,12 @@
 
 #include <id3v1tag.h>
 #include <id3v2tag.h>
+#include <algorithm>
+
 #include <commentsframe.h>
+#include <flacfile.h>
 #include <mpegfile.h>
+#include <xiphcomment.h>
 #include <tag.h>
 #include <tpropertymap.h>
 #include <tstring.h>
@@ -86,6 +90,32 @@ inline bool id3v2_genre_is_hidden(const TagLib::ID3v2::Tag* tag) {
 }
 
 /*!
+ * ID3v2's bare (empty-description) COMM frame text, and whether one exists.
+ * CommentsFrame keys a DESCRIBED frame as "COMMENT:<DESC>", so only the bare
+ * frame corresponds to the plain COMMENT property key.
+ */
+inline bool id3v2_bare_comment(const TagLib::ID3v2::Tag* tag, TagLib::String* text) {
+    if (!tag) return false;
+    for (const auto& frame : tag->frameList("COMM")) {
+        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
+        if (!comm || !comm->description().isEmpty()) continue;
+        if (text) *text = comm->toString();
+        return true;
+    }
+    return false;
+}
+
+/*! True when ID3v2 carries a COMM frame that has a description. */
+inline bool id3v2_has_described_comment(const TagLib::ID3v2::Tag* tag) {
+    if (!tag) return false;
+    for (const auto& frame : tag->frameList("COMM")) {
+        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
+        if (comm && !comm->description().isEmpty()) return true;
+    }
+    return false;
+}
+
+/*!
  * True when saving `file` with TagLib's default Duplicate mode would destroy a
  * value. Non-MPEG files are never affected: no other format runs the pass, which
  * is why the same ID3v2 tag survives verbatim inside an AIFF or WAV container.
@@ -94,8 +124,12 @@ inline bool id3_duplicate_would_destroy(TagLib::File* file) {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return false;
     const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
+    // A described COMM (iTunNORM, iTunSMPB) too: Tag::duplicate's comment step
+    // calls setComment(""), deleting every COMM frame, whenever the bare frame
+    // reads empty, and copies a described payload into ID3v1 when there is no
+    // bare frame (tag.cpp:180-181, id3v2tag.cpp:250-256).
     return id3v2_track_is_hidden(v2) || id3v2_year_is_hidden(v2) ||
-           id3v2_genre_is_hidden(v2);
+           id3v2_genre_is_hidden(v2) || id3v2_has_described_comment(v2);
 }
 
 /*!
@@ -114,7 +148,13 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg) {
         if (v2->title().isEmpty()) v2->setTitle(v1->title());
         if (v2->artist().isEmpty()) v2->setArtist(v1->artist());
         if (v2->album().isEmpty()) v2->setAlbum(v1->album());
-        if (v2->comment().isEmpty()) v2->setComment(v1->comment());
+        // setComment("") deletes EVERY COMM frame, described ones included
+        // (id3v2tag.cpp:250-256), and comment() reads empty whenever the bare
+        // frame is empty, so copying an empty ID3v1 comment would destroy
+        // iTunNORM/iTunSMPB on a save that changed nothing.
+        if (v2->comment().isEmpty() && !v1->comment().isEmpty()) {
+            v2->setComment(v1->comment());
+        }
         if (v2->genre().isEmpty() && !id3v2_genre_is_hidden(v2)) {
             v2->setGenre(v1->genre());
         }
@@ -132,7 +172,17 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg) {
     // ID3v2 -> ID3v1 needs no such care: ID3v1::Tag stores a year string and a
     // track byte, so its setters can never delete a frame. Creating the tag
     // here matches MPEG::File::save(), which writes an ID3v1 tag on every save.
-    TagLib::Tag::duplicate(v2, mpeg->ID3v1Tag(true), false);
+    TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag(true);
+    const bool v1HadComment = !v1->comment().isEmpty();
+    TagLib::Tag::duplicate(v2, v1, false);
+    // ID3v2::Tag::comment() falls back to the first DESCRIBED frame when there
+    // is no bare one, so duplicate() would copy an iTunNORM/iTunSMPB payload
+    // into an empty ID3v1 comment. Only a bare frame is the comment. A comment
+    // ID3v1 already held is never touched, whatever it equals.
+    if (!v1HadComment && !id3v2_bare_comment(v2, nullptr) &&
+        id3v2_has_described_comment(v2)) {
+        v1->setComment(TagLib::String());
+    }
 }
 
 /*!
@@ -159,10 +209,15 @@ inline void merge_id3v1_only_properties(TagLib::File* file,
     TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
     if (!v1 || v1->isEmpty()) return;
 
+    // An ID3v2 field whose values are all empty (an empty bare COMM reads
+    // [""]) holds nothing, so ID3v1's value still fills it; otherwise it stays
+    // hidden, and a save writes the "" back over ID3v1.
     auto fill = [&props](const char* key, const TagLib::String& value) {
         if (value.isEmpty()) return;
         if (auto it = props.find(key);
-            it != props.end() && !it->second.isEmpty())
+            it != props.end() &&
+            std::any_of(it->second.begin(), it->second.end(),
+                        [](const TagLib::String& v) { return !v.isEmpty(); }))
             return;
         props[key] = TagLib::StringList(value);
     };
@@ -183,37 +238,30 @@ inline void merge_id3v1_only_properties(TagLib::File* file,
     // withdraws the frame this merged value would otherwise materialise
     // (taglib-o3sl).
     fill("COMMENT", v1->comment());
-    fill("GENRE", v1->genre());
+    // A TCON holding a number outside the ID3v1 list reads as GENRE [""] yet
+    // carries a value; filling it would let a save overwrite that frame.
+    if (!id3v2_genre_is_hidden(mpeg->ID3v2Tag())) fill("GENRE", v1->genre());
     if (v1->year() != 0) fill("DATE", TagLib::String::number(v1->year()));
     if (v1->track() != 0) {
         fill("TRACKNUMBER", TagLib::String::number(v1->track()));
     }
 }
 
-/*!
- * ID3v2's bare (empty-description) COMM frame text, and whether one exists.
- * CommentsFrame keys a DESCRIBED frame as "COMMENT:<DESC>", so only the bare
- * frame corresponds to the plain COMMENT property key.
- */
-inline bool id3v2_bare_comment(const TagLib::ID3v2::Tag* tag, TagLib::String* text) {
-    if (!tag) return false;
-    for (const auto& frame : tag->frameList("COMM")) {
-        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
-        if (!comm || !comm->description().isEmpty()) continue;
-        if (text) *text = comm->toString();
-        return true;
-    }
-    return false;
-}
 
-/*! True when ID3v2 carries a COMM frame that has a description. */
-inline bool id3v2_has_described_comment(const TagLib::ID3v2::Tag* tag) {
-    if (!tag) return false;
-    for (const auto& frame : tag->frameList("COMM")) {
-        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
-        if (comm && !comm->description().isEmpty()) return true;
-    }
-    return false;
+/*!
+ * Whether the file's comment lives in a Xiph comment (Ogg Vorbis, Opus, Speex,
+ * Ogg FLAC, FLAC). There the PropertyMap's COMMENT already is the comment, and
+ * the typed Tag::setComment mirror must not run: XiphComment::setComment writes
+ * DESCRIPTION whenever the file has one, so it overwrote DESCRIPTION with
+ * COMMENT's value on every save (xiphcomment.cpp:145-155).
+ */
+inline bool has_xiph_comment(TagLib::File* file) {
+    if (!file) return false;
+    if (dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag())) return true;
+    // Any FLAC: FLAC::File::setProperties always writes the Xiph comment
+    // (flacfile.cpp:158-160), and hasXiphComment() only reflects the file as
+    // read, so a FLAC with no comment block yet would still get the mirror.
+    return dynamic_cast<TagLib::FLAC::File*>(file) != nullptr;
 }
 
 /*!

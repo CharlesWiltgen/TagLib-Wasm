@@ -166,11 +166,18 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     },
     getTagData(): BasicTagData {
       const tw = raw.getTag();
+      // The comment is the PropertyMap's COMMENT, as WASI reads it: the bare
+      // COMM frame or ID3v1's comment. Tag::comment() falls back to the first
+      // DESCRIBED frame, so it reported iTunNORM's hex as the comment, and
+      // writing that echo back stored it as a real one.
+      const { COMMENT: comment = [] } = (
+        raw as unknown as RawPropertyMapHandle
+      ).getProperties();
       return {
         title: tw.title(),
         artist: tw.artist(),
         album: tw.album(),
-        comment: tw.comment(),
+        comment: comment[0] ?? "",
         genre: tw.genre(),
         year: tw.year(),
         track: tw.track(),
@@ -181,7 +188,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       if (data.title !== undefined) tw.setTitle(data.title);
       if (data.artist !== undefined) tw.setArtist(data.artist);
       if (data.album !== undefined) tw.setAlbum(data.album);
-      if (data.comment !== undefined) tw.setComment(data.comment);
+      // Written in C++ in WASI's order (PropertyMap, mirror, guard): called
+      // directly, ID3v2::Tag::setComment deletes every COMM frame on "" and
+      // overwrites a described one such as iTunNORM when no bare frame exists.
+      if (data.comment !== undefined) {
+        (raw as unknown as { writeComment(v: string): void }).writeComment(
+          data.comment,
+        );
+      }
       if (data.genre !== undefined) tw.setGenre(data.genre);
       if (data.year !== undefined) tw.setYear(data.year);
       if (data.track !== undefined) tw.setTrack(data.track);

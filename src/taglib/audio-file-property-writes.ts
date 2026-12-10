@@ -101,6 +101,14 @@ export function setPropertyOnHandle(
     writeMp4FreeformProperty(handle, wireKey, value, atomNames);
     return;
   }
+  // The clearing contract: an empty value removes the property. Written as a
+  // value, Emscripten keeps an empty item ([""] on MP4/ASF/Matroska, an empty
+  // bare COMM that the save-time ID3v1 sync then turns into setComment(""),
+  // which deletes every described COMM frame).
+  if (nextValue === "") {
+    handle.setProperties({ [wireKey]: [] });
+    return;
+  }
   handle.setProperty(wireKey, nextValue);
 }
 
