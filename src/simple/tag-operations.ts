@@ -167,8 +167,7 @@ export async function readFormat(
 export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
   return withAudioFileSave(file, (audioFile) => {
     // Clear every writable text property. An empty value list removes the key on
-    // both backends: Emscripten's setProperties replaces wholesale, and WASI now
-    // treats `[]` as a delete rather than a no-op merge (taglib-nc5). properties()
+    // both backends, whose setProperties merges (taglib-nc5). properties()
     // already excludes audio/derived props, structured fields, and lyrics, so
     // only user-set text metadata is touched.
     const cleared: PropertyMap = {};

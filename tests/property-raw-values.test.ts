@@ -81,7 +81,10 @@ async function tempCopy(format: string): Promise<string> {
   return tmp;
 }
 
-/** Write `props` through `backend` and persist the result to `path`. */
+/**
+ * Write `props` through `backend` as the file's whole PropertyMap (every other
+ * key is cleared) and persist the result to `path`.
+ */
 async function seedProperties(
   backend: Backend,
   path: string,
@@ -89,7 +92,10 @@ async function seedProperties(
 ): Promise<void> {
   const file = await taglibs[backend].open(path);
   try {
-    file.setProperties(props);
+    const cleared = Object.fromEntries(
+      Object.keys(file.properties()).map((key) => [key, []]),
+    );
+    file.setProperties({ ...cleared, ...props });
     file.save();
     const buf = file.getFileBuffer();
     await writeFile(path, buf);

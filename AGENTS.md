@@ -252,8 +252,8 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 
 // Clearing contract: writing an EMPTY value removes the
 // property — setProperty(key, "") and removeProperty(key) are equivalent on
-// both backends (WASI's setProperties is replace-style; an absent/empty key
-// removes). Empty-string values are NOT stored.
+// both backends. setProperties merges on both backends: keys it omits are left
+// unchanged and an empty array removes. Empty-string values are NOT stored.
 
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all

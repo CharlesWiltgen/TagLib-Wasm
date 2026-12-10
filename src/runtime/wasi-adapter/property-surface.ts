@@ -142,7 +142,7 @@ export function syncRawItemSlots(
   }
 }
 
-/** Replace-style property write; returns the next snapshot record. */
+/** Merge-style property write ([] removes); returns the next snapshot record. */
 export function setProperties(
   tagData: Record<string, unknown> | null,
   props: Record<string, string[]>,
@@ -164,8 +164,7 @@ export function setProperties(
     } else if (values.length === 0) {
       // An empty value list clears the property (TagLib PropertyMap
       // semantics). This is what lets clearTags() actually remove a field
-      // under WASI's merge model, matching Emscripten's replace-style
-      // setProperties (taglib-nc5).
+      // under the merge model both backends share (taglib-nc5).
       // EXCEPT itunesAdvisory: MP4's rtng item is invisible to TagLib's
       // property map, so the C++ layer must SEE the empty list to remove
       // it (taglib-an30) — an absent key would leave the stale rtng atom

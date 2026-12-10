@@ -1372,7 +1372,10 @@ type PropertyMap =
 
 ##### setProperties()
 
-Set multiple properties at once from a PropertyMap.
+Merge a partial PropertyMap into the file: keys in the map are replaced, keys it
+omits are left unchanged, and an empty array removes a key. Both backends behave
+the same way; `setProperties({ albumArtist: ["VA"] })` changes only
+`albumArtist`.
 
 A total-only write (`{ TRACKTOTAL: ["12"] }` or `{ DISCTOTAL: … }`) pairs with
 the number already on the file, in every format (`"5/11"` → `"5/12"`). Vorbis

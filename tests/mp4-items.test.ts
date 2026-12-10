@@ -1082,42 +1082,43 @@ for (const backend of BACKENDS) {
     }
   });
 
-  if (backend === "emscripten") {
-    it(`[${backend}] replace-style setProperties clears a text freeform atom (taglib-gja review)`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const source = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
-      const seeded = await tl.open(source);
+  it(`[${backend}] a partial setProperties keeps a text freeform atom it does not name`, async () => {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const source = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+    const seeded = await tl.open(source);
+    try {
+      seeded.setMP4FreeformItems([
+        {
+          mean: "com.apple.iTunes",
+          name: "MOOD",
+          type: "utf8",
+          value: "Clear Me",
+        },
+      ]);
+      seeded.save();
+      const file = await tl.open(seeded.getFileBuffer());
       try {
-        seeded.setMP4FreeformItems([
-          {
-            mean: "com.apple.iTunes",
-            name: "MOOD",
-            type: "utf8",
-            value: "Clear Me",
-          },
-        ]);
-        seeded.save();
-        const file = await tl.open(seeded.getFileBuffer());
+        file.setProperties({ title: ["Merge Style"] });
+        file.save();
+        const reopened = await tl.open(file.getFileBuffer());
         try {
-          file.setProperties({ title: ["Replace Style"] });
-          file.save();
-          const reopened = await tl.open(file.getFileBuffer());
-          try {
-            expect(
-              reopened.getMP4FreeformItems().filter((i) => i.name === "MOOD"),
-              `${backend}: replace-style setProperties kept the freeform item`,
-            ).toStrictEqual([]);
-          } finally {
-            reopened.dispose();
-          }
+          expect(
+            reopened
+              .getMP4FreeformItems()
+              .filter((i) => i.name === "MOOD")
+              .map((i) => i.value),
+            `${backend}: a partial setProperties must keep the freeform item`,
+          ).toStrictEqual(["Clear Me"]);
         } finally {
-          file.dispose();
+          reopened.dispose();
         }
       } finally {
-        seeded.dispose();
+        file.dispose();
       }
-    });
-  }
+    } finally {
+      seeded.dispose();
+    }
+  });
 
   it(`[${backend}] a property write over a binary freeform atom wins (taglib-gja review)`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });

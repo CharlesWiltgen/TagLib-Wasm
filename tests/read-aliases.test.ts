@@ -405,3 +405,72 @@ describe("typed round-trip with legacy names (taglib-7ru2)", () => {
     expect(reread.year).toStrictEqual(1986);
   });
 });
+
+// Embind's raw PropertyMap keeps the file's own spelling (ALBUM ARTIST,
+// ORGANIZATION) while writes arrive canonical (ALBUMARTIST, LABEL), so a merge
+// keyed on spelling could neither remove nor replace an aliased field. Drives
+// AudioFile with forceWasmType: the simple API's cached instance is WASI unless
+// buffer mode is on, so its [emscripten] cases never reached this path.
+describe("setProperties replaces and removes aliased fields on both backends", () => {
+  const ALIASED: Array<[string, string]> = [
+    ["ALBUM ARTIST", "Old VA"],
+    ["ORGANIZATION", "Old Label"],
+  ];
+  const enc = new TextEncoder();
+  const count = (hay: Uint8Array, s: string): number => {
+    const n = enc.encode(s);
+    let found = 0;
+    outer: for (let i = 0; i + n.length <= hay.length; i++) {
+      for (let j = 0; j < n.length; j++)
+        if (hay[i + j] !== n[j]) continue outer;
+      found++;
+    }
+    return found;
+  };
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] removes an aliased field with []`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        ALIASED,
+        [],
+      );
+      const file = await tl.open(seeded);
+      file.setProperties({ albumArtist: [], label: [] });
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await tl.open(saved.slice());
+      const { albumArtist, label } = reopened.properties();
+      reopened.dispose();
+      expect({ albumArtist, label }).toStrictEqual({
+        albumArtist: undefined,
+        label: undefined,
+      });
+    });
+
+    it(`[${backend}] replaces an aliased field instead of adding a second one`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        ALIASED,
+        [],
+      );
+      const file = await tl.open(seeded);
+      file.setProperties({ albumArtist: ["New VA"] });
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await tl.open(saved.slice());
+      const label = reopened.properties().label;
+      reopened.dispose();
+      // The untouched alias may be rewritten canonically; its value must stay.
+      expect({
+        stale: count(saved, "ALBUM ARTIST=Old VA"),
+        canonical: count(saved, "ALBUMARTIST=New VA"),
+        label,
+      }).toStrictEqual({ stale: 0, canonical: 1, label: ["Old Label"] });
+    });
+  }
+});

@@ -127,10 +127,11 @@ export interface FileHandle {
   getTagData(): import("./types/tags.ts").BasicTagData;
   setTagData(data: Partial<import("./types/tags.ts").BasicTagData>): void;
   /**
-   * WASI only: false when an extra-state field has not changed since load, so
-   * a reconstruct must not re-apply it from the lossy snapshot.
+   * Whether an extra-state field changed since load or the last save:
+   * undefined for a field the handle does not track. A reconstruct skips an
+   * unchanged field and copies a changed one, even when it is empty.
    */
-  isFieldDirty?(field: string): boolean;
+  isFieldDirty?(field: string): boolean | undefined;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
   getPictures(): RawPicture[];

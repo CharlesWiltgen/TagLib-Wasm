@@ -120,9 +120,8 @@ export async function writeTagsBatch(
         update.tags !== undefined
           ? mergeTagUpdatesInto(audioFile.properties(), update.tags)
           : audioFile.properties();
-      // Raw wire-key entries fold into the SAME map so one setProperties call
-      // reaches the replace-style Emscripten backend — two calls would drop
-      // the first's keys there (taglib-pmhp review). The empty-array removal
+      // Raw wire-key entries fold into the same map so one setProperties call
+      // carries every change (taglib-pmhp review). The empty-array removal
       // (qyw2/nc5) is the map's own rule: `{ COMPILATION: [] }` removes the
       // key with no empty-string carrier (setProperty(key, "") leaves one).
       if (update.properties !== undefined) {

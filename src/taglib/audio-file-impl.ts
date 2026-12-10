@@ -40,8 +40,6 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
-  /** How the handle was loaded; saveToFile() never reloads it. */
-  private readonly partiallyLoadedAtConstruction: boolean;
 
   constructor(
     module: TagLibModule,
@@ -59,7 +57,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       isPartiallyLoaded,
       partialLoadOptions,
     );
-    this.partiallyLoadedAtConstruction = isPartiallyLoaded;
   }
 
   save(options?: SaveOptions): boolean {
@@ -129,9 +126,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         ...(this.originalSource instanceof Blob
           ? { blob: this.originalSource }
           : {}),
-        // Captured at construction: saveToFile() repoints originalSource at the
-        // saved file, so it is no longer the Blob the source rule reads.
-        partiallyLoaded: this.partiallyLoadedAtConstruction,
+        partiallyLoaded: this.isPartiallyLoaded,
       },
       this.getFormat(),
       getPlatformIO(),
@@ -183,9 +178,16 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       options,
     );
     // The handle still holds only the spliced windows, so the file stays
-    // partially loaded; the complete, current file is now the one just written,
-    // so the next saveToFile() rebuilds from it rather than from the original.
-    this.originalSource = targetPath;
+    // partially loaded and every later saveToFile() rebuilds from the original
+    // source plus this handle's accumulated edits. Rebuilding from the target
+    // instead would pull in whatever audio that path holds by then. An in-place
+    // save made the source hold the handle's keys, so a later removal of any of
+    // them is a deletion the next rebuild must carry.
+    if (targetPath === source) {
+      this.partialSourceKeys = new Set(
+        Object.keys(this.handle.getProperties()),
+      );
+    }
   }
 
   /** WASI path-mode "save as" (taglib-cd0): rebuild from the source bytes. */

@@ -8,7 +8,11 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { FileOperationError } from "../src/errors.ts";
-import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
+import {
+  cleanupTempFiles,
+  createTempFile,
+  TEST_PICTURES,
+} from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
 import { join } from "node:path";
 
@@ -277,7 +281,7 @@ describe("Partial Loading", () => {
       ),
     );
     try {
-      // Seed exactly three text props on the full file (replace wipes the rest).
+      // Seed three text props on the full file.
       const seed = await taglib.open(src);
       seed.setProperties({
         title: ["Keep Title"],
@@ -288,7 +292,7 @@ describe("Partial Loading", () => {
       await writeFile(src, seed.getFileBuffer());
       seed.dispose();
 
-      // Partial-load, then delete only albumArtist via a replace that omits it.
+      // Partial-load, then delete only albumArtist.
       const file = await taglib.open(src, {
         partial: true,
         maxHeaderSize: 10 * 1024,
@@ -298,9 +302,7 @@ describe("Partial Loading", () => {
         file.properties().albumArtist,
         "precondition: albumArtist present in partial header",
       ).toStrictEqual(["Delete Me"]);
-      const props = file.properties();
-      delete props.albumArtist;
-      file.setProperties(props);
+      file.setProperties({ albumArtist: [] });
       await file.saveToFile(out);
       file.dispose();
 
@@ -387,12 +389,12 @@ describe("a spliced partial image never escapes as the file", () => {
   const TARGET_BYTES = 1_500_000;
 
   // Repeats the fixture's MPEG frames past the default 1 MiB + 128 KiB windows.
-  function largeMp3(): Uint8Array {
+  function largeMp3(targetBytes = TARGET_BYTES): Uint8Array {
     const mp3 = readFileSync(join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3"));
     const tagEnd =
       10 + ((mp3[6] << 21) | (mp3[7] << 14) | (mp3[8] << 7) | mp3[9]);
     const audio = mp3.subarray(tagEnd);
-    const copies = Math.ceil(TARGET_BYTES / audio.length);
+    const copies = Math.ceil(targetBytes / audio.length);
     const out = new Uint8Array(tagEnd + audio.length * copies);
     out.set(mp3.subarray(0, tagEnd), 0);
     for (let i = 0; i < copies; i++) out.set(audio, tagEnd + i * audio.length);
@@ -445,6 +447,8 @@ describe("a spliced partial image never escapes as the file", () => {
       });
     });
 
+    // WASI opens a path in path mode, never partially: its half is a BASELINE
+    // that cannot fail for this defect, it pins the expected result.
     it(`[${backend}] a second saveToFile() of a partially opened path keeps the audio`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const big = largeMp3();
@@ -467,6 +471,77 @@ describe("a spliced partial image never escapes as the file", () => {
         title: "second",
         audio: audioPayload(big),
       });
+    });
+
+    // A later save must rebuild from this file's own source: rebuilding from
+    // the previous target pulled in whatever audio that path held by then.
+    it(`[${backend}] a later saveToFile() never takes audio from an earlier target`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const mine = largeMp3();
+      const other = largeMp3(TARGET_BYTES + 200_000);
+      const first = await createTempFile(".mp3");
+      const second = await createTempFile(".mp3");
+      const file = await tl.open(new File([mine.slice()], "mine.mp3"));
+      try {
+        file.tag().setTitle("first");
+        await file.saveToFile(first);
+        await writeFile(first, other);
+        file.tag().setTitle("second");
+        await file.saveToFile(second);
+      } finally {
+        file.dispose();
+      }
+      const saved = new Uint8Array(await readFile(second));
+      expect(audioPayload(saved)).toStrictEqual(audioPayload(mine));
+    });
+
+    it(`[${backend}] a removal after an earlier partial saveToFile() stays removed`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const target = await createTempFile(".mp3");
+      const file = await tl.open(new File([largeMp3().slice()], "big.mp3"));
+      try {
+        file.setProperties({ mood: ["Transient"] });
+        file.addPicture(TEST_PICTURES.frontCover);
+        await file.saveToFile(target);
+        file.setProperties({ mood: [] });
+        file.removePictures();
+        await file.saveToFile(target);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(new Uint8Array(await readFile(target)), {
+        partial: false,
+      });
+      const result = {
+        mood: reopened.properties().mood,
+        pictures: reopened.getPictures().length,
+      };
+      reopened.dispose();
+      expect(result).toStrictEqual({ mood: undefined, pictures: 0 });
+    });
+
+    // An in-place save makes the source hold the handle's state, so a key added
+    // before it and removed after it must be removed by the next rebuild.
+    // WASI opens a path in path mode, never partially: its half is a BASELINE.
+    it(`[${backend}] a removal after an in-place partial saveToFile() stays removed`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const path = await createTempFile(".mp3");
+      await writeFile(path, largeMp3());
+      const file = await tl.open(path);
+      try {
+        file.setProperties({ mood: ["Transient"] });
+        await file.saveToFile();
+        file.setProperties({ mood: [] });
+        await file.saveToFile();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(new Uint8Array(await readFile(path)), {
+        partial: false,
+      });
+      const mood = reopened.properties().mood;
+      reopened.dispose();
+      expect(mood).toBeUndefined();
     });
   }
 });

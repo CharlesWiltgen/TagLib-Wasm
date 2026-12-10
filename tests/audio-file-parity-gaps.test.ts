@@ -7,7 +7,8 @@
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { TagLib } from "../src/taglib.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
+import type { PropertyMap } from "../src/types.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { expectRejects } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -94,4 +95,106 @@ describe("AudioFile parity: saveToFile", () => {
       }
     }
   });
+});
+
+// setProperties() takes a partial map: keys it names change, keys it omits are
+// left alone, and an empty list removes a key. Emscripten used to replace the
+// whole PropertyMap, so the documented `setProperties({ albumArtist })` wiped
+// every other text tag. Each expectation is built from a same-backend control
+// save, so formats that normalize a property on any save cannot muddy it.
+describe("AudioFile parity: setProperties merges a partial map", () => {
+  const FORMATS = [
+    "mp3",
+    "flac",
+    "ogg",
+    "m4a",
+    "wav",
+    "opus",
+    "wv",
+    "tta",
+    "wma",
+    "mka",
+  ] as const;
+
+  async function propertiesAfterSave(
+    taglib: TagLib,
+    fixture: Uint8Array,
+    edit: (file: AudioFile) => void,
+  ): Promise<PropertyMap> {
+    const file = await taglib.open(fixture.slice());
+    edit(file);
+    file.save();
+    const reopened = await taglib.open(file.getFileBuffer());
+    file.dispose();
+    const properties = reopened.properties();
+    reopened.dispose();
+    return properties;
+  }
+
+  // A WASI path-mode save-as rebuilds the file on a fresh handle that still
+  // holds the removed key; the rebuild has to remove it, not merge around it.
+  // Not a basic field: those reach the rebuild through setTagData instead.
+  it("a save-as to another path carries a removal on both backends", async () => {
+    const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const source = await createTempFile(".mp3");
+      const target = await createTempFile(".mp3");
+      await writeFile(source, fixture);
+      const file = await taglib.open(source);
+      try {
+        expect(
+          file.properties().copyright,
+          `${backend}: precondition`,
+        ).toBeDefined();
+        file.setProperties({ copyright: [] });
+        await file.saveToFile(target);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(
+        new Uint8Array(await readFile(target)),
+      );
+      const copyright = reopened.properties().copyright;
+      reopened.dispose();
+      expect(
+        copyright,
+        `${backend}: the removed copyright came back`,
+      ).toBeUndefined();
+    }
+  });
+
+  for (const format of FORMATS) {
+    it(`${format}: omitted keys survive and an empty list removes on both backends`, async () => {
+      const fixture = new Uint8Array(await readFile(FIXTURE_PATH[format]));
+      for (const backend of BACKENDS) {
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        const control = await propertiesAfterSave(taglib, fixture, () => {});
+        expect(
+          control.title,
+          `${backend}/${format}: fixture must carry a title to remove`,
+        ).toBeDefined();
+
+        const merged = await propertiesAfterSave(taglib, fixture, (file) =>
+          file.setProperties({ albumArtist: ["Merged Artist"] }),
+        );
+        expect(
+          merged,
+          `${backend}/${format}: partial map must merge`,
+        ).toStrictEqual({
+          ...control,
+          albumArtist: ["Merged Artist"],
+        });
+
+        const { title: _removed, ...withoutTitle } = control;
+        const removed = await propertiesAfterSave(taglib, fixture, (file) =>
+          file.setProperties({ title: [] }),
+        );
+        expect(
+          removed,
+          `${backend}/${format}: [] must remove only that key`,
+        ).toStrictEqual(withoutTitle);
+      }
+    });
+  }
 });

@@ -165,7 +165,11 @@ export function copyExtraState(
   sourceComplete: boolean,
 ): void {
   for (const field of EXTRA_FIELDS) {
-    if (source.isFieldDirty?.(field.name) === false) continue;
-    field.copy(target, source, sourceComplete);
+    // A tracked field the caller did not change is skipped: re-applying it
+    // from the lossy copy can only damage it. A changed one is copied even
+    // when empty, because an empty changed field is a clear, not "unread".
+    const changed = source.isFieldDirty?.(field.name);
+    if (changed === false) continue;
+    field.copy(target, source, sourceComplete || changed === true);
   }
 }

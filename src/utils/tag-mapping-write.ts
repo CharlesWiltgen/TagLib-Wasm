@@ -95,9 +95,9 @@ function reconcilePairFields(
 /**
  * Pure read-modify-write merge of typed tag input into an existing property
  * map, WITHOUT touching the file. Shared by {@link mergeTagUpdates} (the
- * single-file path) and the batch writer, which must fold raw wire-key entries
- * and removals into the SAME map so one `setProperties` call reaches the
- * replace-style Emscripten backend (taglib-pmhp review).
+ * single-file path) and the batch writer, which folds raw wire-key entries
+ * and removals into the same map so one `setProperties` call carries every
+ * change (taglib-pmhp review).
  */
 export function mergeTagUpdatesInto(
   currentProps: PropertyMap,

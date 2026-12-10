@@ -350,10 +350,9 @@ describe("AudioFileImpl.saveToFile()", () => {
   });
 
   // Regression GUARD: taglib-eyp — applyTags/updateFile do a text-only
-  // read-modify-write (setProperties({ ...properties(), ...new })). Because
-  // properties() now hides lyrics, setProperties must PRESERVE the existing
-  // lyrics frame so the replace-style Emscripten setProperties can't drop it.
-  // Lyrics must survive a text-only edit on BOTH backends.
+  // read-modify-write (setProperties({ ...properties(), ...new })), and
+  // properties() hides lyrics, so the write must leave the existing lyrics
+  // frame alone. Lyrics must survive a text-only edit on BOTH backends.
   it("preserves lyrics across an applyTags-style text edit on both backends (taglib-eyp)", async () => {
     const input: UnsyncedLyrics[] = [{ text: "Keep me" }];
     for (const backend of ["wasi", "emscripten"] as const) {
@@ -914,6 +913,82 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
+  // The rebuild copies a changed field even when empty, so an untracked field
+  // must report undefined, never true: an unread-empty field on a partial load
+  // reported as changed would be copied as a clear and wipe the original.
+  it("handles report untracked fields as undefined and tracked ones by change on both backends", async () => {
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      try {
+        const { handle } = file as unknown as { handle: FileHandle };
+        const report = () => ({
+          lyrics: handle.isFieldDirty?.("lyrics"),
+          mp4Freeform: handle.isFieldDirty?.("_mp4Freeform"),
+          pictures: handle.isFieldDirty?.("pictures"),
+          ratings: handle.isFieldDirty?.("ratings"),
+        });
+        const before = report();
+        file.addPicture(TEST_PICTURES.frontCover);
+        expect({ before, after: report() }, backend).toStrictEqual({
+          before: {
+            lyrics: undefined,
+            mp4Freeform: undefined,
+            pictures: false,
+            ratings: false,
+          },
+          after: {
+            lyrics: undefined,
+            mp4Freeform: undefined,
+            pictures: true,
+            ratings: false,
+          },
+        });
+      } finally {
+        file.dispose();
+      }
+    }
+  });
+
+  // A partial rebuild used to skip every empty field as possibly "unread", so
+  // an explicit removePictures() was silently dropped. The partial-load case
+  // guards that rule; the save-as case (a complete source, which always carried
+  // clears) guards the dirty mark that makes the rebuild copy the channel.
+  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+    it(`a ${via} carries removePictures() on both backends`, async () => {
+      const seeded = flacWithPicture(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      );
+      const sourcePath = await createTempFile(".flac");
+      await writeFile(sourcePath, seeded);
+      for (const backend of BACKENDS) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file =
+          via === "path-mode save-as"
+            ? await tl.open(sourcePath)
+            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
+                partial: true,
+                maxHeaderSize: 4096,
+                maxFooterSize: 1024,
+              });
+        const targetPath = await createTempFile(".flac");
+        try {
+          file.removePictures();
+          await file.saveToFile(targetPath);
+        } finally {
+          file.dispose();
+        }
+        const saved = new Uint8Array(await readFile(targetPath));
+        expect(
+          occurrences(saved, PICTURE_MARKER),
+          `${backend}: ${via} must drop the removed picture`,
+        ).toStrictEqual(0);
+      }
+    });
+  }
+
   // WMA surfaced its binary WM/Picture attribute as a text property holding
   // "", and writing that back replaced the picture with an empty string. A
   // save that re-applied pictures hid it; one that leaves them alone did not.
@@ -957,9 +1032,9 @@ describe("save() leaves untouched structured channels intact", () => {
         new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
       );
       file.removeId3v2Frames("APIC");
-      file.save();
+      expect(file.save(), `${backend}: first save`).toStrictEqual(true);
       file.addPicture(TEST_PICTURES.frontCover);
-      file.save();
+      expect(file.save(), `${backend}: second save`).toStrictEqual(true);
       const saved = file.getFileBuffer();
       file.dispose();
 

@@ -50,16 +50,20 @@ export abstract class BaseAudioFileImpl {
   protected fileHandle: WasmFileHandle | null;
   protected cachedAudioProperties: AudioProperties | null = null;
   protected readonly sourcePath: string | undefined;
-  protected originalSource:
+  protected readonly originalSource:
     | string
     | Uint8Array
     | ArrayBuffer
     | File
     | undefined;
-  protected isPartiallyLoaded: boolean = false;
+  /** Fixed at load: saveToFile() never reloads the handle. */
+  protected readonly isPartiallyLoaded: boolean;
   protected readonly partialLoadOptions: OpenOptions | undefined;
-  /** Text-property wire keys in the partial header at load; undefined if full. */
-  protected readonly partialKeysAtLoad: ReadonlySet<string> | undefined;
+  /**
+   * Text-property wire keys the partial source holds: those in the header at
+   * load, refreshed when a save rewrites the source in place. Undefined if full.
+   */
+  protected partialSourceKeys: ReadonlySet<string> | undefined;
 
   constructor(
     protected readonly module: TagLibModule,
@@ -74,7 +78,7 @@ export abstract class BaseAudioFileImpl {
     this.originalSource = originalSource;
     this.isPartiallyLoaded = isPartiallyLoaded;
     this.partialLoadOptions = partialLoadOptions;
-    this.partialKeysAtLoad = isPartiallyLoaded
+    this.partialSourceKeys = isPartiallyLoaded
       ? new Set(Object.keys(fileHandle.getProperties()))
       : undefined;
     // taglib-t4sn: best-effort release when the wrapper is dropped without an
@@ -84,17 +88,17 @@ export abstract class BaseAudioFileImpl {
   }
 
   /**
-   * Wire-key text properties present in the partial header at load but now
-   * absent — the user deleted them. The partial-load reconstruct subtracts these
+   * Wire-key text properties the partial source holds but the handle no longer
+   * does — the user deleted them. The partial-load reconstruct subtracts these
    * from its preserve-the-original merge so a deletion persists without wiping
    * frames beyond the loaded header (taglib-d14). Lyrics are excluded (they ride
    * their own reconstruct path); empty for a full load.
    */
   protected partialDeletedPropertyKeys(): ReadonlySet<string> {
-    if (!this.partialKeysAtLoad) return EMPTY_KEY_SET;
+    if (!this.partialSourceKeys) return EMPTY_KEY_SET;
     const current = new Set(Object.keys(this.handle.getProperties()));
     const deleted = new Set<string>();
-    for (const key of this.partialKeysAtLoad) {
+    for (const key of this.partialSourceKeys) {
       if (key !== LYRICS_WIRE_KEY && !current.has(key)) deleted.add(key);
     }
     return deleted;
@@ -131,7 +135,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   setProperties(properties: PropertyMap): void {
-    setPropertiesOnHandle(this.handle, this.module, properties);
+    setPropertiesOnHandle(this.handle, properties);
   }
 
   getProperty(key: string): string[] | undefined {
@@ -164,7 +168,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   setProperty(key: string, value: string): void {
-    setPropertyOnHandle(this.handle, this.module, key, value);
+    setPropertyOnHandle(this.handle, key, value);
   }
 
   /**

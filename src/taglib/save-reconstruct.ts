@@ -19,11 +19,12 @@ import type { SaveOptions } from "../types/save-options.ts";
  * reloaded full-file handle). All structured metadata goes through the single
  * {@link copyExtraState} registry so a field can't be silently forgotten.
  * `sourceComplete` distinguishes a full-state source (WASI save-as) from a
- * partial-load source: when complete, the text PropertyMap replaces wholesale
- * and explicit clears propagate; when partial, properties are MERGED over the
+ * partial-load source: when complete, the target ends with exactly the source's
+ * text PropertyMap; when partial, the source's properties are laid over the
  * reloaded full handle so text frames (and Emscripten lyrics, which ride the
- * PropertyMap) beyond the loaded header are not wiped, and empty structured
- * fields are skipped rather than wiping originals.
+ * PropertyMap) beyond the loaded header are not wiped. setProperties merges on
+ * both backends, so every key to drop is sent as []. Structured fields follow
+ * copyExtraState: unchanged ones are skipped, changed ones copied even empty.
  */
 function copyEditedState(
   target: FileHandle,
@@ -39,6 +40,11 @@ function copyEditedState(
   // mean unread), so the merge above re-adds it from the full reload. Subtract
   // the keys the editing handle reports as explicitly deleted (taglib-d14).
   for (const key of deletedKeys) delete merged[key];
+  // setProperties merges, so every key the target holds that the result drops
+  // is removed explicitly: deletions and, for a complete source, its absences.
+  for (const key of Object.keys(target.getProperties())) {
+    if (!(key in merged)) merged[key] = [];
+  }
   // Atom names are a write-time directive derived at each write site, not state
   // carried on the handle, so getProperties() above cannot supply them. Recompute
   // here or the reconstruct writes MP4 freeform atoms under TagLib's upper-cased

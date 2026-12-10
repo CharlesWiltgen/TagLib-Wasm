@@ -81,10 +81,10 @@ export class WasiFileHandle implements FileHandle {
     this.state.tagData = props.setBasicTagData(this.state.tagData, data);
   }
 
-  /** False only for a tracked channel the caller has not changed. */
-  isFieldDirty(field: string): boolean {
+  /** Whether a tracked channel changed; undefined for an untracked field. */
+  isFieldDirty(field: string): boolean | undefined {
     this.checkNotDestroyed();
-    return !isStructuredChannel(field) || this.state.dirty.has(field);
+    return isStructuredChannel(field) ? this.state.dirty.has(field) : undefined;
   }
 
   getAudioProperties(): AudioProperties | null {

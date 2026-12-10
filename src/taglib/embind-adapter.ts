@@ -9,6 +9,7 @@
 import type { FileHandle, RawLyrics, WasmFileHandle } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
+import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -91,6 +92,40 @@ const CHANNEL_SETTERS: Readonly<Record<string, string>> = {
 };
 const TRACKED_CHANNELS = new Set(Object.values(CHANNEL_SETTERS));
 
+/** Embind's raw PropertyMap accessors, which replace the whole map. */
+type RawPropertyMapHandle = {
+  getProperties(): Record<string, string[]>;
+  setProperties(properties: Record<string, string[]>): void;
+};
+
+/**
+ * Merge a partial map into the file's PropertyMap, as WASI does: named keys
+ * change, omitted keys stay, an empty list removes. Embind's setProperties
+ * replaces the whole map, so it gets the merged result. The file's own keys
+ * are canonicalized first (ALBUM ARTIST -> ALBUMARTIST), as WASI's snapshot
+ * is, so a canonical update replaces or removes an aliased field rather than
+ * missing it. A removed key must be absent rather than empty, or TagLib keeps
+ * an empty item; ITUNESADVISORY is the exception, since the C++ write needs to
+ * see its [] to drop the rtng atom the PropertyMap cannot see (taglib-an30).
+ */
+function mergeProperties(
+  raw: RawPropertyMapHandle,
+  update: Record<string, string[]>,
+): void {
+  const next: Record<string, string[]> = {};
+  for (const [key, values] of Object.entries(raw.getProperties())) {
+    const canonical = toTagLibKey(fromTagLibKey(key));
+    // When the file holds both spellings, the canonical one wins.
+    if (key !== canonical && canonical in next) continue;
+    next[canonical] = values;
+  }
+  for (const [key, values] of Object.entries(update)) {
+    if (values.length > 0 || key === "ITUNESADVISORY") next[key] = values;
+    else delete next[key];
+  }
+  raw.setProperties(next);
+}
+
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // taglib-b67 (C2): Embind applies raw frame writes immediately (no staging
@@ -107,8 +142,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const dirtyChannels = new Set<string>();
 
   const overrides: Record<string, unknown> = {
-    isFieldDirty(field: string): boolean {
-      return !TRACKED_CHANNELS.has(field) || dirtyChannels.has(field);
+    setProperties(update: Record<string, string[]>): void {
+      mergeProperties(raw as unknown as RawPropertyMapHandle, update);
+    },
+    isFieldDirty(field: string): boolean | undefined {
+      return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;
     },
     save(options?: SaveOptions): boolean {
       // No options (or an empty object) keeps the historical save path.
@@ -307,13 +345,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           ? (resolved as (...args: unknown[]) => unknown).bind(target)
           : resolved;
       const channel =
-        typeof prop === "string" ? CHANNEL_SETTERS[prop] : undefined;
+        typeof prop === "string" && Object.hasOwn(CHANNEL_SETTERS, prop)
+          ? CHANNEL_SETTERS[prop]
+          : undefined;
       if (channel === undefined || typeof callable !== "function") {
         return callable;
       }
       return (...args: unknown[]) => {
+        const result = (callable as (...a: unknown[]) => unknown)(...args);
         dirtyChannels.add(channel);
-        return (callable as (...a: unknown[]) => unknown)(...args);
+        return result;
       };
     },
   }) as unknown as WasmFileHandle;

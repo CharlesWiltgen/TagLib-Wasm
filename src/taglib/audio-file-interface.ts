@@ -42,7 +42,10 @@ export interface AudioFile {
   /** Get all metadata properties as a key-value map. */
   properties(): PropertyMap;
 
-  /** Set multiple properties at once from a PropertyMap. */
+  /**
+   * Merge a partial PropertyMap into the file: named keys are replaced, keys
+   * the map omits are left unchanged, and an empty array removes a key.
+   */
   setProperties(properties: PropertyMap): void;
 
   /**
