@@ -32,7 +32,6 @@ REQUIRED_JOBS=(
 # Flaky legs: failures tolerated (logged but don't fail the gate).
 FLAKY_JOBS=(
     "Test (windows-latest)"
-    "Test (macos-latest)"
 )
 
 echo "Waiting for ci.yml run on commit ${COMMIT_SHA} (max ${MAX_WAIT}s, poll ${INTERVAL}s)..."
