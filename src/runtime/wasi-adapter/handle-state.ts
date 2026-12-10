@@ -11,7 +11,18 @@ import {
   id3SaveDirectives,
   type SaveOptions,
 } from "../../types/save-options.ts";
-import { decodeTagData } from "../../msgpack/decoder.ts";
+import { decodeMessagePack } from "../../msgpack/decoder.ts";
+import {
+  fromTagLibKey,
+  remapKeysFromTagLib,
+  toTagLibKey,
+} from "../../constants/properties.ts";
+import {
+  type AliasRecord,
+  collectAliasSpellings,
+  settleAliasSpellings,
+  withAliasSpellings,
+} from "./alias-spellings.ts";
 import { clearMP4FreeformDirty, clearMp4ItemValues } from "./mp4-items.ts";
 import {
   preserveEmptyValues,
@@ -28,6 +39,10 @@ export interface HandleState {
   tagData: Record<string, unknown> | null;
   /** Structured channels changed since load or the last successful save. */
   dirty: Set<StructuredChannel>;
+  /** Fields the file holds under alias spellings, as read (taglib-ry0r). */
+  aliases: Map<string, AliasRecord>;
+  /** Fields written through setProperties/setProperty since load or save. */
+  editedFields: Set<string>;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -37,7 +52,26 @@ export function createHandleState(wasi: WasiModule): HandleState {
     filePath: null,
     tagData: null,
     dirty: new Set(),
+    aliases: new Map(),
+    editedFields: new Set(),
   };
+}
+
+/** Record the fields a property write names, under any spelling. */
+export function markFieldsEdited(
+  state: HandleState,
+  wireKeys: Iterable<string>,
+): void {
+  for (const key of wireKeys) state.editedFields.add(fromTagLibKey(key));
+}
+
+/** Decode a read into the snapshot, recording alias spellings before remap. */
+function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
+  const raw = decodeMessagePack<Record<string, unknown>>(bytes);
+  const snapshot = preserveEmptyValues(remapKeysFromTagLib(raw));
+  state.aliases = collectAliasSpellings(raw, snapshot, toTagLibKey);
+  state.editedFields.clear();
+  state.tagData = snapshot;
 }
 
 export function markDirty(
@@ -50,6 +84,9 @@ export function markDirty(
 /** Forget what a successful save wrote: dirty marks and staged raw frames. */
 function settleAfterSave(state: HandleState): void {
   state.dirty.clear();
+  if (state.tagData) {
+    settleAliasSpellings(state.tagData, state.aliases, state.editedFields);
+  }
   const settled = {
     ...clearMP4FreeformDirty(clearMp4ItemValues(state.tagData)),
   };
@@ -61,18 +98,14 @@ function settleAfterSave(state: HandleState): void {
 export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   state.fileData = buffer;
   state.dirty.clear();
-  state.tagData = preserveEmptyValues(
-    decodeTagData(wasmIo.readTagsFromWasm(state.wasi, buffer)),
-  );
+  loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, buffer));
 }
 
 /** Read + decode + normalize a path source into the snapshot. */
 export function loadPath(state: HandleState, path: string): void {
   state.filePath = path;
   state.dirty.clear();
-  state.tagData = preserveEmptyValues(
-    decodeTagData(wasmIo.readTagsFromWasmPath(state.wasi, path)),
-  );
+  loadSnapshot(state, wasmIo.readTagsFromWasmPath(state.wasi, path));
 }
 
 export function isValid(state: HandleState): boolean {
@@ -91,7 +124,10 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
   // leak into the next save. No set fields means the historical save path.
   const directives = options ? id3SaveDirectives(options) : {};
   const tagData = {
-    ...withoutCleanChannels(state.tagData, state.dirty),
+    ...withoutCleanChannels(
+      withAliasSpellings(state.tagData, state.aliases, state.editedFields),
+      state.dirty,
+    ),
     ...directives,
   };
 

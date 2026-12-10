@@ -22,6 +22,7 @@ import {
   loadBuffer,
   loadPath,
   markDirty,
+  markFieldsEdited,
   save,
 } from "./handle-state.ts";
 import { isStructuredChannel } from "./tag-keys.ts";
@@ -109,6 +110,7 @@ export class WasiFileHandle implements FileHandle {
 
   setProperties(properties: Record<string, string[]>): void {
     this.checkNotDestroyed();
+    markFieldsEdited(this.state, Object.keys(properties));
     let next = props.setProperties(this.state.tagData, properties);
     if (audio.isMP4(this.state.tagData, this.state.fileData)) {
       for (const [key, values] of Object.entries(properties)) {
@@ -125,6 +127,7 @@ export class WasiFileHandle implements FileHandle {
 
   setProperty(key: string, value: string): void {
     this.checkNotDestroyed();
+    markFieldsEdited(this.state, [key]);
     let next = props.setProperty(this.state.tagData, key, value);
     if (audio.isMP4(this.state.tagData, this.state.fileData)) {
       next = mp4.mirrorFreeformPropertyWrite(
@@ -143,6 +146,7 @@ export class WasiFileHandle implements FileHandle {
 
   setMP4Item(key: string, value: string): void {
     this.checkNotDestroyed();
+    markFieldsEdited(this.state, [mp4.mp4ItemPropertyKey(key)]);
     this.state.tagData = mp4.setMP4Item(this.state.tagData, key, value);
   }
 
@@ -168,6 +172,7 @@ export class WasiFileHandle implements FileHandle {
 
   removeMP4Item(key: string): void {
     this.checkNotDestroyed();
+    markFieldsEdited(this.state, [mp4.mp4ItemPropertyKey(key)]);
     this.state.tagData = mp4.removeMP4Item(this.state.tagData, key);
   }
 
@@ -178,6 +183,10 @@ export class WasiFileHandle implements FileHandle {
 
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
     this.checkNotDestroyed();
+    markFieldsEdited(
+      this.state,
+      items.map((i) => mp4.mp4ItemPropertyKey(`----:${i.mean}:${i.name}`)),
+    );
     this.state.tagData = mp4.setMP4FreeformItems(this.state.tagData, items);
   }
 

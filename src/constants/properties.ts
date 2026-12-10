@@ -80,7 +80,6 @@ const READ_ALIASES: Record<string, string> = {
   "ALBUM ARTIST": "ALBUMARTIST",
   ALBUM_ARTIST: "ALBUMARTIST",
   ORGANIZATION: "LABEL",
-  PUBLISHER: "LABEL",
   UPC: "BARCODE",
   EAN: "BARCODE",
   GTIN: "BARCODE",
@@ -94,9 +93,25 @@ const READ_ALIASES: Record<string, string> = {
   EXPLICIT: "ITUNESADVISORY",
 };
 
+// Spellings that name a field other than by its canonical wire key: the read
+// aliases above and, below, the read keys of mixed-case MP4 freeform atoms.
+const _aliasSpellings = new Set<string>();
+
 for (const [alias, canonical] of Object.entries(READ_ALIASES)) {
   // Never shadow a real wire key: the canonical map is built first.
-  _fromTagLib[alias] ??= _fromTagLib[canonical];
+  if (_fromTagLib[alias] !== undefined) continue;
+  _fromTagLib[alias] = _fromTagLib[canonical];
+  _aliasSpellings.add(alias);
+}
+
+/**
+ * Whether `key` is a non-canonical spelling of a known field (ORGANIZATION for
+ * LABEL, "ACOUSTID ID" for ACOUSTID_ID): a file may hold it beside, or instead
+ * of, the canonical key, and a save must keep it as written unless that field
+ * is edited (decision taglib-ry0r).
+ */
+export function isAliasSpelling(key: string): boolean {
+  return _aliasSpellings.has(key);
 }
 
 /** Translate a camelCase property key to TagLib's ALL_CAPS wire key. Unknown keys pass through. */
@@ -135,6 +150,7 @@ for (const meta of Object.values(PROPERTIES)) {
   const camel = _fromTagLib[key];
   if (camel !== undefined && _fromTagLib[readKey] === undefined) {
     _fromTagLib[readKey] = camel;
+    _aliasSpellings.add(readKey);
   }
 }
 
@@ -188,9 +204,15 @@ export function remapKeysFromTagLib<V>(
 ): Record<string, V> {
   const result: Record<string, V> = {};
   for (const [key, value] of Object.entries(obj)) {
-    // Canonical spelling wins over an alias when both are present.
+    // Canonical spelling wins over an alias when both are present. The WASI
+    // read sends a known field under its camelCase name, so either form counts.
     const canonical = READ_ALIASES[key];
-    if (canonical !== undefined && canonical in obj) continue;
+    if (
+      canonical !== undefined &&
+      (canonical in obj || fromTagLibKey(canonical) in obj)
+    ) {
+      continue;
+    }
     result[fromTagLibKey(key)] = value;
   }
   return result;

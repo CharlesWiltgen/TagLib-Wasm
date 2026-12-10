@@ -40,19 +40,28 @@ function copyEditedState(
   // mean unread), so the merge above re-adds it from the full reload. Subtract
   // the keys the editing handle reports as explicitly deleted (taglib-d14).
   for (const key of deletedKeys) delete merged[key];
-  // setProperties merges, so every key the target holds that the result drops
-  // is removed explicitly: deletions and, for a complete source, its absences.
-  for (const key of Object.keys(target.getProperties())) {
-    if (!(key in merged)) merged[key] = [];
+  // setProperties merges, so send only what differs from the target: an
+  // unchanged key re-sent would count as edited and lose its alias spellings
+  // (decision taglib-ry0r). Every key the target holds that the result drops is
+  // removed explicitly: deletions and, for a complete source, its absences.
+  const targetProps = target.getProperties();
+  const changes: Record<string, string[]> = {};
+  for (const [key, values] of Object.entries(merged)) {
+    if (JSON.stringify(values) !== JSON.stringify(targetProps[key])) {
+      changes[key] = values;
+    }
+  }
+  for (const key of Object.keys(targetProps)) {
+    if (!(key in merged)) changes[key] = [];
   }
   // Atom names are a write-time directive derived at each write site, not state
   // carried on the handle, so getProperties() above cannot supply them. Recompute
   // here or the reconstruct writes MP4 freeform atoms under TagLib's upper-cased
   // name — the casing fix would hold for save() and silently revert for
   // saveToFile() (taglib-bnhl).
-  const atomNames = mp4FreeformAtomNames(Object.keys(merged));
-  if (atomNames.length > 0) merged[MP4_ITEM_NAMES_KEY] = atomNames;
-  target.setProperties(merged);
+  const atomNames = mp4FreeformAtomNames(Object.keys(changes));
+  if (atomNames.length > 0) changes[MP4_ITEM_NAMES_KEY] = atomNames;
+  target.setProperties(changes);
   copyExtraState(target, source, sourceComplete);
 }
 
