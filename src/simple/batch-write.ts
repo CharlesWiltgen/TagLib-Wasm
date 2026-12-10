@@ -119,7 +119,7 @@ export async function writeTagsBatch(
       const merged =
         update.tags !== undefined
           ? mergeTagUpdatesInto(audioFile.properties(), update.tags)
-          : audioFile.properties();
+          : {};
       // Raw wire-key entries fold into the same map so one setProperties call
       // carries every change (taglib-pmhp review). The empty-array removal
       // (qyw2/nc5) is the map's own rule: `{ COMPILATION: [] }` removes the

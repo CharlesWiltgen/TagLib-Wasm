@@ -9,7 +9,11 @@
 import type { FileHandle, RawLyrics, WasmFileHandle } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
+import {
+  fromTagLibKey,
+  mp4FreeformAtomNames,
+  toTagLibKey,
+} from "../constants/properties.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -96,32 +100,58 @@ const TRACKED_CHANNELS = new Set(Object.values(CHANNEL_SETTERS));
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
   setProperties(properties: Record<string, string[]>): void;
+  isMP4(): boolean;
 };
+
+/**
+ * The key TagLib reports for a field's own mixed-case MP4 freeform atom
+ * ("----:com.apple.iTunes:Acoustid Id" reads as ACOUSTID ID), if it has one.
+ */
+function mp4AtomReadKey(field: string): string | undefined {
+  const [atom] = mp4FreeformAtomNames([field]);
+  return atom?.slice(atom.lastIndexOf(":") + 1).toUpperCase();
+}
+
+/** The field a property key names, whatever its spelling (ALBUM ARTIST -> ALBUMARTIST). */
+const fieldOf = (key: string): string => toTagLibKey(fromTagLibKey(key));
 
 /**
  * Merge a partial map into the file's PropertyMap, as WASI does: named keys
  * change, omitted keys stay, an empty list removes. Embind's setProperties
- * replaces the whole map, so it gets the merged result. The file's own keys
- * are canonicalized first (ALBUM ARTIST -> ALBUMARTIST), as WASI's snapshot
- * is, so a canonical update replaces or removes an aliased field rather than
- * missing it. A removed key must be absent rather than empty, or TagLib keeps
- * an empty item; ITUNESADVISORY is the exception, since the C++ write needs to
- * see its [] to drop the rtng atom the PropertyMap cannot see (taglib-an30).
+ * replaces the whole map, so it gets the merged result.
+ *
+ * Untouched keys keep the file's own spelling (decision taglib-ry0r): renaming
+ * them would move Picard's "Acoustid Id" atom to ACOUSTID_ID, or fold UPC and
+ * EAN into one BARCODE. An update key removes EVERY spelling of its field
+ * first, then writes under its own key, so a canonical update replaces an
+ * aliased field and a raw-spelled one from a rebuild still matches. Removal
+ * runs before any write, so an update carrying two spellings keeps both.
+ *
+ * On MP4 an edited field keeps the read key of its own mixed-case freeform
+ * atom when the file holds it: the key names the atom, so writing Picard's
+ * "ACOUSTID ID" as ACOUSTID_ID renamed its "Acoustid Id" atom. Only that
+ * spelling: reusing an alias (a freeform "ALBUM ARTIST" beside aART) sent the
+ * edit to the alias atom and away from the native one players read.
+ *
+ * A removed key must be absent rather than empty, or TagLib keeps an empty
+ * item; ITUNESADVISORY is the exception, since the C++ write needs to see its
+ * [] to drop the rtng atom the PropertyMap cannot see (taglib-an30).
  */
 function mergeProperties(
   raw: RawPropertyMapHandle,
   update: Record<string, string[]>,
 ): void {
-  const next: Record<string, string[]> = {};
-  for (const [key, values] of Object.entries(raw.getProperties())) {
-    const canonical = toTagLibKey(fromTagLibKey(key));
-    // When the file holds both spellings, the canonical one wins.
-    if (key !== canonical && canonical in next) continue;
-    next[canonical] = values;
+  const current = raw.getProperties();
+  const next = { ...current };
+  const isMP4 = raw.isMP4();
+  const updatedFields = new Set(Object.keys(update).map(fieldOf));
+  for (const key of Object.keys(next)) {
+    if (updatedFields.has(fieldOf(key))) delete next[key];
   }
   for (const [key, values] of Object.entries(update)) {
-    if (values.length > 0 || key === "ITUNESADVISORY") next[key] = values;
-    else delete next[key];
+    const atomKey = isMP4 ? mp4AtomReadKey(fieldOf(key)) : undefined;
+    const target = atomKey !== undefined && atomKey in current ? atomKey : key;
+    if (values.length > 0 || key === "ITUNESADVISORY") next[target] = values;
   }
   raw.setProperties(next);
 }
@@ -144,6 +174,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const overrides: Record<string, unknown> = {
     setProperties(update: Record<string, string[]>): void {
       mergeProperties(raw as unknown as RawPropertyMapHandle, update);
+    },
+    // Through the merge too: Embind's C++ setProperty only adds the key, so an
+    // alias spelling of the same field survived beside the new value.
+    setProperty(key: string, value: string): void {
+      mergeProperties(raw as unknown as RawPropertyMapHandle, {
+        [key]: value === "" ? [] : [value],
+      });
     },
     isFieldDirty(field: string): boolean | undefined {
       return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;

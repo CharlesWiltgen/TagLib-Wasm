@@ -26,7 +26,10 @@ import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { applyTags, readTags, writeTagsBatch } from "../src/simple/index.ts";
-import { mapPropertiesToExtendedTag } from "../src/utils/tag-mapping.ts";
+import {
+  mapPropertiesToExtendedTag,
+  mergeTagUpdates,
+} from "../src/utils/tag-mapping.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
 
@@ -397,4 +400,262 @@ describe("setProperties replaces and removes aliased fields on both backends", (
       }).toStrictEqual({ stale: 0, canonical: 1, label: ["Old Label"] });
     });
   }
+});
+
+// Decision taglib-ry0r (option B): a save changes only the fields the caller
+// edited. Untouched keys keep the file's own spelling; editing a field replaces
+// or removes every spelling of it.
+describe("untouched alias spellings survive a merge", () => {
+  const enc = new TextEncoder();
+  const count = (hay: Uint8Array, s: string): number => {
+    const n = enc.encode(s);
+    let found = 0;
+    outer: for (let i = 0; i + n.length <= hay.length; i++) {
+      for (let j = 0; j < n.length; j++)
+        if (hay[i + j] !== n[j]) continue outer;
+      found++;
+    }
+    return found;
+  };
+
+  // Picard writes these mixed-case MP4 atoms; other tools read them by name.
+  // WASI already keeps them: its half is a BASELINE for the Emscripten fix.
+  for (const backend of BACKENDS) {
+    it(`[${backend}] an unrelated setProperties keeps Picard's AcoustID atom names`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      seed.setMP4FreeformItems([
+        {
+          mean: "com.apple.iTunes",
+          name: "Acoustid Id",
+          type: "utf8",
+          value: "ID-MARKER",
+        },
+        {
+          mean: "com.apple.iTunes",
+          name: "Acoustid Fingerprint",
+          type: "utf8",
+          value: "FP-MARKER",
+        },
+      ]);
+      seed.save();
+      const seeded = seed.getFileBuffer();
+      seed.dispose();
+
+      const file = await tl.open(seeded);
+      file.setProperties({ title: ["Edited"] });
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      expect({
+        mixedCase:
+          count(saved, "Acoustid Id") + count(saved, "Acoustid Fingerprint"),
+        upperCase:
+          count(saved, "ACOUSTID_ID") + count(saved, "ACOUSTID_FINGERPRINT"),
+      }).toStrictEqual({ mixedCase: 2, upperCase: 0 });
+    });
+
+    // The partial-load rebuild sends the source's raw spelling ("ALBUM ARTIST");
+    // the merge must match it to the target's key however that is spelled.
+    it(`[${backend}] a partial-load removal of an aliased field sticks`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["ALBUM ARTIST", "VA"]],
+        [],
+      );
+      const out = await mkdtemp(join(tmpdir(), "alias-"));
+      try {
+        const file = await tl.open(new File([seeded.slice()], "a.flac"), {
+          partial: true,
+          maxHeaderSize: 4096,
+          maxFooterSize: 1024,
+        });
+        file.setProperties({ albumArtist: [] });
+        await file.saveToFile(join(out, "a.flac"));
+        file.dispose();
+        const saved = new Uint8Array(await readFile(join(out, "a.flac")));
+        expect({
+          alias: count(saved, "ALBUM ARTIST=VA"),
+          canonical: count(saved, "ALBUMARTIST=VA"),
+        }).toStrictEqual({ alias: 0, canonical: 0 });
+      } finally {
+        await rm(out, { recursive: true, force: true });
+      }
+    });
+  }
+
+  // Two aliases with no canonical key, holding different values. WASI's
+  // canonical snapshot still collapses them (taglib-6ubi.11), so this runs on
+  // Emscripten until that lands; widen it to both backends then.
+  it("[emscripten] an unrelated edit keeps two alias spellings and their values", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const seeded = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [
+        ["UPC", "111"],
+        ["EAN", "222"],
+      ],
+      [],
+    );
+    const file = await tl.open(seeded);
+    file.setProperties({ title: ["Edited"] });
+    file.save();
+    const saved = file.getFileBuffer();
+    file.dispose();
+    expect({
+      upc: count(saved, "UPC=111"),
+      ean: count(saved, "EAN=222"),
+      barcode: count(saved, "BARCODE="),
+    }).toStrictEqual({ upc: 1, ean: 1, barcode: 0 });
+  });
+
+  // A partial-load rebuild sends every key the source holds, so a file with two
+  // spellings of one field yields an update carrying both. All removals run
+  // before any write, or the second spelling would delete the first.
+  it("[emscripten] a partial-load save keeps both spellings of one field", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const seeded = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [
+        ["ALBUM ARTIST", "Alias Value"],
+        ["ALBUMARTIST", "Canonical Value"],
+      ],
+      [],
+    );
+    const out = await mkdtemp(join(tmpdir(), "alias-"));
+    try {
+      const file = await tl.open(new File([seeded.slice()], "a.flac"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      file.tag().setTitle("Edited");
+      await file.saveToFile(join(out, "a.flac"));
+      file.dispose();
+      const saved = new Uint8Array(await readFile(join(out, "a.flac")));
+      expect({
+        alias: count(saved, "ALBUM ARTIST=Alias Value"),
+        canonical: count(saved, "ALBUMARTIST=Canonical Value"),
+      }).toStrictEqual({ alias: 1, canonical: 1 });
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+
+  for (const backend of BACKENDS) {
+    // setProperty on Emscripten went straight to C++, which only adds a key,
+    // so the alias spelling survived beside the new canonical value.
+    it(`[${backend}] setProperty replaces an aliased field`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["ALBUM ARTIST", "VA"]],
+        [],
+      );
+      const file = await tl.open(seeded);
+      file.setProperty("albumArtist", "NEW");
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      expect({
+        stale: count(saved, "ALBUM ARTIST=VA"),
+        canonical: count(saved, "ALBUMARTIST=NEW"),
+      }).toStrictEqual({ stale: 0, canonical: 1 });
+    });
+
+    // Editing a field Picard stored as a mixed-case MP4 atom keeps that atom
+    // name; WASI's half is a BASELINE.
+    it(`[${backend}] editing Picard's AcoustID atom keeps its name`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      seed.setMP4FreeformItems([
+        {
+          mean: "com.apple.iTunes",
+          name: "Acoustid Id",
+          type: "utf8",
+          value: "OLD-ID",
+        },
+      ]);
+      seed.save();
+      const seeded = seed.getFileBuffer();
+      seed.dispose();
+      const file = await tl.open(seeded);
+      file.setProperties({ acoustidId: ["NEW-ID"] });
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      expect({
+        mixedCase: count(saved, "Acoustid Id"),
+        upperCase: count(saved, "ACOUSTID_ID"),
+        value: count(saved, "NEW-ID"),
+      }).toStrictEqual({ mixedCase: 1, upperCase: 0, value: 1 });
+    });
+  }
+
+  // Only the field's own mixed-case atom spelling is reused on MP4. An alias
+  // atom (a freeform "ALBUM ARTIST" beside the native aART) must not capture
+  // the edit, or players reading aART lose the value. WASI is a BASELINE.
+  for (const backend of BACKENDS) {
+    it(`[${backend}] an MP4 edit lands in the native atom, not an alias atom`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      seed.setProperties({ albumArtist: ["AA"] });
+      seed.setMP4FreeformItems([
+        {
+          mean: "com.apple.iTunes",
+          name: "ALBUM ARTIST",
+          type: "utf8",
+          value: "FREEFORM",
+        },
+      ]);
+      seed.save();
+      const seeded = seed.getFileBuffer();
+      seed.dispose();
+
+      const file = await tl.open(seeded);
+      file.setProperties({ albumArtist: ["NEW"] });
+      file.save();
+      const reopened = await tl.open(file.getFileBuffer());
+      file.dispose();
+      const aART = reopened.getMP4Item("aART");
+      reopened.dispose();
+      expect(aART).toStrictEqual("NEW");
+    });
+  }
+
+  // The read-modify-write helpers sent the whole collapsed properties() map,
+  // so every field looked edited and every alias spelling was removed. WASI's
+  // canonical snapshot still collapses them (taglib-6ubi.11): Emscripten only.
+  it("[emscripten] an applyTags-style edit keeps untouched alias spellings", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const seeded = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [
+        ["ORGANIZATION", "Org"],
+        ["LABEL", "Lab"],
+        ["UPC", "111"],
+        ["EAN", "222"],
+      ],
+      [],
+    );
+    const file = await tl.open(seeded);
+    mergeTagUpdates(file, { title: "Edited" });
+    file.save();
+    const saved = file.getFileBuffer();
+    file.dispose();
+    expect({
+      org: count(saved, "ORGANIZATION=Org"),
+      label: count(saved, "LABEL=Lab"),
+      upc: count(saved, "UPC=111"),
+      ean: count(saved, "EAN=222"),
+      title: count(saved, "TITLE=Edited"),
+    }).toStrictEqual({ org: 1, label: 1, upc: 1, ean: 1, title: 1 });
+  });
 });

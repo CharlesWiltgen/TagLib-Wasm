@@ -93,11 +93,13 @@ function reconcilePairFields(
 }
 
 /**
- * Pure read-modify-write merge of typed tag input into an existing property
- * map, WITHOUT touching the file. Shared by {@link mergeTagUpdates} (the
- * single-file path) and the batch writer, which folds raw wire-key entries
- * and removals into the same map so one `setProperties` call carries every
- * change (taglib-pmhp review).
+ * The property changes typed tag input makes to a file whose current map is
+ * `currentProps`, WITHOUT touching the file. Only the changes: setProperties
+ * merges on both backends, and re-sending an untouched field rewrites it under
+ * its canonical spelling, which deleted an alias such as ORGANIZATION or EAN
+ * (decision taglib-ry0r). Shared by {@link mergeTagUpdates} and the batch
+ * writer, which folds raw wire-key entries into the same map so one
+ * `setProperties` call carries every change (taglib-pmhp review).
  */
 export function mergeTagUpdatesInto(
   currentProps: PropertyMap,
@@ -108,12 +110,11 @@ export function mergeTagUpdatesInto(
   // The typed surface resolves the DATE-then-YEAR fallback (taglib-7ru2);
   // writing the canonical date back must not leave the legacy YEAR field
   // behind — same "authoritative incoming value" rule as the pair fields. An
-  // empty list is the explicit clear: WASI's merge-model setProperties only
-  // removes keys mentioned in the incoming map (taglib-nc5).
+  // empty list is the explicit clear (taglib-nc5).
   if (newProps.date !== undefined || newProps.year !== undefined) {
-    currentProps.YEAR = [];
+    newProps.YEAR = [];
   }
-  return { ...currentProps, ...newProps };
+  return newProps;
 }
 
 export function mergeTagUpdates(
