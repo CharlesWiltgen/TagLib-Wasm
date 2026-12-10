@@ -914,6 +914,42 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
+  // WMA surfaced its binary WM/Picture attribute as a text property holding
+  // "", and writing that back replaced the picture with an empty string. A
+  // save that re-applied pictures hid it; one that leaves them alone did not.
+  // The Emscripten half is a BASELINE: its save already kept the picture.
+  for (const edit of ["title-only save", "partial setProperties"] as const) {
+    it(`a WMA ${edit} keeps its picture on both backends`, async () => {
+      const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+      const seedFile = await wasi.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.wma)),
+      );
+      seedFile.addPicture(TEST_PICTURES.frontCover);
+      expect(seedFile.save(), "seed save").toStrictEqual(true);
+      const seeded = seedFile.getFileBuffer();
+      seedFile.dispose();
+      for (const backend of BACKENDS) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seeded.slice());
+        if (edit === "title-only save") file.tag().setTitle("title only");
+        else file.setProperties({ albumArtist: ["Merged"] });
+        expect(file.save(), `${backend}: save() must succeed`).toStrictEqual(
+          true,
+        );
+        const saved = file.getFileBuffer();
+        file.dispose();
+        // Read through WASI: Emscripten cannot read WMA pictures (taglib-6ubi.3).
+        const check = await wasi.open(saved.slice());
+        const persisted = check.getPictures().map((p) => p.data.length);
+        check.dispose();
+        expect(
+          { pictures: persisted },
+          `${backend}: the WMA picture must survive a ${edit}`,
+        ).toStrictEqual({ pictures: [TEST_PICTURES.frontCover.data.length] });
+      }
+    });
+  }
+
   it("a staged raw ID3v2 frame removal is not re-applied on a later save on both backends", async () => {
     for (const backend of BACKENDS) {
       const tl = await TagLib.initialize({ forceWasmType: backend });

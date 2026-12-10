@@ -1,6 +1,8 @@
 #ifndef TAGLIB_ASF_PROPERTIES_H
 #define TAGLIB_ASF_PROPERTIES_H
 
+#include <algorithm>
+
 #include <tfile.h>
 #include <tpropertymap.h>
 #include <asffile.h>
@@ -8,6 +10,21 @@
 #include <asfattribute.h>
 
 namespace taglib_wasm {
+
+/*!
+ * Whether an attribute survives a PropertyMap round trip: only text does. A
+ * binary (WM/Picture) or numeric (WM/SharedUserRating) attribute stringifies
+ * to "", so the map neither surfaces it on read nor may remove or rewrite it
+ * on write; its own channel (pictures, ratings) owns it.
+ */
+inline bool is_text_attribute(const TagLib::ASF::AttributeList& attrs)
+{
+    return !attrs.isEmpty() &&
+           std::all_of(attrs.begin(), attrs.end(),
+                       [](const TagLib::ASF::Attribute& a) {
+                           return a.type() == TagLib::ASF::Attribute::UnicodeType;
+                       });
+}
 
 /*!
  * Tag-based variant of merge_asf_unsupported_properties, for callers that
@@ -25,7 +42,7 @@ inline void merge_asf_unsupported_properties_into(
         // (taglib-984r regression on minimal writes).
         if (props.contains(name.upper())) continue;
         const auto attrs = tag->attribute(name);
-        if (attrs.isEmpty()) continue;
+        if (!is_text_attribute(attrs)) continue;
         TagLib::StringList values;
         for (const auto& attr : attrs) values.append(attr.toString());
         props[name] = values;
@@ -83,6 +100,7 @@ inline void apply_asf_properties(
         
     for (const auto& name : fileProps.unsupportedData()) {
         if (!tag->contains(name)) continue;
+        if (!is_text_attribute(tag->attribute(name))) continue;
         if (const auto it = incoming.find(name);
             it != incoming.end() && !it->second.isEmpty())
             continue;
@@ -98,8 +116,9 @@ inline void apply_asf_properties(
         // duplicate. Remove any case-variant first — contains() is
         // case-sensitive, so scan the attribute map (taglib-984r review).
         TagLib::StringList toRemove;
-        for (const auto& [existing, _] : tag->attributeListMap()) {
-            if (existing.upper() == key.upper() && existing != key) {
+        for (const auto& [existing, attrs] : tag->attributeListMap()) {
+            if (existing.upper() == key.upper() && existing != key &&
+                is_text_attribute(attrs)) {
                 toRemove.append(existing);
             }
         }
