@@ -27,7 +27,7 @@ import type { ExtendedTag } from "../src/types.ts";
 
 type RawTag = Record<string, unknown>;
 
-const WASM_PATH = resolve(process.cwd(), "dist/wasi/taglib-wasi.wasm");
+const WASM_PATH = resolve(process.cwd(), "build/taglib-wasi.wasm");
 const HAS_WASM = fileExists(WASM_PATH);
 
 describe.skipIf(!HAS_WASM)("WASI Write Roundtrip - All Formats", () => {

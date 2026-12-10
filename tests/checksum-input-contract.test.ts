@@ -623,7 +623,7 @@ describe("a path outside every preopen", () => {
       const { WasiToTagLibAdapter } =
         await import("../src/runtime/wasi-adapter/adapter.ts");
       using wasi = await loadWasiHost({
-        wasmPath: resolve("dist/wasi/taglib-wasi.wasm"),
+        wasmPath: resolve("build/taglib-wasi.wasm"),
         preopens: { "/mapped": TEMP_DIR },
       });
       const adapter = new WasiToTagLibAdapter(wasi);

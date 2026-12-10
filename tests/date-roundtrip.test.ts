@@ -22,13 +22,9 @@ const FORMATS = ["mp3", "flac", "m4a"] as const;
 
 type WasmType = "wasi" | "emscripten";
 
-// Gate on the artifacts themselves. Forcing these suites to run in CI via
-// GITHUB_ACTIONS would not make a missing artifact fail: TagLib.initialize
-// ({ forceWasmType: "wasi" }) resolves the committed build/taglib-wasi.wasm
-// (src/runtime/unified-loader/module-loading.ts), not the dist/wasi file HAS_WASI
-// checks — so the disjunct could only turn a skip into a green run. A missing
-// artifact is failed by tests/backend-registration.test.ts instead
-// (independent review, 2026-09-17).
+// Gate on the artifacts themselves: HAS_WASI checks the same
+// build/taglib-wasi.wasm that TagLib.initialize({ forceWasmType: "wasi" })
+// resolves. A missing artifact is failed by tests/backend-registration.test.ts.
 const BACKENDS: { kind: WasmType; available: boolean }[] = [
   { kind: "wasi", available: HAS_WASI },
   { kind: "emscripten", available: HAS_EMSCRIPTEN },

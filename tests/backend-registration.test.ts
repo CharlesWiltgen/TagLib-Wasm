@@ -7,8 +7,8 @@
  * clone has no built artifacts — but in CI every workflow materializes both,
  * so a missing artifact there is a wiring bug. A silently-ignored parity suite
  * is exactly how the WASI half of every `forEachBackend` test went dark for
- * months (taglib-qivb: the OS-matrix jobs never copied the committed WASI
- * binary into dist/wasi/, so CI was green while asserting one backend).
+ * months (taglib-qivb: the adapters then gated on a dist/wasi/ copy the
+ * OS-matrix jobs never made, so CI was green while asserting one backend).
  *
  * This test therefore runs ONLY in CI, and fails loudly there. It also proves
  * each backend *loads* (not merely that a file exists), by driving the adapters
@@ -23,7 +23,7 @@ import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 // GITHUB_ACTIONS, not CI: these artifacts are guaranteed by this repo's
 // workflows, whereas other CI systems (and agent harnesses) may set CI=true on
-// a checkout where dist/wasi/ was never materialized.
+// a checkout where the Emscripten glue was never built.
 const inCI = process.env.GITHUB_ACTIONS === "true";
 
 it(
@@ -32,9 +32,8 @@ it(
   async () => {
     expect(
       HAS_WASI,
-      "dist/wasi/taglib-wasi.wasm is missing — check the 'Materialize the " +
-        "committed WASI binary for parity tests' step in ci.yml; without it " +
-        "every forEachBackend parity test silently runs Emscripten-only",
+      "build/taglib-wasi.wasm is missing — without it every " +
+        "forEachBackend parity test silently runs Emscripten-only",
     ).toBeTruthy();
     expect(
       HAS_EMSCRIPTEN,
@@ -47,10 +46,8 @@ it(
     ).toStrictEqual(["emscripten", "wasi"]);
 
     const buffer = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    // Load through the adapters, not TagLib.initialize: the adapters read the
-    // very artifacts asserted above (dist/wasi/taglib-wasi.wasm and the
-    // wrapper), whereas forceWasmType resolves build/*.wasm — so a corrupt
-    // dist artifact could otherwise satisfy every assertion here.
+    // Load through the adapters, which open the very artifacts asserted above,
+    // so a corrupt binary cannot satisfy these assertions by existing.
     for (const adapter of getAdapters()) {
       await adapter.init();
       try {

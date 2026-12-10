@@ -9,7 +9,7 @@ import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { fileExists, TEST_FILES_DIR_PATH } from "./shared-fixtures.ts";
 
-const WASM_PATH = resolve(process.cwd(), "dist/wasi/taglib-wasi.wasm");
+const WASM_PATH = resolve(process.cwd(), "build/taglib-wasi.wasm");
 const HAS_WASM = fileExists(WASM_PATH);
 
 describe.skipIf(!HAS_WASM)("Security - WASI Path Traversal", () => {

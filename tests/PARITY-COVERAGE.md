@@ -23,6 +23,12 @@ WASI only — that is NOT parity coverage. Acceptable patterns:
 Prefer one seed-then-assert scenario looped over both backends (so it can fail
 on a real divergence) over separate per-backend tests.
 
+Both `BackendAdapter`s drive the public `AudioFile` API on the committed
+`build/*.wasm`, so the WASI half goes through `WasiFileHandle`'s cache and
+`save()`. Until 2026-12-10 the WASI adapter called the raw `tl_*` exports on a
+`dist/wasi/` copy, so `forEachBackend` rows dated before then did not cover the
+WASI adapter layer.
+
 ## Legend
 
 - **✓** – Exercised on this backend through the public `AudioFile` API.

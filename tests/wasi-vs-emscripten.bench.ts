@@ -41,7 +41,7 @@ async function bench(label: string, fn: () => unknown, iterations = 20) {
 
 const PROJECT_ROOT = process.cwd();
 const TEST_FILES_DIR = resolve(PROJECT_ROOT, "tests/test-files");
-const WASM_PATH = resolve(PROJECT_ROOT, "dist/wasi/taglib-wasi.wasm");
+const WASM_PATH = resolve(PROJECT_ROOT, "build/taglib-wasi.wasm");
 
 const DEEZER_DIR = "/Volumes/T9 (4TB)/Downloads/Deezer";
 const REAL_FLAC_SRC = `${DEEZER_DIR}/Various Artists - 90s Acoustic Hits/Counting Crows - Mr. Jones.flac`;

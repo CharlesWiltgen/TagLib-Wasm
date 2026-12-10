@@ -84,18 +84,6 @@ jobs:
         # Bun are installed for the native-runtime coverage legs below.
         run: pnpm install --frozen-lockfile
 
-      - name: Materialize committed WASM binaries for tests
-        # Tests run against the committed build/*.wasm (module-loader.ts
-        # resolves build/taglib-web.wasm for the Emscripten backend). The
-        # WASI half of every parity test additionally requires
-        # dist/wasi/taglib-wasi.wasm (tests/backend-adapter.ts HAS_WASI);
-        # without it those instances silently skip and the coverage feed
-        # measures only the Emscripten path. No build needed: the freshness
-        # gate in ci.yml keeps the committed binaries current.
-        run: |
-          mkdir -p dist/wasi
-          cp build/taglib-wasi.wasm dist/wasi/taglib-wasi.wasm
-
       - name: Run tests with coverage
         # tests/ and src/ both contain test files; the local gate runs both, so
         # the coverage feed must too. Coverage should go UP (cheap, dense unit
