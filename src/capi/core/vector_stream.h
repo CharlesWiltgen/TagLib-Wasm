@@ -48,47 +48,40 @@ public:
         return v;
     }
 
+    // Offsets past EOF clamp to EOF: a malformed tag (e.g. an APE footer whose
+    // 32-bit size wraps) must not grow the buffer toward, or write at, the
+    // lying offset.
     void writeBlock(const TagLib::ByteVector& data) override {
         if (position_ < 0)
             return;
-        if (size_t end = static_cast<size_t>(position_) + data.size();
-            end > buf_.size())
-            buf_.resize(end);
-        std::memcpy(buf_.data() + position_, data.data(), data.size());
-        position_ += data.size();
+        const size_t at = clampToSize(position_);
+        if (data.size() > buf_.size() - at)
+            buf_.resize(at + data.size());
+        std::memcpy(buf_.data() + at, data.data(), data.size());
+        position_ = static_cast<TagLib::offset_t>(at + data.size());
     }
 
     void insert(const TagLib::ByteVector& data,
                 TagLib::offset_t start = 0, size_t replace = 0) override {
-        if (long long sizeDiff = static_cast<long long>(data.size()) -
-                                 static_cast<long long>(replace);
-            sizeDiff < 0) {
-            removeBlock(start + data.size(),
-                        static_cast<size_t>(-sizeDiff));
-        } else if (sizeDiff > 0) {
-            size_t oldSize = buf_.size();
-            buf_.resize(oldSize + static_cast<size_t>(sizeDiff));
-            size_t readPos = static_cast<size_t>(start) + replace;
-            size_t writePos = static_cast<size_t>(start) + data.size();
-            if (readPos < oldSize) {
-                std::memmove(buf_.data() + writePos, buf_.data() + readPos,
-                             oldSize - readPos);
-            }
-        }
-        seek(start);
-        writeBlock(data);
+        if (start < 0)
+            return;
+        const size_t at = clampToSize(start);
+        const size_t removed = std::min(replace, buf_.size() - at);
+        const auto first = buf_.begin() + static_cast<std::ptrdiff_t>(at);
+        buf_.erase(first, first + static_cast<std::ptrdiff_t>(removed));
+        buf_.insert(buf_.begin() + static_cast<std::ptrdiff_t>(at),
+                    data.begin(), data.end());
+        position_ = static_cast<TagLib::offset_t>(at + data.size());
     }
 
     void removeBlock(TagLib::offset_t start = 0, size_t length = 0) override {
-        size_t readPos = static_cast<size_t>(start) + length;
-        auto writePos = static_cast<size_t>(start);
-        if (readPos < buf_.size()) {
-            size_t toMove = buf_.size() - readPos;
-            std::memmove(buf_.data() + writePos, buf_.data() + readPos, toMove);
-            writePos += toMove;
-        }
-        position_ = static_cast<TagLib::offset_t>(writePos);
-        buf_.resize(writePos);
+        if (start < 0)
+            return;
+        const size_t at = clampToSize(start);
+        const size_t removed = std::min(length, buf_.size() - at);
+        const auto first = buf_.begin() + static_cast<std::ptrdiff_t>(at);
+        buf_.erase(first, first + static_cast<std::ptrdiff_t>(removed));
+        position_ = static_cast<TagLib::offset_t>(buf_.size());
     }
 
     bool readOnly() const override { return false; }
@@ -112,13 +105,20 @@ public:
     }
 
     void truncate(TagLib::offset_t length) override {
-        buf_.resize(static_cast<size_t>(length));
+        if (length < 0)
+            return;
+        buf_.resize(clampToSize(length));
     }
 
     const char* bufData() const { return buf_.data(); }
     size_t bufSize() const { return buf_.size(); }
 
 private:
+    size_t clampToSize(TagLib::offset_t offset) const {
+        return static_cast<size_t>(std::min<unsigned long long>(
+            static_cast<unsigned long long>(offset), buf_.size()));
+    }
+
     std::vector<char> buf_;
     TagLib::offset_t position_ = 0;
 };
