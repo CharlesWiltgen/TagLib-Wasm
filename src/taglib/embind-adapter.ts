@@ -72,6 +72,25 @@ export interface EmbindFileHandle {
   [key: string]: unknown;
 }
 
+/**
+ * Setters of the extra-state channels a reconstruct copies. Embind applies each
+ * write immediately; the dirty mark only tells a partial-load reconstruct which
+ * channels the caller changed, so it does not re-apply the rest from the
+ * partial handle's lossy copy.
+ */
+const CHANNEL_SETTERS: Readonly<Record<string, string>> = {
+  setPictures: "pictures",
+  addPicture: "pictures",
+  removePictures: "pictures",
+  setRatings: "ratings",
+  setChapters: "chapters",
+  setSynchronizedLyrics: "synchronizedLyrics",
+  setEventTimingCodes: "eventTimingCodes",
+  setBextData: "bextData",
+  setIxml: "ixml",
+};
+const TRACKED_CHANNELS = new Set(Object.values(CHANNEL_SETTERS));
+
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // taglib-b67 (C2): Embind applies raw frame writes immediately (no staging
@@ -85,8 +104,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
+  const dirtyChannels = new Set<string>();
 
   const overrides: Record<string, unknown> = {
+    isFieldDirty(field: string): boolean {
+      return !TRACKED_CHANNELS.has(field) || dirtyChannels.has(field);
+    },
     save(options?: SaveOptions): boolean {
       // No options (or an empty object) keeps the historical save path.
       if (
@@ -275,11 +298,23 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // raw Embind handle becomes a library-owned WasmFileHandle (taglib-0te).
   return new Proxy(raw as unknown as FileHandle, {
     get(target, prop, receiver) {
-      if (prop in overrides) return overrides[prop as string];
-      const value: unknown = Reflect.get(target, prop, receiver);
-      return typeof value === "function"
-        ? (value as (...args: unknown[]) => unknown).bind(target)
-        : value;
+      const resolved: unknown =
+        prop in overrides
+          ? overrides[prop as string]
+          : Reflect.get(target, prop, receiver);
+      const callable =
+        typeof resolved === "function" && !(prop in overrides)
+          ? (resolved as (...args: unknown[]) => unknown).bind(target)
+          : resolved;
+      const channel =
+        typeof prop === "string" ? CHANNEL_SETTERS[prop] : undefined;
+      if (channel === undefined || typeof callable !== "function") {
+        return callable;
+      }
+      return (...args: unknown[]) => {
+        dirtyChannels.add(channel);
+        return (callable as (...a: unknown[]) => unknown)(...args);
+      };
     },
   }) as unknown as WasmFileHandle;
 }

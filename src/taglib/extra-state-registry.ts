@@ -165,6 +165,7 @@ export function copyExtraState(
   sourceComplete: boolean,
 ): void {
   for (const field of EXTRA_FIELDS) {
+    if (source.isFieldDirty?.(field.name) === false) continue;
     field.copy(target, source, sourceComplete);
   }
 }

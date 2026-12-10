@@ -651,3 +651,288 @@ describe("AudioFileImpl.saveToFile() full-load (taglib-0iq)", () => {
     }
   });
 });
+
+// WASI's save re-applied every structured channel from its read snapshot, which
+// cannot represent everything a file holds (picture dimensions, CHAP sub-frames,
+// a Nero chpl atom, a 0-100 Xiph rating), so a title-only edit rewrote them
+// lossily. Emscripten writes through its live handle and is the BASELINE in each
+// loop: it cannot fail for this defect, it pins what an untouched channel keeps.
+describe("save() leaves untouched structured channels intact", () => {
+  const BACKENDS = ["wasi", "emscripten"] as const;
+  const enc = new TextEncoder();
+
+  const cat = (...parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
+  const u32 = (n: number) =>
+    new Uint8Array([
+      (n >>> 24) & 255,
+      (n >>> 16) & 255,
+      (n >>> 8) & 255,
+      n & 255,
+    ]);
+  const synchsafe = (n: number) =>
+    new Uint8Array([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127]);
+
+  function occurrences(haystack: Uint8Array, needle: Uint8Array): number {
+    let found = 0;
+    outer: for (let i = 0; i + needle.length <= haystack.length; i++) {
+      for (let j = 0; j < needle.length; j++) {
+        if (haystack[i + j] !== needle[j]) continue outer;
+      }
+      found++;
+    }
+    return found;
+  }
+
+  async function titleOnlySave(
+    backend: (typeof BACKENDS)[number],
+    bytes: Uint8Array,
+  ): Promise<Uint8Array> {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const file = await tl.open(bytes.slice());
+    try {
+      file.tag().setTitle("title only");
+      expect(file.save(), `${backend}: save() must succeed`).toStrictEqual(
+        true,
+      );
+      return file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+  }
+
+  // A PICTURE block right after STREAMINFO; the fixture's VORBIS_COMMENT stays
+  // the last block. The marker spans description through color count.
+  const PICTURE_MARKER = cat(
+    enc.encode("COVER-MARKER"),
+    u32(600),
+    u32(400),
+    u32(24),
+    u32(0),
+  );
+  function flacWithPicture(flac: Uint8Array): Uint8Array {
+    const mime = enc.encode("image/png");
+    const data = new Uint8Array(64).fill(7);
+    const body = cat(
+      u32(3),
+      u32(mime.length),
+      mime,
+      u32(12),
+      PICTURE_MARKER,
+      u32(data.length),
+      data,
+    );
+    const header = new Uint8Array([
+      6,
+      (body.length >> 16) & 255,
+      (body.length >> 8) & 255,
+      body.length & 255,
+    ]);
+    const streamInfoEnd = 4 + 4 + 34;
+    return cat(
+      flac.subarray(0, streamInfoEnd),
+      header,
+      body,
+      flac.subarray(streamInfoEnd),
+    );
+  }
+
+  function id3Frame(id: string, body: Uint8Array): Uint8Array {
+    return cat(enc.encode(id), synchsafe(body.length), new Uint8Array(2), body);
+  }
+  function mp3WithRichChapter(mp3: Uint8Array): Uint8Array {
+    const existing =
+      mp3[0] === 0x49 && mp3[1] === 0x44 && mp3[2] === 0x33
+        ? 10 + ((mp3[6] << 21) | (mp3[7] << 14) | (mp3[8] << 7) | mp3[9])
+        : 0;
+    const text = (s: string) => cat(new Uint8Array([3]), enc.encode(s));
+    const chap = id3Frame(
+      "CHAP",
+      cat(
+        enc.encode("ch0\0"),
+        u32(0),
+        u32(2000),
+        u32(0xffffffff),
+        u32(0xffffffff),
+        id3Frame("TIT2", text("Intro")),
+        id3Frame("TIT3", text("SUBTITLE-MARKER")),
+        id3Frame(
+          "WXXX",
+          cat(text("link\0"), enc.encode("https://example.invalid/URL-MARKER")),
+        ),
+      ),
+    );
+    const frames = cat(id3Frame("TIT2", text("Song")), chap);
+    const header = cat(
+      enc.encode("ID3"),
+      new Uint8Array([4, 0, 0]),
+      synchsafe(frames.length),
+    );
+    return cat(header, frames, mp3.subarray(existing));
+  }
+
+  const cases: {
+    name: string;
+    seed: () => Promise<Uint8Array>;
+    markers: string[] | Uint8Array[];
+  }[] = [
+    {
+      name: "FLAC 0-100 Xiph RATING",
+      seed: async () => {
+        const em = await TagLib.initialize({ forceWasmType: "emscripten" });
+        const file = await em.open(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        );
+        file.setProperty("RATING", "5");
+        file.save();
+        const out = file.getFileBuffer();
+        file.dispose();
+        return out;
+      },
+      markers: ["RATING=5"],
+    },
+    {
+      name: "FLAC picture dimensions",
+      seed: async () =>
+        flacWithPicture(new Uint8Array(await readFile(FIXTURE_PATH.flac))),
+      markers: [PICTURE_MARKER],
+    },
+    {
+      name: "MP3 CHAP subtitle and URL sub-frames",
+      seed: async () =>
+        mp3WithRichChapter(new Uint8Array(await readFile(FIXTURE_PATH.mp3))),
+      markers: ["SUBTITLE-MARKER", "URL-MARKER"],
+    },
+    {
+      name: "M4A Nero chpl atom alongside QuickTime chapters",
+      seed: async () =>
+        new Uint8Array(
+          await readFile("tests/test-files/mp4/chapters-both.m4a"),
+        ),
+      markers: ["chpl"],
+    },
+  ];
+
+  for (const { name, seed, markers } of cases) {
+    it(`a title-only save keeps the ${name} on both backends`, async () => {
+      const seeded = await seed();
+      const needles = markers.map((m) =>
+        typeof m === "string" ? enc.encode(m) : m,
+      );
+      const before = needles.map((n) => occurrences(seeded, n));
+      expect(
+        before.every((c) => c > 0),
+        "seed must contain every marker",
+      ).toStrictEqual(true);
+      for (const backend of BACKENDS) {
+        const saved = await titleOnlySave(backend, seeded);
+        expect(
+          needles.map((n) => occurrences(saved, n)),
+          `${backend}: ${name} must survive a title-only save`,
+        ).toStrictEqual(before);
+      }
+    });
+  }
+
+  // A WASI path-mode save-as and a partial-load save rebuild the file on a
+  // fresh handle, copying the editing handle's extra state onto it: a copied
+  // channel is re-applied, so only changed channels may be copied.
+  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+    it(`a ${via} keeps untouched FLAC picture dimensions on both backends`, async () => {
+      const seeded = flacWithPicture(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      );
+      const sourcePath = await createTempFile(".flac");
+      await writeFile(sourcePath, seeded);
+      for (const backend of BACKENDS) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file =
+          via === "path-mode save-as"
+            ? await tl.open(sourcePath)
+            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
+                partial: true,
+                maxHeaderSize: 4096,
+                maxFooterSize: 1024,
+              });
+        const targetPath = await createTempFile(".flac");
+        try {
+          file.tag().setTitle("title only");
+          await file.saveToFile(targetPath);
+        } finally {
+          file.dispose();
+        }
+        const saved = new Uint8Array(await readFile(targetPath));
+        expect(
+          occurrences(saved, PICTURE_MARKER),
+          `${backend}: ${via} must keep the untouched picture`,
+        ).toStrictEqual(1);
+      }
+    });
+  }
+
+  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+    it(`a ${via} carries a picture the caller added on both backends`, async () => {
+      const seeded = flacWithPicture(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      );
+      const sourcePath = await createTempFile(".flac");
+      await writeFile(sourcePath, seeded);
+      for (const backend of BACKENDS) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file =
+          via === "path-mode save-as"
+            ? await tl.open(sourcePath)
+            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
+                partial: true,
+                maxHeaderSize: 4096,
+                maxFooterSize: 1024,
+              });
+        const targetPath = await createTempFile(".flac");
+        try {
+          file.addPicture(TEST_PICTURES.frontCover);
+          await file.saveToFile(targetPath);
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(
+          new Uint8Array(await readFile(targetPath)),
+        );
+        const descriptions = reopened.getPictures().map((p) => p.description);
+        reopened.dispose();
+        expect(
+          descriptions.includes(TEST_PICTURES.frontCover.description),
+          `${backend}: ${via} must write the added picture`,
+        ).toStrictEqual(true);
+      }
+    });
+  }
+
+  it("a staged raw ID3v2 frame removal is not re-applied on a later save on both backends", async () => {
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      file.removeId3v2Frames("APIC");
+      file.save();
+      file.addPicture(TEST_PICTURES.frontCover);
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+
+      const reopened = await tl.open(saved);
+      expect(
+        reopened.getPictures().length,
+        `${backend}: the picture added after the removal must persist`,
+      ).toStrictEqual(1);
+      reopened.dispose();
+    }
+  });
+});

@@ -86,3 +86,39 @@ export function preserveEmptyValues(
   }
   return data;
 }
+
+/**
+ * Structured channels the C++ save rebuilds from the snapshot, with the wire
+ * keys each one owns. The snapshot cannot represent everything a file holds
+ * (picture dimensions, CHAP sub-frames, a Nero chpl atom, a 0-100 Xiph
+ * rating), so a channel the caller did not change must not be sent: C++ leaves
+ * a channel whose key is absent untouched.
+ */
+export const CHANNEL_KEYS = {
+  pictures: ["pictures"],
+  ratings: ["ratings"],
+  chapters: ["chapters", "_mp4ChapterStyle"],
+  synchronizedLyrics: ["synchronizedLyrics"],
+  eventTimingCodes: ["eventTimingCodes"],
+  bextData: ["bextData"],
+  ixml: ["ixml"],
+} as const;
+
+export type StructuredChannel = keyof typeof CHANNEL_KEYS;
+
+export function isStructuredChannel(name: string): name is StructuredChannel {
+  return Object.hasOwn(CHANNEL_KEYS, name);
+}
+
+/** The snapshot to send at save: every key except those of clean channels. */
+export function withoutCleanChannels(
+  tagData: Record<string, unknown>,
+  dirty: ReadonlySet<StructuredChannel>,
+): Record<string, unknown> {
+  const outgoing = { ...tagData };
+  for (const [channel, keys] of Object.entries(CHANNEL_KEYS)) {
+    if (dirty.has(channel as StructuredChannel)) continue;
+    for (const key of keys) delete outgoing[key];
+  }
+  return outgoing;
+}

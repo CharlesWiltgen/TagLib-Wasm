@@ -21,8 +21,10 @@ import {
   isValid,
   loadBuffer,
   loadPath,
+  markDirty,
   save,
 } from "./handle-state.ts";
+import { isStructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
 import * as mp4 from "./mp4-items.ts";
@@ -77,6 +79,12 @@ export class WasiFileHandle implements FileHandle {
   setTagData(data: Partial<BasicTagData>): void {
     this.checkNotDestroyed();
     this.state.tagData = props.setBasicTagData(this.state.tagData, data);
+  }
+
+  /** False only for a tracked channel the caller has not changed. */
+  isFieldDirty(field: string): boolean {
+    this.checkNotDestroyed();
+    return !isStructuredChannel(field) || this.state.dirty.has(field);
   }
 
   getAudioProperties(): AudioProperties | null {
@@ -181,16 +189,19 @@ export class WasiFileHandle implements FileHandle {
   setPictures(pictures: RawPicture[]): void {
     this.checkNotDestroyed();
     this.state.tagData = fields.setPictures(this.state.tagData, pictures);
+    markDirty(this.state, "pictures");
   }
 
   addPicture(picture: RawPicture): void {
     this.checkNotDestroyed();
     this.state.tagData = fields.addPicture(this.state.tagData, picture);
+    markDirty(this.state, "pictures");
   }
 
   removePictures(): void {
     this.checkNotDestroyed();
     this.state.tagData = fields.removePictures(this.state.tagData);
+    markDirty(this.state, "pictures");
   }
 
   getChapters(): RawChapter[] {
@@ -205,6 +216,7 @@ export class WasiFileHandle implements FileHandle {
       chapters,
       mp4ChapterStyle,
     );
+    markDirty(this.state, "chapters");
   }
 
   getSynchronizedLyrics(): RawSynchronizedLyrics[] {
@@ -218,6 +230,7 @@ export class WasiFileHandle implements FileHandle {
       this.state.tagData,
       entries,
     );
+    markDirty(this.state, "synchronizedLyrics");
   }
 
   getEventTimingCodes(): RawEventTimingCodes | undefined {
@@ -228,6 +241,7 @@ export class WasiFileHandle implements FileHandle {
   setEventTimingCodes(codes: RawEventTimingCodes | null): void {
     this.checkNotDestroyed();
     this.state.tagData = fields.setEventTimingCodes(this.state.tagData, codes);
+    markDirty(this.state, "eventTimingCodes");
   }
 
   getBextData(): Uint8Array | undefined {
@@ -238,6 +252,7 @@ export class WasiFileHandle implements FileHandle {
   setBextData(data: Uint8Array | null): void {
     this.checkNotDestroyed();
     this.state.tagData = fields.setBextData(this.state.tagData, data);
+    markDirty(this.state, "bextData");
   }
 
   getIxml(): string | undefined {
@@ -248,6 +263,7 @@ export class WasiFileHandle implements FileHandle {
   setIxml(data: string | null): void {
     this.checkNotDestroyed();
     this.state.tagData = fields.setIxml(this.state.tagData, data);
+    markDirty(this.state, "ixml");
   }
 
   hasId3Tags(): { v1: boolean; v2: boolean } {
@@ -270,6 +286,7 @@ export class WasiFileHandle implements FileHandle {
   ): void {
     this.checkNotDestroyed();
     this.state.tagData = fields.setRatings(this.state.tagData, ratings);
+    markDirty(this.state, "ratings");
   }
 
   getLyrics(): RawLyrics[] {

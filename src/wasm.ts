@@ -126,6 +126,11 @@ export interface FileHandle {
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
   getTagData(): import("./types/tags.ts").BasicTagData;
   setTagData(data: Partial<import("./types/tags.ts").BasicTagData>): void;
+  /**
+   * WASI only: false when an extra-state field has not changed since load, so
+   * a reconstruct must not re-apply it from the lossy snapshot.
+   */
+  isFieldDirty?(field: string): boolean;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
   getPictures(): RawPicture[];
