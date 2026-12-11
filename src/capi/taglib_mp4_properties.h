@@ -60,32 +60,25 @@ inline std::string freeform_name_upper(const std::string& atom) {
  * `_mp4ItemNames` directive): a new atom's casing cannot be captured from the
  * file.
  */
-inline void apply_mp4_written_properties(
-    TagLib::File* file, TagLib::PropertyMap props,
-    const std::vector<std::string>& extra_names) {
-    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
-    if (!mp4 || !mp4->tag()) return;
-    auto* tag = mp4->tag();
+/** Carry a total-only write's missing numerator from the file's current pair. */
+inline void carry_written_pair_numbers(TagLib::MP4::Tag* tag,
+                                       TagLib::PropertyMap& props) {
+    const TagLib::PropertyMap current = tag->properties();
+    auto carryPair = [&](const char* numberKey, const char* totalKey) {
+        if (!props.contains(totalKey) || props.contains(numberKey)) return;
+        auto const it = current.find(numberKey);
+        if (it != current.end() && !it->second.isEmpty()) {
+            props[numberKey] = TagLib::StringList(it->second.front());
+        }
+    };
+    carryPair("TRACKNUMBER", "TRACKTOTAL");
+    carryPair("DISCNUMBER", "DISCTOTAL");
+}
 
-    if (props.isEmpty() && extra_names.empty()) return;
-
-    // A total-only write must preserve the file's current numerator. The
-    // incoming map is the delta, so TRACKNUMBER/DISCNUMBER may be absent even
-    // though the pair is already on the file.
-    {
-        const TagLib::PropertyMap current = mp4->tag()->properties();
-        auto carryPair = [&](const char* numberKey, const char* totalKey) {
-            if (!props.contains(totalKey) || props.contains(numberKey)) return;
-            auto const it = current.find(numberKey);
-            if (it != current.end() && !it->second.isEmpty()) {
-                props[numberKey] = TagLib::StringList(it->second.front());
-            }
-        };
-        carryPair("TRACKNUMBER", "TRACKTOTAL");
-        carryPair("DISCNUMBER", "DISCTOTAL");
-    }
-    merge_intpair_properties(props);
-
+/** The written freeform atoms whose mixed-case spelling must be restored. */
+inline std::vector<std::pair<std::string, std::string>>
+collect_written_freeform_renames(TagLib::File* file,
+                                 const TagLib::PropertyMap& props) {
     auto const* factory = TagLib::MP4::ItemFactory::instance();
     std::vector<std::pair<std::string, std::string>> renames;
     for (const auto& captured : capture_mp4_freeform_names(file)) {
@@ -98,11 +91,11 @@ inline void apply_mp4_written_properties(
                                  : '_');
         }
         for (const auto& [key, values] : props) {
-            // Compare against the atom this property write will actually
-            // create, and against the folded bare name: TagLib's property key
-            // folds non-alphanumerics (Acoustid Id -> ACOUSTID_ID).
-            const auto parsed = factory->itemFromProperty(key, values);
-            const std::string created(parsed.first.data(), parsed.first.size());
+            const auto [createdBytes, createdItem] =
+                factory->itemFromProperty(key, values);
+            (void)createdItem;
+            const std::string created(createdBytes.data(),
+                                      createdBytes.size());
             std::string keyFolded;
             for (const unsigned char ch : key.to8Bit(true)) {
                 keyFolded.push_back(std::isalnum(ch)
@@ -120,8 +113,13 @@ inline void apply_mp4_written_properties(
             }
         }
     }
-    const TagLib::PropertyMap effective = normalize_advisory_write(file, props);
+    return renames;
+}
 
+/** Apply exactly the named property atoms; no replace-style setProperties. */
+inline void write_written_property_atoms(
+    TagLib::MP4::Tag* tag, const TagLib::PropertyMap& effective,
+    TagLib::MP4::ItemFactory const* factory) {
     for (const auto& [key, values] : effective) {
         const auto [name, item] = factory->itemFromProperty(key, values);
         if (name.isEmpty()) continue;
@@ -133,16 +131,35 @@ inline void apply_mp4_written_properties(
             // explicit atom edit (the log) remains the way to remove it.
             const auto& items = tag->itemMap();
             const auto existing = items.find(atom);
-            const bool typed_freeform =
-                existing != items.end() &&
-                existing->second.type() !=
-                    TagLib::MP4::Item::Type::StringList &&
-                atom.to8Bit(true).rfind("----:", 0) == 0;
-            if (!typed_freeform) tag->removeItem(name);
+            if (const bool typedFreeform =
+                    existing != items.end() &&
+                    existing->second.type() !=
+                        TagLib::MP4::Item::Type::StringList &&
+                    atom.to8Bit(true).rfind("----:", 0) == 0;
+                !typedFreeform) {
+                tag->removeItem(name);
+            }
             continue;
         }
         if (item.isValid()) tag->setItem(name, item);
     }
+}
+
+inline void apply_mp4_written_properties(
+    TagLib::File* file, TagLib::PropertyMap props,
+    const std::vector<std::string>& extra_names) {
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    if (!mp4 || !mp4->tag()) return;
+    auto* tag = mp4->tag();
+    if (props.isEmpty() && extra_names.empty()) return;
+
+    carry_written_pair_numbers(tag, props);
+    merge_intpair_properties(props);
+
+    const auto renames = collect_written_freeform_renames(file, props);
+    const TagLib::PropertyMap effective = normalize_advisory_write(file, props);
+    auto const* factory = TagLib::MP4::ItemFactory::instance();
+    write_written_property_atoms(tag, effective, factory);
 
     if (props.contains("GENRE")) {
         tag->removeItem(TagLib::String("gnre", TagLib::String::UTF8));

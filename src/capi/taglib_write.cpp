@@ -702,7 +702,7 @@ static tl_error_code read_mp4_atom_edit(mpack_reader_t& reader,
         if (mpack_reader_error(&reader) != mpack_ok) {
             return TL_ERROR_PARSE_FAILED;
         }
-        edit.values.push_back(std::move(value));
+        edit.values.push_back(value);
     }
     mpack_done_array(&reader);  // values
     mpack_done_array(&reader);  // the [key, type, values] entry
@@ -779,8 +779,8 @@ static tl_error_code read_mp4_atom_edits(
         }
         for (uint32_t j = 0; j < count; j++) {
             taglib_wasm::MP4AtomEdit edit;
-            const tl_error_code rc = read_mp4_atom_edit(reader, edit);
-            if (rc != TL_SUCCESS) {
+            if (const tl_error_code rc = read_mp4_atom_edit(reader, edit);
+                rc != TL_SUCCESS) {
                 mpack_reader_destroy(&reader);
                 return rc;
             }

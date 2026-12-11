@@ -56,7 +56,7 @@ export function getMP4Item(state: AtomEditState, key: string): string {
   }
   if (key.startsWith("----:")) {
     const item = exactFreeformItem(state, key);
-    return item !== undefined && item.type === 1 ? decodeText(item.value) : "";
+    return item?.type === 1 ? decodeText(item.value) : "";
   }
   const entry = itemMap(state)[key];
   return entry === undefined ? "" : String(entry.value ?? "");
@@ -94,9 +94,7 @@ function stagedRating(state: AtomEditState): string | undefined {
   const item = effectiveFreeform(state).find(
     (entry) => entry.mean === "com.apple.iTunes" && entry.name === "RATING",
   );
-  return item !== undefined && item.type === 1
-    ? decodeText(item.value)
-    : undefined;
+  return item?.type === 1 ? decodeText(item.value) : undefined;
 }
 
 export function getProperties(state: AtomEditState): Record<string, string[]> {

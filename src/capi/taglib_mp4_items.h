@@ -18,6 +18,7 @@
 #include <tbytevectorlist.h>
 #include <tstringlist.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -143,9 +144,9 @@ inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
     if (is_mp4_freeform_atom(edit.key)) return true;
 
     auto const* factory = TagLib::MP4::ItemFactory::instance();
-    const TagLib::String property =
-        factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
-    if (!property.isEmpty()) {
+    if (const TagLib::String property = factory->propertyKeyForName(
+            atom.data(TagLib::String::Latin1));
+        !property.isEmpty()) {
         if (edit.values.size() != 1) return false;
         const TagLib::ByteVector& value = edit.values.front();
         TagLib::StringList values;
@@ -187,9 +188,9 @@ inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
     }
 
     auto const* factory = TagLib::MP4::ItemFactory::instance();
-    const TagLib::String property =
-        factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
-    if (!property.isEmpty()) {
+    if (const TagLib::String property = factory->propertyKeyForName(
+            atom.data(TagLib::String::Latin1));
+        !property.isEmpty()) {
         const TagLib::ByteVector& value = edit.values.front();
         TagLib::StringList values;
         values.append(TagLib::String(
@@ -221,9 +222,7 @@ inline bool replay_mp4_atom_edits(
     if (edits.empty()) return true;
     auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return false;
-    for (const auto& edit : edits) {
-        if (!validate_mp4_atom_edit(edit)) return false;
-    }
+    if (!std::ranges::all_of(edits, validate_mp4_atom_edit)) return false;
     for (const auto& edit : edits) {
         if (!apply_mp4_atom_edit(mp4->tag(), edit)) return false;
     }

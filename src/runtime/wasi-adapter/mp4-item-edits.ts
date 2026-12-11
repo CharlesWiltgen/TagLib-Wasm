@@ -32,20 +32,16 @@ import { withAtomEdit, type AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import { setLyrics as stageLyrics } from "./structured-fields.ts";
 import * as props from "./property-surface.ts";
 import {
-  cloneFreeformItems,
   effectiveFreeform,
   encodeText,
-  getRatings,
   pruneItemNames,
-  rawFreeformItems,
-  setRatings,
   syncRatingsFromAtom,
   type AtomEditState,
 } from "./mp4-effective-state.ts";
 import { applyPropertyWrite } from "./mp4-property-writes.ts";
 
 export * from "./mp4-edit-reads.ts";
-export { getRatings, setRatings };
+export { getRatings, setRatings } from "./mp4-effective-state.ts";
 export { applyBasicWrite } from "./mp4-property-writes.ts";
 
 /** Delete a field's property slot unless another live atom still owns it. */
