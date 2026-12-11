@@ -34,6 +34,24 @@ export * from "./mp4-edit-reads.ts";
 export { getRatings, setRatings };
 export { applyBasicWrite } from "./mp4-property-writes.ts";
 
+/**
+ * Drop `_mp4ItemNames` entries for atoms that are no longer live (G1): a name
+ * must be honoured by the C++ restore only while its atom exists, or a later
+ * canonical write keeps the old spelling.
+ */
+function pruneItemNames(state: AtomEditState): void {
+  const names = state.tagData?._mp4ItemNames;
+  if (!Array.isArray(names)) return;
+  const live = new Set(
+    effectiveFreeform(state).map((item) => `----:${item.mean}:${item.name}`),
+  );
+  const kept = (names as string[]).filter((name) => live.has(name));
+  const tagData = { ...state.tagData };
+  if (kept.length > 0) tagData._mp4ItemNames = kept;
+  else delete tagData._mp4ItemNames;
+  state.tagData = tagData;
+}
+
 /** Record one item edit; `value === ""` removes the atom (handle contract). */
 export function setMP4Item(
   state: AtomEditState,
@@ -74,6 +92,7 @@ export function removeMP4Item(state: AtomEditState, key: string): void {
     values: [],
   });
   if (key === RATING_ATOM) syncRatingsFromAtom(state, []);
+  pruneItemNames(state);
 }
 
 /** `rtng` is the advisory byte: a property write through the same hook. */
@@ -136,6 +155,7 @@ export function setFreeformItems(
     if (atom === RATING_ATOM) syncRatingsFromAtom(state, next);
   }
   state.atomEdits = log;
+  pruneItemNames(state);
 }
 
 /** The un-overlaid read state: `_mp4Freeform` as read (rebuild copying). */

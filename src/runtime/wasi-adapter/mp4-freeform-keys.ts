@@ -13,6 +13,13 @@ export interface PropertyWriteEntries {
 }
 
 /** The original write key that names a canonical field. */
+export function keyForField(
+  entries: PropertyWriteEntries,
+  field: string,
+): string | undefined {
+  return Object.keys(entries).find((key) => canonicalField(key) === field);
+}
+
 export function liveTextGroup(
   groups: ReadonlyMap<string, FreeformGroup>,
   rawNames: ReadonlyMap<string, number>,
@@ -38,13 +45,6 @@ export function staleTextOwners(
     if (atomFields(name, 1).includes(field)) stale.push(name);
   }
   return stale;
-}
-
-export function keyForField(
-  entries: PropertyWriteEntries,
-  field: string,
-): string | undefined {
-  return Object.keys(entries).find((key) => canonicalField(key) === field);
 }
 
 /** The exact atoms a write produces (the property map writes them itself). */

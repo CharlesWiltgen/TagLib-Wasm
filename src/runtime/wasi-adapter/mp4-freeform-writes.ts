@@ -12,11 +12,11 @@
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
 import {
-  canonicalField,
   writtenKeyForTypedAtom,
   type PropertyWriteKind,
 } from "../../taglib/mp4-atom-edits.ts";
 import {
+  asciiUpper,
   atomDerivedField,
   atomFields,
   atomsForField,
@@ -31,6 +31,15 @@ import {
   rawFreeformItems,
 } from "./mp4-effective-state.ts";
 
+import {
+  atomsProducedByWrite,
+  keyForField,
+  liveTextGroup,
+  staleTextOwners,
+  valuesByField,
+  type PropertyWriteEntries,
+} from "./mp4-freeform-keys.ts";
+
 /** What a property write changes in the freeform channel. */
 export interface FreeformEffects {
   items: RawMP4FreeformItem[];
@@ -40,18 +49,7 @@ export interface FreeformEffects {
   removals: string[];
 }
 
-import {
-  keyForField,
-  liveTextGroup,
-  staleTextOwners,
-  type PropertyWriteEntries,
-} from "./mp4-freeform-keys.ts";
-
-export {
-  atomsProducedByWrite,
-  valuesByField,
-  type PropertyWriteEntries,
-} from "./mp4-freeform-keys.ts";
+export { atomsProducedByWrite, valuesByField, type PropertyWriteEntries };
 
 /** The parts of a write the freeform effects need. */
 export interface FreeformWrite {
@@ -93,61 +91,55 @@ function pushText(
   }
 }
 
-/**
- * Whether a raw atom (not a pending log edit) is owned by `field`: a pending
- * atom of the same field must not duplicate the captured on-disk name (M6).
- */
-function rawTextOwner(
-  rawNames: ReadonlyMap<string, number>,
-  field: string,
-): string | undefined {
-  for (const [name, type] of rawNames) {
-    // A typed atom is replaced solely by an explicit write under its own key.
-    if (type === 1 && atomFields(name, 1).includes(field)) return name;
-  }
-  return undefined;
-}
-
-function rawOwner(
+/** The atom each written freeform field must land on after the write. */
+function fieldTargets(
   groups: ReadonlyMap<string, FreeformGroup>,
   rawNames: ReadonlyMap<string, number>,
-  field: string,
-): string | undefined {
-  // Only a TEXT raw atom still present after pending edits can carry the
-  // written value; a typed atom is replaced solely by an explicit write.
-  const owner = rawTextOwner(rawNames, field);
-  return owner !== undefined && groups.has(owner) ? owner : undefined;
+  write: FreeformWrite,
+): Map<string, string> {
+  const targets = new Map<string, string>();
+  for (const field of write.values.keys()) {
+    if (field === "itunesAdvisory") continue;
+    if (atomsForField(field).some((atom) => !atom.startsWith("----:"))) {
+      continue;
+    }
+    const key = keyForField(write.entries, field);
+    if (key === undefined) continue;
+    const canonical = freeformAtomForProperty(key);
+    if (canonical === undefined || canonical === ADVISORY_ATOM) continue;
+    // Reuse a live spelling only when it is the same name modulo case (the
+    // C++ restore's own rule); an alias spelling (UPC for BARCODE) must be
+    // replaced by the canonical atom (G2).
+    const live = liveTextGroup(groups, rawNames, field);
+    const reuse =
+      live !== undefined && asciiUpper(live) === asciiUpper(canonical);
+    targets.set(field, reuse ? live : canonical);
+  }
+  return targets;
 }
 
 /**
  * What one existing atom becomes after the write: the replacement values, or
- * `undefined` for no raw-list change. A deletion is the log's removal entry,
- * not a raw edit.
+ * `undefined` for no raw-list change. A non-target TEXT spelling is dropped
+ * (G2); a typed atom the write produces becomes the written text (G3).
  */
 function replacementFor(
   atom: string,
   group: FreeformGroup,
   write: FreeformWrite,
-  groups: ReadonlyMap<string, FreeformGroup>,
+  targets: ReadonlyMap<string, string>,
   rawNames: ReadonlyMap<string, number>,
 ): readonly string[] | undefined {
   if (group.typed) {
     const key = writtenKeyForTypedAtom(atom, write.entries);
     return key === undefined ? undefined : (write.entries[key] ?? []);
   }
-  // The pending text edit overwrote an atom that is TYPED on disk: the
-  // property write does not carry the old name; the write's own atom does.
-  if (rawNames.get(atom) !== undefined && rawNames.get(atom) !== 1) {
-    return undefined;
-  }
   const owned = atomFields(atom, 1);
   const written = owned.find((field) => write.values.has(field));
   if (written !== undefined) {
-    if (
-      !rawNames.has(atom) &&
-      rawOwner(groups, rawNames, written) !== undefined
-    ) {
-      return undefined;
+    if (atom !== (targets.get(written) ?? atom)) {
+      // Another spelling of the field: the write replaces it (G2).
+      return rawNames.get(atom) === 1 ? [] : undefined;
     }
     return write.values.get(written) ?? [];
   }
@@ -164,35 +156,35 @@ function addCreated(
   effects: FreeformEffects,
   groups: ReadonlyMap<string, FreeformGroup>,
   rawNames: ReadonlyMap<string, number>,
+  targets: ReadonlyMap<string, string>,
   write: FreeformWrite,
 ): void {
   for (const [field, values] of write.values) {
-    if (field === "itunesAdvisory") continue;
-    // Never invent a freeform atom for a field TagLib stores as a standard
-    // atom (`year` → ©day, `track` → trkn, `LYRICS` → ©lyr, ...).
-    if (atomsForField(field).some((atom) => !atom.startsWith("----:"))) {
-      continue;
-    }
-    const key = keyForField(write.entries, field);
-    if (key === undefined) continue;
-    const canonical = freeformAtomForProperty(key);
-    if (canonical === undefined || canonical === ADVISORY_ATOM) continue;
-    // A LIVE spelling (raw or pending-only) carries the field: reuse its name
-    // instead of adding a twin, and let the C++ name restore produce it when
-    // it exists only in the log (M6).
-    const live = liveTextGroup(groups, rawNames, field);
-    const target = live ?? canonical;
-    if (live === undefined && groups.has(canonical)) continue;
-    const stale = staleTextOwners(groups, rawNames, field);
-    for (const name of stale) {
+    const target = targets.get(field);
+    if (target === undefined) continue;
+    const canonical = freeformAtomForProperty(
+      keyForField(write.entries, field) ?? "",
+    );
+    // Every other raw TEXT spelling of the field is destroyed (G2); a stale
+    // one also needs a pre-property-map removal (it is still on disk).
+    for (const [name, type] of rawNames) {
+      if (type !== 1 || name === target) continue;
+      if (!atomFields(name, 1).includes(field)) continue;
       const parts = splitFreeformAtom(name);
       if (parts === undefined) continue;
       dropAtom(effects.items, parts.mean, parts.name);
-      // The atom is still on disk; remove it BEFORE the property map so the
-      // map cannot capture and restore it over the written value.
-      effects.removals.push(name);
+      if (!groups.has(name)) effects.removals.push(name);
     }
-    if (live !== undefined && target !== canonical) effects.names.push(target);
+    // A pending-only spelling needs the C++ name restore (G1: only while the
+    // atom is not on disk; item/list writes prune stale names).
+    if (
+      target !== canonical &&
+      canonical !== undefined &&
+      !rawNames.has(target)
+    ) {
+      effects.names.push(target);
+    }
+    if (groups.has(target)) continue;
     const parts = splitFreeformAtom(target);
     if (parts === undefined) continue;
     dropAtom(effects.items, parts.mean, parts.name);
@@ -213,6 +205,7 @@ export function freeformAfterWrite(
   };
   const { items } = effects;
   const rawNames = new Map(items.map((item) => [atomOf(item), item.type]));
+  const targets = fieldTargets(groups, rawNames, write);
   for (const [atom, group] of groups) {
     if (!atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
     const parts = splitFreeformAtom(atom);
@@ -222,11 +215,11 @@ export function freeformAfterWrite(
       dropAtom(items, parts.mean, parts.name);
       continue;
     }
-    const replacement = replacementFor(atom, group, write, groups, rawNames);
-    if (replacement === undefined || replacement.length === 0) continue;
+    const replacement = replacementFor(atom, group, write, targets, rawNames);
+    if (replacement === undefined) continue;
     dropAtom(items, parts.mean, parts.name);
-    pushText(items, atom, replacement);
+    if (replacement.length > 0) pushText(items, atom, replacement);
   }
-  addCreated(effects, groups, rawNames, write);
+  addCreated(effects, groups, rawNames, targets, write);
   return effects;
 }
