@@ -55,41 +55,65 @@ const BASIC_TEXT_ATOMS = [
  * unrelated fields: a lone freeform `ARTIST` twin read "y" when freshly
  * opened, "" after any other atom's edit, and "y" again after reopening (I2).
  */
+function overlayBasicField(
+  next: Record<string, unknown>,
+  field: string,
+  atom: string,
+  property: string,
+  tagData: Record<string, unknown> | null,
+  log: AtomEditLog,
+): void {
+  const value = liveAtomValue(atom, property, tagData, log);
+  if (value === undefined || value === "") delete next[field];
+  else next[field] = value;
+}
+
+function overlayDate(
+  next: Record<string, unknown>,
+  tagData: Record<string, unknown> | null,
+  log: AtomEditLog,
+): void {
+  const date = liveAtomValue("©day", "DATE", tagData, log);
+  if (date === undefined || date === "") {
+    delete next.date;
+    delete next.year;
+    return;
+  }
+  next.date = [date];
+  const year = parseLeadingInt(date);
+  if (year === undefined || year <= 0) delete next.year;
+  else next.year = year;
+}
+
+function overlayTrack(
+  next: Record<string, unknown>,
+  tagData: Record<string, unknown> | null,
+  log: AtomEditLog,
+): void {
+  const track = liveAtomValue("trkn", "TRACKNUMBER", tagData, log);
+  if (track === undefined || track === "") {
+    delete next.trackNumber;
+    delete next.track;
+    return;
+  }
+  next.trackNumber = [track];
+  const number = parseLeadingInt(track);
+  if (number === undefined) delete next.track;
+  else next.track = number;
+}
+
 export function overlayBasicTagData(
   tagData: Record<string, unknown> | null,
   log: AtomEditLog,
 ): Record<string, unknown> {
   const next = { ...tagData };
   for (const [field, atom, property] of BASIC_TEXT_ATOMS) {
-    if (!log.has(atom)) continue;
-    const value = liveAtomValue(atom, property, tagData, log);
-    if (value === undefined || value === "") delete next[field];
-    else next[field] = value;
-  }
-  if (log.has("©day")) {
-    const date = liveAtomValue("©day", "DATE", tagData, log);
-    if (date === undefined || date === "") {
-      delete next.date;
-      delete next.year;
-    } else {
-      next.date = [date];
-      const year = parseLeadingInt(date);
-      if (year === undefined || year <= 0) delete next.year;
-      else next.year = year;
+    if (log.has(atom)) {
+      overlayBasicField(next, field, atom, property, tagData, log);
     }
   }
-  if (log.has("trkn")) {
-    const track = liveAtomValue("trkn", "TRACKNUMBER", tagData, log);
-    if (track === undefined || track === "") {
-      delete next.trackNumber;
-      delete next.track;
-    } else {
-      next.trackNumber = [track];
-      const number = parseLeadingInt(track);
-      if (number === undefined) delete next.track;
-      else next.track = number;
-    }
-  }
+  if (log.has("©day")) overlayDate(next, tagData, log);
+  if (log.has("trkn")) overlayTrack(next, tagData, log);
   return next;
 }
 

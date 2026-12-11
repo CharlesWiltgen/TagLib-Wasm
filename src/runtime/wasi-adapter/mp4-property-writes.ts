@@ -29,12 +29,7 @@ import {
   planPropertyWrite,
   type PropertyWriteSpec,
 } from "../../taglib/mp4-property-plan.ts";
-import {
-  pruneItemNames,
-  setAtomEdit,
-  syncRatingsFromAtom,
-  type AtomEditState,
-} from "./mp4-effective-state.ts";
+import { pruneItemNames, type AtomEditState } from "./mp4-effective-state.ts";
 import {
   applySpecialFields,
   recordWrittenValues,

@@ -87,6 +87,13 @@ export interface BasicTagWrite {
   readonly clearingTrack: boolean;
 }
 
+/** One typed setter value as its property entries (`""`/`0` are clears). */
+function entryValue(value: string | number | undefined): string[] {
+  if (typeof value === "number") return value > 0 ? [String(value)] : [];
+  if (typeof value === "string" && value !== "") return [value];
+  return [];
+}
+
 /**
  * The property entries a typed `tag()` setter records: numbers as decimal
  * strings, `""`/`0` as clears. A typed track clear removes the WHOLE pair, so
@@ -100,12 +107,7 @@ export function basicTagWriteEntries(
   const entries: Record<string, string[]> = {};
   for (const key of Object.keys(data) as (keyof BasicTagData)[]) {
     const value = data[key];
-    entries[key] =
-      typeof value === "number" && value > 0
-        ? [String(value)]
-        : typeof value === "string" && value !== ""
-          ? [value]
-          : [];
+    entries[key] = entryValue(value);
   }
   const clearingTrack = data.track !== undefined && data.track <= 0;
   if (clearingTrack) entries.totalTracks = [];

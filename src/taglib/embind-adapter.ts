@@ -26,7 +26,6 @@ import {
   type AtomEditLog,
   type PropertyWriteKind,
 } from "./mp4-atom-edits.ts";
-import { atomDerivedField, atomFields } from "./mp4-atom-fields.ts";
 import {
   basicTagWriteEntries,
   foldedPairWrites,
@@ -251,6 +250,34 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
    * keep the written value even when equal to the read. A rebuild replays the
    * written values and the log, so both backends share one model.
    */
+  const planNonMp4Write = (
+    entries: Readonly<Record<string, readonly string[] | undefined>>,
+    kind: PropertyWriteKind,
+  ): {
+    folded: ReadonlyMap<string, readonly string[] | null>;
+    nextLog: AtomEditLog;
+  } => {
+    let nextLog = atomEdits;
+    if (atomEdits.size > 0) {
+      const fields = Object.keys(entries);
+      const drops = propertyWriteDrops(
+        atomEdits,
+        { kind, fields },
+        atomTypes(),
+        entries,
+      );
+      if (drops.replaced.size > 0) {
+        const next = new Map(atomEdits);
+        for (const atom of drops.replaced) next.delete(atom);
+        nextLog = next;
+      }
+    }
+    // A total write drops the pending pair edit; keep the folded raw pair so
+    // a rebuild does not replay the total against the file's original pair.
+    const folded = foldedPairWrites(atomEdits, nextLog, entries);
+    return { folded, nextLog };
+  };
+
   const recordWrite = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
@@ -268,25 +295,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       atomEdits = plan.log;
       folded = plan.folded;
     } else {
-      let nextLog = atomEdits;
-      if (atomEdits.size > 0) {
-        const fields = Object.keys(entries);
-        const drops = propertyWriteDrops(
-          atomEdits,
-          { kind, fields },
-          atomTypes(),
-          entries,
-        );
-        if (drops.replaced.size > 0) {
-          const next = new Map(atomEdits);
-          for (const atom of drops.replaced) next.delete(atom);
-          nextLog = next;
-        }
-      }
-      // A total write drops the pending pair edit; keep the folded raw pair so
-      // a rebuild does not replay the total against the file's original pair.
-      folded = foldedPairWrites(atomEdits, nextLog, entries);
-      atomEdits = nextLog;
+      const planned = planNonMp4Write(entries, kind);
+      folded = planned.folded;
+      atomEdits = planned.nextLog;
     }
     const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
     for (const [key, values] of Object.entries(entries)) {

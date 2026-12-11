@@ -13,11 +13,7 @@
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
 import { splitFreeformAtom } from "../../taglib/mp4-atom-fields.ts";
-import {
-  withAtomEdit,
-  type AtomEdit,
-  type AtomEditLog,
-} from "../../taglib/mp4-atom-edits.ts";
+import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import { RATING_ATOM } from "../../taglib/mp4-atom-writes.ts";
 import { isMP4 } from "./audio-properties.ts";
 import {
@@ -205,14 +201,4 @@ export function cloneFreeformItems(
   items: readonly RawMP4FreeformItem[],
 ): RawMP4FreeformItem[] {
   return items.map((item) => ({ ...item, value: new Uint8Array(item.value) }));
-}
-
-/** Replace one atom in the log (`values` empty removes it). */
-export function setAtomEdit(
-  log: AtomEditLog,
-  key: string,
-  type: number,
-  values: readonly Uint8Array[],
-): Map<string, AtomEdit> {
-  return new Map(withAtomEdit(log, { key, type, values }));
 }

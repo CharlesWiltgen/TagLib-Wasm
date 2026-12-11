@@ -29,13 +29,13 @@ import { mp4FreeformAtomNames } from "../constants/properties.ts";
 
 import {
   ADVISORY_ATOM,
-  atomsProducedByWrite,
   freeformAtomForProperty,
   keyForField,
   liveTextGroup,
-  valuesByField,
   type PropertyWriteEntries,
 } from "./mp4-freeform-keys.ts";
+export { atomsProducedByWrite, valuesByField } from "./mp4-freeform-keys.ts";
+export type { PropertyWriteEntries } from "./mp4-freeform-keys.ts";
 
 const encoder = new TextEncoder();
 
@@ -47,8 +47,6 @@ export interface FreeformEffects {
   /** Exact atom edits the write makes; replayed LAST by the save. */
   edits: Map<string, AtomEdit>;
 }
-
-export { atomsProducedByWrite, valuesByField, type PropertyWriteEntries };
 
 /** The parts of a write the freeform effects need. */
 export interface FreeformWrite {
@@ -161,6 +159,72 @@ function replacementFor(
   return deleted ? [] : undefined;
 }
 
+function dropOtherSpellings(
+  effects: FreeformEffects,
+  groups: ReadonlyMap<string, FreeformGroup>,
+  rawNames: ReadonlyMap<string, number>,
+  field: string,
+  target: string,
+): void {
+  for (const [name, type] of rawNames) {
+    if (type !== 1 || name === target) continue;
+    if (!atomFields(name, 1).includes(field)) continue;
+    const parts = splitFreeformAtom(name);
+    if (parts === undefined) continue;
+    dropAtom(effects.items, parts.mean, parts.name);
+    if (!groups.has(name)) {
+      effects.edits.set(name, { key: name, type: 1, values: [] });
+    }
+  }
+}
+
+function addTargetAtom(
+  effects: FreeformEffects,
+  groups: ReadonlyMap<string, FreeformGroup>,
+  target: string,
+  values: readonly string[],
+): void {
+  if (groups.has(target)) return;
+  const parts = splitFreeformAtom(target);
+  if (parts === undefined) return;
+  dropAtom(effects.items, parts.mean, parts.name);
+  pushText(effects.items, target, values);
+  effects.edits.set(target, {
+    key: target,
+    type: 1,
+    values: values.map((value) => encoder.encode(value)),
+  });
+}
+
+function addCreatedField(
+  effects: FreeformEffects,
+  groups: ReadonlyMap<string, FreeformGroup>,
+  rawNames: ReadonlyMap<string, number>,
+  targets: ReadonlyMap<string, string>,
+  write: FreeformWrite,
+  field: string,
+  values: readonly string[],
+): void {
+  const target = targets.get(field);
+  if (target === undefined) return;
+  const canonical = freeformAtomForProperty(
+    keyForField(write.entries, field) ?? "",
+  );
+  // Every other raw TEXT spelling of the field is destroyed (G2); a stale one
+  // also needs a pre-property-map removal (it is still on disk).
+  dropOtherSpellings(effects, groups, rawNames, field, target);
+  // A pending-only spelling needs the C++ name restore (G1: only while the
+  // atom is not on disk; item/list writes prune stale names).
+  if (
+    target !== canonical &&
+    canonical !== undefined &&
+    !rawNames.has(target)
+  ) {
+    effects.names.push(target);
+  }
+  addTargetAtom(effects, groups, target, values);
+}
+
 function addCreated(
   effects: FreeformEffects,
   groups: ReadonlyMap<string, FreeformGroup>,
@@ -169,42 +233,7 @@ function addCreated(
   write: FreeformWrite,
 ): void {
   for (const [field, values] of write.values) {
-    const target = targets.get(field);
-    if (target === undefined) continue;
-    const canonical = freeformAtomForProperty(
-      keyForField(write.entries, field) ?? "",
-    );
-    // Every other raw TEXT spelling of the field is destroyed (G2); a stale
-    // one also needs a pre-property-map removal (it is still on disk).
-    for (const [name, type] of rawNames) {
-      if (type !== 1 || name === target) continue;
-      if (!atomFields(name, 1).includes(field)) continue;
-      const parts = splitFreeformAtom(name);
-      if (parts === undefined) continue;
-      dropAtom(effects.items, parts.mean, parts.name);
-      if (!groups.has(name)) {
-        effects.edits.set(name, { key: name, type: 1, values: [] });
-      }
-    }
-    // A pending-only spelling needs the C++ name restore (G1: only while the
-    // atom is not on disk; item/list writes prune stale names).
-    if (
-      target !== canonical &&
-      canonical !== undefined &&
-      !rawNames.has(target)
-    ) {
-      effects.names.push(target);
-    }
-    if (groups.has(target)) continue;
-    const parts = splitFreeformAtom(target);
-    if (parts === undefined) continue;
-    dropAtom(effects.items, parts.mean, parts.name);
-    pushText(effects.items, target, values);
-    effects.edits.set(target, {
-      key: target,
-      type: 1,
-      values: values.map((value) => encoder.encode(value)),
-    });
+    addCreatedField(effects, groups, rawNames, targets, write, field, values);
   }
 }
 
