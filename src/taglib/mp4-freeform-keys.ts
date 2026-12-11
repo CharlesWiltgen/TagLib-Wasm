@@ -1,12 +1,38 @@
 /**
- * Write-key vocabulary for the WASI freeform effects: which field a key names,
- * the atoms a write produces, and its non-empty values by field.
+ * Write-key vocabulary for the MP4 property-write freeform effects: which
+ * field a key names, the atoms a write produces, and its non-empty values by
+ * field. Shared by both backends (ADR-010 decisions 6/10).
  */
 
-import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
-import { atomFields } from "../../taglib/mp4-atom-fields.ts";
-import type { FreeformGroup } from "../../taglib/mp4-atom-snapshot.ts";
-import { freeformAtomForProperty } from "./mp4-freeform.ts";
+import { fromTagLibKey, PROPERTIES } from "../constants/properties.ts";
+import { canonicalField } from "./mp4-atom-edits.ts";
+import { atomFields, MP4_FREEFORM_PREFIX } from "./mp4-atom-fields.ts";
+import type { FreeformGroup } from "./mp4-atom-snapshot.ts";
+
+/** The advisory byte as a freeform atom: never written through the map. */
+export const ADVISORY_ATOM = `${MP4_FREEFORM_PREFIX}ITUNESADVISORY`;
+
+/** Minimal PROPERTIES entry shape needed to classify a property's MP4 form. */
+interface PropertyMetaLike {
+  mappings?: { mp4?: unknown };
+}
+
+/**
+ * The exact MP4 freeform atom a property write lands in, or `undefined` for a
+ * standard item. TagLib writes a property with no MP4 mapping as
+ * `----:com.apple.iTunes:<wireKey>`; one with a standard mapping ("©nam",
+ * "trkn", ...) is not a freeform atom at all.
+ */
+export function freeformAtomForProperty(wireKey: string): string | undefined {
+  if (wireKey.startsWith("_") || wireKey.startsWith("----:")) return undefined;
+  const table = PROPERTIES as Record<string, PropertyMetaLike>;
+  const meta = table[fromTagLibKey(wireKey)] ?? table[wireKey];
+  const atom = meta?.mappings?.mp4;
+  if (typeof atom === "string") {
+    return atom.startsWith("----:") ? atom : undefined;
+  }
+  return `----:com.apple.iTunes:${wireKey}`;
+}
 
 export interface PropertyWriteEntries {
   readonly [key: string]: readonly string[] | undefined;

@@ -134,53 +134,6 @@ inline TagLib::MP4::Item make_mp4_freeform_item(
     return item;
 }
 
-/** Replace every freeform item with \a entries (empty clears them). */
-inline void apply_mp4_freeform_entries(
-    TagLib::File* file, const std::vector<MP4FreeformEntry>& entries) {
-    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
-    if (!mp4 || !mp4->tag()) return;
-    auto* tag = mp4->tag();
-
-    std::vector<TagLib::String> existing;
-    for (const auto& [atom, item] : tag->itemMap()) {
-        if (is_mp4_freeform_atom(atom.to8Bit(true))) existing.push_back(atom);
-    }
-    for (const auto& atom : existing) tag->removeItem(atom);
-
-    struct Group {
-        std::string mean;
-        std::string name;
-        int type;
-        std::vector<std::string> values;
-    };
-    std::vector<Group> groups;
-    for (const auto& entry : entries) {
-        auto it = std::ranges::find_if(groups, [&](const Group& group) {
-            return group.mean == entry.mean && group.name == entry.name &&
-                   group.type == entry.type;
-        });
-        if (it == groups.end()) {
-            groups.emplace_back(entry.mean, entry.name, entry.type,
-                                std::vector<std::string>{entry.value});
-        } else {
-            it->values.emplace_back(entry.value);
-        }
-    }
-
-    for (const auto& group : groups) {
-        std::vector<TagLib::ByteVector> values;
-        values.reserve(group.values.size());
-        for (const auto& value : group.values) {
-            values.emplace_back(value.data(),
-                                static_cast<unsigned int>(value.size()));
-        }
-        tag->setItem(
-            TagLib::String(make_mp4_freeform_atom(group.mean, group.name),
-                           TagLib::String::UTF8),
-            make_mp4_freeform_item(group.type, values));
-    }
-}
-
 /** Snapshot every freeform item so a PropertyMap write cannot drop it. */
 inline std::vector<MP4FreeformSnapshot> capture_mp4_freeform_items(
     TagLib::File* file) {

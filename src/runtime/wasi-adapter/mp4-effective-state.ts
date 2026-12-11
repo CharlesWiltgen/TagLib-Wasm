@@ -12,10 +12,7 @@
  */
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
-import {
-  MP4_FREEFORM_PREFIX,
-  splitFreeformAtom,
-} from "../../taglib/mp4-atom-fields.ts";
+import { splitFreeformAtom } from "../../taglib/mp4-atom-fields.ts";
 import {
   withAtomEdit,
   type AtomEdit,
@@ -27,8 +24,6 @@ import {
   getRatings as channelRatings,
   setRatings as stageRatings,
 } from "./structured-fields.ts";
-
-export const ADVISORY_ATOM = `${MP4_FREEFORM_PREFIX}ITUNESADVISORY`;
 
 /** What the rating/freeform helpers need from the handle state. */
 export interface AtomEditState {

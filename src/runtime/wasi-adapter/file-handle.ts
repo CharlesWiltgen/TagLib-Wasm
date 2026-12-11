@@ -191,16 +191,6 @@ export class WasiFileHandle implements FileHandle {
     mp4.setFreeformItems(this.state, items);
   }
 
-  getRawMp4FreeformItems(): RawMP4FreeformItem[] {
-    this.checkNotDestroyed();
-    return mp4.getRawFreeformItems(this.state);
-  }
-
-  setRawMp4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
-    this.checkNotDestroyed();
-    mp4.setRawFreeformItems(this.state, items);
-  }
-
   getMp4AtomEdits(): MP4AtomEditWire[] {
     this.checkNotDestroyed();
     return mp4.getMp4AtomEdits(this.state);

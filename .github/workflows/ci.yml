@@ -840,11 +840,11 @@ jobs:
 
   summary:
     # Repository health report AND the required status check for main: branch
-    # protection on main requires this job's "Summary" check (app_id 15368),
-    # with enforce_admins=false — admins bypass it, which is why a direct push
-    # reports "Bypassed rule violations… Required status check 'Summary' is
-    # expected". Precisely because this is the one enforced check, it must gate
-    # on every job that matters (see the required-jobs loop below).
+    # protection on main requires this job's "Summary" check (app_id 15368)
+    # with enforce_admins=true, so direct pushes to main are rejected until the
+    # check passes; changes land through a PR. Precisely because this is the
+    # one enforced check, it must gate on every job that matters (the required-
+    # and optional-job loops below).
     name: Summary
     needs:
       [

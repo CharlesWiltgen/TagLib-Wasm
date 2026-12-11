@@ -3,8 +3,9 @@
  * overlaid read surface (ADR-010 decisions 4, 6 and 8).
  *
  * These are pure unit tests over snapshot-shaped records; Task 3 wires them to
- * the WASI handle. The taglib-6ubi.22 property-map divergences are out of
- * scope and recorded, not asserted.
+ * the WASI handle. The taglib-6ubi.22 save-model fixes are asserted by the
+ * cross-backend MP4 suite (tests/mp4-items.test.ts); the twin-only read
+ * divergence remains out of scope here.
  */
 
 import { describe, expect, it } from "vite-plus/test";

@@ -10,7 +10,7 @@ import {
   syncRatingsFromAtom,
   type AtomEditState,
 } from "./mp4-effective-state.ts";
-import type { PropertyWriteEntries } from "./mp4-freeform-writes.ts";
+import type { PropertyWriteEntries } from "../../taglib/mp4-freeform-writes.ts";
 
 /** RATING mirrors the write; the advisory keeps its native item in step. */
 export function applySpecialFields(

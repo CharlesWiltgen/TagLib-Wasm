@@ -320,11 +320,12 @@ audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
 // getChapters()); rtng is the advisory byte, an integer 0-255 ("" removes).
 // tag() setters are field-level, not atom-level: a title/artist/album/genre/
 // track/year clear removes only the standard atom and keeps an unowned
-// freeform twin; setComment("") writes the full PropertyMap, so it applies
-// the twin-clear rule too. Pre-existing property-map divergences (plain-save
-// twin canonicalization, Emscripten's full-map rewrite — including a data-less
-// `©nam` written over a typed TITLE twin — and twin-only tag()/properties()
-// reads) stay out of this contract (taglib-6ubi.22).
+// freeform twin; setComment("") is a field-level write like the rest. A save
+// is a delta: it applies only the fields and atoms the caller wrote, so an
+// untouched freeform atom, spelling variant or pair total is never re-encoded.
+// Twin-only tag()/properties() reads (a freeform twin answering for a standard
+// atom it does not own) remain a separate, pre-existing divergence
+// (taglib-6ubi.22).
 
 // Typed MP4 freeform atoms — the lossless path for binary/typed items
 // (Acoustid fingerprints, vendor tags) that properties() would coerce to text.
@@ -658,6 +659,14 @@ input.addEventListener("change", async (e) => {
 | "WebAssembly.instantiate failed" | CORS or network      | Check Wasm URL and CORS headers              |
 
 ## Contributing
+
+### Root-cause, not patch-on-patch
+
+**Owner standing directive:** _"Avoid patch-on-patch solutions — you own the
+entire codebase."_ When a defect exposes a wrong boundary or model, fix that
+layer and migrate every caller. Do not layer guards, equality checks, or
+special cases over a broken design; only leave a limitation when the root
+cause is explicitly out of scope and documented.
 
 ### Setup
 

@@ -39,9 +39,6 @@ export const PASSTHROUGH_KEYS = new Set([
   // Read-only raw item map from the snapshot; an `_`+lowercase key the C++
   // decoder skips, carried so it cannot be remapped into a property.
   "_mp4Items",
-  // Typed MP4 freeform values (taglib-gja) — raw entries, not properties.
-  "_mp4Freeform",
-  "_mp4FreeformDirty",
   // The MP4 atom-edit log: `[key, type, values]` tuples, never remapped.
   "_mp4AtomEdits",
   // Save-time ID3 controls (taglib-oxav): pseudo-tags the C++ write parses.

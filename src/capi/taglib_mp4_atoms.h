@@ -8,6 +8,7 @@
 #include <tstringlist.h>
 
 #include <string>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -218,6 +219,37 @@ inline bool find_unique_freeform_match(const TagLib::MP4::Tag* tag,
     if (matches != 1) return false;
     *source = candidate;
     return true;
+}
+
+/*!
+ * Restore using the atom the property write actually created.
+ *
+ * The created name cannot always be re-derived from the target: TagLib builds
+ * it from the PROPERTY KEY, and a freeform name's key may differ by more than
+ * case ("Acoustid Id" -> ACOUSTID_ID). Passing the exact created atom avoids
+ * guessing, and works even when the original mixed-case atom is still present
+ * after a delta write.
+ */
+inline void restore_mp4_freeform_names(
+    TagLib::File* file,
+    const std::vector<std::pair<std::string, std::string>>& renames)
+{
+    if (renames.empty()) return;
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    if (!mp4 || !mp4->tag()) return;
+    auto* tag = mp4->tag();
+
+    for (const auto& [target, source] : renames) {
+        if (!target.starts_with("----:") || source.empty() ||
+            source == target) {
+            continue;
+        }
+        const TagLib::String sourceName(source, TagLib::String::UTF8);
+        if (!tag->itemMap().contains(sourceName)) continue;
+        const TagLib::MP4::Item item = tag->itemMap()[sourceName];
+        tag->removeItem(sourceName);
+        tag->setItem(TagLib::String(target, TagLib::String::UTF8), item);
+    }
 }
 
 inline void restore_mp4_freeform_names(TagLib::File* file,

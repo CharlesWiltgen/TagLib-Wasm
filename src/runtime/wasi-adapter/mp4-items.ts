@@ -42,5 +42,4 @@ export function setMp4ItemRemovals(
 }
 
 export { clearMp4ItemValues } from "./mp4-item-directives.ts";
-export * from "./mp4-freeform.ts";
 export * from "./mp4-item-edits.ts";

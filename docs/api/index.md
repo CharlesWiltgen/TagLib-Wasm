@@ -1920,14 +1920,12 @@ if (file.isMP4()) {
 }
 ```
 
-The exact-atom guarantee covers the atoms these calls name; a save still
-applies the existing property-map semantics. The pre-existing property-map
-divergences — a lone twin or spelling variant canonicalizing on a plain save,
-Emscripten's full-map rewrite materializing or normalizing a pending edit in
-another field (including a data-less `©nam` written over a typed
-`----:…:TITLE` twin), `tag()`/`properties()` twin-only reads, and the
-`TRACKTOTAL`/`DISCTOTAL`/`ITUNESADVISORY` full-map folds — are tracked
-separately (`taglib-6ubi.22`) and are outside this contract.
+The exact-atom guarantee covers the atoms these calls name. A save is a
+delta: it applies only the fields and atoms the caller wrote, so an untouched
+freeform atom, spelling variant or pair total is never re-encoded, and a
+property write touches only the standard atom it names. `tag()`/`properties()`
+twin-only reads — a freeform twin answering for a standard atom it does not
+own — remain a separate, pre-existing divergence (`taglib-6ubi.22`).
 
 ##### getMP4FreeformItems()
 

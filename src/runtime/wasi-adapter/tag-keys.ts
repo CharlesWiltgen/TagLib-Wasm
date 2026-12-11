@@ -55,10 +55,9 @@ export const INTERNAL_KEYS = new Set([
   // Exact-name raw MP4 items (taglib-5y0s): a read map and a write directive.
   "_mp4Items",
   "_mp4ItemValues",
-  // Typed MP4 freeform values (taglib-gja): raw entries, never properties.
+  // Typed MP4 freeform values (taglib-gja): the read snapshot's freeform
+  // list. Read/rebuild state only; saves carry exact atoms via the log.
   "_mp4Freeform",
-  // Explicit typed-freeform replacement requested by setMP4FreeformItems.
-  "_mp4FreeformDirty",
   // The ordered MP4 atom-edit log replayed by C++ as the last save mutation.
   "_mp4AtomEdits",
 ]);

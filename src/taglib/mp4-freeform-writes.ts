@@ -1,6 +1,6 @@
 /**
- * The freeform half of a WASI property write (ADR-010 decision 6): the
- * post-write list a write leaves behind.
+ * The freeform half of an MP4 property write (ADR-010 decisions 6/10): the
+ * exact atom edits the write makes, shared by both backends.
  *
  * A text atom owned by a written field is replaced by the written value; a
  * text twin of a cleared field is deleted (rule (b), never for a typed
@@ -10,11 +10,12 @@
  * canonical atom name; a field TagLib stores as a standard atom never does.
  */
 
-import type { RawMP4FreeformItem } from "../../types/tags.ts";
+import type { RawMP4FreeformItem } from "../types/tags.ts";
 import {
+  type AtomEdit,
   writtenKeyForTypedAtom,
   type PropertyWriteKind,
-} from "../../taglib/mp4-atom-edits.ts";
+} from "./mp4-atom-edits.ts";
 import {
   asciiUpper,
   atomDerivedField,
@@ -22,31 +23,29 @@ import {
   atomsForField,
   MP4_FREEFORM_PREFIX,
   splitFreeformAtom,
-} from "../../taglib/mp4-atom-fields.ts";
-import type { FreeformGroup } from "../../taglib/mp4-atom-snapshot.ts";
-import { mp4FreeformAtomNames } from "../../constants/properties.ts";
-import { freeformAtomForProperty } from "./mp4-freeform.ts";
-import {
-  ADVISORY_ATOM,
-  encodeText,
-  rawFreeformItems,
-} from "./mp4-effective-state.ts";
+} from "./mp4-atom-fields.ts";
+import type { FreeformGroup } from "./mp4-atom-snapshot.ts";
+import { mp4FreeformAtomNames } from "../constants/properties.ts";
 
 import {
+  ADVISORY_ATOM,
   atomsProducedByWrite,
+  freeformAtomForProperty,
   keyForField,
   liveTextGroup,
   valuesByField,
   type PropertyWriteEntries,
 } from "./mp4-freeform-keys.ts";
 
+const encoder = new TextEncoder();
+
 /** What a property write changes in the freeform channel. */
 export interface FreeformEffects {
   items: RawMP4FreeformItem[];
   /** Atom names the C++ name restore must produce (pending-only spellings). */
   names: string[];
-  /** Stale on-disk atoms to remove BEFORE the property map is applied. */
-  removals: string[];
+  /** Exact atom edits the write makes; replayed LAST by the save. */
+  edits: Map<string, AtomEdit>;
 }
 
 export { atomsProducedByWrite, valuesByField, type PropertyWriteEntries };
@@ -86,7 +85,7 @@ function pushText(
       mean: parts.mean,
       name: parts.name,
       type: 1,
-      value: encodeText(value),
+      value: encoder.encode(value),
     });
   }
 }
@@ -183,7 +182,9 @@ function addCreated(
       const parts = splitFreeformAtom(name);
       if (parts === undefined) continue;
       dropAtom(effects.items, parts.mean, parts.name);
-      if (!groups.has(name)) effects.removals.push(name);
+      if (!groups.has(name)) {
+        effects.edits.set(name, { key: name, type: 1, values: [] });
+      }
     }
     // A pending-only spelling needs the C++ name restore (G1: only while the
     // atom is not on disk; item/list writes prune stale names).
@@ -199,21 +200,29 @@ function addCreated(
     if (parts === undefined) continue;
     dropAtom(effects.items, parts.mean, parts.name);
     pushText(effects.items, target, values);
+    effects.edits.set(target, {
+      key: target,
+      type: 1,
+      values: values.map((value) => encoder.encode(value)),
+    });
   }
 }
 
-/** The freeform list a property write leaves behind. */
+/** The freeform list a property write leaves behind, plus its atom edits. */
 export function freeformAfterWrite(
   next: Record<string, unknown>,
   groups: ReadonlyMap<string, FreeformGroup>,
   write: FreeformWrite,
 ): FreeformEffects {
+  const rawItems = next._mp4Freeform;
   const effects: FreeformEffects = {
-    items: [...rawFreeformItems(next)],
+    items: Array.isArray(rawItems)
+      ? [...(rawItems as RawMP4FreeformItem[])]
+      : [],
     names: [],
-    removals: [],
+    edits: new Map(),
   };
-  const { items } = effects;
+  const { items, edits } = effects;
   const rawNames = new Map(items.map((item) => [atomOf(item), item.type]));
   const targets = fieldTargets(groups, rawNames, write);
   for (const [atom, group] of groups) {
@@ -223,12 +232,18 @@ export function freeformAfterWrite(
     if (atom === ADVISORY_ATOM) {
       // The advisory write removes every freeform ITUNESADVISORY atom.
       dropAtom(items, parts.mean, parts.name);
+      edits.set(atom, { key: atom, type: 1, values: [] });
       continue;
     }
     const replacement = replacementFor(atom, group, write, targets, rawNames);
     if (replacement === undefined) continue;
     dropAtom(items, parts.mean, parts.name);
     if (replacement.length > 0) pushText(items, atom, replacement);
+    edits.set(atom, {
+      key: atom,
+      type: 1,
+      values: replacement.map((value) => encoder.encode(value)),
+    });
   }
   addCreated(effects, groups, rawNames, targets, write);
   return effects;
