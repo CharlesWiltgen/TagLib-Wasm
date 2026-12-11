@@ -4092,6 +4092,15 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { trkn: "7/10" },
     },
     {
+      name: "a typed track clear after a total write removes the pair",
+      seed: () => seededAlac([], { trkn: "1/9" }),
+      edit: (file) => {
+        file.setProperties({ totalTracks: ["12"] });
+        file.tag().setTrack(0);
+      },
+      delta: { trkn: null },
+    },
+    {
       name: "an item removal",
       seed: () => seededAlac([["UPC", "111"]]),
       edit: (file) => file.removeMP4Item(atom("UPC")),
@@ -4289,6 +4298,28 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
           rebuilt.atoms,
           `${backend}: the typed title clear must keep the freeform twin`,
         ).toStrictEqual(withDelta(base.atoms, { "©nam": null }));
+      });
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    for (const via of REBUILD_VIAS) {
+      it(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed track clear after a total write`, async () => {
+        const base = await seededAlac([], { trkn: "1/9" });
+        const edit = (file: AudioFile) => {
+          file.setProperties({ totalTracks: ["12"] });
+          file.tag().setTrack(0);
+        };
+        const plain = await plainSaved(backend, base.bytes, edit);
+        const rebuilt = await rebuildEdit(backend, via, base.bytes, edit);
+        expect(
+          rebuilt.atoms,
+          `${backend}: the ${via} rebuild disagrees with a plain save`,
+        ).toStrictEqual(plain);
+        expect(
+          rebuilt.atoms,
+          `${backend}: a typed track clear must remove the whole pair`,
+        ).toStrictEqual(withDelta(base.atoms, { trkn: null }));
       });
     }
   }

@@ -421,6 +421,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
               ? [value]
               : [];
       }
+      // A typed track clear removes the WHOLE pair (WASI's applyBasicWrite has
+      // the same rule). Without the total clear, the recorded total outlives
+      // the cleared number and a rebuild replays it as `0/total`.
+      if (data.track !== undefined && data.track <= 0) entries.totalTracks = [];
       const keys = Object.keys(entries);
       const kind: PropertyWriteKind =
         keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
