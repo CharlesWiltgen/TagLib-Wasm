@@ -4532,11 +4532,42 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     }
   }
 
+  it("[emscripten] exact-atom contract: a property rebuild over a typed TITLE twin adds no data-less ©nam", async () => {
+    // The property-based rebuild leg's shrunk counterexample: a write to an
+    // UNRELATED field makes the full-map merge carry the typed `----:TITLE`
+    // atom's empty property value, which the old path stored as a data-less
+    // ©nam atom. No `©nam` may appear: the twin is a different atom.
     const seed = await seededAlac([["TITLE", 5, APPLE, 21]], {
       aART: "AA",
       trkn: "1/9",
       disk: "2/3",
     });
+    const edit = (file: AudioFile) => {
+      file.setProperties({ trackNumber: ["7"] });
+      file.setMP4Item(atom("UPC"), "111");
+      file.setMP4Item(atom("UPC"), "111");
+    };
+    const expected = withDelta(seed.atoms, {
+      trkn: "7/0",
+      [freeformLineKey("UPC")]: "111",
+    });
+    const result = await rebuildEdit("emscripten", "partial", seed.bytes, edit);
+    expect(
+      result.atoms,
+      "emscripten: the rebuild changed the atom list",
+    ).toStrictEqual(expected);
+    expect(
+      result.atoms.filter((line) => line.startsWith("©nam=")),
+      "emscripten: the rebuild wrote a standard title atom",
+    ).toStrictEqual([]);
+    const reference = await plainSaved("wasi", seed.bytes, edit);
+    expect(reference, "wasi: the plain-save reference").toStrictEqual(expected);
+    expect(
+      result.atoms,
+      "emscripten: the rebuild disagrees with the WASI plain save",
+    ).toStrictEqual(reference);
+  });
+
   for (const backend of BACKENDS) {
     for (const via of REBUILD_VIAS) {
       it(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed title clear`, async () => {
