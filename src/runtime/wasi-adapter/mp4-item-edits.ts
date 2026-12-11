@@ -166,23 +166,6 @@ export function setFreeformItems(
   pruneItemNames(state);
 }
 
-/** The un-overlaid read state: `_mp4Freeform` as read (rebuild copying). */
-export function getRawFreeformItems(
-  state: AtomEditState,
-): RawMP4FreeformItem[] {
-  return cloneFreeformItems(rawFreeformItems(state.tagData));
-}
-
-export function setRawFreeformItems(
-  state: AtomEditState,
-  items: readonly RawMP4FreeformItem[],
-): void {
-  state.tagData = {
-    ...state.tagData,
-    _mp4Freeform: cloneFreeformItems(items),
-  };
-}
-
 export function getMp4AtomEdits(state: AtomEditState): MP4AtomEditWire[] {
   return [...state.atomEdits.values()].map((edit) => [
     edit.key,

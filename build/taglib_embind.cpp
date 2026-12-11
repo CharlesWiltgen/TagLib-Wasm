@@ -63,6 +63,7 @@
 #include <xiphcomment.h>
 #include "../src/capi/formats/taglib_lame.h"
 #include "../src/capi/taglib_mp4_atoms.h"
+#include "../src/capi/taglib_mp4_properties.h"
 #include "../src/capi/taglib_mp4_freeform.h"
 #include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_id3_duplicate.h"
@@ -989,6 +990,14 @@ public:
     
     void setProperties(const val& properties) {
         if (!fileRef || !fileRef->file()) return;
+
+        // MP4 saves are a delta: only the written fields may be applied.
+        // TagLib's setProperties() is replace-style and re-encodes untouched
+        // atoms, so route MP4 through the same applier as WASI.
+        if (dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr) {
+            applyMP4PropertyFields(properties);
+            return;
+        }
         
         TagLib::PropertyMap propMap;
         
@@ -1062,6 +1071,45 @@ public:
         taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
     }
     
+    // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
+    // The wrapper sends only the fields the caller wrote; untouched atoms
+    // must never be re-encoded by a replace-style PropertyMap write.
+    bool applyMP4PropertyFields(const val& properties) {
+        if (!fileRef || !fileRef->file()) return false;
+        auto* mp4 = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
+        if (!mp4 || !mp4->tag()) return false;
+
+        TagLib::PropertyMap propMap;
+        std::vector<std::string> names;
+        val keys = val::global("Object").call<val>("keys", properties);
+        const int length = keys["length"].as<int>();
+        for (int i = 0; i < length; i++) {
+            std::string key = keys[i].as<std::string>();
+            val values = properties[key];
+            if (key == "_mp4ItemNames") {
+                if (values.isArray()) {
+                    const int n = values["length"].as<int>();
+                    for (int j = 0; j < n; j++) {
+                        names.push_back(values[j].as<std::string>());
+                    }
+                }
+                continue;
+            }
+            if (!values.isArray()) continue;
+            TagLib::StringList stringList;
+            const int valueCount = values["length"].as<int>();
+            for (int j = 0; j < valueCount; j++) {
+                stringList.append(TagLib::String(
+                    values[j].as<std::string>(), TagLib::String::UTF8));
+            }
+            // An empty list is an explicit clear and must reach the applier.
+            propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
+        }
+        taglib_wasm::apply_mp4_written_properties(
+            fileRef->file(), propMap, names);
+        return true;
+    }
+
     std::string getProperty(const std::string& key) const {
         if (!fileRef || !fileRef->file()) return "";
         
@@ -1287,24 +1335,6 @@ public:
             items.set(index++, item);
         }
         return items;
-    }
-
-    void setMP4FreeformItems(const val& items) {
-        if (!fileRef || !fileRef->file()) return;
-        std::vector<taglib_wasm::MP4FreeformEntry> entries;
-        if (items.isArray()) {
-            int count = items["length"].as<int>();
-            for (int i = 0; i < count; i++) {
-                val item = items[i];
-                taglib_wasm::MP4FreeformEntry entry;
-                entry.mean = item["mean"].as<std::string>();
-                entry.name = item["name"].as<std::string>();
-                entry.type = item["type"].as<int>();
-                entry.value = mp4_freeform_val_to_bytes(item["value"]);
-                entries.push_back(std::move(entry));
-            }
-        }
-        taglib_wasm::apply_mp4_freeform_entries(fileRef->file(), entries);
     }
     
 private:
@@ -2365,9 +2395,9 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("removeMP4Item", &FileHandle::removeMP4Item)
         .function("hasMP4Item", &FileHandle::hasMP4Item)
         .function("applyMP4AtomEdit", &FileHandle::applyMP4AtomEdit)
+        .function("applyMP4PropertyFields", &FileHandle::applyMP4PropertyFields)
         .function("getMP4AtomPropertyMap", &FileHandle::getMP4AtomPropertyMap)
         .function("getMP4FreeformItems", &FileHandle::getMP4FreeformItems)
-        .function("setMP4FreeformItems", &FileHandle::setMP4FreeformItems)
         .function("getTag", &FileHandle::getTag)
         .function("getAudioProperties", &FileHandle::getAudioProperties)
         .function("getBuffer", &FileHandle::getBuffer)

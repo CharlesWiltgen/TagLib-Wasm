@@ -19,7 +19,7 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_audio_props.h"
 #include "taglib_mp4_atoms.h"
-#include "taglib_mp4_freeform.h"
+#include "taglib_mp4_properties.h"
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_asf_multi_value.h"
@@ -255,24 +255,20 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
             rc != TL_SUCCESS) {
             return rc;
         }
-        if (!list.isEmpty()) {
-            const char* mapped = map_camel_to_prop(key.data());
-            if (mapped) {
-                propMap[mapped] = list;
-            } else {
-                // Any non-skipped key reaches the PropertyMap verbatim.
-                // Channel/pseudo keys are filtered by should_skip, so
-                // raw lowercase wire names (ASF attributes like
-                // "replaygain_track_gain", Xiph fields) survive the
-                // round-trip — the old uppercase gate dropped them,
-                // which made a no-op save DELETE the attribute
-                // (taglib-984r review).
-                propMap[key.data()] = list;
-            }
-        } else if (strcmp(key.data(), "ITUNESADVISORY") == 0) {
-            // An empty advisory list is the clear signal for MP4's rtng
-            // item, which is invisible to the property map (taglib-an30);
-            // the generic decoder treats [] as absent, so keep it here.
+        // An EMPTY list is the delta protocol's explicit clear (taglib-6ubi.22)
+        // and is stored: the C++ side applies only the fields it is handed, so
+        // a written field with no values must reach it to remove the atom.
+        const char* mapped = map_camel_to_prop(key.data());
+        if (mapped) {
+            propMap[mapped] = list;
+        } else {
+            // Any non-skipped key reaches the PropertyMap verbatim.
+            // Channel/pseudo keys are filtered by should_skip, so
+            // raw lowercase wire names (ASF attributes like
+            // "replaygain_track_gain", Xiph fields) survive the
+            // round-trip — the old uppercase gate dropped them,
+            // which made a no-op save DELETE the attribute
+            // (taglib-984r review).
             propMap[key.data()] = list;
         }
         return TL_SUCCESS;
@@ -344,18 +340,15 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // MP4 content advisory: apply to the native rtng item before the
     // PropertyMap write, and hand setProperties the effective map (a set
     // suppresses the freeform write; an empty list clears rtng and lets the
-    // generic path clear any freeform atom) (taglib-an30).
+    // generic path clear any freeform atom) (taglib-an30). MP4 property writes
+    // do NOT come through here (delta protocol, taglib-6ubi.22): this path is
+    // the full-snapshot formats only.
     const TagLib::PropertyMap effective =
         taglib_wasm::normalize_advisory_write(file, propMap);
-    // Capture AFTER normalize: an advisory clear removes its freeform atom
-    // directly, and that removal must not be undone by the restore.
-    const auto freeformGuard =
-        taglib_wasm::capture_mp4_freeform_items(file);
 
     // TagLib ignores untranslated keys for ASF (asftag.cpp:394); write them
     // as real attributes so nothing is silently dropped (taglib-984r).
     const TagLib::PropertyMap ignored = file->setProperties(effective);
-    taglib_wasm::restore_mp4_freeform_items(file, freeformGuard, effective);
     taglib_wasm::apply_asf_properties(file, effective, ignored);
 
     TagLib::Tag* tag = file->tag();
@@ -799,150 +792,6 @@ static tl_error_code read_mp4_atom_edits(
     return TL_SUCCESS;
 }
 
-/*!
- * Typed freeform values from the snapshot (`_mp4Freeform`), one entry per data
- * value. \a apply is true only when `_mp4FreeformDirty` accompanied the list:
- * a plain read snapshot carries the list for `getMP4FreeformItems()` but must
- * not replace items that a property-map write just updated (taglib-gja).
- */
-static bool read_freeform_string(mpack_reader_t& reader, std::string& out) {
-    const uint32_t n = mpack_expect_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return false;
-    if (!taglib_wasm::msgpack_has_remaining(&reader, n)) {
-        taglib_wasm::msgpack_flag_malformed(&reader);
-        return false;
-    }
-    out.assign(n, '\0');
-    if (n > 0) mpack_read_bytes(&reader, out.data(), n);
-    mpack_done_str(&reader);
-    return mpack_reader_error(&reader) == mpack_ok;
-}
-
-static bool read_freeform_field(mpack_reader_t& reader, const char* field,
-                                taglib_wasm::MP4FreeformEntry& entry) {
-    if (strcmp(field, "mean") == 0) return read_freeform_string(reader, entry.mean);
-    if (strcmp(field, "name") == 0) return read_freeform_string(reader, entry.name);
-    if (strcmp(field, "type") == 0) {
-        entry.type = static_cast<int>(mpack_expect_u32(&reader));
-        return mpack_reader_error(&reader) == mpack_ok;
-    }
-    if (strcmp(field, "value") == 0) {
-        const uint32_t n = mpack_expect_bin(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-        if (!taglib_wasm::msgpack_has_remaining(&reader, n)) {
-            taglib_wasm::msgpack_flag_malformed(&reader);
-            return false;
-        }
-        entry.value.assign(n, '\0');
-        if (n > 0) mpack_read_bytes(&reader, entry.value.data(), n);
-        mpack_done_bin(&reader);
-        return mpack_reader_error(&reader) == mpack_ok;
-    }
-    taglib_wasm::discard_value(&reader);
-    return mpack_reader_error(&reader) == mpack_ok;
-}
-
-static bool read_freeform_entry(mpack_reader_t& reader,
-                                taglib_wasm::MP4FreeformEntry& entry) {
-    const uint32_t fields = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return false;
-
-    for (uint32_t k = 0; k < fields; k++) {
-        const uint32_t flen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-
-        std::array<char, 32> field{};
-        if (flen >= field.size()) {
-            mpack_skip_bytes(&reader, flen);
-            mpack_done_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) return false;
-            taglib_wasm::discard_value(&reader);
-            continue;
-        }
-        mpack_read_bytes(&reader, field.data(), flen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-        field[flen] = '\0';
-
-        if (!read_freeform_field(reader, field.data(), entry)) return false;
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-    }
-
-    mpack_done_map(&reader);
-    return mpack_reader_error(&reader) == mpack_ok;
-}
-
-static bool read_freeform_list(
-    mpack_reader_t& reader,
-    std::vector<taglib_wasm::MP4FreeformEntry>& entries) {
-    const uint32_t count = mpack_expect_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return false;
-
-    for (uint32_t j = 0; j < count; j++) {
-        taglib_wasm::MP4FreeformEntry entry;
-        if (!read_freeform_entry(reader, entry)) return false;
-        if (!entry.name.empty()) entries.push_back(std::move(entry));
-    }
-
-    mpack_done_array(&reader);
-    return mpack_reader_error(&reader) == mpack_ok;
-}
-
-static bool scan_mp4_freeform_map(
-    mpack_reader_t& reader, bool& dirty, bool& saw_list,
-    std::vector<taglib_wasm::MP4FreeformEntry>& entries) {
-    const uint32_t map_count = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return false;
-
-    for (uint32_t i = 0; i < map_count; i++) {
-        const uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-
-        std::array<char, 64> key{};
-        if (klen >= key.size()) {
-            mpack_skip_bytes(&reader, klen);
-            mpack_done_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) return false;
-            taglib_wasm::discard_value(&reader);
-            continue;
-        }
-        mpack_read_bytes(&reader, key.data(), klen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-        key[klen] = '\0';
-
-        if (strcmp(key.data(), "_mp4FreeformDirty") == 0) {
-            dirty = mpack_expect_bool(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) return false;
-            continue;
-        }
-        if (strcmp(key.data(), "_mp4Freeform") != 0) {
-            taglib_wasm::discard_value(&reader);
-            continue;
-        }
-
-        saw_list = true;
-        if (!read_freeform_list(reader, entries)) return false;
-    }
-    return true;
-}
-
-static std::vector<taglib_wasm::MP4FreeformEntry>
-read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
-    std::vector<taglib_wasm::MP4FreeformEntry> entries;
-    *apply = false;
-    bool dirty = false;
-    bool saw_list = false;
-    mpack_reader_t reader;
-    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    const bool scanned = scan_mp4_freeform_map(reader, dirty, saw_list, entries);
-    mpack_done_map(&reader);
-    *apply = scanned && dirty && saw_list &&
-             mpack_reader_error(&reader) == mpack_ok;
-    mpack_reader_destroy(&reader);
-    return entries;
-}
-
 /*! MP3 save controls carried as `_id3v2Version` / `_id3v1Mode` pseudo-tags. */
 struct Id3SaveOptions {
     int version = 4;     // 3 or 4
@@ -1086,6 +935,43 @@ static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written,
                       TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate);
 }
 
+/*!
+ * Apply the save's property and exact-atom channels.
+ *
+ * MP4 is a DELTA protocol (taglib-6ubi.22): the incoming map holds only the
+ * fields the caller wrote, so it is applied field by field — never through
+ * TagLib's replace-style setProperties(). Every other format still ships its
+ * full snapshot and keeps the replace-style path it has always used.
+ */
+static void apply_tag_channels(TagLib::File* file, TagLib::PropertyMap& propMap,
+                               const uint8_t* tags_msgpack,
+                               size_t tags_msgpack_len) {
+    // Foreign-mean atom deletions queued by removeMP4Item: the PropertyMap
+    // cannot express them, so delete them here (taglib-65nm).
+    apply_mp4_item_removals(
+        file, read_mp4_item_removals(tags_msgpack, tags_msgpack_len));
+    // Exact-name raw item writes are explicit atom writes; they must not seed
+    // the written-property delta (a read snapshot there used to rewrite an
+    // untouched genre atom). A later property write to the same field wins.
+    taglib_wasm::apply_mp4_item_values(
+        file, read_mp4_item_values(tags_msgpack, tags_msgpack_len), nullptr);
+
+    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
+        // The map is the written-fields delta; `_mp4ItemNames` carries the
+        // exact casing of atoms the caller is creating (taglib-bnhl). Freeform
+        // atom deltas ride `_mp4AtomEdits`, which replays last.
+        taglib_wasm::apply_mp4_written_properties(
+            file, propMap,
+            read_mp4_item_names(tags_msgpack, tags_msgpack_len));
+        return;
+    }
+
+    if (taglib_wasm::uses_intpair_format(file)) {
+        taglib_wasm::merge_intpair_properties(propMap);
+    }
+    apply_propmap(file, propMap);
+}
+
 static tl_error_code write_to_path(const char* path,
                                    const uint8_t* tags_msgpack, size_t tags_msgpack_len) {
     try {
@@ -1103,37 +989,12 @@ static tl_error_code write_to_path(const char* path,
         TagLib::FileRef ref(path);
         if (ref.isNull() || !ref.tag()) return TL_ERROR_IO_WRITE;
 
-        if (taglib_wasm::uses_intpair_format(ref.file())) {
-            taglib_wasm::merge_intpair_properties(propMap);
-        }
-        // Foreign-mean atom deletions queued by removeMP4Item: the PropertyMap
-        // cannot express them, so delete them here (taglib-65nm).
-        apply_mp4_item_removals(ref.file(),
-                                read_mp4_item_removals(tags_msgpack,
-                                                       tags_msgpack_len));
-        // Apply the typed freeform replacement BEFORE the PropertyMap write: a
-        // property write made after setMP4FreeformItems() must still win, the
-        // same last-write-wins rule the Emscripten live handle follows.
-        // apply_propmap captures these items around setProperties and restores
-        // the ones the PropertyMap cannot express, so they are not lost either.
-        bool freeform_apply = false;
-        auto freeform_entries = read_mp4_freeform_entries(
-            tags_msgpack, tags_msgpack_len, &freeform_apply);
-        if (freeform_apply) {
-            taglib_wasm::apply_mp4_freeform_entries(ref.file(), freeform_entries);
-        }
-        // Snapshot the real freeform atom names off the file (now including the
-        // typed atoms) BEFORE the PropertyMap write mangles their casing, add
-        // the names JS is creating, and repair afterwards (taglib-bnhl).
-        auto mp4_names = capture_mp4_freeform_names(ref.file());
-        for (auto& n : read_mp4_item_names(tags_msgpack, tags_msgpack_len)) {
-            mp4_names.push_back(std::move(n));
-        }
-        apply_mp4_item_values(
-            ref.file(), read_mp4_item_values(tags_msgpack, tags_msgpack_len),
-            &propMap);
-        apply_propmap(ref.file(), propMap);
-        restore_mp4_freeform_names(ref.file(), mp4_names);
+        // The save opens a fresh MP4::File; the read/open genre rule must run
+        // here too or a bare save re-renders ©gen from the folded gnre value.
+        taglib_wasm::resolve_mp4_genre_precedence(ref.file());
+
+        apply_tag_channels(ref.file(), propMap, tags_msgpack,
+                           tags_msgpack_len);
         auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
         apply_pictures_from_msgpack(ref.file(), tags_span);
         apply_ratings_from_msgpack(ref.file(), tags_span);
@@ -1196,32 +1057,10 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
             f = ref_fallback.file();
         }
 
-        if (taglib_wasm::uses_intpair_format(f)) {
-            taglib_wasm::merge_intpair_properties(propMap);
-        }
-        // Foreign-mean atom deletions queued by removeMP4Item (taglib-65nm).
-        apply_mp4_item_removals(f, read_mp4_item_removals(tags_msgpack,
-                                                          tags_msgpack_len));
-        // Same ordering as write_to_path: the typed replacement applies first so
-        // a later property write wins, and apply_propmap restores what the
-        // PropertyMap cannot express.
-        bool freeform_apply = false;
-        auto freeform_entries = read_mp4_freeform_entries(
-            tags_msgpack, tags_msgpack_len, &freeform_apply);
-        if (freeform_apply) {
-            taglib_wasm::apply_mp4_freeform_entries(f, freeform_entries);
-        }
-        // See write_to_path: capture after the typed apply, restore after the
-        // PropertyMap rewrite (taglib-bnhl).
-        auto mp4_names = capture_mp4_freeform_names(f);
-        for (auto& n : read_mp4_item_names(tags_msgpack, tags_msgpack_len)) {
-            mp4_names.push_back(std::move(n));
-        }
-        apply_mp4_item_values(
-            f, read_mp4_item_values(tags_msgpack, tags_msgpack_len),
-            &propMap);
-        apply_propmap(f, propMap);
-        restore_mp4_freeform_names(f, mp4_names);
+        // Same open-time genre rule as the read boundary and write_to_path.
+        taglib_wasm::resolve_mp4_genre_precedence(f);
+
+        apply_tag_channels(f, propMap, tags_msgpack, tags_msgpack_len);
         auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
         apply_pictures_from_msgpack(f, tags_span);
         apply_ratings_from_msgpack(f, tags_span);

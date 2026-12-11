@@ -15,9 +15,6 @@ const CONTROL_KEYS = new Set([
   // EXTRA_FIELDS entry. The reconstruct in save-reconstruct.ts recomputes it,
   // which is what stops saveToFile() silently reverting atom casing.
   "_mp4ItemNames",
-  // Direction bit for _mp4Freeform, recomputed whenever the typed setter runs;
-  // the list itself is the carried state (taglib-gja).
-  "_mp4FreeformDirty",
   // Read-only raw item map (taglib-5y0s): the fresh handle's own read snapshot
   // supplies it, so there is no state to carry across a reconstruct.
   "_mp4Items",

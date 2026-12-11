@@ -31,13 +31,14 @@ function pendingEditFields(source: FileHandle): ReadonlySet<string> {
 /**
  * The MP4 rebuild (ADR-010 decision 10): copy the WRITTEN property values, not
  * the overlaid read. Every written value replays through `setProperties` in
- * live call order — there is no separate typed-setter step (Issue 3: it ran
- * before the property map, and Emscripten's full-map rewrite then re-created a
- * freeform twin as the standard atom). The freeform raw copy and the log
- * restore/override the atoms a write changed, in the same order the live calls
- * left them. An item edit's derived field must not become the field's
- * canonical atom, and an equal-valued write must still apply. The fresh handle
- * already holds every untouched atom from the full file.
+ * live call order — there is no separate typed-setter step. Both backends
+ * apply those values field by field (taglib-6ubi.22): a write never re-encodes
+ * an untouched atom, so an unrelated property write cannot canonicalize a twin
+ * or materialize a data-less standard atom. The exact-atom log carries the
+ * freeform effects and overrides the atoms a write changed, in the same order
+ * the live calls left them. An item edit's derived field must not become the
+ * field's canonical atom, and an equal-valued write must still apply. The
+ * fresh handle already holds every untouched atom from the full file.
  */
 function copyMp4EditedState(
   target: FileHandle,
@@ -70,8 +71,8 @@ function copyMp4EditedState(
   // silently revert for saveToFile() (taglib-bnhl).
   const atomNames = mp4FreeformAtomNames(Object.keys(changes));
   if (atomNames.length > 0) changes[MP4_ITEM_NAMES_KEY] = atomNames;
-  // An empty update is not a no-op on Emscripten: it rewrites the whole
-  // PropertyMap, which re-materializes a freeform TITLE twin as ©nam.
+  // An empty update would re-plan nothing and apply nothing; skip the handle
+  // call so a rebuild with no written properties stays a no-op.
   if (Object.keys(changes).length > 0) target.setProperties(changes);
 
   // Lyrics ride their own channel; an empty written value IS a clear, so a

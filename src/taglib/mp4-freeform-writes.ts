@@ -1,6 +1,4 @@
 /**
- * The freeform half of a WASI property write (ADR-010 decision 6): the
- * post-write list a write leaves behind.
  *
  * A text atom owned by a written field is replaced by the written value; a
  * text twin of a cleared field is deleted (rule (b), never for a typed
@@ -10,11 +8,11 @@
  * canonical atom name; a field TagLib stores as a standard atom never does.
  */
 
-import type { RawMP4FreeformItem } from "../../types/tags.ts";
+import type { RawMP4FreeformItem } from "../types/tags.ts";
 import {
   writtenKeyForTypedAtom,
   type PropertyWriteKind,
-} from "../../taglib/mp4-atom-edits.ts";
+} from "./mp4-atom-edits.ts";
 import {
   asciiUpper,
   atomDerivedField,
@@ -22,15 +20,9 @@ import {
   atomsForField,
   MP4_FREEFORM_PREFIX,
   splitFreeformAtom,
-} from "../../taglib/mp4-atom-fields.ts";
-import type { FreeformGroup } from "../../taglib/mp4-atom-snapshot.ts";
-import { mp4FreeformAtomNames } from "../../constants/properties.ts";
-import { freeformAtomForProperty } from "./mp4-freeform.ts";
-import {
-  ADVISORY_ATOM,
-  encodeText,
-  rawFreeformItems,
-} from "./mp4-effective-state.ts";
+} from "./mp4-atom-fields.ts";
+import type { FreeformGroup } from "./mp4-atom-snapshot.ts";
+import { mp4FreeformAtomNames } from "../constants/properties.ts";
 
 import {
   atomsProducedByWrite,
@@ -45,8 +37,6 @@ export interface FreeformEffects {
   items: RawMP4FreeformItem[];
   /** Atom names the C++ name restore must produce (pending-only spellings). */
   names: string[];
-  /** Stale on-disk atoms to remove BEFORE the property map is applied. */
-  removals: string[];
 }
 
 export { atomsProducedByWrite, valuesByField, type PropertyWriteEntries };
@@ -86,7 +76,6 @@ function pushText(
       mean: parts.mean,
       name: parts.name,
       type: 1,
-      value: encodeText(value),
     });
   }
 }
@@ -183,7 +172,6 @@ function addCreated(
       const parts = splitFreeformAtom(name);
       if (parts === undefined) continue;
       dropAtom(effects.items, parts.mean, parts.name);
-      if (!groups.has(name)) effects.removals.push(name);
     }
     // A pending-only spelling needs the C++ name restore (G1: only while the
     // atom is not on disk; item/list writes prune stale names).
@@ -202,18 +190,14 @@ function addCreated(
   }
 }
 
-/** The freeform list a property write leaves behind. */
 export function freeformAfterWrite(
   next: Record<string, unknown>,
   groups: ReadonlyMap<string, FreeformGroup>,
   write: FreeformWrite,
 ): FreeformEffects {
   const effects: FreeformEffects = {
-    items: [...rawFreeformItems(next)],
     names: [],
-    removals: [],
   };
-  const { items } = effects;
   const rawNames = new Map(items.map((item) => [atomOf(item), item.type]));
   const targets = fieldTargets(groups, rawNames, write);
   for (const [atom, group] of groups) {

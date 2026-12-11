@@ -13,50 +13,36 @@ import type { BasicTagData } from "../../types/tags.ts";
 import type { RawMP4ItemEntry } from "./tag-keys.ts";
 import {
   canonicalField,
-  clearedPropertyFields,
   materializeFields,
-  propertyWriteDrops,
-  type AtomEdit as Edit,
   type PropertyWriteKind,
 } from "../../taglib/mp4-atom-edits.ts";
-import { foldedPairWrites } from "../../taglib/mp4-atom-writes.ts";
 import {
-  atomDerivedField,
-  atomFields,
   atomsForField,
   MP4_ATOM_PROPERTY,
-  MP4_FREEFORM_PREFIX,
 } from "../../taglib/mp4-atom-fields.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import {
-  freeformGroups,
   snapshotStandardItems,
   storedSlot,
-  type FreeformGroup,
 } from "../../taglib/mp4-atom-snapshot.ts";
 import {
-  encodeText,
+  planPropertyWrite,
+  type PropertyWriteSpec,
+} from "../../taglib/mp4-property-plan.ts";
+import {
   pruneItemNames,
   setAtomEdit,
   syncRatingsFromAtom,
   type AtomEditState,
 } from "./mp4-effective-state.ts";
 import {
-  atomsProducedByWrite,
-  freeformAfterWrite,
-  valuesByField,
-  type PropertyWriteEntries,
-} from "./mp4-freeform-writes.ts";
-import {
   applySpecialFields,
   recordWrittenValues,
 } from "./mp4-property-specials.ts";
 import * as basicSurface from "./property-surface.ts";
 
-export interface PropertyWriteSpec {
-  readonly kind: PropertyWriteKind;
-  readonly entries: PropertyWriteEntries;
-}
+/** Re-exported so the WASI call sites keep one import site. */
+export type { PropertyWriteSpec } from "../../taglib/mp4-property-plan.ts";
 
 /**
  * Keep `_mp4Items` existence in step with a property write (the read overlays
@@ -88,84 +74,6 @@ function standardItemsAfterWrite(
 }
 
 /**
- * Removals for atoms a pending text edit overwrote although they are TYPED on
- * disk (I3): the live reference destroyed them, and the property write owns
- * the field — but never the atom the write itself produces (N1).
- */
-function typedRemovalsAfterWrite(
-  state: AtomEditState,
-  replaced: ReadonlySet<string>,
-  types: ReadonlyMap<string, number>,
-  spec: PropertyWriteSpec,
-): Map<string, Edit> {
-  const produced = atomsProducedByWrite(spec.entries);
-  const removals = new Map<string, Edit>();
-  for (const atom of replaced) {
-    const pending = state.atomEdits.get(atom);
-    const diskType = types.get(atom);
-    if (
-      pending?.values.length &&
-      diskType !== undefined &&
-      diskType !== 1 &&
-      !produced.has(atom)
-    ) {
-      removals.set(atom, { key: atom, type: diskType, values: [] });
-    }
-  }
-  return removals;
-}
-
-/** The rewritten log: superseded edits dropped, deleted atoms removed. */
-function logAfterWrite(
-  state: AtomEditState,
-  spec: PropertyWriteSpec,
-  cleared: ReadonlySet<string>,
-  groups: ReadonlyMap<string, FreeformGroup>,
-): Map<string, Edit> {
-  const types = new Map<string, number>();
-  for (const item of (state.tagData?._mp4Freeform as
-    | { mean: string; name: string; type: number }[]
-    | undefined) ?? []) {
-    // The full atom: a foreign same-name atom is a different atom (I2).
-    types.set(`----:${item.mean}:${item.name}`, item.type);
-  }
-  const drops = propertyWriteDrops(
-    state.atomEdits,
-    { kind: spec.kind, fields: Object.keys(spec.entries) },
-    types,
-    spec.entries,
-  );
-  const log = new Map(state.atomEdits);
-  const typedRemovals = typedRemovalsAfterWrite(
-    state,
-    drops.replaced,
-    types,
-    spec,
-  );
-  for (const atom of drops.replaced) log.delete(atom);
-  for (const [atom, edit] of typedRemovals) log.set(atom, edit);
-  for (const atom of drops.deleted) {
-    log.set(atom, {
-      key: atom,
-      type: types.get(atom) ?? 1,
-      values: [],
-    });
-  }
-  if (spec.kind !== "typedSetter") return log;
-  // ADR-010 decision 2: a typed setter removes only the standard atom. An
-  // unowned text twin of a cleared field is re-asserted so the full-map save
-  // cannot delete it.
-  for (const [atom, group] of groups) {
-    if (group.typed || !atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
-    if (atomFields(atom, 1).length > 0) continue;
-    const derived = atomDerivedField(atom);
-    if (derived === undefined || !cleared.has(derived)) continue;
-    log.set(atom, { key: atom, type: 1, values: group.values.map(encodeText) });
-  }
-  return log;
-}
-
-/**
  * Apply one property write over the atom-edit log. `applySurface` performs the
  * write itself on the pair-materialized snapshot it receives.
  */
@@ -175,12 +83,7 @@ export function applyPropertyWrite(
   applySurface: (base: Record<string, unknown>) => Record<string, unknown>,
 ): void {
   const fields = Object.keys(spec.entries);
-  const cleared = clearedPropertyFields(spec.kind, fields, spec.entries);
-  const groups = freeformGroups(state.tagData, state.atomEdits);
-  const log = logAfterWrite(state, spec, cleared, groups);
-  // A total write drops the pending pair edit; record the folded raw pair so a
-  // rebuild does not replay the total against the file's original pair (I1).
-  const folded = foldedPairWrites(state.atomEdits, log, spec.entries);
+  const plan = planPropertyWrite(state.tagData, state.atomEdits, spec);
   // Fold the PRE-write log's pending pair: a removal must delete the raw
   // value (and its mirror) even though the write supersedes the log entry.
   const base = materializeFields(
@@ -189,39 +92,26 @@ export function applyPropertyWrite(
     fields.map(canonicalField),
   );
   const next = applySurface(base);
-  const effects = freeformAfterWrite(next, groups, {
-    kind: spec.kind,
-    fields,
-    entries: spec.entries,
-    cleared,
-    values: valuesByField(spec.entries),
-  });
-  state.atomEdits = log;
+  state.atomEdits = plan.log;
   const next2: Record<string, unknown> = {
     ...next,
-    _mp4Freeform: effects.items,
+    _mp4Freeform: plan.effects.items,
     _mp4Items: standardItemsAfterWrite(next, fields),
   };
-  if (effects.names.length > 0) {
+  if (plan.effects.names.length > 0) {
     next2._mp4ItemNames = [
       ...new Set([
         ...((next._mp4ItemNames as string[] | undefined) ?? []),
-        ...effects.names,
-      ]),
-    ];
-  }
-  if (effects.removals.length > 0) {
-    next2._mp4ItemRemovals = [
-      ...new Set([
-        ...((next._mp4ItemRemovals as string[] | undefined) ?? []),
-        ...effects.removals,
+        ...plan.effects.names,
       ]),
     ];
   }
   state.tagData = next2;
-  applySpecialFields(state, spec.entries, cleared);
-  recordWrittenValues(state, spec.entries, cleared);
-  for (const [field, values] of folded) state.writtenFields.set(field, values);
+  applySpecialFields(state, spec.entries, plan.cleared);
+  recordWrittenValues(state, spec.entries, plan.cleared);
+  for (const [field, values] of plan.folded) {
+    state.writtenFields.set(field, values);
+  }
   // A property write can clear a field, so a pending-only name must expire
   // here too (G1: the property-map clear path).
   pruneItemNames(state);

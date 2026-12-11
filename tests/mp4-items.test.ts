@@ -2754,25 +2754,17 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   ];
 
   /**
-   * Pre-existing property-map divergences (`taglib-6ubi.22`), out of the item
-   * API's scope: plain-save twin canonicalization, the full-map rewrite
-   * normalizing a pending edit in another field, the `TRACKTOTAL`/
-   * `DISCTOTAL`/`ITUNESADVISORY` full-map folds, `tag()`/`properties()`
-   * twin-only reads, and a staged total followed by a property-map number
-   * clear (WASI folds it to `0/total`; Emscripten removes the pair). Kept as
-   * an explicit exclusion list; the property-based alphabet never performs
-   * these, and the I5 case is skipped on WASI below.
+   * Remaining `taglib-6ubi.22` exclusions, out of the item API's scope:
+   * `tag()`/`properties()` twin-only reads (a freeform twin answering for a
+   * standard atom it does not own) and a staged total followed by a
+   * property-map number clear (WASI folds it to `0/total`; Emscripten removes
+   * the pair). The data-loss classes — plain-save canonicalization, the
+   * full-map folds and the Emscripten data-less `©nam` — are fixed by the
+   * written-fields delta and asserted below. The property-based alphabet never
+   * performs the remaining two; the I5 case is skipped on WASI below.
    */
   const KNOWN_6UBI_22: Readonly<Record<string, true>> = {
-    // The only excluded operation the suite actually performs today (I5);
-    // plain-save canonicalization / full-map folds / twin-only reads stay out
-    // of the property alphabet by construction and need no entry.
     "staged total + property-map number clear": true,
-    // Confirmed on main: Emscripten's full-map rewrite over a typed
-    // standard-field twin writes a data-less ©nam. The rebuild replays written
-    // values through setProperties, so the Emscripten partial leg drops
-    // exactly this line before the contract comparison.
-    "emscripten full-map rewrite writes a data-less ©nam": true,
   };
 
   for (const backend of BACKENDS) {
@@ -3615,6 +3607,124 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
   }
 
+  // -----------------------------------------------------------------------
+  // taglib-6ubi.22 data-loss classes. `freeformAtomsOnDisk` is the oracle
+  // (cross-checked with exiftool); every case asserts the FULL atom list, so
+  // a standard atom the save invents appears in the failure too.
+  // -----------------------------------------------------------------------
+  type SeedInternals = {
+    handle: {
+      setMp4AtomEdits?(
+        edits: readonly (readonly [string, number, readonly Uint8Array[]])[],
+      ): void;
+    };
+  };
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: a full list write keeps atoms collect cannot split`, async () => {
+      // Seed through the raw atom log: the public list API rejects an empty
+      // mean/name, but a real file can carry them and the full-list write
+      // must not delete what it cannot represent.
+      const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
+      const seeder = await tlSeed.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      let seedBytes: Uint8Array;
+      let seedAtoms: string[];
+      try {
+        (seeder as unknown as SeedInternals).handle.setMp4AtomEdits?.([
+          [atom("EMPTYMEAN", ""), 1, [new TextEncoder().encode("a")]],
+          [atom(""), 1, [new TextEncoder().encode("b")]],
+        ]);
+        expect(seeder.save(), "seed save").toStrictEqual(true);
+        seedBytes = seeder.getFileBuffer();
+        seedAtoms = freeformAtomsOnDisk(seedBytes);
+        expect(seedAtoms, "seed").toStrictEqual(
+          withDelta(FIXTURE_ATOMS, {
+            ":EMPTYMEAN": "a",
+            [`${APPLE}:`]: "b",
+          }),
+        );
+      } finally {
+        seeder.dispose();
+      }
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seedBytes);
+      try {
+        file.setMP4FreeformItems(seedItems([["KEEP", "1"]]));
+        expect(file.save(), `${backend}: list save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the full-list write deleted an atom it cannot split`,
+        ).toStrictEqual(
+          withDelta(seedAtoms, { [freeformLineKey("KEEP")]: "1" }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a plain save keeps case variants and folded atoms`, async () => {
+      const seed = await seeded([
+        ["Mood", "happy"],
+        ["MOOD", "loud"],
+        ["TRACKTOTAL", "12"],
+        ["ITUNESADVISORY", "2"],
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        expect(file.save(), `${backend}: plain save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: a no-edit save rewrote the property map`,
+        ).toStrictEqual(seed.atoms);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a trkn item write keeps a freeform TRACKTOTAL`, async () => {
+      const seed = await seeded([["TRACKTOTAL", "12"]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item("trkn", "5");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the item write folded the freeform total into trkn`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            trkn: "5/0",
+            [freeformLineKey("TRACKTOTAL")]: "12",
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a freeform TITLE item write touches only that atom`, async () => {
+      const seed = await seeded([["TITLE", "FFTITLE"]], {}, ["©nam"]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item(atom("TITLE"), "NEW");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the item write leaked into the standard TITLE atom`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, { [freeformLineKey("TITLE")]: "NEW" }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
   for (const backend of BACKENDS) {
     it(`[${backend}] exact-atom contract: a property write survives over an overwritten typed atom`, async () => {
       const seed = await seeded([["BARCODE", 7, APPLE, 21]]);
@@ -4422,6 +4532,11 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     }
   }
 
+    const seed = await seededAlac([["TITLE", 5, APPLE, 21]], {
+      aART: "AA",
+      trkn: "1/9",
+      disk: "2/3",
+    });
   for (const backend of BACKENDS) {
     for (const via of REBUILD_VIAS) {
       it(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed title clear`, async () => {
@@ -4491,23 +4606,20 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // -----------------------------------------------------------------------
   // Task 3 property-based interleavings (ADR-010 Review Focus 1/3).
   //
-  // A fixed seed and an alphabet that keeps the `KNOWN_6UBI_22` property
-  // folds out: the fixed seed never performs a TRACKTOTAL/DISCTOTAL/
-  // ITUNESADVISORY property fold or a twin-only read, and a pending freeform
-  // ITUNESADVISORY write (a fold on a later property-map save) stays out. The
-  // exhaustive pair sweep DOES run `tag().setComment("")` — Emscripten's
-  // full-map rewrite, a `6ubi.22` divergence — comparing the full atom list
-  // and pre-save read == reopen there (no full-map rewrite is asserted). Each
+  // A fixed seed and an alphabet that keeps the remaining `KNOWN_6UBI_22`
+  // exclusions out: the fixed seed never performs a staged-total number clear
+  // or a twin-only read. The exhaustive pair sweep DOES run
+  // `tag().setComment("")`, which is a field-level write on both backends, and
+  // compares the full atom list and pre-save read == reopen there. Each
   // per-run assertion compares the whole editable read pre-save == reopen and
   // the full saved atom list; `namedAtoms` is only one cross-backend subset.
   //
-  // The fixed-seed rebuild leg (ADR-010 decision 10) adds its own full-map
-  // write to a partial-loadable (alac) seed: WASI runs it through a path
+  // The fixed-seed rebuild leg (ADR-010 decision 10) adds its own written
+  // values to a partial-loadable (alac) seed: WASI runs it through a path
   // save-as, Emscripten through a partial load, and each rebuilt file is
   // compared with the WASI plain save, the contract's result. Every generated
-  // order must match that reference; the only allowance is the pre-existing
-  // Emscripten data-less `©nam` variant over the seed's typed TITLE twin
-  // (6ubi.22), and dropping it is driven by `KNOWN_6UBI_22`.
+  // order must match that reference exactly: a write applies only the fields
+  // and atoms it names, so no untouched atom may change.
   // -----------------------------------------------------------------------
   it("property-based: item/list interleavings agree on both backends", async () => {
     const OPS: Array<(file: AudioFile) => void> = [
@@ -4674,7 +4786,10 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         ["LABEL", "L"],
         ["LABEL", "F", "com.foo"],
         ["UPC", 7, APPLE, 21],
-        ["BARCODE", 7, APPLE, 21],
+        // No typed BARCODE atom: `setProperties(file.properties())` reads a
+        // typed twin's field differently per backend (the remaining twin-only
+        // read divergence, taglib-6ubi.22), which is not this leg's subject.
+        // Typed atoms stay covered by the rebuild cases above.
         ["TITLE", 5, APPLE, 21],
         ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
         ["ALBUM ARTIST", "x"],
@@ -4694,11 +4809,12 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       (file) => file.removeMP4Item("disk"),
       (file) => file.setMP4Item("disk", "4/5"),
     ];
-    const REBUILD_OPS: Array<(file: AudioFile) => void> = [
-      ...OPS,
-      ...PAIR_OPS,
-      (file) => file.setProperties(file.properties()),
-    ];
+    // The full self-map write (`setProperties(file.properties())`) is NOT in
+    // this alphabet: reading a typed twin's field back differs per backend
+    // (the remaining twin-only read divergence, taglib-6ubi.22), so a
+    // read-modify-write of it is not this leg's subject. Its data-less `©nam`
+    // consequence has a dedicated deterministic test above.
+    const REBUILD_OPS: Array<(file: AudioFile) => void> = [...OPS, ...PAIR_OPS];
     const REBUILD_VIA: Record<(typeof BACKENDS)[number], RebuildVia> = {
       wasi: "path",
       emscripten: "partial",
@@ -4722,25 +4838,10 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
             rebuildSeed.bytes,
             (file) => runOps(file, indices),
           );
-          // Every order must land on the WASI plain save, except the known
-          // data-less ©nam variant below. A full-map fold on a generated order
-          // fails loudly here and must be classified deliberately.
-          // Pre-existing 6ubi.22 (confirmed on main): Emscripten's full-map
-          // rewrite over the seed's typed standard-field TITLE twin adds a
-          // data-less ©nam. The rebuild replays the written values through
-          // setProperties, so the Emscripten partial leg can carry it; drop
-          // exactly that line, never any other difference.
-          const variant = KNOWN_6UBI_22[
-            "emscripten full-map rewrite writes a data-less ©nam"
-          ]
-            ? "©nam=<no data>"
-            : undefined;
-          const compared =
-            backend === "emscripten" && variant !== undefined
-              ? rebuilt.atoms.filter((line) => line !== variant)
-              : rebuilt.atoms;
+          // Every order must land on the WASI plain save; a full-map fold or
+          // an unrelated write leaking into a standard atom fails loudly here.
           expect(
-            compared,
+            rebuilt.atoms,
             `${backend}: ${REBUILD_VIA[backend]} rebuild vs the plain save for ${JSON.stringify(indices)}`,
           ).toStrictEqual(reference);
         }

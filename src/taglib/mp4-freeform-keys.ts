@@ -1,12 +1,8 @@
 /**
- * Write-key vocabulary for the WASI freeform effects: which field a key names,
- * the atoms a write produces, and its non-empty values by field.
  */
 
-import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
-import { atomFields } from "../../taglib/mp4-atom-fields.ts";
-import type { FreeformGroup } from "../../taglib/mp4-atom-snapshot.ts";
-import { freeformAtomForProperty } from "./mp4-freeform.ts";
+import { canonicalField } from "./mp4-atom-edits.ts";
+import type { FreeformGroup } from "./mp4-atom-snapshot.ts";
 
 export interface PropertyWriteEntries {
   readonly [key: string]: readonly string[] | undefined;

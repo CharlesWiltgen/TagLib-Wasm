@@ -23,10 +23,11 @@ import {
   settleAliasSpellings,
   withAliasSpellings,
 } from "./alias-spellings.ts";
-import { clearMP4FreeformDirty, clearMp4ItemValues } from "./mp4-items.ts";
+import { clearMp4ItemValues } from "./mp4-items.ts";
 import { isMP4 } from "./audio-properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import {
+  CHANNEL_KEYS,
   preserveEmptyValues,
   type StructuredChannel,
   withoutCleanChannels,
@@ -117,7 +118,7 @@ function settleAfterSave(state: HandleState): void {
     settleAliasSpellings(state.tagData, state.aliases, state.editedFields);
   }
   const settled = {
-    ...clearMP4FreeformDirty(clearMp4ItemValues(state.tagData)),
+    ...clearMp4ItemValues(state.tagData),
   };
   delete settled.id3v2Frames;
   state.tagData = settled;
@@ -144,22 +145,52 @@ export function isValid(state: HandleState): boolean {
   );
 }
 
-/** Write the snapshot back; path mode writes in place, buffer mode returns
- * the new bytes (stored back into state.fileData on success). */
+/**
+ * The MP4 save map: exactly the state the caller changed (taglib-6ubi.22).
+ *
+ * Written property fields are the only property keys that cross; a field is
+ * carried under its TagLib wire key and a cleared field as an empty list.
+ * Only dirty structured channels ride along, and the exact-atom directives
+ * (`_mp4ItemNames`, `_mp4ItemRemovals`, `_mp4ItemValues`) are explicit write
+ * state. The read snapshot itself is never sent, so a save cannot rewrite an
+ * atom the caller did not touch.
+ */
+function mp4WrittenState(state: HandleState): Record<string, unknown> {
+  const outgoing: Record<string, unknown> = {};
+  for (const [field, values] of state.writtenFields) {
+    outgoing[toTagLibKey(field)] = values === null ? [] : [...values];
+  }
+  const tagData = state.tagData ?? {};
+  for (const channel of state.dirty) {
+    for (const key of CHANNEL_KEYS[channel]) {
+      if (key in tagData) outgoing[key] = tagData[key];
+    }
+  }
+  for (const key of ["_mp4ItemNames", "_mp4ItemRemovals"]) {
+    if (tagData[key] !== undefined) outgoing[key] = tagData[key];
+  }
+  return outgoing;
+}
+
 export function save(state: HandleState, options?: SaveOptions): boolean {
   if (!state.tagData) return false;
 
   // Save options are one-shot write directives: ride a copy so they cannot
   // leak into the next save. No set fields means the historical save path.
   const directives = options ? id3SaveDirectives(options) : {};
-  const tagData: Record<string, unknown> = {
-    ...withoutCleanChannels(
-      withAliasSpellings(state.tagData, state.aliases, state.editedFields),
-      state.dirty,
-    ),
-    ...directives,
-  };
-  if (isMP4(state.tagData, state.fileData) && state.atomEdits.size > 0) {
+  // MP4 saves are a DELTA, not a snapshot replay (taglib-6ubi.22): only the
+  // fields the caller wrote and the structured channels it changed cross the
+  // boundary. Untouched atoms are never re-encoded, so the replace-style
+  // PropertyMap write cannot canonicalize or delete them.
+  const mp4 = isMP4(state.tagData, state.fileData);
+  const base = mp4
+    ? mp4WrittenState(state)
+    : withoutCleanChannels(
+        withAliasSpellings(state.tagData, state.aliases, state.editedFields),
+        state.dirty,
+      );
+  const tagData: Record<string, unknown> = { ...base, ...directives };
+  if (mp4 && state.atomEdits.size > 0) {
     // ADR-010 decision 4: the log crosses as [key, type, values] entries and
     // replays as the LAST mutation before the save.
     tagData._mp4AtomEdits = [...state.atomEdits.values()].map((edit) => [
