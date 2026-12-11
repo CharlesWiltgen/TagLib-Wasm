@@ -7,15 +7,15 @@ everywhere — the only meaningful difference is how your platform accesses file
 
 | Platform               | File paths               | Buffers | Install                               |
 | ---------------------- | ------------------------ | ------- | ------------------------------------- |
-| **Deno**               | Yes                      | Yes     | `import from "npm:taglib-wasm"`       |
 | **Node.js**            | Yes                      | Yes     | `npm install taglib-wasm`             |
 | **Bun**                | Yes                      | Yes     | `bun add taglib-wasm`                 |
+| **Deno**               | Yes                      | Yes     | `import from "npm:taglib-wasm"`       |
 | **Browser**            | No                       | Yes     | Use a bundler (Vite, Webpack, Parcel) |
 | **Web Workers**        | No                       | Yes     | Use a bundler (Vite, Webpack, Parcel) |
 | **Cloudflare Workers** | No                       | Yes     | `npm install taglib-wasm`             |
 | **Electron**           | Main: Yes / Renderer: No | Yes     | `npm install taglib-wasm`             |
 
-**Filesystem platforms** (Deno, Node.js, Bun) can pass file paths directly.
+**Filesystem platforms** (Node.js, Bun, Deno) can pass file paths directly.
 Changes save to disk without extra steps:
 
 ```typescript
@@ -51,31 +51,9 @@ const modified = await taglib.edit(audioData, (file) => {
 ::: tip Both modes work everywhere
 
 Filesystem platforms can also accept buffers. This is useful for processing
-in-memory data on Node.js/Deno/Bun without touching disk.
+in-memory data on Node.js/Bun/Deno without touching disk.
 
 :::
-
-## Deno
-
-```typescript
-import { applyTagsToFile, readTags } from "npm:taglib-wasm/simple";
-
-// Read tags from file path
-const tags = await readTags("song.mp3");
-
-// Update tags on disk
-await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
-```
-
-Run with: `deno run --allow-read --allow-write script.ts`
-
-Deno requires explicit permissions: `--allow-read` for reading files,
-`--allow-write` for `applyTagsToFile` or any operation that saves to disk.
-
-### Deno Compile
-
-TagLib-Wasm supports `deno compile` for building standalone executables. See
-[Deno Compile](./deno-compile.md) for details on embedding the Wasm binary.
 
 ## Node.js
 
@@ -105,6 +83,28 @@ await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
 Run with: `bun run script.ts`
 
 Bun has native TypeScript support with no additional configuration.
+
+## Deno
+
+```typescript
+import { applyTagsToFile, readTags } from "npm:taglib-wasm/simple";
+
+// Read tags from file path
+const tags = await readTags("song.mp3");
+
+// Update tags on disk
+await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
+```
+
+Run with: `deno run --allow-read --allow-write script.ts`
+
+Deno requires explicit permissions: `--allow-read` for reading files,
+`--allow-write` for `applyTagsToFile` or any operation that saves to disk.
+
+### Deno Compile
+
+TagLib-Wasm supports `deno compile` for building standalone executables. See
+[Deno Compile](./deno-compile.md) for details on embedding the Wasm binary.
 
 ## Browser
 

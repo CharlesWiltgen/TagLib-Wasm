@@ -9,15 +9,15 @@
 [![Built with WebAssembly](https://img.shields.io/badge/Built%20with-WebAssembly-654ff0.svg?logo=webassembly&logoColor=white)](https://webassembly.org/)
 [![Built with TagLib](https://img.shields.io/badge/Built%20with-TagLib-brightgreen.svg)](https://taglib.org/)
 <br>[![Node.js](https://img.shields.io/badge/Node.js-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
-[![Deno](https://img.shields.io/badge/Deno-000000?logo=deno&logoColor=white)](https://deno.land/)
 [![Bun](https://img.shields.io/badge/Bun-000000?logo=bun&logoColor=white)](https://bun.sh/)
+[![Deno](https://img.shields.io/badge/Deno-000000?logo=deno&logoColor=white)](https://deno.land/)
+[![Browsers](https://img.shields.io/badge/Browsers-E34C26?logo=html5&logoColor=white)](https://html.spec.whatwg.org/multipage/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![Electron (Node.js)](https://img.shields.io/badge/Electron%20%28Node.js%29-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
-[![Browsers](https://img.shields.io/badge/Browsers-E34C26?logo=html5&logoColor=white)](https://html.spec.whatwg.org/multipage/)
 
 TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
-(TS|JS) platforms: **Node.js**, **Deno**, **Bun**, **Cloudflare Workers**,
-**Electron** (via Node.js), and **browsers**.
+(TS|JS) platforms: **Node.js**, **Bun**, **Deno**, **browsers**,
+**Cloudflare Workers**, and **Electron** (via Node.js).
 
 ## Features
 
@@ -29,8 +29,8 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
   Vorbis/Opus/Speex, WAV/AIFF, WMA/ASF, APE, MPC, WavPack, True Audio, and
   Matroska/WebM, auto-detected from content
 - **TypeScript first** – Complete type definitions and modern API
-- **Wide TS/JS runtime support** – Node.js, Deno, Bun, Electron (Node.js),
-  Cloudflare Workers, and browsers
+- **Wide TS/JS runtime support** – Node.js, Bun, Deno, browsers,
+  Cloudflare Workers, and Electron (Node.js)
 - **Format abstraction** – Handles container format details automatically when
   possible
 - **Rich metadata** – Cover art, ratings, chapters (MP3 `CHAP`, MP4
@@ -62,6 +62,12 @@ npm install taglib-wasm
 > (e.g., via `tsx`), see the
 > [installation guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/installation.html).
 
+### Bun
+
+```bash
+bun add taglib-wasm
+```
+
 ### Deno
 
 Deno installs from JSR or from npm:
@@ -70,12 +76,6 @@ Deno installs from JSR or from npm:
 import { TagLib } from "jsr:@charlesw/taglib-wasm"; // JSR
 // or
 import { TagLib } from "npm:taglib-wasm"; // npm
-```
-
-### Bun
-
-```bash
-bun add taglib-wasm
 ```
 
 ### Electron (Node.js)
@@ -266,7 +266,7 @@ import { discFolderInfo, groupAlbums } from "taglib-wasm/disc-folder";
 ```
 
 `scanFolder`, `scanForAlbums`, `findDuplicates` and `exportFolderMetadata` read
-and write a filesystem, so they are **Node/Deno/Bun-only**, and so is the
+and write a filesystem, so they are **Node.js/Bun/Deno-only**, and so is the
 `taglib-wasm/folder` subpath that exports them: it declares no `browser`
 `exports` condition, which makes a browser-targeted build fail loudly (esbuild:
 `Could not resolve "node:fs/promises"`). That failure is deliberate — a browser
@@ -612,7 +612,7 @@ editable.tag().setTitle("New Title");
 const updated = editable.getFileBuffer();
 ```
 
-A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Deno or Bun)
+A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
 seeks through the file for its tags and ignores `partial` and the window sizes.
 `save()` rewrites that path in place; `saveToFile()` rebuilds the file and can
 write a different path. A partially loaded handle cannot do either: `save()` and
@@ -624,10 +624,10 @@ taglib-wasm auto-selects the fastest available backend — no configuration need
 
 | Environment              | Backend           | How it works                                                                                           | Performance |
 | ------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------ | ----------- |
-| **Node.js / Deno / Bun** | WASI (auto)       | Seek-based filesystem I/O; reads only headers and tags                                                 | Fastest     |
+| **Node.js / Bun / Deno** | WASI (auto)       | Seek-based filesystem I/O; reads only headers and tags                                                 | Fastest     |
 | **Browsers / Workers**   | Emscripten (auto) | Buffer-based: a header/footer window for a `File` by default, the whole file with `{ partial: false }` | Baseline    |
 
-On Node.js, Deno, and Bun you get WASI automatically — nothing to configure.
+On Node.js, Bun, and Deno you get WASI automatically — nothing to configure.
 A WASI path open is already seek-based, so the `partial` window options apply
 to a `File` and to path opens on the Emscripten backend; see the
 [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
@@ -780,8 +780,8 @@ under every bundler:
 | Runtime                | Status  | Installation              | Notes                                                                                                                                           |
 | ---------------------- | ------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Node.js**            | Full    | `npm install taglib-wasm` | TypeScript via tsx                                                                                                                              |
-| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                               |
 | **Bun**                | Partial | `bun add taglib-wasm`     | Import + init verified; covered by `pnpm run test:bun` and the cross-runtime smoke                                                              |
+| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                               |
 | **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                |
 | **Cloudflare Workers** | Full    | `npm install taglib-wasm` | Buffer-based (Emscripten) with a statically imported `taglib-web.wasm`; no filesystem. See [Workers guide](docs/advanced/cloudflare-workers.md) |
 | **Electron**           | Node.js | `npm install taglib-wasm` | Main process; renderer via IPC                                                                                                                  |

@@ -190,7 +190,7 @@ if (props) {
   `containerFormat` and `codec`, with `isLossless` `false`, `bitsPerSample` `0`,
   and `bitrateMode` `undefined`. Their tags, duration, bitrate, sample rate, and
   channel count all load, and `getFormat()` names the format. The WASI backend
-  (Deno, Node.js, Bun) resolves the container and codec for all nine
+  (Node.js, Bun, Deno) resolves the container and codec for all nine
   (taglib-uat8).
 
 ## Next Steps

@@ -27,7 +27,7 @@ import {
 
 Groups a folder scan into albums with disc subdivisions. `groupAlbums` is the
 pure, synchronous core over a `FolderScanResult` (runtime-agnostic);
-`scanForAlbums` scans then groups (Deno/Node/Bun only).
+`scanForAlbums` scans then groups (Node.js/Bun/Deno only).
 
 ```typescript
 function groupAlbums(
@@ -476,9 +476,9 @@ The folder API requires filesystem access:
 
 | Runtime | Support | Notes                |
 | ------- | ------- | -------------------- |
-| Deno    | ✅ Full | Native support       |
 | Node.js | ✅ Full | Via `fs/promises`    |
 | Bun     | ✅ Full | Via `fs/promises`    |
+| Deno    | ✅ Full | Native support       |
 | Browser | ❌ None | No filesystem access |
 | Workers | ❌ None | No filesystem access |
 

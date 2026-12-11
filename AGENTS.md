@@ -1,7 +1,7 @@
 # TagLib-Wasm — AI Agent Reference
 
 WebAssembly build of TagLib for reading/writing audio metadata in JS/TS.
-Works in Deno, Node.js, Bun, browsers, and Cloudflare Workers.
+Works in Node.js, Bun, Deno, browsers, and Cloudflare Workers.
 
 ## Install
 
@@ -391,7 +391,7 @@ import { exportFolderMetadata, findDuplicates, scanFolder } from "taglib-wasm";
 ```
 
 ```typescript
-// Scan (Deno/Node.js/Bun only)
+// Scan (Node.js/Bun/Deno only)
 const result = await scanFolder("/music", {
   recursive: true,
   extensions: [".mp3", ".flac"],
@@ -503,7 +503,7 @@ Tree-Shaking".
 
 ## Key Behaviors
 
-**Runtime auto-detection**: WASI backend for Deno/Node.js (seek-based filesystem I/O).
+**Runtime auto-detection**: WASI backend for Node.js/Bun/Deno (seek-based filesystem I/O).
 Emscripten for browsers (a `File` loads a header/footer window by default; the
 whole file with `{ partial: false }`). No configuration needed.
 
@@ -514,7 +514,7 @@ embed with `deno compile --allow-read --include taglib-web.wasm myapp.ts`.
 **Memory**: Simple API auto-manages. Full API requires `using` (preferred) or `dispose()`; a best-effort
 FinalizationRegistry also releases a forgotten handle when its wrapper is garbage-collected, but that path
 is non-deterministic — explicit disposal is still the contract.
-WASI path mode (Deno/Node.js with file paths) uses ~1-2MB regardless of file size.
+WASI path mode (Node.js/Bun/Deno with file paths) uses ~1-2MB regardless of file size.
 Buffer mode (browsers, or when passing Uint8Array) uses ~2x file size.
 
 **Supported formats**: MP3 (ID3v1/v2), ADTS/raw AAC, MP4/M4A, FLAC, OGG (Vorbis,
@@ -832,7 +832,7 @@ pins the file set a publish ships).
 
 ### Architecture
 
-Two Wasm backends: **Emscripten** (browsers) and **WASI** (Deno/Node.js).
+Two Wasm backends: **Emscripten** (browsers) and **WASI** (Node.js/Bun/Deno).
 Auto-selected at runtime. Both wrap TagLib 2.3.2 C++ via a C boundary layer.
 
 Key files: `build/taglib_embind.cpp` (Emscripten), `src/capi/taglib_read.cpp` +
