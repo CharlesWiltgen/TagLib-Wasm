@@ -1,15 +1,10 @@
 /**
- * MP4 atom ownership, derived from TagLib itself (ADR-010 decision 7).
+ * MP4 atom ownership, derived from TagLib (ADR-010 decision 7).
  *
- * `MP4_ATOM_PROPERTY` is the full protected `mp4itemfactory.cpp`
- * `namePropertyMap()` — all 40 standard 4CCs and 32 explicit freeform names,
- * including atoms taglib-wasm does not expose publicly. It is NOT
- * `constants/properties.ts`'s `mp4AtomWireKey` table: that one is built from
- * the public PROPERTIES list and omits most of TagLib's map.
- *
- * A freeform `----:com.apple.iTunes:N` atom is owned only when TagLib rebuilds
- * it (or its ASCII upper-cased twin) from the property key, or when its name
- * is a taglib-ry0r alias spelling of the field. A typed atom is never owned.
+ * `MP4_ATOM_PROPERTY` is the full protected `namePropertyMap()`: 40 standard
+ * 4CCs + 32 explicit freeform names, NOT `mp4AtomWireKey`/PROPERTIES. A
+ * freeform atom is owned only through TagLib's rebuilt name (or its ASCII
+ * upper twin) or a taglib-ry0r alias; typed atoms are never owned.
  */
 
 import {
@@ -134,8 +129,7 @@ for (const [atom, property] of MP4_ATOM_PROPERTY) {
   PROPERTY_ATOM.set(property, atom);
 }
 
-/** `nameForPropertyKey`: the map entry, else Apple prefix + an ASCII capital
- * key, else undefined. */
+/** `nameForPropertyKey`: the map entry, else Apple prefix + an ASCII capital key. */
 function atomForProperty(property: string): string | undefined {
   const mapped = PROPERTY_ATOM.get(property);
   if (mapped !== undefined) return mapped;
@@ -226,20 +220,27 @@ for (const [atom, property] of MP4_ATOM_PROPERTY) {
 }
 addFieldAtom("itunesAdvisory", "rtng");
 
+/** A captured atom name, or its name with the AtomDataType when known. */
+export type CapturedAtom = string | readonly [atom: string, type?: number];
+
 /**
- * The atoms a field's writes land on: the file's captured names first (the
- * `Mood` seed), the TagLib table only when the file has none. A captured name
- * counts only when the field owns it, so a twin of a standard atom does not
- * displace the standard atom.
+ * The atoms a field's writes land on: owned captured names first (the `Mood`
+ * seed), the TagLib table only when the file has none. A bare string is text;
+ * a typed pair is never a write target.
  */
 export function atomsForField(
   field: string,
-  capturedNames: Iterable<string> = [],
+  capturedNames: Iterable<CapturedAtom> = [],
 ): string[] {
   const canonical = fromTagLibKey(toTagLibKey(field));
   const captured: string[] = [];
-  for (const atom of capturedNames) {
-    if (!captured.includes(atom) && atomFields(atom, 1).includes(canonical)) {
+  for (const entry of capturedNames) {
+    const atom = typeof entry === "string" ? entry : entry[0];
+    const type = typeof entry === "string" ? 1 : (entry[1] ?? 1);
+    if (
+      !captured.includes(atom) &&
+      atomFields(atom, type).includes(canonical)
+    ) {
       captured.push(atom);
     }
   }

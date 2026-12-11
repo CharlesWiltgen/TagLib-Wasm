@@ -251,6 +251,19 @@ describe("isTextFreeform", () => {
 });
 
 describe("atomsForField", () => {
+  it("accepts name/type pairs and never returns a typed atom", () => {
+    expect(atomsForField("barcode", [[`${FREEFORM}UPC`, 1]])).toStrictEqual([
+      `${FREEFORM}UPC`,
+    ]);
+    // A typed atom is unowned, so the table's text atom is the write target.
+    expect(atomsForField("barcode", [[`${FREEFORM}UPC`, 21]])).toStrictEqual([
+      `${FREEFORM}BARCODE`,
+    ]);
+    expect(atomsForField("barcode", [[`${FREEFORM}UPC`, 0]])).toStrictEqual([
+      `${FREEFORM}BARCODE`,
+    ]);
+  });
+
   it("prefers the file's captured atom names", () => {
     expect(atomsForField("mood", [`${FREEFORM}Mood`])).toStrictEqual([
       `${FREEFORM}Mood`,

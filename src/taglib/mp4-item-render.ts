@@ -11,8 +11,6 @@
 import type { AtomEdit } from "./mp4-atom-edits.ts";
 import { MP4_ATOM_PROPERTY } from "./mp4-atom-fields.ts";
 
-export { asciiUpper } from "./mp4-atom-fields.ts";
-
 type Handler =
   | "freeform"
   | "intPair"
@@ -62,20 +60,23 @@ const HANDLERS: ReadonlyMap<string, Handler> = new Map([
 ]);
 
 const decode = new TextDecoder();
-const WHOLE_INTEGER = /^\s*[+-]?\d+$/;
+// wcstol skips ASCII whitespace only; NBSP and friends end the scan.
+const WHOLE_INTEGER = /^[ \t\n\v\f\r]*[+-]?\d+$/;
+const LEADING_INTEGER = /^[ \t\n\v\f\r]*([+-]?\d+)/;
+const INT32_MIN = -2147483648;
+const INT32_MAX = 2147483647;
 
-/** `String::toInt` (wcstol base 10 narrowed to int): leading digits, else 0. */
+/**
+ * `String::toInt` on wasm32: `wcstol` clamps to the 32-bit `long` range and the
+ * cast to int keeps that value. ASCII whitespace only, like wcstol.
+ */
 function parseIntLike(text: string): number {
-  const match = /^\s*([+-]?\d+)/.exec(text);
+  const match = LEADING_INTEGER.exec(text);
   if (match === null) return 0;
   const value = Number(match[1]);
-  return Number.isFinite(value) ? value | 0 : 0;
-}
-
-/** `String::toLongLong`: the same leading-digit scan without narrowing. */
-function parseLongLike(text: string): number {
-  const match = /^\s*([+-]?\d+)/.exec(text);
-  return match === null ? 0 : Number(match[1]);
+  if (value > INT32_MAX) return INT32_MAX;
+  if (value < INT32_MIN) return INT32_MIN;
+  return value;
 }
 
 /** The IntPair property form: the total is omitted when it is zero. */
@@ -139,9 +140,8 @@ export function renderItemValue(atom: string, edit: AtomEdit): string {
     case "gnre":
       return String(parseIntLike(text));
     case "uint":
-      return String(parseIntLike(text) >>> 0);
-    case "longLong":
-      return String(parseLongLike(text));
+      // String::number takes an int, so a UInt reads back signed on wasm32.
+      return String(parseIntLike(text));
     case "byte":
       return String(parseIntLike(text) & 0xff);
     default:

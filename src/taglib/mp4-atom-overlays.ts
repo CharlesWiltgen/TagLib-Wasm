@@ -4,71 +4,34 @@
  *
  * The overlay is computed from the post-write atom set with the fresh read's
  * derivation — canonical spelling wins, the pair renders as `n/t` — never by
- * assigning an edit's value to a field. Typed freeform atoms have no property
- * form; a foreign mean never reaches the PropertyMap.
+ * assigning an edit's value to a field. Values come from the property slot;
+ * `_mp4Items` decides existence (see `mp4-atom-snapshot.ts` for the Task 3
+ * precondition). Typed freeform atoms have no property form; a foreign mean
+ * never reaches the PropertyMap.
  */
 
-import type { RawMP4FreeformItem } from "../types/tags.ts";
 import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
 import { mirrorForRawKey, stageRawWrite } from "../utils/mirror-fields.ts";
 import {
   asciiUpper,
   atomPropertyKey,
+  MP4_ATOM_PROPERTY,
   MP4_FREEFORM_PREFIX,
 } from "./mp4-atom-fields.ts";
 import { renderItemValue } from "./mp4-item-render.ts";
+import {
+  freeformGroups,
+  snapshotStandardItems,
+  standardAtomExists,
+  storedSlot,
+} from "./mp4-atom-snapshot.ts";
 import type { AtomEditLog } from "./mp4-atom-edits.ts";
-
-const decode = new TextDecoder();
-
-/** Decode one atom value as UTF-8 (the log carries raw bytes). */
-export function decodeText(value: Uint8Array): string {
-  return decode.decode(value);
-}
-
-/** The snapshot's exact standard atoms (`_mp4Items`). */
-export function snapshotStandardItems(
-  tagData: Record<string, unknown> | null,
-): Record<string, { value?: string; property?: string }> {
-  const items = tagData?._mp4Items;
-  return typeof items === "object" && items !== null
-    ? (items as Record<string, { value?: string; property?: string }>)
-    : {};
-}
-
-/** The snapshot's typed freeform list (`_mp4Freeform`). */
-export function snapshotFreeform(
-  tagData: Record<string, unknown> | null,
-): RawMP4FreeformItem[] {
-  const items = tagData?._mp4Freeform;
-  return Array.isArray(items) ? (items as RawMP4FreeformItem[]) : [];
-}
-
-/** Normalize a snapshot value to property strings; objects are absent. */
-export function atomValues(value: unknown): string[] {
-  if (Array.isArray(value)) return value.map(String);
-  if (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return [String(value)];
-  }
-  return [];
-}
 
 interface Contribution {
   readonly wireKey: string;
   readonly field: string;
   readonly values: readonly string[];
   readonly atom: string;
-}
-
-function storedSlot(
-  tagData: Record<string, unknown> | null,
-  property: string,
-): string[] {
-  return atomValues(tagData?.[fromTagLibKey(property)]);
 }
 
 function standardContributions(
@@ -80,55 +43,54 @@ function standardContributions(
   const items = snapshotStandardItems(tagData);
   for (const [atom, entry] of Object.entries(items)) {
     if (atom.startsWith("----:")) continue;
-    if (atom === "rtng") {
-      if (!affected.has("itunesAdvisory")) continue;
-      const edit = log.get(atom);
-      const values =
-        edit === undefined
-          ? atomValues(tagData?.itunesAdvisory)
-          : edit.values.length === 0
-            ? []
-            : [renderItemValue(atom, edit)];
-      if (values.length > 0) {
-        out.push({
-          atom,
-          wireKey: "ITUNESADVISORY",
-          field: "itunesAdvisory",
-          values,
-        });
-      }
-      continue;
-    }
     const property = entry.property;
     if (property === undefined) continue;
     const field = fromTagLibKey(property);
     if (!affected.has(field)) continue;
     const edit = log.get(atom);
-    let values: string[];
     if (edit !== undefined) {
       if (edit.values.length === 0) continue;
-      values = [renderItemValue(atom, edit)];
-    } else {
-      values = storedSlot(tagData, property);
-      if (values.length === 0 && entry.value) values = [entry.value];
+      out.push({
+        atom,
+        wireKey: asciiUpper(property),
+        field,
+        values: [renderItemValue(atom, edit)],
+      });
+      continue;
     }
-    out.push({ atom, wireKey: asciiUpper(property), field, values });
-  }
-  // A pending edit can create an atom the snapshot does not have.
-  const present = new Set(Object.keys(items));
-  for (const [atom, edit] of log) {
-    if (atom.startsWith("----:") || present.has(atom)) continue;
-    if (edit.values.length === 0) continue;
-    const property = atom === "rtng" ? "ITUNESADVISORY" : atomPropertyKey(atom);
-    if (property === undefined) continue;
-    const field = fromTagLibKey(property);
-    if (!affected.has(field)) continue;
+    // An existing atom contributes even an empty slot: it still owns the
+    // property key and suppresses a twin of the same field.
     out.push({
       atom,
       wireKey: asciiUpper(property),
       field,
-      values: [renderItemValue(atom, edit)],
+      values: storedSlot(tagData, property),
     });
+  }
+  // A property write or pending edit can provision an atom the raw map lacks.
+  for (const [atom, property] of MP4_ATOM_PROPERTY) {
+    if (atom.startsWith("----:") || items[atom] !== undefined) continue;
+    const field = fromTagLibKey(property);
+    if (!affected.has(field)) continue;
+    const edit = log.get(atom);
+    if (edit !== undefined) {
+      if (edit.values.length > 0) {
+        out.push({
+          atom,
+          wireKey: asciiUpper(property),
+          field,
+          values: [renderItemValue(atom, edit)],
+        });
+      }
+      continue;
+    }
+    const values = storedSlot(tagData, property);
+    if (
+      values.length > 0 &&
+      standardAtomExists(tagData, log, atom, property, field)
+    ) {
+      out.push({ atom, wireKey: asciiUpper(property), field, values });
+    }
   }
   return out;
 }
@@ -138,30 +100,8 @@ function freeformContributions(
   log: AtomEditLog,
   affected: ReadonlySet<string>,
 ): Contribution[] {
-  const groups = new Map<string, { values: string[]; typed: boolean }>();
-  for (const item of snapshotFreeform(tagData)) {
-    if (item.mean !== "com.apple.iTunes") continue;
-    const atom = `${MP4_FREEFORM_PREFIX}${item.name}`;
-    const group = groups.get(atom) ?? { values: [], typed: false };
-    if (item.type === 1) group.values.push(decodeText(item.value));
-    else group.typed = true;
-    groups.set(atom, group);
-  }
-  for (const [atom, edit] of log) {
-    if (!atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
-    if (edit.values.length === 0) {
-      groups.delete(atom);
-      continue;
-    }
-    groups.set(
-      atom,
-      edit.type === 1
-        ? { values: edit.values.map(decodeText), typed: false }
-        : { values: [], typed: true },
-    );
-  }
   const out: Contribution[] = [];
-  for (const [atom, group] of groups) {
+  for (const [atom, group] of freeformGroups(tagData, log)) {
     if (group.typed) continue;
     const property = atomPropertyKey(atom);
     if (property === undefined) continue;
@@ -176,10 +116,9 @@ function freeformContributions(
 /** The fields a pending edit can change a property slot for. */
 function affectedFields(log: AtomEditLog): Set<string> {
   const affected = new Set<string>();
-  for (const [atom, edit] of log) {
+  for (const atom of log.keys()) {
     if (atom === "trkn") affected.add("totalTracks");
     if (atom === "disk") affected.add("totalDiscs");
-    if (atom === "rtng") affected.add("itunesAdvisory");
     const property = atomPropertyKey(atom);
     if (property !== undefined) {
       affected.add(fromTagLibKey(asciiUpper(property)));

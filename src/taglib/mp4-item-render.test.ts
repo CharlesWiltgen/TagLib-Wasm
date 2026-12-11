@@ -6,7 +6,8 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import type { AtomEdit } from "./mp4-atom-edits.ts";
-import { asciiUpper, renderItemValue } from "./mp4-item-render.ts";
+import { asciiUpper } from "./mp4-atom-fields.ts";
+import { renderItemValue } from "./mp4-item-render.ts";
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
 
@@ -41,6 +42,10 @@ const MAPPED_RENDERS: ReadonlyArray<readonly [string, string, string]> = [
   ["tvsn", "", "0"],
   ["tvsn", "3", "3"],
   ["tves", "7", "7"],
+  ["tmpo", "3000000000", "2147483647"],
+  ["tves", "-5", "-5"],
+  ["cpil", "4294967296", "1"],
+  ["tmpo", "\u00a05", "0"],
   ["purl", "http://example.test", "http://example.test"],
   ["egid", "id-1", "id-1"],
   ["©enc", "Lavf", "Lavf"],
@@ -118,15 +123,6 @@ describe("renderItemValue: freeform atoms", () => {
     expect(
       renderItemValue(UPC, { key: UPC, type: 1, values: [] }),
     ).toStrictEqual("");
-  });
-});
-
-describe("renderItemValue: RATING mirrors C++'s %.6g text", () => {
-  it("keeps the value the rating writer produced", () => {
-    const RATING = "----:com.apple.iTunes:RATING";
-    expect(renderItemValue(RATING, textEdit(RATING, "0.333333"))).toStrictEqual(
-      "0.333333",
-    );
   });
 });
 

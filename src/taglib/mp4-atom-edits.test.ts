@@ -15,6 +15,7 @@ import {
   getBasicTagData,
   getProperties,
   getProperty,
+  setBasicTagData,
 } from "../runtime/wasi-adapter/property-surface.ts";
 import {
   getLyrics,
@@ -72,16 +73,6 @@ function snapshot(parts: {
   return out;
 }
 
-/**
- * Out of scope (taglib-6ubi.22): pre-existing property-map divergences the
- * atom-edit contract does not make whole-file identical. Task 3's property-based
- * test applies the same list; a case here is recorded, never asserted green.
- */
-const KNOWN_6UBI_22: Readonly<Record<string, true>> = {
-  "a plain save canonicalizes a lone alias spelling": true,
-  "a full properties() rewrite normalizes a pending edit in another field": true,
-};
-
 describe("the atom-edit log", () => {
   it("replaces an entry in place and moves it to the end", () => {
     const first = textEdit("a", "1");
@@ -115,7 +106,7 @@ describe("the atom-edit log", () => {
 describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
   const TITLE = `${FREEFORM}TITLE`;
 
-  it("drops the standard atom a non-empty write replaces", () => {
+  it("replaces the standard atom a non-empty write supersedes", () => {
     const log = logOf(textEdit("©nam", "Pending"));
     const drops = propertyWriteDrops(
       log,
@@ -123,7 +114,9 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       { title: ["New"] },
     );
-    expect([...drops]).toStrictEqual(["©nam"]);
+    expect([...drops.replaced]).toStrictEqual(["©nam"]);
+    // The write re-creates ©nam, so the deletion overlay must keep it.
+    expect([...drops.deleted]).toStrictEqual([]);
   });
 
   it("keeps an unowned twin of a standard atom on a non-empty write", () => {
@@ -134,7 +127,8 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       { title: ["New"] },
     );
-    expect([...drops]).toStrictEqual([]);
+    expect([...drops.replaced]).toStrictEqual([]);
+    expect([...drops.deleted]).toStrictEqual([]);
   });
 
   it("drops the twin when the write clears the field with []", () => {
@@ -145,10 +139,11 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       { title: [] },
     );
-    expect([...drops]).toStrictEqual([TITLE]);
+    expect([...drops.replaced]).toStrictEqual([TITLE]);
+    expect([...drops.deleted]).toStrictEqual([TITLE]);
   });
 
-  it("drops the twin when the field is absent from the write", () => {
+  it("drops the twin when the listed field is absent from the write", () => {
     const log = logOf(textEdit(TITLE, "Twin"));
     const drops = propertyWriteDrops(
       log,
@@ -156,7 +151,8 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       {},
     );
-    expect([...drops]).toStrictEqual([TITLE]);
+    expect([...drops.replaced]).toStrictEqual([TITLE]);
+    expect([...drops.deleted]).toStrictEqual([TITLE]);
   });
 
   it('does not treat [""] as a clear', () => {
@@ -167,10 +163,11 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       { title: [""] },
     );
-    expect([...drops]).toStrictEqual([]);
+    expect([...drops.replaced]).toStrictEqual([]);
+    expect([...drops.deleted]).toStrictEqual([]);
   });
 
-  it("drops every text spelling of a written field", () => {
+  it("replaces every text spelling of a written field, deleting none", () => {
     const log = logOf(
       textEdit(`${FREEFORM}UPC`, "111"),
       textEdit(`${FREEFORM}EAN`, "222"),
@@ -187,10 +184,31 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       types,
       { barcode: ["P"] },
     );
-    expect([...drops].sort((a, b) => a.localeCompare(b))).toStrictEqual(
-      [`${FREEFORM}UPC`, `${FREEFORM}EAN`, `${FREEFORM}BARCODE`].sort((a, b) =>
-        a.localeCompare(b),
-      ),
+    const expected = [
+      `${FREEFORM}UPC`,
+      `${FREEFORM}EAN`,
+      `${FREEFORM}BARCODE`,
+    ].sort((a, b) => a.localeCompare(b));
+    expect(
+      [...drops.replaced].sort((a, b) => a.localeCompare(b)),
+    ).toStrictEqual(expected);
+    expect([...drops.deleted]).toStrictEqual([]);
+  });
+
+  it("a clear deletes the owned standard atom and its twin", () => {
+    const log = logOf(textEdit("©nam", "Pending"), textEdit(TITLE, "Twin"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["title"] },
+      new Map(),
+      { title: [] },
+    );
+    const expected = ["©nam", TITLE].sort((a, b) => a.localeCompare(b));
+    expect(
+      [...drops.replaced].sort((a, b) => a.localeCompare(b)),
+    ).toStrictEqual(expected);
+    expect([...drops.deleted].sort((a, b) => a.localeCompare(b))).toStrictEqual(
+      expected,
     );
   });
 
@@ -206,7 +224,8 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       { barcode: [], title: [] },
     );
-    expect([...drops]).toStrictEqual([]);
+    expect([...drops.replaced]).toStrictEqual([]);
+    expect([...drops.deleted]).toStrictEqual([]);
   });
 
   it("drops a text sibling but keeps a typed spelling of the same field", () => {
@@ -220,7 +239,21 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map([[`${FREEFORM}UPC`, 21]]),
       { barcode: ["P"] },
     );
-    expect([...drops]).toStrictEqual([`${FREEFORM}BARCODE`]);
+    expect([...drops.replaced]).toStrictEqual([`${FREEFORM}BARCODE`]);
+    expect([...drops.deleted]).toStrictEqual([]);
+  });
+
+  it("uses the file's type for a removal's placeholder type", () => {
+    const UPC = `${FREEFORM}UPC`;
+    const log = logOf({ key: UPC, type: 0, values: [] });
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["barcode"] },
+      new Map([[UPC, 1]]),
+      { barcode: [] },
+    );
+    expect([...drops.replaced]).toStrictEqual([UPC]);
+    expect([...drops.deleted]).toStrictEqual([UPC]);
   });
 
   it("drops a pair edit for a total-only write", () => {
@@ -231,7 +264,8 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       { TRACKTOTAL: ["12"] },
     );
-    expect([...drops]).toStrictEqual(["trkn"]);
+    expect([...drops.replaced]).toStrictEqual(["trkn"]);
+    expect([...drops.deleted]).toStrictEqual([]);
   });
 
   it("matches mixed-case Mood atoms, not a foreign mean", () => {
@@ -246,13 +280,13 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
       new Map(),
       { mood: ["sad"] },
     );
-    expect([...drops]).toStrictEqual([MOOD]);
+    expect([...drops.replaced]).toStrictEqual([MOOD]);
+    expect([...drops.deleted]).toStrictEqual([]);
   });
 
   it("drops the named advisory and total atoms", () => {
     const log = logOf(
       textEdit(`${FREEFORM}ITUNESADVISORY`, "2"),
-      textEdit("rtng", "2"),
       textEdit(`${FREEFORM}TRACKTOTAL`, "12"),
       textEdit(`${FREEFORM}DISCTOTAL`, "2"),
     );
@@ -262,15 +296,15 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
         { kind: "propertyMap", fields: ["itunesAdvisory"] },
         new Map(),
         { itunesAdvisory: ["1"] },
-      ),
-    ]).toStrictEqual([`${FREEFORM}ITUNESADVISORY`, "rtng"]);
+      ).replaced,
+    ]).toStrictEqual([`${FREEFORM}ITUNESADVISORY`]);
     expect([
       ...propertyWriteDrops(
         log,
         { kind: "propertyMap", fields: ["totalTracks", "totalDiscs"] },
         new Map(),
         { TRACKTOTAL: ["12"], DISCTOTAL: ["2"] },
-      ),
+      ).replaced,
     ]).toStrictEqual([`${FREEFORM}TRACKTOTAL`, `${FREEFORM}DISCTOTAL`]);
   });
 });
@@ -287,7 +321,9 @@ describe("propertyWriteDrops: write kinds", () => {
       new Map(),
       { title: [] },
     );
-    expect([...drops]).toStrictEqual(["©nam"]);
+    expect([...drops.replaced]).toStrictEqual(["©nam"]);
+    // The typed clear removes the native atom, so the read must hide it.
+    expect([...drops.deleted]).toStrictEqual(["©nam"]);
   });
 
   it("a comment write is the full-map exception", () => {
@@ -299,16 +335,9 @@ describe("propertyWriteDrops: write kinds", () => {
       new Map(),
       { comment: [] },
     );
-    expect([...drops]).toStrictEqual([COMMENT]);
+    expect([...drops.replaced]).toStrictEqual([COMMENT]);
+    expect([...drops.deleted]).toStrictEqual([COMMENT]);
   });
-});
-
-describe("propertyWriteDrops: taglib-6ubi.22 exclusions", () => {
-  for (const name of Object.keys(KNOWN_6UBI_22)) {
-    it.skip(`${name} (taglib-6ubi.22)`, () => {
-      // Out of scope: a pre-existing property-map divergence, not an atom edit.
-    });
-  }
 });
 
 describe("materializeFields + the facade's total pairing", () => {
@@ -484,6 +513,55 @@ describe("overlayPropertySurface", () => {
     expect(getProperties(out)["TITLE"]).toStrictEqual(["New"]);
   });
 
+  it("infers a property-written standard atom a twin cannot explain", () => {
+    // setProperties({title:["X"]}) updates the slot; _mp4Items gets an entry
+    // only when Task 3 keeps existence in step, which is the documented
+    // precondition. A pending twin with a different value must not win.
+    const data = snapshot({ props: { title: ["X"] } });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}TITLE`, "T")),
+    );
+    expect(getProperties(out)["TITLE"]).toStrictEqual(["X"]);
+  });
+
+  it("does not infer a standard atom from a slot a twin explains", () => {
+    const data = snapshot({
+      freeform: [freeform("TITLE", "Twin")],
+      props: { title: ["Twin"] },
+    });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}TITLE`, "Edited")),
+    );
+    expect(getProperties(out)["TITLE"]).toStrictEqual(["Edited"]);
+  });
+
+  it("lets an existing atom's empty slot suppress a twin", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "", property: "TITLE" } },
+      freeform: [freeform("TITLE", "Twin")],
+      props: {},
+    });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}TITLE`, "Edited")),
+    );
+    expect(getProperties(out)["TITLE"]).toBeUndefined();
+  });
+
+  it("reads the property slot, not the stale atom entry", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      props: { title: ["New"] },
+    });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}TITLE`, "Twin")),
+    );
+    expect(getProperties(out)["TITLE"]).toStrictEqual(["New"]);
+  });
+
   it("renders a pair edit as the raw pair and drops the staged total", () => {
     const data = snapshot({
       items: { trkn: { value: "", property: "TRACKNUMBER" } },
@@ -594,7 +672,7 @@ describe("overlayPropertySurface", () => {
     expect(getProperties(out)["TITLE"]).toStrictEqual(["New"]);
   });
 
-  it("carries a freeform RATING value into the property surface", () => {
+  it("reads a freeform RATING atom through its derived property key", () => {
     const data = snapshot({ props: {} });
     const out = overlayPropertySurface(
       data,
@@ -633,6 +711,44 @@ describe("overlayBasicTagData: tag() reads the native atoms", () => {
         track: 0,
       },
     );
+  });
+
+  it("reads a typed setter's new value, not the stale atom entry", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      props: { title: ["Old"] },
+    });
+    const written = setBasicTagData(data, { title: "New" });
+    expect(
+      getBasicTagData(overlayBasicTagData(written, new Map())).title,
+    ).toStrictEqual("New");
+  });
+
+  it("reads a title a write created without an _mp4Items entry", () => {
+    const written = setBasicTagData(snapshot({ props: {} }), { title: "X" });
+    expect(
+      getBasicTagData(overlayBasicTagData(written, new Map())).title,
+    ).toStrictEqual("X");
+  });
+
+  it("prefers the property-written standard atom for a pending twin", () => {
+    const written = setBasicTagData(snapshot({ props: {} }), { title: "X" });
+    const out = overlayBasicTagData(
+      written,
+      logOf(textEdit(`${FREEFORM}TITLE`, "T")),
+    );
+    expect(getBasicTagData(out).title).toStrictEqual("X");
+  });
+
+  it("reads a typed clear as empty even with a stale entry", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      props: { title: ["Old"] },
+    });
+    const cleared = setBasicTagData(data, { title: "" });
+    expect(
+      getBasicTagData(overlayBasicTagData(cleared, new Map())).title,
+    ).toStrictEqual("");
   });
 
   it("reads a pending standard edit", () => {

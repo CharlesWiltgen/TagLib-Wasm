@@ -4,6 +4,9 @@
  * `tag()` reads the standard atoms themselves, never the property map, so a
  * freeform twin alone does not provision a title. `getMP4Item` needs exact
  * atom existence; `getLyrics` overlays a pending `©lyr` edit.
+ *
+ * Values come from the property slot; `_mp4Items` decides existence (see
+ * `mp4-atom-snapshot.ts` for the Task 3 precondition).
  */
 
 import type { RawLyrics } from "../wasm.ts";
@@ -12,16 +15,18 @@ import { parseLeadingInt } from "../utils/mirror-fields.ts";
 import { splitFreeformAtom } from "./mp4-atom-fields.ts";
 import { renderItemValue } from "./mp4-item-render.ts";
 import {
-  atomValues,
   decodeText,
   snapshotFreeform,
   snapshotStandardItems,
-} from "./mp4-atom-overlays.ts";
+  standardAtomExists,
+  storedSlot,
+} from "./mp4-atom-snapshot.ts";
 import type { AtomEditLog } from "./mp4-atom-edits.ts";
 
 /** The native value an atom has after the pending edits, if it exists. */
 function liveAtomValue(
   atom: string,
+  property: string,
   tagData: Record<string, unknown> | null,
   log: AtomEditLog,
 ): string | undefined {
@@ -29,22 +34,19 @@ function liveAtomValue(
   if (edit !== undefined) {
     return edit.values.length === 0 ? undefined : renderItemValue(atom, edit);
   }
-  const entry = snapshotStandardItems(tagData)[atom];
-  if (entry === undefined) return undefined;
-  if (atom === "trkn" || atom === "disk") {
-    if (entry.property === undefined) return entry.value;
-    const values = atomValues(tagData?.[fromTagLibKey(entry.property)]);
-    return values[0] ?? "";
+  const field = fromTagLibKey(property);
+  if (!standardAtomExists(tagData, log, atom, property, field)) {
+    return undefined;
   }
-  return entry.value ?? "";
+  return storedSlot(tagData, property)[0] ?? "";
 }
 
 const BASIC_TEXT_ATOMS = [
-  ["title", "©nam"],
-  ["artist", "©ART"],
-  ["album", "©alb"],
-  ["comment", "©cmt"],
-  ["genre", "©gen"],
+  ["title", "©nam", "TITLE"],
+  ["artist", "©ART", "ARTIST"],
+  ["album", "©alb", "ALBUM"],
+  ["comment", "©cmt", "COMMENT"],
+  ["genre", "©gen", "GENRE"],
 ] as const;
 
 /**
@@ -56,12 +58,12 @@ export function overlayBasicTagData(
   log: AtomEditLog,
 ): Record<string, unknown> {
   const next = { ...tagData };
-  for (const [field, atom] of BASIC_TEXT_ATOMS) {
-    const value = liveAtomValue(atom, tagData, log);
+  for (const [field, atom, property] of BASIC_TEXT_ATOMS) {
+    const value = liveAtomValue(atom, property, tagData, log);
     if (value === undefined || value === "") delete next[field];
     else next[field] = value;
   }
-  const date = liveAtomValue("©day", tagData, log);
+  const date = liveAtomValue("©day", "DATE", tagData, log);
   if (date === undefined || date === "") {
     delete next.date;
     delete next.year;
@@ -71,7 +73,7 @@ export function overlayBasicTagData(
     if (year === undefined || year <= 0) delete next.year;
     else next.year = year;
   }
-  const track = liveAtomValue("trkn", tagData, log);
+  const track = liveAtomValue("trkn", "TRACKNUMBER", tagData, log);
   if (track === undefined || track === "") {
     delete next.trackNumber;
     delete next.track;

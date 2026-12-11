@@ -113,37 +113,60 @@ function clearedFields(
   return cleared;
 }
 
+/** What a property write does to the pending atom edits. */
+export interface PropertyWriteDrops {
+  /** Atoms the write supersedes: remove them from the pending log. */
+  readonly replaced: ReadonlySet<string>;
+  /** Atoms the write clears or omits: the read-side deletion overlay. */
+  readonly deleted: ReadonlySet<string>;
+}
+
 /**
- * The atoms a property write drops. Rule (a) drops every text atom owned by a
- * written field; rules (a)+(b) (the property map and the comment setter) also
- * drop text freeform twins of a field the write clears or omits. `[""]` is not
- * a clear; typed atoms are never dropped. The caller removes the returned keys
- * from the log and uses them as the read-side deletion overlay.
+ * The atoms a property write drops, split by use. `replaced` is every atom the
+ * write supersedes (remove from the log). `deleted` is the subset the read
+ * surface must treat as absent: only fields the write clears or omits (rule
+ * (a) on those fields plus (b)), never an atom the write itself re-creates.
+ *
+ * A field is cleared when it is listed in `write.fields` and `outgoing` holds
+ * no value for it or an empty list. `[""]` is a value, not a clear, and a field
+ * the write does not list at all is untouched. `outgoing` is required so a
+ * forgotten argument cannot silently clear every field.
+ *
+ * A removal's recorded `type` is a placeholder: the file's type from
+ * `atomTypes` decides whether it was text, so a text atom removed with type 0
+ * still drops. Typed atoms are never dropped.
  */
 export function propertyWriteDrops(
   log: AtomEditLog,
   write: PropertyWrite,
   atomTypes: ReadonlyMap<string, number>,
-  outgoing: Readonly<Record<string, readonly string[] | undefined>> = {},
-): ReadonlySet<string> {
+  outgoing: Readonly<Record<string, readonly string[] | undefined>>,
+): PropertyWriteDrops {
   const fields = new Set(write.fields.map(canonicalField));
-  const cleared =
-    write.kind === "typedSetter"
-      ? new Set<string>()
-      : clearedFields(outgoing, fields);
+  const cleared = clearedFields(outgoing, fields);
   const twins = write.kind !== "typedSetter";
   const candidates = new Set([...log.keys(), ...atomTypes.keys()]);
-  const drops = new Set<string>();
+  const replaced = new Set<string>();
+  const deleted = new Set<string>();
   for (const atom of candidates) {
-    const type = log.get(atom)?.type ?? atomTypes.get(atom);
+    const edit = log.get(atom);
+    const type =
+      edit !== undefined && edit.values.length > 0
+        ? edit.type
+        : atomTypes.get(atom);
     if (atom.startsWith("----:") && type !== 1) continue;
-    if (atomFields(atom, type).some((field) => fields.has(field))) {
-      drops.add(atom);
-      continue;
+    const owned = atomFields(atom, type);
+    const derived =
+      twins && atom.startsWith(MP4_FREEFORM_PREFIX) && type === 1
+        ? atomDerivedField(atom)
+        : undefined;
+    const twinCleared = derived !== undefined && cleared.has(derived);
+    if (owned.some((field) => fields.has(field)) || twinCleared) {
+      replaced.add(atom);
     }
-    if (!twins || !atom.startsWith(MP4_FREEFORM_PREFIX) || type !== 1) continue;
-    const derived = atomDerivedField(atom);
-    if (derived !== undefined && cleared.has(derived)) drops.add(atom);
+    if (owned.some((field) => cleared.has(field)) || twinCleared) {
+      deleted.add(atom);
+    }
   }
-  return drops;
+  return { replaced, deleted };
 }
