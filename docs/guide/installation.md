@@ -26,24 +26,23 @@ import { TagLib } from "npm:taglib-wasm";
 </script>
 ```
 
-:::
-
-> **Note:** Deno can install from JSR (`jsr:@charlesw/taglib-wasm`) or from npm
-> (`npm:taglib-wasm`) — both channels are published for every release.
-
-### Cloudflare Workers
-
-Workers install the same npm package and need one extra step: the runtime cannot
-compile Wasm, so import the packaged module and pass it to `TagLib.initialize`.
-Wrangler compiles it at upload time; the
-[Workers guide](/advanced/cloudflare-workers) has the `CompiledWasm` rule.
-
-```typescript
+```typescript [Cloudflare Workers]
+// npm install taglib-wasm
+// Wrangler compiles taglib-web.wasm at upload time
 import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
 const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
 ```
+
+:::
+
+> **Note:** Deno can install from JSR (`jsr:@charlesw/taglib-wasm`) or from npm
+> (`npm:taglib-wasm`) — both channels are published for every release.
+
+Cloudflare Workers cannot compile Wasm at runtime, so its tab imports the
+packaged module and Wrangler compiles it at upload. See the
+[Workers guide](/advanced/cloudflare-workers).
 
 ### Node.js Requirements
 
