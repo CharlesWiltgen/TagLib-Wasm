@@ -19,6 +19,7 @@ import {
   type AtomEdit as Edit,
   type PropertyWriteKind,
 } from "../../taglib/mp4-atom-edits.ts";
+import { foldedPairWrites } from "../../taglib/mp4-atom-writes.ts";
 import {
   atomDerivedField,
   atomFields,
@@ -177,6 +178,9 @@ export function applyPropertyWrite(
   const cleared = clearedPropertyFields(spec.kind, fields, spec.entries);
   const groups = freeformGroups(state.tagData, state.atomEdits);
   const log = logAfterWrite(state, spec, cleared, groups);
+  // A total write drops the pending pair edit; record the folded raw pair so a
+  // rebuild does not replay the total against the file's original pair (I1).
+  const folded = foldedPairWrites(state.atomEdits, log, spec.entries);
   // Fold the PRE-write log's pending pair: a removal must delete the raw
   // value (and its mirror) even though the write supersedes the log entry.
   const base = materializeFields(
@@ -217,6 +221,7 @@ export function applyPropertyWrite(
   state.tagData = next2;
   applySpecialFields(state, spec.entries, cleared);
   recordWrittenValues(state, spec.entries, cleared);
+  for (const [field, values] of folded) state.writtenFields.set(field, values);
   // A property write can clear a field, so a pending-only name must expire
   // here too (G1: the property-map clear path).
   pruneItemNames(state);

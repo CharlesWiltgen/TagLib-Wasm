@@ -141,7 +141,13 @@ function replacementFor(
   const owned = atomFields(atom, 1);
   const written = owned.find((field) => write.values.has(field));
   if (written !== undefined) {
-    if (atom !== (targets.get(written) ?? atom)) {
+    const target = targets.get(written);
+    if (target === undefined) {
+      // The field is stored on a standard 4CC, so the write targets no
+      // freeform atom: another spelling is deleted, never rewritten (M1).
+      return [];
+    }
+    if (atom !== target) {
       // Another spelling of the field: the write replaces it (G2).
       return rawNames.get(atom) === 1 ? [] : undefined;
     }

@@ -49,6 +49,11 @@ const BASIC_TEXT_ATOMS = [
 /**
  * `tag()` reads the native typed atoms for its basic fields, not the property
  * map (ADR-010 decision 8): a freeform twin alone does not provision a title.
+ *
+ * Only a field whose own atom the log names or deletes is overlaid. Overlaying
+ * every field whenever any edit is pending switched the read source for
+ * unrelated fields: a lone freeform `ARTIST` twin read "y" when freshly
+ * opened, "" after any other atom's edit, and "y" again after reopening (I2).
  */
 export function overlayBasicTagData(
   tagData: Record<string, unknown> | null,
@@ -56,29 +61,34 @@ export function overlayBasicTagData(
 ): Record<string, unknown> {
   const next = { ...tagData };
   for (const [field, atom, property] of BASIC_TEXT_ATOMS) {
+    if (!log.has(atom)) continue;
     const value = liveAtomValue(atom, property, tagData, log);
     if (value === undefined || value === "") delete next[field];
     else next[field] = value;
   }
-  const date = liveAtomValue("©day", "DATE", tagData, log);
-  if (date === undefined || date === "") {
-    delete next.date;
-    delete next.year;
-  } else {
-    next.date = [date];
-    const year = parseLeadingInt(date);
-    if (year === undefined || year <= 0) delete next.year;
-    else next.year = year;
+  if (log.has("©day")) {
+    const date = liveAtomValue("©day", "DATE", tagData, log);
+    if (date === undefined || date === "") {
+      delete next.date;
+      delete next.year;
+    } else {
+      next.date = [date];
+      const year = parseLeadingInt(date);
+      if (year === undefined || year <= 0) delete next.year;
+      else next.year = year;
+    }
   }
-  const track = liveAtomValue("trkn", "TRACKNUMBER", tagData, log);
-  if (track === undefined || track === "") {
-    delete next.trackNumber;
-    delete next.track;
-  } else {
-    next.trackNumber = [track];
-    const number = parseLeadingInt(track);
-    if (number === undefined) delete next.track;
-    else next.track = number;
+  if (log.has("trkn")) {
+    const track = liveAtomValue("trkn", "TRACKNUMBER", tagData, log);
+    if (track === undefined || track === "") {
+      delete next.trackNumber;
+      delete next.track;
+    } else {
+      next.trackNumber = [track];
+      const number = parseLeadingInt(track);
+      if (number === undefined) delete next.track;
+      else next.track = number;
+    }
   }
   return next;
 }

@@ -309,8 +309,10 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 // (a `----:...:TRACKNUMBER` twin does not answer "trkn"), and a pending write
 // is visible before save, normalized like a fresh read (trkn "07/09" reads
 // "7/9", cpil "true" reads "0"). A typed freeform atom (type ≠ utf8) is
-// never dropped by a property write; only a non-empty item/list write under
-// its own key replaces it.
+// never removed by a property clear; it is replaced by a non-empty item/list
+// write under its own key, or by a property write TagLib stores on that exact
+// atom (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin
+// survives it).
 audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 audioFile.setMP4Item("----:com.apple.iTunes:MOOD", "Happy");
 audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
@@ -320,8 +322,9 @@ audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
 // track/year clear removes only the standard atom and keeps an unowned
 // freeform twin; setComment("") writes the full PropertyMap, so it applies
 // the twin-clear rule too. Pre-existing property-map divergences (plain-save
-// twin canonicalization, Emscripten's full-map rewrite, twin-only tag()/
-// properties() reads) stay out of this contract (taglib-6ubi.22).
+// twin canonicalization, Emscripten's full-map rewrite — including a data-less
+// `©nam` written over a typed TITLE twin — and twin-only tag()/properties()
+// reads) stay out of this contract (taglib-6ubi.22).
 
 // Typed MP4 freeform atoms — the lossless path for binary/typed items
 // (Acoustid fingerprints, vendor tags) that properties() would coerce to text.

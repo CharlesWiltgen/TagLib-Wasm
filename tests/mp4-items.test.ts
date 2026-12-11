@@ -2656,6 +2656,41 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©nam": null, [freeformLineKey("TITLE")]: "#7" },
     },
     {
+      name: "a typed TITLE atom survives a title property write",
+      freeform: [["TITLE", 5, APPLE, 21]],
+      edit: (file) => file.setProperties({ title: ["PT"] }),
+      delta: { "©nam": "PT", [freeformLineKey("TITLE")]: "#5" },
+    },
+    {
+      name: "a typed TITLE atom survives a title write then clear",
+      freeform: [["TITLE", 5, APPLE, 21]],
+      edit: (file) => {
+        file.setProperties({ title: ["PT"] });
+        file.setProperties({ title: [] });
+      },
+      delta: { "©nam": null, [freeformLineKey("TITLE")]: "#5" },
+    },
+    {
+      name: "a typed ARTIST atom survives a typed setter clear",
+      freeform: [["ARTIST", 6, APPLE, 21]],
+      edit: (file) => {
+        file.setProperties({ artist: ["PA"] });
+        file.tag().setArtist("");
+      },
+      delta: { "©ART": null, [freeformLineKey("ARTIST")]: "#6" },
+    },
+    {
+      name: "a typed TITLE atom survives a title write after a list write",
+      freeform: [["TITLE", 5, APPLE, 21]],
+      edit: (file) => {
+        file.setMP4FreeformItems([
+          { mean: APPLE, name: "TITLE", type: "integer", value: 8 },
+        ]);
+        file.setProperties({ title: ["PT"] });
+      },
+      delta: { "©nam": "PT", [freeformLineKey("TITLE")]: "#8" },
+    },
+    {
       name: "a typed title clear keeps the freeform TITLE twin",
       freeform: [["TITLE", "tw"]],
       edit: (file) => file.tag().setTitle(""),
@@ -2738,6 +2773,11 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     // from WASI's plain save (Emscripten's own plain save agrees with its
     // rebuild). The pre-existing property-map class this ADR excludes.
     "rebuild [20,3,0,17,31]": true,
+    // Confirmed on main: Emscripten's full-map rewrite over a typed
+    // standard-field twin writes a data-less ©nam. The rebuild replays written
+    // values through setProperties, so the Emscripten partial leg drops
+    // exactly this line before the contract comparison.
+    "emscripten full-map rewrite writes a data-less ©nam": true,
   };
 
   for (const backend of BACKENDS) {
@@ -2932,6 +2972,69 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
             .map((item) => ({ type: item.type, value: item.value })),
           `${backend}: the typed atom was hidden`,
         ).toStrictEqual([{ type: "integer", value: 7 }]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: an unrelated edit keeps a twin-only tag() read`, async () => {
+      const seed = await seeded([["ARTIST", "y"]], {}, ["©ART"]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        const fresh = file.tag().artist;
+        // WASI derives tag() from the property surface without a pending edit;
+        // Emscripten reads the native atom, so the lone twin provisions
+        // neither. The rule under test is that the read source does not switch.
+        if (backend === "wasi") {
+          expect(fresh, "the twin-only fresh read").toStrictEqual("y");
+        }
+        file.setMP4Item(atom("UPC"), "1");
+        expect(
+          file.tag().artist,
+          `${backend}: an unrelated edit changed the read source`,
+        ).toStrictEqual(fresh);
+        file.save();
+        const reopened = await tl.open(file.getFileBuffer());
+        try {
+          expect(
+            reopened.tag().artist,
+            `${backend}: pre-save read != reopen`,
+          ).toStrictEqual(fresh);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a property write drops an alias spelling it skips`, async () => {
+      const seed = await seeded([["ALBUM ARTIST", "x"]], { aART: "AA" });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ albumArtist: ["AA3"] });
+        expect(
+          file.getMP4Item(atom("ALBUM ARTIST")),
+          `${backend}: the skipped alias answered the item read`,
+        ).toBeUndefined();
+        expect(
+          file
+            .getMP4FreeformItems()
+            .some((item) => item.name === "ALBUM ARTIST"),
+          `${backend}: the skipped alias stayed in the effective list`,
+        ).toStrictEqual(false);
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the saved atom list`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            aART: "AA3",
+            [freeformLineKey("ALBUM ARTIST")]: null,
+          }),
+        );
       } finally {
         file.dispose();
       }
@@ -4106,6 +4209,42 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { trkn: null },
     },
     {
+      name: "a pair removal then a total write",
+      seed: () => seededAlac([], { trkn: "1/9" }),
+      edit: (file) => {
+        file.removeMP4Item("trkn");
+        file.setProperties({ totalTracks: ["12"] });
+      },
+      delta: { trkn: "0/12" },
+    },
+    {
+      name: "a pair item write then a total clear",
+      seed: () => seededAlac([], { trkn: "1/9" }),
+      edit: (file) => {
+        file.setMP4Item("trkn", "5/10");
+        file.setProperties({ totalTracks: [] });
+      },
+      delta: { trkn: "5/10" },
+    },
+    {
+      name: "a disc removal then a total write",
+      seed: () => seededAlac([], { disk: "2/3" }),
+      edit: (file) => {
+        file.removeMP4Item("disk");
+        file.setProperties({ totalDiscs: ["6"] });
+      },
+      delta: { disk: "0/6" },
+    },
+    {
+      name: "a disc item write then a total clear",
+      seed: () => seededAlac([], { disk: "2/3" }),
+      edit: (file) => {
+        file.setMP4Item("disk", "4/5");
+        file.setProperties({ totalDiscs: [] });
+      },
+      delta: { disk: "4/5" },
+    },
+    {
       name: "an item removal",
       seed: () => seededAlac([["UPC", "111"]]),
       edit: (file) => file.removeMP4Item(atom("UPC")),
@@ -4484,6 +4623,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         ["LABEL", "F", "com.foo"],
         ["UPC", 7, APPLE, 21],
         ["BARCODE", 7, APPLE, 21],
+        ["TITLE", 5, APPLE, 21],
         ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
         ["ALBUM ARTIST", "x"],
         ["MusicBrainz Track Id", "a"],
@@ -4542,14 +4682,28 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         ["LABEL", "F", "com.foo"],
         ["UPC", 7, APPLE, 21],
         ["BARCODE", 7, APPLE, 21],
+        ["TITLE", 5, APPLE, 21],
         ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
         ["ALBUM ARTIST", "x"],
         ["MusicBrainz Track Id", "a"],
       ],
-      { aART: "AA" },
+      { aART: "AA", trkn: "1/9", disk: "2/3" },
     );
+    // The rebuild leg also exercises the pair/total writes the property
+    // alphabet keeps out: a total write drops a pending pair edit and must
+    // carry the folded raw pair, or the rebuild replays only the total.
+    const PAIR_OPS: Array<(file: AudioFile) => void> = [
+      (file) => file.setProperties({ totalTracks: ["12"] }),
+      (file) => file.setProperties({ totalTracks: [] }),
+      (file) => file.removeMP4Item("trkn"),
+      (file) => file.setProperties({ totalDiscs: ["6"] }),
+      (file) => file.setProperties({ totalDiscs: [] }),
+      (file) => file.removeMP4Item("disk"),
+      (file) => file.setMP4Item("disk", "4/5"),
+    ];
     const REBUILD_OPS: Array<(file: AudioFile) => void> = [
       ...OPS,
+      ...PAIR_OPS,
       (file) => file.setProperties(file.properties()),
     ];
     const REBUILD_VIA: Record<(typeof BACKENDS)[number], RebuildVia> = {
@@ -4590,8 +4744,22 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
             backend === "emscripten" && fullMapOrder
               ? plain[backend]
               : plain.wasi;
+          // Pre-existing 6ubi.22 (confirmed on main): Emscripten's full-map
+          // rewrite over the seed's typed standard-field TITLE twin adds a
+          // data-less ©nam. The rebuild replays the written values through
+          // setProperties, so the Emscripten partial leg can carry it; drop
+          // exactly that line, never any other difference.
+          const variant = KNOWN_6UBI_22[
+            "emscripten full-map rewrite writes a data-less ©nam"
+          ]
+            ? "©nam=<no data>"
+            : undefined;
+          const compared =
+            backend === "emscripten" && variant !== undefined
+              ? rebuilt.atoms.filter((line) => line !== variant)
+              : rebuilt.atoms;
           expect(
-            rebuilt.atoms,
+            compared,
             `${backend}: ${REBUILD_VIA[backend]} rebuild vs the plain save for ${JSON.stringify(indices)}`,
           ).toStrictEqual(reference);
         }

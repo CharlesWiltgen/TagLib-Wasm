@@ -7,9 +7,44 @@
  */
 
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
+import { canonicalField, type AtomEditLog } from "./mp4-atom-edits.ts";
+import { renderItemValue } from "./mp4-item-render.ts";
 
 /** The RATING freeform atom the ratings channel writes. */
 export const RATING_ATOM = "----:com.apple.iTunes:RATING";
+
+/** The pair atom and the raw property field it folds into. */
+const PAIR_RAW_FIELDS = [
+  ["trkn", "trackNumber"],
+  ["disk", "discNumber"],
+] as const;
+
+/**
+ * The folded raw pair values a write supersedes, by field (null = removal).
+ *
+ * A property write materializes and then drops a pending `trkn`/`disk` edit,
+ * so only its own total survives in the written-value record; a rebuild then
+ * replays the total against the file's original pair and loses the edit (I1).
+ * Record the folded raw pair instead. A write that names the field itself
+ * already records its own value and is skipped.
+ */
+export function foldedPairWrites(
+  before: AtomEditLog,
+  after: AtomEditLog,
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+): Map<string, readonly string[] | null> {
+  const named = new Set(Object.keys(entries).map(canonicalField));
+  const folded = new Map<string, readonly string[] | null>();
+  for (const [atom, raw] of PAIR_RAW_FIELDS) {
+    const edit = before.get(atom);
+    if (edit === undefined || after.has(atom) || named.has(raw)) continue;
+    folded.set(
+      raw,
+      edit.values.length === 0 ? null : [renderItemValue(atom, edit)],
+    );
+  }
+  return folded;
+}
 
 /** Group raw freeform items by their full `----:mean:name` atom key. */
 export function groupByAtom(

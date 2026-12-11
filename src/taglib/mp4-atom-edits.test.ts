@@ -241,6 +241,34 @@ describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
     expect([...drops.deleted]).toStrictEqual([]);
   });
 
+  it("keeps a typed twin of a standard-atom field under its property write", () => {
+    // TagLib stores TITLE on ©nam, so a `title` write never targets this atom
+    // (C1: it used to delete or rewrite the typed twin on WASI).
+    const TITLE_TWIN = `${FREEFORM}TITLE`;
+    const log = logOf(typedEdit(TITLE_TWIN, 21, [new Uint8Array([5])]));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["title"] },
+      new Map([[TITLE_TWIN, 21]]),
+      { title: ["PT"] },
+    );
+    expect([...drops.replaced]).toStrictEqual([]);
+    expect([...drops.deleted]).toStrictEqual([]);
+  });
+
+  it("replaces a typed freeform-only field under its own property write", () => {
+    const BARCODE = `${FREEFORM}BARCODE`;
+    const log = logOf(typedEdit(BARCODE, 21, [new Uint8Array([7])]));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["barcode"] },
+      new Map([[BARCODE, 21]]),
+      { barcode: ["P"] },
+    );
+    expect([...drops.replaced]).toStrictEqual([BARCODE]);
+    expect([...drops.deleted]).toStrictEqual([]);
+  });
+
   it("uses the file's type for a removal's placeholder type", () => {
     const UPC = `${FREEFORM}UPC`;
     const log = logOf({ key: UPC, type: 0, values: [] });
@@ -877,16 +905,19 @@ describe("overlayBasicTagData: tag() reads the native atoms", () => {
     ).toStrictEqual(["Native"]);
   });
 
-  it("reads no title from a twin-only file (tag() native)", () => {
-    // The properties() side of this asymmetry is taglib-6ubi.22 and is not
-    // asserted; the native read is the contract here.
+  it("keeps a twin-only title until that atom is edited", () => {
+    // No log: the snapshot's property surface is the read source (the
+    // properties() side of the twin asymmetry is taglib-6ubi.22). An
+    // unrelated pending atom must not switch it (I2); a pending ©nam edit or
+    // removal still takes over.
     const data = snapshot({
       freeform: [freeform("TITLE", "Twin")],
       props: { title: ["Twin"] },
     });
-    expect(
-      getBasicTagData(overlayBasicTagData(data, new Map())).title,
-    ).toStrictEqual("");
+    const unrelated = overlayBasicTagData(data, logOf(textEdit("aART", "AA")));
+    expect(getBasicTagData(unrelated).title).toStrictEqual("Twin");
+    const removed = overlayBasicTagData(data, logOf(removal("©nam")));
+    expect(getBasicTagData(removed).title).toStrictEqual("");
   });
 });
 

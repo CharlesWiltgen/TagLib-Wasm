@@ -56,6 +56,9 @@ export function recordWrittenValues(
   cleared: ReadonlySet<string>,
 ): void {
   for (const [key, values] of Object.entries(entries)) {
+    // `_`-prefixed keys are write-time directives (`_mp4ItemNames`), not
+    // fields; the rebuild recomputes them from the changed keys.
+    if (key.startsWith("_")) continue;
     const field = canonicalField(key);
     if (cleared.has(field) || values === undefined || values.length === 0) {
       state.writtenFields.set(field, null);

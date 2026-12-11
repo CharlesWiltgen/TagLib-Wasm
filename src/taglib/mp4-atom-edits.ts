@@ -17,6 +17,7 @@ import {
   atomDerivedField,
   atomFields,
   atomPropertyKey,
+  atomsForField,
   MP4_FREEFORM_PREFIX,
   splitFreeformAtom,
 } from "./mp4-atom-fields.ts";
@@ -132,6 +133,11 @@ export function clearedPropertyFields(
  * literal test as C++'s `freeform_property_written`. Alias resolution is
  * deliberately NOT applied: a `barcode` write names BARCODE, not UPC, so a
  * typed UPC spelling must survive it (taglib-6ubi.19 contract).
+ *
+ * A field TagLib stores on a standard 4CC (`title` -> `©nam`) never targets
+ * this freeform atom: a typed `----:...:TITLE` twin must survive `title`
+ * writes and clears (C1). Only a field whose atom is freeform (`barcode`)
+ * replaces its typed spelling.
  */
 export function writtenKeyForTypedAtom(
   atom: string,
@@ -143,9 +149,17 @@ export function writtenKeyForTypedAtom(
   const names = [parts.name, property].map(asciiUpper);
   for (const [key, values] of Object.entries(outgoing)) {
     if (!names.includes(asciiUpper(toTagLibKey(key)))) continue;
+    if (namedByStandardAtom(key)) continue;
     if ((values ?? []).some((value) => value !== "")) return key;
   }
   return undefined;
+}
+
+/** True when TagLib stores the key's field on a standard 4CC, not a freeform. */
+function namedByStandardAtom(key: string): boolean {
+  return atomsForField(canonicalField(key)).some(
+    (atom) => !atom.startsWith("----:"),
+  );
 }
 
 function typedAtomWritten(

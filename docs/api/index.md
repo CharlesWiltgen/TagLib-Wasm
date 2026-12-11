@@ -1871,8 +1871,10 @@ setMP4Item(key: string, value: string): void
   call changes exactly the atom it names. Calls apply in order: a property
   write drops the pending text atoms it supersedes, and the item/list log is
   applied to the file last, so an item write after a property write wins for
-  that atom in the same save. A typed (non-UTF-8) freeform atom is replaced
-  only by a non-empty item/list write under its own key.
+  that atom in the same save. A typed (non-UTF-8) freeform atom is never
+  removed by a property clear; it is replaced by a non-empty item/list write
+  under its own key, or by a property write TagLib stores on that exact atom
+  (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin survives).
 
 ##### Throws
 
@@ -1922,7 +1924,8 @@ The exact-atom guarantee covers the atoms these calls name; a save still
 applies the existing property-map semantics. The pre-existing property-map
 divergences — a lone twin or spelling variant canonicalizing on a plain save,
 Emscripten's full-map rewrite materializing or normalizing a pending edit in
-another field, `tag()`/`properties()` twin-only reads, and the
+another field (including a data-less `©nam` written over a typed
+`----:…:TITLE` twin), `tag()`/`properties()` twin-only reads, and the
 `TRACKTOTAL`/`DISCTOTAL`/`ITUNESADVISORY` full-map folds — are tracked
 separately (`taglib-6ubi.22`) and are outside this contract.
 
@@ -1979,8 +1982,8 @@ MP4 atoms are unaffected. A single atom cannot mix types; a mixed list throws
 
 The write is an ordered diff: only atoms whose values changed are written, and
 each write names its exact `mean`/`name` atom. Typed atoms take part in the
-list; a property write never removes one, and only a non-empty item/list write
-under its own key replaces it.
+list; a property clear never removes one, and a non-empty item/list write under
+its own key (or a property write TagLib stores on that exact atom) replaces it.
 
 Because the PropertyMap cannot represent binary or typed values, a text-only
 clear such as `clearTags()` removes the UTF-8 freeform items but leaves

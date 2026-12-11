@@ -29,6 +29,7 @@ import {
 import { atomDerivedField, atomFields } from "./mp4-atom-fields.ts";
 import {
   basicTagWriteEntries,
+  foldedPairWrites,
   groupByAtom,
   RATING_ATOM,
   sameGroup,
@@ -237,6 +238,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
   ): void => {
+    let nextLog = atomEdits;
     if (atomEdits.size > 0) {
       const fields = Object.keys(entries);
       const drops = propertyWriteDrops(
@@ -248,15 +250,23 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       if (drops.replaced.size > 0) {
         const next = new Map(atomEdits);
         for (const atom of drops.replaced) next.delete(atom);
-        atomEdits = next;
+        nextLog = next;
       }
     }
+    // A total write drops the pending pair edit; keep the folded raw pair so a
+    // rebuild does not replay the total against the file's original pair (I1).
+    const folded = foldedPairWrites(atomEdits, nextLog, entries);
+    atomEdits = nextLog;
     const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
     for (const [key, values] of Object.entries(entries)) {
+      // `_`-prefixed keys are write-time directives (`_mp4ItemNames`), not
+      // fields; the rebuild recomputes them from the changed keys.
+      if (key.startsWith("_")) continue;
       const field = canonicalField(key);
       const empty = cleared.has(field) || values === undefined;
       writtenFields.set(field, empty ? null : [...values]);
     }
+    for (const [field, values] of folded) writtenFields.set(field, values);
   };
 
   // A property write through the merge. `rtng` uses the same path: the native
