@@ -46,6 +46,8 @@ const MAPPED_RENDERS: ReadonlyArray<readonly [string, string, string]> = [
   ["tves", "-5", "-5"],
   ["cpil", "4294967296", "1"],
   ["tmpo", "\u00a05", "0"],
+  ["tmpo", "\u20035", "5"],
+  ["tmpo", "\uFEFF5", "0"],
   ["purl", "http://example.test", "http://example.test"],
   ["egid", "id-1", "id-1"],
   ["©enc", "Lavf", "Lavf"],
@@ -71,6 +73,8 @@ describe("renderItemValue: unmapped 4CCs keep the int-probe rule", () => {
     ["hdvd", "120.5", "120.5"],
     ["rate", "100", "100"],
     ["stik", "300", "300"],
+    ["hdvd", "\u20035", "\u20035"],
+    ["hdvd", "\uFEFF5", "\uFEFF5"],
   ];
   for (const [atom, value, expected] of UNMAPPED_RENDERS) {
     it(`${atom} "${value}" reads "${expected}"`, () => {
@@ -117,6 +121,12 @@ describe("renderItemValue: freeform atoms", () => {
     expect(
       renderItemValue(UPC, typedEdit(UPC, 0, [encode("bytes")])),
     ).toStrictEqual("");
+  });
+
+  it("preserves a leading byte-order mark", () => {
+    expect(renderItemValue(UPC, textEdit(UPC, "\uFEFFx"))).toStrictEqual(
+      "\uFEFFx",
+    );
   });
 
   it("renders a removal as empty", () => {

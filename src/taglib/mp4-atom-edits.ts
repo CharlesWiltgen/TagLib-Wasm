@@ -97,20 +97,60 @@ export function materializeFields(
   return next;
 }
 
-function clearedFields(
+/** The outgoing property map by canonical field, ignoring absent keys. */
+function outgoingValues(
   outgoing: Readonly<Record<string, readonly string[] | undefined>>,
-  fields: ReadonlySet<string>,
-): Set<string> {
+): Map<string, readonly string[]> {
   const values = new Map<string, readonly string[]>();
   for (const [key, value] of Object.entries(outgoing)) {
     if (value !== undefined) values.set(canonicalField(key), value);
   }
+  return values;
+}
+
+function clearedFields(
+  values: ReadonlyMap<string, readonly string[]>,
+  fields: ReadonlySet<string>,
+  emptyStringIsClear: boolean,
+): Set<string> {
   const cleared = new Set<string>();
   for (const field of fields) {
     const value = values.get(field);
-    if (value === undefined || value.length === 0) cleared.add(field);
+    if (
+      value === undefined ||
+      value.length === 0 ||
+      (emptyStringIsClear && value.every((entry) => entry === ""))
+    ) {
+      cleared.add(field);
+    }
   }
   return cleared;
+}
+
+/** The number/total fields a pair atom owns. */
+const PAIR_FIELDS: Readonly<
+  Record<string, readonly [number: string, total: string]>
+> = {
+  trkn: ["trackNumber", "totalTracks"],
+  disk: ["discNumber", "totalDiscs"],
+};
+
+/**
+ * A pair atom is deleted only when its number field is cleared and the write
+ * gives its total no non-empty value: a total-only clear never deletes it, and
+ * `{trackNumber: [], totalTracks: ["12"]}` still writes `0/12`.
+ */
+function pairDeleted(
+  atom: string,
+  cleared: ReadonlySet<string>,
+  values: ReadonlyMap<string, readonly string[]>,
+): boolean {
+  const pair = PAIR_FIELDS[atom];
+  if (pair === undefined) return false;
+  const [number, total] = pair;
+  if (!cleared.has(number)) return false;
+  const totals = values.get(total);
+  return totals === undefined || !totals.some((entry) => entry !== "");
 }
 
 /** What a property write does to the pending atom edits. */
@@ -130,9 +170,13 @@ export interface PropertyWriteDrops {
  * A field is cleared when it is listed in `write.fields` and `outgoing` holds
  * no value for it or an empty list. `[""]` is a value, not a clear, and a field
  * the write does not list at all is untouched. `outgoing` is required so a
- * forgotten argument cannot silently clear every field.
+ * forgotten argument cannot silently clear every field. A typed setter's clear
+ * is `[]`; it may also be passed as `[""]`, which is a clear only for the
+ * typed setter kind (TagLib's `setTextItem("")` erases the atom).
  *
- * A removal's recorded `type` is a placeholder: the file's type from
+ * A pair atom (`trkn`/`disk`) is deleted only when its number field is cleared
+ * and the write gives its total no non-empty value; a total-only clear keeps
+ * it. A removal's recorded `type` is a placeholder: the file's type from
  * `atomTypes` decides whether it was text, so a text atom removed with type 0
  * still drops. Typed atoms are never dropped.
  */
@@ -143,7 +187,8 @@ export function propertyWriteDrops(
   outgoing: Readonly<Record<string, readonly string[] | undefined>>,
 ): PropertyWriteDrops {
   const fields = new Set(write.fields.map(canonicalField));
-  const cleared = clearedFields(outgoing, fields);
+  const values = outgoingValues(outgoing);
+  const cleared = clearedFields(values, fields, write.kind === "typedSetter");
   const twins = write.kind !== "typedSetter";
   const candidates = new Set([...log.keys(), ...atomTypes.keys()]);
   const replaced = new Set<string>();
@@ -164,9 +209,11 @@ export function propertyWriteDrops(
     if (owned.some((field) => fields.has(field)) || twinCleared) {
       replaced.add(atom);
     }
-    if (owned.some((field) => cleared.has(field)) || twinCleared) {
-      deleted.add(atom);
-    }
+    const ownedDeleted =
+      PAIR_FIELDS[atom] === undefined
+        ? owned.some((field) => cleared.has(field))
+        : pairDeleted(atom, cleared, values);
+    if (ownedDeleted || twinCleared) deleted.add(atom);
   }
   return { replaced, deleted };
 }

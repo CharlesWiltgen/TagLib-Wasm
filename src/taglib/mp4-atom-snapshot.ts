@@ -12,7 +12,7 @@ import { fromTagLibKey } from "../constants/properties.ts";
 import { atomDerivedField, MP4_FREEFORM_PREFIX } from "./mp4-atom-fields.ts";
 import type { AtomEditLog } from "./mp4-atom-edits.ts";
 
-const decode = new TextDecoder();
+const decode = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Decode one atom value as UTF-8 (the log carries raw bytes). */
 export function decodeText(value: Uint8Array): string {
@@ -133,6 +133,7 @@ export function standardAtomExists(
   if (edit !== undefined) return edit.values.length > 0;
   if (snapshotStandardItems(tagData)[atom] !== undefined) return true;
   const slot = storedSlot(tagData, property);
-  if (slot.length === 0) return false;
+  // A cleared slot holds "" (or [""]); it proves nothing.
+  if (slot.every((value) => value === "")) return false;
   return !twinExplains(tagData, log, field, slot);
 }

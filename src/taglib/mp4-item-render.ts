@@ -59,24 +59,35 @@ const HANDLERS: ReadonlyMap<string, Handler> = new Map([
   ["egid", "textImplicit"],
 ]);
 
-const decode = new TextDecoder();
-// wcstol skips ASCII whitespace only; NBSP and friends end the scan.
-const WHOLE_INTEGER = /^[ \t\n\v\f\r]*[+-]?\d+$/;
-const LEADING_INTEGER = /^[ \t\n\v\f\r]*([+-]?\d+)/;
+// ignoreBOM keeps a leading U+FEFF as a character instead of dropping it.
+const decode = new TextDecoder("utf-8", { ignoreBOM: true });
+// `String::toInt` uses wcstol; Emscripten's musl skips its wide whitespace
+// set. The unmapped path's strtol stays ASCII-only, and NBSP is whitespace in
+// neither.
+const LEADING_MAPPED_INTEGER =
+  /^[ \t\n\v\f\r\u0085\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]*([+-]?\d+)/;
+const LEADING_ASCII_INTEGER = /^[ \t\n\v\f\r]*([+-]?\d+)/;
+const WHOLE_ASCII_INTEGER = /^[ \t\n\v\f\r]*[+-]?\d+$/;
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
 
-/**
- * `String::toInt` on wasm32: `wcstol` clamps to the 32-bit `long` range and the
- * cast to int keeps that value. ASCII whitespace only, like wcstol.
- */
-function parseIntLike(text: string): number {
-  const match = LEADING_INTEGER.exec(text);
-  if (match === null) return 0;
-  const value = Number(match[1]);
+/** `wcstol` clamps to the 32-bit `long` range; the cast to int keeps it. */
+function clampLong(value: number): number {
   if (value > INT32_MAX) return INT32_MAX;
   if (value < INT32_MIN) return INT32_MIN;
   return value;
+}
+
+/** `String::toInt`: musl's wide whitespace, then the int32 clamp. */
+function parseIntLike(text: string): number {
+  const match = LEADING_MAPPED_INTEGER.exec(text);
+  return match === null ? 0 : clampLong(Number(match[1]));
+}
+
+/** The unmapped path's `strtol`: ASCII whitespace, then the int32 clamp. */
+function parseUnmappedInt(text: string): number {
+  const match = LEADING_ASCII_INTEGER.exec(text);
+  return match === null ? 0 : clampLong(Number(match[1]));
 }
 
 /** The IntPair property form: the total is omitted when it is zero. */
@@ -109,9 +120,9 @@ function renderUnmapped(atom: string, text: string): string {
   if (
     handler !== undefined &&
     storedAsInt(handler) &&
-    WHOLE_INTEGER.test(text)
+    WHOLE_ASCII_INTEGER.test(text)
   ) {
-    return String(parseIntLike(text));
+    return String(parseUnmappedInt(text));
   }
   return text;
 }

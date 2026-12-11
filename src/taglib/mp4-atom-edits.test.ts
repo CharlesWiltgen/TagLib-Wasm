@@ -326,6 +326,18 @@ describe("propertyWriteDrops: write kinds", () => {
     expect([...drops.deleted]).toStrictEqual(["©nam"]);
   });
 
+  it('a typed setter treats [""] as a clear', () => {
+    const log = logOf(textEdit("©nam", "Pending"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "typedSetter", fields: ["title"] },
+      new Map(),
+      { title: [""] },
+    );
+    expect([...drops.replaced]).toStrictEqual(["©nam"]);
+    expect([...drops.deleted]).toStrictEqual(["©nam"]);
+  });
+
   it("a comment write is the full-map exception", () => {
     const COMMENT = `${FREEFORM}COMMENT`;
     const log = logOf(textEdit(COMMENT, "Twin"));
@@ -338,6 +350,53 @@ describe("propertyWriteDrops: write kinds", () => {
     expect([...drops.replaced]).toStrictEqual([COMMENT]);
     expect([...drops.deleted]).toStrictEqual([COMMENT]);
   });
+});
+
+describe("propertyWriteDrops: pair atoms stay unless the number is cleared", () => {
+  const PAIRS = [
+    ["trkn", "trackNumber", "totalTracks"],
+    ["disk", "discNumber", "totalDiscs"],
+  ] as const;
+
+  for (const [atom, number, total] of PAIRS) {
+    const run = (outgoing: Record<string, readonly string[]>) =>
+      propertyWriteDrops(
+        logOf(textEdit(atom, atom === "trkn" ? "5/10" : "1/2")),
+        { kind: "propertyMap", fields: Object.keys(outgoing) },
+        new Map(),
+        outgoing,
+      );
+
+    it(`${atom}: a total-only clear keeps it`, () => {
+      const drops = run({ [total]: [] });
+      expect([...drops.replaced]).toStrictEqual([atom]);
+      expect([...drops.deleted]).toStrictEqual([]);
+    });
+
+    it(`${atom}: a cleared number with a total keeps it (0/12 fold)`, () => {
+      expect([...run({ [number]: [], [total]: ["12"] }).deleted]).toStrictEqual(
+        [],
+      );
+    });
+
+    it(`${atom}: a written number with a cleared total keeps it`, () => {
+      expect([...run({ [number]: ["5"], [total]: [] }).deleted]).toStrictEqual(
+        [],
+      );
+    });
+
+    it(`${atom}: a number-only clear deletes it`, () => {
+      const drops = run({ [number]: [] });
+      expect([...drops.replaced]).toStrictEqual([atom]);
+      expect([...drops.deleted]).toStrictEqual([atom]);
+    });
+
+    it(`${atom}: clearing both deletes it`, () => {
+      expect([...run({ [number]: [], [total]: [] }).deleted]).toStrictEqual([
+        atom,
+      ]);
+    });
+  }
 });
 
 describe("materializeFields + the facade's total pairing", () => {
@@ -535,6 +594,19 @@ describe("overlayPropertySurface", () => {
       logOf(textEdit(`${FREEFORM}TITLE`, "Edited")),
     );
     expect(getProperties(out)["TITLE"]).toStrictEqual(["Edited"]);
+  });
+
+  it("treats an all-empty property slot as an absent atom", () => {
+    const log = logOf(textEdit(`${FREEFORM}TITLE`, "T"));
+    for (const title of ["", [""]]) {
+      const data = snapshot({ props: { title } });
+      expect(
+        getProperties(overlayPropertySurface(data, log))["TITLE"],
+      ).toStrictEqual(["T"]);
+      expect(
+        getBasicTagData(overlayBasicTagData(data, log)).title,
+      ).toStrictEqual("");
+    }
   });
 
   it("lets an existing atom's empty slot suppress a twin", () => {
