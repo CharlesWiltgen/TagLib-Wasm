@@ -20,6 +20,7 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "sonar-project.properties"
+      - "build/taglib-wasi.wasm"
       - ".github/workflows/**"
   schedule:
     - cron: "0 6 * * 1" # Weekly on Monday at 6am UTC
