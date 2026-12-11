@@ -660,8 +660,14 @@ input.addEventListener("change", async (e) => {
 
 ## Contributing
 
+### Root-cause, not patch-on-patch
+
 **Owner standing directive:** _"Avoid patch-on-patch solutions — you own the
 entire codebase."_ When a defect exposes a wrong boundary or model, fix that
+layer and migrate every caller. Do not layer guards, equality checks, or
+special cases over a broken design; only leave a limitation when the root
+cause is explicitly out of scope and documented.
+
 ### Setup
 
 ```bash
