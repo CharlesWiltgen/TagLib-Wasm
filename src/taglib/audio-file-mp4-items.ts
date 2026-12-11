@@ -20,22 +20,63 @@ function assertMp4(handle: WasmFileHandle, format: FileType): void {
   }
 }
 
+/** MP4 atoms whose item is not a string; the string item API cannot express them. */
+export const REJECTED_MP4_ITEM_ATOMS: ReadonlySet<string> = new Set([
+  "covr",
+  "stem",
+  "chpl",
+]);
+
+/**
+ * Throw unless `key` may cross the string item API. `covr` and `stem` carry
+ * CoverArt/Stem items and `chpl` a chapter table; a string write would destroy
+ * the atom's shape. No log entry can name them (ADR-010 decision 1).
+ */
+export function assertItemKey(key: string, operation: "read" | "write"): void {
+  if (REJECTED_MP4_ITEM_ATOMS.has(key)) {
+    throw new MetadataError(
+      operation,
+      `"${key}" is a complex MP4 atom; use the picture or chapter API`,
+    );
+  }
+}
+
+/** `rtng` is the advisory byte: an integer 0-255, or empty to remove it. */
+function assertAdvisoryValue(value: string): void {
+  if (value !== "" && (!/^\d+$/.test(value) || Number(value) > 255)) {
+    throw new MetadataError(
+      "write",
+      `"rtng" must be an integer 0-255 or empty: got "${value}"`,
+    );
+  }
+}
+
+const emptyToUndefined = (value: string): string | undefined =>
+  value === "" ? undefined : value;
+
 export function getMP4ItemFromHandle(
   handle: WasmFileHandle,
   format: FileType,
   key: string,
 ): string | undefined {
   assertMp4(handle, format);
-  // Symmetric with setMP4Item: standard atoms are read through the property
-  // surface, which renders every item type. The Embind item reader handles
-  // Int/StringList/Bool/Byte but not IntPair, so `trkn`/`disk` read back as
-  // empty (taglib-uj2b).
+  assertItemKey(key, "read");
+  // The advisory byte is read natively, never from a property/freeform slot
+  // (ADR-010 decision 11). It is not in the standard atom table either.
+  if (key === "rtng") return emptyToUndefined(handle.getMP4Item(key));
+
   const wireKey = mp4AtomWireKey(key);
-  const value =
-    wireKey !== undefined
-      ? handle.getProperty(wireKey)
-      : handle.getMP4Item(key);
-  return value === "" ? undefined : value;
+  if (wireKey === undefined) {
+    return emptyToUndefined(handle.getMP4Item(key));
+  }
+  // A standard atom must EXIST before the property surface renders it: a
+  // freeform twin feeds the same property key and would answer for an atom
+  // the file does not have (taglib-6ubi.19). Emscripten exposes the raw item
+  // map; WASI's exact check lands with its atom-edit work.
+  if (handle.hasMP4Item !== undefined && !handle.hasMP4Item(key)) {
+    return undefined;
+  }
+  return emptyToUndefined(handle.getProperty(wireKey));
 }
 
 export function setMP4ItemOnHandle(
@@ -45,20 +86,16 @@ export function setMP4ItemOnHandle(
   value: string,
 ): void {
   assertMp4(handle, format);
+  assertItemKey(key, "write");
   if (new TextEncoder().encode(value).byteLength > 1_048_576) {
     throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
   }
-  // A STANDARD atom's item type is fixed by its NAME, not by how its value
-  // looks: `trkn`/`disk` are int PAIRS and `©nam` is text. Only TagLib's own
-  // item factory knows that mapping, so route standard atoms through the
-  // property surface and let it choose. Guessing from the value string wrote an
-  // Int item for an IntPair atom (silently dropped) and filed a text atom whose
-  // value was all digits as an Int (taglib-uj2b). The dedicated item API stays
-  // for FREEFORM atoms, where the exact name matters and the type is always
-  // text.
-  const wireKey = mp4AtomWireKey(key);
-  if (wireKey !== undefined) {
-    handle.setProperty(wireKey, value);
+  if (key === "rtng") {
+    // The advisory path on both backends: the WASI handle's rtng special case
+    // and the Emscripten wrapper's property override (ADR-010 decision 11).
+    assertAdvisoryValue(value);
+    if (value === "") handle.removeMP4Item(key);
+    else handle.setMP4Item(key, value);
     return;
   }
   // A bare key that is neither a mapped atom nor a 4-character 4CC has no
@@ -69,10 +106,10 @@ export function setMP4ItemOnHandle(
       `"${key}" is not an MP4 4CC atom name or a ----:mean:name freeform key`,
     );
   }
-  // An empty value is the documented clear. Route it through removeMP4Item: on
-  // WASI, setMP4Item alone only mutates the snapshot, so a foreign-mean or
-  // non-UTF8 atom would survive the save — removeMP4Item is the path that
-  // registers the exact-atom removal (taglib-65nm).
+  // Every atom goes to the item API. The C++ primitive picks the item
+  // TagLib's own factory builds for a mapped 4CC and stores it under the
+  // caller's exact key, so a standard atom no longer edits its whole field
+  // (ADR-010 decision 3). An empty value is the documented clear.
   if (value === "") {
     handle.removeMP4Item(key);
     return;
@@ -86,6 +123,11 @@ export function removeMP4ItemFromHandle(
   key: string,
 ): void {
   assertMp4(handle, format);
+  assertItemKey(key, "write");
+  if (key === "rtng") {
+    handle.removeMP4Item(key);
+    return;
+  }
   if (!key.startsWith("----:") && !isMp4FourCC(key)) {
     throw new MetadataError(
       "write",

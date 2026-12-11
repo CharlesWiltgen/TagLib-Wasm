@@ -2,6 +2,7 @@
 #include <emscripten/val.h>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <taglib.h>
 #include <fileref.h>
@@ -63,6 +64,7 @@
 #include "../src/capi/formats/taglib_lame.h"
 #include "../src/capi/taglib_mp4_atoms.h"
 #include "../src/capi/taglib_mp4_freeform.h"
+#include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_id3_duplicate.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
@@ -629,27 +631,44 @@ static std::string mp4_freeform_val_to_bytes(const val& value) {
                        bytes.size());
 }
 
-// The MP4 item type follows the ATOM NAME, not the value: TagLib renders an
-// Int item for a Text handler with no data child, so the atom is silently
-// dropped on save (taglib-wbxy). This probe exposes TagLib's own name ->
-// handler map (a 4-byte name not in the map is Text).
-class ItemTypeProbe : public TagLib::MP4::ItemFactory {
+// Test-only (ADR-010 decision 7): expose TagLib's full atom -> property map so
+// the TypeScript ownership table can be validated against TagLib in both
+// directions. Emits a JSON object; an atom name is four byte codes, so a
+// non-ASCII byte is emitted as \u00XX (Latin-1 semantics) and JSON.parse gives
+// back the same character.
+class MP4PropertyMapProbe : public TagLib::MP4::ItemFactory {
 public:
-    bool storedAsInt(const TagLib::String& name) const {
-        // handlerTypeForName keys on the atom's RAW bytes; TagLib itself
-        // converts with Latin1 (mp4itemfactory.cpp), so ©-names stay four
-        // bytes instead of becoming UTF-8 five-byte sequences.
-        switch (handlerTypeForName(name.data(TagLib::String::Latin1))) {
-        case ItemHandlerType::Bool:
-        case ItemHandlerType::Int:
-        case ItemHandlerType::UInt:
-        case ItemHandlerType::LongLong:
-        case ItemHandlerType::Byte:
-        case ItemHandlerType::Gnre:
-            return true;
-        default:
-            return false;
+    std::string propertyMapJson() const {
+        std::string json = "{";
+        bool first = true;
+        for (const auto& [name, property] : namePropertyMap()) {
+            if (!first) json += ',';
+            first = false;
+            json += jsonString(std::string(name.data(), name.size()));
+            json += ':';
+            json += jsonString(property.to8Bit(true));
         }
+        json += '}';
+        return json;
+    }
+
+private:
+    static std::string jsonString(const std::string& bytes) {
+        std::string out = "\"";
+        for (const unsigned char c : bytes) {
+            if (c == '"' || c == '\\') {
+                out += '\\';
+                out += static_cast<char>(c);
+            } else if (c < 0x20 || c >= 0x7f) {
+                char escaped[7];
+                std::snprintf(escaped, sizeof escaped, "\\u%04x", c);
+                out += escaped;
+            } else {
+                out += static_cast<char>(c);
+            }
+        }
+        out += '"';
+        return out;
     }
 };
 
@@ -1172,38 +1191,19 @@ public:
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
         if (!mp4File || !mp4File->tag()) return;
-        
-        TagLib::MP4::Tag* tag = mp4File->tag();
-        TagLib::String tagKey(key, TagLib::String::UTF8);
 
-        // A freeform atom is text or bytes. An Int item has no representation
-        // in renderFreeForm(), which drops it on save — and dropping it also
-        // deletes any atom the key already held (taglib-u7gl). The API takes a
-        // string, so a numeric-looking value stays text. An empty value is the
-        // documented clear (matching setProperty and the WASI backend), so it
-        // removes the atom instead of storing an empty one.
-        if (key.compare(0, 5, "----:") == 0) {
-            if (value.empty()) {
-                if (tag->contains(tagKey)) tag->removeItem(tagKey);
-            } else {
-                tag->setItem(tagKey, TagLib::MP4::Item(TagLib::String(value, TagLib::String::UTF8)));
-            }
-            return;
+        // One primitive for both item setters (ADR-010 decision 3). An empty
+        // value is the documented clear; a mapped 4CC takes the item its atom
+        // NAME implies, not the item the value's spelling suggests
+        // (taglib-uj2b), and the caller's exact key is what changes.
+        taglib_wasm::MP4AtomEdit edit;
+        edit.key = key;
+        edit.type = static_cast<int>(TagLib::MP4::TypeUTF8);
+        if (!value.empty()) {
+            edit.values.emplace_back(value.data(),
+                                     static_cast<unsigned int>(value.size()));
         }
-
-        // Ask TagLib which representation this atom name takes; the value's
-        // spelling decides nothing. A Text atom keeps "1984" as text, while
-        // Int/UInt/Byte/Bool/Gnre handlers keep the numeric form.
-        static const ItemTypeProbe probe;
-        char* endptr;
-        long intValue = strtol(value.c_str(), &endptr, 10);
-        if (!value.empty() && *endptr == '\0' && probe.storedAsInt(tagKey)) {
-            // It's a valid integer for a numeric atom
-            tag->setItem(tagKey, TagLib::MP4::Item(static_cast<int>(intValue)));
-        } else {
-            // Store as string
-            tag->setItem(tagKey, TagLib::MP4::Item(TagLib::String(value, TagLib::String::UTF8)));
-        }
+        taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
     }
     
     void removeMP4Item(const std::string& key) {
@@ -1211,13 +1211,48 @@ public:
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
         if (!mp4File || !mp4File->tag()) return;
-        
-        TagLib::MP4::Tag* tag = mp4File->tag();
-        TagLib::String tagKey(key, TagLib::String::UTF8);
-        
-        if (tag->contains(tagKey)) {
-            tag->removeItem(tagKey);
+
+        taglib_wasm::MP4AtomEdit edit;
+        edit.key = key;
+        taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+    }
+
+    // Exact atom existence, for a standard `getMP4Item` that must not answer
+    // from a freeform twin feeding the same property slot.
+    bool hasMP4Item(const std::string& key) const {
+        if (!fileRef || !fileRef->file()) return false;
+        auto const* mp4File =
+            dynamic_cast<TagLib::MP4::File*>(fileRef->file());
+        return mp4File && mp4File->tag() &&
+               mp4File->tag()->contains(
+                   TagLib::String(key, TagLib::String::UTF8));
+    }
+
+    // One atom edit from JS (Task 4 replays the log through this). The values
+    // are raw bytes; the wrapper checks the boolean (ADR-010 decision 3).
+    bool applyMP4AtomEdit(const std::string& key, int type, const val& values) {
+        if (!fileRef || !fileRef->file()) return false;
+        auto* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
+        if (!mp4File || !mp4File->tag()) return false;
+
+        taglib_wasm::MP4AtomEdit edit;
+        edit.key = key;
+        edit.type = type;
+        if (values.isArray()) {
+            const int count = values["length"].as<int>();
+            for (int i = 0; i < count; i++) {
+                const std::string bytes = mp4_freeform_val_to_bytes(values[i]);
+                edit.values.emplace_back(
+                    bytes.data(), static_cast<unsigned int>(bytes.size()));
+            }
         }
+        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+    }
+
+    // Test-only: TagLib's full atom -> property map as JSON (Task 2 validates
+    // the TypeScript ownership table against it, both directions).
+    std::string getMP4AtomPropertyMap() const {
+        return MP4PropertyMapProbe().propertyMapJson();
     }
 
     // Typed freeform atoms (taglib-gja): values are raw bytes on the boundary;
@@ -2308,6 +2343,9 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getMP4Item", &FileHandle::getMP4Item)
         .function("setMP4Item", &FileHandle::setMP4Item)
         .function("removeMP4Item", &FileHandle::removeMP4Item)
+        .function("hasMP4Item", &FileHandle::hasMP4Item)
+        .function("applyMP4AtomEdit", &FileHandle::applyMP4AtomEdit)
+        .function("getMP4AtomPropertyMap", &FileHandle::getMP4AtomPropertyMap)
         .function("getMP4FreeformItems", &FileHandle::getMP4FreeformItems)
         .function("setMP4FreeformItems", &FileHandle::setMP4FreeformItems)
         .function("getTag", &FileHandle::getTag)

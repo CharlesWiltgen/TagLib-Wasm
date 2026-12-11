@@ -15,12 +15,15 @@
 #include <mp4item.h>
 #include <mp4itemfactory.h>
 #include <mp4tag.h>
+#include <tbytevectorlist.h>
 #include <tstringlist.h>
 
 #include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "taglib_mp4_freeform.h"
 
 namespace taglib_wasm {
 
@@ -100,6 +103,73 @@ public:
         }
     }
 };
+
+/** One exact-name atom edit: the key, its AtomDataType, and its data values. */
+struct MP4AtomEdit {
+    std::string key;
+    int type = static_cast<int>(TagLib::MP4::TypeUTF8);
+    std::vector<TagLib::ByteVector> values;
+};
+
+/**
+ * Apply one atom edit (ADR-010 decision 3), shared by both item setters and
+ * the WASI replay.
+ *
+ * - no values removes exactly the named atom;
+ * - a `----:` key builds one entry of the typed freeform list;
+ * - a 4CC TagLib maps to a property builds the item TagLib's own factory
+ *   produces for that property and stores it under the caller's exact key, so
+ *   a standard atom never edits its whole field;
+ * - an unmapped 4CC keeps the int-probe rule the item API has always used.
+ *
+ * Returns false, leaving the tag untouched, for a mapped 4CC whose item is
+ * invalid (a Covr/Stem property) or whose edit carries more than one value: a
+ * string API cannot represent those, and silently storing something else is
+ * the defect this primitive prevents. No C++ throw crosses the boundary.
+ */
+inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
+                                const MP4AtomEdit& edit) {
+    if (tag == nullptr) return false;
+    const TagLib::String atom(edit.key, TagLib::String::UTF8);
+    if (edit.values.empty()) {
+        tag->removeItem(atom);
+        return true;
+    }
+    if (is_mp4_freeform_atom(edit.key)) {
+        tag->setItem(atom, make_mp4_freeform_item(edit.type, edit.values));
+        return true;
+    }
+
+    auto const* factory = TagLib::MP4::ItemFactory::instance();
+    const TagLib::String property =
+        factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
+    if (!property.isEmpty()) {
+        if (edit.values.size() != 1) return false;
+        const TagLib::ByteVector& value = edit.values.front();
+        TagLib::StringList values;
+        values.append(TagLib::String(
+            std::string(value.data(), value.size()), TagLib::String::UTF8));
+        const auto parsed = factory->itemFromProperty(property, values);
+        if (!parsed.second.isValid()) return false;
+        tag->setItem(atom, parsed.second);
+        return true;
+    }
+
+    // An unmapped 4CC: the atom name decides Int vs text, never the value's
+    // spelling (taglib-uj2b).
+    static const MP4ItemTypeProbe probe;
+    const std::string text(edit.values.front().data(),
+                           static_cast<size_t>(edit.values.front().size()));
+    char* end = nullptr;
+    const long number = std::strtol(text.c_str(), &end, 10);
+    if (end != nullptr && *end == '\0' && probe.storedAsInt(atom)) {
+        tag->setItem(atom, TagLib::MP4::Item(static_cast<int>(number)));
+    } else {
+        tag->setItem(
+            atom, TagLib::MP4::Item(TagLib::String(text, TagLib::String::UTF8)));
+    }
+    return true;
+}
 
 /** Apply exact-name raw item writes (and empty-value removals) at save.
  *

@@ -108,6 +108,32 @@ inline std::vector<MP4FreeformEntry> collect_mp4_freeform_entries(
     return entries;
 }
 
+/**
+ * Build one freeform item from raw data values: type 1 (UTF-8) as a
+ * StringList, every other type as a ByteVectorList carrying its AtomDataType.
+ * Shared by the list writer and the single-atom edit, so both produce the same
+ * item shape for the same atom.
+ */
+inline TagLib::MP4::Item make_mp4_freeform_item(
+    int type, const std::vector<TagLib::ByteVector>& values) {
+    TagLib::MP4::Item item;
+    if (type == static_cast<int>(TagLib::MP4::TypeUTF8)) {
+        TagLib::StringList list;
+        for (const auto& value : values) {
+            list.append(TagLib::String(
+                std::string(value.data(), value.size()),
+                TagLib::String::UTF8));
+        }
+        item = TagLib::MP4::Item(list);
+    } else {
+        TagLib::ByteVectorList list;
+        for (const auto& value : values) list.append(value);
+        item = TagLib::MP4::Item(list);
+    }
+    item.setAtomDataType(static_cast<TagLib::MP4::AtomDataType>(type));
+    return item;
+}
+
 /** Replace every freeform item with \a entries (empty clears them). */
 inline void apply_mp4_freeform_entries(
     TagLib::File* file, const std::vector<MP4FreeformEntry>& entries) {
@@ -142,28 +168,16 @@ inline void apply_mp4_freeform_entries(
     }
 
     for (const auto& group : groups) {
-        TagLib::MP4::Item item;
-        if (group.type == static_cast<int>(TagLib::MP4::TypeUTF8)) {
-            TagLib::StringList values;
-            for (const auto& value : group.values) {
-                values.append(
-                    TagLib::String(value, TagLib::String::UTF8));
-            }
-            item = TagLib::MP4::Item(values);
-        } else {
-            TagLib::ByteVectorList values;
-            for (const auto& value : group.values) {
-                values.append(TagLib::ByteVector(
-                    value.data(), static_cast<unsigned int>(value.size())));
-            }
-            item = TagLib::MP4::Item(values);
+        std::vector<TagLib::ByteVector> values;
+        values.reserve(group.values.size());
+        for (const auto& value : group.values) {
+            values.emplace_back(value.data(),
+                                static_cast<unsigned int>(value.size()));
         }
-        item.setAtomDataType(
-            static_cast<TagLib::MP4::AtomDataType>(group.type));
         tag->setItem(
             TagLib::String(make_mp4_freeform_atom(group.mean, group.name),
                            TagLib::String::UTF8),
-            item);
+            make_mp4_freeform_item(group.type, values));
     }
 }
 

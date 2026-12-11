@@ -12,10 +12,11 @@ import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import { clearTags } from "../src/simple.ts";
 import type { MP4FreeformItem } from "../src/types.ts";
+import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { MetadataError, UnsupportedFormatError } from "../src/errors.ts";
 import {
   fromRawFreeformItem,
@@ -2088,4 +2089,1063 @@ it("a non-int32 AtomDataType 21 atom stays writable", () => {
   expect(item.type).toStrictEqual("other");
   expect(item.typeCode).toStrictEqual(21);
   expect(toRawFreeformItem(item)).toStrictEqual(raw);
+});
+
+// ---------------------------------------------------------------------------
+// Exact-atom contract (taglib-6ubi.19): setMP4Item, removeMP4Item and
+// setMP4FreeformItems change exactly the atom they name, on both backends.
+// Every expectation below is read from the saved bytes by a reader that shares
+// no code with TagLib or either backend (checked against exiftool when
+// written); neither backend is the reference.
+// ---------------------------------------------------------------------------
+
+describe("exact-atom contract (taglib-6ubi.19)", () => {
+  const APPLE = "com.apple.iTunes";
+
+  /** The full freeform atom key the item API takes: `----:mean:name`. */
+  const atom = (name: string, mean: string = APPLE): string =>
+    `----:${mean}:${name}`;
+
+  /** The `mean:name` prefix freeformAtomsOnDisk reports for that atom. */
+  const freeformLineKey = (name: string, mean: string = APPLE): string =>
+    `${mean}:${name}`;
+
+  const sortAtomLines = (lines: readonly string[]): string[] =>
+    [...lines].sort((a, b) => a.localeCompare(b));
+
+  /**
+   * Every `ilst` atom in an MP4 file, one line per data value, as `key=value`.
+   *
+   * - a standard 4CC is reported by its four byte codes (`©nam=Kiss`);
+   * - `trkn`/`disk` are the raw pair (`5/10`);
+   * - integer/bool data is decimal (`cpil=1`, `tmpo=120`);
+   * - a freeform atom is `mean:name=value`;
+   * - a typed (non-UTF-8) freeform value is marked `#`: int32 type 21 as
+   *   `#7`, every other type as `#<type>:<hex>`.
+   *
+   * Full list, deliberately: a filtered helper cannot fail when an atom it
+   * does not name disappears.
+   */
+  function freeformAtomsOnDisk(bytes: Uint8Array): string[] {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const decode = (start: number, end: number) =>
+      new TextDecoder().decode(bytes.subarray(start, end));
+    const hex = (payload: Uint8Array) =>
+      Array.from(payload, (b) => b.toString(16).padStart(2, "0")).join("");
+    const children = (start: number, end: number) => {
+      const boxes: { type: string; start: number; end: number }[] = [];
+      for (let at = start; at + 8 <= end;) {
+        const size = view.getUint32(at);
+        if (size < 8 || at + size > end) break;
+        boxes.push({
+          // A box type is four byte codes ("©nam"), not UTF-8.
+          type: String.fromCharCode(...bytes.subarray(at + 4, at + 8)),
+          start: at,
+          end: at + size,
+        });
+        at += size;
+      }
+      return boxes;
+    };
+    const child = (
+      parent: { start: number; end: number } | undefined,
+      type: string,
+      headerSize = 8,
+    ) =>
+      parent &&
+      children(parent.start + headerSize, parent.end).find(
+        (box) => box.type === type,
+      );
+    const intValue = (payload: Uint8Array): string | undefined => {
+      const data = new DataView(
+        payload.buffer,
+        payload.byteOffset,
+        payload.byteLength,
+      );
+      if (payload.length === 1) return String(payload[0]);
+      if (payload.length === 2) return String(data.getInt16(0, false));
+      if (payload.length === 4) return String(data.getInt32(0, false));
+      if (payload.length === 8) return String(data.getBigInt64(0, false));
+      return undefined;
+    };
+    const standardValue = (
+      name: string,
+      type: number,
+      payload: Uint8Array,
+    ): string => {
+      if (name === "trkn" || name === "disk") {
+        if (payload.length >= 6) {
+          const number = (payload[2] << 8) | payload[3];
+          const total = (payload[4] << 8) | payload[5];
+          return `${number}/${total}`;
+        }
+      }
+      if (type === 1) return new TextDecoder().decode(payload);
+      if (type === 21) {
+        const value = intValue(payload);
+        if (value !== undefined) return value;
+      }
+      // Non-21 integer widths and implicit data are not written by these cases.
+      return `#${type}:${hex(payload)}`;
+    };
+    const freeformValue = (type: number, payload: Uint8Array): string => {
+      if (type === 1) return new TextDecoder().decode(payload);
+      if (type === 21 && payload.length === 4) {
+        return `#${new DataView(payload.buffer, payload.byteOffset, 4).getInt32(0, false)}`;
+      }
+      return `#${type}:${hex(payload)}`;
+    };
+
+    const moov = children(0, bytes.length).find((box) => box.type === "moov");
+    const meta = child(child(moov, "udta"), "meta");
+    const ilst = child(meta, "ilst", 12);
+    if (!ilst) return [];
+    const atoms: string[] = [];
+    for (const box of children(ilst.start + 8, ilst.end)) {
+      const parts = children(box.start + 8, box.end);
+      if (box.type !== "----") {
+        for (const data of parts.filter((part) => part.type === "data")) {
+          atoms.push(
+            `${box.type}=${standardValue(
+              box.type,
+              view.getUint32(data.start + 8),
+              bytes.subarray(data.start + 16, data.end),
+            )}`,
+          );
+        }
+        continue;
+      }
+      const mean = parts.find((part) => part.type === "mean");
+      const name = parts.find((part) => part.type === "name");
+      if (!mean || !name) continue;
+      const label = `${decode(mean.start + 12, mean.end)}:${decode(name.start + 12, name.end)}`;
+      for (const data of parts.filter((part) => part.type === "data")) {
+        atoms.push(
+          `${label}=${freeformValue(
+            view.getUint32(data.start + 8),
+            bytes.subarray(data.start + 16, data.end),
+          )}`,
+        );
+      }
+    }
+    return atoms.sort((a, b) => a.localeCompare(b));
+  }
+
+  /**
+   * The atoms the unseeded M4A fixture carries. Hard-coded so a fixture change
+   * fails here loudly instead of silently moving every expectation below; the
+   * first `seeded()` call also asserts it against the fixture bytes.
+   */
+  const FIXTURE_ATOMS = sortAtomLines([
+    "©alb=Kiss (Single)",
+    "©ART=Prince",
+    "©cmt=Test snippet",
+    "©day=1986",
+    "©gen=Pop",
+    "©nam=Kiss",
+    "©too=Lavf62.3.100",
+    "trkn=1/0",
+  ]);
+
+  /** The camelCase property that writes each standard atom these cases seed. */
+  const STANDARD_ATOM_PROPERTY: Readonly<Record<string, string>> = {
+    aART: "albumArtist",
+    trkn: "trackNumber",
+    disk: "discNumber",
+    "©nam": "title",
+    "©ART": "artist",
+    "©alb": "album",
+    "©gen": "genre",
+    "©day": "date",
+    "©cmt": "comment",
+    "©lyr": "lyrics",
+    cprt: "copyright",
+    cpil: "compilation",
+    tmpo: "bpm",
+  };
+
+  /** A freeform seed: name, value, optional mean, optional AtomDataType. */
+  type FreeformSeed = readonly [
+    name: string,
+    value: string | number,
+    mean?: string,
+    type?: number,
+  ];
+
+  /** One full atom-list line change: a value sets/replaces, null removes. */
+  type AtomDelta = Readonly<Record<string, string | null>>;
+
+  /** The disk line a freeform seed produces. */
+  function seedLine(value: string | number, type?: number): string {
+    if (type === undefined || type === 1) return String(value);
+    if (type === 21) return `#${Number(value)}`;
+    throw new Error(`Freeform seed type ${type} is not supported`);
+  }
+
+  function seedItems(atoms: readonly FreeformSeed[]): MP4FreeformItem[] {
+    return atoms.map(([name, value, mean, type]) =>
+      type === undefined || type === 1
+        ? {
+            mean: mean ?? APPLE,
+            name,
+            type: "utf8" as const,
+            value: String(value),
+          }
+        : {
+            mean: mean ?? APPLE,
+            name,
+            type: "integer" as const,
+            value: Number(value),
+          },
+    );
+  }
+
+  /** Replace (or append) one full atom-list line. */
+  function setAtomLine(
+    atoms: readonly string[],
+    name: string,
+    value: string | null,
+  ): string[] {
+    const next = atoms.filter((line) => !line.startsWith(`${name}=`));
+    if (value !== null) next.push(`${name}=${value}`);
+    return next;
+  }
+
+  /** The seeded full list with exact full-line changes applied. */
+  function withDelta(atoms: readonly string[], delta: AtomDelta): string[] {
+    let next = [...atoms];
+    for (const [name, value] of Object.entries(delta)) {
+      next = setAtomLine(next, name, value);
+    }
+    return sortAtomLines(next);
+  }
+
+  /**
+   * An M4A seeded byte-exactly with these freeform atoms and standard atoms.
+   * Standards are seeded through `setProperties` (not the item API under test),
+   * then `removals` clears the standard atoms a case needs absent (a twin-only
+   * file), then the freeform list is written last so a standard seed cannot
+   * canonicalize the twins away.
+   */
+  async function seeded(
+    atoms: readonly FreeformSeed[],
+    standards: Readonly<Record<string, string>> = {},
+    removals: readonly string[] = [],
+  ): Promise<{ bytes: Uint8Array; atoms: string[] }> {
+    let expected = [...FIXTURE_ATOMS];
+    for (const name of removals) expected = setAtomLine(expected, name, null);
+    for (const [name, value] of Object.entries(standards)) {
+      expected = setAtomLine(expected, name, value);
+    }
+    for (const [name, value, mean, type] of atoms) {
+      expected = setAtomLine(
+        expected,
+        freeformLineKey(name, mean),
+        seedLine(value, type),
+      );
+    }
+    expected = sortAtomLines(expected);
+
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const fixture = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+    expect(
+      freeformAtomsOnDisk(fixture),
+      "fixture baseline changed; update FIXTURE_ATOMS deliberately",
+    ).toStrictEqual(FIXTURE_ATOMS);
+
+    const file = await tl.open(fixture);
+    try {
+      const update: Record<string, string[]> = {};
+      for (const name of removals) {
+        const property = STANDARD_ATOM_PROPERTY[name];
+        if (property === undefined) throw new Error(`No property for ${name}`);
+        update[property] = [];
+        if (name === "trkn") update.totalTracks = [];
+        if (name === "disk") update.totalDiscs = [];
+      }
+      for (const [name, value] of Object.entries(standards)) {
+        const property = STANDARD_ATOM_PROPERTY[name];
+        if (property === undefined) throw new Error(`No property for ${name}`);
+        update[property] = [value];
+      }
+      if (Object.keys(update).length > 0) file.setProperties(update);
+      if (atoms.length > 0) file.setMP4FreeformItems(seedItems(atoms));
+      expect(file.save(), "seed save").toStrictEqual(true);
+      const bytes = file.getFileBuffer();
+      expect(freeformAtomsOnDisk(bytes), "seed").toStrictEqual(expected);
+      return { bytes, atoms: expected };
+    } finally {
+      file.dispose();
+    }
+  }
+
+  interface ContractCase {
+    name: string;
+    freeform?: readonly FreeformSeed[];
+    standards?: Readonly<Record<string, string>>;
+    removals?: readonly string[];
+    edit: (file: AudioFile) => void;
+    /** Exact full-list changes from the seeded list. */
+    delta: AtomDelta;
+  }
+
+  const CASES: ContractCase[] = [
+    {
+      name: "setMP4Item writes an alias-named atom under its own name",
+      freeform: [["UPC", "111"]],
+      edit: (file) => file.setMP4Item(atom("UPC"), "333"),
+      delta: { [freeformLineKey("UPC")]: "333" },
+    },
+    {
+      name: "setMP4Item leaves a sibling spelling of the same field alone",
+      freeform: [
+        ["BARCODE", "111"],
+        ["UPC", "111"],
+      ],
+      edit: (file) => file.setMP4Item(atom("UPC"), "222"),
+      delta: { [freeformLineKey("UPC")]: "222" },
+    },
+    {
+      name: "removeMP4Item removes only the named atom",
+      freeform: [
+        ["BARCODE", "111"],
+        ["UPC", "111"],
+      ],
+      edit: (file) => file.removeMP4Item(atom("BARCODE")),
+      delta: { [freeformLineKey("BARCODE")]: null },
+    },
+    {
+      name: "re-sending getMP4FreeformItems() changes nothing",
+      freeform: [
+        ["UPC", "111"],
+        ["EAN", "222"],
+      ],
+      edit: (file) => file.setMP4FreeformItems(file.getMP4FreeformItems()),
+      delta: {},
+    },
+    {
+      name: "a foreign-namespace atom never touches Apple atoms",
+      freeform: [
+        ["LABEL", "L"],
+        ["ORGANIZATION", "O"],
+        ["LABEL", "F", "com.foo"],
+      ],
+      edit: (file) => file.setMP4Item(atom("LABEL", "com.foo"), "F2"),
+      delta: { [freeformLineKey("LABEL", "com.foo")]: "F2" },
+    },
+    {
+      name: "a same-value setMP4Item leaves the other spellings alone",
+      freeform: [
+        ["UPC", "111"],
+        ["EAN", "222"],
+      ],
+      edit: (file) => file.setMP4Item(atom("UPC"), "111"),
+      delta: {},
+    },
+    {
+      name: "setMP4Item of a standard atom keeps an alias-named freeform sibling",
+      freeform: [["ALBUM ARTIST", "FF"]],
+      edit: (file) => file.setMP4Item("aART", "NEW"),
+      delta: { aART: "NEW" },
+    },
+    {
+      name: "removeMP4Item of a standard atom keeps an alias-named freeform sibling",
+      freeform: [["ALBUM ARTIST", "FF"]],
+      standards: { aART: "AA" },
+      edit: (file) => file.removeMP4Item("aART"),
+      delta: { aART: null },
+    },
+    {
+      name: "a freeform item write leaves a standard atom's freeform twin alone",
+      freeform: [["TITLE", "FFTITLE"]],
+      edit: (file) => file.setMP4Item(atom("OTHER"), "o"),
+      delta: { [freeformLineKey("OTHER")]: "o" },
+    },
+    {
+      name: "an item write after a property write to the same field keeps both atoms",
+      freeform: [["BARCODE", "111"]],
+      edit: (file) => {
+        file.setProperties({ barcode: ["P"] });
+        file.setMP4Item(atom("UPC"), "I");
+      },
+      delta: {
+        [freeformLineKey("BARCODE")]: "P",
+        [freeformLineKey("UPC")]: "I",
+      },
+    },
+    {
+      name: "setMP4Item of the canonical atom keeps an alias-named sibling",
+      freeform: [["UPC", "111"]],
+      edit: (file) => file.setMP4Item(atom("BARCODE"), "111"),
+      delta: {
+        [freeformLineKey("UPC")]: "111",
+        [freeformLineKey("BARCODE")]: "111",
+      },
+    },
+    {
+      name: "a property write after an item write to the same field wins",
+      freeform: [["BARCODE", "111"]],
+      edit: (file) => {
+        file.setMP4Item(atom("UPC"), "I");
+        file.setProperties({ barcode: ["P"] });
+      },
+      delta: {
+        [freeformLineKey("BARCODE")]: "P",
+        [freeformLineKey("UPC")]: null,
+      },
+    },
+    {
+      name: "an alias item write after a property clear lands on its own atom",
+      freeform: [["BARCODE", "111"]],
+      edit: (file) => {
+        file.setProperties({ barcode: [] });
+        file.setMP4Item(atom("UPC"), "u");
+      },
+      delta: {
+        [freeformLineKey("BARCODE")]: null,
+        [freeformLineKey("UPC")]: "u",
+      },
+    },
+    {
+      name: "an Acoustid property write then its exact atom item write",
+      edit: (file) => {
+        file.setProperties({ acoustidId: ["old"] });
+        file.setMP4Item(atom("Acoustid Id"), "new");
+      },
+      delta: { [freeformLineKey("Acoustid Id")]: "new" },
+    },
+    {
+      name: "a foreign atom key longer than 64 bytes is kept whole",
+      edit: (file) => file.setMP4Item(atom("L".repeat(70)), "long"),
+      delta: { [freeformLineKey("L".repeat(70))]: "long" },
+    },
+    {
+      name: "a foreign atom set then removed is gone",
+      edit: (file) => {
+        file.setMP4Item(atom("TMP_FOREIGN", "org.example"), "x");
+        file.removeMP4Item(atom("TMP_FOREIGN", "org.example"));
+      },
+      delta: {},
+    },
+    {
+      name: "a list write after an item write replaces the freeform set",
+      freeform: [["UPC", "111"]],
+      edit: (file) => {
+        file.setMP4Item(atom("UPC"), "I");
+        file.setMP4FreeformItems(
+          seedItems([
+            ["UPC", "I"],
+            ["EAN", "2"],
+          ]),
+        );
+      },
+      delta: {
+        [freeformLineKey("UPC")]: "I",
+        [freeformLineKey("EAN")]: "2",
+      },
+    },
+    {
+      name: "a list write after a property write replaces the freeform set",
+      freeform: [["BARCODE", "111"]],
+      edit: (file) => {
+        file.setProperties({ barcode: ["P"] });
+        file.setMP4FreeformItems(seedItems([["EAN", "222"]]));
+      },
+      delta: {
+        [freeformLineKey("BARCODE")]: null,
+        [freeformLineKey("EAN")]: "222",
+      },
+    },
+    {
+      name: "a non-empty title property write keeps the freeform TITLE twin",
+      freeform: [["TITLE", "FFTITLE"]],
+      edit: (file) => file.setProperties({ title: ["T"] }),
+      delta: { "©nam": "T" },
+    },
+    {
+      name: "a title property clear deletes the freeform TITLE twin",
+      freeform: [["TITLE", "FFTITLE"]],
+      edit: (file) => file.setProperties({ title: [] }),
+      delta: { "©nam": null, [freeformLineKey("TITLE")]: null },
+    },
+    {
+      name: "a trackNumber property write keeps the TRACKNUMBER twin",
+      freeform: [["TRACKNUMBER", "tw"]],
+      standards: { trkn: "1/10" },
+      edit: (file) => file.setProperties({ trackNumber: ["7"] }),
+      delta: { trkn: "7/0" },
+    },
+    {
+      name: "an artist property write keeps the ARTIST twin",
+      freeform: [["ARTIST", "tw"]],
+      edit: (file) => file.setProperties({ artist: ["A"] }),
+      delta: { "©ART": "A" },
+    },
+    {
+      name: "a MUSICBRAINZ_TRACKID separator variant is a different atom",
+      freeform: [["MUSICBRAINZ_TRACKID", "old"]],
+      edit: (file) => file.setMP4Item(atom("MusicBrainz Track Id"), "new"),
+      delta: { [freeformLineKey("MusicBrainz Track Id")]: "new" },
+    },
+    {
+      name: "a pair then a total write keeps the numerator",
+      edit: (file) => {
+        file.setMP4Item("trkn", "5/10");
+        file.setProperties({ totalTracks: ["12"] });
+      },
+      delta: { trkn: "5/12" },
+    },
+    {
+      name: "a pair removal then a total write stores 0/total",
+      edit: (file) => {
+        file.removeMP4Item("trkn");
+        file.setProperties({ totalTracks: ["12"] });
+      },
+      delta: { trkn: "0/12" },
+    },
+    {
+      name: "a pair then a number-only property write drops the total",
+      edit: (file) => {
+        file.setMP4Item("trkn", "5/10");
+        file.setProperties({ trackNumber: ["7"] });
+      },
+      delta: { trkn: "7/0" },
+    },
+    {
+      name: "an integer UPC atom survives its field's property write",
+      freeform: [["UPC", 7, APPLE, 21]],
+      edit: (file) => file.setProperties({ barcode: ["P"] }),
+      delta: {
+        [freeformLineKey("UPC")]: "#7",
+        [freeformLineKey("BARCODE")]: "P",
+      },
+    },
+    {
+      name: "a typed BARCODE atom survives a barcode clear",
+      freeform: [["BARCODE", 7, APPLE, 21]],
+      edit: (file) => file.setProperties({ barcode: [] }),
+      delta: { [freeformLineKey("BARCODE")]: "#7" },
+    },
+    {
+      name: "a typed TITLE atom survives a title clear",
+      freeform: [["TITLE", 7, APPLE, 21]],
+      edit: (file) => file.setProperties({ title: [] }),
+      delta: { "©nam": null, [freeformLineKey("TITLE")]: "#7" },
+    },
+    {
+      name: "a typed title clear keeps the freeform TITLE twin",
+      freeform: [["TITLE", "tw"]],
+      edit: (file) => file.tag().setTitle(""),
+      delta: { "©nam": null },
+    },
+    {
+      name: "a typed track clear keeps the TRACKNUMBER twin",
+      freeform: [["TRACKNUMBER", "tw"]],
+      edit: (file) => file.tag().setTrack(0),
+      delta: { trkn: null },
+    },
+    {
+      name: "a typed year clear keeps the DATE twin",
+      freeform: [["DATE", "tw"]],
+      edit: (file) => file.tag().setYear(0),
+      delta: { "©day": null },
+    },
+    {
+      name: "a typed comment clear uses the full-map clear",
+      freeform: [["COMMENT", "tw"]],
+      edit: (file) => file.tag().setComment(""),
+      delta: {
+        "©cmt": null,
+        [freeformLineKey("COMMENT")]: null,
+      },
+    },
+    {
+      name: "an item write of the cprt atom",
+      edit: (file) => file.setMP4Item("cprt", "©2020 Example"),
+      delta: { cprt: "©2020 Example" },
+    },
+    {
+      name: "an item write of the lyrics atom",
+      edit: (file) => file.setMP4Item("©lyr", "NEW"),
+      delta: { "©lyr": "NEW" },
+    },
+    {
+      name: "a full properties() rewrite canonicalizes a lone alias atom",
+      freeform: [["UPC", "222"]],
+      edit: (file) => {
+        file.setMP4Item(atom("UPC"), "I");
+        file.setProperties(file.properties());
+      },
+      delta: {
+        [freeformLineKey("UPC")]: null,
+        [freeformLineKey("BARCODE")]: "I",
+      },
+    },
+    {
+      name: "a full properties() rewrite keeps the canonical atom's value",
+      freeform: [
+        ["BARCODE", "111"],
+        ["UPC", "222"],
+      ],
+      edit: (file) => {
+        file.setMP4Item(atom("UPC"), "I");
+        file.setProperties(file.properties());
+      },
+      delta: { [freeformLineKey("UPC")]: null },
+    },
+  ];
+
+  /**
+   * Pre-existing property-map divergences (`taglib-6ubi.22`), out of the item
+   * API's scope: the WASI on-disk result is not asserted. Emscripten still
+   * asserts the live reference. Names are case names, not test titles.
+   */
+  const KNOWN_6UBI_22: Readonly<Record<string, true>> = {
+    "a typed title clear keeps the freeform TITLE twin": true,
+  };
+
+  for (const backend of BACKENDS) {
+    for (const contractCase of CASES) {
+      const {
+        name,
+        freeform = [],
+        standards = {},
+        removals = [],
+        edit,
+        delta,
+      } = contractCase;
+      if (backend === "wasi" && KNOWN_6UBI_22[name] === true) {
+        it.skip(`[wasi] exact-atom contract: ${name} (taglib-6ubi.22)`, () => {
+          // Out of scope: the WASI on-disk twin is a property-map divergence.
+        });
+        continue;
+      }
+      it(`[${backend}] exact-atom contract: ${name}`, async () => {
+        const seed = await seeded(freeform, standards, removals);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          edit(file);
+          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}: the saved atom list`,
+          ).toStrictEqual(withDelta(seed.atoms, delta));
+        } finally {
+          file.dispose();
+        }
+      });
+    }
+  }
+
+  /** A fixture opened fresh on `backend`, for the standalone cases below. */
+  async function openFixture(
+    backend: (typeof BACKENDS)[number],
+  ): Promise<AudioFile> {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    return tl.open(new Uint8Array(await readFile(FIXTURE_PATH.m4a)));
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: an item edit and removal survive two saves`, async () => {
+      const file = await openFixture(backend);
+      let edited: Uint8Array;
+      try {
+        file.setMP4Item(atom("UPC"), "1");
+        expect(file.save(), `${backend}: first save`).toStrictEqual(true);
+        expect(file.save(), `${backend}: second save`).toStrictEqual(true);
+        edited = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const reopened = await tl.open(edited);
+      let removed: Uint8Array;
+      try {
+        expect(
+          reopened.getMP4Item(atom("UPC")),
+          `${backend}: the second save lost the item`,
+        ).toStrictEqual("1");
+        reopened.removeMP4Item(atom("UPC"));
+        reopened.save();
+        reopened.save();
+        removed = reopened.getFileBuffer();
+      } finally {
+        reopened.dispose();
+      }
+
+      const cleared = await tl.open(removed);
+      try {
+        expect(
+          cleared.getMP4Item(atom("UPC")),
+          `${backend}: the removal did not survive a second save`,
+        ).toBeUndefined();
+      } finally {
+        cleared.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: tag().setTrack preserves the pair denominator`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4Item("trkn", "5/10");
+        file.tag().setTrack(7);
+        expect(
+          file.getMP4Item("trkn"),
+          `${backend}: the typed setter lost the total`,
+        ).toStrictEqual("7/10");
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the saved pair`,
+        ).toContain("trkn=7/10");
+      } finally {
+        file.dispose();
+      }
+
+      const other = await openFixture(backend);
+      try {
+        other.setMP4Item("trkn", "5/10");
+        other.setProperties({ trackNumber: ["7"] });
+        expect(
+          other.getMP4Item("trkn"),
+          `${backend}: a raw pair with a zero total renders bare`,
+        ).toStrictEqual("7");
+        other.save();
+        expect(
+          freeformAtomsOnDisk(other.getFileBuffer()),
+          `${backend}: a number-only property write keeps the total`,
+        ).toContain("trkn=7/0");
+      } finally {
+        other.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: typed standard atoms through setMP4Item`, async () => {
+      const file = await openFixture(backend);
+      let bytes: Uint8Array;
+      try {
+        file.setMP4Item("trkn", "5/12");
+        file.setMP4Item("cpil", "1");
+        file.setMP4Item("tmpo", "120");
+        file.save();
+        bytes = file.getFileBuffer();
+        expect(
+          freeformAtomsOnDisk(bytes),
+          `${backend}: the saved typed atoms`,
+        ).toStrictEqual(
+          withDelta(FIXTURE_ATOMS, {
+            trkn: "5/12",
+            cpil: "1",
+            tmpo: "120",
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const reopened = await tl.open(bytes);
+      try {
+        expect(reopened.getMP4Item("trkn")).toStrictEqual("5/12");
+        expect(reopened.getMP4Item("cpil")).toStrictEqual("1");
+        expect(reopened.getMP4Item("tmpo")).toStrictEqual("120");
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: pending item edits read normalized before save`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4Item("tmpo", "120.5");
+        expect(file.getMP4Item("tmpo"), "BPM normalized").toStrictEqual("120");
+        file.setMP4Item("trkn", "07/09");
+        expect(file.getMP4Item("trkn"), "pair normalized").toStrictEqual("7/9");
+        file.setMP4Item("disk", "5/0");
+        expect(file.getMP4Item("disk"), "zero total dropped").toStrictEqual(
+          "5",
+        );
+        file.setMP4Item("cpil", "true");
+        expect(file.getMP4Item("cpil"), "bool normalized").toStrictEqual("0");
+        file.setMP4Item("©nam", "Pending Title");
+        expect(file.tag().title, "the typed title").toStrictEqual(
+          "Pending Title",
+        );
+        file.setMP4Item("trkn", "5/10");
+        expect(file.tag().track, "the typed track").toStrictEqual(5);
+        file.removeMP4Item("©nam");
+        expect(file.tag().title, "a pending removal").toStrictEqual("");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a property write deletes text twins but not typed atoms`, async () => {
+      const seed = await seeded([
+        ["TITLE", "tw"],
+        ["UPC", 7, APPLE, 21],
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ title: [] });
+        const items = file.getMP4FreeformItems();
+        expect(
+          items.some((item) => item.name === "TITLE"),
+          `${backend}: the cleared text twin is still in the list`,
+        ).toStrictEqual(false);
+        expect(
+          items
+            .filter((item) => item.name === "UPC")
+            .map((item) => ({ type: item.type, value: item.value })),
+          `${backend}: the typed atom was hidden`,
+        ).toStrictEqual([{ type: "integer", value: 7 }]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: tag() setters apply after item edits`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4Item("©nam", "Item Title");
+        file.tag().setTitle("Tag Title");
+        file.setMP4Item("trkn", "5/10");
+        file.tag().setTrack(7);
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the typed setters did not land last`,
+        ).toStrictEqual(
+          withDelta(FIXTURE_ATOMS, {
+            "©nam": "Tag Title",
+            trkn: "7/10",
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: rtng is the native advisory byte`, async () => {
+      const file = await openFixture(backend);
+      let bytes: Uint8Array;
+      try {
+        file.setMP4Item("rtng", "2");
+        expect(file.getMP4Item("rtng"), "the live byte").toStrictEqual("2");
+        expect(
+          file.getProperty("ITUNESADVISORY"),
+          "the property surface mirror",
+        ).toStrictEqual(["2"]);
+        file.save();
+        bytes = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const reopened = await tl.open(bytes);
+      let cleared: Uint8Array;
+      try {
+        expect(reopened.getMP4Item("rtng")).toStrictEqual("2");
+        expect(reopened.getProperty("ITUNESADVISORY")).toStrictEqual(["2"]);
+        reopened.removeMP4Item("rtng");
+        reopened.save();
+        cleared = reopened.getFileBuffer();
+      } finally {
+        reopened.dispose();
+      }
+
+      const gone = await tl.open(cleared);
+      try {
+        expect(gone.getMP4Item("rtng")).toBeUndefined();
+        expect(gone.getProperty("ITUNESADVISORY")).toBeUndefined();
+      } finally {
+        gone.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: an rtng write drops a freeform ITUNESADVISORY`, async () => {
+      const seed = await seeded([["ITUNESADVISORY", "2"]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item("rtng", "1");
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the advisory left the freeform atom behind`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            rtng: "1",
+            [freeformLineKey("ITUNESADVISORY")]: null,
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: getMP4Item("rtng") reads the native byte`, async () => {
+      const seed = await seeded([["ITUNESADVISORY", "2"]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        expect(
+          file.getMP4Item("rtng"),
+          `${backend}: a freeform property slot answered for rtng`,
+        ).toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: getLyrics sees a ©lyr item edit`, async () => {
+      const file = await openFixture(backend);
+      let bytes: Uint8Array;
+      try {
+        file.setMP4Item("©lyr", "NEW");
+        expect(
+          file.getLyrics().map((lyric) => lyric.text),
+          `${backend}: the pending lyric`,
+        ).toStrictEqual(["NEW"]);
+        file.setLyrics(file.getLyrics());
+        file.save();
+        bytes = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const reopened = await tl.open(bytes);
+      try {
+        expect(
+          reopened.getLyrics().map((lyric) => lyric.text),
+          `${backend}: the written-back lyric`,
+        ).toStrictEqual(["NEW"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: setRating mirrors the RATING atom`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setRating(1 / 3);
+        expect(
+          file.getMP4FreeformItems().find((item) => item.name === "RATING")
+            ?.value,
+          `${backend}: the %.6g rating atom`,
+        ).toStrictEqual("0.333333");
+        expect(
+          file.getRatings()[0]?.rating,
+          `${backend}: getRatings sees the atom`,
+        ).toStrictEqual(0.333333);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a RATING item write drives getRatings`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4Item("----:com.apple.iTunes:RATING", "0.5");
+        expect(
+          file.getRatings()[0]?.rating,
+          `${backend}: setMP4Item did not update getRatings`,
+        ).toStrictEqual(0.5);
+        file.removeMP4Item("----:com.apple.iTunes:RATING");
+        expect(
+          file.getRatings(),
+          `${backend}: removeMP4Item did not clear getRatings`,
+        ).toStrictEqual([]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a freeform list write drives getRatings`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4FreeformItems([
+          {
+            mean: APPLE,
+            name: "RATING",
+            type: "utf8" as const,
+            value: "0.5",
+          },
+        ]);
+        expect(
+          file.getRatings()[0]?.rating,
+          `${backend}: a list write did not update getRatings`,
+        ).toStrictEqual(0.5);
+        file.setMP4FreeformItems([]);
+        expect(
+          file.getRatings(),
+          `${backend}: a list removal did not clear getRatings`,
+        ).toStrictEqual([]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a present standard atom still reads`, async () => {
+      const file = await openFixture(backend);
+      try {
+        expect(file.getMP4Item("©nam")).toStrictEqual("Kiss");
+        expect(file.getMP4Item("trkn")).toStrictEqual("1");
+        expect(file.getMP4Item("©gen")).toStrictEqual("Pop");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: standard reads require the exact atom`, async () => {
+      const seed = await seeded(
+        [
+          ["TITLE", "FFTITLE"],
+          ["TRACKNUMBER", "FFTRACK"],
+        ],
+        {},
+        ["©nam", "trkn"],
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        expect(
+          file.getMP4Item("©nam"),
+          `${backend}: a twin fed the standard atom read`,
+        ).toBeUndefined();
+        expect(
+          file.getMP4Item("trkn"),
+          `${backend}: a TRACKNUMBER twin fed the pair read`,
+        ).toBeUndefined();
+        expect(file.getMP4Item(atom("TITLE"))).toStrictEqual("FFTITLE");
+        expect(file.getMP4Item(atom("TRACKNUMBER"))).toStrictEqual("FFTRACK");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: complex atom keys are rejected`, async () => {
+      const file = await openFixture(backend);
+      try {
+        for (const key of ["covr", "stem", "chpl"]) {
+          expect(() => file.setMP4Item(key, "x"), `set ${key}`).toThrow(
+            MetadataError,
+          );
+          expect(() => file.getMP4Item(key), `get ${key}`).toThrow(
+            MetadataError,
+          );
+          expect(() => file.removeMP4Item(key), `remove ${key}`).toThrow(
+            MetadataError,
+          );
+        }
+      } finally {
+        file.dispose();
+      }
+    });
+  }
 });

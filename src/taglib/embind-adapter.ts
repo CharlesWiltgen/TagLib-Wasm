@@ -72,6 +72,9 @@ export interface EmbindFileHandle {
   saveWithId3Options?(version: number, mode: number): boolean;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
+  getMP4Item(key: string): string;
+  setMP4Item(key: string, value: string): void;
+  removeMP4Item(key: string): void;
   getMP4FreeformItems(): RawMP4FreeformItem[];
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void;
   [key: string]: unknown;
@@ -171,6 +174,15 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
   const dirtyChannels = new Set<string>();
 
+  // A property write through the merge. `rtng` uses the same path: the native
+  // advisory byte is reached through ITUNESADVISORY so C++'s
+  // normalize_advisory_write runs (an Int item under `rtng` is not the Byte).
+  const writeProperty = (key: string, value: string): void => {
+    mergeProperties(raw as unknown as RawPropertyMapHandle, {
+      [key]: value === "" ? [] : [value],
+    });
+  };
+
   const overrides: Record<string, unknown> = {
     setProperties(update: Record<string, string[]>): void {
       mergeProperties(raw as unknown as RawPropertyMapHandle, update);
@@ -178,9 +190,21 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     // Through the merge too: Embind's C++ setProperty only adds the key, so an
     // alias spelling of the same field survived beside the new value.
     setProperty(key: string, value: string): void {
-      mergeProperties(raw as unknown as RawPropertyMapHandle, {
-        [key]: value === "" ? [] : [value],
-      });
+      writeProperty(key, value);
+    },
+    setMP4Item(key: string, value: string): void {
+      if (key === "rtng") {
+        writeProperty("ITUNESADVISORY", value);
+        return;
+      }
+      raw.setMP4Item(key, value);
+    },
+    removeMP4Item(key: string): void {
+      if (key === "rtng") {
+        writeProperty("ITUNESADVISORY", "");
+        return;
+      }
+      raw.removeMP4Item(key);
     },
     isFieldDirty(field: string): boolean | undefined {
       return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;

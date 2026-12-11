@@ -122,6 +122,18 @@ export interface FileHandle {
   getMP4Item(key: string): string;
   setMP4Item(key: string, value: string): void;
   removeMP4Item(key: string): void;
+  /**
+   * Exact-atom existence in the raw item map (not the property slot): a
+   * standard atom's read must not be answered by a freeform twin.
+   */
+  hasMP4Item?(key: string): boolean;
+  /**
+   * Apply one atom edit: no values removes the exact atom. Returns false for
+   * an unrepresentable mapped atom (the JS wrapper never lets it throw).
+   */
+  applyMP4AtomEdit?(key: string, type: number, values: Uint8Array[]): boolean;
+  /** @internal Test-only: TagLib's full atom -> property map as JSON. */
+  getMP4AtomPropertyMap?(): string;
   getMP4FreeformItems?(): RawMP4FreeformItem[];
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
   getTagData(): import("./types/tags.ts").BasicTagData;
