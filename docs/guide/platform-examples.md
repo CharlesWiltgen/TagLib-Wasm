@@ -237,11 +237,12 @@ Workers are buffer-only with constrained memory. Use the same unified API import
 as every other platform:
 
 ```typescript
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    const taglib = await TagLib.initialize();
+    const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
 
     const audioData = new Uint8Array(await request.arrayBuffer());
     using file = await taglib.open(audioData);
@@ -271,9 +272,10 @@ configuration.
 > Node.js WASI path — there is no Electron-specific runtime detection or
 > testing.
 
-Electron spans both categories. The **main process** has filesystem access; the
-**renderer process** does not (unless `nodeIntegration` is enabled, which is
-discouraged for security).
+The **main process** has filesystem access and runs the Node.js backend; the
+**renderer process** has no filesystem access (unless `nodeIntegration` is
+enabled, which is discouraged for security) and passes work to the main process
+over IPC.
 
 ### Main Process (filesystem)
 

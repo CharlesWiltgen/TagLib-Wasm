@@ -7,8 +7,7 @@ TagLib-Wasm.
 
 ### Use Batch Processing (10-20x Faster)
 
-The single most impactful optimization is using batch processing for multiple
-files:
+Batch processing speeds up multi-file work more than any other change:
 
 ```typescript
 // ❌ SLOW: Sequential processing (~90 seconds for 19 files)
@@ -186,10 +185,9 @@ async function processFile(buffer: Uint8Array) {
 
 ### Overview
 
-Smart Partial Loading is a performance optimization that loads only the
-metadata-containing portions of audio files (header and footer) instead of the
-entire file. This dramatically improves performance for large files while
-maintaining full functionality.
+Large audio files are mostly audio. TagLib-Wasm can read only the header and
+footer windows, where the metadata lives, instead of the whole file — the win
+is memory, not tag functionality.
 
 ### How It Works
 
@@ -207,140 +205,93 @@ For a 500MB audio file, Smart Partial Loading:
 ### Usage
 
 ```typescript
-// Enable partial loading for large files
-using file = await taglib.open(largeFile, {
-  partial: true,
+// Read-only: a File larger than the windows loads only the window
+using file = await taglib.open(fileInput, {
   maxHeaderSize: 2 * 1024 * 1024, // 2MB header
   maxFooterSize: 256 * 1024, // 256KB footer
 });
+console.log(file.tag().title);
 
-// Read operations work normally
-const tags = file.tag();
-console.log(tags.title, tags.artist);
-
-// Multiple tag changes are batched
-file.tag().setTitle("New Title");
-file.tag().setArtist("New Artist");
-file.tag().setAlbum("New Album");
-
-// Save automatically loads the full file when needed
-await file.saveToFile(); // Full file loaded here
-// file automatically disposed when scope exits
+// Editing needs the bytes in memory
+using editable = await taglib.open(fileInput, { partial: false });
+editable.tag().setTitle("New Title");
+const updated = editable.getFileBuffer();
 ```
 
 ### Supported Environments
 
-Partial loading works with:
+The window applies to:
 
-- **Browser File API**: Using `File.slice()` for efficient chunking
-- **Deno**: Native file operations with seek support
-- **Node.js**: File handle operations with position reads
-- **Buffers**: Falls back to full loading (no benefit)
+- **Browser `File`**: `File.slice()` reads the two windows
+- **A path on the Emscripten backend**: one ranged read covers both windows
+- **A path on WASI** (Node.js, Deno, Bun): the handle seeks through the file for
+  its tags instead; `partial` and the window sizes are ignored
+- **Buffers and `ArrayBuffer`s**: always loaded in full, so there is no benefit
 
-### Performance Comparison
+### What the Window Saves
 
-```typescript
-// Benchmark: 500MB FLAC file
-const benchmark = async () => {
-  console.time("Full Load");
-  using full = await taglib.open("large.flac");
-  console.timeEnd("Full Load"); // ~2500ms
-
-  console.time("Partial Load");
-  using partial = await taglib.open("large.flac", { partial: true });
-  console.timeEnd("Partial Load"); // ~50ms
-
-  // 50x faster initial load!
-};
-```
-
-### Memory Usage
-
-```typescript
-// Memory usage for different file sizes
-function memoryComparison(fileSizeMB: number) {
-  const fullLoad = fileSizeMB * 3; // Peak during processing
-  const partialLoad = 1.1 * 3; // Always ~3.3MB peak
-
-  return {
-    fullLoad: `${fullLoad}MB`,
-    partialLoad: `${partialLoad}MB`,
-    savings: `${((1 - partialLoad / fullLoad) * 100).toFixed(1)}%`,
-  };
-}
-
-// 100MB file: 300MB vs 3.3MB (98.9% savings)
-// 500MB file: 1500MB vs 3.3MB (99.8% savings)
-// 1GB file: 3000MB vs 3.3MB (99.9% savings)
-```
+With the default windows the file data in memory is capped at about 1.1MB
+regardless of file size — roughly 450x less than a full read of a 500MB file.
+Raising the window sizes raises that cap, and never by more than the windows
+themselves.
 
 ### Smart Save Behavior
 
-The "smart save" feature ensures data integrity:
-
-1. **Metadata changes are tracked** in the partial buffer
-2. **On save, the full file is loaded** automatically
-3. **Changes are applied** to the complete file
-4. **The complete file is saved** with all audio data intact
+A partial handle holds only the windows, so it cannot save in place or hand back
+its bytes. `saveToFile()` rebuilds the complete file from its source; `save()`
+and `getFileBuffer()` throw `FileOperationError` until the handle is reopened
+with `{ partial: false }`.
 
 ```typescript
-// Example: Safe editing with partial loading
-async function editLargeFile(path: string) {
-  // Fast partial load (only metadata)
-  using file = await taglib.open(path, { partial: true });
+// Node.js/Deno/Bun: a path open is seek-based, so edits save normally
+using file = await taglib.open("/music/large.flac");
+file.tag().setTitle("New Title");
+await file.saveToFile("/music/large-edited.flac");
 
-  // Make multiple changes (no I/O yet)
-  const tag = file.tag();
-  tag.setTitle("New Title");
-  tag.setArtist("New Artist");
-  tag.setAlbum("New Album");
-  tag.setYear(2025);
-  tag.setGenre("Electronic");
-
-  // Smart save - loads full file only when needed
-  await file.saveToFile(); // Full file loaded and saved here
-  // file automatically disposed when scope exits
-}
+// Browser File: partial by default; reopen in full to edit and export
+using editable = await taglib.open(fileInput, { partial: false });
+editable.tag().setTitle("New Title");
+const updated = editable.getFileBuffer();
 ```
 
 ### Best Practices
 
-1. **Use for large files**: Most beneficial for files >50MB
-2. **Batch changes**: Make all metadata changes before saving
-3. **Check file size**: Small files don't benefit from partial loading
+1. **Use it for reads**: a `File` larger than the windows is windowed by
+   default; there is nothing to switch on.
+2. **Budget the window, not the file**: with the defaults the memory cost is
+   about 1.1MB for any file size.
+3. **Reopen in full to edit**: `save()` and `getFileBuffer()` throw on a
+   partial handle, so use `{ partial: false }` when you need the bytes.
 
-```typescript
-// Adaptive loading based on file size
-async function openAdaptive(file: File | string) {
-  const size = file instanceof File ? file.size : await getFileSize(file);
-
-  const threshold = 50 * 1024 * 1024; // 50MB
-
-  return taglib.open(file, {
-    partial: size > threshold,
-    maxHeaderSize: Math.min(size * 0.1, 2 * 1024 * 1024), // 10% or 2MB max
-    maxFooterSize: Math.min(size * 0.01, 256 * 1024), // 1% or 256KB max
-  });
-}
-```
+Files no larger than the windows load in full and never become partial.
 
 ### Limitations
 
-1. **Read-then-write pattern**: Full file must be loaded for saving
-2. **Not for streaming**: Requires random access to file
-3. **Format dependent**: Some rare formats store metadata throughout the file
+1. **No in-place save**: a partial handle must go through `saveToFile()` or a
+   full reopen.
+2. **Not for streaming**: requires random access to the file.
+3. **Format dependent**: a format whose metadata sits outside the windows falls
+   back to a full read.
 
 ### Error Handling
 
+Opening never throws because partial loading is unsupported — a file that does
+not fit the windows is read in full. The failures are on the handle: `save()`
+and `getFileBuffer()` throw `FileOperationError` for a partially loaded file.
+
 ```typescript
+import { FileOperationError } from "taglib-wasm";
+
 try {
-  using file = await taglib.open(largePath, { partial: true });
-  // ... process ...
+  using file = await taglib.open(fileInput);
+  file.tag().setTitle("New Title");
+  file.save();
 } catch (error) {
-  if (error.message.includes("partial loading not supported")) {
-    // Fall back to full loading
-    using file = await taglib.open(largePath);
-    // ... process ...
+  if (error instanceof FileOperationError) {
+    // Partial load: reopen in full to edit in memory
+    using full = await taglib.open(fileInput, { partial: false });
+    full.tag().setTitle("New Title");
+    const updated = full.getFileBuffer();
   }
 }
 ```

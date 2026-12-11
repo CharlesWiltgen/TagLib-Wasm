@@ -48,13 +48,16 @@ file.save();
 
 ### 🌐 Universal Runtime Support
 
-| Runtime            | Support   | Package                   |
-| ------------------ | --------- | ------------------------- |
-| Deno               | ✅ Native | `npm:taglib-wasm`         |
-| Node.js            | ✅ Full   | `npm install taglib-wasm` |
-| Bun                | ✅ Native | `bun add taglib-wasm`     |
-| Browsers           | ✅ Full   | CDN or bundler            |
-| Cloudflare Workers | ✅ Full   | `npm install taglib-wasm` |
+| Runtime            | Support    | Package                   |
+| ------------------ | ---------- | ------------------------- |
+| Deno               | ✅ Native  | `npm:taglib-wasm`         |
+| Node.js            | ✅ Full    | `npm install taglib-wasm` |
+| Bun                | ✅ Partial | `bun add taglib-wasm`     |
+| Browsers           | ✅ Full    | CDN or bundler            |
+| Cloudflare Workers | ✅ Full    | `npm install taglib-wasm` |
+
+Bun runs the WASI backend. Its verification covers import and initialization,
+`pnpm run test:bun`, and the cross-runtime smoke.
 
 ## When to Use TagLib-Wasm
 

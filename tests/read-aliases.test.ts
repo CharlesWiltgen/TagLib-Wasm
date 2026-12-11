@@ -3,7 +3,7 @@
  *
  * Legacy/common wire names resolve to the canonical property:
  *   ALBUM ARTIST/ALBUM_ARTIST -> albumArtist
- *   ORGANIZATION/PUBLISHER    -> label
+ *   ORGANIZATION              -> label (PUBLISHER is its own property)
  *   UPC/EAN/GTIN              -> barcode
  *   TOTALTRACKS/TOTALDISCS    -> totalTracks/totalDiscs
  *   MUSICBRAINZ_ALBUMTYPE     -> releaseType

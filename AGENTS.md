@@ -100,9 +100,9 @@ const buf2 = await applyCoverArt("song.mp3", imgData, "image/jpeg");
 const results = await readTagsBatch(files, { concurrency: 8 });
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // Batch writes: same BatchOptions contract (concurrency, continueOnError,
-// onProgress, signal). Per-file ok/error items in input order; a failed file
-// is left in its pre-write state (atomic temp-file saves); abort is honored
-// between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
+// onProgress, signal). Per-file ok/error items in input order; a file that
+// fails during its save may be left partially written (saves write in place,
+// not to a temp file); abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
 // — `tags` is the typed merge; `properties` is a raw WIRE-key map with the
 // SAME shape and rule as the Full API's setProperties (empty array removes
 // the key; no empty-string carrier). Both apply in ONE save. A duplicate
@@ -223,7 +223,7 @@ props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains
 // LAME stream ReplayGain is separate from tag-level REPLAYGAIN_* properties.
 
 // Save
-audioFile.save(); // Returns boolean
+audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile())
 audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2.4 + ID3v1 sync
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
 
@@ -253,7 +253,9 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // Clearing contract: writing an EMPTY value removes the
 // property — setProperty(key, "") and removeProperty(key) are equivalent on
 // both backends. setProperties merges on both backends: keys it omits are left
-// unchanged and an empty array removes. Empty-string values are NOT stored.
+// unchanged and an empty array removes. A values array is written verbatim:
+// [""] is stored where the container can represent an empty value (MP3, MP4,
+// WAV) and dropped where it cannot (FLAC, Ogg).
 
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all
@@ -291,7 +293,8 @@ audioFile.setEventTimingCodes({
 
 // Opus: audioProperties() also exposes outputGainDb (OpusHead gain, RFC 7845)
 
-// BWF bext + iXML (WAV/FLAC only); throws UnsupportedFormatError otherwise
+// BWF bext + iXML (WAV/FLAC only); the setters throw UnsupportedFormatError on
+// other formats, the getters return undefined
 audioFile.getBext(); // BroadcastAudioExtension | undefined (parsed EBU 3285 chunk)
 // setBext takes a complete BroadcastAudioExtension — read-modify-write:
 const bext = audioFile.getBext();
@@ -302,7 +305,7 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 
 // MP4 items (MP4/M4A only). Standard atoms take TagLib's item name ("trkn",
 // "©nam"); a freeform atom takes the full `----:mean:name` key. Each call
-// changes exactly the atom it names (ADR-010). Calls apply in order: a
+// changes exactly the atom it names. Calls apply in order: a
 // property write drops the pending text atoms it supersedes, and the
 // item/list log is applied to the file last, so an item or list write after
 // a property write wins for its atom. getMP4Item answers only the exact atom
@@ -320,9 +323,11 @@ audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
 // getChapters()); rtng is the advisory byte, an integer 0-255 ("" removes).
 // tag() setters are field-level, not atom-level: a title/artist/album/genre/
 // track/year clear removes only the standard atom and keeps an unowned
-// freeform twin; setComment("") is a field-level write like the rest. A save
-// is a delta: it applies only the fields and atoms the caller wrote, so an
-// untouched freeform atom, spelling variant or pair total is never re-encoded.
+// freeform twin; setComment("") is the exception and clears the freeform
+// COMMENT twin too. A save is a delta: it applies only the fields and atoms
+// the caller wrote, so an unrelated freeform atom or pair total is never
+// re-encoded; a property write does replace or delete the other spellings of
+// its own field.
 // Twin-only tag()/properties() reads (a freeform twin answering for a standard
 // atom it does not own) remain a separate, pre-existing divergence
 // (taglib-6ubi.22).
@@ -499,7 +504,8 @@ Tree-Shaking".
 ## Key Behaviors
 
 **Runtime auto-detection**: WASI backend for Deno/Node.js (seek-based filesystem I/O).
-Emscripten for browsers (loads full buffer). No configuration needed.
+Emscripten for browsers (a `File` loads a header/footer window by default; the
+whole file with `{ partial: false }`). No configuration needed.
 
 **Deno compile**: `TagLib.initialize()` auto-detects compiled mode. For custom Wasm
 paths: `import { initializeForDenoCompile } from "taglib-wasm"`. For offline,
@@ -518,10 +524,11 @@ Matroska/WebM. Auto-detected from content.
 **Tag mapping**: All format-specific tag names normalized to camelCase via `properties()`.
 Example: ID3v2 `TPE2` / Vorbis `ALBUMARTIST` / iTunes `aART` → `albumArtist`.
 **Read-side aliases**: legacy wire names resolve to the canonical
-property — `ALBUM ARTIST`/`ALBUM_ARTIST`→albumArtist, `ORGANIZATION`/`PUBLISHER`→label,
+property — `ALBUM ARTIST`/`ALBUM_ARTIST`→albumArtist, `ORGANIZATION`→label,
 `UPC`/`EAN`/`GTIN`→barcode, `TOTALTRACKS`→totalTracks, `TOTALDISCS`→totalDiscs,
 `MUSICBRAINZ_ALBUMTYPE`→releaseType, `MUSICBRAINZ_ALBUMSTATUS`→releaseStatus,
-`CONTENTADVISORY`/`EXPLICIT`→itunesAdvisory.
+`CONTENTADVISORY`/`EXPLICIT`→itunesAdvisory. `PUBLISHER` is its own property,
+not a spelling of `label`.
 **Content advisory**: typed `advisory: "explicit" | "clean" | "unspecified"`
 on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". On MP4 the
 value lives in the native `rtng` atom (0/1/2), bridged in C++ on both backends; other
@@ -620,12 +627,14 @@ await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 ### Cloudflare Worker
 
 ```typescript
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 let taglib: Awaited<ReturnType<typeof TagLib.initialize>> | null = null;
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    taglib ??= await TagLib.initialize();
+    // Workers cannot compile Wasm at runtime: pass the statically imported module.
+    taglib ??= await TagLib.initialize({ wasmModule: taglibWasm });
     using file = await taglib.open(new Uint8Array(await request.arrayBuffer()));
     return Response.json({
       title: file.tag().title,
@@ -688,7 +697,7 @@ project with its own lockfile (`docs/pnpm-lock.yaml`).
 pnpm install              # Install dependencies (required before any `vp` command)
 pnpm run check:all        # EVERY gate, in one command (see the note below)
 pnpm exec vp check        # Format + lint gates (oxlint, type-aware rules)
-pnpm exec vp test         # Tests (Vitest): 105 files across tests/ and src/
+pnpm exec vp test         # Tests (Vitest): every test file under tests/ and src/
 pnpm exec tsc --noEmit -p tsconfig.check.json   # Type gate (includes tests/)
 pnpm exec tsc --noEmit -p tsconfig.examples.json # Examples type gate
 pnpm run check:examples   # Examples gate: resolution, run, working-tree guard
@@ -805,7 +814,7 @@ same-day rerun. `retention-days` is an `upload-artifact` input, not a
 workflow-level key — at the top level GitHub fails the workflow's validation
 run with no jobs and no logs, which reads as an unexplained red X.
 
-**One test suite.** `pnpm exec vp test` covers all 105 test files under `tests/`
+**One test suite.** `pnpm exec vp test` covers every test file under `tests/`
 and `src/`. The only exclusions are `tests/bun-integration.test.ts` (registered
 with `bun:test`, run via `pnpm run test:bun`), `tests/cross-runtime/**` (run
 under three runtimes via `tests/cross-runtime/run.sh`) and `tests/deno-*.test.ts`
@@ -854,17 +863,18 @@ setTagData(data) {
 ```
 
 **WASI is declarative.** C++ hands JavaScript a MessagePack _snapshot_. Writes
-mutate a JS-side cache; nothing reaches C++ until `save()` ships the whole
-snapshot back and C++ rebuilds the file from it:
+mutate a JS-side cache; nothing reaches C++ until `save()` sends the written
+state — the fields the caller changed and the structured channels that changed.
+MP4 also gets an exact-atom edit log, applied last:
 
 ```ts
 // src/runtime/wasi-adapter/file-handle.ts — setTagData
 setTagData(data) {
-  const merged = { ...this.tagData, ...data };  // JS object
-  this.tagData = merged;                        // nothing crossed to C++
+  this.state.tagData = props.setBasicTagData(this.state.tagData, data);
+  // nothing crossed to C++ here; MP4 writes go through mp4.applyBasicWrite
 }
-// ...and only at save() (:161):
-writeTagsToWasm(this.wasi, this.fileData, this.tagData);
+// ...and only at save() (handle-state.ts):
+writeTagsToWasm(this.wasi, this.state.fileData, writtenState);
 ```
 
 **The consequence.** "Write, then ask" can legitimately give different answers

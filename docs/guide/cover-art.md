@@ -191,10 +191,10 @@ Canonical signatures for the `AudioFile` picture methods live in the
 [API Reference](/api/#picture-cover-art-methods); this section documents the
 standalone helpers.
 
-Lower-level building blocks behind the cover-art helpers above. Functions are
-grouped by where they run: most work everywhere, the **canvas helpers** are
-browser-only, and the **file-system helpers** require Deno/Node filesystem
-access. Import picture helpers from `taglib-wasm/simple`, file-system helpers
+The helpers below are the building blocks behind the cover-art examples above.
+Functions are grouped by where they run: most work everywhere, the **canvas
+helpers** are browser-only, and the **file-system helpers** require Deno/Node
+filesystem access. Import picture helpers from `taglib-wasm/simple`, file-system helpers
 from `taglib-wasm`, and browser helpers from `taglib-wasm/web`.
 
 ### Reading & inspecting pictures

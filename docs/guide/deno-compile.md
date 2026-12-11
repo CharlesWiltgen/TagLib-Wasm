@@ -1,7 +1,7 @@
 # Using TagLib-Wasm with Deno Compile
 
-This comprehensive guide explains how to use TagLib-Wasm in compiled Deno
-binaries, with multiple approaches for different use cases.
+This guide shows how to use TagLib-Wasm in compiled Deno binaries, with one
+approach per use case.
 
 ## Overview
 
@@ -393,7 +393,7 @@ Complete working examples are available in the repository:
 
 ## Tips for Production
 
-- **Cache WASM locally**: For frequently used tools, cache the WASM file locally
+- **Cache the Wasm file**: frequently used tools should keep it on local disk
 - **Use your own CDN**: Host the WASM file on your infrastructure for
   reliability
 - **Version pinning**: Use specific versions instead of `@latest` for stability

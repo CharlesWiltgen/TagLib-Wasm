@@ -106,9 +106,12 @@ using tagFileFromFetch = await taglib.open(audioDataFromFetch);
   [Cloudflare Workers Guide](/advanced/cloudflare-workers)
 
 ```typescript
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
+import { TagLib } from "taglib-wasm";
+
 export default {
   async fetch(request: Request): Promise<Response> {
-    const taglib = await TagLib.initialize();
+    const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
     const audioData = new Uint8Array(await request.arrayBuffer());
     using file = await taglib.open(audioData);
 
@@ -142,9 +145,11 @@ checking is needed -- TagLib-Wasm always picks the optimal implementation.
 
 WASI mode provides:
 
-- **10x faster serialization** via MessagePack (vs JSON in Emscripten)
+- **Seek-based file access** — a path open reads tags from disk instead of
+  loading the whole file
 - **Native memory management** with RAII patterns
-- **Smaller binary size** (~28KB vs ~2MB)
+- **Similar binary size** to the Emscripten build; the difference is the
+  binding layer, not the TagLib core
 
 ### Advanced: Manual Override
 
@@ -230,8 +235,11 @@ pnpm test
 
 ### General Limitations
 
-- **File Writing**: Changes only affect in-memory representation
-- **Large Files**: Memory usage scales with file size
+- **File writing**: A buffer or `File` handle saves in memory — write
+  `getFileBuffer()` to disk, or use `saveToFile()`. A WASI path open rewrites
+  the file in place.
+- **Large files**: A WASI path open seeks and stays small; a full buffer load
+  grows with the file. A `File` is windowed by default.
 - **Thread Safety**: Single-threaded execution (JavaScript limitation)
 
 ### Runtime-Specific Limitations
