@@ -14,10 +14,13 @@ import type {
   MP4AtomEditWire,
 } from "../../types/mp4-atom-edits.ts";
 import {
+  atomDerivedField,
   atomFields,
+  atomsForField,
   MP4_FREEFORM_PREFIX,
   splitFreeformAtom,
 } from "../../taglib/mp4-atom-fields.ts";
+import { snapshotStandardItems } from "../../taglib/mp4-atom-snapshot.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
 import { mirrorForRawKey } from "../../utils/mirror-fields.ts";
 import { withAtomEdit, type AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
@@ -49,10 +52,22 @@ function releaseOwnedFields(state: AtomEditState, atom: string): void {
   const live = effectiveFreeform(state);
   const next = { ...state.tagData };
   for (const field of fields) {
-    const stillOwned = live.some((item) =>
-      atomFields(`----:${item.mean}:${item.name}`, item.type).includes(field),
-    );
+    const stillOwned = live.some((item) => {
+      const name = `----:${item.mean}:${item.name}`;
+      // A twin feeds the same property key (W4).
+      if (item.type === 1 && atomDerivedField(name) === field) return true;
+      return atomFields(name, item.type).includes(field);
+    });
     if (stillOwned) continue;
+    // A standard atom the field still produces (a pending edit, or an atom on
+    // the file) must not be erased (W1: aART beside a freeform alias).
+    const standardAlive = atomsForField(field).some((atom) => {
+      if (atom.startsWith("----:")) return false;
+      const edit = state.atomEdits.get(atom);
+      if (edit !== undefined) return edit.values.length > 0;
+      return snapshotStandardItems(state.tagData)[atom] !== undefined;
+    });
+    if (standardAlive) continue;
     // The replace-style property save would otherwise rewrite the atom the
     // removal just deleted (B2): drop the value so TagLib erases the field.
     const key = fromTagLibKey(toTagLibKey(field));

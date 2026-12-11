@@ -3806,6 +3806,57 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     }
   }
 
+  for (const backend of BACKENDS) {
+    const w1: Array<[string, (file: AudioFile) => void]> = [
+      ["item removal", (file) => file.removeMP4Item(atom("ALBUM ARTIST"))],
+      ["list clear", (file) => file.setMP4FreeformItems([])],
+    ];
+    for (const [label, remove] of w1) {
+      it(`[${backend}] exact-atom contract: a ${label} of an alias keeps the standard atom`, async () => {
+        const seed = await seeded([["ALBUM ARTIST", "x"]], { aART: "AA" });
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          remove(file);
+          file.save();
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}: the alias removal deleted the standard aART atom`,
+          ).toStrictEqual(
+            withDelta(seed.atoms, {
+              [freeformLineKey("ALBUM ARTIST")]: null,
+            }),
+          );
+        } finally {
+          file.dispose();
+        }
+      });
+    }
+
+    it(`[${backend}] exact-atom contract: removing one MusicBrainz spelling keeps its twin`, async () => {
+      const seed = await seeded([
+        ["MusicBrainz Track Id", "a"],
+        ["MUSICBRAINZ_TRACKID", "b"],
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.removeMP4Item(atom("MusicBrainz Track Id"));
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the removal deleted the untouched twin`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            [freeformLineKey("MusicBrainz Track Id")]: null,
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
   /** The WASI-only accessors an internal handle exposes (Task 3 seams). */
   type WasiMp4Internals = {
     handle: {
@@ -3879,11 +3930,10 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // ITUNESADVISORY property fold or a twin-only read, and a pending freeform
   // ITUNESADVISORY write (a fold on a later property-map save) stays out. The
   // exhaustive pair sweep DOES run `tag().setComment("")` — Emscripten's
-  // full-map rewrite, a `6ubi.22` divergence — comparing only saved atom
-  // lists there. Each per-run assertion compares the FULL atom list (the
-  // independent reader, not just the named subset) and per-backend pre-save
-  // read == post-reopen for the whole editable surface; the exhaustive pair
-  // sweep also compares pre-save read == reopen.
+  // full-map rewrite, a `6ubi.22` divergence — comparing the full atom list
+  // and pre-save read == reopen there (no full-map rewrite is asserted). Each
+  // per-run assertion compares the whole editable read pre-save == reopen and
+  // the full saved atom list; `namedAtoms` is only one cross-backend subset.
   // -----------------------------------------------------------------------
   it("property-based: item/list interleavings agree on both backends", async () => {
     const OPS: Array<(file: AudioFile) => void> = [
@@ -3914,6 +3964,8 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       (file) => file.setMP4Item(atom("REPLAYGAIN_TRACK_GAIN"), "-7 dB"),
       (file) => file.removeMP4Item(atom("replaygain_track_gain")),
       (file) => file.removeMP4Item(atom("REPLAYGAIN_TRACK_GAIN")),
+      (file) => file.removeMP4Item(atom("ALBUM ARTIST")),
+      (file) => file.removeMP4Item(atom("MusicBrainz Track Id")),
       (file) => file.setMP4FreeformItems([]),
       (file) =>
         file.setMP4FreeformItems([
@@ -3942,6 +3994,8 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       freeformLineKey("LABEL", "com.foo"),
       freeformLineKey("REPLAYGAIN_TRACK_GAIN"),
       freeformLineKey("replaygain_track_gain"),
+      freeformLineKey("ALBUM ARTIST"),
+      freeformLineKey("MusicBrainz Track Id"),
       "©nam",
       "trkn",
       "tvsn",
@@ -3982,14 +4036,19 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       };
     };
 
-    const seed = await seeded([
-      ["Mood", "calm"],
-      ["LABEL", "L"],
-      ["LABEL", "F", "com.foo"],
-      ["UPC", 7, APPLE, 21],
-      ["BARCODE", 7, APPLE, 21],
-      ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
-    ]);
+    const seed = await seeded(
+      [
+        ["Mood", "calm"],
+        ["LABEL", "L"],
+        ["LABEL", "F", "com.foo"],
+        ["UPC", 7, APPLE, 21],
+        ["BARCODE", 7, APPLE, 21],
+        ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
+        ["ALBUM ARTIST", "x"],
+        ["MusicBrainz Track Id", "a"],
+      ],
+      { aART: "AA" },
+    );
     const opIndices = fc.array(fc.integer({ min: 0, max: OPS.length - 1 }), {
       minLength: 2,
       maxLength: 5,
