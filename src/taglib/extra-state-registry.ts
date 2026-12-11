@@ -108,17 +108,29 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
     copy(target, source, complete) {
       // Typed MP4 freeform items (taglib-gja): editable state carried in the
       // WASI snapshot, applied by the Embind adapter directly. A reconstruct
-      // must carry them or a save-as drops every binary atom.
-      const items = source.getMP4FreeformItems?.();
+      // must carry them or a save-as drops every binary atom. The RAW list is
+      // the un-overlaid read state (ADR-010 decision 10): the effective read
+      // contains pending atom edits, which the log replays LAST, so copying it
+      // here would duplicate/canonicalize them (e.g. a UPC item edit becoming
+      // the field's BARCODE atom).
+      const items =
+        source.getRawMp4FreeformItems?.() ?? source.getMP4FreeformItems?.();
       if (items === undefined) return;
       if (!complete && items.length === 0) return;
       // The read snapshot is not a dirty list: a property write may have
       // updated a freeform-backed atom without touching this copy. Copy only
       // when it differs from the fresh handle's own snapshot, or a reconstruct
       // would replace the property write with the stale read state.
-      const targetItems = target.getMP4FreeformItems?.() ?? [];
+      const targetItems =
+        target.getRawMp4FreeformItems?.() ??
+        target.getMP4FreeformItems?.() ??
+        [];
       if (freeformSignature(items) === freeformSignature(targetItems)) return;
-      target.setMP4FreeformItems?.(items);
+      if (target.setRawMp4FreeformItems !== undefined) {
+        target.setRawMp4FreeformItems(items);
+      } else {
+        target.setMP4FreeformItems?.(items);
+      }
     },
   },
   {
@@ -145,17 +157,6 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
     },
   },
   {
-    name: "_mp4AtomEdits",
-    copy(target, source) {
-      // The pending atom-edit log (ADR-010 decision 10): a reconstruct must
-      // replay it or a save-as drops every item/list edit. Task 4 pins the
-      // order (copied last); here it must simply be present and carried.
-      const edits = source.getMp4AtomEdits?.();
-      if (edits === undefined) return;
-      target.setMp4AtomEdits?.(edits);
-    },
-  },
-  {
     name: "id3v2Frames",
     copy(target, source) {
       // Staged-only by design: copying the full raw view would clobber typed
@@ -164,6 +165,21 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
       if (!staged) return;
       for (const [id, bodies] of Object.entries(staged)) {
         target.setId3v2Frames(id, bodies);
+      }
+    },
+  },
+  {
+    name: "_mp4AtomEdits",
+    copy(target, source, complete) {
+      // The pending atom-edit log (ADR-010 decision 10), pinned LAST: it is
+      // replayed after every property and structured channel, so a property
+      // write cannot pre-empt an exact atom edit (or vice versa). The source
+      // log replaces the target's, including an empty log for a complete
+      // source; a partial source's empty log leaves the target's own
+      // reconstruct-time entries (typed-atom removals) alone.
+      const edits = source.getMp4AtomEdits?.();
+      if (complete || (edits !== undefined && edits.length > 0)) {
+        target.setMp4AtomEdits?.(edits ?? []);
       }
     },
   },

@@ -8,12 +8,25 @@
 
 import type { FileHandle, RawLyrics, WasmFileHandle } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
+import type {
+  EditedFieldValues,
+  MP4AtomEditWire,
+} from "../types/mp4-atom-edits.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import {
   fromTagLibKey,
   mp4FreeformAtomNames,
   toTagLibKey,
 } from "../constants/properties.ts";
+import {
+  canonicalField,
+  clearedPropertyFields,
+  propertyWriteDrops,
+  withAtomEdit,
+  type AtomEditLog,
+  type PropertyWriteKind,
+} from "./mp4-atom-edits.ts";
+import { atomDerivedField, atomFields } from "./mp4-atom-fields.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -171,6 +184,42 @@ function mergeProperties(
   raw.setProperties(next);
 }
 
+/** @internal The RATING freeform atom the ratings channel writes. */
+const RATING_ATOM = "----:com.apple.iTunes:RATING";
+
+/** Group raw freeform items by their full `----:mean:name` atom key. */
+function groupByAtom(
+  items: readonly RawMP4FreeformItem[],
+): Map<string, RawMP4FreeformItem[]> {
+  const groups = new Map<string, RawMP4FreeformItem[]>();
+  for (const item of items) {
+    const atom = `----:${item.mean}:${item.name}`;
+    const group = groups.get(atom);
+    if (group === undefined) groups.set(atom, [item]);
+    else group.push(item);
+  }
+  return groups;
+}
+
+/** Byte-exact equality of two same-atom value groups. */
+function sameGroup(
+  a: readonly RawMP4FreeformItem[],
+  b: readonly RawMP4FreeformItem[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((item, index) => {
+    const other = b[index];
+    if (
+      other === undefined ||
+      item.type !== other.type ||
+      item.value.length !== other.value.length
+    ) {
+      return false;
+    }
+    return item.value.every((byte, i) => byte === other.value[i]);
+  });
+}
+
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // taglib-b67 (C2): Embind applies raw frame writes immediately (no staging
@@ -186,17 +235,73 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
   const dirtyChannels = new Set<string>();
 
+  // ADR-010 decision 10 (Task 4): the pending exact-atom log and the WRITTEN
+  // property values a rebuild copies. Embind applies every write immediately;
+  // this state is only the reconstruct's record (the fresh target replays it),
+  // and a successful save settles it exactly as the WASI handle does.
+  let atomEdits: AtomEditLog = new Map();
+  const writtenFields = new Map<string, readonly string[] | null>();
+  /** Fields whose last write came from a typed `tag()` setter or the comment. */
+  const typedFields = new Set<string>();
+  const encoder = new TextEncoder();
+
+  /** Atom types from the live freeform list plus pending exact writes. */
+  const atomTypes = (): Map<string, number> => {
+    const types = new Map<string, number>();
+    for (const item of raw.getMP4FreeformItems()) {
+      types.set(`----:${item.mean}:${item.name}`, item.type);
+    }
+    for (const [key, edit] of atomEdits) {
+      if (edit.values.length > 0) types.set(key, edit.type);
+    }
+    return types;
+  };
+
+  /**
+   * Record one property-surface write. The pending items it supersedes leave
+   * the log (the live write already applied), the written value is kept even
+   * when equal to the read, and the LAST channel per field decides how a
+   * rebuild replays it: typed setters through setTagData, property writes
+   * through setProperties.
+   */
+  const recordWrite = (
+    entries: Readonly<Record<string, readonly string[] | undefined>>,
+    kind: PropertyWriteKind,
+  ): void => {
+    const fields = Object.keys(entries);
+    const drops = propertyWriteDrops(
+      atomEdits,
+      { kind, fields },
+      atomTypes(),
+      entries,
+    );
+    if (drops.replaced.size > 0) {
+      const next = new Map(atomEdits);
+      for (const atom of drops.replaced) next.delete(atom);
+      atomEdits = next;
+    }
+    const cleared = clearedPropertyFields(kind, fields, entries);
+    for (const [key, values] of Object.entries(entries)) {
+      const field = canonicalField(key);
+      const empty = cleared.has(field) || values === undefined;
+      writtenFields.set(field, empty ? null : [...values]);
+      if (kind === "typedSetter" || kind === "comment") typedFields.add(field);
+      else typedFields.delete(field);
+    }
+  };
+
   // A property write through the merge. `rtng` uses the same path: the native
   // advisory byte is reached through ITUNESADVISORY so C++'s
   // normalize_advisory_write runs (an Int item under `rtng` is not the Byte).
   const writeProperty = (key: string, value: string): void => {
-    mergeProperties(raw as unknown as RawPropertyMapHandle, {
-      [key]: value === "" ? [] : [value],
-    });
+    const update = { [key]: value === "" ? [] : [value] };
+    recordWrite(update, "propertyMap");
+    mergeProperties(raw as unknown as RawPropertyMapHandle, update);
   };
 
   const overrides: Record<string, unknown> = {
     setProperties(update: Record<string, string[]>): void {
+      recordWrite(update, "propertyMap");
       mergeProperties(raw as unknown as RawPropertyMapHandle, update);
     },
     // Through the merge too: Embind's C++ setProperty only adds the key, so an
@@ -210,6 +315,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       assertAtomEdit(raw.setMP4Item(key, value), key);
+      atomEdits = withAtomEdit(atomEdits, {
+        key,
+        type: 1,
+        values: value === "" ? [] : [encoder.encode(value)],
+      });
     },
     removeMP4Item(key: string): void {
       if (key === "rtng") {
@@ -217,25 +327,57 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       assertAtomEdit(raw.removeMP4Item(key), key);
+      atomEdits = withAtomEdit(atomEdits, { key, type: 1, values: [] });
+    },
+    setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
+      // Diff the live list the write replaces, so the exact-atom log carries
+      // only the atoms this list changed (last write wins at replay).
+      const previous = groupByAtom(raw.getMP4FreeformItems());
+      const next = groupByAtom(items);
+      let log = atomEdits;
+      for (const atom of new Set([...previous.keys(), ...next.keys()])) {
+        const was = previous.get(atom) ?? [];
+        const now = next.get(atom) ?? [];
+        if (sameGroup(was, now)) continue;
+        const type = now[0]?.type ?? was[0]?.type ?? 1;
+        log = withAtomEdit(log, {
+          key: atom,
+          type,
+          values: now.map((item) => new Uint8Array(item.value)),
+        });
+      }
+      atomEdits = log;
+      raw.setMP4FreeformItems(items);
     },
     isFieldDirty(field: string): boolean | undefined {
       return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;
     },
     save(options?: SaveOptions): boolean {
       // No options (or an empty object) keeps the historical save path.
+      let ok: boolean;
       if (
         options === undefined ||
         (options.id3v2Version === undefined && options.id3v1 === undefined)
       ) {
-        return raw.save();
+        ok = raw.save();
+      } else if (raw.saveWithId3Options === undefined) {
+        ok = raw.save();
+      } else {
+        ok = raw.saveWithId3Options(
+          options.id3v2Version === 3 ? 3 : 4,
+          options.id3v1 === undefined
+            ? ID3V1_SAVE_MODES.write
+            : ID3V1_SAVE_MODES[options.id3v1],
+        );
       }
-      if (raw.saveWithId3Options === undefined) return raw.save();
-      return raw.saveWithId3Options(
-        options.id3v2Version === 3 ? 3 : 4,
-        options.id3v1 === undefined
-          ? ID3V1_SAVE_MODES.write
-          : ID3V1_SAVE_MODES[options.id3v1],
-      );
+      // ADR-010 decision 9: a successful save settles the pending state; a
+      // failed one keeps it so a retry can replay the same edits.
+      if (ok) {
+        atomEdits = new Map();
+        writtenFields.clear();
+        typedFields.clear();
+      }
+      return ok;
     },
     getTagData(): BasicTagData {
       const tw = raw.getTag();
@@ -257,6 +399,24 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       };
     },
     setTagData(data: Partial<BasicTagData>) {
+      // Record the typed setters for a rebuild before applying them: their
+      // values replay through setTagData (a typed `track` keeps the pair
+      // total, a property `trackNumber` write does not).
+      const entries: Record<string, string[]> = {};
+      for (const key of Object.keys(data) as (keyof BasicTagData)[]) {
+        const value = data[key];
+        entries[key] =
+          typeof value === "number" && value > 0
+            ? [String(value)]
+            : typeof value === "string" && value !== ""
+              ? [value]
+              : [];
+      }
+      const keys = Object.keys(entries);
+      const kind: PropertyWriteKind =
+        keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
+      recordWrite(entries, kind);
+
       const tw = raw.getTag();
       if (data.title !== undefined) tw.setTitle(data.title);
       if (data.artist !== undefined) tw.setArtist(data.artist);
@@ -310,14 +470,34 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }));
     },
     setLyrics(lyrics: RawLyrics[]) {
+      const texts = lyrics
+        .map((lyric) => lyric.text)
+        .filter((text) => text !== "");
+      recordWrite({ LYRICS: texts }, "propertyMap");
       const handle = raw as unknown as {
         getProperties(): Record<string, string[]>;
         setProperties(p: Record<string, string[]>): void;
       };
       const props = handle.getProperties();
-      if (lyrics.length > 0) props["LYRICS"] = lyrics.map((l) => l.text);
+      if (texts.length > 0) props["LYRICS"] = texts;
       else delete props["LYRICS"];
       handle.setProperties(props);
+    },
+    // The ratings channel is authoritative over a pending RATING item edit,
+    // exactly as WASI's setRatings makes it (the write mirrors the atom).
+    setRatings(
+      ratings: { rating: number; email?: string; counter?: number }[],
+    ) {
+      if (atomEdits.has(RATING_ATOM)) {
+        const next = new Map(atomEdits);
+        next.delete(RATING_ATOM);
+        atomEdits = next;
+      }
+      // The raw Embind class declares setRatings on its C++ prototype only.
+      const ratingsHandle = raw as unknown as {
+        setRatings(v: typeof ratings): void;
+      };
+      ratingsHandle.setRatings(ratings);
     },
     setId3v2Frames(id: string, data: Uint8Array[]) {
       stagedId3v2Frames[id] = data.map((d) => new Uint8Array(d));
@@ -370,8 +550,68 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     getMP4FreeformItems(): RawMP4FreeformItem[] {
       return raw.getMP4FreeformItems();
     },
-    setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
+    // ADR-010 decision 10: the un-overlaid read state a reconstruct copies.
+    getRawMp4FreeformItems(): RawMP4FreeformItem[] {
+      return raw
+        .getMP4FreeformItems()
+        .map((item) => ({ ...item, value: new Uint8Array(item.value) }));
+    },
+    setRawMp4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
       raw.setMP4FreeformItems(items);
+    },
+    getMp4AtomEdits(): MP4AtomEditWire[] {
+      return [...atomEdits.values()].map((edit): MP4AtomEditWire => [
+        edit.key,
+        edit.type,
+        edit.values.map((value) => new Uint8Array(value)),
+      ]);
+    },
+    // The target of a rebuild replays the copied log LAST; Embind has no
+    // save-time log, so each edit is applied through the C++ primitive now.
+    setMp4AtomEdits(edits: readonly MP4AtomEditWire[]): void {
+      let log: AtomEditLog = new Map();
+      for (const [key, type, values] of edits) {
+        log = withAtomEdit(log, {
+          key,
+          type,
+          values: values.map((value) => new Uint8Array(value)),
+        });
+      }
+      atomEdits = log;
+      const apply = (
+        raw as unknown as {
+          applyMP4AtomEdit?: (
+            key: string,
+            type: number,
+            values: Uint8Array[],
+          ) => boolean;
+        }
+      ).applyMP4AtomEdit;
+      if (apply === undefined) {
+        throw new MetadataError(
+          "write",
+          "MP4 atom replay is unavailable in this build",
+        );
+      }
+      for (const edit of log.values()) {
+        if (!apply.call(raw, edit.key, edit.type, [...edit.values])) {
+          throw new MetadataError(
+            "write",
+            `MP4 atom "${edit.key}" cannot be replayed`,
+          );
+        }
+      }
+    },
+    getEditedFields(): EditedFieldValues {
+      return Object.fromEntries(
+        [...writtenFields].map(([field, values]) => [
+          field,
+          values === null ? null : [...values],
+        ]),
+      );
+    },
+    getTypedFields(): string[] {
+      return [...typedFields];
     },
     getAudioProperties(): AudioProperties | null {
       const pw = raw.getAudioProperties();

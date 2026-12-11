@@ -215,7 +215,7 @@ export function applyPropertyWrite(
   }
   state.tagData = next2;
   applySpecialFields(state, spec.entries, cleared);
-  recordWrittenValues(state, spec.entries, cleared);
+  recordWrittenValues(state, spec.entries, cleared, spec.kind);
   // A property write can clear a field, so a pending-only name must expire
   // here too (G1: the property-map clear path).
   pruneItemNames(state);

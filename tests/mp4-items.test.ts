@@ -12,7 +12,7 @@ import fc from "fast-check";
 import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import { clearTags } from "../src/simple.ts";
@@ -3857,8 +3857,8 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
   }
 
-  /** The WASI-only accessors an internal handle exposes (Task 3 seams). */
-  type WasiMp4Internals = {
+  /** The MP4 rebuild accessors an internal handle exposes (Task 3/4 seams). */
+  type Mp4Internals = {
     handle: {
       getMp4AtomEdits(): unknown[];
       getEditedFields(): Record<string, unknown>;
@@ -3866,28 +3866,30 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     };
   };
 
-  it("[wasi] exact-atom contract: a successful save clears the log and the written values", async () => {
-    const file = await openFixture("wasi");
-    const { handle } = file as unknown as WasiMp4Internals;
-    try {
-      file.setMP4Item(atom("UPC"), "1");
-      file.setProperties({ title: ["T"] });
-      expect(handle.getMp4AtomEdits().length > 0).toStrictEqual(true);
-      expect(Object.keys(handle.getEditedFields()).length > 0).toStrictEqual(
-        true,
-      );
-      expect(file.save()).toStrictEqual(true);
-      expect(handle.getMp4AtomEdits()).toStrictEqual([]);
-      expect(handle.getEditedFields()).toStrictEqual({});
-    } finally {
-      file.dispose();
-    }
-  });
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: a successful save clears the log and the written values`, async () => {
+      const file = await openFixture(backend);
+      const { handle } = file as unknown as Mp4Internals;
+      try {
+        file.setMP4Item(atom("UPC"), "1");
+        file.setProperties({ title: ["T"] });
+        expect(handle.getMp4AtomEdits().length > 0).toStrictEqual(true);
+        expect(Object.keys(handle.getEditedFields()).length > 0).toStrictEqual(
+          true,
+        );
+        expect(file.save()).toStrictEqual(true);
+        expect(handle.getMp4AtomEdits()).toStrictEqual([]);
+        expect(handle.getEditedFields()).toStrictEqual({});
+      } finally {
+        file.dispose();
+      }
+    });
+  }
 
   it("[wasi] exact-atom contract: a malformed log fails before writing, keeps the log, and a retry succeeds", async () => {
     const file = await openFixture("wasi");
     const tl = await TagLib.initialize({ forceWasmType: "wasi" });
-    const { handle } = file as unknown as WasiMp4Internals;
+    const { handle } = file as unknown as Mp4Internals;
     let bytes: Uint8Array;
     try {
       bytes = new Uint8Array(file.getFileBuffer());
@@ -3921,6 +3923,319 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       reopened.dispose();
     }
   });
+
+  // -----------------------------------------------------------------------
+  // Task 4 rebuilds (ADR-010 decision 10; taglib-6ubi.21).
+  //
+  // A path-mode save-as (WASI) and a partial-load save rebuild the file on a
+  // fresh handle. They must carry the atom-edit log and the WRITTEN property
+  // values, not the overlaid read: an item edit must not turn into the field's
+  // canonical atom, equal-valued writes must still apply, and a partial clear
+  // must survive. `alac.m4a` keeps its moov in the first 2048 bytes, so the
+  // partial handle really is partial (`getFileBuffer()` throws) while still
+  // reading its metadata.
+  // -----------------------------------------------------------------------
+  const ALAC_FIXTURE = join(dirname(FIXTURE_PATH.m4a), "alac.m4a");
+  const ITUNSMPB_LABEL = freeformLineKey("iTunSMPB");
+  const RATING_LABEL = freeformLineKey("RATING");
+  const REBUILD_VIAS = ["path", "partial"] as const;
+  type RebuildVia = (typeof REBUILD_VIAS)[number];
+
+  /**
+   * Seed alac.m4a through Emscripten. A non-empty freeform seed replaces the
+   * fixture's own freeform list (one iTunSMPB atom); standards are written
+   * through setProperties first, the same order the fixture derives from.
+   */
+  async function seededAlac(
+    atoms: readonly FreeformSeed[] = [],
+    standards: Readonly<Record<string, string>> = {},
+  ): Promise<{ bytes: Uint8Array; atoms: string[] }> {
+    const fixture = new Uint8Array(await readFile(ALAC_FIXTURE));
+    const baseAtoms = freeformAtomsOnDisk(fixture);
+    expect(
+      baseAtoms.map((line) => line.slice(0, line.indexOf("="))),
+      "alac.m4a baseline changed; update these rebuild tests deliberately",
+    ).toStrictEqual([ITUNSMPB_LABEL]);
+
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const file = await tl.open(fixture);
+    try {
+      const update: Record<string, string[]> = {};
+      for (const [name, value] of Object.entries(standards)) {
+        const property = STANDARD_ATOM_PROPERTY[name];
+        if (property === undefined) throw new Error(`No property for ${name}`);
+        update[property] = [value];
+      }
+      if (Object.keys(update).length > 0) file.setProperties(update);
+      if (atoms.length > 0) file.setMP4FreeformItems(seedItems(atoms));
+      expect(file.save(), "seed save").toStrictEqual(true);
+      const bytes = new Uint8Array(file.getFileBuffer());
+      return { bytes, atoms: freeformAtomsOnDisk(bytes) };
+    } finally {
+      file.dispose();
+    }
+  }
+
+  /** A full buffer save on `backend` — the per-backend live reference. */
+  async function plainSaved(
+    backend: (typeof BACKENDS)[number],
+    seedBytes: Uint8Array,
+    edit: (file: AudioFile) => void,
+  ): Promise<string[]> {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const file = await tl.open(new Uint8Array(seedBytes));
+    try {
+      edit(file);
+      expect(file.save(), `${backend}: plain save`).toStrictEqual(true);
+      return freeformAtomsOnDisk(file.getFileBuffer());
+    } finally {
+      file.dispose();
+    }
+  }
+
+  /** Run one edit on a rebuild path; return the saved atoms and handle state. */
+  async function rebuildEdit(
+    backend: (typeof BACKENDS)[number],
+    via: RebuildVia,
+    seedBytes: Uint8Array,
+    edit: (file: AudioFile) => void,
+  ): Promise<{
+    atoms: string[];
+    log: unknown[];
+    edited: Record<string, unknown>;
+  }> {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const src = tempFile(".m4a");
+    const dst = tempFile(".m4a");
+    try {
+      let file: AudioFile;
+      if (via === "path") {
+        await writeFile(src, seedBytes);
+        file = await tl.open(src);
+      } else {
+        file = await tl.open(new File([seedBytes.slice()], "seed.m4a"), {
+          partial: true,
+          maxHeaderSize: 2048,
+          maxFooterSize: 64,
+        });
+        expect(
+          () => file.getFileBuffer(),
+          `${backend}: the seed must be a partial load for the rebuild case`,
+        ).toThrow();
+      }
+      const { handle } = file as unknown as Mp4Internals;
+      try {
+        edit(file);
+        await file.saveToFile(dst);
+        return {
+          atoms: freeformAtomsOnDisk(new Uint8Array(await readFile(dst))),
+          log: handle.getMp4AtomEdits(),
+          edited: handle.getEditedFields(),
+        };
+      } finally {
+        file.dispose();
+      }
+    } finally {
+      await rm(src, { force: true });
+      await rm(dst, { force: true });
+    }
+  }
+
+  interface RebuildCase {
+    readonly name: string;
+    readonly seed: () => Promise<{ bytes: Uint8Array; atoms: string[] }>;
+    readonly edit: (file: AudioFile) => void;
+    readonly delta: AtomDelta;
+  }
+
+  const REBUILD_CASES: readonly RebuildCase[] = [
+    {
+      name: "an item edit adds no canonical atom for its field",
+      seed: () => seededAlac(),
+      edit: (file) => file.setMP4Item(atom("UPC"), "1"),
+      delta: { [freeformLineKey("UPC")]: "1" },
+    },
+    {
+      name: "an item edit keeps a sibling spelling of the same field",
+      seed: () => seededAlac([["BARCODE", "111"]]),
+      edit: (file) => file.setMP4Item(atom("UPC"), "1"),
+      delta: { [freeformLineKey("UPC")]: "1" },
+    },
+    {
+      name: "a standard atom item write",
+      seed: () => seededAlac(),
+      edit: (file) => file.setMP4Item("aART", "AA"),
+      delta: { aART: "AA" },
+    },
+    {
+      name: "a pair item write",
+      seed: () => seededAlac(),
+      edit: (file) => file.setMP4Item("trkn", "5/12"),
+      delta: { trkn: "5/12" },
+    },
+    {
+      name: "an item edit and a tag setter",
+      seed: () => seededAlac(),
+      edit: (file) => {
+        file.setMP4Item(atom("UPC"), "1");
+        file.tag().setTrack(3);
+      },
+      delta: { [freeformLineKey("UPC")]: "1", trkn: "3/0" },
+    },
+    {
+      name: "a typed track setter keeps the total from the item edit",
+      seed: () => seededAlac(),
+      edit: (file) => {
+        file.setMP4Item("trkn", "5/10");
+        file.tag().setTrack(7);
+      },
+      delta: { trkn: "7/10" },
+    },
+    {
+      name: "an item removal",
+      seed: () => seededAlac([["UPC", "111"]]),
+      edit: (file) => file.removeMP4Item(atom("UPC")),
+      delta: { [freeformLineKey("UPC")]: null },
+    },
+    {
+      name: "a list write replaces the freeform set",
+      seed: () => seededAlac([["BARCODE", "111"]]),
+      edit: (file) => file.setMP4FreeformItems(seedItems([["EAN", "2"]])),
+      delta: {
+        [freeformLineKey("BARCODE")]: null,
+        [freeformLineKey("EAN")]: "2",
+      },
+    },
+    {
+      name: "an item edit then a property write of the same field",
+      seed: () => seededAlac([["BARCODE", "111"]]),
+      edit: (file) => {
+        file.setMP4Item(atom("UPC"), "I");
+        file.setProperties({ barcode: ["P"] });
+      },
+      delta: { [freeformLineKey("BARCODE")]: "P" },
+    },
+    {
+      name: "an equal-valued property write still applies",
+      seed: () => seededAlac([["ALBUM ARTIST", "FF"]], { aART: "AA" }),
+      edit: (file) => file.setProperties({ albumArtist: ["AA"] }),
+      delta: { [freeformLineKey("ALBUM ARTIST")]: null },
+    },
+    {
+      name: "a typed atom survives its field's property write",
+      seed: () => seededAlac([["UPC", 7, APPLE, 21]]),
+      edit: (file) => file.setProperties({ barcode: ["P"] }),
+      delta: { [freeformLineKey("BARCODE")]: "P" },
+    },
+    {
+      name: "an empty lyrics write clears an old ©lyr on a partial load",
+      seed: () => seededAlac([], { "©lyr": "OLD" }),
+      edit: (file) => file.setLyrics([]),
+      delta: { "©lyr": null },
+    },
+    {
+      name: "a lyrics write before an item edit",
+      seed: () => seededAlac(),
+      edit: (file) => {
+        file.setLyrics([{ text: "NEW", description: "", language: "" }]);
+        file.setMP4Item(atom("UPC"), "1");
+      },
+      delta: { "©lyr": "NEW", [freeformLineKey("UPC")]: "1" },
+    },
+    {
+      name: "an item edit of ©lyr after a lyrics write",
+      seed: () => seededAlac(),
+      edit: (file) => {
+        file.setLyrics([{ text: "OLD", description: "", language: "" }]);
+        file.setMP4Item("©lyr", "ITEM");
+      },
+      delta: { "©lyr": "ITEM" },
+    },
+    {
+      name: "a rating write",
+      seed: () => seededAlac(),
+      edit: (file) => file.setRating(0.8),
+      delta: { [RATING_LABEL]: "0.8" },
+    },
+    {
+      name: "a rating list write",
+      seed: () => seededAlac(),
+      edit: (file) => file.setMP4FreeformItems(seedItems([["RATING", "0.5"]])),
+      delta: { [ITUNSMPB_LABEL]: null, [RATING_LABEL]: "0.5" },
+    },
+    {
+      name: "the rtng advisory item",
+      seed: () => seededAlac(),
+      edit: (file) => file.setMP4Item("rtng", "2"),
+      delta: { rtng: "2" },
+    },
+  ];
+
+  for (const rebuildCase of REBUILD_CASES) {
+    let seededOnce: Promise<{ bytes: Uint8Array; atoms: string[] }> | undefined;
+    const seed = () => (seededOnce ??= rebuildCase.seed());
+    for (const backend of BACKENDS) {
+      for (const via of REBUILD_VIAS) {
+        it(`[${backend}] exact-atom contract: ${rebuildCase.name} (${via} rebuild)`, async () => {
+          const base = await seed();
+          const result = await rebuildEdit(
+            backend,
+            via,
+            base.bytes,
+            rebuildCase.edit,
+          );
+          expect(
+            result.atoms,
+            `${backend}: the ${via} rebuild's saved atom list`,
+          ).toStrictEqual(withDelta(base.atoms, rebuildCase.delta));
+        });
+      }
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    for (const via of REBUILD_VIAS) {
+      it(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed title clear`, async () => {
+        const base = await seededAlac([["TITLE", "x"]], { "©nam": "T" });
+        const edit = (file: AudioFile) => file.tag().setTitle("");
+        const plain = await plainSaved(backend, base.bytes, edit);
+        const rebuilt = await rebuildEdit(backend, via, base.bytes, edit);
+        expect(
+          rebuilt.atoms,
+          `${backend}: the ${via} rebuild disagrees with a plain save`,
+        ).toStrictEqual(plain);
+        expect(
+          rebuilt.atoms,
+          `${backend}: the typed title clear must keep the freeform twin`,
+        ).toStrictEqual(withDelta(base.atoms, { "©nam": null }));
+      });
+    }
+  }
+
+  // A rebuild never saves the editing handle, so its pending log and written
+  // values survive for the next saveToFile() (ADR-010 decision 9). A full-load
+  // path saveToFile is an in-memory save on Emscripten (no rebuild) and
+  // settles the handle, so only the rebuild paths are asserted here.
+  for (const backend of BACKENDS) {
+    for (const via of REBUILD_VIAS) {
+      if (backend === "emscripten" && via === "path") continue;
+      it(`[${backend}] exact-atom contract: a ${via} saveToFile keeps the editing handle's log`, async () => {
+        const base = await seededAlac();
+        const result = await rebuildEdit(backend, via, base.bytes, (file) => {
+          file.setMP4Item(atom("UPC"), "1");
+          file.setProperties({ title: ["T"] });
+        });
+        expect(
+          result.log.length > 0,
+          `${backend}: the log was cleared`,
+        ).toStrictEqual(true);
+        expect(
+          Object.keys(result.edited),
+          `${backend}: the written values were cleared`,
+        ).toContain("title");
+      });
+    }
+  }
 
   // -----------------------------------------------------------------------
   // Task 3 property-based interleavings (ADR-010 Review Focus 1/3).

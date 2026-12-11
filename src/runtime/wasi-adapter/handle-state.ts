@@ -49,6 +49,8 @@ export interface HandleState {
   atomEdits: AtomEditLog;
   /** The written property value per field (null = cleared), for rebuilds. */
   writtenFields: Map<string, readonly string[] | null>;
+  /** Fields whose last write was a typed `tag()` setter or the comment. */
+  typedFields: Set<string>;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -62,6 +64,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
     editedFields: new Set(),
     atomEdits: new Map(),
     writtenFields: new Map(),
+    typedFields: new Set(),
   };
 }
 
@@ -81,6 +84,7 @@ function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
   state.editedFields.clear();
   state.atomEdits = new Map();
   state.writtenFields.clear();
+  state.typedFields.clear();
   state.tagData = snapshot;
 }
 
@@ -103,6 +107,7 @@ function settleAfterSave(state: HandleState): void {
     // (N2).
     state.atomEdits = new Map();
     state.writtenFields.clear();
+    state.typedFields.clear();
     if (state.filePath !== null) {
       loadSnapshot(
         state,

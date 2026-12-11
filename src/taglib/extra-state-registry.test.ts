@@ -46,3 +46,9 @@ it("extra-state registry covers every passthrough data field", () => {
     "EXTRA_FIELDS and PASSTHROUGH_KEYS (minus control keys) have diverged",
   ).toStrictEqual(dataKeys.sort((a, b) => a.localeCompare(b)));
 });
+
+it("copies the atom-edit log last, after every property and structured channel", () => {
+  // ADR-010 decision 10: the log replays after the property map, so it must be
+  // the last registry entry; a later channel would otherwise pre-empt it.
+  expect(EXTRA_FIELDS.at(-1)?.name).toStrictEqual("_mp4AtomEdits");
+});

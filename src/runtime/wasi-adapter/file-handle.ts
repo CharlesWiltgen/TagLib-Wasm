@@ -216,6 +216,11 @@ export class WasiFileHandle implements FileHandle {
     return mp4.getEditedFields(this.state);
   }
 
+  getTypedFields(): string[] {
+    this.checkNotDestroyed();
+    return mp4.getTypedFields(this.state);
+  }
+
   getPictures(): RawPicture[] {
     this.checkNotDestroyed();
     return fields.getPictures(this.state.tagData);
