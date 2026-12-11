@@ -146,11 +146,11 @@ export function writtenKeyForTypedAtom(
   const parts = splitFreeformAtom(atom);
   if (parts === undefined) return undefined;
   const property = atomPropertyKey(atom) ?? parts.name;
-  const names = [parts.name, property].map(asciiUpper);
+  const names = new Set([parts.name, property].map(asciiUpper));
   for (const [key, values] of Object.entries(outgoing)) {
-    if (!names.includes(asciiUpper(toTagLibKey(key)))) continue;
+    if (!names.has(asciiUpper(toTagLibKey(key)))) continue;
     if (namedByStandardAtom(key)) continue;
-    if ((values ?? []).some((value) => value !== "")) return key;
+    if (values?.some((value) => value !== "")) return key;
   }
   return undefined;
 }
@@ -196,6 +196,32 @@ export interface PropertyWriteDrops {
  * `atomTypes` decides whether it was text, so a text atom removed with type 0
  * still drops. Typed atoms are never dropped.
  */
+function classifyAtomDrop(
+  atom: string,
+  type: number | undefined,
+  fields: ReadonlySet<string>,
+  cleared: ReadonlySet<string>,
+  values: ReadonlyMap<string, readonly string[]>,
+  twins: boolean,
+  outgoing: Readonly<Record<string, readonly string[] | undefined>>,
+): { replaced: boolean; deleted: boolean } {
+  if (atom.startsWith("----:") && type !== 1) {
+    return { replaced: typedAtomWritten(atom, outgoing), deleted: false };
+  }
+  const owned = atomFields(atom, type);
+  const derived =
+    twins && atom.startsWith(MP4_FREEFORM_PREFIX) && type === 1
+      ? atomDerivedField(atom)
+      : undefined;
+  const twinCleared = derived !== undefined && cleared.has(derived);
+  const replaced = owned.some((field) => fields.has(field)) || twinCleared;
+  const ownedDeleted =
+    PAIR_FIELDS[atom] === undefined
+      ? owned.some((field) => cleared.has(field))
+      : pairDeleted(atom, cleared, values);
+  return { replaced, deleted: ownedDeleted || twinCleared };
+}
+
 export function propertyWriteDrops(
   log: AtomEditLog,
   write: PropertyWrite,
@@ -215,24 +241,17 @@ export function propertyWriteDrops(
       edit !== undefined && edit.values.length > 0
         ? edit.type
         : atomTypes.get(atom);
-    if (atom.startsWith("----:") && type !== 1) {
-      if (typedAtomWritten(atom, outgoing)) replaced.add(atom);
-      continue;
-    }
-    const owned = atomFields(atom, type);
-    const derived =
-      twins && atom.startsWith(MP4_FREEFORM_PREFIX) && type === 1
-        ? atomDerivedField(atom)
-        : undefined;
-    const twinCleared = derived !== undefined && cleared.has(derived);
-    if (owned.some((field) => fields.has(field)) || twinCleared) {
-      replaced.add(atom);
-    }
-    const ownedDeleted =
-      PAIR_FIELDS[atom] === undefined
-        ? owned.some((field) => cleared.has(field))
-        : pairDeleted(atom, cleared, values);
-    if (ownedDeleted || twinCleared) deleted.add(atom);
+    const drop = classifyAtomDrop(
+      atom,
+      type,
+      fields,
+      cleared,
+      values,
+      twins,
+      outgoing,
+    );
+    if (drop.replaced) replaced.add(atom);
+    if (drop.deleted) deleted.add(atom);
   }
   return { replaced, deleted };
 }

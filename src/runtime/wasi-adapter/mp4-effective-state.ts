@@ -131,9 +131,7 @@ export function syncRatingsFromAtom(
 ): void {
   const first = items[0];
   const rating =
-    first !== undefined && first.type === 1
-      ? Number(decodeText(first.value))
-      : Number.NaN;
+    first?.type === 1 ? Number(decodeText(first.value)) : Number.NaN;
   const next = Number.isFinite(rating)
     ? [{ rating, email: "", counter: 0 }]
     : [];
