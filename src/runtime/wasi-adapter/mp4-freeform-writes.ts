@@ -24,6 +24,7 @@ import {
   splitFreeformAtom,
 } from "../../taglib/mp4-atom-fields.ts";
 import type { FreeformGroup } from "../../taglib/mp4-atom-snapshot.ts";
+import { mp4FreeformAtomNames } from "../../constants/properties.ts";
 import { freeformAtomForProperty } from "./mp4-freeform.ts";
 import {
   ADVISORY_ATOM,
@@ -108,10 +109,14 @@ function fieldTargets(
     if (canonical === undefined || canonical === ADVISORY_ATOM) continue;
     // Reuse a live spelling only when it is the same name modulo case (the
     // C++ restore's own rule); an alias spelling (UPC for BARCODE) must be
-    // replaced by the canonical atom (G2).
+    // replaced by the canonical atom (G2). Never reuse a case variant when the
+    // facade supplies Apple's casing for this key (B1: ReplayGain/iTunNORM/
+    // MusicBrainz/AcoustID) — the canonical spelling is the write target.
     const live = liveTextGroup(groups, rawNames, field);
     const reuse =
-      live !== undefined && asciiUpper(live) === asciiUpper(canonical);
+      live !== undefined &&
+      asciiUpper(live) === asciiUpper(canonical) &&
+      mp4FreeformAtomNames([key]).length === 0;
     targets.set(field, reuse ? live : canonical);
   }
   return targets;

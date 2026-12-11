@@ -3742,6 +3742,38 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
   }
 
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: a property write keeps Apple's atom casing`, async () => {
+      const seed = await seeded([["REPLAYGAIN_TRACK_GAIN", "-6 dB"]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ REPLAYGAIN_TRACK_GAIN: ["-6 dB!"] });
+        expect(
+          file
+            .getMP4FreeformItems()
+            .filter((item) => item.name.toLowerCase().startsWith("replaygain"))
+            .map((item) => item.name),
+          `${backend}: the pre-save list kept the upper-cased spelling`,
+        ).toStrictEqual(["replaygain_track_gain"]);
+        file.setProperties({ title: ["Unrelated"] });
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the property write kept the wrong atom casing`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            [freeformLineKey("REPLAYGAIN_TRACK_GAIN")]: null,
+            [freeformLineKey("replaygain_track_gain")]: "-6 dB!",
+            "©nam": "Unrelated",
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
   /** The WASI-only accessors an internal handle exposes (Task 3 seams). */
   type WasiMp4Internals = {
     handle: {
@@ -3810,15 +3842,14 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // -----------------------------------------------------------------------
   // Task 3 property-based interleavings (ADR-010 Review Focus 1/3).
   //
-  // A fixed seed and an alphabet that keeps every `KNOWN_6UBI_22` operation
-  // out by construction: the fixed seed never performs a full-map
-  // rewrite/clear (which is Emscripten's `setComment("")`), a TRACKTOTAL/
-  // DISCTOTAL/ITUNESADVISORY property fold, or a twin-only read; a pending
-  // freeform ITUNESADVISORY write is exactly such a fold on a later
-  // property-map save, so it stays out of the alphabet.
-  // The assertion is the item/list atom delta read by the independent reader,
-  // not the whole file, plus per-backend pre-save read == post-reopen and
-  // plain save == saveToFile for the named atoms.
+  // A fixed seed and an alphabet that keeps the `KNOWN_6UBI_22` property
+  // folds out: the fixed seed never performs a TRACKTOTAL/DISCTOTAL/
+  // ITUNESADVISORY property fold or a twin-only read, and a pending freeform
+  // ITUNESADVISORY write (a fold on a later property-map save) stays out. The
+  // exhaustive pair sweep DOES run `tag().setComment("")` — Emscripten's
+  // full-map rewrite, a `6ubi.22` divergence — comparing only saved atom
+  // lists there; the per-run assertion is the FULL atom list plus per-backend
+  // pre-save read == post-reopen for the whole editable surface.
   // -----------------------------------------------------------------------
   it("property-based: item/list interleavings agree on both backends", async () => {
     const OPS: Array<(file: AudioFile) => void> = [
