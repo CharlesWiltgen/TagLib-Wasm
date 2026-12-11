@@ -1,6 +1,6 @@
 /**
  * Batch write operations (taglib-hjkn split): tag updates and mutator-based
- * edits, sharing one atomic per-file driver.
+ * edits, sharing one per-file driver.
  */
 
 import type { AudioFile } from "../taglib.ts";
@@ -44,8 +44,8 @@ function entryPath(entry: WriteEntry): string {
  * Shared batch-write driver: the read-side executeBatch contract applied to
  * writes (taglib-pmhp). Per-file try/catch with ok/error items, abort between
  * chunks (never mid-save), progress after each file, input-order-preserving
- * results. Atomicity is inherited from saveToFile's temp-file save: a failed
- * file is left in its pre-write state.
+ * results. Saves write in place: a file that fails during its save may be left
+ * partially written.
  */
 async function executeWriteBatch(
   entries: WriteEntry[],
@@ -98,8 +98,8 @@ async function executeWriteBatch(
  * signal). Each file is updated in ONE save via a single `setProperties`
  * fold: the typed `tags` merge ({@link mergeTagUpdatesInto} — the same
  * semantics as {@link applyTagsToFile}) plus the raw wire-key `properties`
- * entries. Atomic temp-file save, so a failed file is left in its pre-write
- * state.
+ * entries. Saves write in place: a file that fails during its save may be left
+ * partially written.
  *
  * @param updates - Per-file tag updates; a path may appear more than once
  *   (the last update for a path wins).
@@ -142,7 +142,7 @@ export async function writeTagsBatch(
  * from — the pair is a per-invocation contract, so precomputed per-path
  * plans can be looked up without relying on invocation order (taglib-pmhp
  * review). A one-argument mutator keeps working. Changes are saved per file;
- * same {@link BatchOptions} contract and atomicity guarantees.
+ * same {@link BatchOptions} contract and save semantics.
  *
  * @param files - File paths on disk, updated in place.
  * @param mutator - Called once per file with the open audio file and its

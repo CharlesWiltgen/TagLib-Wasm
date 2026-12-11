@@ -42,7 +42,7 @@ wasm streaming compile failed: TypeError: Failed to fetch
 falling back to ArrayBuffer instantiation
 ```
 
-This ensures compatibility across all environments.
+The fallback keeps loading working wherever streaming is unavailable.
 
 ## Best Practices
 
@@ -99,9 +99,8 @@ Streaming compilation is NOT used when:
 3. **Embedded WASM**: In Deno compiled binaries
 4. **Unsupported Environments**: Older browsers or restricted environments
 
-In these cases, the standard instantiation path is used, which is still
-performant but requires the full WASM binary in memory before compilation
-begins.
+In these cases the library uses standard instantiation: still fast, but it
+needs the whole Wasm binary in memory before compiling begins.
 
 ## Performance Comparison
 

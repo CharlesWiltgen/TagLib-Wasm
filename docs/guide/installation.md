@@ -114,9 +114,10 @@ For TypeScript projects, TagLib-Wasm includes complete type definitions:
 
 ### Telling TypeScript About the `browser` Condition
 
-Some entries ship two builds: the barrel (`taglib-wasm`), `taglib-wasm/simple`,
-and `taglib-wasm/web` resolve a `browser` export condition, so a
-browser-targeted bundler gets a different — smaller, browser-safe — file.
+Three entries ship two builds each: the barrel (`taglib-wasm`),
+`taglib-wasm/simple`, and `taglib-wasm/web` resolve a `browser` export
+condition, so a browser-targeted bundler gets a different — smaller,
+browser-safe — file.
 TypeScript resolves that condition only when it is asked to:
 
 ```json
@@ -156,12 +157,12 @@ warning.
 | `taglib-wasm/web`         | Browser media helpers: `pictureToDataURL`, `dataURLToPicture`, canvas and file helpers    | Any runtime; the `browser` condition resolves an Emscripten-only build that pulls `taglib-web.wasm` alone                                                                                                         |
 | `taglib-wasm/rating`      | `RatingUtils` conversions                                                                 | Any runtime (pure JavaScript)                                                                                                                                                                                     |
 
-Importing anything from the barrel does not pull in the Folder or Web API — on
-Node.js, Deno and Bun every bundler tree-shakes to leaf granularity (the
-pre-bundled browser entries do not shake to a leaf; the README section has the
-numbers). The measured per-entry bundle sizes, the export-condition rationale,
-and the exact esbuild/rollup/vite/webpack invocations behind these notes live in
-the repository README's
+Import only the subpath you need. Importing the barrel does not pull in the
+Folder or Web API — on Node.js, Deno and Bun every bundler tree-shakes to leaf
+granularity (the pre-bundled browser entries do not shake to a leaf; the README
+section has the numbers). The measured per-entry bundle sizes, the
+export-condition rationale, and the exact esbuild/rollup/vite/webpack
+invocations behind these notes live in the repository README's
 [Bundle Size and Tree-Shaking](https://github.com/CharlesWiltgen/TagLib-Wasm#bundle-size-and-tree-shaking)
 section.
 

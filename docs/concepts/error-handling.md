@@ -204,7 +204,7 @@ async function processFileWithCleanup(buffer: Uint8Array) {
 
   // Process
   const format = file.getFormat();
-  if (format === "UNKNOWN") {
+  if (format === "unknown") {
     throw new Error("Unknown audio format");
   }
 

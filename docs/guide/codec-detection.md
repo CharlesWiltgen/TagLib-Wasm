@@ -77,12 +77,13 @@ is absent for streams without a recognized header and for non-MPEG containers.
 
 ## Container vs Codec
 
-Understanding the difference between container formats and codecs is important:
+Containers and codecs answer different questions:
 
 - **Container Format**: Defines how audio data and metadata are packaged in a file (e.g., MP4, OGG)
 - **Codec**: Defines how the audio is compressed/encoded (e.g., AAC, Vorbis)
 
-Some formats like MP3 and FLAC are both container and codec, while others like MP4 and OGG are containers that can hold different codecs:
+Some formats, such as MP3 and FLAC, are both container and codec, while others,
+such as MP4 and OGG, are containers that can hold different codecs:
 
 - **MP4 container** (includes .m4a files): Can contain AAC, ALAC, AC-3, E-AC-3, DTS, FLAC, or Opus
 - **OGG container**: Can contain Vorbis, Opus, FLAC, or Speex codecs

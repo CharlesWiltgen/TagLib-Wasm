@@ -1,6 +1,6 @@
 # Quick Start
 
-This guide will get you reading and writing audio metadata in minutes.
+This guide shows how to read and write audio metadata.
 
 ## Simple API (Recommended)
 

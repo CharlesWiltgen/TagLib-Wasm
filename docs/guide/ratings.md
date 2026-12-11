@@ -103,7 +103,8 @@ import { RatingUtils } from "taglib-wasm";
 
 ### POPM Conversion (ID3v2)
 
-The POPM (Popularimeter) frame is used by ID3v2 tags in MP3 files. It uses a 0-255 scale with specific values for star ratings.
+ID3v2 tags in MP3 files use the POPM (Popularimeter) frame on a 0-255 scale
+with specific values for star ratings.
 
 ```typescript
 // Normalized to POPM

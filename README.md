@@ -25,7 +25,9 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
   I/O that reads only headers and tags from disk — not entire files
 - **Automatic runtime optimization** – Auto-selects WASI (server) or Emscripten
   (browser) for optimal performance with no configuration
-- **Full audio format support** – Supports all audio formats supported by TagLib
+- **Broad format support** – MP3, ADTS/raw AAC, MP4/M4A, FLAC, Ogg
+  Vorbis/Opus/Speex, WAV/AIFF, WMA/ASF, APE, MPC, WavPack, True Audio, and
+  Matroska/WebM, auto-detected from content
 - **TypeScript first** – Complete type definitions and modern API
 - **Wide TS/JS runtime support** – Node.js, Deno, Bun, Electron (Node.js),
   Cloudflare Workers, and browsers
@@ -34,11 +36,13 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
 - **Rich metadata** – Cover art, ratings, chapters (MP3 `CHAP`, MP4
   QuickTime/Nero), and broadcast metadata (BWF `bext`/iXML for WAV/FLAC)
 - **Value fidelity** – Tag values round-trip verbatim: a `"3/12"` track or a
-  zero-padded `"03"` is preserved, and MP4 freeform atoms keep their exact
-  casing and vendor `mean`, so other tools still recognise them
+  zero-padded `"03"` survives in text-based formats, MP4's binary `trkn`
+  normalizes it to `"3"` as TagLib requires, and MP4 freeform atoms keep their
+  exact casing and vendor `mean`, so other tools still recognise them
 - **Self-contained Wasm** – TagLib ships compiled in the package; no native
   modules, system libraries, or post-install download
-- **Tested** – Cross-backend parity coverage across the supported formats
+- **Cross-backend parity** – The same scenario runs on the WASI and Emscripten
+  backends; `tests/PARITY-COVERAGE.md` inventories the coverage
 - **Two API styles** – Use the "Simple" API for one-shot reads and writes, batch
   helpers, cover art, and checksums, or the full "Core" API for more advanced
   applications
@@ -185,8 +189,8 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 
 ### Full API
 
-The Full API might be a better choice for apps and utilities focused on advanced
-metadata management.
+Choose the Full API for apps and utilities that need advanced metadata
+management.
 
 ```typescript
 import { TagLib } from "taglib-wasm";
@@ -336,7 +340,7 @@ file.save();
 
 Chapters are read from ID3v2 `CHAP` frames (MP3) or, for MP4, a QuickTime
 chapter track (preferred when present) or a Nero `chpl` atom — each chapter
-reports its `source`. `setChapters()` supports MP3 and MP4 only; for MP4,
+reports its `source`. `setChapters()` supports MP3, ADTS/raw AAC and MP4; for MP4,
 `mp4ChapterStyle` (`"quicktime"` default, `"nero"`, or `"both"`) selects which
 structure(s) to write (the Nero atom is capped at 255 chapters). `endTimeMs` is
 explicit for ID3v2 chapters and inferred for MP4 (the next chapter's start, or
@@ -593,29 +597,26 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 
 ### Smart Partial Loading
 
-For large audio files (>50MB), enable partial loading to reduce memory usage:
+Reading a large `File` loads only the header and footer windows by default
+(1 MiB at the start, 128 KiB at the end); a file whose metadata overruns them
+falls back to a full read. For a 500MB file that means roughly 1.1MB of file
+data in memory instead of 500MB.
 
 ```typescript
-// Enable partial loading for large files
-using file = await taglib.open("large-concert.flac", {
-  partial: true,
-  maxHeaderSize: 2 * 1024 * 1024, // 2MB header
-  maxFooterSize: 256 * 1024, // 256KB footer
-});
+// Read-only: only the header/footer window is read from the File
+using file = await taglib.open(fileInput);
 
-// Read operations work normally
-const tags = file.tag();
-console.log(tags.title, tags.artist);
-
-// Smart save - automatically loads full file when needed
-await file.saveToFile(); // Full file loaded only here
+// Editing needs the bytes in memory: turn partial loading off
+using editable = await taglib.open(fileInput, { partial: false });
+editable.tag().setTitle("New Title");
+const updated = editable.getFileBuffer();
 ```
 
-**Performance gains:**
-
-- **500MB file**: ~450x less memory usage (1.1MB vs 500MB)
-- **Initial load**: 50x faster (50ms vs 2500ms)
-- **Memory peak**: 3.3MB instead of 1.5GB
+A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Deno or Bun)
+seeks through the file for its tags and ignores `partial` and the window sizes.
+`save()` rewrites that path in place; `saveToFile()` rebuilds the file and can
+write a different path. A partially loaded handle cannot do either: `save()` and
+`getFileBuffer()` throw `FileOperationError`.
 
 ### Runtime Optimization Tiers
 
@@ -627,13 +628,15 @@ taglib-wasm auto-selects the fastest available backend — no configuration need
 | **Browsers / Workers**   | Emscripten (auto) | Buffer-based: a header/footer window for a `File` by default, the whole file with `{ partial: false }` | Baseline    |
 
 On Node.js, Deno, and Bun you get WASI automatically — nothing to configure.
-Partial loading (`{ partial: true }`) works on both paths; see the
+A WASI path open is already seek-based, so the `partial` window options apply
+to a `File` and to path opens on the Emscripten backend; see the
 [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 
 ### Bundle Size and Tree-Shaking
 
-Importing the barrel (`taglib-wasm`) does **not** pull in the Folder or Web API:
-every bundler tested here tree-shakes to leaf granularity. Measured from a packed
+The barrel (`taglib-wasm`) pulls in only what you import: every bundler tested
+here tree-shakes to leaf granularity, so the Folder and Web APIs stay out unless
+you use them. Measured from a packed
 tarball of this repository's build (`npm pack` → `npm install <tarball>`),
 minified ES2022 ESM bundles on Node 24.21.0 with esbuild 0.28.2, rollup 4.63.3,
 vite 8.3.0 and webpack 5.111.1. Figures are minified JavaScript bytes — the
@@ -787,10 +790,12 @@ under every bundler:
 
 - **Memory Usage (browsers)** – By default a `File` reads only the
   header/footer window through `File.slice()`, falling back to the whole file
-  when the metadata overruns that window. A partially loaded file cannot hand
-  back its bytes: `getFileBuffer()` throws, so open with `{ partial: false }`
-  when you need the edited file in memory. On Node.js/Deno, WASI reads only
-  headers and tags from disk. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
+  when the metadata overruns that window. A partially loaded handle cannot hand
+  back its bytes or save in place: `getFileBuffer()` and `save()` throw
+  `FileOperationError`, so open with `{ partial: false }` when you need the
+  edited bytes in memory, or use `saveToFile()` on a runtime with a filesystem.
+  On Node.js/Deno, a WASI path open seeks through the file instead and ignores
+  the window options. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
   mitigates this)
 

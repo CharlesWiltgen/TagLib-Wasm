@@ -160,8 +160,8 @@ function writeTagsBatch(
   `true`), `onProgress(processed, total, file)`, `signal`
 
 **Returns:** Promise with per-file `ok`/`error` items in input order plus
-`duration`. A failed file is left in its pre-write state (atomic temp-file
-saves); abort is honored between files, never mid-save.
+`duration`. A file that fails during its save may be left partially written
+(saves write in place); abort is honored between files, never mid-save.
 
 **Example:**
 
@@ -206,7 +206,8 @@ function editTagsBatch(
 - `options` - Same options as `writeTagsBatch()`
 
 **Returns:** Same contract as `writeTagsBatch()` — per-file `ok`/`error` items
-in input order plus `duration`; a failed file is left in its pre-write state.
+in input order plus `duration`; a file that fails during its save may be left
+partially written.
 
 ### findDuplicates()
 
@@ -407,6 +408,9 @@ const DEFAULT_AUDIO_EXTENSIONS = [
   ".mpc", // Musepack
   ".tta", // True Audio
   ".wma", // Windows Media Audio
+  ".mkv", // Matroska Video (with audio)
+  ".mka", // Matroska Audio
+  ".webm", // WebM
 ];
 ```
 

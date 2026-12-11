@@ -829,7 +829,7 @@ function editTagsBatch(
 #### Returns
 
 Promise with per-file `ok`/`error` items in input order plus `duration` — the
-same result and atomicity contract as `writeTagsBatch()`.
+same result contract as `writeTagsBatch()`.
 
 ### findDuplicates()
 
@@ -991,13 +991,20 @@ interface OpenOptions {
 }
 ```
 
+`partial` affects a `File` input and a path opened on the Emscripten backend; a
+WASI path open is seek-based and ignores it. A partially loaded handle cannot
+`save()` or `getFileBuffer()` (both throw `FileOperationError`): use
+`saveToFile()`, or open with `{ partial: false }` when you need the bytes.
+
 ##### Returns
 
 Promise resolving to an `AudioFile` instance.
 
 ##### Throws
 
-- Error if the file format is not supported or the file is corrupted
+- `InvalidFormatError` if the file cannot be parsed as audio
+- `FileOperationError` if a path cannot be read (for example a path outside
+  the WASI preopens)
 
 ##### Example
 
@@ -1351,8 +1358,8 @@ tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
-On MP4 these setters are field-level, not atom-level (ADR-010). A clear (`""`
-or `0`) removes only the standard atom (`©nam`, `trkn`, `©day`, …) and leaves
+On MP4 these setters are field-level, not atom-level. A clear (`""` or `0`)
+removes only the standard atom (`©nam`, `trkn`, `©day`, …) and leaves
 an unowned freeform twin such as `----:com.apple.iTunes:TITLE` in place. The
 comment setter is the exception: `setComment("")` writes the full PropertyMap,
 so it applies the freeform twin-clear as well. `setTrack(n)` keeps a stated
@@ -1556,7 +1563,7 @@ interface SetChaptersOptions {
 }
 ```
 
-Only MP3 (ID3v2 CHAP) and MP4 are supported; other formats throw
+MP3 (ID3v2 CHAP), ADTS/raw AAC and MP4 are supported; other formats throw
 `UnsupportedFormatError`. `setChapters([])` clears all chapters. For MP3, an
 omitted `endTimeMs` is filled from the next chapter's start (and from the track
 duration for the last chapter). Call `save()` to persist.
@@ -1864,8 +1871,8 @@ setMP4Item(key: string, value: string): void
 
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a
   `----:mean:name` freeform key. An atom with no property mapping (for example
-  `abcd` or `©lyr`) is written as that atom on both backends; a bare key that
-  is neither form is rejected. `covr`, `stem` and `chpl` are rejected; `rtng`
+  `abcd`) is written as that atom on both backends; a bare key that is neither
+  form is rejected. `covr`, `stem` and `chpl` are rejected; `rtng`
   is the advisory byte, an integer 0–255 (an empty value removes it).
 - `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
   call changes exactly the atom it names. Calls apply in order: a property
@@ -1910,7 +1917,7 @@ rejected; `rtng` clears the advisory byte.
 ```typescript
 if (file.isMP4()) {
   // Get Apple Sound Check data
-  const soundCheck = file.getMP4Item("iTunNORM");
+  const soundCheck = file.getMP4Item("----:com.apple.iTunes:iTunNORM");
 
   // Set custom metadata
   file.setMP4Item("----:com.apple.iTunes:MyCustomField", "Custom Value");
@@ -1921,11 +1928,13 @@ if (file.isMP4()) {
 ```
 
 The exact-atom guarantee covers the atoms these calls name. A save is a
-delta: it applies only the fields and atoms the caller wrote, so an untouched
-freeform atom, spelling variant or pair total is never re-encoded, and a
-property write touches only the standard atom it names. `tag()`/`properties()`
-twin-only reads — a freeform twin answering for a standard atom it does not
-own — remain a separate, pre-existing divergence (`taglib-6ubi.22`).
+delta: it applies only the fields and atoms the caller wrote, so an unrelated
+freeform atom or pair total is never re-encoded. A property write applies to
+its own field only, but "field" includes that field's other spellings: a clear
+deletes an unowned UTF-8 freeform twin, and a write replaces an alias spelling
+it finds (a typed, non-UTF-8 twin survives). `tag()`/`properties()` twin-only
+reads — a freeform twin answering for a standard atom it does not own — remain
+a separate, pre-existing divergence (`taglib-6ubi.22`).
 
 ##### getMP4FreeformItems()
 
@@ -2082,13 +2091,15 @@ file.getProperty("appleGaplessInfo"); // string[] | undefined
 
 ##### save()
 
-Save changes back to the in-memory buffer.
+Save changes to the in-memory buffer, or in place for a WASI path open.
 
 ```typescript
 save(options?: SaveOptions): boolean
 ```
 
-Returns `true` if successful, `false` otherwise.
+Returns `true` if successful. A failed write throws `FileOperationError` — in
+particular when the handle is partially loaded (open with `{ partial: false }`
+or use `saveToFile()`), and when a WASI path-mode write fails.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2101,8 +2112,9 @@ Returns `true` if successful, `false` otherwise.
   `"remove"` deletes the ID3v1 block. The values are exported as the
   `Id3v1SaveMode` type.
 
-**Note**: This modifies the in-memory representation only. To persist changes,
-you need to write the buffer to disk or use `saveToFile()`.
+**Note**: For a buffer or `File` input this modifies the in-memory
+representation only; write the buffer to disk or use `saveToFile()`. A handle
+opened from a path on the WASI backend writes that file directly.
 
 ##### saveToFile()
 
@@ -2145,10 +2157,11 @@ Returns the complete audio file with any modifications.
 
 ###### Throws
 
-- `FileOperationError`: If the file is partially loaded (the default for a
-  `File` or path larger than the header and footer windows): only those windows
-  are in memory, so there is no complete file to return. Use `saveToFile()`, or
-  open with `{ partial: false }`.
+- `FileOperationError`: If the file is partially loaded — a `File` larger than
+  the header and footer windows on either backend, or a path opened on the
+  Emscripten backend. Only those windows are in memory, so there is no complete
+  file to return. Use `saveToFile()`, or open with `{ partial: false }`. A WASI
+  path open is never partial and reads the file's bytes from disk.
 - `FileOperationError`: If the file was opened from a path on the WASI backend
   (path mode) and the data cannot be read back from disk — for example, the
   source file was moved or deleted after opening. The buffer is never silently
@@ -2565,13 +2578,15 @@ const chapters = file.getChapters(); // Chapter[]
 
 ## Workers API
 
-The Full API works in Cloudflare Workers with no special configuration needed.
+The Full API works in Cloudflare Workers. Workers cannot compile Wasm at
+runtime, so import the packaged module and pass it to `TagLib.initialize`;
+Wrangler compiles it at upload time.
 
 ```typescript
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
-// Initialize normally - memory is automatically configured for Workers
-const taglib = await TagLib.initialize();
+const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
 
 // Use the same API as in other environments
 using file = await taglib.open(audioBuffer);
@@ -2579,8 +2594,8 @@ const tag = file.tag();
 console.log(tag.title);
 ```
 
-The WebAssembly module automatically detects the Workers environment and
-optimizes memory usage accordingly.
+See the [Cloudflare Workers guide](/advanced/cloudflare-workers) for the
+Wrangler configuration.
 
 ## Error Handling
 
@@ -2606,20 +2621,18 @@ try {
 
 #### UnsupportedFormatError
 
-Thrown when attempting to open an unsupported file format.
+Thrown by feature APIs that do not support the current format (for example
+`setBext()` on an MP3). Opening a file that cannot be parsed throws
+`InvalidFormatError` instead.
 
 ```typescript
-import { SUPPORTED_FORMATS, UnsupportedFormatError } from "taglib-wasm";
+import { UnsupportedFormatError } from "taglib-wasm";
 
 try {
-  using file = await taglib.open("file.xyz");
+  file.setBextData(new Uint8Array());
 } catch (error) {
   if (error instanceof UnsupportedFormatError) {
-    console.error(
-      `Format not supported. Supported formats: ${SUPPORTED_FORMATS.join(
-        ", ",
-      )}`,
-    );
+    console.error("Format not supported:", error.format);
   }
 }
 ```
@@ -2636,7 +2649,7 @@ try {
 } catch (error) {
   if (error instanceof InvalidFormatError) {
     console.error("File is corrupted or invalid:", error.message);
-    console.error("File size:", error.details?.fileSize);
+    console.error("Buffer size:", error.bufferSize);
   }
 }
 ```

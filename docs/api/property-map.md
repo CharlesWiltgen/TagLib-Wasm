@@ -83,10 +83,9 @@ Object.values(PROPERTIES).forEach((prop) => {
 - **MP4 freeform atom casing is preserved.** Apple's atoms are written as
   `iTunNORM` and `iTunSMPB` rather than upper-cased, so other tools recognise
   them, and a save does not leave a duplicate under a second spelling.
-- **Known limitation:** a freeform atom whose `mean` is not
-  `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) is rewritten into the
-  Apple namespace with an upper-cased name on the WASI backend. Emscripten
-  handles it correctly. See `taglib-wkyi`.
+- **Foreign freeform atoms are preserved.** An atom whose `mean` is not
+  `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) saves and reads back
+  under its own `mean` and exact name on both backends.
 - See [Tag Constants](./tag-constants.md) for the complete PROPERTIES reference
 
 ## 📋 Format-Specific Storage Reference

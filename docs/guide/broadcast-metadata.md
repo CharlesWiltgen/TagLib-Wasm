@@ -83,7 +83,7 @@ file.setBextData(null); // remove the bext chunk
 
 ## iXML: `getIxml()` / `setIxml()`
 
-iXML is passed through as a string — TagLib-Wasm does not parse or validate it:
+TagLib-Wasm passes iXML through as a string without parsing or validating it:
 
 ```typescript
 const xml = file.getIxml(); // string | undefined
