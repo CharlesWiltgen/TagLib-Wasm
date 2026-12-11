@@ -31,9 +31,27 @@ import {
   rawFreeformItems,
 } from "./mp4-effective-state.ts";
 
-export interface PropertyWriteEntries {
-  readonly [key: string]: readonly string[] | undefined;
+/** What a property write changes in the freeform channel. */
+export interface FreeformEffects {
+  items: RawMP4FreeformItem[];
+  /** Atom names the C++ name restore must produce (pending-only spellings). */
+  names: string[];
+  /** Stale on-disk atoms to remove BEFORE the property map is applied. */
+  removals: string[];
 }
+
+import {
+  keyForField,
+  liveTextGroup,
+  staleTextOwners,
+  type PropertyWriteEntries,
+} from "./mp4-freeform-keys.ts";
+
+export {
+  atomsProducedByWrite,
+  valuesByField,
+  type PropertyWriteEntries,
+} from "./mp4-freeform-keys.ts";
 
 /** The parts of a write the freeform effects need. */
 export interface FreeformWrite {
@@ -73,14 +91,6 @@ function pushText(
       value: encodeText(value),
     });
   }
-}
-
-/** The original write key that names a canonical field. */
-function keyForField(
-  entries: PropertyWriteEntries,
-  field: string,
-): string | undefined {
-  return Object.keys(entries).find((key) => canonicalField(key) === field);
 }
 
 /**
@@ -125,6 +135,11 @@ function replacementFor(
     const key = writtenKeyForTypedAtom(atom, write.entries);
     return key === undefined ? undefined : (write.entries[key] ?? []);
   }
+  // The pending text edit overwrote an atom that is TYPED on disk: the
+  // property write does not carry the old name; the write's own atom does.
+  if (rawNames.get(atom) !== undefined && rawNames.get(atom) !== 1) {
+    return undefined;
+  }
   const owned = atomFields(atom, 1);
   const written = owned.find((field) => write.values.has(field));
   if (written !== undefined) {
@@ -146,7 +161,7 @@ function replacementFor(
 }
 
 function addCreated(
-  items: RawMP4FreeformItem[],
+  effects: FreeformEffects,
   groups: ReadonlyMap<string, FreeformGroup>,
   rawNames: ReadonlyMap<string, number>,
   write: FreeformWrite,
@@ -162,22 +177,26 @@ function addCreated(
     if (key === undefined) continue;
     const canonical = freeformAtomForProperty(key);
     if (canonical === undefined || canonical === ADVISORY_ATOM) continue;
-    // A LIVE captured spelling of the field carries the value (M6): reuse its
-    // exact atom name rather than adding a twin. A captured name the pending
-    // edits removed is gone on disk too, so the write uses the canonical atom.
-    const captured = rawOwner(groups, rawNames, field);
-    const atom = captured ?? canonical;
-    if (captured === undefined && groups.has(canonical)) continue;
-    for (const [name, type] of rawNames) {
+    // A LIVE spelling (raw or pending-only) carries the field: reuse its name
+    // instead of adding a twin, and let the C++ name restore produce it when
+    // it exists only in the log (M6).
+    const live = liveTextGroup(groups, rawNames, field);
+    const target = live ?? canonical;
+    if (live === undefined && groups.has(canonical)) continue;
+    const stale = staleTextOwners(groups, rawNames, field);
+    for (const name of stale) {
       const parts = splitFreeformAtom(name);
       if (parts === undefined) continue;
-      if (type === 1 && atomFields(name, 1).includes(field)) {
-        dropAtom(items, parts.mean, parts.name);
-      }
+      dropAtom(effects.items, parts.mean, parts.name);
+      // The atom is still on disk; remove it BEFORE the property map so the
+      // map cannot capture and restore it over the written value.
+      effects.removals.push(name);
     }
-    const parts = splitFreeformAtom(atom);
+    if (live !== undefined && target !== canonical) effects.names.push(target);
+    const parts = splitFreeformAtom(target);
     if (parts === undefined) continue;
-    pushText(items, atom, values);
+    dropAtom(effects.items, parts.mean, parts.name);
+    pushText(effects.items, target, values);
   }
 }
 
@@ -186,8 +205,13 @@ export function freeformAfterWrite(
   next: Record<string, unknown>,
   groups: ReadonlyMap<string, FreeformGroup>,
   write: FreeformWrite,
-): RawMP4FreeformItem[] {
-  const items = [...rawFreeformItems(next)];
+): FreeformEffects {
+  const effects: FreeformEffects = {
+    items: [...rawFreeformItems(next)],
+    names: [],
+    removals: [],
+  };
+  const { items } = effects;
   const rawNames = new Map(items.map((item) => [atomOf(item), item.type]));
   for (const [atom, group] of groups) {
     if (!atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
@@ -203,18 +227,6 @@ export function freeformAfterWrite(
     dropAtom(items, parts.mean, parts.name);
     pushText(items, atom, replacement);
   }
-  addCreated(items, groups, rawNames, write);
-  return items;
-}
-
-/** Non-empty property values by canonical field. */
-export function valuesByField(
-  entries: PropertyWriteEntries,
-): Map<string, readonly string[]> {
-  const values = new Map<string, readonly string[]>();
-  for (const [key, list] of Object.entries(entries)) {
-    const nonEmpty = (list ?? []).filter((value) => value !== "");
-    if (nonEmpty.length > 0) values.set(canonicalField(key), nonEmpty);
-  }
-  return values;
+  addCreated(effects, groups, rawNames, write);
+  return effects;
 }

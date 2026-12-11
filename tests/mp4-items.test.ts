@@ -2729,10 +2729,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
    * these, and the I5 case is skipped on WASI below.
    */
   const KNOWN_6UBI_22: Readonly<Record<string, true>> = {
-    "plain-save twin canonicalization": true,
-    "full-map rewrite": true,
-    "total/advisory full-map folds": true,
-    "twin-only property reads": true,
+    // The only excluded operation the suite actually performs today (I5);
+    // plain-save canonicalization / full-map folds / twin-only reads stay out
+    // of the property alphabet by construction and need no entry.
     "staged total + property-map number clear": true,
   };
 
@@ -3513,6 +3512,81 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
   }
 
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: a property write survives over an overwritten typed atom`, async () => {
+      const seed = await seeded([["BARCODE", 7, APPLE, 21]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item(atom("BARCODE"), "x");
+        file.setProperties({ barcode: ["y"] });
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the property write was deleted by its own removal`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, { [freeformLineKey("BARCODE")]: "y" }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: the overwritten-typed removal survives a second write`, async () => {
+      const seed = await seeded([["UPC", 7, APPLE, 21]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item(atom("UPC"), "222");
+        file.setProperties({ barcode: ["P"] });
+        file.setProperties({ barcode: ["P"] });
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the second write brought the typed atom back`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            [freeformLineKey("UPC")]: null,
+            [freeformLineKey("BARCODE")]: "P",
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
+  it("[wasi] exact-atom contract: a rating survives a save and a second save", async () => {
+    const file = await openFixture("wasi");
+    let bytes: Uint8Array;
+    try {
+      file.setRating(0.8);
+      expect(file.save(), "first save").toStrictEqual(true);
+      expect(file.getMP4Item("----:com.apple.iTunes:RATING")).toStrictEqual(
+        "0.8",
+      );
+      expect(file.save(), "second save").toStrictEqual(true);
+      bytes = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const reopened = await tl.open(bytes);
+    try {
+      expect(
+        freeformAtomsOnDisk(bytes),
+        "the second save erased the rating",
+      ).toStrictEqual(
+        withDelta(FIXTURE_ATOMS, {
+          [freeformLineKey("RATING")]: "0.8",
+        }),
+      );
+      expect(reopened.getRatings()[0]?.rating).toStrictEqual(0.8);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
   /** The WASI-only accessors an internal handle exposes (Task 3 seams). */
   type WasiMp4Internals = {
     handle: {
@@ -3582,10 +3656,10 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // Task 3 property-based interleavings (ADR-010 Review Focus 1/3).
   //
   // A fixed seed and an alphabet that keeps every `KNOWN_6UBI_22` operation
-  // out (no plain-save twin canonicalization, no full-map rewrite, no
-  // TRACKTOTAL/DISCTOTAL/ITUNESADVISORY property fold, no twin-only read; a
-  // pending freeform ITUNESADVISORY write is exactly such a fold on a later
-  // property-map save, so it stays out of the alphabet).
+  // out by construction (no full-map rewrite, no TRACKTOTAL/DISCTOTAL/
+  // ITUNESADVISORY property fold, no twin-only read; a pending freeform
+  // ITUNESADVISORY write is exactly such a fold on a later property-map save,
+  // so it stays out of the alphabet).
   // The assertion is the item/list atom delta read by the independent reader,
   // not the whole file, plus per-backend pre-save read == post-reopen and
   // plain save == saveToFile for the named atoms.
@@ -3596,7 +3670,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       (file) => file.setMP4Item(atom("UPC"), "222"),
       (file) => file.removeMP4Item(atom("UPC")),
       (file) => file.setMP4Item(atom("Mood"), "happy"),
-      (file) => file.setMP4Item(atom("Mood"), "happy2"),
+      (file) => file.removeMP4Item(atom("Mood")),
       (file) => file.setMP4Item(atom("LABEL"), "L2"),
       (file) => file.removeMP4Item(atom("LABEL")),
       (file) => file.setProperties({ mood: ["sad"] }),
@@ -3614,10 +3688,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       (file) => file.tag().setComment(""),
       (file) => file.setLyrics([{ text: "L", description: "", language: "" }]),
       (file) => file.setProperties({ RATING: ["0.5"] }),
-      (file) =>
-        file.setMP4FreeformItems(
-          file.getMP4FreeformItems().filter((item) => item.name !== "EAN"),
-        ),
+      (file) => file.setMP4FreeformItems([]),
       (file) =>
         file.setMP4FreeformItems([
           ...file.getMP4FreeformItems().filter((item) => item.name !== "EAN"),
@@ -3688,6 +3759,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       ["LABEL", "L"],
       ["LABEL", "F", "com.foo"],
       ["UPC", 7, APPLE, 21],
+      ["BARCODE", 7, APPLE, 21],
     ]);
     const opIndices = fc.array(fc.integer({ min: 0, max: OPS.length - 1 }), {
       minLength: 2,
@@ -3726,5 +3798,29 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }),
       { seed: 20261210, numRuns: 50 },
     );
+
+    // Exhaustive 2-step sweep over the same alphabet: every ordered pair must
+    // leave the same named item/list atoms on both backends.
+    for (const first of OPS.keys()) {
+      for (const second of OPS.keys()) {
+        const pair = [first, second];
+        const atoms: string[] = [];
+        for (const backend of BACKENDS) {
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(seed.bytes);
+          try {
+            for (const index of pair) OPS[index](file);
+            expect(file.save(), `${backend}: save`).toStrictEqual(true);
+            atoms.push(namedAtoms(file.getFileBuffer()).join("\n"));
+          } finally {
+            file.dispose();
+          }
+        }
+        expect(
+          atoms[0],
+          `pair ${JSON.stringify(pair)} diverged across backends`,
+        ).toStrictEqual(atoms[1]);
+      }
+    }
   });
 });

@@ -96,27 +96,22 @@ function settleAfterSave(state: HandleState): void {
   const mp4 = isMP4(state.tagData, state.fileData);
   state.dirty.clear();
   if (mp4) {
-    // ADR-010 decision 9: a successful MP4 save that CARRIED edits clears the
-    // log and reloads the snapshot from what was written. A plain save keeps
-    // the existing settle path (no re-read).
-    const carriedEdits =
-      state.atomEdits.size > 0 || state.writtenFields.size > 0;
+    // ADR-010 decision 9: a successful MP4 save clears the log and reloads the
+    // snapshot from what was written. The reload is UNCONDITIONAL: the cached
+    // snapshot is what the next save ships, and the ratings channel is not a
+    // "written field" — an edit-only reload reverted a rating on the next save
+    // (N2).
     state.atomEdits = new Map();
     state.writtenFields.clear();
-    if (carriedEdits) {
-      if (state.filePath !== null) {
-        loadSnapshot(
-          state,
-          wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
-        );
-      } else if (state.fileData !== null) {
-        loadSnapshot(
-          state,
-          wasmIo.readTagsFromWasm(state.wasi, state.fileData),
-        );
-      }
-      return;
+    if (state.filePath !== null) {
+      loadSnapshot(
+        state,
+        wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
+      );
+    } else if (state.fileData !== null) {
+      loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, state.fileData));
     }
+    return;
   }
   if (state.tagData) {
     settleAliasSpellings(state.tagData, state.aliases, state.editedFields);

@@ -13,21 +13,3 @@ export function clearMp4ItemValues(
   delete next._mp4ItemValues;
   return next;
 }
-
-/** The accumulated foreign-atom removals pending the next save. */
-export function getMp4ItemRemovals(
-  tagData: Record<string, unknown> | null,
-): string[] | undefined {
-  return tagData?._mp4ItemRemovals as string[] | undefined;
-}
-
-/** Replace the pending foreign-atom removal list. */
-export function setMp4ItemRemovals(
-  tagData: Record<string, unknown> | null,
-  removals: string[],
-): Record<string, unknown> {
-  return {
-    ...tagData,
-    _mp4ItemRemovals: [...new Set(removals)],
-  };
-}

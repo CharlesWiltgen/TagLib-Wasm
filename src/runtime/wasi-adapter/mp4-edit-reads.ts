@@ -111,7 +111,12 @@ export function getProperties(state: AtomEditState): Record<string, string[]> {
 }
 
 export function getProperty(state: AtomEditState, key: string): string {
-  if (fromTagLibKey(key) === "RATING") return stagedRating(state) ?? "";
+  if (fromTagLibKey(key) === "RATING") {
+    const rating = stagedRating(state);
+    // Only the staged channel short-circuits; a pending RATING edit is a
+    // regular overlay contribution below.
+    if (rating !== undefined) return rating;
+  }
   if (fromTagLibKey(key) === "lyrics") {
     const lyrics = overlayLyrics(state.tagData, state.atomEdits);
     if (lyrics.length > 0) return lyrics[0].text;

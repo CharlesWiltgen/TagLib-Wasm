@@ -39,6 +39,7 @@ import {
   type AtomEditState,
 } from "./mp4-effective-state.ts";
 import {
+  atomsProducedByWrite,
   freeformAfterWrite,
   valuesByField,
   type PropertyWriteEntries,
@@ -83,6 +84,34 @@ function standardItemsAfterWrite(
   return items;
 }
 
+/**
+ * Removals for atoms a pending text edit overwrote although they are TYPED on
+ * disk (I3): the live reference destroyed them, and the property write owns
+ * the field — but never the atom the write itself produces (N1).
+ */
+function typedRemovalsAfterWrite(
+  state: AtomEditState,
+  replaced: ReadonlySet<string>,
+  types: ReadonlyMap<string, number>,
+  spec: PropertyWriteSpec,
+): Map<string, Edit> {
+  const produced = atomsProducedByWrite(spec.entries);
+  const removals = new Map<string, Edit>();
+  for (const atom of replaced) {
+    const pending = state.atomEdits.get(atom);
+    const diskType = types.get(atom);
+    if (
+      pending?.values.length &&
+      diskType !== undefined &&
+      diskType !== 1 &&
+      !produced.has(atom)
+    ) {
+      removals.set(atom, { key: atom, type: diskType, values: [] });
+    }
+  }
+  return removals;
+}
+
 /** The rewritten log: superseded edits dropped, deleted atoms removed. */
 function logAfterWrite(
   state: AtomEditState,
@@ -103,25 +132,21 @@ function logAfterWrite(
     types,
     spec.entries,
   );
-  let log = new Map(state.atomEdits);
-  for (const atom of drops.replaced) {
-    const pending = state.atomEdits.get(atom);
-    log.delete(atom);
-    // A pending text edit on an atom that is TYPED on disk means the live
-    // reference already overwrote (destroyed) the typed atom; the property
-    // write owns the field, so the original must not be replayed back (I3).
-    const diskType = types.get(atom);
-    if (
-      pending !== undefined &&
-      pending.values.length > 0 &&
-      diskType !== undefined &&
-      diskType !== 1
-    ) {
-      log = setAtomEdit(log, atom, diskType, []);
-    }
-  }
+  const log = new Map(state.atomEdits);
+  const typedRemovals = typedRemovalsAfterWrite(
+    state,
+    drops.replaced,
+    types,
+    spec,
+  );
+  for (const atom of drops.replaced) log.delete(atom);
+  for (const [atom, edit] of typedRemovals) log.set(atom, edit);
   for (const atom of drops.deleted) {
-    log = setAtomEdit(log, atom, types.get(atom) ?? 1, []);
+    log.set(atom, {
+      key: atom,
+      type: types.get(atom) ?? 1,
+      values: [],
+    });
   }
   if (spec.kind !== "typedSetter") return log;
   // ADR-010 decision 2: a typed setter removes only the standard atom. An
@@ -132,7 +157,7 @@ function logAfterWrite(
     if (atomFields(atom, 1).length > 0) continue;
     const derived = atomDerivedField(atom);
     if (derived === undefined || !cleared.has(derived)) continue;
-    log = setAtomEdit(log, atom, 1, group.values.map(encodeText));
+    log.set(atom, { key: atom, type: 1, values: group.values.map(encodeText) });
   }
   return log;
 }
@@ -158,7 +183,7 @@ export function applyPropertyWrite(
     fields.map(canonicalField),
   );
   const next = applySurface(base);
-  const items = freeformAfterWrite(next, groups, {
+  const effects = freeformAfterWrite(next, groups, {
     kind: spec.kind,
     fields,
     entries: spec.entries,
@@ -166,11 +191,28 @@ export function applyPropertyWrite(
     values: valuesByField(spec.entries),
   });
   state.atomEdits = log;
-  state.tagData = {
+  const next2: Record<string, unknown> = {
     ...next,
-    _mp4Freeform: items,
+    _mp4Freeform: effects.items,
     _mp4Items: standardItemsAfterWrite(next, fields),
   };
+  if (effects.names.length > 0) {
+    next2._mp4ItemNames = [
+      ...new Set([
+        ...((next._mp4ItemNames as string[] | undefined) ?? []),
+        ...effects.names,
+      ]),
+    ];
+  }
+  if (effects.removals.length > 0) {
+    next2._mp4ItemRemovals = [
+      ...new Set([
+        ...((next._mp4ItemRemovals as string[] | undefined) ?? []),
+        ...effects.removals,
+      ]),
+    ];
+  }
+  state.tagData = next2;
   applySpecialFields(state, spec.entries, cleared);
   recordWrittenValues(state, spec.entries, cleared);
 }
