@@ -13,7 +13,13 @@ import type {
   EditedFieldValues,
   MP4AtomEditWire,
 } from "../../types/mp4-atom-edits.ts";
-import { splitFreeformAtom } from "../../taglib/mp4-atom-fields.ts";
+import {
+  atomFields,
+  MP4_FREEFORM_PREFIX,
+  splitFreeformAtom,
+} from "../../taglib/mp4-atom-fields.ts";
+import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
+import { mirrorForRawKey } from "../../utils/mirror-fields.ts";
 import { withAtomEdit, type AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import { setLyrics as stageLyrics } from "./structured-fields.ts";
 import * as props from "./property-surface.ts";
@@ -34,6 +40,28 @@ import { applyPropertyWrite } from "./mp4-property-writes.ts";
 export * from "./mp4-edit-reads.ts";
 export { getRatings, setRatings };
 export { applyBasicWrite } from "./mp4-property-writes.ts";
+
+/** Delete a field's property slot unless another live atom still owns it. */
+function releaseOwnedFields(state: AtomEditState, atom: string): void {
+  if (!atom.startsWith(MP4_FREEFORM_PREFIX)) return;
+  const fields = atomFields(atom, 1);
+  if (fields.length === 0) return;
+  const live = effectiveFreeform(state);
+  const next = { ...state.tagData };
+  for (const field of fields) {
+    const stillOwned = live.some((item) =>
+      atomFields(`----:${item.mean}:${item.name}`, item.type).includes(field),
+    );
+    if (stillOwned) continue;
+    // The replace-style property save would otherwise rewrite the atom the
+    // removal just deleted (B2): drop the value so TagLib erases the field.
+    const key = fromTagLibKey(toTagLibKey(field));
+    delete next[key];
+    const mirror = mirrorForRawKey(key);
+    if (mirror !== undefined) delete next[mirror.numeric];
+  }
+  state.tagData = next;
+}
 
 /** Record one item edit; `value === ""` removes the atom (handle contract). */
 export function setMP4Item(
@@ -75,6 +103,7 @@ export function removeMP4Item(state: AtomEditState, key: string): void {
     type: 1,
     values: [],
   });
+  releaseOwnedFields(state, key);
   if (key === RATING_ATOM) syncRatingsFromAtom(state, []);
   pruneItemNames(state);
 }
@@ -139,6 +168,9 @@ export function setFreeformItems(
     if (atom === RATING_ATOM) syncRatingsFromAtom(state, next);
   }
   state.atomEdits = log;
+  for (const atom of before.keys()) {
+    if (!after.has(atom)) releaseOwnedFields(state, atom);
+  }
   pruneItemNames(state);
 }
 
