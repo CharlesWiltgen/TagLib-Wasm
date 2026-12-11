@@ -2768,11 +2768,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     // plain-save canonicalization / full-map folds / twin-only reads stay out
     // of the property alphabet by construction and need no entry.
     "staged total + property-map number clear": true,
-    // The fixed-seed rebuild leg's one Emscripten full-map order: the full
-    // self-map write folds the seed's typed UPC/BARCODE aliases differently
-    // from WASI's plain save (Emscripten's own plain save agrees with its
-    // rebuild). The pre-existing property-map class this ADR excludes.
-    "rebuild [20,3,0,17,31]": true,
     // Confirmed on main: Emscripten's full-map rewrite over a typed
     // standard-field twin writes a data-less ©nam. The rebuild replays written
     // values through setProperties, so the Emscripten partial leg drops
@@ -4509,11 +4504,10 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // The fixed-seed rebuild leg (ADR-010 decision 10) adds its own full-map
   // write to a partial-loadable (alac) seed: WASI runs it through a path
   // save-as, Emscripten through a partial load, and each rebuilt file is
-  // compared with the WASI plain save, the contract's result. One fixed-seed
-  // order takes Emscripten's full-map fold on the seed's typed aliases; it is
-  // listed in `KNOWN_6UBI_22` and checked against Emscripten's own plain save
-  // instead, since that cross-backend fold is the pre-existing property-map
-  // class this ADR excludes.
+  // compared with the WASI plain save, the contract's result. Every generated
+  // order must match that reference; the only allowance is the pre-existing
+  // Emscripten data-less `©nam` variant over the seed's typed TITLE twin
+  // (6ubi.22), and dropping it is driven by `KNOWN_6UBI_22`.
   // -----------------------------------------------------------------------
   it("property-based: item/list interleavings agree on both backends", async () => {
     const OPS: Array<(file: AudioFile) => void> = [
@@ -4672,9 +4666,8 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     // a fresh handle, so its saved atoms must land on the contract's result —
     // the WASI plain save. The leg's alphabet adds the full self-map write
     // (`setProperties(properties())`), which Emscripten replays through one
-    // full PropertyMap write; that is a pre-existing `6ubi.22` fold on a file
-    // with a typed alias, so the fixed seed's Emscripten orders that take it
-    // are listed below.
+    // full PropertyMap write; a generated order that folds the seed's typed
+    // aliases there fails loudly and must be classified deliberately.
     const rebuildSeed = await seededAlac(
       [
         ["Mood", "calm"],
@@ -4719,16 +4712,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     );
     await fc.assert(
       fc.asyncProperty(rebuildIndices, async (indices) => {
-        const plain: Record<string, string[]> = {};
-        for (const backend of BACKENDS) {
-          plain[backend] = await plainSaved(
-            backend,
-            rebuildSeed.bytes,
-            (file) => runOps(file, indices),
-          );
-        }
-        const fullMapOrder =
-          KNOWN_6UBI_22[`rebuild ${JSON.stringify(indices)}`] !== undefined;
+        const reference = await plainSaved("wasi", rebuildSeed.bytes, (file) =>
+          runOps(file, indices),
+        );
         for (const backend of BACKENDS) {
           const rebuilt = await rebuildEdit(
             backend,
@@ -4736,14 +4722,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
             rebuildSeed.bytes,
             (file) => runOps(file, indices),
           );
-          // The listed Emscripten orders fold the seed's typed aliases in the
-          // full-map replay; that cross-backend fold is `6ubi.22`, so the
-          // rebuild is checked against its own plain save there. Every other
-          // order must land on the WASI plain save.
-          const reference =
-            backend === "emscripten" && fullMapOrder
-              ? plain[backend]
-              : plain.wasi;
+          // Every order must land on the WASI plain save, except the known
+          // data-less ©nam variant below. A full-map fold on a generated order
+          // fails loudly here and must be classified deliberately.
           // Pre-existing 6ubi.22 (confirmed on main): Emscripten's full-map
           // rewrite over the seed's typed standard-field TITLE twin adds a
           // data-less ©nam. The rebuild replays the written values through
