@@ -102,6 +102,18 @@ public:
                 return false;
         }
     }
+
+    /** CoverArt/Stem atoms hold structured items, never a string item. */
+    bool isComplex(const TagLib::String& name) const {
+        using enum TagLib::MP4::ItemFactory::ItemHandlerType;
+        switch (handlerTypeForName(name.data(TagLib::String::Latin1))) {
+            case Covr:
+            case Stem:
+                return true;
+            default:
+                return false;
+        }
+    }
 };
 
 /** One exact-name atom edit: the key, its AtomDataType, and its data values. */
@@ -122,10 +134,10 @@ struct MP4AtomEdit {
  *   a standard atom never edits its whole field;
  * - an unmapped 4CC keeps the int-probe rule the item API has always used.
  *
- * Returns false, leaving the tag untouched, for a mapped 4CC whose item is
- * invalid (a Covr/Stem property) or whose edit carries more than one value: a
- * string API cannot represent those, and silently storing something else is
- * the defect this primitive prevents. No C++ throw crosses the boundary.
+ * Returns false, leaving the tag untouched, for a Covr/Stem atom or a mapped
+ * 4CC whose edit carries more than one value: a string API cannot represent
+ * those, and silently storing something else is the defect this primitive
+ * prevents. No C++ throw crosses the boundary.
  */
 inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
                                 const MP4AtomEdit& edit) {
@@ -140,6 +152,7 @@ inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
         return true;
     }
 
+    static const MP4ItemTypeProbe probe;
     auto const* factory = TagLib::MP4::ItemFactory::instance();
     const TagLib::String property =
         factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
@@ -156,10 +169,12 @@ inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
     }
 
     // An unmapped 4CC: the atom name decides Int vs text, never the value's
-    // spelling (taglib-uj2b).
-    static const MP4ItemTypeProbe probe;
+    // spelling (taglib-uj2b). A CoverArt/Stem atom and an empty value have no
+    // string item form.
+    if (probe.isComplex(atom)) return false;
     const std::string text(edit.values.front().data(),
                            static_cast<size_t>(edit.values.front().size()));
+    if (text.empty()) return false;
     char* end = nullptr;
     const long number = std::strtol(text.c_str(), &end, 10);
     if (end != nullptr && *end == '\0' && probe.storedAsInt(atom)) {

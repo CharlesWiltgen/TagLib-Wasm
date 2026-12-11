@@ -36,7 +36,7 @@ export function assertItemKey(key: string, operation: "read" | "write"): void {
   if (REJECTED_MP4_ITEM_ATOMS.has(key)) {
     throw new MetadataError(
       operation,
-      `"${key}" is a complex MP4 atom; use the picture or chapter API`,
+      `"${key}" is a complex MP4 atom: use the picture or chapter API`,
     );
   }
 }

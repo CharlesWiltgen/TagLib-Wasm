@@ -2203,13 +2203,20 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     const atoms: string[] = [];
     for (const box of children(ilst.start + 8, ilst.end)) {
       const parts = children(box.start + 8, box.end);
+      const data = parts.filter((part) => part.type === "data");
       if (box.type !== "----") {
-        for (const data of parts.filter((part) => part.type === "data")) {
+        if (data.length === 0) {
+          // A data-less atom (the shape a string write must never produce) is
+          // still an atom; hiding it would make its corruption invisible.
+          atoms.push(`${box.type}=<no data>`);
+          continue;
+        }
+        for (const datum of data) {
           atoms.push(
             `${box.type}=${standardValue(
               box.type,
-              view.getUint32(data.start + 8),
-              bytes.subarray(data.start + 16, data.end),
+              view.getUint32(datum.start + 8),
+              bytes.subarray(datum.start + 16, datum.end),
             )}`,
           );
         }
@@ -2219,11 +2226,15 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       const name = parts.find((part) => part.type === "name");
       if (!mean || !name) continue;
       const label = `${decode(mean.start + 12, mean.end)}:${decode(name.start + 12, name.end)}`;
-      for (const data of parts.filter((part) => part.type === "data")) {
+      if (data.length === 0) {
+        atoms.push(`${label}=<no data>`);
+        continue;
+      }
+      for (const datum of data) {
         atoms.push(
           `${label}=${freeformValue(
-            view.getUint32(data.start + 8),
-            bytes.subarray(data.start + 16, data.end),
+            view.getUint32(datum.start + 8),
+            bytes.subarray(datum.start + 16, datum.end),
           )}`,
         );
       }
@@ -2528,6 +2539,17 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: {},
     },
     {
+      // A PENDING freeform advisory, not an on-disk seed: a plain save folds
+      // it into rtng (a 6ubi.22 property fold), which would let a missing
+      // rtng hook pass by accident.
+      name: "an rtng write drops a pending freeform ITUNESADVISORY",
+      edit: (file) => {
+        file.setMP4Item(atom("ITUNESADVISORY"), "2");
+        file.setMP4Item("rtng", "1");
+      },
+      delta: { rtng: "1" },
+    },
+    {
       name: "a list write after an item write replaces the freeform set",
       freeform: [["UPC", "111"]],
       edit: (file) => {
@@ -2799,7 +2821,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         expect(
           freeformAtomsOnDisk(file.getFileBuffer()),
           `${backend}: the saved pair`,
-        ).toContain("trkn=7/10");
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { trkn: "7/10" }));
       } finally {
         file.dispose();
       }
@@ -2816,7 +2838,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         expect(
           freeformAtomsOnDisk(other.getFileBuffer()),
           `${backend}: a number-only property write keeps the total`,
-        ).toContain("trkn=7/0");
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { trkn: "7/0" }));
       } finally {
         other.dispose();
       }
@@ -3031,18 +3053,55 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
 
     it(`[${backend}] exact-atom contract: setRating mirrors the RATING atom`, async () => {
+      // 0.8 and 1e-7 separate %.6g from %f/to_string (0.800000/0.000000); the
+      // 1/3 case is the value where both formats happen to agree.
+      const cases: Array<[input: number, saved: string]> = [
+        [1 / 3, "0.333333"],
+        [0.8, "0.8"],
+        [1e-7, "1e-07"],
+      ];
+      for (const [input, saved] of cases) {
+        const file = await openFixture(backend);
+        try {
+          file.setRating(input);
+          expect(
+            file.getMP4FreeformItems().find((item) => item.name === "RATING")
+              ?.value,
+            `${backend}: the %.6g rating atom for ${input}`,
+          ).toStrictEqual(saved);
+          expect(
+            file.getRatings()[0]?.rating,
+            `${backend}: getRatings for ${input}`,
+          ).toStrictEqual(Number(saved));
+          file.save();
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}: the saved rating for ${input}`,
+          ).toStrictEqual(
+            withDelta(FIXTURE_ATOMS, {
+              [freeformLineKey("RATING")]: saved,
+            }),
+          );
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: setRating then removeMP4Item(RATING) clears it`, async () => {
       const file = await openFixture(backend);
       try {
-        file.setRating(1 / 3);
+        file.setRating(0.8);
+        file.removeMP4Item("----:com.apple.iTunes:RATING");
         expect(
-          file.getMP4FreeformItems().find((item) => item.name === "RATING")
-            ?.value,
-          `${backend}: the %.6g rating atom`,
-        ).toStrictEqual("0.333333");
+          file.getRatings(),
+          `${backend}: getRatings still sees the removed rating`,
+        ).toStrictEqual([]);
+        file.save();
         expect(
-          file.getRatings()[0]?.rating,
-          `${backend}: getRatings sees the atom`,
-        ).toStrictEqual(0.333333);
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the removed rating came back on save`,
+        ).toStrictEqual(FIXTURE_ATOMS);
       } finally {
         file.dispose();
       }
@@ -3099,6 +3158,93 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         expect(file.getMP4Item("©gen")).toStrictEqual("Pop");
       } finally {
         file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: getMP4Item of an absent atom is undefined`, async () => {
+      const seed = await seeded([["BARCODE", "111"]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        expect(
+          file.getMP4Item(atom("UPC")),
+          `${backend}: an absent atom answered from a sibling's field`,
+        ).toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: getMP4Item reads the named atom, not its field`, async () => {
+      const cases: Array<{
+        seed: FreeformSeed[];
+        barcode: string | undefined;
+        upc: string | undefined;
+      }> = [
+        { seed: [["BARCODE", "111"]], barcode: "111", upc: undefined },
+        {
+          seed: [
+            ["BARCODE", "111"],
+            ["UPC", "222"],
+          ],
+          barcode: "111",
+          upc: "222",
+        },
+        { seed: [["UPC", "222"]], barcode: undefined, upc: "222" },
+      ];
+      for (const { seed: freeform, barcode, upc } of cases) {
+        const seed = await seeded(freeform);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          const label = `${backend}: ${JSON.stringify(freeform)}`;
+          expect(file.getMP4Item(atom("BARCODE")), label).toStrictEqual(
+            barcode,
+          );
+          expect(file.getMP4Item(atom("UPC")), label).toStrictEqual(upc);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: mapped typed atoms read the property form`, async () => {
+      const file = await openFixture(backend);
+      let bytes: Uint8Array;
+      try {
+        file.setMP4Item("tvsn", "3");
+        expect(
+          file.getMP4Item("tvsn"),
+          `${backend}: a pending UInt atom read`,
+        ).toStrictEqual("3");
+        file.setMP4Item("pgap", "1");
+        expect(
+          file.getMP4Item("pgap"),
+          `${backend}: a pending Bool atom read`,
+        ).toStrictEqual("1");
+        file.save();
+        bytes = file.getFileBuffer();
+        expect(
+          freeformAtomsOnDisk(bytes),
+          `${backend}: the saved typed standards`,
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { tvsn: "3", pgap: "1" }));
+      } finally {
+        file.dispose();
+      }
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const reopened = await tl.open(bytes);
+      try {
+        expect(
+          reopened.getMP4Item("tvsn"),
+          `${backend}: a reopened UInt atom read`,
+        ).toStrictEqual("3");
+        expect(
+          reopened.getMP4Item("pgap"),
+          `${backend}: a reopened Bool atom read`,
+        ).toStrictEqual("1");
+      } finally {
+        reopened.dispose();
       }
     });
 

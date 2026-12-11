@@ -21,6 +21,17 @@ import type {
   ContainerFormat,
   MpegAudioProperties,
 } from "../types.ts";
+import { MetadataError } from "../errors.ts";
+
+/** An atom edit C++ could not represent as a string item; never silent. */
+function assertAtomEdit(edited: boolean, key: string): void {
+  if (!edited) {
+    throw new MetadataError(
+      "write",
+      `MP4 atom "${key}" cannot be represented as a string item`,
+    );
+  }
+}
 
 /** @internal Type guard for `BitrateMode` strings emitted by the Embind layer. */
 function isValidBitrateMode(value: string): value is BitrateMode {
@@ -73,8 +84,9 @@ export interface EmbindFileHandle {
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4Item(key: string): string;
-  setMP4Item(key: string, value: string): void;
-  removeMP4Item(key: string): void;
+  /** False when the atom has no string item form; the wrapper throws. */
+  setMP4Item(key: string, value: string): boolean;
+  removeMP4Item(key: string): boolean;
   getMP4FreeformItems(): RawMP4FreeformItem[];
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void;
   [key: string]: unknown;
@@ -197,14 +209,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         writeProperty("ITUNESADVISORY", value);
         return;
       }
-      raw.setMP4Item(key, value);
+      assertAtomEdit(raw.setMP4Item(key, value), key);
     },
     removeMP4Item(key: string): void {
       if (key === "rtng") {
         writeProperty("ITUNESADVISORY", "");
         return;
       }
-      raw.removeMP4Item(key);
+      assertAtomEdit(raw.removeMP4Item(key), key);
     },
     isFieldDirty(field: string): boolean | undefined {
       return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;

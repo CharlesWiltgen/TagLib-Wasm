@@ -1171,6 +1171,21 @@ public:
         if (tag->contains(tagKey)) {
             TagLib::MP4::Item item = tag->item(tagKey);
             if (item.isValid()) {
+                // A 4CC TagLib maps to a property renders through the
+                // factory: UInt, LongLong, IntPair and Bool take the property
+                // form ("3", "1"/"0", "n/t"), which the raw type switch below
+                // cannot express. Freeform keys keep their own read path.
+                auto const* factory = TagLib::MP4::ItemFactory::instance();
+                const TagLib::ByteVector rawName =
+                    tagKey.data(TagLib::String::Latin1);
+                if (key.compare(0, 5, "----:") != 0 &&
+                    !factory->propertyKeyForName(rawName).isEmpty()) {
+                    const auto parsed =
+                        factory->itemToProperty(rawName, item);
+                    return parsed.second.isEmpty()
+                               ? std::string()
+                               : parsed.second.front().to8Bit(true);
+                }
                 if (item.type() == TagLib::MP4::Item::Type::Int) {
                     return std::to_string(item.toInt());
                 } else if (item.type() == TagLib::MP4::Item::Type::StringList && !item.toStringList().isEmpty()) {
@@ -1186,11 +1201,11 @@ public:
         return "";
     }
     
-    void setMP4Item(const std::string& key, const std::string& value) {
-        if (!fileRef || !fileRef->file()) return;
+    bool setMP4Item(const std::string& key, const std::string& value) {
+        if (!fileRef || !fileRef->file()) return false;
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return;
+        if (!mp4File || !mp4File->tag()) return false;
 
         // One primitive for both item setters (ADR-010 decision 3). An empty
         // value is the documented clear; a mapped 4CC takes the item its atom
@@ -1203,18 +1218,18 @@ public:
             edit.values.emplace_back(value.data(),
                                      static_cast<unsigned int>(value.size()));
         }
-        taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
     }
     
-    void removeMP4Item(const std::string& key) {
-        if (!fileRef || !fileRef->file()) return;
+    bool removeMP4Item(const std::string& key) {
+        if (!fileRef || !fileRef->file()) return false;
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return;
+        if (!mp4File || !mp4File->tag()) return false;
 
         taglib_wasm::MP4AtomEdit edit;
         edit.key = key;
-        taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
     }
 
     // Exact atom existence, for a standard `getMP4Item` that must not answer
@@ -1238,13 +1253,13 @@ public:
         taglib_wasm::MP4AtomEdit edit;
         edit.key = key;
         edit.type = type;
-        if (values.isArray()) {
-            const int count = values["length"].as<int>();
-            for (int i = 0; i < count; i++) {
-                const std::string bytes = mp4_freeform_val_to_bytes(values[i]);
-                edit.values.emplace_back(
-                    bytes.data(), static_cast<unsigned int>(bytes.size()));
-            }
+        // A malformed payload is an error, never an empty-value removal.
+        if (!values.isArray()) return false;
+        const int count = values["length"].as<int>();
+        for (int i = 0; i < count; i++) {
+            const std::string bytes = mp4_freeform_val_to_bytes(values[i]);
+            edit.values.emplace_back(
+                bytes.data(), static_cast<unsigned int>(bytes.size()));
         }
         return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
     }
@@ -2234,7 +2249,12 @@ public:
                 if (length > 0) {
                     val r = ratings[0];
                     double normalized = r["rating"].as<double>();
-                    std::string ratingStr = std::to_string(normalized);
+                    // ADR-010 §5: the RATING mirror uses C++'s %.6g format, the
+                    // same as the WASI writer; std::to_string wrote 0.800000
+                    // and squashed 1e-7 to 0.000000.
+                    char buffer[32];
+                    std::snprintf(buffer, sizeof buffer, "%.6g", normalized);
+                    std::string ratingStr(buffer);
 
                     mp4File->tag()->setItem("----:com.apple.iTunes:RATING",
                         TagLib::MP4::Item(TagLib::StringList(TagLib::String(ratingStr, TagLib::String::UTF8))));
