@@ -708,7 +708,8 @@ static tl_error_code read_mp4_atom_edit(mpack_reader_t& reader,
         }
         edit.values.push_back(std::move(value));
     }
-    mpack_done_array(&reader);
+    mpack_done_array(&reader);  // values
+    mpack_done_array(&reader);  // the [key, type, values] entry
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     return TL_SUCCESS;
 }

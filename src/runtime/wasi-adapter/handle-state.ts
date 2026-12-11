@@ -96,19 +96,27 @@ function settleAfterSave(state: HandleState): void {
   const mp4 = isMP4(state.tagData, state.fileData);
   state.dirty.clear();
   if (mp4) {
-    // ADR-010 decision 9: a successful MP4 save clears the log and reloads the
-    // snapshot from what was written, so the next save starts from the file.
+    // ADR-010 decision 9: a successful MP4 save that CARRIED edits clears the
+    // log and reloads the snapshot from what was written. A plain save keeps
+    // the existing settle path (no re-read).
+    const carriedEdits =
+      state.atomEdits.size > 0 || state.writtenFields.size > 0;
     state.atomEdits = new Map();
     state.writtenFields.clear();
-    if (state.filePath !== null) {
-      loadSnapshot(
-        state,
-        wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
-      );
-    } else if (state.fileData !== null) {
-      loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, state.fileData));
+    if (carriedEdits) {
+      if (state.filePath !== null) {
+        loadSnapshot(
+          state,
+          wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
+        );
+      } else if (state.fileData !== null) {
+        loadSnapshot(
+          state,
+          wasmIo.readTagsFromWasm(state.wasi, state.fileData),
+        );
+      }
+      return;
     }
-    return;
   }
   if (state.tagData) {
     settleAliasSpellings(state.tagData, state.aliases, state.editedFields);

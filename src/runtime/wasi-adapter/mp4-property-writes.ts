@@ -43,6 +43,10 @@ import {
   valuesByField,
   type PropertyWriteEntries,
 } from "./mp4-freeform-writes.ts";
+import {
+  applySpecialFields,
+  recordWrittenValues,
+} from "./mp4-property-specials.ts";
 import * as basicSurface from "./property-surface.ts";
 
 export interface PropertyWriteSpec {
@@ -79,59 +83,6 @@ function standardItemsAfterWrite(
   return items;
 }
 
-/** RATING mirrors the write; the advisory keeps its native item in step. */
-function applySpecialFields(
-  state: AtomEditState,
-  entries: PropertyWriteEntries,
-  cleared: ReadonlySet<string>,
-): void {
-  for (const [key, values] of Object.entries(entries)) {
-    const field = canonicalField(key);
-    if (field === "RATING") {
-      const first = (values ?? []).find((value) => value !== "");
-      syncRatingsFromAtom(
-        state,
-        cleared.has(field) || first === undefined
-          ? []
-          : [
-              {
-                mean: "com.apple.iTunes",
-                name: "RATING",
-                type: 1,
-                value: encodeText(first),
-              },
-            ],
-      );
-    }
-    if (field === "itunesAdvisory") {
-      const items = {
-        ...(state.tagData?._mp4Items as
-          | Record<string, RawMP4ItemEntry>
-          | undefined),
-      };
-      const value = (values ?? []).find((v) => v !== "");
-      if (value === undefined) delete items.rtng;
-      else items.rtng = { value };
-      state.tagData = { ...state.tagData, _mp4Items: items };
-    }
-  }
-}
-
-function recordWrittenValues(
-  state: AtomEditState,
-  entries: PropertyWriteEntries,
-  cleared: ReadonlySet<string>,
-): void {
-  for (const [key, values] of Object.entries(entries)) {
-    const field = canonicalField(key);
-    if (cleared.has(field) || values === undefined || values.length === 0) {
-      state.writtenFields.set(field, null);
-    } else {
-      state.writtenFields.set(field, [...values]);
-    }
-  }
-}
-
 /** The rewritten log: superseded edits dropped, deleted atoms removed. */
 function logAfterWrite(
   state: AtomEditState,
@@ -141,9 +92,10 @@ function logAfterWrite(
 ): Map<string, Edit> {
   const types = new Map<string, number>();
   for (const item of (state.tagData?._mp4Freeform as
-    | { name: string; type: number }[]
+    | { mean: string; name: string; type: number }[]
     | undefined) ?? []) {
-    types.set(`${MP4_FREEFORM_PREFIX}${item.name}`, item.type);
+    // The full atom: a foreign same-name atom is a different atom (I2).
+    types.set(`----:${item.mean}:${item.name}`, item.type);
   }
   const drops = propertyWriteDrops(
     state.atomEdits,
@@ -152,7 +104,22 @@ function logAfterWrite(
     spec.entries,
   );
   let log = new Map(state.atomEdits);
-  for (const atom of drops.replaced) log.delete(atom);
+  for (const atom of drops.replaced) {
+    const pending = state.atomEdits.get(atom);
+    log.delete(atom);
+    // A pending text edit on an atom that is TYPED on disk means the live
+    // reference already overwrote (destroyed) the typed atom; the property
+    // write owns the field, so the original must not be replayed back (I3).
+    const diskType = types.get(atom);
+    if (
+      pending !== undefined &&
+      pending.values.length > 0 &&
+      diskType !== undefined &&
+      diskType !== 1
+    ) {
+      log = setAtomEdit(log, atom, diskType, []);
+    }
+  }
   for (const atom of drops.deleted) {
     log = setAtomEdit(log, atom, types.get(atom) ?? 1, []);
   }

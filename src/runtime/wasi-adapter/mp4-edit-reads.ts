@@ -23,6 +23,7 @@ import { standardAtomExists } from "../../taglib/mp4-atom-snapshot.ts";
 import * as props from "./property-surface.ts";
 import { getLyrics as channelLyrics } from "./structured-fields.ts";
 import {
+  RATING_ATOM,
   cloneFreeformItems,
   decodeText,
   effectiveFreeform,
@@ -87,13 +88,30 @@ export function getFreeformItems(state: AtomEditState): RawMP4FreeformItem[] {
   return cloneFreeformItems(effectiveFreeform(state));
 }
 
+/** The staged RATING atom while the ratings channel is the dirty one. */
+function stagedRating(state: AtomEditState): string | undefined {
+  if (state.atomEdits.has(RATING_ATOM)) return undefined;
+  const item = effectiveFreeform(state).find(
+    (entry) => entry.mean === "com.apple.iTunes" && entry.name === "RATING",
+  );
+  return item !== undefined && item.type === 1
+    ? decodeText(item.value)
+    : undefined;
+}
+
 export function getProperties(state: AtomEditState): Record<string, string[]> {
-  return props.getProperties(
+  const result = props.getProperties(
     overlayPropertySurface(state.tagData, state.atomEdits),
   );
+  const rating = stagedRating(state);
+  // The dirty ratings channel is applied after the property map at save, so
+  // it is authoritative for the RATING surface.
+  if (rating !== undefined) result.RATING = [rating];
+  return result;
 }
 
 export function getProperty(state: AtomEditState, key: string): string {
+  if (fromTagLibKey(key) === "RATING") return stagedRating(state) ?? "";
   if (fromTagLibKey(key) === "lyrics") {
     const lyrics = overlayLyrics(state.tagData, state.atomEdits);
     if (lyrics.length > 0) return lyrics[0].text;

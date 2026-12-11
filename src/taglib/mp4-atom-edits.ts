@@ -144,19 +144,26 @@ export function clearedPropertyFields(
  * deliberately NOT applied: a `barcode` write names BARCODE, not UPC, so a
  * typed UPC spelling must survive it (taglib-6ubi.19 contract).
  */
-function typedAtomWritten(
+export function writtenKeyForTypedAtom(
   atom: string,
   outgoing: Readonly<Record<string, readonly string[] | undefined>>,
-): boolean {
+): string | undefined {
   const parts = splitFreeformAtom(atom);
-  if (parts === undefined) return false;
+  if (parts === undefined) return undefined;
   const property = atomPropertyKey(atom) ?? parts.name;
   const names = [parts.name, property].map(asciiUpper);
   for (const [key, values] of Object.entries(outgoing)) {
     if (!names.includes(asciiUpper(toTagLibKey(key)))) continue;
-    if ((values ?? []).some((value) => value !== "")) return true;
+    if ((values ?? []).some((value) => value !== "")) return key;
   }
-  return false;
+  return undefined;
+}
+
+function typedAtomWritten(
+  atom: string,
+  outgoing: Readonly<Record<string, readonly string[] | undefined>>,
+): boolean {
+  return writtenKeyForTypedAtom(atom, outgoing) !== undefined;
 }
 
 /** What a property write does to the pending atom edits. */

@@ -14,21 +14,6 @@ export function clearMp4ItemValues(
   return next;
 }
 
-/** Exact-name raw item writes staged for the next save (taglib-5y0s). */
-export function getMp4ItemValues(
-  tagData: Record<string, unknown> | null,
-): Record<string, string> | undefined {
-  return tagData?._mp4ItemValues as Record<string, string> | undefined;
-}
-
-/** Replace the exact-name raw item write directive. */
-export function setMp4ItemValues(
-  tagData: Record<string, unknown> | null,
-  values: Record<string, string>,
-): Record<string, unknown> {
-  return { ...tagData, _mp4ItemValues: values };
-}
-
 /** The accumulated foreign-atom removals pending the next save. */
 export function getMp4ItemRemovals(
   tagData: Record<string, unknown> | null,
