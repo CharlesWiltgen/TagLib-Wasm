@@ -92,7 +92,7 @@ console.log(`Heap: ${(heapUsed / 1024 / 1024).toFixed(1)}MB`);
 
 ## Memory Limits
 
-- **WASI backend** (Deno, Node.js, Bun): 16 MiB initial, 2 GiB maximum — the
+- **WASI backend** (Node.js, Bun, Deno): 16 MiB initial, 2 GiB maximum — the
   module declares these (`--initial-memory=16777216`, `--max-memory=2147483648`
   in `build/build-wasi.sh`) and they are not settable at runtime
 - **Emscripten backend** (browsers, Web Workers, Cloudflare Workers, plain

@@ -89,7 +89,7 @@ interface Tag {
 ```typescript
 import { readTags } from "taglib-wasm/simple";
 
-// From file path (Node.js/Deno/Bun only)
+// From file path (Node.js/Bun/Deno only)
 const tags = await readTags("song.mp3");
 console.log(tags.title?.[0], tags.artist?.[0]);
 
@@ -732,8 +732,8 @@ The Folder API provides batch operations for processing multiple audio files in
 directories. This API is ideal for building music library managers, duplicate
 finders, and batch metadata editors.
 
-::: tip The folder API requires filesystem access and is only available in Deno,
-Node.js, and Bun environments. :::
+::: tip The folder API requires filesystem access and is only available in
+Node.js, Bun and Deno environments. :::
 
 ### Import
 
@@ -1013,7 +1013,7 @@ import { TagLib } from "taglib-wasm";
 
 const taglib = await TagLib.initialize();
 
-// From file path (Node.js/Deno/Bun only)
+// From file path (Node.js/Bun/Deno only)
 using file = await taglib.open("song.mp3");
 
 // From buffer

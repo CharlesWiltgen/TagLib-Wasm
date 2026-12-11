@@ -126,27 +126,6 @@ try {
 
 ## Installation Problems
 
-### Deno Import Issues
-
-**Problem**: `import ... from "npm:taglib-wasm"` fails to resolve.
-
-```bash
-# Error: Module not found "taglib-wasm"
-```
-
-**Solution**:
-
-```bash
-# Update Deno to latest version
-deno upgrade
-
-# Clear the module cache and retry
-deno cache --reload mod.ts
-```
-
-Deno can consume the package from npm via the `npm:` specifier, or from JSR as
-`jsr:@charlesw/taglib-wasm`; both are published for every release.
-
 ### Node.js Installation Fails
 
 **Problem**: NPM install errors.
@@ -170,6 +149,27 @@ npm install taglib-wasm@latest
 # For permission issues
 sudo npm install taglib-wasm --unsafe-perm
 ```
+
+### Deno Import Issues
+
+**Problem**: `import ... from "npm:taglib-wasm"` fails to resolve.
+
+```bash
+# Error: Module not found "taglib-wasm"
+```
+
+**Solution**:
+
+```bash
+# Update Deno to latest version
+deno upgrade
+
+# Clear the module cache and retry
+deno cache --reload mod.ts
+```
+
+Deno can consume the package from npm via the `npm:` specifier, or from JSR as
+`jsr:@charlesw/taglib-wasm`; both are published for every release.
 
 ### TypeScript Type Errors
 
@@ -489,24 +489,6 @@ async function processBatched(files: string[], batchSize = 100) {
 
 ## Platform-Specific Issues
 
-### Deno Issues
-
-**Problem**: Permission errors.
-
-```typescript
-// Add required permissions
-// deno run --allow-read --allow-write script.ts
-
-// Check permissions programmatically
-const readPerm = await Deno.permissions.query({ name: "read" });
-if (readPerm.state !== "granted") {
-  const status = await Deno.permissions.request({ name: "read" });
-  if (status.state !== "granted") {
-    throw new Error("Read permission required");
-  }
-}
-```
-
 ### Node.js Issues
 
 #### Using with CommonJS
@@ -533,7 +515,7 @@ main();
 
 - ESM is the JavaScript standard
 - Better tree-shaking and static analysis
-- Native support in all modern runtimes (Node 14+, Deno, Bun, browsers)
+- Native support in all modern runtimes (Node 14+, Bun, Deno, browsers)
 - Bundlers (webpack, esbuild, Vite) handle the conversion automatically
 
 #### ES Module Configuration
@@ -553,6 +535,24 @@ main();
 ```javascript
 // Or use dynamic import from CommonJS
 const { TagLib } = await import("taglib-wasm");
+```
+
+### Deno Issues
+
+**Problem**: Permission errors.
+
+```typescript
+// Add required permissions
+// deno run --allow-read --allow-write script.ts
+
+// Check permissions programmatically
+const readPerm = await Deno.permissions.query({ name: "read" });
+if (readPerm.state !== "granted") {
+  const status = await Deno.permissions.request({ name: "read" });
+  if (status.state !== "granted") {
+    throw new Error("Read permission required");
+  }
+}
 ```
 
 ### Browser Issues
@@ -743,7 +743,7 @@ avoid concurrent operations on the same file instance.
 **A**: Please include:
 
 1. TagLib-Wasm version
-2. Runtime (Deno/Node/Browser/Workers)
+2. Runtime (Node.js/Bun/Deno/Browser/Workers)
 3. File format and size
 4. Minimal reproduction code
 5. Error messages and stack traces

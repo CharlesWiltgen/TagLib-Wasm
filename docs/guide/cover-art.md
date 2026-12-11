@@ -193,8 +193,8 @@ standalone helpers.
 
 The helpers below are the building blocks behind the cover-art examples above.
 Functions are grouped by where they run: most work everywhere, the **canvas
-helpers** are browser-only, and the **file-system helpers** require Deno/Node
-filesystem access. Import picture helpers from `taglib-wasm/simple`, file-system helpers
+helpers** are browser-only, and the **file-system helpers** require
+Node.js/Bun/Deno filesystem access. Import picture helpers from `taglib-wasm/simple`, file-system helpers
 from `taglib-wasm`, and browser helpers from `taglib-wasm/web`.
 
 ### Reading & inspecting pictures
@@ -361,7 +361,8 @@ await createPictureGallery("song.mp3", galleryDiv, {
 
 ### File-system helpers
 
-Filesystem-only — these read/write image and audio files by path (Deno/Node).
+Filesystem-only — these read/write image and audio files by path
+(Node.js/Bun/Deno).
 Import from `taglib-wasm`.
 
 #### loadPictureFromFile()

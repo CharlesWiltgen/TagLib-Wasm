@@ -11,7 +11,7 @@ TagLib-Wasm has a dual-backend architecture:
 | **C++ bindings** | Embind — direct JS ↔ C++ object access      | C shim — FileRef with MessagePack serialization       |
 | **I/O model**    | Buffer: entire file loaded into Wasm memory | Seek-based: reads only headers/tags via WASI syscalls |
 | **Binary**       | `taglib-web.wasm` (~2MB)                    | `taglib-wasi.wasm` (~28KB boundary + linked TagLib)   |
-| **Selection**    | Auto for browsers, Workers                  | Auto for Deno, Node.js                                |
+| **Selection**    | Auto for browsers, Workers                  | Auto for Node.js, Bun, Deno                           |
 
 A unified loader (`src/runtime/unified-loader.ts`) auto-selects the backend
 based on runtime detection. Users can override with `forceWasmType: "emscripten" | "wasi"`.
@@ -31,7 +31,7 @@ Audio buffer (JS) → Wasm memory → FileRef(IOStream*) → TagLib → JSON res
 
 ## WASI Backend
 
-Used on Deno and Node.js. A C/C++ shim provides a boundary API with
+Used on Node.js, Bun and Deno. A C/C++ shim provides a boundary API with
 MessagePack serialization:
 
 ```

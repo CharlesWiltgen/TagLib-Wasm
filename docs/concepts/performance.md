@@ -224,7 +224,7 @@ The window applies to:
 
 - **Browser `File`**: `File.slice()` reads the two windows
 - **A path on the Emscripten backend**: one ranged read covers both windows
-- **A path on WASI** (Node.js, Deno, Bun): the handle seeks through the file for
+- **A path on WASI** (Node.js, Bun, Deno): the handle seeks through the file for
   its tags instead; `partial` and the window sizes are ignored
 - **Buffers and `ArrayBuffer`s**: always loaded in full, so there is no benefit
 
@@ -243,7 +243,7 @@ and `getFileBuffer()` throw `FileOperationError` until the handle is reopened
 with `{ partial: false }`.
 
 ```typescript
-// Node.js/Deno/Bun: a path open is seek-based, so edits save normally
+// Node.js/Bun/Deno: a path open is seek-based, so edits save normally
 using file = await taglib.open("/music/large.flac");
 file.tag().setTitle("New Title");
 await file.saveToFile("/music/large-edited.flac");
@@ -662,31 +662,6 @@ for await (const result of streamProcess(files)) {
 
 ## Runtime-Specific Optimizations
 
-### Deno Optimizations
-
-```typescript
-// Use Deno's native file operations
-const buffer = await Deno.readFile(path); // Efficient native read
-
-// Use Workers for CPU-intensive tasks
-const worker = new Worker(new URL("./tag-worker.ts", import.meta.url).href, {
-  type: "module",
-});
-
-worker.postMessage({ cmd: "process", buffer });
-
-// tag-worker.ts
-self.onmessage = async (e) => {
-  const { cmd, buffer } = e.data;
-  if (cmd === "process") {
-    const taglib = await TagLib.initialize();
-    using file = await taglib.open(buffer);
-    const tags = file.tag();
-    self.postMessage({ tags });
-  }
-};
-```
-
 ### Node.js Optimizations
 
 ```typescript
@@ -713,6 +688,31 @@ async function processLargeFile(path: string) {
 // Use Worker threads
 const worker = new Worker("./tag-worker.js");
 worker.postMessage({ buffer });
+```
+
+### Deno Optimizations
+
+```typescript
+// Use Deno's native file operations
+const buffer = await Deno.readFile(path); // Efficient native read
+
+// Use Workers for CPU-intensive tasks
+const worker = new Worker(new URL("./tag-worker.ts", import.meta.url).href, {
+  type: "module",
+});
+
+worker.postMessage({ cmd: "process", buffer });
+
+// tag-worker.ts
+self.onmessage = async (e) => {
+  const { cmd, buffer } = e.data;
+  if (cmd === "process") {
+    const taglib = await TagLib.initialize();
+    using file = await taglib.open(buffer);
+    const tags = file.tag();
+    self.postMessage({ tags });
+  }
+};
 ```
 
 ### Browser Optimizations

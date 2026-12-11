@@ -6,22 +6,22 @@ each runtime.
 
 ## 🟢 Supported Runtimes
 
-### ✅ Deno 2.0+
+### ✅ Node.js 24.23.0+
 
-- **Status**: Fully supported via npm specifier
-- **Installation**: `import { TagLib } from "npm:taglib-wasm"`
+- **Status**: Fully supported
+- **Installation**: `npm install taglib-wasm`
 - **Features**:
-  - Native TypeScript support
-  - Built-in Web APIs
-  - Excellent Wasm performance
-  - Security sandbox
-- **File Loading**: `Deno.readFile()`
+  - Mature ecosystem
+  - Extensive package support
+  - Good Wasm performance
+- **File Loading**: `fs.readFile()` or `fs.promises.readFile()`
 
 ```typescript
-import { TagLib } from "npm:taglib-wasm";
+import { TagLib } from "taglib-wasm";
+import { readFile } from "fs/promises";
 
 const taglib = await TagLib.initialize();
-const audioData = await Deno.readFile("song.mp3");
+const audioData = await readFile("song.mp3");
 using file = await taglib.open(audioData);
 ```
 
@@ -44,22 +44,22 @@ const audioData = await Bun.file("song.mp3").arrayBuffer();
 using file = await taglib.open(new Uint8Array(audioData));
 ```
 
-### ✅ Node.js 24.23.0+
+### ✅ Deno 2.0+
 
-- **Status**: Fully supported
-- **Installation**: `npm install taglib-wasm`
+- **Status**: Fully supported via npm specifier
+- **Installation**: `import { TagLib } from "npm:taglib-wasm"`
 - **Features**:
-  - Mature ecosystem
-  - Extensive package support
-  - Good Wasm performance
-- **File Loading**: `fs.readFile()` or `fs.promises.readFile()`
+  - Native TypeScript support
+  - Built-in Web APIs
+  - Excellent Wasm performance
+  - Security sandbox
+- **File Loading**: `Deno.readFile()`
 
 ```typescript
-import { TagLib } from "taglib-wasm";
-import { readFile } from "fs/promises";
+import { TagLib } from "npm:taglib-wasm";
 
 const taglib = await TagLib.initialize();
-const audioData = await readFile("song.mp3");
+const audioData = await Deno.readFile("song.mp3");
 using file = await taglib.open(audioData);
 ```
 
@@ -129,10 +129,10 @@ the optimal one for your environment:
 
 | Environment            | Implementation | Reason                                                                 |
 | ---------------------- | -------------- | ---------------------------------------------------------------------- |
-| **Deno**               | WASI           | Native filesystem, best performance                                    |
-| **Bun**                | WASI           | Native filesystem via node:fs provider                                 |
 | **Node.js 24 LTS**     | WASI           | Add `--experimental-wasm-exnref` for WASI; auto-fallback to Emscripten |
 | **Node.js 25+**        | WASI           | Native filesystem, exnref supported natively                           |
+| **Bun**                | WASI           | Native filesystem via node:fs provider                                 |
+| **Deno**               | WASI           | Native filesystem, best performance                                    |
 | **Browsers**           | Emscripten     | Required for web compatibility                                         |
 | **Cloudflare Workers** | Emscripten     | WASI not available                                                     |
 
@@ -165,8 +165,8 @@ const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
 
 ::: tip Most users never need to configure this. The automatic selection
 provides optimal performance for each environment. The WASI backend uses
-path-based filesystem I/O on Deno/Node.js, reading only metadata headers instead
-of loading entire files into memory. :::
+path-based filesystem I/O on Node.js/Bun/Deno, reading only metadata headers
+instead of loading entire files into memory. :::
 
 ## 🔧 Runtime-Specific Features
 
@@ -185,9 +185,9 @@ Each runtime has different file system capabilities:
 
 | Runtime     | File System                 | Security | Best For                  |
 | ----------- | --------------------------- | -------- | ------------------------- |
-| **Deno**    | Sandboxed, permission-based | High     | Server-side, CLI tools    |
-| **Bun**     | Full access                 | Medium   | Server-side, build tools  |
 | **Node.js** | Full access                 | Medium   | Server-side, classic apps |
+| **Bun**     | Full access                 | Medium   | Server-side, build tools  |
+| **Deno**    | Sandboxed, permission-based | High     | Server-side, CLI tools    |
 | **Browser** | Limited (File API only)     | High     | Client-side, web apps     |
 | **Workers** | None (Request/KV/R2 only)   | High     | Edge computing, APIs      |
 
@@ -195,21 +195,21 @@ Each runtime has different file system capabilities:
 
 | Runtime     | Startup   | Wasm Performance | Memory Usage | TypeScript |
 | ----------- | --------- | ---------------- | ------------ | ---------- |
+| **Node.js** | Medium    | Good             | Medium       | Via loader |
 | **Bun**     | Very Fast | Excellent        | Low          | Native     |
 | **Deno**    | Fast      | Excellent        | Medium       | Native     |
-| **Workers** | Very Fast | Excellent        | Low          | Native     |
-| **Node.js** | Medium    | Good             | Medium       | Via loader |
 | **Browser** | Fast      | Good             | Medium       | Via build  |
+| **Workers** | Very Fast | Excellent        | Low          | Native     |
 
 ## 📦 Installation Matrix
 
 | Runtime     | Package Manager | Command                                                                     |
 | ----------- | --------------- | --------------------------------------------------------------------------- |
-| **Deno**    | jsr / npm       | `import { TagLib } from "jsr:@charlesw/taglib-wasm"` (or `npm:taglib-wasm`) |
-| **Bun**     | bun             | `bun add taglib-wasm`                                                       |
 | **Node.js** | npm             | `npm install taglib-wasm`                                                   |
 | **Node.js** | yarn            | `yarn add taglib-wasm`                                                      |
 | **Node.js** | pnpm            | `pnpm add taglib-wasm`                                                      |
+| **Bun**     | bun             | `bun add taglib-wasm`                                                       |
+| **Deno**    | jsr / npm       | `import { TagLib } from "jsr:@charlesw/taglib-wasm"` (or `npm:taglib-wasm`) |
 | **Workers** | npm             | `npm install taglib-wasm`                                                   |
 | **Browser** | CDN             | `<script type="module" src="...">`                                          |
 
@@ -218,7 +218,7 @@ Each runtime has different file system capabilities:
 The project includes comprehensive tests that run on all supported runtimes:
 
 ```bash
-# Every installed runtime (Deno, Bun, Node × both wasm backends)
+# Every installed runtime (Node, Bun, Deno × both wasm backends)
 pnpm run test:cross-runtime
 
 # Deno-gated tests (requires Deno)
@@ -244,18 +244,6 @@ pnpm test
 
 ### Runtime-Specific Limitations
 
-#### Deno
-
-- Requires `--allow-read` permission for file access
-- Some Node.js modules may not be compatible
-- **Offline Support**: Compiled binaries can embed WASM for offline usage (see
-  [Deno Compile Guide](#deno-compiled-binaries))
-
-#### Bun
-
-- Relatively new runtime, ecosystem still developing
-- Some npm packages may have compatibility issues
-
 #### Node.js
 
 - Requires Node.js 24.23.0 or higher (the Node 24 LTS release)
@@ -263,6 +251,18 @@ pnpm test
   (auto-falls back to Emscripten with a warning if omitted)
 - Node.js 25+: WASI works natively, no flag needed
 - Requires TypeScript loader for direct .ts execution
+
+#### Bun
+
+- Relatively new runtime, ecosystem still developing
+- Some npm packages may have compatibility issues
+
+#### Deno
+
+- Requires `--allow-read` permission for file access
+- Some Node.js modules may not be compatible
+- **Offline Support**: Compiled binaries can embed WASM for offline usage (see
+  [Deno Compile Guide](#deno-compiled-binaries))
 
 #### Browser
 

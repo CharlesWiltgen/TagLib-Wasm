@@ -165,7 +165,7 @@ file.setProperties({
 
 The API is identical on every runtime — only file access differs. The
 [Platform Guide](./platform-examples.md) has a worked example for each: Node.js,
-Deno and Bun, the browser's File API plus the download step, Web Workers, and
+Bun and Deno, the browser's File API plus the download step, Web Workers, and
 Cloudflare Workers with its buffer-only and memory constraints.
 
 ## Error Handling

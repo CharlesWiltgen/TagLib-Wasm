@@ -10,7 +10,7 @@ TagLib-Wasm is a WebAssembly port of TagLib that enables you to:
 
 - **Read and write** audio metadata tags (title, artist, album, etc.)
 - **Support all major formats** including MP3, FLAC, MP4/M4A, OGG, and WAV
-- **Work everywhere** – Deno, Node.js, Bun, browsers, and Cloudflare Workers
+- **Work everywhere** – Node.js, Bun, Deno, browsers, and Cloudflare Workers
 - **Use modern APIs** with TypeScript-first design and async/await support
 - **Handle advanced metadata** like MusicBrainz IDs, AcoustID, and ReplayGain
 
@@ -50,9 +50,9 @@ file.save();
 
 | Runtime            | Support    | Package                   |
 | ------------------ | ---------- | ------------------------- |
-| Deno               | ✅ Native  | `npm:taglib-wasm`         |
 | Node.js            | ✅ Full    | `npm install taglib-wasm` |
 | Bun                | ✅ Partial | `bun add taglib-wasm`     |
+| Deno               | ✅ Native  | `npm:taglib-wasm`         |
 | Browsers           | ✅ Full    | CDN or bundler            |
 | Cloudflare Workers | ✅ Full    | `npm install taglib-wasm` |
 

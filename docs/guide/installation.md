@@ -4,19 +4,19 @@
 
 ::: code-group
 
-```typescript [Deno]
-// From JSR (Deno-native)
-import { TagLib } from "jsr:@charlesw/taglib-wasm";
-// Or from npm
-import { TagLib } from "npm:taglib-wasm";
-```
-
 ```bash [Node.js]
 npm install taglib-wasm
 ```
 
 ```bash [Bun]
 bun add taglib-wasm
+```
+
+```typescript [Deno]
+// From JSR (Deno-native)
+import { TagLib } from "jsr:@charlesw/taglib-wasm";
+// Or from npm
+import { TagLib } from "npm:taglib-wasm";
 ```
 
 ```html [Browser]
@@ -31,6 +31,20 @@ bun add taglib-wasm
 > **Note:** Deno can install from JSR (`jsr:@charlesw/taglib-wasm`) or from npm
 > (`npm:taglib-wasm`) — both channels are published for every release.
 
+### Cloudflare Workers
+
+Workers install the same npm package and need one extra step: the runtime cannot
+compile Wasm, so import the packaged module and pass it to `TagLib.initialize`.
+Wrangler compiles it at upload time; the
+[Workers guide](/advanced/cloudflare-workers) has the `CompiledWasm` rule.
+
+```typescript
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
+import { TagLib } from "taglib-wasm";
+
+const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
+```
+
 ### Node.js Requirements
 
 **Requirements:** Node.js v24.23.0 or higher (the Node 24 LTS line)
@@ -41,7 +55,7 @@ names the `--experimental-wasm-exnref` flag. Adding that flag (Node.js 24 LTS)
 gets you the WASI backend and its faster path-based I/O. Node.js 25+ supports
 exnref natively with no flag needed.
 
-Deno and Bun work without any flags.
+Bun and Deno work without any flags.
 
 #### Running TypeScript
 
@@ -73,11 +87,11 @@ const tags = await readTags("song.mp3");
 Each backend declares its memory limits at build time, and the declaration is
 fixed — there is no runtime knob to raise it:
 
-- **WASI backend** (Deno, Node.js, Bun): 16 MiB initial, 2 GiB maximum. The
+- **WASI backend** (Node.js, Bun, Deno): 16 MiB initial, 2 GiB maximum. The
   module declares `--initial-memory=16777216` and `--max-memory=2147483648`
   (`build/build-wasi.sh`).
-- **Emscripten backend** (browsers, Web Workers, Cloudflare Workers, plain
-  Node.js): memory growth enabled with a 4 GiB ceiling
+- **Emscripten backend** (plain Node.js, browsers, Web Workers, Cloudflare
+  Workers): memory growth enabled with a 4 GiB ceiling
   (`-s ALLOW_MEMORY_GROWTH=1 -s MAXIMUM_MEMORY=4GB`, `build/build-wasm.sh`).
 - **Cloudflare Workers**: the platform caps memory at 128 MB per request, which
   you will reach long before either Wasm ceiling.
@@ -152,13 +166,13 @@ warning.
 | ------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `taglib-wasm`             | The barrel: Full API, Folder API, ratings, chapters, `bwf`, `groupAlbums`                 | Any runtime, resolving the `browser` condition — in a browser build the filesystem exports (`scanFolder`, `findDuplicates`, …) are absent, which is a compile error naming the export rather than a bundler error |
 | `taglib-wasm/simple`      | Simple API: `readTags`, `applyTagsToFile`, batch reads/writes, cover art, media checksums | Any runtime, resolving the `browser` condition                                                                                                                                                                    |
-| `taglib-wasm/folder`      | The filesystem Folder API: `scanFolder`, `findDuplicates`, `exportFolderMetadata`         | Deno / Node.js / Bun only. The entry is Node-only by design (no `browser` condition), so a browser-targeted build fails loudly                                                                                    |
+| `taglib-wasm/folder`      | The filesystem Folder API: `scanFolder`, `findDuplicates`, `exportFolderMetadata`         | Node.js / Bun / Deno only. The entry is non-browser by design (no `browser` condition), so a browser-targeted build fails loudly                                                                                  |
 | `taglib-wasm/disc-folder` | `groupAlbums`, `discFolderInfo` — pure functions over a scan result                       | Any runtime, browsers included (pure JavaScript)                                                                                                                                                                  |
 | `taglib-wasm/web`         | Browser media helpers: `pictureToDataURL`, `dataURLToPicture`, canvas and file helpers    | Any runtime; the `browser` condition resolves an Emscripten-only build that pulls `taglib-web.wasm` alone                                                                                                         |
 | `taglib-wasm/rating`      | `RatingUtils` conversions                                                                 | Any runtime (pure JavaScript)                                                                                                                                                                                     |
 
 Import only the subpath you need. Importing the barrel does not pull in the
-Folder or Web API — on Node.js, Deno and Bun every bundler tree-shakes to leaf
+Folder or Web API — on Node.js, Bun and Deno every bundler tree-shakes to leaf
 granularity (the pre-bundled browser entries do not shake to a leaf; the README
 section has the numbers). The measured per-entry bundle sizes, the
 export-condition rationale, and the exact esbuild/rollup/vite/webpack

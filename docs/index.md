@@ -15,7 +15,7 @@ hero:
 
 features:
   - title: Universal Compatibility
-    details: Works with Deno, Node.js, Bun, web browsers, and Cloudflare Workers
+    details: Works with Node.js, Bun, Deno, web browsers, and Cloudflare Workers
   - title: TypeScript First
     details: Complete type definitions and a modern async API
   - title: Every Common Format
