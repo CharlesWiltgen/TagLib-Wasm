@@ -34,6 +34,7 @@ import {
 } from "../../taglib/mp4-atom-snapshot.ts";
 import {
   encodeText,
+  pruneItemNames,
   setAtomEdit,
   syncRatingsFromAtom,
   type AtomEditState,
@@ -215,6 +216,9 @@ export function applyPropertyWrite(
   state.tagData = next2;
   applySpecialFields(state, spec.entries, cleared);
   recordWrittenValues(state, spec.entries, cleared);
+  // A property write can clear a field, so a pending-only name must expire
+  // here too (G1: the property-map clear path).
+  pruneItemNames(state);
 }
 
 /** The typed `tag()` setters: values are strings or numbers, ""/0 clear. */

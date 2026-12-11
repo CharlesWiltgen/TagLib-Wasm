@@ -35,7 +35,6 @@ import {
   atomsProducedByWrite,
   keyForField,
   liveTextGroup,
-  staleTextOwners,
   valuesByField,
   type PropertyWriteEntries,
 } from "./mp4-freeform-keys.ts";

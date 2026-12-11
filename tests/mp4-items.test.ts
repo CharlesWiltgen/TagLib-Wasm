@@ -3718,6 +3718,30 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
   }
 
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: a property clear expires the pending captured name`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      try {
+        file.setMP4Item(atom("Mood"), "h");
+        file.setProperties({ mood: ["x"] });
+        file.setProperties({ mood: [] });
+        file.setProperties({ mood: ["y"] });
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the cleared property kept the pending Mood name`,
+        ).toStrictEqual(
+          withDelta(FIXTURE_ATOMS, { [freeformLineKey("MOOD")]: "y" }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
   /** The WASI-only accessors an internal handle exposes (Task 3 seams). */
   type WasiMp4Internals = {
     handle: {
@@ -3787,10 +3811,11 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // Task 3 property-based interleavings (ADR-010 Review Focus 1/3).
   //
   // A fixed seed and an alphabet that keeps every `KNOWN_6UBI_22` operation
-  // out by construction (no full-map rewrite, no TRACKTOTAL/DISCTOTAL/
-  // ITUNESADVISORY property fold, no twin-only read; a pending freeform
-  // ITUNESADVISORY write is exactly such a fold on a later property-map save,
-  // so it stays out of the alphabet).
+  // out by construction: the fixed seed never performs a full-map
+  // rewrite/clear (which is Emscripten's `setComment("")`), a TRACKTOTAL/
+  // DISCTOTAL/ITUNESADVISORY property fold, or a twin-only read; a pending
+  // freeform ITUNESADVISORY write is exactly such a fold on a later
+  // property-map save, so it stays out of the alphabet.
   // The assertion is the item/list atom delta read by the independent reader,
   // not the whole file, plus per-backend pre-save read == post-reopen and
   // plain save == saveToFile for the named atoms.
@@ -3931,12 +3956,12 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     );
 
     // Exhaustive 2-step sweep over the same alphabet: every ordered pair must
-    // leave the same named item/list atoms on both backends.
+    // leave the same FULL atom list on both backends and the same editable
+    // read before saving as after reopening.
     for (const first of OPS.keys()) {
       for (const second of OPS.keys()) {
         const pair = [first, second];
         const atoms: string[] = [];
-        const surfaces: unknown[] = [];
         for (const backend of BACKENDS) {
           const tl = await TagLib.initialize({ forceWasmType: backend });
           const file = await tl.open(seed.bytes);
@@ -3957,7 +3982,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
               readState(reopened),
               `${backend}: pair ${JSON.stringify(pair)} pre-save != reopen`,
             ).toStrictEqual(preSave);
-            surfaces.push(await Promise.resolve(true));
           } finally {
             reopened.dispose();
           }

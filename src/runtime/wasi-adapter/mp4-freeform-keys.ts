@@ -34,19 +34,6 @@ export function liveTextGroup(
   return undefined;
 }
 
-export function staleTextOwners(
-  groups: ReadonlyMap<string, FreeformGroup>,
-  rawNames: ReadonlyMap<string, number>,
-  field: string,
-): string[] {
-  const stale: string[] = [];
-  for (const [name, type] of rawNames) {
-    if (type !== 1 || groups.has(name)) continue;
-    if (atomFields(name, 1).includes(field)) stale.push(name);
-  }
-  return stale;
-}
-
 /** The exact atoms a write produces (the property map writes them itself). */
 export function atomsProducedByWrite(
   entries: PropertyWriteEntries,
