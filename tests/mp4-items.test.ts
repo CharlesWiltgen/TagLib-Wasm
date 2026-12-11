@@ -2733,6 +2733,11 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     // plain-save canonicalization / full-map folds / twin-only reads stay out
     // of the property alphabet by construction and need no entry.
     "staged total + property-map number clear": true,
+    // The fixed-seed rebuild leg's one Emscripten full-map order: the full
+    // self-map write folds the seed's typed UPC/BARCODE aliases differently
+    // from WASI's plain save (Emscripten's own plain save agrees with its
+    // rebuild). The pre-existing property-map class this ADR excludes.
+    "rebuild [20,3,0,17,31]": true,
   };
 
   for (const backend of BACKENDS) {
@@ -4361,6 +4366,15 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // and pre-save read == reopen there (no full-map rewrite is asserted). Each
   // per-run assertion compares the whole editable read pre-save == reopen and
   // the full saved atom list; `namedAtoms` is only one cross-backend subset.
+  //
+  // The fixed-seed rebuild leg (ADR-010 decision 10) adds its own full-map
+  // write to a partial-loadable (alac) seed: WASI runs it through a path
+  // save-as, Emscripten through a partial load, and each rebuilt file is
+  // compared with the WASI plain save, the contract's result. One fixed-seed
+  // order takes Emscripten's full-map fold on the seed's typed aliases; it is
+  // listed in `KNOWN_6UBI_22` and checked against Emscripten's own plain save
+  // instead, since that cross-backend fold is the pre-existing property-map
+  // class this ADR excludes.
   // -----------------------------------------------------------------------
   it("property-based: item/list interleavings agree on both backends", async () => {
     const OPS: Array<(file: AudioFile) => void> = [
@@ -4510,6 +4524,77 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
           saved.wasi,
           `cross-backend item/list delta for ${JSON.stringify(indices)}`,
         ).toStrictEqual(saved.emscripten);
+      }),
+      { seed: 20261210, numRuns: 50 },
+    );
+
+    // ADR-010 decision 10: a rebuild replays the written values and the log on
+    // a fresh handle, so its saved atoms must land on the contract's result —
+    // the WASI plain save. The leg's alphabet adds the full self-map write
+    // (`setProperties(properties())`), which Emscripten replays through one
+    // full PropertyMap write; that is a pre-existing `6ubi.22` fold on a file
+    // with a typed alias, so the fixed seed's Emscripten orders that take it
+    // are listed below.
+    const rebuildSeed = await seededAlac(
+      [
+        ["Mood", "calm"],
+        ["LABEL", "L"],
+        ["LABEL", "F", "com.foo"],
+        ["UPC", 7, APPLE, 21],
+        ["BARCODE", 7, APPLE, 21],
+        ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
+        ["ALBUM ARTIST", "x"],
+        ["MusicBrainz Track Id", "a"],
+      ],
+      { aART: "AA" },
+    );
+    const REBUILD_OPS: Array<(file: AudioFile) => void> = [
+      ...OPS,
+      (file) => file.setProperties(file.properties()),
+    ];
+    const REBUILD_VIA: Record<(typeof BACKENDS)[number], RebuildVia> = {
+      wasi: "path",
+      emscripten: "partial",
+    };
+    const runOps = (file: AudioFile, indices: readonly number[]): void => {
+      for (const index of indices) REBUILD_OPS[index](file);
+    };
+    const rebuildIndices = fc.array(
+      fc.integer({ min: 0, max: REBUILD_OPS.length - 1 }),
+      { minLength: 2, maxLength: 5 },
+    );
+    await fc.assert(
+      fc.asyncProperty(rebuildIndices, async (indices) => {
+        const plain: Record<string, string[]> = {};
+        for (const backend of BACKENDS) {
+          plain[backend] = await plainSaved(
+            backend,
+            rebuildSeed.bytes,
+            (file) => runOps(file, indices),
+          );
+        }
+        const fullMapOrder =
+          KNOWN_6UBI_22[`rebuild ${JSON.stringify(indices)}`] !== undefined;
+        for (const backend of BACKENDS) {
+          const rebuilt = await rebuildEdit(
+            backend,
+            REBUILD_VIA[backend],
+            rebuildSeed.bytes,
+            (file) => runOps(file, indices),
+          );
+          // The listed Emscripten orders fold the seed's typed aliases in the
+          // full-map replay; that cross-backend fold is `6ubi.22`, so the
+          // rebuild is checked against its own plain save there. Every other
+          // order must land on the WASI plain save.
+          const reference =
+            backend === "emscripten" && fullMapOrder
+              ? plain[backend]
+              : plain.wasi;
+          expect(
+            rebuilt.atoms,
+            `${backend}: ${REBUILD_VIA[backend]} rebuild vs the plain save for ${JSON.stringify(indices)}`,
+          ).toStrictEqual(reference);
+        }
       }),
       { seed: 20261210, numRuns: 50 },
     );

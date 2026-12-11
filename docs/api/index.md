@@ -1351,6 +1351,14 @@ tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
+On MP4 these setters are field-level, not atom-level (ADR-010). A clear (`""`
+or `0`) removes only the standard atom (`©nam`, `trkn`, `©day`, …) and leaves
+an unowned freeform twin such as `----:com.apple.iTunes:TITLE` in place. The
+comment setter is the exception: `setComment("")` writes the full PropertyMap,
+so it applies the freeform twin-clear as well. `setTrack(n)` keeps a stated
+pair's denominator; a `setProperties({ trackNumber })` write replaces the raw
+pair.
+
 #### Property Map Methods
 
 ##### properties()
@@ -1824,6 +1832,14 @@ Get an MP4-specific metadata item.
 getMP4Item(key: string): string | undefined
 ```
 
+Reads the exact atom. A `----:mean:name` key is answered from the freeform
+atom itself, never from the property map, and a standard 4CC answers only when
+that exact atom is on the file — a `----:com.apple.iTunes:TRACKNUMBER`
+freeform twin does not answer `trkn`. Pending writes are visible before save:
+an item value reads back as written, a standard atom's value is rendered like
+a fresh read (`trkn` `"07/09"` reads `"7/9"`, `disk` `"5/0"` reads `"5"`,
+`cpil` `"true"` reads `"0"`), and a removal reads `undefined`.
+
 ##### Parameters
 
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes, for example `©grp`)
@@ -1833,6 +1849,8 @@ getMP4Item(key: string): string | undefined
 ##### Throws
 
 - Error if not an MP4 file
+- `MetadataError` for `covr`, `stem` or `chpl` (use `getPictures()` or
+  `getChapters()`)
 
 ##### setMP4Item()
 
@@ -1847,17 +1865,21 @@ setMP4Item(key: string, value: string): void
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a
   `----:mean:name` freeform key. An atom with no property mapping (for example
   `abcd` or `©lyr`) is written as that atom on both backends; a bare key that
-  is neither form is rejected.
-- `value`: Item value (at most 1 MiB). If the same atom is also written
-  through the property surface in one save, the later write wins for an atom
-  already in the file. For an atom not yet in the file, a property write wins
-  in that save, and the staged `getMP4Item()` value reflects it only after a
-  reopen.
+  is neither form is rejected. `covr`, `stem` and `chpl` are rejected; `rtng`
+  is the advisory byte, an integer 0–255 (an empty value removes it).
+- `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
+  call changes exactly the atom it names. Calls apply in order: a property
+  write drops the pending text atoms it supersedes, and the item/list log is
+  applied to the file last, so an item write after a property write wins for
+  that atom in the same save. A typed (non-UTF-8) freeform atom is replaced
+  only by a non-empty item/list write under its own key.
 
 ##### Throws
 
 - Error if not an MP4 file, or if the key is neither a 4-character atom name
   nor a `----:mean:name` freeform key
+- `MetadataError` for `covr`, `stem` or `chpl`, or for an `rtng` value that is
+  not an integer 0–255
 
 ##### removeMP4Item()
 
@@ -1867,6 +1889,10 @@ Remove an MP4-specific metadata item.
 removeMP4Item(key: string): void
 ```
 
+Removes exactly the atom named. An unowned freeform twin of the same field, a
+typed atom, and every other atom are left alone. `covr`, `stem` and `chpl` are
+rejected; `rtng` clears the advisory byte.
+
 ##### Parameters
 
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a
@@ -1875,6 +1901,7 @@ removeMP4Item(key: string): void
 ##### Throws
 
 - Error if not an MP4 file, or if the key is neither form
+- `MetadataError` for `covr`, `stem` or `chpl`
 
 ##### Example
 
@@ -1890,6 +1917,14 @@ if (file.isMP4()) {
   file.removeMP4Item("----:com.apple.iTunes:UnwantedField");
 }
 ```
+
+The exact-atom guarantee covers the atoms these calls name; a save still
+applies the existing property-map semantics. The pre-existing property-map
+divergences — a lone twin or spelling variant canonicalizing on a plain save,
+Emscripten's full-map rewrite materializing or normalizing a pending edit in
+another field, `tag()`/`properties()` twin-only reads, and the
+`TRACKTOTAL`/`DISCTOTAL`/`ITUNESADVISORY` full-map folds — are tracked
+separately (`taglib-6ubi.22`) and are outside this contract.
 
 ##### getMP4FreeformItems()
 
@@ -1941,6 +1976,11 @@ Replace all freeform items. Entries with the same `mean`, `name`, and `type`
 are grouped into one atom; an empty array clears every freeform item. Standard
 MP4 atoms are unaffected. A single atom cannot mix types; a mixed list throws
 `MetadataError`.
+
+The write is an ordered diff: only atoms whose values changed are written, and
+each write names its exact `mean`/`name` atom. Typed atoms take part in the
+list; a property write never removes one, and only a non-empty item/list write
+under its own key replaces it.
 
 Because the PropertyMap cannot represent binary or typed values, a text-only
 clear such as `clearTags()` removes the UTF-8 freeform items but leaves

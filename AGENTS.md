@@ -301,10 +301,27 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 // Also: import { bwf } from "taglib-wasm"; bwf.decodeBext(rawBytes) / bwf.encodeBext(obj)
 
 // MP4 items (MP4/M4A only). Standard atoms take TagLib's item name ("trkn",
-// "©nam"); a freeform atom takes the full `----:mean:name` key.
+// "©nam"); a freeform atom takes the full `----:mean:name` key. Each call
+// changes exactly the atom it names (ADR-010). Calls apply in order: a
+// property write drops the pending text atoms it supersedes, and the
+// item/list log is applied to the file last, so an item or list write after
+// a property write wins for its atom. getMP4Item answers only the exact atom
+// (a `----:...:TRACKNUMBER` twin does not answer "trkn"), and a pending write
+// is visible before save, normalized like a fresh read (trkn "07/09" reads
+// "7/9", cpil "true" reads "0"). A typed freeform atom (type ≠ utf8) is
+// never dropped by a property write; only a non-empty item/list write under
+// its own key replaces it.
 audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 audioFile.setMP4Item("----:com.apple.iTunes:MOOD", "Happy");
 audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
+// covr, stem and chpl are rejected with MetadataError (use getPictures() /
+// getChapters()); rtng is the advisory byte, an integer 0-255 ("" removes).
+// tag() setters are field-level, not atom-level: a title/artist/album/genre/
+// track/year clear removes only the standard atom and keeps an unowned
+// freeform twin; setComment("") writes the full PropertyMap, so it applies
+// the twin-clear rule too. Pre-existing property-map divergences (plain-save
+// twin canonicalization, Emscripten's full-map rewrite, twin-only tag()/
+// properties() reads) stay out of this contract (taglib-6ubi.22).
 
 // Typed MP4 freeform atoms — the lossless path for binary/typed items
 // (Acoustid fingerprints, vendor tags) that properties() would coerce to text.

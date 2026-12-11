@@ -26,6 +26,7 @@ import {
   MP4_ATOM_PROPERTY,
   MP4_FREEFORM_PREFIX,
 } from "../../taglib/mp4-atom-fields.ts";
+import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import {
   freeformGroups,
   snapshotStandardItems,
@@ -226,21 +227,7 @@ export function applyBasicWrite(
   state: AtomEditState,
   data: Partial<BasicTagData>,
 ): void {
-  const entries: Record<string, readonly string[]> = {};
-  for (const key of Object.keys(data) as (keyof BasicTagData)[]) {
-    const value = data[key];
-    entries[key] =
-      typeof value === "number" && value > 0
-        ? [String(value)]
-        : typeof value === "string" && value !== ""
-          ? [value]
-          : [];
-  }
-  // A typed track clear is a clear of the WHOLE pair: a staged total left
-  // behind would fold back as `0/total` and disagree with Emscripten's live
-  // setTrack(0) (which removes trkn).
-  const clearingTrack = data.track !== undefined && data.track <= 0;
-  if (clearingTrack) entries.totalTracks = [];
+  const { entries, clearingTrack } = basicTagWriteEntries(data);
   const keys = Object.keys(entries);
   const kind: PropertyWriteKind =
     keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";

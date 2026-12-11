@@ -12,12 +12,9 @@
 import type { RawLyrics } from "../wasm.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { parseLeadingInt } from "../utils/mirror-fields.ts";
-import { splitFreeformAtom } from "./mp4-atom-fields.ts";
 import { renderItemValue } from "./mp4-item-render.ts";
 import {
   decodeText,
-  snapshotFreeform,
-  snapshotStandardItems,
   standardAtomExists,
   storedSlot,
 } from "./mp4-atom-snapshot.ts";
@@ -84,26 +81,6 @@ export function overlayBasicTagData(
     else next.track = number;
   }
   return next;
-}
-
-/** True when the snapshot (after the pending edit) holds the exact atom. */
-export function hasExactAtom(
-  tagData: Record<string, unknown> | null,
-  log: AtomEditLog,
-  atom: string,
-): boolean {
-  const edit = log.get(atom);
-  if (edit !== undefined) return edit.values.length > 0;
-  const parts = splitFreeformAtom(atom);
-  if (parts === undefined) {
-    return snapshotStandardItems(tagData)[atom] !== undefined;
-  }
-  if (parts.mean === "com.apple.iTunes") {
-    return snapshotFreeform(tagData).some(
-      (item) => item.mean === parts.mean && item.name === parts.name,
-    );
-  }
-  return tagData?.[atom] !== undefined;
 }
 
 /** `getLyrics` overlaid with a pending `©lyr` edit (ADR-010 decision 8). */

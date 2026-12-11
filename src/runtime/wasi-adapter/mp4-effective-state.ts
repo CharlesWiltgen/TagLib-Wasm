@@ -21,13 +21,13 @@ import {
   type AtomEdit,
   type AtomEditLog,
 } from "../../taglib/mp4-atom-edits.ts";
+import { RATING_ATOM } from "../../taglib/mp4-atom-writes.ts";
 import { isMP4 } from "./audio-properties.ts";
 import {
   getRatings as channelRatings,
   setRatings as stageRatings,
 } from "./structured-fields.ts";
 
-export const RATING_ATOM = `${MP4_FREEFORM_PREFIX}RATING`;
 export const ADVISORY_ATOM = `${MP4_FREEFORM_PREFIX}ITUNESADVISORY`;
 
 /** What the rating/freeform helpers need from the handle state. */

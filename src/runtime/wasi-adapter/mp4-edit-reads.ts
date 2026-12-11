@@ -20,10 +20,10 @@ import {
 } from "../../taglib/mp4-atom-edits.ts";
 import { renderItemValue } from "../../taglib/mp4-item-render.ts";
 import { standardAtomExists } from "../../taglib/mp4-atom-snapshot.ts";
+import { RATING_ATOM } from "../../taglib/mp4-atom-writes.ts";
 import * as props from "./property-surface.ts";
 import { getLyrics as channelLyrics } from "./structured-fields.ts";
 import {
-  RATING_ATOM,
   cloneFreeformItems,
   decodeText,
   effectiveFreeform,

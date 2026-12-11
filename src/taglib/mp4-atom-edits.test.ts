@@ -19,8 +19,6 @@ import {
 } from "../runtime/wasi-adapter/property-surface.ts";
 import {
   getLyrics,
-  hasExactAtom,
-  latestAtomEdit,
   materializeFields,
   overlayBasicTagData,
   overlayPropertySurface,
@@ -83,7 +81,7 @@ describe("the atom-edit log", () => {
       replaced,
     );
     expect([...log.keys()]).toStrictEqual(["b", "a"]);
-    expect(latestAtomEdit(log, "a")).toStrictEqual(replaced);
+    expect(log.get("a")).toStrictEqual(replaced);
   });
 
   it("never mutates the log it was given", () => {
@@ -95,11 +93,11 @@ describe("the atom-edit log", () => {
 
   it("keeps a removal as an entry (it must be replayed)", () => {
     const log = withAtomEdit(new Map(), removal(`${FREEFORM}UPC`, 1));
-    expect(latestAtomEdit(log, `${FREEFORM}UPC`)?.values).toStrictEqual([]);
+    expect(log.get(`${FREEFORM}UPC`)?.values).toStrictEqual([]);
   });
 
   it("answers undefined for an atom the log does not name", () => {
-    expect(latestAtomEdit(new Map(), "trkn")).toBeUndefined();
+    expect(new Map().get("trkn")).toBeUndefined();
   });
 });
 
@@ -889,40 +887,6 @@ describe("overlayBasicTagData: tag() reads the native atoms", () => {
     expect(
       getBasicTagData(overlayBasicTagData(data, new Map())).title,
     ).toStrictEqual("");
-  });
-});
-
-describe("hasExactAtom", () => {
-  const nam = snapshot({
-    items: { "©nam": { value: "Kiss", property: "TITLE" } },
-  });
-
-  it("checks the exact standard atom, not its field", () => {
-    expect(hasExactAtom(nam, new Map(), "©nam")).toStrictEqual(true);
-    expect(hasExactAtom(nam, new Map(), "trkn")).toStrictEqual(false);
-  });
-
-  it("lets a pending edit create and a pending removal delete it", () => {
-    expect(
-      hasExactAtom(nam, logOf(textEdit("trkn", "1/2")), "trkn"),
-    ).toStrictEqual(true);
-    expect(hasExactAtom(nam, logOf(removal("©nam")), "©nam")).toStrictEqual(
-      false,
-    );
-  });
-
-  it("checks freeform and foreign atoms in their own channels", () => {
-    const data = snapshot({
-      freeform: [freeform("UPC", "111")],
-      props: { "----:com.foo:LABEL": "Acme" },
-    });
-    expect(hasExactAtom(data, new Map(), `${FREEFORM}UPC`)).toStrictEqual(true);
-    expect(hasExactAtom(data, new Map(), "----:com.foo:LABEL")).toStrictEqual(
-      true,
-    );
-    expect(hasExactAtom(data, new Map(), `${FREEFORM}EAN`)).toStrictEqual(
-      false,
-    );
   });
 });
 

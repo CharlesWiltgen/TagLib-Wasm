@@ -27,6 +27,12 @@ import {
   type PropertyWriteKind,
 } from "./mp4-atom-edits.ts";
 import { atomDerivedField, atomFields } from "./mp4-atom-fields.ts";
+import {
+  basicTagWriteEntries,
+  groupByAtom,
+  RATING_ATOM,
+  sameGroup,
+} from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -182,42 +188,6 @@ function mergeProperties(
     if (values.length > 0 || key === "ITUNESADVISORY") next[target] = values;
   }
   raw.setProperties(next);
-}
-
-/** @internal The RATING freeform atom the ratings channel writes. */
-const RATING_ATOM = "----:com.apple.iTunes:RATING";
-
-/** Group raw freeform items by their full `----:mean:name` atom key. */
-function groupByAtom(
-  items: readonly RawMP4FreeformItem[],
-): Map<string, RawMP4FreeformItem[]> {
-  const groups = new Map<string, RawMP4FreeformItem[]>();
-  for (const item of items) {
-    const atom = `----:${item.mean}:${item.name}`;
-    const group = groups.get(atom);
-    if (group === undefined) groups.set(atom, [item]);
-    else group.push(item);
-  }
-  return groups;
-}
-
-/** Byte-exact equality of two same-atom value groups. */
-function sameGroup(
-  a: readonly RawMP4FreeformItem[],
-  b: readonly RawMP4FreeformItem[],
-): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((item, index) => {
-    const other = b[index];
-    if (
-      other === undefined ||
-      item.type !== other.type ||
-      item.value.length !== other.value.length
-    ) {
-      return false;
-    }
-    return item.value.every((byte, i) => byte === other.value[i]);
-  });
 }
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
@@ -411,20 +381,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       // Record the write for a rebuild; it replays through setProperties like
       // any other written value (the typed/comment kind only decides the
       // clear rule and the twin re-assertion on WASI).
-      const entries: Record<string, string[]> = {};
-      for (const key of Object.keys(data) as (keyof BasicTagData)[]) {
-        const value = data[key];
-        entries[key] =
-          typeof value === "number" && value > 0
-            ? [String(value)]
-            : typeof value === "string" && value !== ""
-              ? [value]
-              : [];
-      }
-      // A typed track clear removes the WHOLE pair (WASI's applyBasicWrite has
-      // the same rule). Without the total clear, the recorded total outlives
-      // the cleared number and a rebuild replays it as `0/total`.
-      if (data.track !== undefined && data.track <= 0) entries.totalTracks = [];
+      const { entries } = basicTagWriteEntries(data);
       const keys = Object.keys(entries);
       const kind: PropertyWriteKind =
         keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";

@@ -20,6 +20,11 @@ import {
   MP4_FREEFORM_PREFIX,
   splitFreeformAtom,
 } from "../../taglib/mp4-atom-fields.ts";
+import {
+  groupByAtom,
+  RATING_ATOM,
+  sameGroup,
+} from "../../taglib/mp4-atom-writes.ts";
 import { snapshotStandardItems } from "../../taglib/mp4-atom-snapshot.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
 import { mirrorForRawKey } from "../../utils/mirror-fields.ts";
@@ -27,7 +32,6 @@ import { withAtomEdit, type AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import { setLyrics as stageLyrics } from "./structured-fields.ts";
 import * as props from "./property-surface.ts";
 import {
-  RATING_ATOM,
   cloneFreeformItems,
   effectiveFreeform,
   encodeText,
@@ -131,33 +135,6 @@ function writeAdvisory(state: AtomEditState, value: string): void {
     { kind: "propertyMap", entries: { ITUNESADVISORY: values } },
     (base) => props.setProperties(base, { ITUNESADVISORY: values }),
   );
-}
-
-function sameGroup(
-  a: readonly RawMP4FreeformItem[],
-  b: readonly RawMP4FreeformItem[],
-): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((item, index) => {
-    const other = b[index];
-    if (item.type !== other.type || item.value.length !== other.value.length) {
-      return false;
-    }
-    return item.value.every((byte, i) => byte === other.value[i]);
-  });
-}
-
-function groupByAtom(
-  items: readonly RawMP4FreeformItem[],
-): Map<string, RawMP4FreeformItem[]> {
-  const groups = new Map<string, RawMP4FreeformItem[]>();
-  for (const item of items) {
-    const atom = `----:${item.mean}:${item.name}`;
-    const group = groups.get(atom) ?? [];
-    group.push(item);
-    groups.set(atom, group);
-  }
-  return groups;
 }
 
 /** Diff the effective list against the new one; record only changed atoms. */

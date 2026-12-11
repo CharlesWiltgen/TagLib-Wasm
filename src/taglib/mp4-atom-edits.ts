@@ -21,11 +21,7 @@ import {
   splitFreeformAtom,
 } from "./mp4-atom-fields.ts";
 
-export {
-  hasExactAtom,
-  getLyrics,
-  overlayBasicTagData,
-} from "./mp4-atom-reads.ts";
+export { getLyrics, overlayBasicTagData } from "./mp4-atom-reads.ts";
 export { overlayPropertySurface } from "./mp4-atom-overlays.ts";
 
 /** One exact-atom edit: no values removes the atom (ADR-010 decision 3). */
@@ -50,13 +46,6 @@ export function withAtomEdit(log: AtomEditLog, edit: AtomEdit): AtomEditLog {
   next.delete(edit.key);
   next.set(edit.key, edit);
   return next;
-}
-
-export function latestAtomEdit(
-  log: AtomEditLog,
-  key: string,
-): AtomEdit | undefined {
-  return log.get(key);
 }
 
 /** The canonical field a wire or camel key names (aliases resolved). */
