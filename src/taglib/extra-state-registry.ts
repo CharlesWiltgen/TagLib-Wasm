@@ -61,6 +61,12 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
   {
     name: "lyrics",
     copy(target, source, complete) {
+      // MP4 lyrics are copied from the written value by copyMp4EditedState
+      // (ADR-010 decision 10). Running this overlaid getLyrics() read on top
+      // re-applies a property write: it deletes a ----:LYRICS twin left by a
+      // ©lyr removal (WASI save-as) and, on Emscripten, its full-map rewrite
+      // re-creates a freeform twin as the standard atom.
+      if (target.isMP4() && source.getEditedFields !== undefined) return;
       const v = source.getLyrics();
       if (complete || v.length > 0) target.setLyrics(v);
     },
@@ -176,7 +182,8 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
       // write cannot pre-empt an exact atom edit (or vice versa). The source
       // log replaces the target's, including an empty log for a complete
       // source; a partial source's empty log leaves the target's own
-      // reconstruct-time entries (typed-atom removals) alone.
+      // reconstruct-time entries alone (an empty partial log carries no
+      // information about the full file's atoms).
       const edits = source.getMp4AtomEdits?.();
       if (complete || (edits !== undefined && edits.length > 0)) {
         target.setMp4AtomEdits?.(edits ?? []);

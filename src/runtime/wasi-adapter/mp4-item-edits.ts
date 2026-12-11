@@ -235,11 +235,6 @@ export function getEditedFields(state: AtomEditState): EditedFieldValues {
   );
 }
 
-/** Fields whose last write was a typed `tag()` setter (replay via setTagData). */
-export function getTypedFields(state: AtomEditState): string[] {
-  return [...state.typedFields];
-}
-
 /** A `setProperties` write through the property-write hook. */
 export function applyProperties(
   state: AtomEditState,

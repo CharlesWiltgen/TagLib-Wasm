@@ -241,8 +241,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // and a successful save settles it exactly as the WASI handle does.
   let atomEdits: AtomEditLog = new Map();
   const writtenFields = new Map<string, readonly string[] | null>();
-  /** Fields whose last write came from a typed `tag()` setter or the comment. */
-  const typedFields = new Set<string>();
   const encoder = new TextEncoder();
 
   /** Atom types from the live freeform list plus pending exact writes. */
@@ -252,41 +250,42 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       types.set(`----:${item.mean}:${item.name}`, item.type);
     }
     for (const [key, edit] of atomEdits) {
-      if (edit.values.length > 0) types.set(key, edit.type);
+      // A removal records the type the atom had when it was removed; the live
+      // list no longer has it, so its own entry is the only type source.
+      if (edit.values.length > 0 || !types.has(key)) types.set(key, edit.type);
     }
     return types;
   };
 
   /**
-   * Record one property-surface write. The pending items it supersedes leave
-   * the log (the live write already applied), the written value is kept even
-   * when equal to the read, and the LAST channel per field decides how a
-   * rebuild replays it: typed setters through setTagData, property writes
-   * through setProperties.
+   * Record one property-surface write: drop the pending item edits it
+   * supersedes (the live write already applied) and keep the written value
+   * even when equal to the read. A rebuild replays every written value through
+   * setProperties, in the live call order (no separate typed-setter channel).
    */
   const recordWrite = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
   ): void => {
-    const fields = Object.keys(entries);
-    const drops = propertyWriteDrops(
-      atomEdits,
-      { kind, fields },
-      atomTypes(),
-      entries,
-    );
-    if (drops.replaced.size > 0) {
-      const next = new Map(atomEdits);
-      for (const atom of drops.replaced) next.delete(atom);
-      atomEdits = next;
+    if (atomEdits.size > 0) {
+      const fields = Object.keys(entries);
+      const drops = propertyWriteDrops(
+        atomEdits,
+        { kind, fields },
+        atomTypes(),
+        entries,
+      );
+      if (drops.replaced.size > 0) {
+        const next = new Map(atomEdits);
+        for (const atom of drops.replaced) next.delete(atom);
+        atomEdits = next;
+      }
     }
-    const cleared = clearedPropertyFields(kind, fields, entries);
+    const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
     for (const [key, values] of Object.entries(entries)) {
       const field = canonicalField(key);
       const empty = cleared.has(field) || values === undefined;
       writtenFields.set(field, empty ? null : [...values]);
-      if (kind === "typedSetter" || kind === "comment") typedFields.add(field);
-      else typedFields.delete(field);
     }
   };
 
@@ -326,8 +325,19 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         writeProperty("ITUNESADVISORY", "");
         return;
       }
+      // Read the atom before the removal: a later property write asks
+      // atomTypes() whether the removal was a typed atom, and the live list no
+      // longer carries it (Issue 2: a removed twin resurrected after a title
+      // write).
+      const removed = raw
+        .getMP4FreeformItems()
+        .find((item) => `----:${item.mean}:${item.name}` === key);
       assertAtomEdit(raw.removeMP4Item(key), key);
-      atomEdits = withAtomEdit(atomEdits, { key, type: 1, values: [] });
+      atomEdits = withAtomEdit(atomEdits, {
+        key,
+        type: removed?.type ?? atomEdits.get(key)?.type ?? 1,
+        values: [],
+      });
     },
     setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
       // Diff the live list the write replaces, so the exact-atom log carries
@@ -375,7 +385,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       if (ok) {
         atomEdits = new Map();
         writtenFields.clear();
-        typedFields.clear();
       }
       return ok;
     },
@@ -399,9 +408,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       };
     },
     setTagData(data: Partial<BasicTagData>) {
-      // Record the typed setters for a rebuild before applying them: their
-      // values replay through setTagData (a typed `track` keeps the pair
-      // total, a property `trackNumber` write does not).
+      // Record the write for a rebuild; it replays through setProperties like
+      // any other written value (the typed/comment kind only decides the
+      // clear rule and the twin re-assertion on WASI).
       const entries: Record<string, string[]> = {};
       for (const key of Object.keys(data) as (keyof BasicTagData)[]) {
         const value = data[key];
@@ -470,9 +479,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }));
     },
     setLyrics(lyrics: RawLyrics[]) {
+      // MP4's LYRICS/©lyr channel treats an empty text as no lyric (the WASI
+      // MP4 path filters it); other formats keep the entries verbatim, as they
+      // always did (see tests/audio-file-save.test.ts).
+      const mp4 = raw as unknown as { isMP4(): boolean };
       const texts = lyrics
         .map((lyric) => lyric.text)
-        .filter((text) => text !== "");
+        .filter((text) => !mp4.isMP4() || text !== "");
       recordWrite({ LYRICS: texts }, "propertyMap");
       const handle = raw as unknown as {
         getProperties(): Record<string, string[]>;
@@ -609,9 +622,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           values === null ? null : [...values],
         ]),
       );
-    },
-    getTypedFields(): string[] {
-      return [...typedFields];
     },
     getAudioProperties(): AudioProperties | null {
       const pw = raw.getAudioProperties();

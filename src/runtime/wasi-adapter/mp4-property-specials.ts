@@ -4,10 +4,7 @@
  */
 
 import type { RawMP4ItemEntry } from "./tag-keys.ts";
-import {
-  canonicalField,
-  type PropertyWriteKind,
-} from "../../taglib/mp4-atom-edits.ts";
+import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
 import {
   encodeText,
   syncRatingsFromAtom,
@@ -57,7 +54,6 @@ export function recordWrittenValues(
   state: AtomEditState,
   entries: PropertyWriteEntries,
   cleared: ReadonlySet<string>,
-  kind: PropertyWriteKind,
 ): void {
   for (const [key, values] of Object.entries(entries)) {
     const field = canonicalField(key);
@@ -65,13 +61,6 @@ export function recordWrittenValues(
       state.writtenFields.set(field, null);
     } else {
       state.writtenFields.set(field, [...values]);
-    }
-    // The last channel decides the replay: a typed setter goes through
-    // setTagData on the rebuild; a property write through setProperties.
-    if (kind === "typedSetter" || kind === "comment") {
-      state.typedFields.add(field);
-    } else {
-      state.typedFields.delete(field);
     }
   }
 }

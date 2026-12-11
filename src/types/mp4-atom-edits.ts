@@ -41,8 +41,6 @@ export interface MP4AtomEditAccessors {
   setMp4AtomEdits?(edits: readonly MP4AtomEditWire[]): void;
   /** The written property value per field, for reconstruct copying. */
   getEditedFields?(): EditedFieldValues;
-  /** Fields a typed `tag()` setter (or comment) wrote; replay via setTagData. */
-  getTypedFields?(): readonly string[];
   /** The un-overlaid `_mp4Freeform` read list (rebuild copying). */
   getRawMp4FreeformItems?(): RawMP4FreeformItem[];
   setRawMp4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;

@@ -319,6 +319,27 @@ describe("AudioFileImpl.saveToFile()", () => {
     expect(got.emscripten).toStrictEqual(expected);
   });
 
+  // Regression: the Task 4 MP4 lyric filter must not apply to other formats.
+  // Emscripten used to keep empty lyric entries in the live read on MP3/FLAC
+  // (WASI still does); filtering them out there changed the read surface.
+  it("keeps empty lyric texts in the live read on non-MP4 files", async () => {
+    const got: Record<string, string[]> = {};
+    for (const backend of ["wasi", "emscripten"] as const) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      const handle = (file as unknown as { handle: FileHandle }).handle;
+      handle.setLyrics([
+        { text: "a", description: "", language: "" },
+        { text: "", description: "", language: "" },
+      ]);
+      got[backend] = handle.getLyrics().map((lyric) => lyric.text);
+      file.dispose();
+    }
+    expect(got).toStrictEqual({ wasi: ["a", ""], emscripten: ["a", ""] });
+  });
+
   // Regression: taglib-eyp — lyrics are a structured field surfaced through the
   // public get/setLyrics() accessor (like pictures/ratings/chapters), NOT the
   // generic text properties() map. WASI hid the key; Emscripten leaked it. After

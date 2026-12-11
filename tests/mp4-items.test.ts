@@ -4152,6 +4152,87 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©lyr": "ITEM" },
     },
     {
+      name: "a ©lyr removal leaves a ----:LYRICS twin",
+      seed: () => seededAlac([["LYRICS", "Z"]], { "©lyr": "OLD" }),
+      edit: (file) => file.removeMP4Item("©lyr"),
+      delta: { "©lyr": null },
+    },
+    {
+      name: "a typed title clear beside lyrics keeps its twin",
+      seed: () => seededAlac([["TITLE", "x"]], { "©lyr": "L", "©nam": "T" }),
+      edit: (file) => file.tag().setTitle(""),
+      delta: { "©nam": null },
+    },
+    {
+      name: "a ----:LYRICS item edit writes no standard ©lyr",
+      seed: () => seededAlac(),
+      edit: (file) => file.setMP4Item(atom("LYRICS"), "T"),
+      delta: { [freeformLineKey("LYRICS")]: "T" },
+    },
+    {
+      name: "a removed twin then a title property write",
+      seed: () => seededAlac([["TITLE", "tw"]], { "©nam": "T" }),
+      edit: (file) => {
+        file.removeMP4Item(atom("TITLE"));
+        file.setProperties({ title: ["X"] });
+      },
+      delta: { [freeformLineKey("TITLE")]: null, "©nam": "X" },
+    },
+    {
+      name: "a removed twin then a typed title write",
+      seed: () => seededAlac([["TITLE", "tw"]], { "©nam": "T" }),
+      edit: (file) => {
+        file.removeMP4Item(atom("TITLE"));
+        file.tag().setTitle("X");
+      },
+      delta: { [freeformLineKey("TITLE")]: null, "©nam": "X" },
+    },
+    {
+      name: "a freeform list clear then a title property write",
+      seed: () => seededAlac([["TITLE", "tw"]], { "©nam": "T" }),
+      edit: (file) => {
+        file.setMP4FreeformItems([]);
+        file.setProperties({ title: ["X"] });
+      },
+      delta: { [freeformLineKey("TITLE")]: null, "©nam": "X" },
+    },
+    {
+      name: "a freeform list clear then a lyrics write",
+      seed: () => seededAlac([["LYRICS", "tw"]]),
+      edit: (file) => {
+        file.setMP4FreeformItems([]);
+        file.setLyrics([{ text: "NEW", description: "", language: "" }]);
+      },
+      delta: { [freeformLineKey("LYRICS")]: null, "©lyr": "NEW" },
+    },
+    {
+      name: "a property write then a typed title clear",
+      seed: () => seededAlac([["TITLE", "x"]], { "©lyr": "L", "©nam": "T" }),
+      edit: (file) => {
+        file.setProperties({ artist: ["A"] });
+        file.tag().setTitle("");
+      },
+      delta: { "©ART": "A", "©nam": null },
+    },
+    {
+      name: "a comment write then a typed title clear",
+      seed: () => seededAlac([["TITLE", "x"]], { "©cmt": "C" }),
+      edit: (file) => {
+        file.tag().setComment("D");
+        file.tag().setTitle("");
+      },
+      delta: { "©cmt": "D", "©nam": null },
+    },
+    {
+      name: "an item RATING edit after a rating write keeps the exact value",
+      seed: () => seededAlac(),
+      edit: (file) => {
+        file.setRating(0.8);
+        file.setMP4Item(`----:com.apple.iTunes:RATING`, "0.50");
+      },
+      delta: { [RATING_LABEL]: "0.50" },
+    },
+    {
       name: "a rating write",
       seed: () => seededAlac(),
       edit: (file) => file.setRating(0.8),

@@ -37,8 +37,6 @@ export interface AtomEditState {
   atomEdits: AtomEditLog;
   /** The value each property write carried (null = cleared), by field. */
   writtenFields: Map<string, readonly string[] | null>;
-  /** Fields whose last write was a typed `tag()` setter or the comment. */
-  typedFields: Set<string>;
   dirty: Set<string>;
 }
 

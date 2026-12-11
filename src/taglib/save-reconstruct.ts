@@ -5,7 +5,6 @@
  * file at the target without mutating the editing handle's source in place.
  */
 import type { FileHandle, TagLibModule, WasmFileHandle } from "../wasm.ts";
-import type { BasicTagData } from "../types/tags.ts";
 import type { EditedFieldValues } from "../types/mp4-atom-edits.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { readFileData } from "../utils/file.ts";
@@ -18,23 +17,6 @@ import { atomDerivedField, atomFields } from "./mp4-atom-fields.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 
-/**
- * The field each basic tag value is written as. A typed `tag()` setter records
- * its value under these canonical fields (`setYear` -> DATE, `setTrack` ->
- * TRACKNUMBER), so a rebuild replays it through `setTagData`, not the property
- * map: a typed track clear keeps the pair total, a property `trackNumber` write
- * does not.
- */
-const BASIC_WRITTEN_FIELD: Readonly<Record<keyof BasicTagData, string>> = {
-  title: "title",
-  artist: "artist",
-  album: "album",
-  comment: "comment",
-  genre: "genre",
-  year: "date",
-  track: "trackNumber",
-};
-
 /** Canonical fields a pending atom edit owns (the log replays them LAST). */
 function pendingEditFields(source: FileHandle): ReadonlySet<string> {
   const owned = new Set<string>();
@@ -46,25 +28,16 @@ function pendingEditFields(source: FileHandle): ReadonlySet<string> {
   return owned;
 }
 
-/** A written value as the basic-tag type `setTagData` takes. */
-function writtenBasicValue(
-  field: keyof BasicTagData,
-  values: readonly string[] | null,
-): string | number {
-  const first = values?.[0];
-  if (field === "year" || field === "track") {
-    const parsed = first === undefined ? 0 : Number.parseInt(first, 10);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return first ?? "";
-}
-
 /**
  * The MP4 rebuild (ADR-010 decision 10): copy the WRITTEN property values, not
- * the overlaid read. An item edit's derived field must not become the field's
- * canonical atom, an equal-valued write must still apply, and a typed setter
- * clear must keep its freeform twin. The fresh handle already holds every
- * untouched atom from the full file; only edits need replaying.
+ * the overlaid read. Every written value replays through `setProperties` in
+ * live call order — there is no separate typed-setter step (Issue 3: it ran
+ * before the property map, and Emscripten's full-map rewrite then re-created a
+ * freeform twin as the standard atom). The freeform raw copy and the log
+ * restore/override the atoms a write changed, in the same order the live calls
+ * left them. An item edit's derived field must not become the field's
+ * canonical atom, and an equal-valued write must still apply. The fresh handle
+ * already holds every untouched atom from the full file.
  */
 function copyMp4EditedState(
   target: FileHandle,
@@ -72,35 +45,15 @@ function copyMp4EditedState(
   edited: EditedFieldValues,
   deletedKeys: ReadonlySet<string>,
 ): void {
-  const typed = new Set(source.getTypedFields?.() ?? []);
   const owned = pendingEditFields(source);
-
-  // A typed `tag()` setter is the only basic-tag channel a rebuild replays.
-  // Copying unedited reads is unnecessary (the fresh handle loaded the same
-  // file) and actively harmful: a copied empty `comment` runs Emscripten's
-  // full-map clear, which re-materializes a freeform TITLE twin as ©nam. A
-  // later exact-atom edit is replayed LAST, after these setters, exactly as the
-  // live call order left it. Every key comes from BASIC_WRITTEN_FIELD, so the
-  // shape is BasicTagData.
-  const basic: Record<string, string | number> = {};
-  for (const field of Object.keys(
-    BASIC_WRITTEN_FIELD,
-  ) as (keyof BasicTagData)[]) {
-    const writtenField = BASIC_WRITTEN_FIELD[field];
-    if (!typed.has(writtenField) || !Object.hasOwn(edited, writtenField)) {
-      continue;
-    }
-    basic[field] = writtenBasicValue(field, edited[writtenField] ?? null);
-  }
-  if (Object.keys(basic).length > 0) {
-    target.setTagData(basic);
-  }
 
   // Property changes: written values only, applied even when equal to the
   // fresh handle's read (an unchanged skip would keep a twin the write drops).
+  // Lyrics are the one exception: they replay through setLyrics below, whose
+  // MP4 semantics differ from a generic text property.
   const changes: Record<string, string[]> = {};
   for (const [field, values] of Object.entries(edited)) {
-    if (field === "lyrics" || typed.has(field)) continue;
+    if (field === "lyrics") continue;
     changes[toTagLibKey(field)] = values === null ? [] : [...values];
   }
   // A partial source's explicitly deleted keys: skip the ones a written value
