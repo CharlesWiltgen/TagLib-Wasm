@@ -58,7 +58,8 @@ export function storedSlot(
   return atomValues(tagData?.[fromTagLibKey(property)]);
 }
 
-interface FreeformGroup {
+/** One Apple freeform atom's post-edit values and whether it is typed. */
+export interface FreeformGroup {
   values: string[];
   typed: boolean;
 }

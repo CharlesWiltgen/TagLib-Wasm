@@ -59,6 +59,8 @@ export const INTERNAL_KEYS = new Set([
   "_mp4Freeform",
   // Explicit typed-freeform replacement requested by setMP4FreeformItems.
   "_mp4FreeformDirty",
+  // The ordered MP4 atom-edit log replayed by C++ as the last save mutation.
+  "_mp4AtomEdits",
 ]);
 
 /**

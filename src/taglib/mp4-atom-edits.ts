@@ -12,13 +12,14 @@
  */
 
 import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
-import { mirrorForRawKey, stageRawWrite } from "../utils/mirror-fields.ts";
 import {
+  asciiUpper,
   atomDerivedField,
   atomFields,
+  atomPropertyKey,
   MP4_FREEFORM_PREFIX,
+  splitFreeformAtom,
 } from "./mp4-atom-fields.ts";
-import { renderItemValue } from "./mp4-item-render.ts";
 
 export {
   hasExactAtom,
@@ -58,44 +59,11 @@ export function latestAtomEdit(
   return log.get(key);
 }
 
-const canonicalField = (field: string): string =>
+/** The canonical field a wire or camel key names (aliases resolved). */
+export const canonicalField = (field: string): string =>
   fromTagLibKey(toTagLibKey(field));
 
-const PAIRS = [
-  { atom: "trkn", raw: "trackNumber", total: "totalTracks" },
-  { atom: "disk", raw: "discNumber", total: "totalDiscs" },
-] as const;
-
-/**
- * Fold the pending raw pair into the snapshot before a property write reads it
- * (ADR-010 decision 6): only the raw pair is written and the staged sibling
- * total is deleted; a pending removal deletes the raw value, its mirror and
- * the total.
- */
-export function materializeFields(
-  tagData: Record<string, unknown> | null,
-  log: AtomEditLog,
-  fields: Iterable<string>,
-): Record<string, unknown> {
-  const wanted = new Set([...fields].map(canonicalField));
-  const next = { ...tagData };
-  for (const { atom, raw, total } of PAIRS) {
-    if (!wanted.has(raw) && !wanted.has(total)) continue;
-    const edit = log.get(atom);
-    if (edit === undefined) continue;
-    delete next[total];
-    const mirror = mirrorForRawKey(raw);
-    if (edit.values.length === 0) {
-      delete next[raw];
-      if (mirror !== undefined) delete next[mirror.numeric];
-      continue;
-    }
-    const value = renderItemValue(atom, edit);
-    if (mirror !== undefined) stageRawWrite(next, mirror, [value]);
-    else next[raw] = [value];
-  }
-  return next;
-}
+export { materializeFields } from "./mp4-pair-writes.ts";
 
 /** The outgoing property map by canonical field, ignoring absent keys. */
 function outgoingValues(
@@ -153,6 +121,44 @@ function pairDeleted(
   return totals === undefined || !totals.some((entry) => entry !== "");
 }
 
+/**
+ * The canonical fields a property write clears: absent or empty values, and
+ * for the typed setter also `[""]` (TagLib's `setTextItem("")` erases it).
+ */
+export function clearedPropertyFields(
+  kind: PropertyWriteKind,
+  fields: Iterable<string>,
+  outgoing: Readonly<Record<string, readonly string[] | undefined>>,
+): Set<string> {
+  return clearedFields(
+    outgoingValues(outgoing),
+    new Set([...fields].map(canonicalField)),
+    kind === "typedSetter",
+  );
+}
+
+/**
+ * Whether a TYPED freeform atom is explicitly rewritten: a non-empty value
+ * under the atom's own upper-cased bare name or TagLib property key — the same
+ * literal test as C++'s `freeform_property_written`. Alias resolution is
+ * deliberately NOT applied: a `barcode` write names BARCODE, not UPC, so a
+ * typed UPC spelling must survive it (taglib-6ubi.19 contract).
+ */
+function typedAtomWritten(
+  atom: string,
+  outgoing: Readonly<Record<string, readonly string[] | undefined>>,
+): boolean {
+  const parts = splitFreeformAtom(atom);
+  if (parts === undefined) return false;
+  const property = atomPropertyKey(atom) ?? parts.name;
+  const names = [parts.name, property].map(asciiUpper);
+  for (const [key, values] of Object.entries(outgoing)) {
+    if (!names.includes(asciiUpper(toTagLibKey(key)))) continue;
+    if ((values ?? []).some((value) => value !== "")) return true;
+  }
+  return false;
+}
+
 /** What a property write does to the pending atom edits. */
 export interface PropertyWriteDrops {
   /** Atoms the write supersedes: remove them from the pending log. */
@@ -199,7 +205,10 @@ export function propertyWriteDrops(
       edit !== undefined && edit.values.length > 0
         ? edit.type
         : atomTypes.get(atom);
-    if (atom.startsWith("----:") && type !== 1) continue;
+    if (atom.startsWith("----:") && type !== 1) {
+      if (typedAtomWritten(atom, outgoing)) replaced.add(atom);
+      continue;
+    }
     const owned = atomFields(atom, type);
     const derived =
       twins && atom.startsWith(MP4_FREEFORM_PREFIX) && type === 1

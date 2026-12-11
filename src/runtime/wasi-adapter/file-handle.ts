@@ -10,6 +10,10 @@ import type {
   RawSynchronizedLyrics,
 } from "../../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
+import type {
+  EditedFieldValues,
+  MP4AtomEditWire,
+} from "../../types/mp4-atom-edits.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
@@ -74,11 +78,15 @@ export class WasiFileHandle implements FileHandle {
 
   getTagData(): BasicTagData {
     this.checkNotDestroyed();
-    return props.getBasicTagData(this.state.tagData);
+    return mp4.getTagData(this.state);
   }
 
   setTagData(data: Partial<BasicTagData>): void {
     this.checkNotDestroyed();
+    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
+      mp4.applyBasicWrite(this.state, data);
+      return;
+    }
     this.state.tagData = props.setBasicTagData(this.state.tagData, data);
   }
 
@@ -105,49 +113,47 @@ export class WasiFileHandle implements FileHandle {
 
   getProperties(): Record<string, string[]> {
     this.checkNotDestroyed();
-    return props.getProperties(this.state.tagData);
+    return mp4.getProperties(this.state);
   }
 
   setProperties(properties: Record<string, string[]>): void {
     this.checkNotDestroyed();
     markFieldsEdited(this.state, Object.keys(properties));
-    let next = props.setProperties(this.state.tagData, properties);
     if (audio.isMP4(this.state.tagData, this.state.fileData)) {
-      for (const [key, values] of Object.entries(properties)) {
-        next = mp4.mirrorFreeformPropertyWrite(next, key, values);
-      }
+      mp4.applyProperties(this.state, properties);
+      return;
     }
-    this.state.tagData = next;
+    this.state.tagData = props.setProperties(this.state.tagData, properties);
   }
 
   getProperty(key: string): string {
     this.checkNotDestroyed();
-    return props.getProperty(this.state.tagData, key);
+    return mp4.getProperty(this.state, key);
   }
 
   setProperty(key: string, value: string): void {
     this.checkNotDestroyed();
     markFieldsEdited(this.state, [key]);
-    let next = props.setProperty(this.state.tagData, key, value);
     if (audio.isMP4(this.state.tagData, this.state.fileData)) {
-      next = mp4.mirrorFreeformPropertyWrite(
-        next,
-        key,
-        value === "" ? [] : [value],
-      );
+      mp4.applyProperty(this.state, key, value);
+      return;
     }
-    this.state.tagData = next;
+    this.state.tagData = props.setProperty(this.state.tagData, key, value);
   }
 
   getMP4Item(key: string): string {
     this.checkNotDestroyed();
-    return mp4.getMP4Item(this.state.tagData, key);
+    return mp4.getMP4Item(this.state, key);
   }
 
   setMP4Item(key: string, value: string): void {
     this.checkNotDestroyed();
-    markFieldsEdited(this.state, [mp4.mp4ItemPropertyKey(key)]);
-    this.state.tagData = mp4.setMP4Item(this.state.tagData, key, value);
+    mp4.setMP4Item(this.state, key, value);
+  }
+
+  hasMP4Item(key: string): boolean {
+    this.checkNotDestroyed();
+    return mp4.hasMP4Item(this.state, key);
   }
 
   getMp4ItemRemovals(): string[] | undefined {
@@ -172,22 +178,42 @@ export class WasiFileHandle implements FileHandle {
 
   removeMP4Item(key: string): void {
     this.checkNotDestroyed();
-    markFieldsEdited(this.state, [mp4.mp4ItemPropertyKey(key)]);
-    this.state.tagData = mp4.removeMP4Item(this.state.tagData, key);
+    mp4.removeMP4Item(this.state, key);
   }
 
   getMP4FreeformItems(): RawMP4FreeformItem[] {
     this.checkNotDestroyed();
-    return mp4.getMP4FreeformItems(this.state.tagData);
+    return mp4.getFreeformItems(this.state);
   }
 
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
     this.checkNotDestroyed();
-    markFieldsEdited(
-      this.state,
-      items.map((i) => mp4.mp4ItemPropertyKey(`----:${i.mean}:${i.name}`)),
-    );
-    this.state.tagData = mp4.setMP4FreeformItems(this.state.tagData, items);
+    mp4.setFreeformItems(this.state, items);
+  }
+
+  getRawMp4FreeformItems(): RawMP4FreeformItem[] {
+    this.checkNotDestroyed();
+    return mp4.getRawFreeformItems(this.state);
+  }
+
+  setRawMp4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
+    this.checkNotDestroyed();
+    mp4.setRawFreeformItems(this.state, items);
+  }
+
+  getMp4AtomEdits(): MP4AtomEditWire[] {
+    this.checkNotDestroyed();
+    return mp4.getMp4AtomEdits(this.state);
+  }
+
+  setMp4AtomEdits(edits: readonly MP4AtomEditWire[]): void {
+    this.checkNotDestroyed();
+    mp4.setMp4AtomEdits(this.state, edits);
+  }
+
+  getEditedFields(): EditedFieldValues {
+    this.checkNotDestroyed();
+    return mp4.getEditedFields(this.state);
   }
 
   getPictures(): RawPicture[] {
@@ -287,24 +313,28 @@ export class WasiFileHandle implements FileHandle {
 
   getRatings(): { rating: number; email: string; counter: number }[] {
     this.checkNotDestroyed();
-    return fields.getRatings(this.state.tagData);
+    return mp4.getRatings(this.state);
   }
 
   setRatings(
     ratings: { rating: number; email?: string; counter?: number }[],
   ): void {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setRatings(this.state.tagData, ratings);
+    mp4.setRatings(this.state, ratings);
     markDirty(this.state, "ratings");
   }
 
   getLyrics(): RawLyrics[] {
     this.checkNotDestroyed();
-    return fields.getLyrics(this.state.tagData);
+    return mp4.getLyrics(this.state);
   }
 
   setLyrics(lyrics: RawLyrics[]): void {
     this.checkNotDestroyed();
+    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
+      mp4.applyLyrics(this.state, lyrics);
+      return;
+    }
     this.state.tagData = fields.setLyrics(this.state.tagData, lyrics);
   }
 

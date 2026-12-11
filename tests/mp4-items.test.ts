@@ -8,6 +8,7 @@
  * round-trip to survive a save. These tests pin that both backends agree.
  */
 
+import fc from "fast-check";
 import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2719,11 +2720,18 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
 
   /**
    * Pre-existing property-map divergences (`taglib-6ubi.22`), out of the item
-   * API's scope: the WASI on-disk result is not asserted. Emscripten still
-   * asserts the live reference. Names are case names, not test titles.
+   * API's scope: plain-save twin canonicalization, the full-map rewrite
+   * normalizing a pending edit in another field, the `TRACKTOTAL`/
+   * `DISCTOTAL`/`ITUNESADVISORY` full-map folds, and `tag()`/`properties()`
+   * twin-only reads. The property-based test keeps these operations out of its
+   * alphabet; the contract cases that touch them assert only the item/list
+   * atom delta.
    */
   const KNOWN_6UBI_22: Readonly<Record<string, true>> = {
-    "a typed title clear keeps the freeform TITLE twin": true,
+    "plain-save twin canonicalization": true,
+    "full-map rewrite": true,
+    "total/advisory full-map folds": true,
+    "twin-only property reads": true,
   };
 
   for (const backend of BACKENDS) {
@@ -2736,12 +2744,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         edit,
         delta,
       } = contractCase;
-      if (backend === "wasi" && KNOWN_6UBI_22[name] === true) {
-        it.skip(`[wasi] exact-atom contract: ${name} (taglib-6ubi.22)`, () => {
-          // Out of scope: the WASI on-disk twin is a property-map divergence.
-        });
-        continue;
-      }
       it(`[${backend}] exact-atom contract: ${name}`, async () => {
         const seed = await seeded(freeform, standards, removals);
         const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -3294,4 +3296,280 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
   }
+
+  /**
+   * Task 3 regression coverage: the staged-total decision, the captured-name
+   * rule, the rating channel precedence, and the WASI accessor/save contract.
+   */
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: a staged total plus a typed track clear leaves no pair`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setProperties({ trackNumber: ["5"], totalTracks: ["12"] });
+        file.tag().setTrack(0);
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the clear left a 0/total pair behind`,
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { trkn: null }));
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a mood property write lands on the captured Mood atom`, async () => {
+      const seed = await seeded([["Mood", "happy"]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ mood: ["sad"] });
+        expect(
+          file
+            .getMP4FreeformItems()
+            .filter((item) => item.name === "Mood")
+            .map((item) => item.value),
+          `${backend}: the pending read lost the captured atom name`,
+        ).toStrictEqual(["sad"]);
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the property write did not use the captured atom name`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, { [freeformLineKey("Mood")]: "sad" }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a typed clear reads the atom as absent`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.tag().setTitle("");
+        expect(
+          file.getMP4Item("©nam"),
+          `${backend}: the cleared standard atom still answered`,
+        ).toBeUndefined();
+        expect(file.tag().title).toStrictEqual("");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a RATING property write beats a dirty ratings channel`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setRating(0.2);
+        file.setProperties({ RATING: ["0.8"] });
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the stale ratings channel overrode the property write`,
+        ).toStrictEqual(
+          withDelta(FIXTURE_ATOMS, {
+            [freeformLineKey("RATING")]: "0.8",
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
+  /** The WASI-only accessors an internal handle exposes (Task 3 seams). */
+  type WasiMp4Internals = {
+    handle: {
+      getMp4AtomEdits(): unknown[];
+      getEditedFields(): Record<string, unknown>;
+      setMp4AtomEdits(edits: readonly unknown[]): void;
+    };
+  };
+
+  it("[wasi] exact-atom contract: a successful save clears the log and the written values", async () => {
+    const file = await openFixture("wasi");
+    const { handle } = file as unknown as WasiMp4Internals;
+    try {
+      file.setMP4Item(atom("UPC"), "1");
+      file.setProperties({ title: ["T"] });
+      expect(handle.getMp4AtomEdits().length > 0).toStrictEqual(true);
+      expect(Object.keys(handle.getEditedFields()).length > 0).toStrictEqual(
+        true,
+      );
+      expect(file.save()).toStrictEqual(true);
+      expect(handle.getMp4AtomEdits()).toStrictEqual([]);
+      expect(handle.getEditedFields()).toStrictEqual({});
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("[wasi] exact-atom contract: a malformed log fails before writing, keeps the log, and a retry succeeds", async () => {
+    const file = await openFixture("wasi");
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const { handle } = file as unknown as WasiMp4Internals;
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(file.getFileBuffer());
+      // A well-formed payload whose entry is not an edit shape.
+      handle.setMp4AtomEdits([["trkn", 1, "not-an-array"]]);
+      expect(file.save(), "the malformed log must fail the save").toStrictEqual(
+        false,
+      );
+      expect(file.getFileBuffer()).toStrictEqual(bytes);
+      // A complex atom can never be named by the item API, not even to remove.
+      handle.setMp4AtomEdits([["covr", 1, []]]);
+      expect(
+        file.save(),
+        "a covr deletion must be rejected before writing",
+      ).toStrictEqual(false);
+      expect(file.getFileBuffer()).toStrictEqual(bytes);
+
+      handle.setMp4AtomEdits([
+        [atom("UPC"), 1, [new TextEncoder().encode("1")]],
+      ]);
+      expect(file.save(), "the retry must save").toStrictEqual(true);
+      bytes = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+
+    const reopened = await tl.open(bytes);
+    try {
+      expect(reopened.getMP4Item(atom("UPC"))).toStrictEqual("1");
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  // -----------------------------------------------------------------------
+  // Task 3 property-based interleavings (ADR-010 Review Focus 1/3).
+  //
+  // A fixed seed and an alphabet that keeps every `KNOWN_6UBI_22` operation
+  // out (no plain-save twin canonicalization, no full-map rewrite, no
+  // TRACKTOTAL/DISCTOTAL/ITUNESADVISORY property fold, no twin-only read; a
+  // pending freeform ITUNESADVISORY write is exactly such a fold on a later
+  // property-map save, so it stays out of the alphabet).
+  // The assertion is the item/list atom delta read by the independent reader,
+  // not the whole file, plus per-backend pre-save read == post-reopen and
+  // plain save == saveToFile for the named atoms.
+  // -----------------------------------------------------------------------
+  it("property-based: item/list interleavings agree on both backends", async () => {
+    const OPS: Array<(file: AudioFile) => void> = [
+      (file) => file.setMP4Item(atom("UPC"), "111"),
+      (file) => file.setMP4Item(atom("UPC"), "222"),
+      (file) => file.removeMP4Item(atom("UPC")),
+      (file) => file.setMP4Item(atom("MOOD"), "happy"),
+      (file) => file.removeMP4Item(atom("MOOD")),
+      (file) => file.setMP4Item(atom("LABEL"), "L2"),
+      (file) => file.removeMP4Item(atom("LABEL")),
+      (file) => file.setProperties({ mood: ["sad"] }),
+      (file) => file.setProperties({ title: ["Random Title"] }),
+      (file) => file.tag().setTitle("Tag Title"),
+      (file) => file.setMP4Item("trkn", "5/10"),
+      (file) => file.setProperties({ trackNumber: ["7"] }),
+      (file) => file.setMP4Item("tvsn", "3"),
+      (file) => file.setMP4Item("cpil", "1"),
+      (file) => file.setRating(0.8),
+      (file) => file.removeMP4Item(`----:com.apple.iTunes:RATING`),
+      (file) => file.setMP4FreeformItems([]),
+      (file) =>
+        file.setMP4FreeformItems([
+          ...file.getMP4FreeformItems().filter((item) => item.name !== "EAN"),
+          { mean: APPLE, name: "EAN", type: "utf8", value: "2" },
+        ]),
+    ];
+    const NAMED_ITEM_KEYS = [
+      atom("UPC"),
+      atom("MOOD"),
+      atom("LABEL"),
+      atom("EAN"),
+      atom("LABEL", "com.foo"),
+      `----:com.apple.iTunes:RATING`,
+      "©nam",
+      "trkn",
+      "tvsn",
+      "cpil",
+    ];
+    const NAMED_LABELS = new Set([
+      freeformLineKey("UPC"),
+      freeformLineKey("MOOD"),
+      freeformLineKey("LABEL"),
+      freeformLineKey("EAN"),
+      freeformLineKey("RATING"),
+      freeformLineKey("LABEL", "com.foo"),
+      "©nam",
+      "trkn",
+      "tvsn",
+      "cpil",
+    ]);
+    const namedAtoms = (bytes: Uint8Array): string[] =>
+      freeformAtomsOnDisk(bytes).filter((line) =>
+        NAMED_LABELS.has(line.slice(0, line.indexOf("="))),
+      );
+    const namedValues = (file: AudioFile): Record<string, string | undefined> =>
+      Object.fromEntries(
+        NAMED_ITEM_KEYS.map((key) => [key, file.getMP4Item(key)]),
+      );
+
+    const seed = await seeded([
+      ["MOOD", "calm"],
+      ["LABEL", "L"],
+      ["LABEL", "F", "com.foo"],
+    ]);
+    const opIndices = fc.array(fc.integer({ min: 0, max: OPS.length - 1 }), {
+      minLength: 2,
+      maxLength: 5,
+    });
+
+    await fc.assert(
+      fc.asyncProperty(opIndices, async (indices) => {
+        const saved: Record<string, string[]> = {};
+        for (const backend of BACKENDS) {
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(seed.bytes);
+          try {
+            for (const index of indices) OPS[index](file);
+            const preSave = namedValues(file);
+            expect(file.save(), `${backend}: save`).toStrictEqual(true);
+            const bytes = file.getFileBuffer();
+            saved[backend] = namedAtoms(bytes);
+            const reopened = await tl.open(bytes);
+            try {
+              expect(
+                namedValues(reopened),
+                `${backend}: pre-save read != post-reopen for ${JSON.stringify(indices)}`,
+              ).toStrictEqual(preSave);
+            } finally {
+              reopened.dispose();
+            }
+          } finally {
+            file.dispose();
+          }
+
+          const second = await tl.open(seed.bytes);
+          const target = tempFile(".m4a");
+          try {
+            for (const index of indices) OPS[index](second);
+            await second.saveToFile(target);
+          } finally {
+            second.dispose();
+          }
+          try {
+            const written = new Uint8Array(await readFile(target));
+            expect(
+              namedAtoms(written),
+              `${backend}: plain save != saveToFile for ${JSON.stringify(indices)}`,
+            ).toStrictEqual(saved[backend]);
+          } finally {
+            await rm(target, { force: true });
+          }
+        }
+        expect(
+          saved.wasi,
+          `cross-backend item/list delta for ${JSON.stringify(indices)}`,
+        ).toStrictEqual(saved.emscripten);
+      }),
+      { seed: 20261210, numRuns: 50 },
+    );
+  });
 });

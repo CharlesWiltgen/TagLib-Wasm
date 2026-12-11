@@ -24,6 +24,8 @@ import {
   withAliasSpellings,
 } from "./alias-spellings.ts";
 import { clearMP4FreeformDirty, clearMp4ItemValues } from "./mp4-items.ts";
+import { isMP4 } from "./audio-properties.ts";
+import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import {
   preserveEmptyValues,
   type StructuredChannel,
@@ -43,6 +45,10 @@ export interface HandleState {
   aliases: Map<string, AliasRecord>;
   /** Fields written through setProperties/setProperty since load or save. */
   editedFields: Set<string>;
+  /** Pending MP4 atom edits, replayed by C++ as the last save mutation. */
+  atomEdits: AtomEditLog;
+  /** The written property value per field (null = cleared), for rebuilds. */
+  writtenFields: Map<string, readonly string[] | null>;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -54,6 +60,8 @@ export function createHandleState(wasi: WasiModule): HandleState {
     dirty: new Set(),
     aliases: new Map(),
     editedFields: new Set(),
+    atomEdits: new Map(),
+    writtenFields: new Map(),
   };
 }
 
@@ -71,6 +79,8 @@ function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
   const snapshot = preserveEmptyValues(remapKeysFromTagLib(raw));
   state.aliases = collectAliasSpellings(raw, snapshot, toTagLibKey);
   state.editedFields.clear();
+  state.atomEdits = new Map();
+  state.writtenFields.clear();
   state.tagData = snapshot;
 }
 
@@ -83,7 +93,23 @@ export function markDirty(
 
 /** Forget what a successful save wrote: dirty marks and staged raw frames. */
 function settleAfterSave(state: HandleState): void {
+  const mp4 = isMP4(state.tagData, state.fileData);
   state.dirty.clear();
+  if (mp4) {
+    // ADR-010 decision 9: a successful MP4 save clears the log and reloads the
+    // snapshot from what was written, so the next save starts from the file.
+    state.atomEdits = new Map();
+    state.writtenFields.clear();
+    if (state.filePath !== null) {
+      loadSnapshot(
+        state,
+        wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
+      );
+    } else if (state.fileData !== null) {
+      loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, state.fileData));
+    }
+    return;
+  }
   if (state.tagData) {
     settleAliasSpellings(state.tagData, state.aliases, state.editedFields);
   }
@@ -123,13 +149,22 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
   // Save options are one-shot write directives: ride a copy so they cannot
   // leak into the next save. No set fields means the historical save path.
   const directives = options ? id3SaveDirectives(options) : {};
-  const tagData = {
+  const tagData: Record<string, unknown> = {
     ...withoutCleanChannels(
       withAliasSpellings(state.tagData, state.aliases, state.editedFields),
       state.dirty,
     ),
     ...directives,
   };
+  if (isMP4(state.tagData, state.fileData) && state.atomEdits.size > 0) {
+    // ADR-010 decision 4: the log crosses as [key, type, values] entries and
+    // replays as the LAST mutation before the save.
+    tagData._mp4AtomEdits = [...state.atomEdits.values()].map((edit) => [
+      edit.key,
+      edit.type,
+      edit.values,
+    ]);
+  }
 
   if (state.filePath) {
     const ok = wasmIo.writeTagsToWasmPath(state.wasi, state.filePath, tagData);

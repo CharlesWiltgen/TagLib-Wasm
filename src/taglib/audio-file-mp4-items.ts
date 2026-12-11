@@ -10,7 +10,7 @@ import {
   toRawFreeformItem,
   validateFreeformItems,
 } from "../utils/mp4-freeform.ts";
-import { mp4AtomWireKey } from "../constants/properties.ts";
+import { MP4_ATOM_PROPERTY } from "./mp4-atom-fields.ts";
 import { MetadataError, UnsupportedFormatError } from "../errors.ts";
 
 /** Throw unless the format is MP4/M4A. */
@@ -65,18 +65,25 @@ export function getMP4ItemFromHandle(
   // (ADR-010 decision 11). It is not in the standard atom table either.
   if (key === "rtng") return emptyToUndefined(handle.getMP4Item(key));
 
-  const wireKey = mp4AtomWireKey(key);
-  if (wireKey === undefined) {
+  // A `----:` key is an exact atom: the effective freeform list answers it,
+  // never a property slot (ADR-010 decision 8).
+  if (key.startsWith("----:")) {
+    return emptyToUndefined(handle.getMP4Item(key));
+  }
+  // Standard-atom detection is TagLib's FULL namePropertyMap, not the public
+  // PROPERTIES table: `tvsn`/`tves`/`pgap`/`pcst`/`shwm` and friends are typed
+  // items whose read is the property form (taglib-6ubi.19 carry-in).
+  const property = MP4_ATOM_PROPERTY.get(key);
+  if (property === undefined) {
     return emptyToUndefined(handle.getMP4Item(key));
   }
   // A standard atom must EXIST before the property surface renders it: a
   // freeform twin feeds the same property key and would answer for an atom
-  // the file does not have (taglib-6ubi.19). Emscripten exposes the raw item
-  // map; WASI's exact check lands with its atom-edit work.
+  // the file does not have (taglib-6ubi.19).
   if (handle.hasMP4Item !== undefined && !handle.hasMP4Item(key)) {
     return undefined;
   }
-  return emptyToUndefined(handle.getProperty(wireKey));
+  return emptyToUndefined(handle.getProperty(property));
 }
 
 export function setMP4ItemOnHandle(

@@ -641,6 +641,163 @@ read_mp4_item_values(const uint8_t* data, size_t len) {
     return values;
 }
 
+/*! Read one `[key, type, values]` edit (ADR-010 decision 4). */
+static tl_error_code read_mp4_atom_edit(mpack_reader_t& reader,
+                                        taglib_wasm::MP4AtomEdit& edit) {
+    mpack_tag_t tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
+    if (mpack_expect_array(&reader) != 3) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (tag.type != mpack_type_str) return TL_ERROR_INVALID_INPUT;
+    const uint32_t key_len = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (key_len == 0 || key_len > MAX_STRING_VALUE_LEN) {
+        return TL_ERROR_INVALID_INPUT;
+    }
+    if (!taglib_wasm::msgpack_has_remaining(&reader, key_len)) {
+        taglib_wasm::msgpack_flag_malformed(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+    // No fixed key buffer: the log accepts the same long foreign keys the
+    // item API does (ADR-010 decision 4).
+    edit.key.assign(key_len, '\0');
+    mpack_read_bytes(&reader, edit.key.data(), key_len);
+    mpack_done_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (tag.type != mpack_type_int && tag.type != mpack_type_uint) {
+        return TL_ERROR_INVALID_INPUT;
+    }
+    edit.type = tag.type == mpack_type_uint
+                    ? static_cast<int>(mpack_expect_u32(&reader))
+                    : static_cast<int>(mpack_expect_i32(&reader));
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (edit.type < 0 || edit.type > 255) return TL_ERROR_INVALID_INPUT;
+
+    tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
+    const uint32_t count = mpack_expect_array(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    for (uint32_t j = 0; j < count; j++) {
+        tag = mpack_peek_tag(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (tag.type != mpack_type_bin) return TL_ERROR_INVALID_INPUT;
+        const uint32_t len = mpack_expect_bin(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (len > MAX_STRING_VALUE_LEN) return TL_ERROR_INVALID_INPUT;
+        if (!taglib_wasm::msgpack_has_remaining(&reader, len)) {
+            taglib_wasm::msgpack_flag_malformed(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        TagLib::ByteVector value(len, 0);
+        if (len > 0) mpack_read_bytes(&reader, value.data(), len);
+        mpack_done_bin(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        edit.values.push_back(std::move(value));
+    }
+    mpack_done_array(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    return TL_SUCCESS;
+}
+
+/*!
+ * The ordered MP4 atom-edit log (`_mp4AtomEdits`, ADR-010 decision 4): one
+ * `[key, type, values]` entry per atom, last write wins. A syntactically
+ * malformed payload is TL_ERROR_PARSE_FAILED; a well-formed payload whose
+ * entries are not edits is TL_ERROR_INVALID_INPUT. Nothing is applied here —
+ * the caller validates the whole vector before replaying any edit.
+ */
+static tl_error_code read_mp4_atom_edits(
+    const uint8_t* data, size_t len,
+    std::vector<taglib_wasm::MP4AtomEdit>& edits) {
+    mpack_reader_t reader;
+    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    const uint32_t map_count = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) {
+        mpack_reader_destroy(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+    for (uint32_t i = 0; i < map_count; i++) {
+        const mpack_tag_t tag = mpack_peek_tag(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (tag.type != mpack_type_str) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        const uint32_t klen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        std::string key(klen, '\0');
+        if (klen > MAX_STRING_VALUE_LEN ||
+            !taglib_wasm::msgpack_has_remaining(&reader, klen)) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        mpack_read_bytes(&reader, key.data(), klen);
+        mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (key != "_mp4AtomEdits") {
+            taglib_wasm::discard_value(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
+                mpack_reader_destroy(&reader);
+                return TL_ERROR_PARSE_FAILED;
+            }
+            continue;
+        }
+
+        const mpack_tag_t value_tag = mpack_peek_tag(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (value_tag.type != mpack_type_array) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_INVALID_INPUT;
+        }
+        const uint32_t count = mpack_expect_array(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        for (uint32_t j = 0; j < count; j++) {
+            taglib_wasm::MP4AtomEdit edit;
+            const tl_error_code rc = read_mp4_atom_edit(reader, edit);
+            if (rc != TL_SUCCESS) {
+                mpack_reader_destroy(&reader);
+                return rc;
+            }
+            edits.push_back(std::move(edit));
+        }
+        mpack_done_array(&reader);
+        const bool ok = mpack_reader_error(&reader) == mpack_ok;
+        mpack_reader_destroy(&reader);
+        return ok ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+    }
+    mpack_reader_destroy(&reader);
+    return TL_SUCCESS;
+}
+
 /*!
  * Typed freeform values from the snapshot (`_mp4Freeform`), one entry per data
  * value. \a apply is true only when `_mp4FreeformDirty` accompanied the list:
@@ -934,6 +1091,13 @@ static tl_error_code write_to_path(const char* path,
         TagLib::PropertyMap propMap;
         if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
             rc != TL_SUCCESS) return rc;
+        // The MP4 atom-edit log is read (and structurally rejected) before any
+        // mutation; it replays last, after every property/structured channel.
+        std::vector<taglib_wasm::MP4AtomEdit> atom_edits;
+        if (tl_error_code rc = read_mp4_atom_edits(tags_msgpack,
+                                                   tags_msgpack_len,
+                                                   atom_edits);
+            rc != TL_SUCCESS) return rc;
 
         TagLib::FileRef ref(path);
         if (ref.isNull() || !ref.tag()) return TL_ERROR_IO_WRITE;
@@ -982,6 +1146,12 @@ static tl_error_code write_to_path(const char* path,
         apply_id3v2_frames_from_msgpack(ref.file(), tags_msgpack,
                                          tags_msgpack_len, &needs_no_duplicate);
 
+        // ADR-010 decision 4: the atom-edit log is the LAST mutation, after the
+        // property map, the freeform name restore and every structured channel.
+        if (!taglib_wasm::replay_mp4_atom_edits(ref.file(), atom_edits)) {
+            return TL_ERROR_INVALID_INPUT;
+        }
+
         if (const Id3SaveOptions id3_options =
                 read_id3_save_options(tags_msgpack, tags_msgpack_len);
             !save_preserving_id3(ref.file(), needs_no_duplicate, id3_options)) {
@@ -1001,6 +1171,11 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
     try {
         TagLib::PropertyMap propMap;
         if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
+            rc != TL_SUCCESS) return rc;
+        std::vector<taglib_wasm::MP4AtomEdit> atom_edits;
+        if (tl_error_code rc = read_mp4_atom_edits(tags_msgpack,
+                                                   tags_msgpack_len,
+                                                   atom_edits);
             rc != TL_SUCCESS) return rc;
 
         taglib_wasm::VectorStream stream(
@@ -1058,6 +1233,12 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         bool needs_no_duplicate = false;
         apply_id3v2_frames_from_msgpack(f, tags_msgpack, tags_msgpack_len,
                                          &needs_no_duplicate);
+
+        // ADR-010 decision 4: last mutation, after the property map and every
+        // structured channel.
+        if (!taglib_wasm::replay_mp4_atom_edits(f, atom_edits)) {
+            return TL_ERROR_INVALID_INPUT;
+        }
 
         if (const Id3SaveOptions id3_options =
                 read_id3_save_options(tags_msgpack, tags_msgpack_len);

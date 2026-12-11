@@ -145,6 +145,17 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
     },
   },
   {
+    name: "_mp4AtomEdits",
+    copy(target, source) {
+      // The pending atom-edit log (ADR-010 decision 10): a reconstruct must
+      // replay it or a save-as drops every item/list edit. Task 4 pins the
+      // order (copied last); here it must simply be present and carried.
+      const edits = source.getMp4AtomEdits?.();
+      if (edits === undefined) return;
+      target.setMp4AtomEdits?.(edits);
+    },
+  },
+  {
     name: "id3v2Frames",
     copy(target, source) {
       // Staged-only by design: copying the full raw view would clobber typed

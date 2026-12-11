@@ -72,10 +72,10 @@ inline std::vector<MP4ItemValue> collect_mp4_item_values(TagLib::File* file) {
                           atom.data(TagLib::String::Latin1))
                     : TagLib::String();
         const std::string propertyKey = property.to8Bit(true);
-        // A UInt/LongLong atom has no string form, but its association still
-        // matters: setMP4Item/removeMP4Item need the property key to reach the
-        // slot TagLib writes (taglib-5y0s review).
-        if (value.empty() && propertyKey.empty()) continue;
+        // Every non-freeform item is listed, even one with no string form and
+        // no property key (UInt/LongLong `sfID`/`plID`/`cnID`, covers): the
+        // map's EXISTENCE is what the read-side exact-atom checks need, and
+        // dropping those entries made a present atom read as absent.
         items.emplace_back(name, std::move(value), propertyKey);
     }
     return items;
@@ -124,6 +124,39 @@ struct MP4AtomEdit {
 };
 
 /**
+ * Whether one atom edit can be applied, without mutating the tag (ADR-010
+ * decision 4: a well-formed log is validated in full before any edit replays).
+ *
+ * A removal is valid for every non-complex atom. A Covr/Stem atom is never
+ * representable as a string item — not even its removal, which would destroy
+ * the atom's structured payload — so it is rejected before the empty-values
+ * branch. A mapped 4CC needs exactly one value its factory can turn into a
+ * valid item; an unmapped 4CC needs a non-empty value.
+ */
+inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
+    if (edit.key.empty()) return false;
+    if (edit.type < 0 || edit.type > 255) return false;
+    const TagLib::String atom(edit.key, TagLib::String::UTF8);
+    static const MP4ItemTypeProbe probe;
+    if (probe.isComplex(atom)) return false;
+    if (edit.values.empty()) return true;
+    if (is_mp4_freeform_atom(edit.key)) return true;
+
+    auto const* factory = TagLib::MP4::ItemFactory::instance();
+    const TagLib::String property =
+        factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
+    if (!property.isEmpty()) {
+        if (edit.values.size() != 1) return false;
+        const TagLib::ByteVector& value = edit.values.front();
+        TagLib::StringList values;
+        values.append(TagLib::String(
+            std::string(value.data(), value.size()), TagLib::String::UTF8));
+        return factory->itemFromProperty(property, values).second.isValid();
+    }
+    return !edit.values.front().isEmpty();
+}
+
+/**
  * Apply one atom edit (ADR-010 decision 3), shared by both item setters and
  * the WASI replay.
  *
@@ -142,6 +175,7 @@ struct MP4AtomEdit {
 inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
                                 const MP4AtomEdit& edit) {
     if (tag == nullptr) return false;
+    if (!validate_mp4_atom_edit(edit)) return false;
     const TagLib::String atom(edit.key, TagLib::String::UTF8);
     if (edit.values.empty()) {
         tag->removeItem(atom);
@@ -152,29 +186,24 @@ inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
         return true;
     }
 
-    static const MP4ItemTypeProbe probe;
     auto const* factory = TagLib::MP4::ItemFactory::instance();
     const TagLib::String property =
         factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
     if (!property.isEmpty()) {
-        if (edit.values.size() != 1) return false;
         const TagLib::ByteVector& value = edit.values.front();
         TagLib::StringList values;
         values.append(TagLib::String(
             std::string(value.data(), value.size()), TagLib::String::UTF8));
-        const auto parsed = factory->itemFromProperty(property, values);
-        if (!parsed.second.isValid()) return false;
-        tag->setItem(atom, parsed.second);
+        tag->setItem(atom, factory->itemFromProperty(property, values).second);
         return true;
     }
 
     // An unmapped 4CC: the atom name decides Int vs text, never the value's
-    // spelling (taglib-uj2b). A CoverArt/Stem atom and an empty value have no
-    // string item form.
-    if (probe.isComplex(atom)) return false;
+    // spelling (taglib-uj2b). Complex atoms and empty values were rejected by
+    // the validation pass.
+    static const MP4ItemTypeProbe probe;
     const std::string text(edit.values.front().data(),
                            static_cast<size_t>(edit.values.front().size()));
-    if (text.empty()) return false;
     char* end = nullptr;
     const long number = std::strtol(text.c_str(), &end, 10);
     if (end != nullptr && *end == '\0' && probe.storedAsInt(atom)) {
@@ -182,6 +211,21 @@ inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
     } else {
         tag->setItem(
             atom, TagLib::MP4::Item(TagLib::String(text, TagLib::String::UTF8)));
+    }
+    return true;
+}
+
+/** Replay a validated log atom by atom; false aborts the save before it writes. */
+inline bool replay_mp4_atom_edits(
+    TagLib::File* file, const std::vector<MP4AtomEdit>& edits) {
+    if (edits.empty()) return true;
+    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    if (!mp4 || !mp4->tag()) return false;
+    for (const auto& edit : edits) {
+        if (!validate_mp4_atom_edit(edit)) return false;
+    }
+    for (const auto& edit : edits) {
+        if (!apply_mp4_atom_edit(mp4->tag(), edit)) return false;
     }
     return true;
 }

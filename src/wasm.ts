@@ -4,6 +4,7 @@
 
 import type { RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
+import type { MP4AtomEditAccessors } from "./types/mp4-atom-edits.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -108,7 +109,7 @@ export interface EmscriptenModule {
 }
 
 // Embind class interfaces
-export interface FileHandle {
+export interface FileHandle extends MP4AtomEditAccessors {
   loadFromBuffer(data: Uint8Array): boolean;
   loadFromPath?(path: string): boolean;
   isValid(): boolean;

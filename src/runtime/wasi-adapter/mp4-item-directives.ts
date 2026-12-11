@@ -29,36 +29,6 @@ export function setMp4ItemValues(
   return { ...tagData, _mp4ItemValues: values };
 }
 
-/** Record an exact atom name to be repaired after the PropertyMap write. */
-export function registerMp4ItemName(
-  tagData: Record<string, unknown> | null,
-  name: string,
-): Record<string, unknown> {
-  const existing = (tagData?._mp4ItemNames as string[] | undefined) ?? [];
-  if (existing.includes(name)) return tagData ?? {};
-  return {
-    ...tagData,
-    _mp4ItemNames: [...existing, name],
-  };
-}
-
-/**
- * Record a foreign-mean freeform atom for deletion at save (taglib-65nm).
- * The PropertyMap erase pass cannot express foreign atoms, so the C++ shim
- * consumes this list and calls removeItem on each exact atom name.
- */
-export function registerMp4ItemRemoval(
-  tagData: Record<string, unknown> | null,
-  name: string,
-): Record<string, unknown> {
-  const existing = (tagData?._mp4ItemRemovals as string[] | undefined) ?? [];
-  if (existing.includes(name)) return tagData ?? {};
-  return {
-    ...tagData,
-    _mp4ItemRemovals: [...existing, name],
-  };
-}
-
 /** The accumulated foreign-atom removals pending the next save. */
 export function getMp4ItemRemovals(
   tagData: Record<string, unknown> | null,
