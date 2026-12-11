@@ -49,16 +49,32 @@ await applyTagsToFile("song.mp3", {
 
 ::: code-group
 
-```typescript [Deno]
-import { TagLib } from "npm:taglib-wasm";
-```
-
 ```bash [Node.js]
 npm install taglib-wasm
 ```
 
 ```bash [Bun]
 bun add taglib-wasm
+```
+
+```typescript [Deno]
+import { TagLib } from "npm:taglib-wasm";
+```
+
+```html [Browser]
+<!-- Use a bundler like Vite, Webpack, or Parcel -->
+<script type="module">
+  import { TagLib } from "taglib-wasm";
+</script>
+```
+
+```typescript [Cloudflare Workers]
+// npm install taglib-wasm
+// Wrangler compiles taglib-web.wasm at upload time
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
+import { TagLib } from "taglib-wasm";
+
+const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
 ```
 
 :::
