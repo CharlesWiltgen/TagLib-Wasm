@@ -326,6 +326,9 @@ static tl_error_code decode_msgpack_to_propmap(
 }
 
 static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap) {
+    // The callers reject a null file, but this function is the one that
+    // dereferences it; keep the guard local so the analyzer can see it.
+    if (!file) return;
     // No ID3v1 preservation here any more: the read path now reports ID3v1-only
     // values, so the incoming map already carries them and an absent key means
     // the caller genuinely dropped the field (taglib-nft5). The one exception is
