@@ -1,0 +1,769 @@
+/**
+ * The shared atom-edit log, property-write drops, pair materialization and the
+ * overlaid read surface (ADR-010 decisions 4, 6 and 8).
+ *
+ * These are pure unit tests over snapshot-shaped records; Task 3 wires them to
+ * the WASI handle. The taglib-6ubi.22 property-map divergences are out of
+ * scope and recorded, not asserted.
+ */
+
+import { describe, expect, it } from "vite-plus/test";
+import type { RawMP4FreeformItem } from "../types/tags.ts";
+import type { WasmFileHandle } from "../wasm.ts";
+import { setPropertiesOnHandle } from "./audio-file-property-writes.ts";
+import {
+  getBasicTagData,
+  getProperties,
+  getProperty,
+} from "../runtime/wasi-adapter/property-surface.ts";
+import {
+  getLyrics,
+  hasExactAtom,
+  latestAtomEdit,
+  materializeFields,
+  overlayBasicTagData,
+  overlayPropertySurface,
+  propertyWriteDrops,
+  withAtomEdit,
+  type AtomEdit,
+  type AtomEditLog,
+} from "./mp4-atom-edits.ts";
+
+const FREEFORM = "----:com.apple.iTunes:";
+const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
+
+function textEdit(key: string, ...values: string[]): AtomEdit {
+  return { key, type: 1, values: values.map(encode) };
+}
+
+function typedEdit(key: string, type: number, values: Uint8Array[]): AtomEdit {
+  return { key, type, values };
+}
+
+const removal = (key: string, type = 0): AtomEdit => ({
+  key,
+  type,
+  values: [],
+});
+
+function logOf(...edits: AtomEdit[]): AtomEditLog {
+  return new Map(edits.map((edit) => [edit.key, edit]));
+}
+
+function freeform(
+  name: string,
+  value: string,
+  type = 1,
+  mean = "com.apple.iTunes",
+): RawMP4FreeformItem {
+  return { mean, name, type, value: encode(value) };
+}
+
+type ItemEntry = { value: string; property?: string };
+
+function snapshot(parts: {
+  items?: Record<string, ItemEntry>;
+  freeform?: RawMP4FreeformItem[];
+  props?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...parts.props };
+  if (parts.items !== undefined) out._mp4Items = parts.items;
+  if (parts.freeform !== undefined) out._mp4Freeform = parts.freeform;
+  return out;
+}
+
+/**
+ * Out of scope (taglib-6ubi.22): pre-existing property-map divergences the
+ * atom-edit contract does not make whole-file identical. Task 3's property-based
+ * test applies the same list; a case here is recorded, never asserted green.
+ */
+const KNOWN_6UBI_22: Readonly<Record<string, true>> = {
+  "a plain save canonicalizes a lone alias spelling": true,
+  "a full properties() rewrite normalizes a pending edit in another field": true,
+};
+
+describe("the atom-edit log", () => {
+  it("replaces an entry in place and moves it to the end", () => {
+    const first = textEdit("a", "1");
+    const second = textEdit("b", "2");
+    const replaced = textEdit("a", "3");
+    const log = withAtomEdit(
+      withAtomEdit(withAtomEdit(new Map(), first), second),
+      replaced,
+    );
+    expect([...log.keys()]).toStrictEqual(["b", "a"]);
+    expect(latestAtomEdit(log, "a")).toStrictEqual(replaced);
+  });
+
+  it("never mutates the log it was given", () => {
+    const base: AtomEditLog = new Map([["a", textEdit("a", "1")]]);
+    const next = withAtomEdit(base, textEdit("b", "2"));
+    expect([...base.keys()]).toStrictEqual(["a"]);
+    expect([...next.keys()]).toStrictEqual(["a", "b"]);
+  });
+
+  it("keeps a removal as an entry (it must be replayed)", () => {
+    const log = withAtomEdit(new Map(), removal(`${FREEFORM}UPC`, 1));
+    expect(latestAtomEdit(log, `${FREEFORM}UPC`)?.values).toStrictEqual([]);
+  });
+
+  it("answers undefined for an atom the log does not name", () => {
+    expect(latestAtomEdit(new Map(), "trkn")).toBeUndefined();
+  });
+});
+
+describe("propertyWriteDrops: rule (a), text owners of a written field", () => {
+  const TITLE = `${FREEFORM}TITLE`;
+
+  it("drops the standard atom a non-empty write replaces", () => {
+    const log = logOf(textEdit("©nam", "Pending"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["title"] },
+      new Map(),
+      { title: ["New"] },
+    );
+    expect([...drops]).toStrictEqual(["©nam"]);
+  });
+
+  it("keeps an unowned twin of a standard atom on a non-empty write", () => {
+    const log = logOf(textEdit(TITLE, "Twin"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["title"] },
+      new Map(),
+      { title: ["New"] },
+    );
+    expect([...drops]).toStrictEqual([]);
+  });
+
+  it("drops the twin when the write clears the field with []", () => {
+    const log = logOf(textEdit(TITLE, "Twin"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["title"] },
+      new Map(),
+      { title: [] },
+    );
+    expect([...drops]).toStrictEqual([TITLE]);
+  });
+
+  it("drops the twin when the field is absent from the write", () => {
+    const log = logOf(textEdit(TITLE, "Twin"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["title"] },
+      new Map(),
+      {},
+    );
+    expect([...drops]).toStrictEqual([TITLE]);
+  });
+
+  it('does not treat [""] as a clear', () => {
+    const log = logOf(textEdit(TITLE, "Twin"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["title"] },
+      new Map(),
+      { title: [""] },
+    );
+    expect([...drops]).toStrictEqual([]);
+  });
+
+  it("drops every text spelling of a written field", () => {
+    const log = logOf(
+      textEdit(`${FREEFORM}UPC`, "111"),
+      textEdit(`${FREEFORM}EAN`, "222"),
+      textEdit(`${FREEFORM}BARCODE`, "333"),
+    );
+    const types = new Map([
+      [`${FREEFORM}UPC`, 1],
+      [`${FREEFORM}EAN`, 1],
+      [`${FREEFORM}BARCODE`, 1],
+    ]);
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["barcode"] },
+      types,
+      { barcode: ["P"] },
+    );
+    expect([...drops].sort((a, b) => a.localeCompare(b))).toStrictEqual(
+      [`${FREEFORM}UPC`, `${FREEFORM}EAN`, `${FREEFORM}BARCODE`].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    );
+  });
+
+  it("leaves typed atoms untouched", () => {
+    const log = logOf(
+      typedEdit(`${FREEFORM}UPC`, 21, [new Uint8Array([1])]),
+      typedEdit(`${FREEFORM}BARCODE`, 21, [new Uint8Array([2])]),
+      typedEdit(`${FREEFORM}TITLE`, 21, [new Uint8Array([3])]),
+    );
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["barcode", "title"] },
+      new Map(),
+      { barcode: [], title: [] },
+    );
+    expect([...drops]).toStrictEqual([]);
+  });
+
+  it("drops a text sibling but keeps a typed spelling of the same field", () => {
+    const log = logOf(
+      textEdit(`${FREEFORM}BARCODE`, "111"),
+      typedEdit(`${FREEFORM}UPC`, 21, [new Uint8Array([1])]),
+    );
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["barcode"] },
+      new Map([[`${FREEFORM}UPC`, 21]]),
+      { barcode: ["P"] },
+    );
+    expect([...drops]).toStrictEqual([`${FREEFORM}BARCODE`]);
+  });
+
+  it("drops a pair edit for a total-only write", () => {
+    const log = logOf(textEdit("trkn", "5/10"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["totalTracks"] },
+      new Map(),
+      { TRACKTOTAL: ["12"] },
+    );
+    expect([...drops]).toStrictEqual(["trkn"]);
+  });
+
+  it("matches mixed-case Mood atoms, not a foreign mean", () => {
+    const MOOD = `${FREEFORM}Mood`;
+    const log = logOf(
+      textEdit(MOOD, "happy"),
+      textEdit("----:com.foo:Mood", "foreign"),
+    );
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "propertyMap", fields: ["mood"] },
+      new Map(),
+      { mood: ["sad"] },
+    );
+    expect([...drops]).toStrictEqual([MOOD]);
+  });
+
+  it("drops the named advisory and total atoms", () => {
+    const log = logOf(
+      textEdit(`${FREEFORM}ITUNESADVISORY`, "2"),
+      textEdit("rtng", "2"),
+      textEdit(`${FREEFORM}TRACKTOTAL`, "12"),
+      textEdit(`${FREEFORM}DISCTOTAL`, "2"),
+    );
+    expect([
+      ...propertyWriteDrops(
+        log,
+        { kind: "propertyMap", fields: ["itunesAdvisory"] },
+        new Map(),
+        { itunesAdvisory: ["1"] },
+      ),
+    ]).toStrictEqual([`${FREEFORM}ITUNESADVISORY`, "rtng"]);
+    expect([
+      ...propertyWriteDrops(
+        log,
+        { kind: "propertyMap", fields: ["totalTracks", "totalDiscs"] },
+        new Map(),
+        { TRACKTOTAL: ["12"], DISCTOTAL: ["2"] },
+      ),
+    ]).toStrictEqual([`${FREEFORM}TRACKTOTAL`, `${FREEFORM}DISCTOTAL`]);
+  });
+});
+
+describe("propertyWriteDrops: write kinds", () => {
+  const TITLE = `${FREEFORM}TITLE`;
+
+  it("a typed setter applies rule (a) only", () => {
+    // R8: the twin is not taglib-6ubi.22; a typed clear keeps it.
+    const log = logOf(textEdit(TITLE, "Twin"), textEdit("©nam", "Pending"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "typedSetter", fields: ["title"] },
+      new Map(),
+      { title: [] },
+    );
+    expect([...drops]).toStrictEqual(["©nam"]);
+  });
+
+  it("a comment write is the full-map exception", () => {
+    const COMMENT = `${FREEFORM}COMMENT`;
+    const log = logOf(textEdit(COMMENT, "Twin"));
+    const drops = propertyWriteDrops(
+      log,
+      { kind: "comment", fields: ["comment"] },
+      new Map(),
+      { comment: [] },
+    );
+    expect([...drops]).toStrictEqual([COMMENT]);
+  });
+});
+
+describe("propertyWriteDrops: taglib-6ubi.22 exclusions", () => {
+  for (const name of Object.keys(KNOWN_6UBI_22)) {
+    it.skip(`${name} (taglib-6ubi.22)`, () => {
+      // Out of scope: a pre-existing property-map divergence, not an atom edit.
+    });
+  }
+});
+
+describe("materializeFields + the facade's total pairing", () => {
+  /** A handle whose overlaid read feeds `setPropertiesOnHandle`'s pairing. */
+  function pairingHandle(tagData: Record<string, unknown>) {
+    let outgoing: Record<string, string[]> | undefined;
+    const handle = {
+      getProperty: (key: string) => getProperty(tagData, key),
+      setProperties: (props: Record<string, string[]>) => {
+        outgoing = props;
+      },
+      isMP4: () => true,
+    } as unknown as WasmFileHandle;
+    return { handle, outgoing: () => outgoing };
+  }
+
+  const data = () =>
+    snapshot({
+      items: { trkn: { value: "", property: "TRACKNUMBER" } },
+      props: { trackNumber: ["5/10"], track: 5 },
+    });
+
+  it("a number-only write replaces the raw pair (7/0)", () => {
+    const staged = materializeFields(data(), logOf(textEdit("trkn", "5/10")), [
+      "trackNumber",
+    ]);
+    const { handle, outgoing } = pairingHandle(staged);
+    setPropertiesOnHandle(handle, { trackNumber: ["7"] });
+    const sent = outgoing();
+    expect(sent?.["TRACKNUMBER"]).toStrictEqual(["7"]);
+    expect(sent?.["TRACKTOTAL"]).toBeUndefined();
+  });
+
+  it("a total-only write pairs with the materialized numerator (5/12)", () => {
+    const staged = materializeFields(data(), logOf(textEdit("trkn", "5/10")), [
+      "totalTracks",
+    ]);
+    const { handle, outgoing } = pairingHandle(staged);
+    setPropertiesOnHandle(handle, { totalTracks: ["12"] });
+    const sent = outgoing();
+    expect(sent?.["TRACKNUMBER"]).toStrictEqual(["5"]);
+    expect(sent?.["TRACKTOTAL"]).toStrictEqual(["12"]);
+  });
+
+  it("a removed pair leaves the total to fold to 0/12", () => {
+    const staged = materializeFields(data(), logOf(removal("trkn")), [
+      "totalTracks",
+    ]);
+    expect(staged.trackNumber).toBeUndefined();
+    const { handle, outgoing } = pairingHandle(staged);
+    setPropertiesOnHandle(handle, { totalTracks: ["12"] });
+    const sent = outgoing();
+    // The C++ int-pair fold defaults the absent numerator to 0.
+    expect(sent?.["TRACKNUMBER"]).toBeUndefined();
+    expect(sent?.["TRACKTOTAL"]).toStrictEqual(["12"]);
+  });
+});
+
+describe("materializeFields: the raw pair only", () => {
+  const pairData = () =>
+    snapshot({
+      items: { trkn: { value: "", property: "TRACKNUMBER" } },
+      props: { trackNumber: ["5/10"], track: 5, totalTracks: ["12"] },
+    });
+
+  it("folds a pending pair edit into the raw pair", () => {
+    const out = materializeFields(
+      pairData(),
+      logOf(textEdit("trkn", "07/09")),
+      ["trackNumber"],
+    );
+    expect(out.trackNumber).toStrictEqual(["7/9"]);
+    expect(out.track).toStrictEqual(7);
+  });
+
+  it("deletes the staged sibling total", () => {
+    const out = materializeFields(pairData(), logOf(textEdit("trkn", "5/10")), [
+      "totalTracks",
+    ]);
+    expect(out.trackNumber).toStrictEqual(["5/10"]);
+    expect(out.totalTracks).toBeUndefined();
+  });
+
+  it("writes only the raw pair, never a total", () => {
+    const out = materializeFields(pairData(), logOf(textEdit("trkn", "5/10")), [
+      "trackNumber",
+      "totalTracks",
+    ]);
+    expect(out.trackNumber).toStrictEqual(["5/10"]);
+    expect(out.totalTracks).toBeUndefined();
+  });
+
+  it("a pending removal deletes the raw value, its mirror and the total", () => {
+    const out = materializeFields(pairData(), logOf(removal("trkn")), [
+      "totalTracks",
+    ]);
+    expect(out.trackNumber).toBeUndefined();
+    expect(out.track).toBeUndefined();
+    expect(out.totalTracks).toBeUndefined();
+  });
+
+  it("handles the disc pair too", () => {
+    const data = snapshot({
+      items: { disk: { value: "", property: "DISCNUMBER" } },
+      props: { discNumber: ["1/2"], totalDiscs: ["9"] },
+    });
+    const out = materializeFields(data, logOf(textEdit("disk", "3/4")), [
+      "discNumber",
+    ]);
+    expect(out.discNumber).toStrictEqual(["3/4"]);
+    expect(out.totalDiscs).toBeUndefined();
+  });
+
+  it("leaves typed atoms and other fields alone", () => {
+    const data = snapshot({
+      props: { title: ["Old"], barcode: ["111"] },
+      freeform: [freeform("UPC", "111")],
+    });
+    const log = logOf(typedEdit(`${FREEFORM}UPC`, 21, [new Uint8Array([1])]));
+    expect(materializeFields(data, log, ["title", "barcode"])).toStrictEqual(
+      data,
+    );
+  });
+
+  it("does nothing for a field with no pending pair edit", () => {
+    const data = pairData();
+    expect(
+      materializeFields(data, logOf(textEdit("tmpo", "120")), ["title"]),
+    ).toStrictEqual(data);
+  });
+});
+
+describe("overlayPropertySurface", () => {
+  it("reads a pending alias edit through its field when it is alone", () => {
+    const data = snapshot({
+      freeform: [freeform("UPC", "111")],
+      props: { barcode: ["111"] },
+    });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}UPC`, "I")),
+    );
+    expect(getProperties(out)["BARCODE"]).toStrictEqual(["I"]);
+  });
+
+  it("lets the canonical spelling present in the file win", () => {
+    const data = snapshot({
+      freeform: [freeform("BARCODE", "111"), freeform("UPC", "222")],
+      props: { barcode: ["111"] },
+    });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}UPC`, "I")),
+    );
+    expect(getProperties(out)["BARCODE"]).toStrictEqual(["111"]);
+  });
+
+  it("sets a field from a pending edit the snapshot does not have", () => {
+    // The atom is created by the edit; it is not in _mp4Items yet.
+    const data = snapshot({ props: {} });
+    const out = overlayPropertySurface(data, logOf(textEdit("tmpo", "120")));
+    expect(getProperty(out, "BPM")).toStrictEqual("120");
+    const titled = overlayPropertySurface(data, logOf(textEdit("©nam", "New")));
+    expect(getProperty(titled, "TITLE")).toStrictEqual("New");
+  });
+
+  it("renders a standard atom edit through its TagLib property", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      props: { title: ["Old"] },
+    });
+    const out = overlayPropertySurface(data, logOf(textEdit("©nam", "New")));
+    expect(getProperties(out)["TITLE"]).toStrictEqual(["New"]);
+  });
+
+  it("renders a pair edit as the raw pair and drops the staged total", () => {
+    const data = snapshot({
+      items: { trkn: { value: "", property: "TRACKNUMBER" } },
+      props: { trackNumber: ["1/10"], track: 1, totalTracks: ["12"] },
+    });
+    const out = overlayPropertySurface(data, logOf(textEdit("trkn", "07/09")));
+    expect(getProperty(out, "TRACKNUMBER")).toStrictEqual("7/9");
+    expect(out.track).toStrictEqual(7);
+    expect(out.totalTracks).toBeUndefined();
+  });
+
+  it("a pending removal falls back to a freeform twin, else is absent", () => {
+    const withTwin = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      freeform: [freeform("TITLE", "Twin")],
+      props: { title: ["Old"] },
+    });
+    expect(
+      getProperties(overlayPropertySurface(withTwin, logOf(removal("©nam"))))[
+        "TITLE"
+      ],
+    ).toStrictEqual(["Twin"]);
+    const withoutTwin = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      props: { title: ["Old"] },
+    });
+    expect(
+      getProperties(
+        overlayPropertySurface(withoutTwin, logOf(removal("©nam"))),
+      )["TITLE"],
+    ).toBeUndefined();
+  });
+
+  it("a pending pair removal clears the raw value and the mirror", () => {
+    const data = snapshot({
+      items: { trkn: { value: "", property: "TRACKNUMBER" } },
+      props: { trackNumber: ["5/10"], track: 5 },
+    });
+    const out = overlayPropertySurface(data, logOf(removal("trkn")));
+    expect(getProperty(out, "TRACKNUMBER")).toStrictEqual("");
+    expect(out.track).toBeUndefined();
+  });
+
+  it("re-derives the year mirror from a pending date edit", () => {
+    const data = snapshot({
+      items: { "©day": { value: "2020-01-02", property: "DATE" } },
+      props: { date: ["2020-01-02"], year: 2020 },
+    });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit("©day", "2021-05")),
+    );
+    expect(getProperties(out)["DATE"]).toStrictEqual(["2021-05"]);
+    expect(out.year).toStrictEqual(2021);
+  });
+
+  it("has no property form for a typed freeform edit", () => {
+    const onlyTyped = snapshot({
+      freeform: [freeform("UPC", "111")],
+      props: { barcode: ["111"] },
+    });
+    const typed = overlayPropertySurface(
+      onlyTyped,
+      logOf(typedEdit(`${FREEFORM}UPC`, 21, [new Uint8Array([1])])),
+    );
+    expect(getProperties(typed)["BARCODE"]).toBeUndefined();
+
+    const withCanonical = snapshot({
+      freeform: [freeform("BARCODE", "111"), freeform("UPC", "222")],
+      props: { barcode: ["111"] },
+    });
+    const survived = overlayPropertySurface(
+      withCanonical,
+      logOf(typedEdit(`${FREEFORM}UPC`, 21, [new Uint8Array([1])])),
+    );
+    expect(getProperties(survived)["BARCODE"]).toStrictEqual(["111"]);
+  });
+
+  it("ignores foreign means and unmapped 4CCs", () => {
+    const data = snapshot({ props: { title: ["Old"] } });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit("----:com.foo:TITLE", "Foreign"), textEdit("hdvd", "5")),
+    );
+    expect(getProperties(out)["TITLE"]).toStrictEqual(["Old"]);
+  });
+
+  it("keeps a canonical standard atom over a pending twin edit", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Native", property: "TITLE" } },
+      freeform: [freeform("TITLE", "Twin")],
+      props: { title: ["Native"] },
+    });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}TITLE`, "Edited")),
+    );
+    expect(getProperties(out)["TITLE"]).toStrictEqual(["Native"]);
+  });
+
+  it("lets a pending standard edit beat an existing freeform twin", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      freeform: [freeform("TITLE", "Twin")],
+      props: { title: ["Old"] },
+    });
+    const out = overlayPropertySurface(data, logOf(textEdit("©nam", "New")));
+    expect(getProperties(out)["TITLE"]).toStrictEqual(["New"]);
+  });
+
+  it("carries a freeform RATING value into the property surface", () => {
+    const data = snapshot({ props: {} });
+    const out = overlayPropertySurface(
+      data,
+      logOf(textEdit(`${FREEFORM}RATING`, "0.333333")),
+    );
+    expect(getProperty(out, "RATING")).toStrictEqual("0.333333");
+  });
+});
+
+describe("overlayBasicTagData: tag() reads the native atoms", () => {
+  it("reads title/artist/album/comment/genre from the standard atoms", () => {
+    const data = snapshot({
+      items: {
+        "©nam": { value: "Title", property: "TITLE" },
+        "©ART": { value: "Artist", property: "ARTIST" },
+        "©alb": { value: "Album", property: "ALBUM" },
+        "©cmt": { value: "Comment", property: "COMMENT" },
+        "©gen": { value: "Genre", property: "GENRE" },
+      },
+      props: {
+        title: ["Title"],
+        artist: ["Artist"],
+        album: ["Album"],
+        comment: ["Comment"],
+        genre: ["Genre"],
+      },
+    });
+    expect(getBasicTagData(overlayBasicTagData(data, new Map()))).toStrictEqual(
+      {
+        title: "Title",
+        artist: "Artist",
+        album: "Album",
+        comment: "Comment",
+        genre: "Genre",
+        year: 0,
+        track: 0,
+      },
+    );
+  });
+
+  it("reads a pending standard edit", () => {
+    const data = snapshot({ props: {} });
+    const out = overlayBasicTagData(data, logOf(textEdit("©nam", "Pending")));
+    expect(getBasicTagData(out).title).toStrictEqual("Pending");
+  });
+
+  it("a pending removal reads absent", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Old", property: "TITLE" } },
+      props: { title: ["Old"] },
+    });
+    const out = overlayBasicTagData(data, logOf(removal("©nam")));
+    expect(getBasicTagData(out).title).toStrictEqual("");
+  });
+
+  it("reads the track numerator and re-derives the pair", () => {
+    const data = snapshot({
+      items: { trkn: { value: "", property: "TRACKNUMBER" } },
+      props: { trackNumber: ["1/10"], track: 1 },
+    });
+    const pending = overlayBasicTagData(data, logOf(textEdit("trkn", "7/9")));
+    expect(getBasicTagData(pending).track).toStrictEqual(7);
+    expect(pending.trackNumber).toStrictEqual(["7/9"]);
+    const gone = overlayBasicTagData(data, logOf(removal("trkn")));
+    expect(getBasicTagData(gone).track).toStrictEqual(0);
+    expect(gone.trackNumber).toBeUndefined();
+  });
+
+  it("reads the year from the native date and treats an unparseable one as 0", () => {
+    const data = snapshot({
+      items: { "©day": { value: "2020-01-02", property: "DATE" } },
+      props: { date: ["2020-01-02"], year: 2020 },
+    });
+    const pending = overlayBasicTagData(data, logOf(textEdit("©day", "2021")));
+    expect(getBasicTagData(pending).year).toStrictEqual(2021);
+    const unknown = overlayBasicTagData(
+      data,
+      logOf(textEdit("©day", "unknown")),
+    );
+    expect(getBasicTagData(unknown).year).toStrictEqual(0);
+  });
+
+  it("ignores a freeform twin when the native atom exists", () => {
+    const data = snapshot({
+      items: { "©nam": { value: "Native", property: "TITLE" } },
+      freeform: [freeform("TITLE", "Twin")],
+      props: { title: ["Native"] },
+    });
+    expect(
+      getBasicTagData(overlayBasicTagData(data, new Map())).title,
+    ).toStrictEqual("Native");
+    expect(
+      getProperties(overlayPropertySurface(data, new Map()))["TITLE"],
+    ).toStrictEqual(["Native"]);
+  });
+
+  it("reads no title from a twin-only file (tag() native)", () => {
+    // The properties() side of this asymmetry is taglib-6ubi.22 and is not
+    // asserted; the native read is the contract here.
+    const data = snapshot({
+      freeform: [freeform("TITLE", "Twin")],
+      props: { title: ["Twin"] },
+    });
+    expect(
+      getBasicTagData(overlayBasicTagData(data, new Map())).title,
+    ).toStrictEqual("");
+  });
+});
+
+describe("hasExactAtom", () => {
+  const nam = snapshot({
+    items: { "©nam": { value: "Kiss", property: "TITLE" } },
+  });
+
+  it("checks the exact standard atom, not its field", () => {
+    expect(hasExactAtom(nam, new Map(), "©nam")).toStrictEqual(true);
+    expect(hasExactAtom(nam, new Map(), "trkn")).toStrictEqual(false);
+  });
+
+  it("lets a pending edit create and a pending removal delete it", () => {
+    expect(
+      hasExactAtom(nam, logOf(textEdit("trkn", "1/2")), "trkn"),
+    ).toStrictEqual(true);
+    expect(hasExactAtom(nam, logOf(removal("©nam")), "©nam")).toStrictEqual(
+      false,
+    );
+  });
+
+  it("checks freeform and foreign atoms in their own channels", () => {
+    const data = snapshot({
+      freeform: [freeform("UPC", "111")],
+      props: { "----:com.foo:LABEL": "Acme" },
+    });
+    expect(hasExactAtom(data, new Map(), `${FREEFORM}UPC`)).toStrictEqual(true);
+    expect(hasExactAtom(data, new Map(), "----:com.foo:LABEL")).toStrictEqual(
+      true,
+    );
+    expect(hasExactAtom(data, new Map(), `${FREEFORM}EAN`)).toStrictEqual(
+      false,
+    );
+  });
+});
+
+describe("getLyrics", () => {
+  it("falls back to the snapshot's lyrics", () => {
+    const data = snapshot({ props: { lyrics: ["OLD"] } });
+    expect(getLyrics(data, new Map())).toStrictEqual([
+      { text: "OLD", description: "", language: "" },
+    ]);
+  });
+
+  it("overlays a pending ©lyr edit", () => {
+    const data = snapshot({ props: { lyrics: ["OLD"] } });
+    expect(getLyrics(data, logOf(textEdit("©lyr", "NEW")))).toStrictEqual([
+      { text: "NEW", description: "", language: "" },
+    ]);
+  });
+
+  it("a pending removal clears the lyrics", () => {
+    const data = snapshot({ props: { lyrics: ["OLD"] } });
+    expect(getLyrics(data, logOf(removal("©lyr")))).toStrictEqual([]);
+  });
+
+  it("does not read the unowned freeform LYRICS twin", () => {
+    expect(
+      getLyrics(
+        snapshot({ props: {} }),
+        logOf(textEdit(`${FREEFORM}LYRICS`, "T")),
+      ),
+    ).toStrictEqual([]);
+  });
+});
