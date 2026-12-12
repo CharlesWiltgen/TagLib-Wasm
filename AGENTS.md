@@ -859,8 +859,8 @@ A write crosses into C++ immediately, and a subsequent read reflects it:
 ```ts
 // src/taglib/embind-adapter.ts — setTagData
 setTagData(data) {
-  const tw = raw.getTag();      // live C++ TagWrapper
-  if (data.title !== undefined) tw.setTitle(data.title);  // applied now
+  const delta = ...;        // the caller's changed keys only
+  raw.setDelta(delta);      // applied now to the owning C++ tags
 }
 ```
 
@@ -892,19 +892,29 @@ written against one silently misbehaves on the other.
   instance upstream: FLAC's `hasBEXTData()`/`hasiXMLData()` changed from
   reporting in-memory payload to on-disk block presence, so a read between
   `setBext()` and `save()` now answers differently.
-- **Asymmetric write paths.** WASI's `apply_propmap`
-  (`src/capi/taglib_write.cpp`) calls `setProperties()` _and then_
-  writes `TITLE`/`ARTIST`/`ALBUM` again through `file->tag()`. The Embind path
-  writes only through the tag. On files carrying two tag types, a double-write
-  through a `TagUnion` can reach tags the other backend never touches.
+- **Asymmetric write paths.** A property write is a **delta** on both
+  backends: only the keys the caller changed (with explicit empties) cross the
+  boundary. WASI assembles `_delta` — one `{key, values, remove}` entry per
+  written key — in `src/runtime/wasi-adapter/write-delta.ts` and
+  `apply_delta` (`src/capi/taglib_delta_dispatch.cpp`) routes each entry to
+  every tag that physically owns the key. Embind calls
+  `FileHandle.setDelta` with the same delta and applies it immediately.
+  Neither path replays the merged read projection through
+  `file->setProperties(map)`, so a title-only edit cannot rewrite a secondary
+  tag's artist (write-intent, 2026-12-12). The old `apply_propmap` double-write
+  through `file->tag()` is gone.
 - **Write-time directives riding the tag snapshot.** WASI has no side channel,
-  so control flags travel as `_`-prefixed pseudo-tags. `_mp4ChapterStyle` is
-  assembled in `src/runtime/wasi-adapter/structured-fields.ts` and consumed by
+  so control flags travel as `_`-prefixed pseudo-tags. `_delta` is the
+  write-intent property delta, assembled at save time (never readable state:
+  it is not part of `tagData`) and consumed by `taglib_write.cpp`.
+  `_mp4ChapterStyle` is assembled in
+  `src/runtime/wasi-adapter/structured-fields.ts` and consumed by
   `taglib_chapters.cpp` (`scan_chapters_map_entry`); `_stripId3` is assembled
   in the same TS module and consumed by `taglib_id3_strip.cpp`
   (`scan_id3_strip_entry`). They are filtered from real tag data by allowlists
   (`src/msgpack/encoder.ts`, `src/runtime/wasi-adapter/tag-keys.ts`).
-  Emscripten needs no equivalent.
+  Emscripten carries the same write state as C++ fields (`setDelta`, the
+  staged-strip accessor), so it needs no pseudo-tags.
 - **Optimistic cache updates.** Because WASI cannot ask C++ mid-session, some
   writes update the cache to predict what C++ will do. When the prediction is
   wrong, the backends diverge until save/reopen.

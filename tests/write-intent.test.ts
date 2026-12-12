@@ -295,10 +295,13 @@ function textOf(body: Uint8Array): string {
 }
 
 function hasBytes(haystack: Uint8Array, needle: string): boolean {
-  const bytes = enc.encode(needle);
-  outer: for (let i = 0; i + bytes.length <= haystack.length; i++) {
-    for (let j = 0; j < bytes.length; j++) {
-      if (haystack[i + j] !== bytes[j]) continue outer;
+  return containsBytes(haystack, enc.encode(needle));
+}
+
+function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
+  outer: for (let i = 0; i + needle.length <= haystack.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
     }
     return true;
   }
@@ -586,8 +589,12 @@ describe("deltas reach every owning tag only", () => {
 
     // RED at the base commit on WASI: the merged projection fed
     // MPEG::File::setProperties, which rewrote ID3v1 and fabricated ID3v2.
+    // Review Focus 1: the conflicting secondary ARTISTs (APEv2 and ID3v1)
+    // must survive byte-for-byte, not merely keep their key.
     it(`[${backend}] a title-only setProperties leaves the secondary tags untouched`, async () => {
-      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      const seed = await mp3With(fullSeed());
+      const seedId3v1 = seed.subarray(seed.length - 128);
+      const file = await taglibs[backend].open(seed.slice());
       try {
         file.setProperties({ title: ["NewTitle"] });
         expect(file.save()).toStrictEqual(true);
@@ -598,9 +605,15 @@ describe("deltas reach every owning tag only", () => {
         expect(textFrameValue(file.getId3v2Frames(), "TPE1")).toStrictEqual(
           "V2Artist",
         );
-        expect(hasBytes(saved, "ApeArtist"), "APEv2 ARTIST untouched").toBe(
-          true,
-        );
+        expect(
+          containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+          "the APEv2 ARTIST item is byte-identical",
+        ).toBe(true);
+        const savedId3v1 = saved.subarray(saved.length - 128);
+        expect(
+          savedId3v1.subarray(33, 63),
+          "the ID3v1 ARTIST field is byte-identical",
+        ).toStrictEqual(seedId3v1.subarray(33, 63));
         expect(id3v1AtEnd(saved)).toStrictEqual({
           title: "NewTitle",
           artist: "V1Artist",
@@ -723,8 +736,10 @@ describe("deltas reach every owning tag only", () => {
       }
     });
 
-    // A user property named CHANGED must survive: it is an ordinary property,
-    // not a retired control key.
+    // Baseline at both backends: a user property named CHANGED must survive.
+    // It is an ordinary property, not a retired directive (the v1 plan used
+    // CHANGED as its pre-cutover control key); mutation-testing the directive
+    // skip list must fail this case.
     it(`[${backend}] a user property named CHANGED round-trips`, async () => {
       const file = await taglibs[backend].open(await mp3With(fullSeed()));
       let saved: Uint8Array;
@@ -976,6 +991,61 @@ describe("public cutover: saved bytes", () => {
           genre: 17,
         });
         expect(file.properties().title).toStrictEqual(["NewTitle"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // Review Focus 2: an omitted APE sibling survives a single-key edit, for
+    // a custom text item as well as a standard one.
+    it(`[${backend}] clearing ARTIST keeps a custom APE text item`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          ape: [
+            apeText("ARTIST", "ApeArtist"),
+            apeText("CUSTOMTEXT", "CustomValue"),
+          ],
+        }),
+      );
+      try {
+        file.setProperty("artist", "");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(hasBytes(saved, "ARTIST\0ApeArtist")).toBe(false);
+        expect(
+          containsBytes(saved, apeText("CUSTOMTEXT", "CustomValue")),
+          "the custom APE text item is byte-identical",
+        ).toBe(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // Review Focus 1/Task 12 Step 1a: a field that only ID3v1 carries clears
+    // through the delta on both backends, with the other ID3v1 fields intact
+    // and no ID3v2 artist frame fabricated.
+    it(`[${backend}] clearing an ID3v1-only field leaves its siblings`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v1: {
+            title: "V1Title",
+            artist: "V1Artist",
+            album: "V1Album",
+            comment: "V1Comment",
+            genre: 17,
+          },
+        }),
+      );
+      try {
+        file.setProperty("artist", "");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(id3v1AtEnd(saved)?.artist).toStrictEqual("");
+        expect(id3v1AtEnd(saved)?.title).toStrictEqual("V1Title");
+        expect(id3v1AtEnd(saved)?.album).toStrictEqual("V1Album");
+        // The default Duplicate pass still fills an untouched field from the
+        // other tag; the cleared ARTIST has no value left to fill from.
+        expect(hasBytes(saved, "TPE1"), "no refilled ID3v2 artist").toBe(false);
       } finally {
         file.dispose();
       }
