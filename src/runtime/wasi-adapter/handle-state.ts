@@ -20,10 +20,8 @@ import {
 import {
   type AliasRecord,
   collectAliasSpellings,
-  settleAliasSpellings,
   withAliasSpellings,
 } from "./alias-spellings.ts";
-import { clearMp4ItemValues } from "./mp4-items.ts";
 import { isMP4 } from "./audio-properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import {
@@ -92,36 +90,28 @@ export function markDirty(
   state.dirty.add(channel);
 }
 
-/** Forget what a successful save wrote: dirty marks and staged raw frames. */
+/**
+ * Settle the handle into the file a successful save wrote.
+ *
+ * The reload is UNCONDITIONAL for every format. The cached snapshot is what
+ * the next save ships, and a save can change the file in ways the snapshot
+ * does not describe: TagLib may normalize a written value, and a raw ID3v2
+ * frame write bypasses the snapshot entirely — a raw APIC changes the PICTURE
+ * channel while `id3v2Frames` only stages the frame (taglib-6ubi.9). Reading
+ * the written source back is the same state a reopened handle gets. The MP4
+ * delta model relies on it too: the ratings channel is not a "written field",
+ * so an edit-only reload reverted a rating on the next save (ADR-010 N2).
+ */
 function settleAfterSave(state: HandleState): void {
-  const mp4 = isMP4(state.tagData, state.fileData);
   state.dirty.clear();
-  if (mp4) {
-    // ADR-010 decision 9: a successful MP4 save clears the log and reloads the
-    // snapshot from what was written. The reload is UNCONDITIONAL: the cached
-    // snapshot is what the next save ships, and the ratings channel is not a
-    // "written field" — an edit-only reload reverted a rating on the next save
-    // (N2).
-    state.atomEdits = new Map();
-    state.writtenFields.clear();
-    if (state.filePath !== null) {
-      loadSnapshot(
-        state,
-        wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
-      );
-    } else if (state.fileData !== null) {
-      loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, state.fileData));
-    }
-    return;
+  if (state.filePath !== null) {
+    loadSnapshot(
+      state,
+      wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
+    );
+  } else if (state.fileData !== null) {
+    loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, state.fileData));
   }
-  if (state.tagData) {
-    settleAliasSpellings(state.tagData, state.aliases, state.editedFields);
-  }
-  const settled = {
-    ...clearMp4ItemValues(state.tagData),
-  };
-  delete settled.id3v2Frames;
-  state.tagData = settled;
 }
 
 /** Read + decode + normalize a buffer source into the snapshot. */

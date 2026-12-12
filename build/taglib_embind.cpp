@@ -786,32 +786,45 @@ public:
         return fileRef && !fileRef->isNull();
     }
     
-    // taglib-acyi: after an MP4 save, TagLib's tag keeps an atom tree whose
-    // `ilst` node length is never updated (saveExisting resizes only the
-    // ilst's parents), so a second save on the same object recomputes a wrong
-    // delta, appends a `free` padding atom and leaves the moov unparseable.
-    // Re-parse the bytes just written so the next save starts from the same
-    // coherent tree a fresh open gets — the per-save snapshot model the WASI
-    // backend already follows. Other formats save cleanly more than once
-    // (measured over every fixture), so this stays MP4-only.
+    // A save settles the handle into the bytes just written.
+    // - MP4 (taglib-acyi): TagLib's tag keeps an atom tree whose `ilst` node
+    //   length is never updated (saveExisting resizes only the ilst's parents),
+    //   so a second save on the same object recomputes a wrong delta, appends a
+    //   `free` padding atom and leaves the moov unparseable.
+    // - MPEG (taglib-6ubi.9): a raw ID3v2 frame write stores an UnknownFrame,
+    //   and the typed reader (complexProperties("PICTURE")) cannot see an APIC
+    //   written that way. addPicture() after a save therefore rebuilt the
+    //   picture list without the raw picture and its replace-all write erased
+    //   it.
+    // Re-parsing the written bytes gives the same state a fresh open gets — the
+    // per-save snapshot model the WASI backend follows. Other formats save
+    // cleanly more than once (measured over every fixture) and have no raw
+    // APIC path, so they are not reparsed.
     void reloadAfterSave() {
-        if (!fileRef || !fileRef->file()) return;
-        if (!dynamic_cast<TagLib::MP4::File*>(fileRef->file())) return;
-        if (!stream) return;
+        if (!fileRef || !fileRef->file() || !stream) return;
+        const bool isMp4 =
+            dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
+        if (!isMp4 &&
+            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) == nullptr) {
+            return;
+        }
         // Parse a fresh stream over exactly the bytes just saved. The direct
-        // MP4 constructor (not FileRef) is the path that parses: FileRef's
-        // content detection leaves the stream positioned after its probes, and
-        // MP4::File starts reading at the current position — the load path
-        // below falls back to this same construction for the same reason.
+        // constructor (not FileRef) is the path that parses: FileRef's content
+        // detection leaves the stream positioned after its probes, and both
+        // formats read from the current position — the load path below falls
+        // back to this same construction for the same reason.
         std::vector<char> bytes(
             reinterpret_cast<const char*>(stream->bufData()),
             reinterpret_cast<const char*>(stream->bufData()) + stream->bufSize());
         auto fresh = std::make_unique<VectorStream>(std::move(bytes));
         fresh->seek(0, TagLib::IOStream::Beginning);
-        std::unique_ptr<TagLib::MP4::File> mp4(
-            new TagLib::MP4::File(fresh.get()));
-        if (!mp4->isValid() || !mp4->tag()) return;
-        auto rebuilt = std::make_unique<TagLib::FileRef>(mp4.release());
+        std::unique_ptr<TagLib::File> reparsed(
+            isMp4 ? static_cast<TagLib::File*>(
+                        new TagLib::MP4::File(fresh.get()))
+                  : static_cast<TagLib::File*>(
+                        new TagLib::MPEG::File(fresh.get())));
+        if (!reparsed->isValid() || !reparsed->tag()) return;
+        auto rebuilt = std::make_unique<TagLib::FileRef>(reparsed.release());
         if (rebuilt->isNull()) return;
         // Replace the file first (the old stream is still alive for its
         // destructor), then the stream it referenced.

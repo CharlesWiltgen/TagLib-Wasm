@@ -934,6 +934,53 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
+  // taglib-6ubi.9: the raw APIC frame and the typed picture list are one
+  // storage. addPicture must append to every picture the file holds, including
+  // one written through the raw frame API, so a raw write + save + addPicture
+  // + save keeps both. Before the fix each backend's handle still described
+  // the pre-raw picture list after the first save, so the second save's
+  // replace-all picture write erased the raw frame.
+  it("keeps a raw-written APIC picture through a later addPicture and save on both backends", async () => {
+    // APIC body: ISO-8859-1 encoding, MIME, Front Cover (3), description, data.
+    const rawApic = cat(
+      new Uint8Array([0x00]),
+      enc.encode("image/jpeg"),
+      new Uint8Array([0x00, 0x03]),
+      enc.encode("raw cover"),
+      new Uint8Array([0x00, 0xff, 0xd8, 0xff, 0xd9]),
+    );
+    const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        file.setId3v2Frames("APIC", [rawApic]);
+        expect(file.save(), `${backend}: first save`).toStrictEqual(true);
+        file.addPicture(TEST_PICTURES.frontCover);
+        expect(file.save(), `${backend}: second save`).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        const reopened = await tl.open(saved.slice());
+        const descriptions = reopened.getPictures().map((p) => p.description);
+        const frames = reopened.getId3v2Frames("APIC").length;
+        reopened.dispose();
+        expect(
+          descriptions,
+          `${backend}: both pictures must survive`,
+        ).toStrictEqual(expect.arrayContaining(["raw cover", "Front cover"]));
+        expect(
+          descriptions.length,
+          `${backend}: no duplicate pictures`,
+        ).toStrictEqual(2);
+        expect(
+          frames,
+          `${backend}: both APIC frames must survive`,
+        ).toStrictEqual(2);
+      } finally {
+        file.dispose();
+      }
+    }
+  });
+
   // The rebuild copies a changed field even when empty, so an untracked field
   // must report undefined, never true: an unread-empty field on a partial load
   // reported as changed would be copied as a clear and wipe the original.

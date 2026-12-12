@@ -77,17 +77,3 @@ export function withAliasSpellings(
   }
   return outgoing;
 }
-
-/** After a save, an edited field holds only its canonical spelling. */
-export function settleAliasSpellings(
-  tagData: Record<string, unknown>,
-  records: Map<string, AliasRecord>,
-  edited: Set<string>,
-): void {
-  for (const [field, record] of records) {
-    if (edited.has(field) || !isUntouched(tagData[field], record)) {
-      records.delete(field);
-    }
-  }
-  edited.clear();
-}
