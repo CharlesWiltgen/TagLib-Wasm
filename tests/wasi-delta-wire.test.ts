@@ -185,6 +185,26 @@ describe("the WASI save wire is a delta", () => {
     expect("_delta" in properties).toStrictEqual(false);
     expect(handle.getProperty("_delta")).toStrictEqual("");
   });
+
+  it("a staged directive never collides with user metadata", () => {
+    // A snapshot carrying the wire directive must not expose it, and a
+    // legitimate uppercase `_` property must stay readable. The save's delta
+    // is built only from the caller's writes, so the snapshot's `_delta`
+    // cannot be replayed as the user's own key.
+    const mock = mockWasi(
+      snapshotOf({ _delta: ["user"], _FOO: "mine", title: "Read Title" }),
+    );
+    const handle = handleOf(mock);
+    const properties = handle.getProperties();
+    expect("_delta" in properties).toStrictEqual(false);
+    expect(properties._FOO).toStrictEqual(["mine"]);
+
+    handle.setProperty("title", "Written");
+    expect(handle.save()).toStrictEqual(true);
+    expect(deltaOf(mock.writes[0])).toStrictEqual([
+      { key: "TITLE", values: ["Written"], remove: false },
+    ]);
+  });
 });
 
 describe("the pending delta lifecycle", () => {

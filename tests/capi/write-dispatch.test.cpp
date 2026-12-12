@@ -13,17 +13,23 @@
 //
 // Build and run: bash tests/run-write-delta.sh
 
+#include "taglib_asf_properties.h"
 #include "taglib_delta_dispatch.h"
+#include "taglib_matroska_delta.h"
 
 #include <apeitem.h>
 #include <apetag.h>
+#include <asfattribute.h>
 #include <asffile.h>
+#include <asftag.h>
 #include <commentsframe.h>
 #include <dsdifffile.h>
 #include <flacfile.h>
 #include <id3v1tag.h>
 #include <id3v2tag.h>
 #include <matroskafile.h>
+#include <matroskasimpletag.h>
+#include <matroskatag.h>
 #include <mp4file.h>
 #include <mpegfile.h>
 #include <tbytevector.h>
@@ -480,8 +486,9 @@ void testExcludedFormatsReturnNoWritableOwner()
         "the ASF properties are unchanged");
   check(*stream.data() == bytesBefore, "the ASF bytes are unchanged");
 
-  // The table excludes these four formats in total; assert the dispatcher
-  // reports each without touching the stream (they carry no tag to inspect).
+  // ASF and Matroska are single-tag formats applied by apply_single_tag_delta
+  // (not this union dispatcher), and MP4 has its own written-fields primitive;
+  // assert the union dispatcher reports each without touching the stream.
   const auto checkExcluded = [](const char *format,
                                 const TagLib::ByteVector &bytes,
                                 auto makeFile) {
@@ -502,9 +509,6 @@ void testExcludedFormatsReturnNoWritableOwner()
   });
   checkExcluded("MP4", placeholderAudio(), [](TagLib::ByteVectorStream *s) {
     return TagLib::MP4::File(s, false);
-  });
-  checkExcluded("DSDIFF", placeholderAudio(), [](TagLib::ByteVectorStream *s) {
-    return TagLib::DSDIFF::File(s, false);
   });
 }
 
@@ -581,6 +585,70 @@ void testFlacNoXiphReconciliation()
   }
 }
 
+// write-intent review #8: a basic-field delta on ASF must mutate exactly that
+// field. The old replace-style path erased every translated attribute and
+// recreated it without its language/stream ownership.
+void testAsfBasicDeltaKeepsAttributeQualifiers()
+{
+  TagLib::ASF::Tag tag;
+  TagLib::ASF::AttributeList artists;
+  TagLib::ASF::Attribute artist(TagLib::String("Alice"));
+  artist.setLanguage(5);
+  artist.setStream(3);
+  artists.append(artist);
+  tag.setAttribute("WM/ArtistName", artists);
+  tag.setAlbum("Old Album");
+
+  const Delta delta = deltaOf({writeEntry("TITLE", {"New Title"})});
+  check(taglib_wasm::apply_asf_basic_delta(tag, delta.entries.front()),
+        "ASF helper owns TITLE");
+  check(tag.title() == "New Title", "ASF title is written");
+
+  const TagLib::ASF::AttributeList preserved =
+    tag.attribute("WM/ArtistName");
+  check(preserved.size() == 1, "the unrelated artist attribute survives");
+  if(!preserved.isEmpty()) {
+    check(preserved.front().toString() == "Alice",
+          "the unrelated artist value survives");
+    check(preserved.front().language() == 5,
+          "the unrelated artist language survives");
+    check(preserved.front().stream() == 3,
+          "the unrelated artist stream survives");
+  }
+  check(tag.album() == "Old Album", "the unrelated album survives");
+}
+
+// write-intent review #8 (Matroska): the unrelated global ARTIST keeps its
+// language and FALSE default-language flag through a TITLE write.
+void testMatroskaBasicDeltaKeepsSimpleTagQualifiers()
+{
+  using namespace TagLib::Matroska;
+  Tag tag;
+  tag.addSimpleTag(SimpleTag(TagLib::String("ARTIST"),
+                             TagLib::String("Alice"), SimpleTag::Track,
+                             TagLib::String("fra"), false));
+  tag.addSimpleTag(SimpleTag(TagLib::String("TITLE"),
+                             TagLib::String("Old Title"),
+                             SimpleTag::Track));
+
+  const Delta delta = deltaOf({writeEntry("TITLE", {"New Title"})});
+  check(taglib_wasm::apply_matroska_basic_delta(tag, delta.entries.front()),
+        "Matroska helper owns TITLE");
+  check(tag.title() == "New Title", "Matroska title is written");
+  check(tag.artist() == "Alice", "the unrelated artist survives");
+
+  bool sawQualifiedArtist = false;
+  for(const auto &simple : tag.simpleTagsList()) {
+    if(simple.name() != "ARTIST") continue;
+    sawQualifiedArtist = true;
+    check(simple.toString() == "Alice", "the artist value survives");
+    check(simple.language() == "fra", "the artist language survives");
+    check(!simple.defaultLanguageFlag(),
+          "the artist FALSE default-language flag survives");
+  }
+  check(sawQualifiedArtist, "the artist simple tag is still present");
+}
+
 struct Test {
   const char *name;
   void (*run)();
@@ -603,6 +671,10 @@ int main()
      testExcludedFormatsReturnNoWritableOwner},
     {"FLAC no-Xiph reconciliation keeps duplicated basics and drops leaked keys",
      testFlacNoXiphReconciliation},
+    {"ASF basic delta keeps unrelated attribute qualifiers",
+     testAsfBasicDeltaKeepsAttributeQualifiers},
+    {"Matroska basic delta keeps unrelated simple-tag qualifiers",
+     testMatroskaBasicDeltaKeepsSimpleTagQualifiers},
   };
 
   for(const auto &test : tests) {

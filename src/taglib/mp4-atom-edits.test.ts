@@ -458,6 +458,9 @@ describe("materializeFields + the facade's total pairing", () => {
   });
 
   it("a total-only write pairs with the materialized numerator (5/12)", () => {
+    // MP4's total-only write pairs with the ATOM's own numerator here; the
+    // exact-atom log would otherwise fold the raw trkn edit into the written
+    // fields and drop the new total.
     const staged = materializeFields(data(), logOf(textEdit("trkn", "5/10")), [
       "totalTracks",
     ]);

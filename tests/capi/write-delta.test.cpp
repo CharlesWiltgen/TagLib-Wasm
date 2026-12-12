@@ -62,6 +62,7 @@ const char *kindName(TagKind kind)
   case TagKind::Id3v1: return "Id3v1";
   case TagKind::Xiph:  return "Xiph";
   case TagKind::Info:  return "Info";
+  case TagKind::Diin:  return "Diin";
   case TagKind::Other: return "Other";
   }
   return "?";
@@ -279,6 +280,22 @@ void testFormatTable()
                physicalFor<TagLib::TrueAudio::File>(placeholderAudio(), delta),
                {TagKind::Id3v2, TagKind::Id3v1});
 
+  // DSDIFF is a union too, but DIIN carries only a title and an artist, so the
+  // physical set is per-field rather than seven-times-N (write-intent review
+  // #9): every basic key reaches ID3v2; TITLE and ARTIST also reach DIIN.
+  const std::vector<KeyDelta> dsdiff =
+    physicalFor<TagLib::DSDIFF::File>(placeholderAudio(), delta);
+  check(kindsOf(dsdiff) == std::vector<TagKind>{
+          TagKind::Id3v2, TagKind::Diin,  // TITLE
+          TagKind::Id3v2, TagKind::Diin,  // ARTIST
+          TagKind::Id3v2,                 // ALBUM
+          TagKind::Id3v2,                 // COMMENT
+          TagKind::Id3v2,                 // GENRE
+          TagKind::Id3v2,                 // DATE
+          TagKind::Id3v2,                 // TRACKNUMBER
+        },
+        "DSDIFF owners are per-field, got " + kindsText(dsdiff));
+
   // Nonbasic properties go to the format's primary tag only (Task 5 routes
   // them there so a write never fabricates a frame on a secondary tag).
   const Delta nonbasic = fieldDelta("MUSICBRAINZ_TRACKID", {"id"});
@@ -294,6 +311,9 @@ void testFormatTable()
   check(kindsOf(physicalFor<TagLib::APE::File>(placeholderAudio(), nonbasic)) ==
           std::vector<TagKind>{TagKind::Ape},
         "APE nonbasic key goes to APEv2 only");
+  check(kindsOf(physicalFor<TagLib::DSDIFF::File>(placeholderAudio(), nonbasic)) ==
+          std::vector<TagKind>{TagKind::Id3v2},
+        "DSDIFF nonbasic key goes to ID3v2 only");
 }
 
 template<typename FileT>
@@ -331,7 +351,6 @@ void testExcludedPreflightDoesNotMutate()
 {
   checkExcluded<TagLib::ASF::File>("ASF", asfAudio());
   checkExcluded<TagLib::Matroska::File>("Matroska", matroskaAudio());
-  checkExcluded<TagLib::DSDIFF::File>("DSDIFF", placeholderAudio());
   checkExcluded<TagLib::MP4::File>("MP4", placeholderAudio());
 
   const TagLib::ByteVector fixture = asfWithTitle();
