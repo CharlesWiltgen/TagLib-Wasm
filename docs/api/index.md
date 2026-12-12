@@ -259,8 +259,12 @@ console.log(`Lossless: ${props.isLossless}`);
 
 ### clearTags()
 
-Remove all metadata tags and embedded pictures from an audio file and return the
-stripped content. The input file is not modified — a path is read, not written.
+Clear the writable metadata — every text property the library can name (the
+seven basic fields plus each key `properties()` surfaces) and all embedded
+pictures — and return the stripped content. Metadata outside that surface can
+survive: a secondary tag's nonbasic item, or a binary/locator record TagLib
+cannot represent as a text property. The input file is not modified — a path is
+read, not written.
 
 ```typescript
 function clearTags(file: AudioFileInput): Promise<Uint8Array>;
@@ -273,8 +277,8 @@ function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 
 #### Returns
 
-Promise resolving to the modified audio file as `Uint8Array`, with all tags and
-pictures removed.
+Promise resolving to the modified audio file as `Uint8Array`, with the writable
+text properties cleared and all pictures removed.
 
 #### Example
 
@@ -1821,9 +1825,10 @@ TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only aft
 `save()`, which re-reads the handle from the bytes it wrote; bytes may be
 normalized by that save or a later one; and raw reads reflect persisted state
 plus pending raw writes — not pending typed edits (backend-dependent). A typed
-write to the same ID as an existing raw write is silently ignored until that
-raw frame is removed or the file is saved — raw writes always win within a
-save. Frames with
+write to the same ID as a pending raw write is ignored until the file is saved:
+the typed change is applied first and the raw frame is replayed on top, so a
+pending raw REMOVAL stays authoritative even if a later typed write names the
+same ID — only a successful save settles it. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
 populate it today — TagLib always blanks header flags when re-rendering a frame.
@@ -2126,9 +2131,9 @@ or use `saveToFile()`), and when a WASI path-mode write fails.
   TDOR becomes TORY, TIPL/TMCL become IPLS, v2.4-only frames are dropped, and
   UTF-8 text is coerced to UTF-16.
 - `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) syncs ID3v1 from
-  ID3v2; `"keep"` writes only ID3v2, leaving the on-disk ID3v1 block untouched;
-  `"remove"` deletes the ID3v1 block. The values are exported as the
-  `Id3v1SaveMode` type.
+  ID3v2; `"keep"` leaves the on-disk ID3v1 block untouched (ID3v2 and any APEv2
+  change the write made are still saved); `"remove"` deletes the ID3v1 block.
+  The values are exported as the `Id3v1SaveMode` type.
 
 **Note**: For a buffer or `File` input this modifies the in-memory
 representation only; write the buffer to disk or use `saveToFile()`. A handle

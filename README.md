@@ -439,9 +439,10 @@ TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only
 after `save()`, which re-reads the handle from the bytes it wrote; bytes may be
 normalized by that save or a later one; and raw reads reflect persisted state
 plus pending raw writes — not pending typed edits (backend-dependent). A typed
-write to the same ID as an existing raw write is silently ignored until that
-raw frame is removed or the file is saved — raw writes always win within a
-save. Frames with
+write to the same ID as a pending raw write is ignored until the file is saved:
+the typed change is applied first and the raw frame is replayed on top, so a
+pending raw REMOVAL stays authoritative even if a later typed write names the
+same ID — only a successful save settles it. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `flags` exists on the returned frames for forward compatibility, but
 reads never populate it today — TagLib always blanks header flags when
