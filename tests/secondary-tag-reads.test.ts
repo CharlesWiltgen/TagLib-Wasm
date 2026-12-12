@@ -48,6 +48,36 @@ const putSynchsafe = (b: Uint8Array, o: number, n: number) => {
   b[o + 3] = n & 127;
 };
 
+/** A RIFF INFO subchunk value, or "" when the chunk or entry is absent. */
+function riffInfoValue(wav: Uint8Array, id: string): string {
+  for (let o = 12; o + 8 <= wav.length;) {
+    const chunkId = ascii(wav, o, 4);
+    const size = u32le(wav, o + 4);
+    if (chunkId === "LIST" && ascii(wav, o + 8, 4) === "INFO") {
+      for (let p = o + 12; p + 8 <= o + 8 + size;) {
+        const subId = ascii(wav, p, 4);
+        const subSize = u32le(wav, p + 4);
+        if (subId === id) {
+          return latin1
+            .decode(wav.subarray(p + 8, p + 8 + subSize))
+            .replace(/\0+$/, "")
+            .trim();
+        }
+        p += 8 + subSize + (subSize % 2);
+      }
+    }
+    o += 8 + size + (size % 2);
+  }
+  return "";
+}
+
+/** ID3v1 artist field (bytes 33..62 of the trailing TAG block). */
+const v1ArtistOf = (bytes: Uint8Array) =>
+  latin1
+    .decode(bytes.subarray(bytes.length - 95, bytes.length - 65))
+    .replace(/\0/g, "")
+    .trim();
+
 type RiffChunk = { id: string; data: Uint8Array };
 
 /**
@@ -72,9 +102,14 @@ function id3v2WithoutFrame(
     if (id === frameId) {
       found = true;
       if (mode === "empty") {
-        const empty = new Uint8Array(10);
-        empty.set(text.encode(frameId), 0);
-        kept.push(empty);
+        // A zero-size frame is deleted by the parser, which would make this an
+        // ABSENT frame. Size 1 keeps the frame with an empty text projection,
+        // the case the fallback rule must handle.
+        const emptied = new Uint8Array(11);
+        emptied.set(text.encode(frameId), 0);
+        emptied.set([0, 0, 0, 1], 4);
+        emptied[10] = 3;
+        kept.push(emptied);
       }
     } else {
       kept.push(tag.slice(o, o + 10 + size));
@@ -180,9 +215,9 @@ describe("secondary-tag reads", () => {
       const saved = file.getFileBuffer();
       file.dispose();
       expect(
-        asciiIndex(saved, "INAM"),
-        `${backend}: the INFO INAM must survive the save`,
-      ).toBeGreaterThan(-1);
+        riffInfoValue(saved, "INAM"),
+        `${backend}: the INFO INAM value must survive the save`,
+      ).toStrictEqual("Kiss");
       const reopened = await taglib.open(saved.slice());
       try {
         expect(
@@ -206,6 +241,12 @@ describe("secondary-tag reads", () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const file = await taglib.open(wav.slice());
+      // WAV has no frame API; inspect the seed's ID3v2 chunk. The frame must
+      // still be present (size 1 = its encoding byte); a zero-size frame is
+      // dropped by the parser and would make this an absent-frame case.
+      const tit2 = asciiIndex(wav, "TIT2");
+      expect(tit2, `${backend}: seeded TIT2`).toBeGreaterThan(-1);
+      expect(synchsafe(wav, tit2 + 4), `${backend}: TIT2 size`).toBe(1);
       expect(file.properties().title, `${backend}: properties()`).toStrictEqual(
         ["Kiss"],
       );
@@ -239,6 +280,10 @@ describe("secondary-tag reads", () => {
       file.tag().setComment("NOTES");
       expect(file.save(), `${backend}: save`).toStrictEqual(true);
       const saved = file.getFileBuffer();
+      expect(
+        riffInfoValue(saved, "INAM"),
+        `${backend}: the INFO INAM must survive the comment write`,
+      ).toStrictEqual("Kiss");
       file.dispose();
       const reopened = await taglib.open(saved.slice());
       try {
@@ -262,6 +307,9 @@ describe("secondary-tag reads", () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const file = await taglib.open(tta.slice());
+      expect(v1ArtistOf(tta), `${backend}: seeded ID3v1 artist`).toStrictEqual(
+        "V1 Artist",
+      );
       expect(
         file.properties().artist,
         `${backend}: properties()`,
@@ -269,6 +317,10 @@ describe("secondary-tag reads", () => {
       expect(file.tag().artist, `${backend}: tag()`).toStrictEqual("V1 Artist");
       expect(file.save(), `${backend}: save`).toStrictEqual(true);
       const saved = file.getFileBuffer();
+      expect(
+        v1ArtistOf(saved),
+        `${backend}: ID3v1 artist after the save`,
+      ).toStrictEqual("V1 Artist");
       file.dispose();
       const reopened = await taglib.open(saved.slice());
       try {

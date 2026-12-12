@@ -438,7 +438,7 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // that changed nothing. Running after leaves the mirror a bare frame to
     // write to, and only then is it taken away again.
     taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
-    taglib_wasm::apply_id3v1_genre_guard(file, genreGuard);
+    taglib_wasm::apply_id3v1_genre_guard(file, genreGuard, effective);
     // NOTE: DATE is intentionally NOT mirrored to tag->setYear() here.
     // file->setProperties() above already wrote the full DATE string; calling
     // setYear(front().toInt()) would truncate "1975-10-31" back to 1975 and

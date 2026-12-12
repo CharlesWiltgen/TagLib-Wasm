@@ -40,7 +40,9 @@
 #include <id3v2tag.h>
 #include <algorithm>
 
+#include <apetag.h>
 #include <commentsframe.h>
+#include <textidentificationframe.h>
 #include <flacfile.h>
 #include <mpegfile.h>
 #include <xiphcomment.h>
@@ -49,6 +51,17 @@
 #include <tstring.h>
 
 namespace taglib_wasm {
+
+/*! True when \a props carries at least one non-empty value for \a key. */
+inline bool property_has_value(const TagLib::PropertyMap& props,
+                               const char* key) {
+    auto it = props.find(key);
+    if (it == props.end()) return false;
+    for (const auto& value : it->second) {
+        if (!value.isEmpty()) return true;
+    }
+    return false;
+}
 
 /*!
  * True when `frameId` is present with non-empty text but its typed ID3v2 getter
@@ -83,10 +96,20 @@ inline bool id3v2_year_is_hidden(const TagLib::ID3v2::Tag* tag) {
  * empty STRING rather than to zero, so it needs its own test.
  */
 inline bool id3v2_genre_is_hidden(const TagLib::ID3v2::Tag* tag) {
-    if (!tag || !tag->genre().isEmpty()) return false;
+    if (!tag) return false;
     const TagLib::ID3v2::FrameList& frames = tag->frameList("TCON");
     if (frames.isEmpty() || !frames.front()) return false;
-    return !frames.front()->toString().isEmpty();
+    if (frames.front()->toString().isEmpty()) return false;
+    // Ask the frame the same way the property map does. asProperties()
+    // converts EVERY parseable integer through ID3v1::genre(), which answers
+    // "" outside the list, while the scalar genre() only converts 0..255. A
+    // TCON of "999" therefore projects as GENRE [""] too, and must not be
+    // replaced from another tag any more than "200" must. (The base Frame's
+    // asProperties is protected; the text frame's override is public.)
+    auto* text = dynamic_cast<const TagLib::ID3v2::TextIdentificationFrame*>(
+        frames.front());
+    if (!text) return false;
+    return !property_has_value(text->asProperties(), "GENRE");
 }
 
 /*!
@@ -145,26 +168,42 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg) {
     // ID3v1 -> ID3v2, the destructive half. Every string field keeps
     // Tag::duplicate's exact "only if the target is empty" semantics.
     if (TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag()) {
-        if (v2->title().isEmpty()) v2->setTitle(v1->title());
-        if (v2->artist().isEmpty()) v2->setArtist(v1->artist());
-        if (v2->album().isEmpty()) v2->setAlbum(v1->album());
+        // APEv2 outranks ID3v1 in MPEG's tag union, so a field APEv2 already
+        // carries must not be copied from ID3v1 into ID3v2: that would change
+        // which tag `tag()` reports (and make Emscripten's no-edit save
+        // disagree with WASI, whose map write materializes APEv2's value).
+        const TagLib::PropertyMap apeProps =
+            mpeg->APETag() ? mpeg->APETag()->properties()
+                           : TagLib::PropertyMap();
+        auto apeHas = [&apeProps](const char* key) {
+            return property_has_value(apeProps, key);
+        };
+        if (v2->title().isEmpty() && !apeHas("TITLE")) v2->setTitle(v1->title());
+        if (v2->artist().isEmpty() && !apeHas("ARTIST")) {
+            v2->setArtist(v1->artist());
+        }
+        if (v2->album().isEmpty() && !apeHas("ALBUM")) v2->setAlbum(v1->album());
         // setComment("") deletes EVERY COMM frame, described ones included
         // (id3v2tag.cpp:250-256), and comment() reads empty whenever the bare
         // frame is empty, so copying an empty ID3v1 comment would destroy
         // iTunNORM/iTunSMPB on a save that changed nothing.
-        if (v2->comment().isEmpty() && !v1->comment().isEmpty()) {
+        if (v2->comment().isEmpty() && !v1->comment().isEmpty() &&
+            !apeHas("COMMENT")) {
             v2->setComment(v1->comment());
         }
-        if (v2->genre().isEmpty() && !id3v2_genre_is_hidden(v2)) {
+        if (v2->genre().isEmpty() && !id3v2_genre_is_hidden(v2) &&
+            !apeHas("GENRE")) {
             v2->setGenre(v1->genre());
         }
         // The two guards that carry the defect. "Reads 0" is kept as the
         // trigger so a genuinely absent frame is still filled in from ID3v1 —
         // only a frame that EXISTS and merely narrows to 0 is now left alone.
-        if (v2->year() == 0 && !id3v2_year_is_hidden(v2)) {
+        if (v2->year() == 0 && !id3v2_year_is_hidden(v2) &&
+            !apeHas("DATE")) {
             v2->setYear(v1->year());
         }
-        if (v2->track() == 0 && !id3v2_track_is_hidden(v2)) {
+        if (v2->track() == 0 && !id3v2_track_is_hidden(v2) &&
+            !apeHas("TRACKNUMBER")) {
             v2->setTrack(v1->track());
         }
     }
@@ -351,10 +390,16 @@ inline Id3v1GenreGuard capture_id3v1_genre_guard(TagLib::File* file) {
 }
 
 inline void apply_id3v1_genre_guard(TagLib::File* file,
-                                    const Id3v1GenreGuard& guard) {
+                                    const Id3v1GenreGuard& guard,
+                                    const TagLib::PropertyMap& written) {
     if (!guard.active) return;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return;
+    // Only the empty projection is protected. A non-empty genre in the map is
+    // a real edit: TagLib's own rules apply, even when the new value is
+    // another hidden number (otherwise the backends would disagree on
+    // tag().setGenre("201")).
+    if (property_has_value(written, "GENRE")) return;
     // A visible TCON (a real genre write) or no TCON at all (an explicit
     // clear) both leave ID3v1 to TagLib's normal rules.
     if (!id3v2_genre_is_hidden(mpeg->ID3v2Tag())) return;

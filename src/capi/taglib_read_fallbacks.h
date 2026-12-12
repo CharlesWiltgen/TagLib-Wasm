@@ -7,13 +7,27 @@
  * only in a secondary tag reads empty and a read-back save erases it
  * (taglib-fs46). This header fills those values into the map.
  *
- * Only tags the property-map WRITE path can both carry and clear are read.
- * `File::setProperties()` writes a fixed set of tag types per format, so a
- * value surfaced from any other tag could never be removed: the removal would
- * be a visible no-op, which is exactly why Matroska segment titles stay out.
- * The same rule excludes MPEG's optional APEv2 tag (MPEG writes only the ID3
- * tags) and FLAC's embedded ID3 tags (FLAC writes only the Xiph comment).
- * DSDIFF is excluded: its second tag is the DIIN container chunk.
+ * EVERY tag in the format's union is read, including tags the property-map
+ * write path does not itself write (MPEG's APEv2, FLAC's embedded ID3). That is
+ * deliberate: the WASI save replays single-value fields through TagUnion
+ * setters, which write EVERY tag. If the fill skipped a higher-priority tag and
+ * took a lower tag's value instead, that replay would overwrite the skipped
+ * tag (e.g. replace a multi-value APEv2 artist with ID3v1's scalar). Reading
+ * union priority keeps each value with its owner.
+ *
+ * The trade-off is that a value living only in a tag `setProperties` does not
+ * write (APEv2 on MPEG, embedded ID3 on FLAC) cannot be removed by a property
+ * write; tracked as taglib-addh. Silently destroying it is worse.
+ *
+ * A key is filled only when the map has no non-empty value for it, which
+ * covers a present-but-empty projection (an empty TIT2 frame). The source
+ * tag's own PropertyMap is copied, so a multi-value item keeps its values
+ * instead of collapsing through the scalar accessor's " / " join. GENRE is
+ * the exception: a hidden numeric TCON is a real value that projects as empty,
+ * so it is never filled from a lower tag.
+ *
+ * COMMENT is deliberately not merged: ID3v2::Tag::comment() falls back to a
+ * DESCRIBED COMM frame, which the map keeps out of COMMENT (taglib-o3sl).
  */
 
 #ifndef TAGLIB_WASM_TAGLIB_READ_FALLBACKS_H
@@ -37,32 +51,23 @@
 
 namespace taglib_wasm {
 
-/*! True when \a props carries at least one non-empty value for \a key. */
-inline bool properties_have_value(const TagLib::PropertyMap& props,
-                                  const char* key) {
-    auto it = props.find(key);
-    if (it == props.end()) return false;
-    for (const auto& value : it->second) {
-        if (!value.isEmpty()) return true;
-    }
-    return false;
-}
-
 /*!
- * The tags whose values `File::setProperties()` can write for \a file, in the
- * order the format's tag union resolves them (highest priority first).
+ * The tags of \a file's tag union, in the order the union resolves them
+ * (highest priority first).
  *
- * Deliberately excludes the tags `setProperties()` does not touch, even when
- * the union contains them: MPEG's APEv2, FLAC's embedded ID3v2/ID3v1, and
- * DSDIFF's DIIN chunk. A value read from those could not be cleared.
+ * Formats without a union (or whose second tag is container metadata:
+ * Matroska, DSDIFF's DIIN chunk) contribute nothing.
  */
-inline void collect_writable_tag_sources(
+inline void collect_union_tag_sources(
     TagLib::File* file, std::vector<const TagLib::Tag*>& out) {
     if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
         if (auto* v2 = mpeg->ID3v2Tag()) out.push_back(v2);
+        if (auto* ape = mpeg->APETag()) out.push_back(ape);
         if (auto* v1 = mpeg->ID3v1Tag()) out.push_back(v1);
     } else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
         if (auto* xiph = flac->xiphComment()) out.push_back(xiph);
+        if (auto* v2 = flac->ID3v2Tag()) out.push_back(v2);
+        if (auto* v1 = flac->ID3v1Tag()) out.push_back(v1);
     } else if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
         if (auto* v2 = wav->ID3v2Tag()) out.push_back(v2);
         if (auto* info = wav->InfoTag()) out.push_back(info);
@@ -82,10 +87,11 @@ inline void collect_writable_tag_sources(
 }
 
 /*!
- * True when an ID3v2 source carries a TCON that reads as an empty genre (a
- * number outside the ID3v1 list, id3v2tag.cpp). That projection is the file's
- * real genre state: filling it from a lower tag would let a write replace the
- * frame with another tag's genre (taglib-6ubi.2).
+ * True when an ID3v2 source carries a TCON whose property-map projection is
+ * empty (a number outside the ID3v1 list; see id3v2_genre_is_hidden). That
+ * projection is the file's real genre state: filling it from a lower tag would
+ * let a write replace the frame with another tag's genre (taglib-6ubi.2,
+ * taglib-nvn5).
  */
 inline bool has_hidden_id3v2_genre(
     const std::vector<const TagLib::Tag*>& sources) {
@@ -102,23 +108,23 @@ inline bool has_hidden_id3v2_genre(
  *
  * A key is filled only when the map has no non-empty value for it. That skips
  * the union's own first-tag value and covers a present-but-empty projection
- * (an empty TIT2 frame, an empty bare COMM) exactly like TagUnion's accessor
- * fallback. The source tag's own PropertyMap is copied, so a multi-value item
- * keeps its values instead of collapsing through the scalar accessor's
- * " / " join. GENRE is the exception: a hidden numeric TCON is a real value
- * that projects as empty, so it is never filled from a lower tag.
- *
- * COMMENT is deliberately not merged: ID3v2::Tag::comment() falls back to a
- * DESCRIBED COMM frame, which the map keeps out of COMMENT (taglib-o3sl).
+ * (an empty TIT2 frame) exactly like TagUnion's accessor fallback. GENRE is
+ * the exception: a hidden numeric TCON is a real value that projects as empty,
+ * so it is never filled from a lower tag.
  */
 inline void merge_secondary_tag_fallbacks(TagLib::File* file,
                                           TagLib::PropertyMap& props) {
     if (!file) return;
     std::vector<const TagLib::Tag*> sources;
-    collect_writable_tag_sources(file, sources);
+    collect_union_tag_sources(file, sources);
     // One source cannot have a union fallback: File::properties() already is
     // that tag's map.
     if (sources.size() < 2) return;
+    // Build each source's map once: a read can miss all four fields, and
+    // properties() walks every frame of the tag.
+    std::vector<TagLib::PropertyMap> sourceMaps;
+    sourceMaps.reserve(sources.size());
+    for (const auto* source : sources) sourceMaps.push_back(source->properties());
     const bool genreHidden = has_hidden_id3v2_genre(sources);
     struct Field {
         const char* key;
@@ -132,12 +138,11 @@ inline void merge_secondary_tag_fallbacks(TagLib::File* file,
     };
     for (const auto& field : FIELDS) {
         if (field.guardHiddenGenre && genreHidden) continue;
-        if (properties_have_value(props, field.key)) continue;
-        for (const auto* source : sources) {
-            const TagLib::PropertyMap sourceProps = source->properties();
-            auto it = sourceProps.find(field.key);
-            if (it == sourceProps.end()) continue;
-            if (!properties_have_value(sourceProps, field.key)) continue;
+        if (property_has_value(props, field.key)) continue;
+        for (const auto& sourceMap : sourceMaps) {
+            auto it = sourceMap.find(field.key);
+            if (it == sourceMap.end()) continue;
+            if (!property_has_value(sourceMap, field.key)) continue;
             props[field.key] = it->second;
             break;
         }

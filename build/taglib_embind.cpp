@@ -1093,7 +1093,7 @@ public:
         restore_mp4_freeform_names(fileRef->file(), captured);
         taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
         taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard);
+        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
     }
     
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
@@ -1189,7 +1189,7 @@ public:
             file->tag()->setComment(text);
         }
         taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(file, genreGuard);
+        taglib_wasm::apply_id3v1_genre_guard(file, genreGuard, effective);
     }
 
     void setProperty(const std::string& key, const std::string& value) {
@@ -1236,7 +1236,7 @@ public:
         restore_mp4_freeform_names(fileRef->file(), captured);
         taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
         taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard);
+        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
     }
     
     // MP4-specific methods

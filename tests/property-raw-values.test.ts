@@ -2012,21 +2012,58 @@ describe("comment writes leave described COMM frames alone", () => {
   };
 
   /** ID3v1.1 tag whose 28-byte comment field holds `comment`. */
-  function id3v1(comment: string, genre = 255): Uint8Array {
+  function id3v1(comment: string, genre = 255, artist = ""): Uint8Array {
     const tag = new Uint8Array(128);
     tag.set(enc.encode("TAG"), 0);
     tag.set(enc.encode("Song"), 3);
+    tag.set(enc.encode(artist).subarray(0, 30), 33);
     tag.set(enc.encode(comment).subarray(0, 28), 97);
     tag[127] = genre;
     return tag;
   }
 
+  /** Minimal APEv2 tag: UTF-8 items plus a footer (no header). */
+  function apev2Tag(items: Array<[string, string]>): Uint8Array {
+    const parts: Uint8Array[] = [];
+    for (const [key, value] of items) {
+      const bytes = enc.encode(value);
+      const item = new Uint8Array(8 + key.length + 1 + bytes.length);
+      item.set(
+        [
+          bytes.length & 255,
+          (bytes.length >> 8) & 255,
+          (bytes.length >> 16) & 255,
+          (bytes.length >> 24) & 255,
+        ],
+        0,
+      );
+      item.set(enc.encode(key), 8);
+      item.set(bytes, 9 + key.length);
+      parts.push(item);
+    }
+    const body = parts.reduce((n, p) => n + p.length, 0);
+    const footer = new Uint8Array(32);
+    footer.set(enc.encode("APETAGEX"), 0);
+    const put = (offset: number, n: number) => {
+      footer[offset] = n & 255;
+      footer[offset + 1] = (n >> 8) & 255;
+      footer[offset + 2] = (n >> 16) & 255;
+      footer[offset + 3] = (n >> 24) & 255;
+    };
+    put(8, 2000); // version
+    put(12, body + 32); // tag size, footer included
+    put(16, items.length);
+    return cat(...parts, footer);
+  }
+
   async function mp3With(
     bare: string | null,
     options: {
+      ape?: Uint8Array;
       described?: Uint8Array[];
       extra?: Uint8Array[];
       noTitle?: boolean;
+      v1Artist?: string;
       v1Comment?: string;
       v1Genre?: number;
     } = {},
@@ -2057,9 +2094,10 @@ describe("comment writes leave described COMM frames alone", () => {
       synchsafe(frames.length),
       frames,
       body,
+      ...(options.ape === undefined ? [] : [options.ape]),
       ...(options.v1Comment === undefined
         ? []
-        : [id3v1(options.v1Comment, options.v1Genre)]),
+        : [id3v1(options.v1Comment, options.v1Genre, options.v1Artist)]),
     );
   }
 
@@ -2245,6 +2283,97 @@ describe("comment writes leave described COMM frames alone", () => {
         jazz: await saveWith("Jazz"),
         cleared: await saveWith(""),
       }).toStrictEqual({ jazz: 8, cleared: 255 });
+    });
+
+    // An explicit numeric genre is a real edit, not the hidden projection: the
+    // guard must not put the old ID3v1 genre back, and both backends must
+    // agree on what the edit wrote (taglib-nvn5 review).
+    it(`an explicit numeric genre edit agrees across backends [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.tag().setGenre("201");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(v1GenreOf(saved), `${backend}: ID3v1 genre`).toStrictEqual(255);
+        const reopened = await taglibs[backend].open(saved);
+        const tcon = reopened
+          .getId3v2Frames("TCON")
+          .map((f) =>
+            new TextDecoder().decode(f.data.subarray(1)).replace(/\0+$/, ""),
+          );
+        reopened.dispose();
+        expect(tcon, `${backend}: TCON`).toStrictEqual(["201"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // The property-map projection hides EVERY parseable integer outside the
+    // ID3v1 list, while the scalar genre() only hides 0..255: "999" projects
+    // as GENRE [""] and must not be replaced from ID3v1 (taglib-nvn5 review).
+    it(`a numeric TCON above the ID3v1 range survives a no-op save [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("999")))],
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(v1GenreOf(saved), `${backend}: ID3v1 genre`).toStrictEqual(17);
+        const reopened = await taglibs[backend].open(saved);
+        const tcon = reopened
+          .getId3v2Frames("TCON")
+          .map((f) =>
+            new TextDecoder().decode(f.data.subarray(1)).replace(/\0+$/, ""),
+          );
+        reopened.dispose();
+        expect(tcon, `${backend}: TCON`).toStrictEqual(["999"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // The WASI save replays single values through TagUnion setters, which
+    // write EVERY tag. A fallback taken from a lower-priority tag would
+    // therefore overwrite a higher one: here APEv2's multi-value artist must
+    // survive a save untouched (taglib-fs46 review, critical).
+    it(`a save keeps a multi-value APEv2 artist it did not write [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        // One APEv2 item carries multi-values as null-separated text; keys are
+        // unique per tag.
+        ape: apev2Tag([["ARTIST", "Alice\0Bob"]]),
+        v1Artist: "Carol",
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        expect(
+          file.properties().artist,
+          `${backend}: properties()`,
+        ).toStrictEqual(["Alice", "Bob"]);
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        file.dispose();
+        const reopened = await taglibs[backend].open(saved);
+        try {
+          expect(
+            reopened.properties().artist,
+            `${backend}: artist after the save`,
+          ).toStrictEqual(["Alice", "Bob"]);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        file.dispose();
+      }
     });
 
     // A value read from ID3v1 alone, written back, must land in ID3v2: the
