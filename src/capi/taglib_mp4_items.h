@@ -138,7 +138,7 @@ inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
     if (edit.key.empty()) return false;
     if (edit.type < 0 || edit.type > 255) return false;
     const TagLib::String atom(edit.key, TagLib::String::UTF8);
-    if (const auto probe = MP4ItemTypeProbe(); probe.isComplex(atom)) {
+    if (static const MP4ItemTypeProbe probe; probe.isComplex(atom)) {
         return false;
     }
     if (edit.values.empty()) return true;

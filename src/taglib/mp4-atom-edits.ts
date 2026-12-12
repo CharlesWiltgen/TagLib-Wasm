@@ -177,25 +177,7 @@ export interface PropertyWriteDrops {
   readonly deleted: ReadonlySet<string>;
 }
 
-/**
- * The atoms a property write drops, split by use. `replaced` is every atom the
- * write supersedes (remove from the log). `deleted` is the subset the read
- * surface must treat as absent: only fields the write clears or omits (rule
- * (a) on those fields plus (b)), never an atom the write itself re-creates.
- *
- * A field is cleared when it is listed in `write.fields` and `outgoing` holds
- * no value for it or an empty list. `[""]` is a value, not a clear, and a field
- * the write does not list at all is untouched. `outgoing` is required so a
- * forgotten argument cannot silently clear every field. A typed setter's clear
- * is `[]`; it may also be passed as `[""]`, which is a clear only for the
- * typed setter kind (TagLib's `setTextItem("")` erases the atom).
- *
- * A pair atom (`trkn`/`disk`) is deleted only when its number field is cleared
- * and the write gives its total no non-empty value; a total-only clear keeps
- * it. A removal's recorded `type` is a placeholder: the file's type from
- * `atomTypes` decides whether it was text, so a text atom removed with type 0
- * still drops. Typed atoms are never dropped.
- */
+/** Classify one pending atom for a property write. */
 function classifyAtomDrop(
   atom: string,
   type: number | undefined,
@@ -222,6 +204,25 @@ function classifyAtomDrop(
   return { replaced, deleted: ownedDeleted || twinCleared };
 }
 
+/**
+ * The atoms a property write drops, split by use. `replaced` is every atom the
+ * write supersedes (remove from the log). `deleted` is the subset the read
+ * surface must treat as absent: only fields the write clears or omits (rule
+ * (a) on those fields plus (b)), never an atom the write itself re-creates.
+ *
+ * A field is cleared when it is listed in `write.fields` and `outgoing` holds
+ * no value for it or an empty list. `[""]` is a value, not a clear, and a field
+ * the write does not list at all is untouched. `outgoing` is required so a
+ * forgotten argument cannot silently clear every field. A typed setter's clear
+ * is `[]`; it may also be passed as `[""]`, which is a clear only for the
+ * typed setter kind (TagLib's `setTextItem("")` erases the atom).
+ *
+ * A pair atom (`trkn`/`disk`) is deleted only when its number field is cleared
+ * and the write gives its total no non-empty value; a total-only clear keeps
+ * it. A removal's recorded `type` is a placeholder: the file's type from
+ * `atomTypes` decides whether it was text, so a text atom removed with type 0
+ * still drops. Typed atoms are never dropped.
+ */
 export function propertyWriteDrops(
   log: AtomEditLog,
   write: PropertyWrite,
