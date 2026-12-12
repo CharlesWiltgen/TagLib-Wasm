@@ -136,21 +136,26 @@ struct ParsedPicture {
     TagLib::String description;
 };
 
-/** Read a msgpack str only when it fits the field's historical cap. */
-template <size_t N>
-static TagLib::String read_capped_string(mpack_reader_t* reader) {
-    uint32_t len = mpack_expect_str(reader);
+/** Read a msgpack str, preserving whatever length the payload carries.
+ *
+ * The declared length is checked against the bytes actually left in the reader
+ * before allocating, so a truncated or hostile snapshot cannot force a large
+ * allocation; a valid description is no longer silently erased at a fixed cap.
+ */
+static TagLib::String read_string(mpack_reader_t* reader) {
+    const uint32_t len = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return {};
 
-    if (std::array<char, N> buffer{}; len < buffer.size()) {
-        mpack_read_bytes(reader, buffer.data(), len);
-        mpack_done_str(reader);
-        return TagLib::String(
-            std::string(buffer.data(), len), TagLib::String::UTF8);
+    if (!taglib_wasm::msgpack_has_remaining(reader, len)) {
+        taglib_wasm::msgpack_flag_malformed(reader);
+        return {};
     }
-    mpack_skip_bytes(reader, len);
+    std::string value(len, '\0');
+    if (len > 0) {
+        mpack_read_bytes(reader, value.data(), len);
+    }
     mpack_done_str(reader);
-    return {};
+    return TagLib::String(value, TagLib::String::UTF8);
 }
 
 static void read_picture_data(mpack_reader_t* reader,
@@ -173,13 +178,13 @@ static void parse_picture_field(mpack_reader_t* reader,
                                 ParsedPicture& picture,
                                 const char* key) {
     if (std::strcmp(key, "mimeType") == 0) {
-        picture.mimeType = read_capped_string<256>(reader);
+        picture.mimeType = read_string(reader);
     } else if (std::strcmp(key, "data") == 0) {
         read_picture_data(reader, picture.data);
     } else if (std::strcmp(key, "type") == 0) {
         picture.type = static_cast<uint32_t>(mpack_expect_u64(reader));
     } else if (std::strcmp(key, "description") == 0) {
-        picture.description = read_capped_string<1024>(reader);
+        picture.description = read_string(reader);
     } else {
         taglib_wasm::discard_value(reader);
     }

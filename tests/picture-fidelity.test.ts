@@ -111,6 +111,37 @@ for (const backend of ["wasi", "emscripten"] as const) {
     }
   });
 
+  it(`[${backend}] preserves long picture MIME and description values`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    // Over both WASI read caps (MIME 256, description 1024) and past the
+    // requested 64 KiB description floor.
+    const longMime = `image/x-${"a".repeat(300)}`;
+    const longDescription = "d".repeat(70_000);
+
+    const file = await taglib.open(
+      await readFileData("tests/test-files/flac/kiss-snippet.flac"),
+    );
+    let saved: Uint8Array;
+    try {
+      file.setPictures([
+        {
+          ...TEST_PICTURES.frontCover,
+          mimeType: longMime,
+          description: longDescription,
+        },
+      ]);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+
+    const pictures = await reread(taglib, saved);
+    expect(pictures.length).toStrictEqual(1);
+    expect(pictures[0].mimeType).toStrictEqual(longMime);
+    expect(pictures[0].description).toStrictEqual(longDescription);
+  });
+
   it(`[${backend}] rejects picture writes on tracker formats`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
 
