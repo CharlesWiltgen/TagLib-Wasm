@@ -1,0 +1,84 @@
+#pragma once
+
+/**
+ * @fileoverview Native write-intent dispatcher.
+ *
+ * apply_delta() turns a caller's Delta (the ordered values they wrote or
+ * cleared) into targeted mutations on the physical tags that own each key.
+ * It replaces the merged read snapshot as a write instruction:
+ * file->setProperties(effective) rewrote every tag from a projection that
+ * never contained the fields living only in a secondary tag.
+ *
+ * The plan comes from physical_deltas() (taglib_write_delta.h), the single
+ * home of the format table. Basic keys reach every owning union tag; nonbasic
+ * keys reach the format's primary tag only, exactly as the removed snapshot
+ * write did. A secondary tag that is not on disk is not fabricated: nothing
+ * can read it, so there is nothing to update. A primary tag is created when
+ * missing, matching each format's setProperties() behavior (MPEG/TrueAudio
+ * create ID3v2, FLAC creates Xiph, APEv2 formats create APE).
+ *
+ * Two-phase: preflight_delta() walks every affected physical entry before
+ * apply_delta() mutates anything, so a binary collision in the last tag can
+ * never follow a write to the first. A format with no owner, an unrepresentable
+ * key, or a binary collision is a DeltaError; never a silent no-op.
+ *
+ * FLAC no-Xiph-block compensation. TagLib's FLAC::File::save() calls
+ * Tag::duplicate(&union, xiphComment(true), false) whenever no on-disk Xiph
+ * block exists (lib/taglib/taglib/flac/flacfile.cpp). That copies all seven
+ * basic scalars into the new Xiph block -- including untouched fields, which
+ * must stay readable because the new Xiph block shadows the embedded ID3v2 in
+ * TagUnion::properties() -- and it turns a DESCRIBED COMM frame into a plain
+ * COMMENT through ID3v2::Tag::comment()'s fallback. No one-pass fix exists
+ * without forking TagLib, so the save path records this state before the save
+ * and calls reconcile_flac_no_xiph() on a reopen: every basic key that is not
+ * in the post-delta intended snapshot (declared clears and keys that only
+ * existed as described/nonbasic frames) is removed from Xiph, then the file is
+ * saved again. The second save sees an on-disk Xiph block, so no duplicate
+ * runs. This is bounded compensation, not a pattern for other formats.
+ */
+
+#include "taglib_write_delta.h"
+
+#include <tpropertymap.h>
+
+namespace taglib_wasm {
+
+/**
+ * Pre-save FLAC state needed to undo the no-Xiph-block duplicate pass.
+ *
+ * pre_save_basics is the merged read projection (the union's first-tag map
+ * plus the secondary-tag fallbacks the read path applies) restricted to the
+ * seven basic fields, captured before any mutation. intended_basics is that
+ * snapshot with the delta applied.
+ */
+struct FlacNoXiphState {
+    bool hadXiph = false;
+    TagLib::PropertyMap pre_save_basics;
+    TagLib::PropertyMap intended_basics;
+};
+
+/**
+ * Capture the pre-save state. Call before apply_delta()/save() on the file as
+ * read; the state is inert when hadXiph is true.
+ */
+FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
+                                    const Delta &delta);
+
+/**
+ * Remove basic Xiph keys absent from the post-delta intended snapshot and save
+ * again. Call on a freshly reparsed FLAC file after its first save; the state's
+ * hadXiph decides whether anything runs. Returns true when no reconciliation
+ * was needed or the second save succeeded, false when the first save did not
+ * materialize a Xiph block or the second save failed.
+ */
+bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
+                            const FlacNoXiphState &state);
+
+/**
+ * Apply a delta after a clean preflight. Returns the aggregate dirty flags and
+ * the first error; on error, preflight has established that nothing was
+ * mutated (a helper error surfaced after mutation would be a dispatcher bug).
+ */
+ApplyResult apply_delta(TagLib::File *file, const Delta &delta);
+
+} // namespace taglib_wasm

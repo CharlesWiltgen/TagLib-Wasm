@@ -147,22 +147,11 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
 }
 
 /**
- * Walk the plan before any mutation. Reports the first logical entry that has
- * no writable physical owner. Binary-collision checks live in Task 5, which
- * walks the real tags; this table pass decides the format-only cases and never
- * touches the file.
+ * Walk the plan before any mutation. Reports a format with no writable owner
+ * or the first physical collision across every affected tag; it never touches
+ * the file. The walk lives in taglib_delta_dispatch.cpp (Task 5) because the
+ * collision checks need the real tags, not just the format table.
  */
-inline DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
-{
-    if(delta.entries.empty())
-        return DeltaError{};
-    if(!owning_tags(file).empty())
-        return DeltaError{};
-    DeltaError error;
-    error.kind = DeltaError::NoWritableOwner;
-    error.tag = TagKind::Other;
-    error.key = delta.entries.front().key;
-    return error;
-}
+DeltaError preflight_delta(const TagLib::File *file, const Delta &delta);
 
 } // namespace taglib_wasm

@@ -19,7 +19,7 @@ PROBE_SRC="$SCRIPT_DIR/capi/write-semantics.test.cpp"
 source "$SCRIPT_DIR/native-taglib.sh"
 
 native_taglib_ensure
-native_taglib_compile "$PROBE_SRC" "$NATIVE_TAGLIB_BUILD_ROOT/write-semantics.test"
+native_taglib_compile "$NATIVE_TAGLIB_BUILD_ROOT/write-semantics.test" "$PROBE_SRC"
 
 echo "==> Running write-semantics probes"
 "$NATIVE_TAGLIB_BUILD_ROOT/write-semantics.test"

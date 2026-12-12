@@ -5,7 +5,7 @@
 # tests/run-write-delta.sh). It defines the build paths and two functions:
 #
 #   native_taglib_ensure   build + install pinned TagLib when missing or stale
-#   native_taglib_compile  compile one .cpp against the install tree
+#   native_taglib_compile  compile one or more .cpp files against the install tree
 #
 # The recipe (also recorded in tests/capi/README-write-semantics.md):
 #   cmake -S lib/taglib -B build/taglib-native/taglib \
@@ -81,18 +81,18 @@ native_taglib_ensure() {
     fi
 }
 
-# native_taglib_compile <source.cpp> <output binary>
+# native_taglib_compile <output binary> <source.cpp>...
 native_taglib_compile() {
-    local source="$1"
-    local output="$2"
+    local output="$1"
+    local sources=("${@:2}")
     local cxx
     cxx="$(native_taglib_cxx)"
-    echo "==> Compiling $source with $cxx"
+    echo "==> Compiling ${sources[*]} with $cxx"
     "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror=return-type \
         -DTAGLIB_STATIC \
         -I"$NATIVE_TAGLIB_PROJECT_ROOT/src/capi" \
         -I"$NATIVE_TAGLIB_INSTALL/include/taglib" \
-        "$source" \
+        "${sources[@]}" \
         "$NATIVE_TAGLIB_INSTALL/lib/libtag.a" \
         -o "$output"
 }
