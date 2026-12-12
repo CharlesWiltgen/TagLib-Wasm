@@ -76,8 +76,10 @@ inline void clear_comment_union(TagLib::File* file) {
     std::vector<TagLib::Tag*> tags;
     collect_union_tag_sources(file, tags);
 
-    auto clear = [](TagLib::Tag* tag) {
-        if (auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
+    // A reference parameter: every call site is non-null by construction, and
+    // the analyzer can see it (cpp:S2259 on the nullable-pointer form).
+    auto clear = [](TagLib::Tag& tag) {
+        if (auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(&tag)) {
             // frameList() returns a copy, so removing inside the loop is safe;
             // the first bare frame is the comment key (taglib-o3sl).
             for (auto* frame : v2->frameList("COMM")) {
@@ -89,17 +91,17 @@ inline void clear_comment_union(TagLib::File* file) {
             }
             return;
         }
-        if (dynamic_cast<TagLib::Ogg::XiphComment*>(tag)) return;
-        tag->setComment(TagLib::String());
+        if (dynamic_cast<TagLib::Ogg::XiphComment*>(&tag)) return;
+        tag.setComment(TagLib::String());
     };
 
     if (tags.empty()) {
         if (!has_xiph_comment(file)) {
-            if (TagLib::Tag* tag = file->tag()) clear(tag);
+            if (TagLib::Tag* tag = file->tag()) clear(*tag);
         }
         return;
     }
-    for (auto* tag : tags) clear(tag);
+    for (auto* tag : tags) clear(*tag);
 }
 
 /*!
