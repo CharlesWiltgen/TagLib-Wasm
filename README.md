@@ -436,11 +436,12 @@ file.save();
 `data` is the frame body without the 10-byte header; the caller owns the body
 encoding. Bytes round-trip verbatim for frames TagLib does not model. For
 TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only
-after save+reload; bytes may be normalized by later saves after that reload;
-and raw reads reflect persisted state plus pending raw writes — not pending
-typed edits (backend-dependent). A typed write to the same ID as an existing
-raw write is silently ignored until that raw frame is removed or the file is
-saved and reloaded — raw writes always win within a save. Frames with
+after `save()`, which re-reads the handle from the bytes it wrote; bytes may be
+normalized by that save or a later one; and raw reads reflect persisted state
+plus pending raw writes — not pending typed edits (backend-dependent). A typed
+write to the same ID as an existing raw write is silently ignored until that
+raw frame is removed or the file is saved — raw writes always win within a
+save. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `flags` exists on the returned frames for forward compatibility, but
 reads never populate it today — TagLib always blanks header flags when
