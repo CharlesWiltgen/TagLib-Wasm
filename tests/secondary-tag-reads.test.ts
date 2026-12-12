@@ -51,11 +51,60 @@ const putSynchsafe = (b: Uint8Array, o: number, n: number) => {
 type RiffChunk = { id: string; data: Uint8Array };
 
 /**
- * The WAV fixture with its ID3v2 TIT2 frame removed, leaving the RIFF INFO
- * INAM as the file's only title. This is the shape TagLib's accessors read
- * through the tag union and a first-tag-only PropertyMap does not.
+ * Copy an ID3v2 tag with one frame removed, or replaced by a zero-length
+ * frame. The latter is the present-but-empty projection an empty text frame
+ * produces.
  */
-function wavWithoutId3v2Title(wav: Uint8Array): Uint8Array {
+function id3v2WithoutFrame(
+  tag: Uint8Array,
+  frameId: string,
+  mode: "remove" | "empty",
+): Uint8Array {
+  if (ascii(tag, 0, 3) !== "ID3") throw new Error("fixture: no ID3v2 tag");
+  const version = tag[3];
+  const tagSize = synchsafe(tag, 6);
+  const kept: Uint8Array[] = [];
+  let found = false;
+  for (let o = 10; o + 10 <= 10 + tagSize;) {
+    const id = ascii(tag, o, 4);
+    if (id === "\0\0\0\0") break;
+    const size = version >= 4 ? synchsafe(tag, o + 4) : u32be(tag, o + 4);
+    if (id === frameId) {
+      found = true;
+      if (mode === "empty") {
+        const empty = new Uint8Array(10);
+        empty.set(text.encode(frameId), 0);
+        kept.push(empty);
+      }
+    } else {
+      kept.push(tag.slice(o, o + 10 + size));
+    }
+    o += 10 + size;
+  }
+  if (!found) throw new Error(`fixture: expected an ID3v2 ${frameId} frame`);
+
+  const body = kept.reduce((n, f) => n + f.length, 0);
+  const out = new Uint8Array(10 + body);
+  out.set(tag.subarray(0, 10), 0);
+  putSynchsafe(out, 6, body);
+  let at = 10;
+  for (const frame of kept) {
+    out.set(frame, at);
+    at += frame.length;
+  }
+  return out;
+}
+
+/**
+ * The WAV fixture with its ID3v2 TIT2 frame removed or emptied, leaving the
+ * RIFF INFO INAM as the file's only title. This is the shape TagLib's
+ * accessors read through the tag union and a first-tag-only PropertyMap does
+ * not.
+ */
+function wavWithTitleFrame(
+  wav: Uint8Array,
+  mode: "remove" | "empty",
+): Uint8Array {
   if (ascii(wav, 0, 4) !== "RIFF" || ascii(wav, 8, 4) !== "WAVE") {
     throw new Error("fixture: not a RIFF/WAVE file");
   }
@@ -73,33 +122,7 @@ function wavWithoutId3v2Title(wav: Uint8Array): Uint8Array {
   if (ascii(list.data, 0, 4) !== "INFO" || asciiIndex(list.data, "INAM") < 0) {
     throw new Error("fixture: expected INFO INAM to carry the title");
   }
-  const tag = id3.data;
-  if (ascii(tag, 0, 3) !== "ID3") throw new Error("fixture: no ID3v2 tag");
-  const version = tag[3];
-  const tagSize = synchsafe(tag, 6);
-  const kept: Uint8Array[] = [];
-  let removed = false;
-  for (let o = 10; o + 10 <= 10 + tagSize;) {
-    const id = ascii(tag, o, 4);
-    if (id === "\0\0\0\0") break;
-    const size = version >= 4 ? synchsafe(tag, o + 4) : u32be(tag, o + 4);
-    const frame = tag.slice(o, o + 10 + size);
-    if (id === "TIT2") removed = true;
-    else kept.push(frame);
-    o += 10 + size;
-  }
-  if (!removed) throw new Error("fixture: expected an ID3v2 TIT2 frame");
-
-  const body = kept.reduce((n, f) => n + f.length, 0);
-  const newTag = new Uint8Array(10 + body);
-  newTag.set(tag.subarray(0, 10), 0);
-  putSynchsafe(newTag, 6, body);
-  let at = 10;
-  for (const frame of kept) {
-    newTag.set(frame, at);
-    at += frame.length;
-  }
-  id3.data = newTag;
+  id3.data = id3v2WithoutFrame(id3.data, "TIT2", mode);
 
   const total = chunks.reduce(
     (n, c) => n + 8 + c.data.length + (c.data.length % 2),
@@ -119,10 +142,31 @@ function wavWithoutId3v2Title(wav: Uint8Array): Uint8Array {
   return out;
 }
 
+/**
+ * The TrueAudio fixture with TPE1 removed from its leading ID3v2 tag and an
+ * ID3v1 artist appended. ID3v2 stays the union's first tag, so the artist is
+ * only visible through the union fallback.
+ */
+function withId3v1Artist(tta: Uint8Array): Uint8Array {
+  const tagSize = synchsafe(tta, 6);
+  const tagEnd = 10 + tagSize;
+  const newTag = id3v2WithoutFrame(tta.subarray(0, tagEnd), "TPE1", "remove");
+  const out = new Uint8Array(newTag.length + (tta.length - tagEnd) + 128);
+  out.set(newTag, 0);
+  out.set(tta.subarray(tagEnd), newTag.length);
+  const v1 = out.length - 128;
+  out.set(text.encode("TAG"), v1);
+  out.set(text.encode("Song"), v1 + 3);
+  out.set(text.encode("V1 Artist"), v1 + 33);
+  out[v1 + 127] = 255;
+  return out;
+}
+
 describe("secondary-tag reads", () => {
   it("reads an INFO-only title and keeps it through a read-back save on both backends", async () => {
-    const wav = wavWithoutId3v2Title(
+    const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
+      "remove",
     );
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
@@ -145,6 +189,93 @@ describe("secondary-tag reads", () => {
           reopened.tag().title,
           `${backend}: title after the round-trip`,
         ).toStrictEqual("Kiss");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // A present-but-empty projection is not a value: TagLib's own accessors fall
+  // back for it, so the map must too, or a read-back save sends "" and INFO's
+  // INAM is erased (taglib-fs46 review, observation A).
+  it("falls back when the ID3v2 title frame is present but empty", async () => {
+    const wav = wavWithTitleFrame(
+      new Uint8Array(await readFile(FIXTURE_PATH.wav)),
+      "empty",
+    );
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(wav.slice());
+      expect(file.properties().title, `${backend}: properties()`).toStrictEqual(
+        ["Kiss"],
+      );
+      expect(file.tag().title, `${backend}: tag()`).toStrictEqual("Kiss");
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await taglib.open(saved.slice());
+      try {
+        expect(
+          reopened.tag().title,
+          `${backend}: title after the round-trip`,
+        ).toStrictEqual("Kiss");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // Emscripten's writeComment re-sends the whole map, so it needs the same
+  // fallback merge as the read: without it a comment write on a file whose
+  // title lives only in INFO clears INAM (taglib-fs46 review).
+  it("keeps an INFO-only title through a comment write on both backends", async () => {
+    const wav = wavWithTitleFrame(
+      new Uint8Array(await readFile(FIXTURE_PATH.wav)),
+      "remove",
+    );
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(wav.slice());
+      file.tag().setComment("NOTES");
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await taglib.open(saved.slice());
+      try {
+        expect(
+          reopened.tag().title,
+          `${backend}: title after the comment write`,
+        ).toStrictEqual("Kiss");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // The tag union covers more than WAV/MPEG/FLAC: TrueAudio, WavPack, APE and
+  // MPC also fall back to ID3v1/ID3v2, and their setProperties writes every
+  // source tag, so the merge is safe there too (taglib-fs46 review).
+  it("reads an ID3v1-only artist from a TrueAudio tag union", async () => {
+    const tta = withId3v1Artist(
+      new Uint8Array(await readFile(FIXTURE_PATH.tta)),
+    );
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(tta.slice());
+      expect(
+        file.properties().artist,
+        `${backend}: properties()`,
+      ).toStrictEqual(["V1 Artist"]);
+      expect(file.tag().artist, `${backend}: tag()`).toStrictEqual("V1 Artist");
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await taglib.open(saved.slice());
+      try {
+        expect(
+          reopened.tag().artist,
+          `${backend}: artist after the round-trip`,
+        ).toStrictEqual("V1 Artist");
       } finally {
         reopened.dispose();
       }

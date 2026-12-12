@@ -1139,6 +1139,7 @@ public:
         if (!fileRef || !fileRef->file()) return "";
         
         TagLib::PropertyMap properties = fileRef->file()->properties();
+        taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
         taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
         taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
         taglib_wasm::merge_mp4_rtng_advisory(fileRef->file(), properties);
@@ -1162,6 +1163,7 @@ public:
         if (!fileRef || !fileRef->file()) return;
         TagLib::File* file = fileRef->file();
         TagLib::PropertyMap properties = file->properties();
+        taglib_wasm::merge_secondary_tag_fallbacks(file, properties);
         taglib_wasm::merge_id3v1_only_properties(file, properties);
         taglib_wasm::merge_asf_unsupported_properties(file, properties);
         const TagLib::String text(value, TagLib::String::UTF8);
@@ -1197,6 +1199,7 @@ public:
         // WITHOUT any ID3v1-only value, and setProperties then drops it
         // (taglib-nft5). Every C++ site that round-trips the map needs this.
         TagLib::PropertyMap properties = fileRef->file()->properties();
+        taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
         taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
         taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
         TagLib::StringList values;

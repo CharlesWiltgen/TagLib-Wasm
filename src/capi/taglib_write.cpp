@@ -22,6 +22,7 @@
 #include "taglib_mp4_properties.h"
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_read_fallbacks.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
@@ -393,6 +394,9 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
             // (taglib_read.cpp encode_file_to_msgpack) — otherwise an ID3v1-only value would look
             // changed here when the caller never touched it.
             prior.map = file->properties();
+            // Same order as the read path (taglib_read.cpp): union fallbacks
+            // first, then the ID3v1-only fill.
+            taglib_wasm::merge_secondary_tag_fallbacks(file, prior.map);
             taglib_wasm::merge_id3v1_only_properties(file, prior.map);
             prior.built = true;
         }
