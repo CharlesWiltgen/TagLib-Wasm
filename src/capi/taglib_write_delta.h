@@ -93,6 +93,18 @@ inline bool is_basic_field(const TagLib::String &key)
     return false;
 }
 
+/** Whether a pending raw frame write outranks the typed ID3v2 mutation. */
+inline bool suppresses_id3v2(const std::vector<TagLib::String> &keys,
+                             const TagLib::String &key)
+{
+    const TagLib::String upper = key.upper();
+    for(const TagLib::String &candidate : keys) {
+        if(candidate.upper() == upper)
+            return true;
+    }
+    return false;
+}
+
 } // namespace delta_detail
 
 /** Physical tags that own the seven basic fields for this file's format. */
@@ -119,9 +131,16 @@ inline std::vector<TagKind> owning_tags(const TagLib::File *file)
  * Expand logical delta entries into physical ones, in entry order and then
  * table order for each entry's owners. A logical entry that expands to nothing
  * has no writable owner and is preflight_delta()'s error.
+ *
+ * suppressId3v2Keys names logical keys whose typed ID3v2 mutation is outranked
+ * by a pending raw frame write on the handle (Embind applies raw frames
+ * immediately, so the typed half must not overwrite or recreate them). Only the
+ * ID3v2 owner entry is skipped: the same logical key still reaches APEv2,
+ * ID3v1 and Xiph. The list contains PropertyMap keys (case-insensitive).
  */
-inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
-                                             const Delta &delta)
+inline std::vector<KeyDelta> physical_deltas(
+    const TagLib::File *file, const Delta &delta,
+    const std::vector<TagLib::String> &suppressId3v2Keys = {})
 {
     const std::vector<TagKind> owners = owning_tags(file);
     std::vector<KeyDelta> physical;
@@ -134,11 +153,21 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
                 if(kind == TagKind::Id3v1 && !entry.remove &&
                    entry.values.size() > 1)
                     continue;
+                if(kind == TagKind::Id3v2 &&
+                   delta_detail::suppresses_id3v2(suppressId3v2Keys,
+                                                  entry.key))
+                    continue;
                 physical.push_back(
                     KeyDelta{kind, entry.key, entry.values, entry.remove});
             }
         }
         else if(!owners.empty()) {
+            // A nonbasic key is owned by the primary tag. When that primary is
+            // ID3v2 and its physical frame is raw-touched, the typed write is
+            // suppressed entirely (there is no secondary owner to carry it).
+            if(owners.front() == TagKind::Id3v2 &&
+               delta_detail::suppresses_id3v2(suppressId3v2Keys, entry.key))
+                continue;
             physical.push_back(
                 KeyDelta{owners.front(), entry.key, entry.values, entry.remove});
         }
@@ -152,6 +181,8 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
  * the file. The walk lives in taglib_delta_dispatch.cpp (Task 5) because the
  * collision checks need the real tags, not just the format table.
  */
-DeltaError preflight_delta(const TagLib::File *file, const Delta &delta);
+DeltaError preflight_delta(
+    const TagLib::File *file, const Delta &delta,
+    const std::vector<TagLib::String> &suppressId3v2Keys = {});
 
 } // namespace taglib_wasm

@@ -78,7 +78,55 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
  * Apply a delta after a clean preflight. Returns the aggregate dirty flags and
  * the first error; on error, preflight has established that nothing was
  * mutated (a helper error surfaced after mutation would be a dispatcher bug).
+ *
+ * suppressId3v2Keys names logical keys whose typed ID3v2 mutation is outranked
+ * by a pending raw frame write on the caller's handle. The logical-key spelling
+ * is matched case-insensitively; the other owners still receive the entry.
  */
-ApplyResult apply_delta(TagLib::File *file, const Delta &delta);
+ApplyResult apply_delta(
+    TagLib::File *file, const Delta &delta,
+    const std::vector<TagLib::String> &suppressId3v2Keys = {});
+
+/**
+ * Fold TRACKTOTAL/DISCTOTAL entries into their number entry, ONCE, with the
+ * exact rules of merge_intpair_properties(): a stated numerator is
+ * authoritative, a missing or empty numerator pairs with the "0" sentinel, and
+ * every non-empty total is consumed so a second pass cannot append a second
+ * denominator. Call before apply_delta() on a format whose pair is one stored
+ * value (MPEG). The caller's intent must already be complete: an explicit
+ * numerator clear that intends to remove the whole pair must carry the sibling
+ * total clear (see tests/numeric-staging.test.ts).
+ */
+void merge_intpair_delta(Delta &delta);
+
+/**
+ * Complete a TOTAL-ONLY pair write with the number the file already states.
+ *
+ * The pair is one stored value, so writing only TRACKTOTAL must land inside the
+ * existing TRACKNUMBER ("3" + "12" -> "3/12"), not as a separate property and
+ * not as the "0" sentinel. A delta that names the numerator at all — including
+ * an explicit empty list, which is a clear — is left alone: an empty numerator
+ * must never resurrect the file's old number. Call before
+ * merge_intpair_delta() on an int-pair format; the current value is the same
+ * merged read projection the read path reports (union plus secondary/ID3v1
+ * fallbacks).
+ */
+void carry_file_pair_numbers(TagLib::File *file, Delta &delta);
+
+/**
+ * Apply a delta to a format whose PropertyMap surface is ONE tag object
+ * (ASF, Matroska, Ogg Vorbis/Opus/FLAC/Speex, AIFF, DSF, DSDIFF, Mod, ...).
+ * apply_delta() intentionally reports these as NoWritableOwner: the format
+ * table covers union formats only, where a read projection can hide a sibling
+ * tag's state. Nothing comparable can happen here, so the entries are applied
+ * per tag type:
+ *
+ *  - ID3v2 and Xiph tags get the targeted per-key mutation (unknown frames,
+ *    described frames and unmodeled fields survive).
+ *  - Every other tag class keeps its own replace-style property map; the delta
+ *    is merged into THAT map, so unchanged entries are rewritten from the same
+ *    tag, never from a merged multi-tag projection.
+ */
+ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta);
 
 } // namespace taglib_wasm

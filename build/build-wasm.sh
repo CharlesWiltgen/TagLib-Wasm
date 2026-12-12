@@ -95,6 +95,8 @@ echo "🔗 Compiling Wasm module with Embind..."
 # fallback invoker in libembind.js keeps the same API without eval.
 emcc "$BUILD_DIR/taglib_wasm.cpp" \
   "$PROJECT_ROOT/src/capi/formats/taglib_lame.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_delta_dispatch.cpp" \
+  -I"$PROJECT_ROOT/src/capi" \
   -I"$PROJECT_ROOT/src/capi/formats" \
   -I"$CMAKE_BUILD_DIR/install/include" \
   -I"$CMAKE_BUILD_DIR/install/include/taglib" \

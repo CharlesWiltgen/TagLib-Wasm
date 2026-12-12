@@ -550,6 +550,10 @@ for (const backend of BACKENDS) {
     try {
       file.setId3v2Frames("TIT2", [new Uint8Array([0x03, 0x58])]);
       file.removeId3v2Frames("TIT2");
+      // Settle the pending raw removal first: until a save, the typed write
+      // below is deliberately suppressed for TIT2 (write-intent Task 7), and
+      // this test is about the post-removal ID3v1 sync, not that precedence.
+      file.save();
       file.tag().setTitle("Restored Sync");
       file.save();
       out = file.getFileBuffer();

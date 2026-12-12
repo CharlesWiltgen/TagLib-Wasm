@@ -75,7 +75,11 @@
 #include "../src/capi/taglib_mp4_advisory.h"
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
+#include "../src/capi/taglib_delta_dispatch.h"
+#include "../src/capi/taglib_write_delta.h"
 #include "../src/capi/core/vector_stream.h"
+#include <id3v2frame.h>
+#include <map>
 #include <memory>
 #include <string>
 #include <set>
@@ -618,6 +622,56 @@ static const std::set<std::string> ID3V1_MAPPED_FRAME_IDS = {
     "TIT2", "TPE1", "TALB", "COMM", "TCON", "TDRC", "TRCK",
 };
 
+/**
+ * One write-intent delta application's outcome (write-intent Task 7).
+ *
+ * A collision or an entry with no writable owner is surfaced, never swallowed:
+ * the JS wrapper turns a non-ok outcome into a MetadataError.
+ */
+struct DeltaOutcome {
+    bool ok = true;
+    std::string code;
+    std::string tag;
+    std::string key;
+};
+
+static const char* tag_kind_name(taglib_wasm::TagKind kind) {
+    using taglib_wasm::TagKind;
+    switch(kind) {
+    case TagKind::Id3v2: return "ID3v2";
+    case TagKind::Ape: return "APE";
+    case TagKind::Id3v1: return "ID3v1";
+    case TagKind::Xiph: return "Xiph";
+    case TagKind::Info: return "INFO";
+    case TagKind::Other: break;
+    }
+    return "Other";
+}
+
+/**
+ * The physical ID3v2 frame ID a PropertyMap key mutates, matching the frame
+ * FrameFactory::createFrameForProperty() creates. Raw frame writes are
+ * addressed by this 4-byte ID, so a pending raw TIT2 outranks a typed TITLE
+ * while a raw COMM does not. Nonbasic keys use the special cases the factory
+ * implements (UFID, USLT, WXXX, COMM descriptions, TIPL/TMCL members, TXXX).
+ */
+static std::string id3v2_frame_id_for_key(const TagLib::String& key) {
+    if(TagLib::ByteVector id = TagLib::ID3v2::Frame::keyToFrameID(key);
+       !id.isEmpty()) {
+        return std::string(id.data(), id.size());
+    }
+    if(key == "MUSICBRAINZ_TRACKID") return "UFID";
+    if(key == "LYRICS" || key.startsWith(TagLib::ID3v2::Frame::lyricsPrefix))
+        return "USLT";
+    if(key == "URL" || key.startsWith(TagLib::ID3v2::Frame::urlPrefix))
+        return "WXXX";
+    if(key.startsWith(TagLib::ID3v2::Frame::commentPrefix)) return "COMM";
+    if(TagLib::ID3v2::TextIdentificationFrame::involvedPeopleMap().contains(key))
+        return "TIPL";
+    if(key.startsWith(TagLib::ID3v2::Frame::instrumentPrefix)) return "TMCL";
+    return "TXXX";
+}
+
 // Typed MP4 freeform values cross Embind as raw bytes (taglib-gja).
 static val mp4_freeform_bytes_to_val(const std::string& bytes) {
     if (bytes.empty()) return val::global("Uint8Array").new_(0);
@@ -694,12 +748,27 @@ private:
     // remains under that ID, so unrelated raw writes (PRIV, RGAD, ...) and
     // fully-removed raw writes don't disable normal ID3v1/ID3v2 sync.
     std::set<std::string> rawMappedFrameIds;
+    // Write-intent Task 7: every ID3v2 frame ID holding a raw write (value =
+    // true for a removal) since load or the last successful save. A typed delta
+    // must not overwrite a pending raw replacement or recreate a raw-removed
+    // frame; the typed write still reaches the other owning tags. Cleared on a
+    // successful save (the raw bytes are then on disk, no longer pending) and
+    // on load.
+    std::map<std::string, bool> rawFrameWrites;
+    // Aggregate write-intent dirty flags for the save masks (Task 10 consumes
+    // them). Retained on failure, reset on a successful save or a fresh load.
+    bool apeDirty = false;
+    bool id3v1Dirty = false;
 
 public:
     FileHandle() = default;
     
     bool loadFromBuffer(const val& jsBuffer) {
         try {
+            // A fresh load owns no pending write state (see rawFrameWrites).
+            rawFrameWrites.clear();
+            apeDirty = false;
+            id3v1Dirty = false;
             unsigned int length = jsBuffer["length"].as<unsigned int>();
             if (length == 0) return false;
 
@@ -915,7 +984,15 @@ public:
                             : fileRef->save();
             }
         }
-        if (saved) reloadAfterSave();
+        if (saved) {
+            // The raw frames are on disk and the delta reached its tags; a
+            // later write starts from the settled file, so nothing stays
+            // pending (and a failed save keeps the state for a retry).
+            rawFrameWrites.clear();
+            apeDirty = false;
+            id3v1Dirty = false;
+            reloadAfterSave();
+        }
         return saved;
     }
     
@@ -1008,94 +1085,100 @@ public:
         return obj;
     }
     
-    void setProperties(const val& properties) {
-        if (!fileRef || !fileRef->file()) return;
-
-        // MP4 saves are a delta: only the written fields may be applied.
-        // TagLib's setProperties() is replace-style and re-encodes untouched
-        // atoms, so route MP4 through the same applier as WASI.
-        if (dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr) {
-            applyMP4PropertyFields(properties);
-            return;
+    /**
+     * Apply the caller's changed keys as a write-intent delta.
+     *
+     * The payload maps a TagLib PropertyMap key to its new value list; an
+     * empty list is an explicit clear. Only the changed keys cross the
+     * boundary — never a reconstructed map — so an untouched field cannot be
+     * rewritten from a merged projection. The dispatcher expands each entry
+     * across the physical tags that own it; single-tag formats are applied per
+     * tag type.
+     */
+    DeltaOutcome setDelta(const val& delta) {
+        DeltaOutcome outcome;
+        if (!fileRef || !fileRef->file()) {
+            outcome.ok = false;
+            outcome.code = "NO_WRITABLE_OWNER";
+            outcome.tag = "Other";
+            return outcome;
         }
-        
-        TagLib::PropertyMap propMap;
-        
-        // Iterate over JavaScript object properties
-        val keys = val::global("Object").call<val>("keys", properties);
-        int length = keys["length"].as<int>();
-        
-        // Exact atom names JS is creating this save (taglib-bnhl). Reserved key,
-        // never a property: a brand-new atom's casing cannot be captured from
-        // the file, so the caller supplies it.
-        std::vector<std::string> mp4Names;
+        TagLib::File* file = fileRef->file();
+        // MP4 has its own written-fields delta primitive (taglib-6ubi.22);
+        // routing a delta through its replace-style property map would
+        // re-encode untouched atoms.
+        if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
+            outcome.ok = false;
+            outcome.code = "INVALID_INPUT";
+            outcome.tag = "MP4";
+            return outcome;
+        }
 
+        taglib_wasm::Delta parsed;
+        val keys = val::global("Object").call<val>("keys", delta);
+        const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
-            std::string key = keys[i].as<std::string>();
-            val values = properties[key];
+            const std::string key = keys[i].as<std::string>();
+            // `_`-prefixed keys are write-time directives, never properties.
+            if (key.empty() || key[0] == '_') continue;
+            val values = delta[key];
+            if (!values.isArray()) continue;
+            TagLib::StringList list;
+            const int count = values["length"].as<int>();
+            for (int j = 0; j < count; j++) {
+                list.append(TagLib::String(values[j].as<std::string>(),
+                                           TagLib::String::UTF8));
+            }
+            taglib_wasm::KeyDelta entry;
+            entry.kind = taglib_wasm::TagKind::Other;
+            entry.key = TagLib::String(key, TagLib::String::UTF8).upper();
+            entry.values = list;
+            entry.remove = list.isEmpty();
+            parsed.entries.push_back(entry);
+        }
+        if (parsed.entries.empty()) return outcome;
 
-            if (key == "_mp4ItemNames") {
-                if (values.isArray()) {
-                    int n = values["length"].as<int>();
-                    for (int j = 0; j < n; j++) {
-                        mp4Names.push_back(values[j].as<std::string>());
+        taglib_wasm::ApplyResult result;
+        if (taglib_wasm::owning_tags(file).empty()) {
+            result = taglib_wasm::apply_single_tag_delta(file, parsed);
+        } else {
+            // The pair is one stored value on MPEG; complete a total-only write
+            // with the number the file states, then fold once.
+            if (taglib_wasm::uses_intpair_format(file)) {
+                taglib_wasm::carry_file_pair_numbers(file, parsed);
+                taglib_wasm::merge_intpair_delta(parsed);
+            }
+            // A raw ID3v2 frame write on this handle outranks a typed mutation
+            // of the same physical frame ID (per-ID, so a raw TIT2 leaves
+            // APE's title writable); the other owning tags still receive the
+            // entry. Computed after the pair fold so a synthesized numerator
+            // cannot overwrite a raw TRCK either.
+            std::vector<TagLib::String> suppressed;
+            if (!rawFrameWrites.empty()) {
+                for (const auto& entry : parsed.entries) {
+                    if (rawFrameWrites.count(
+                            id3v2_frame_id_for_key(entry.key)) > 0) {
+                        suppressed.push_back(entry.key);
                     }
                 }
-                continue;
             }
-
-            if (values.isArray()) {
-                TagLib::StringList stringList;
-                int valueCount = values["length"].as<int>();
-                
-                for (int j = 0; j < valueCount; j++) {
-                    stringList.append(TagLib::String(values[j].as<std::string>(), TagLib::String::UTF8));
-                }
-                
-                propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
-            }
+            result = taglib_wasm::apply_delta(file, parsed, suppressed);
         }
-
-        // Fold a caller's separate TRACKTOTAL/DISCTOTAL into the number field
-        // for formats that store the pair in one atom/frame (MP4 trkn/disk,
-        // ID3v2 TRCK/TPOS). The WASI shim does the same before its write;
-        // without it TagLib stores the total in a non-standard freeform atom /
-        // TXXX frame that ordinary players do not read.
-        if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            taglib_wasm::merge_intpair_properties(propMap);
+        if (result.error.kind != taglib_wasm::DeltaError::None) {
+            outcome.ok = false;
+            outcome.code =
+                result.error.kind == taglib_wasm::DeltaError::BinaryCollision
+                    ? "BINARY_COLLISION"
+                    : "NO_WRITABLE_OWNER";
+            outcome.tag = tag_kind_name(result.error.tag);
+            outcome.key = result.error.key.toCString(true);
+            return outcome;
         }
-
-        // Snapshot the real freeform atom names off the file BEFORE the
-        // PropertyMap write mangles their casing, add the ones JS is creating,
-        // and repair afterwards (taglib-bnhl).
-        auto captured = capture_mp4_freeform_names(fileRef->file());
-        for (auto& n : mp4Names) captured.push_back(std::move(n));
-        // The map carries ID3v1's merged comment (taglib-nft5), which must not
-        // materialise as a second COMM frame (taglib-o3sl). Unlike the WASI
-        // shim there are no typed mirrors after this write, so the withdrawal
-        // can follow it directly.
-        const auto commentGuard =
-            taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
-        // A hidden numeric TCON projects GENRE as [""]; writing the map back
-        // must not clear ID3v1's genre byte (taglib-nvn5).
-        const auto genreGuard =
-            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
-        // MP4 content advisory: apply to the native rtng item and hand
-        // setProperties the effective map (taglib-an30).
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(fileRef->file(), propMap);
-        // Capture AFTER normalize: an advisory clear removes its freeform atom
-        // directly, and that removal must not be undone by the restore.
-        auto freeformItems =
-            taglib_wasm::capture_mp4_freeform_items(fileRef->file());
-        const TagLib::PropertyMap ignored = fileRef->file()->setProperties(effective);
-        taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
-        restore_mp4_freeform_names(fileRef->file(), captured);
-        taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
+        apeDirty = apeDirty || result.applied.apeDirty;
+        id3v1Dirty = id3v1Dirty || result.applied.id3v1Dirty;
+        return outcome;
     }
-    
+
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
     // The wrapper sends only the fields the caller wrote; untouched atoms
     // must never be re-encoded by a replace-style PropertyMap write.
@@ -1150,93 +1233,6 @@ public:
         }
         
         return "";
-    }
-    
-    // tag().setComment() as WASI's save performs it (taglib_write.cpp
-    // apply_propmap): the PropertyMap carries COMMENT, which is the bare COMM
-    // frame only, then the typed setComment mirror runs, and the ID3v1-merge
-    // guard runs LAST. The order is load-bearing: with no bare frame,
-    // ID3v2::Tag::setComment overwrites a described frame such as iTunNORM
-    // (id3v2tag.cpp:265), and setComment("") deletes every COMM frame, so the
-    // mirror only ever sees a non-empty value with a bare frame to land in.
-    void writeComment(const std::string& value) {
-        if (!fileRef || !fileRef->file()) return;
-        TagLib::File* file = fileRef->file();
-        TagLib::PropertyMap properties = file->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(file, properties);
-        taglib_wasm::merge_id3v1_only_properties(file, properties);
-        taglib_wasm::merge_asf_unsupported_properties(file, properties);
-        const TagLib::String text(value, TagLib::String::UTF8);
-        if (text.isEmpty()) {
-            properties.erase("COMMENT");
-        } else {
-            properties["COMMENT"] = TagLib::StringList(text);
-        }
-        auto captured = capture_mp4_freeform_names(file);
-        const auto commentGuard = taglib_wasm::capture_id3v2_comment_guard(file);
-        // writeComment re-sends the whole map, so a hidden TCON's empty GENRE
-        // would clear ID3v1's genre byte too (taglib-nvn5).
-        const auto genreGuard = taglib_wasm::capture_id3v1_genre_guard(file);
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(file, properties);
-        auto freeformItems = taglib_wasm::capture_mp4_freeform_items(file);
-        const TagLib::PropertyMap ignored = file->setProperties(effective);
-        taglib_wasm::apply_asf_properties(file, effective, ignored);
-        restore_mp4_freeform_names(file, captured);
-        taglib_wasm::restore_mp4_freeform_items(file, freeformItems, effective);
-        if (!text.isEmpty() && file->tag() &&
-            !taglib_wasm::has_xiph_comment(file)) {
-            file->tag()->setComment(text);
-        }
-        taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(file, genreGuard, effective);
-    }
-
-    void setProperty(const std::string& key, const std::string& value) {
-        if (!fileRef || !fileRef->file()) return;
-        
-        // Merge before the read-modify-write: without it this rewrites the map
-        // WITHOUT any ID3v1-only value, and setProperties then drops it
-        // (taglib-nft5). Every C++ site that round-trips the map needs this.
-        TagLib::PropertyMap properties = fileRef->file()->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
-        taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
-        taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
-        TagLib::StringList values;
-        values.append(TagLib::String(value, TagLib::String::UTF8));
-        properties[TagLib::String(key, TagLib::String::UTF8)] = values;
-
-        // Same fold as setProperties: a single TRACKTOTAL/DISCTOTAL write must
-        // land inside trkn/disk (or TRCK/TPOS), not in a separate freeform
-        // atom/frame.
-        if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            taglib_wasm::merge_intpair_properties(properties);
-        }
-
-        // See setProperties: capture before, restore after (taglib-bnhl), and
-        // withdraw the merged-comment frame the write materialises (taglib-o3sl).
-        auto captured = capture_mp4_freeform_names(fileRef->file());
-        const auto commentGuard =
-            taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
-        // A hidden numeric TCON projects GENRE as [""]; writing the map back
-        // must not clear ID3v1's genre byte (taglib-nvn5).
-        const auto genreGuard =
-            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(fileRef->file(), properties);
-        auto freeformItems =
-            taglib_wasm::capture_mp4_freeform_items(fileRef->file());
-        // ASF: untranslated keys (merged above) return as ignoredProps and
-        // must be written as real attributes, exactly like setProperties —
-        // without this, setProperty on a WMA silently drops them (review
-        // taglib-984r).
-        const TagLib::PropertyMap ignored =
-            fileRef->file()->setProperties(effective);
-        taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
-        restore_mp4_freeform_names(fileRef->file(), captured);
-        taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
     }
     
     // MP4-specific methods
@@ -2224,12 +2220,16 @@ public:
                 mpegFile->ID3v2Tag()->removeFrames(idBv);
             }
             rawMappedFrameIds.erase(id);
+            // A pending raw removal blocks a later typed delta from recreating
+            // the frame until a successful save settles it.
+            rawFrameWrites[id] = true;
             return;
         }
 
         if (ID3V1_MAPPED_FRAME_IDS.count(id)) {
             rawMappedFrameIds.insert(id);
         }
+        rawFrameWrites[id] = false;
         TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
         tag->removeFrames(idBv);
         for (int i = 0; i < length; i++) {
@@ -2259,6 +2259,13 @@ public:
 };
 
 EMSCRIPTEN_BINDINGS(taglib) {
+    // The delta outcome crosses the boundary as a plain object.
+    value_object<DeltaOutcome>("DeltaOutcome")
+        .field("ok", &DeltaOutcome::ok)
+        .field("code", &DeltaOutcome::code)
+        .field("tag", &DeltaOutcome::tag)
+        .field("key", &DeltaOutcome::key);
+
     // FileHandle class - main entry point
     class_<FileHandle>("FileHandle")
         .constructor<>()
@@ -2268,10 +2275,8 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
-        .function("setProperties", &FileHandle::setProperties)
+        .function("setDelta", &FileHandle::setDelta)
         .function("getProperty", &FileHandle::getProperty)
-        .function("setProperty", &FileHandle::setProperty)
-        .function("writeComment", &FileHandle::writeComment)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)
         .function("setMP4Item", &FileHandle::setMP4Item)

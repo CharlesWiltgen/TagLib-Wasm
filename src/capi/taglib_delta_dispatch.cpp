@@ -1,6 +1,8 @@
 #include "taglib_delta_dispatch.h"
 
 #include "taglib_ape_delta.h"
+#include "taglib_asf_properties.h"
+#include "taglib_id3_duplicate.h"
 #include "taglib_id3v2_delta.h"
 #include "taglib_info_delta.h"
 #include "taglib_read_fallbacks.h"
@@ -378,7 +380,9 @@ TagLib::PropertyMap basic_read_projection(TagLib::File *file)
 
 } // namespace
 
-DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
+DeltaError preflight_delta(
+    const TagLib::File *file, const Delta &delta,
+    const std::vector<TagLib::String> &suppressId3v2Keys)
 {
     if(delta.entries.empty())
         return DeltaError{};
@@ -389,7 +393,7 @@ DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
     }
 
     const std::vector<KeyDelta> affected = affected_deltas(
-        file, owners, physical_deltas(file, delta));
+        file, owners, physical_deltas(file, delta, suppressId3v2Keys));
     // Two-phase: walk every affected physical entry before apply_delta()
     // mutates anything, so a collision in the last tag cannot follow a write
     // to the first.
@@ -401,10 +405,12 @@ DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
     return DeltaError{};
 }
 
-ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
+ApplyResult apply_delta(
+    TagLib::File *file, const Delta &delta,
+    const std::vector<TagLib::String> &suppressId3v2Keys)
 {
     ApplyResult result;
-    result.error = preflight_delta(file, delta);
+    result.error = preflight_delta(file, delta, suppressId3v2Keys);
     if(result.error.kind != DeltaError::None || delta.entries.empty())
         return result;
 
@@ -415,7 +421,7 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
         return result;
     }
     const std::vector<KeyDelta> affected = affected_deltas(
-        file, owners, physical_deltas(file, delta));
+        file, owners, physical_deltas(file, delta, suppressId3v2Keys));
     for(const KeyDelta &entry : affected) {
         // preflight_delta() established a clean plan; an error here is a
         // dispatcher bug, but it must still surface rather than be swallowed.
@@ -431,6 +437,172 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
         else if(entry.kind == TagKind::Id3v1)
             result.applied.id3v1Dirty = true;
     }
+    return result;
+}
+
+void carry_file_pair_numbers(TagLib::File *file, Delta &delta)
+{
+    if(!file)
+        return;
+    TagLib::PropertyMap current = file->properties();
+    merge_secondary_tag_fallbacks(file, current);
+    merge_id3v1_only_properties(file, current);
+
+    auto indexOf = [&delta](const char *key) -> int {
+        for(size_t i = 0; i < delta.entries.size(); ++i) {
+            if(delta.entries[i].key.upper() == key)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    auto carry = [&delta, &current, &indexOf](const char *numberKey,
+                                             const char *totalKey) {
+        const int totalIndex = indexOf(totalKey);
+        if(totalIndex < 0)
+            return;
+        const KeyDelta &total = delta.entries[totalIndex];
+        if(total.remove || total.values.isEmpty())
+            return;
+        // The caller named the numerator (possibly as an explicit clear), so
+        // the file's old number must not re-enter the plan.
+        if(indexOf(numberKey) >= 0)
+            return;
+        const TagLib::StringList stored = current.value(numberKey);
+        if(stored.isEmpty())
+            return;
+        const TagLib::String value = stored.front();
+        const int slash = value.find("/");
+        const TagLib::String numerator =
+            slash == -1 ? value : value.substr(0, slash);
+        if(numerator.isEmpty())
+            return;
+        KeyDelta entry;
+        entry.kind = TagKind::Other;
+        entry.key = TagLib::String(numberKey);
+        entry.values = TagLib::StringList(numerator);
+        entry.remove = false;
+        delta.entries.push_back(entry);
+    };
+    carry("TRACKNUMBER", "TRACKTOTAL");
+    carry("DISCNUMBER", "DISCTOTAL");
+}
+
+void merge_intpair_delta(Delta &delta)
+{
+    auto indexOf = [&delta](const char *key) -> int {
+        for(size_t i = 0; i < delta.entries.size(); ++i) {
+            if(delta.entries[i].key.upper() == key)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    auto normalizePair = [&delta, &indexOf](const char *numberKey,
+                                            const char *totalKey) {
+        const int totalIndex = indexOf(totalKey);
+        if(totalIndex < 0)
+            return;
+        const KeyDelta total = delta.entries[totalIndex];
+        // An empty total list is a clear of the separate key, not a value:
+        // nothing folds (mirrors merge_intpair_properties).
+        if(total.remove || total.values.isEmpty())
+            return;
+        const TagLib::String totalValue = total.values.front();
+        const int numberIndex = indexOf(numberKey);
+        if(numberIndex < 0 || delta.entries[numberIndex].remove ||
+           delta.entries[numberIndex].values.isEmpty()) {
+            // No stated numerator: pair with the "0" sentinel, never a stale
+            // real numerator from the file.
+            if(numberIndex < 0) {
+                KeyDelta entry;
+                entry.kind = TagKind::Other;
+                entry.key = TagLib::String(numberKey);
+                entry.values = TagLib::StringList("0/" + totalValue);
+                entry.remove = false;
+                delta.entries.push_back(entry);
+            }
+            else {
+                delta.entries[numberIndex].remove = false;
+                delta.entries[numberIndex].values =
+                    TagLib::StringList("0/" + totalValue);
+            }
+        }
+        else {
+            const TagLib::String number =
+                delta.entries[numberIndex].values.front();
+            // A caller-supplied "n/total" is authoritative; a separate total
+            // is redundant rather than additional.
+            if(number.find("/") == -1) {
+                delta.entries[numberIndex].values =
+                    TagLib::StringList(number + "/" + totalValue);
+            }
+        }
+        delta.entries.erase(delta.entries.begin() + totalIndex);
+    };
+    normalizePair("TRACKNUMBER", "TRACKTOTAL");
+    normalizePair("DISCNUMBER", "DISCTOTAL");
+}
+
+ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
+{
+    ApplyResult result;
+    if(!file || delta.entries.empty())
+        return result;
+    TagLib::Tag *tag = file->tag();
+    if(!tag) {
+        result.error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
+                                  delta.entries.front().key);
+        return result;
+    }
+
+    // Targeted tags: validate the whole plan before mutating (the two-phase
+    // rule apply_delta() follows for union formats).
+    if(auto *id3v2 = dynamic_cast<TagLib::ID3v2::Tag *>(tag)) {
+        for(const KeyDelta &entry : delta.entries) {
+            result.error = preflight_id3v2(*id3v2, entry);
+            if(result.error.kind != DeltaError::None)
+                return result;
+        }
+        for(const KeyDelta &entry : delta.entries) {
+            result.error = apply_id3v2_delta(*id3v2, entry);
+            if(result.error.kind != DeltaError::None)
+                return result;
+            result.applied.any = true;
+        }
+        return result;
+    }
+    if(auto *xiph = dynamic_cast<TagLib::Ogg::XiphComment *>(tag)) {
+        for(const KeyDelta &entry : delta.entries) {
+            const TagLib::String key = entry.key.upper();
+            if(key.isEmpty() || !TagLib::Ogg::XiphComment::checkKey(key)) {
+                result.error = make_error(DeltaError::NoWritableOwner,
+                                          TagKind::Xiph, entry.key);
+                return result;
+            }
+        }
+        for(const KeyDelta &entry : delta.entries) {
+            result.error = apply_xiph_delta(*xiph, entry);
+            if(result.error.kind != DeltaError::None)
+                return result;
+            result.applied.any = true;
+        }
+        return result;
+    }
+
+    // A replace-style tag class whose property map IS this one tag: merge the
+    // delta into it. No multi-tag projection exists here, so entries the caller
+    // did not write are rewritten from the same tag's own state.
+    TagLib::PropertyMap properties = file->properties();
+    merge_asf_unsupported_properties(file, properties);
+    for(const KeyDelta &entry : delta.entries) {
+        const TagLib::String key = entry.key.upper();
+        if(entry.remove || entry.values.isEmpty())
+            properties.erase(key);
+        else
+            properties[key] = entry.values;
+        result.applied.any = true;
+    }
+    const TagLib::PropertyMap ignored = file->setProperties(properties);
+    apply_asf_properties(file, properties, ignored);
     return result;
 }
 

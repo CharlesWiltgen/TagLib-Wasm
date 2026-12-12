@@ -1231,9 +1231,20 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
   /** ID3v1's comment field begins 31 bytes before the end of the file. */
   async function seedDescribedComment(backend: Backend): Promise<string> {
     const path = await tempCopy("mp3");
+    // Save the basic fields first: a write is now a delta applied only to the
+    // tags that exist on disk, so it no longer fabricates an ID3v1 tag. The
+    // default save's ID3v1 <-> ID3v2 sync creates and fills that block, which
+    // is what the ID3v1-comment preservation below is about.
+    const seed = await taglibs[backend].open(path);
+    try {
+      seed.setProperties({ title: ["Song"], artist: ["Band"] });
+      seed.save();
+      await writeFile(path, seed.getFileBuffer());
+    } finally {
+      seed.dispose();
+    }
     const file = await taglibs[backend].open(path);
     try {
-      file.setProperties({ title: ["Song"], artist: ["Band"] });
       file.setId3v2Frames("COMM", [commFrame("iTunNORM", " 00000A1B")]);
       file.save();
       await writeFile(path, file.getFileBuffer());
