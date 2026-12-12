@@ -18,10 +18,17 @@
  * RIFF INFO artist is patched away from the ID3v2 artist.
  */
 
-import { beforeAll, describe, expect, it } from "vite-plus/test";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { TagLib } from "../src/taglib.ts";
+import {
+  applyTagsToFile,
+  clearTags,
+  writeTagsBatch,
+} from "../src/simple/index.ts";
+import { useSimpleBackend } from "./simple-backend.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const enc = new TextEncoder();
@@ -1414,4 +1421,143 @@ describe("save masks and duplicate control (Task 10)", () => {
       }
     });
   }
+});
+
+/**
+ * Task 11: the public entry points. `clearTags()` must state the seven basic
+ * fields as an explicit intent, not only the keys the read projection happens
+ * to surface: COMMENT is deliberately absent from the secondary-tag fallback
+ * merge, so an APEv2-only comment was invisible to the old enumeration and
+ * survived the clear. The one-shot writers send only the caller's keys, so an
+ * untouched field in a secondary tag is never fabricated from the read.
+ *
+ * A one-shot `TagInput` empty string is a literal empty value (`[""]`), not a
+ * removal; `clearTags()` therefore always clears with `[]`.
+ */
+describe("public entry points (Task 11)", () => {
+  const tempDirs: string[] = [];
+
+  // The Simple API's Node default is WASI (selectWasmType: wasi + filesystem).
+  // Pin and assert it, so this describe cannot pass vacuously on the other
+  // backend.
+  beforeAll(() => useSimpleBackend(false));
+
+  afterAll(async () => {
+    await Promise.all(
+      tempDirs.map((dir) => rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  async function tempMp3(bytes: Uint8Array): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-task11-"));
+    tempDirs.push(dir);
+    const path = join(dir, "song.mp3");
+    await writeFile(path, bytes);
+    return path;
+  }
+
+  /** Distinct payloads per physical tag, so a fabricated write is visible. */
+  function entryPointSeed(): Mp3Seed {
+    return {
+      id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+      ape: [
+        apeText("COMMENT", "ApeHiddenComment"),
+        apeItem("CUSTOM", new Uint8Array([9, 8, 7, 6]), APE_BINARY),
+      ],
+      id3v1: {
+        title: "V1Title",
+        artist: "V1Artist",
+        album: "V1Album",
+        comment: "V1Comment",
+        genre: 17,
+      },
+    };
+  }
+
+  // RED at HEAD: the old clear enumerated properties() only, and the read
+  // path cannot name the APEv2-only COMMENT (the secondary fallback merge
+  // covers TITLE/ARTIST/ALBUM/GENRE), so the hidden comment survived the save.
+  it("clearTags removes a comment only APEv2 carries", async () => {
+    const seeded = await mp3With({
+      id3v2: [textFrame("TIT2", "V2Title")],
+      ape: [apeText("COMMENT", "ApeHiddenComment")],
+    });
+
+    const probe = await taglibs.wasi.open(seeded.slice());
+    try {
+      expect(
+        probe.properties().comment,
+        "the read surface cannot see the hidden comment",
+      ).toBeUndefined();
+    } finally {
+      probe.dispose();
+    }
+
+    const cleared = await clearTags(seeded);
+    expect(hasBytes(cleared, "ApeHiddenComment")).toBe(false);
+    expect(hasBytes(cleared, "V2Title"), "the ID3v2 title is cleared").toBe(
+      false,
+    );
+
+    const reopened = await taglibs.wasi.open(cleared);
+    try {
+      expect(reopened.properties().title).toBeUndefined();
+      expect(reopened.properties().comment).toBeUndefined();
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  // Baseline at HEAD: mergeTagUpdatesInto is already a delta, so a typed write
+  // sends only the caller's key. Kept as the guard for the disk entry point.
+  it("applyTagsToFile writes only the given field", async () => {
+    const path = await tempMp3(await mp3With(entryPointSeed()));
+
+    await applyTagsToFile(path, { title: "NewTitle" });
+
+    const saved = new Uint8Array(await readFile(path));
+    expect(hasBytes(saved, "NewTitle")).toBe(true);
+    expect(hasBytes(saved, "V2Artist"), "ID3v2 artist untouched").toBe(true);
+    expect(
+      hasBytes(saved, "ApeHiddenComment"),
+      "APEv2-only comment untouched",
+    ).toBe(true);
+    expect(hasBytes(saved, "CUSTOM"), "APE binary item untouched").toBe(true);
+    expect(id3v1AtEnd(saved)).toStrictEqual({
+      title: "NewTitle",
+      artist: "V1Artist",
+      album: "V1Album",
+      comment: "V1Comment",
+      genre: 17,
+    });
+  });
+
+  // Baseline at HEAD for the typed channel (same delta fold); the raw channel
+  // carries the clearing contract as `[]` and reaches every owning tag.
+  it("writeTagsBatch writes only the given fields", async () => {
+    const typedPath = await tempMp3(await mp3With(entryPointSeed()));
+    const rawPath = await tempMp3(await mp3With(entryPointSeed()));
+
+    const result = await writeTagsBatch([
+      { path: typedPath, tags: { title: "BatchTitle" } },
+      { path: rawPath, properties: { COMMENT: [] } },
+    ]);
+    expect(result.items.map((item) => item.status)).toStrictEqual(["ok", "ok"]);
+
+    const typedSaved = new Uint8Array(await readFile(typedPath));
+    expect(hasBytes(typedSaved, "BatchTitle")).toBe(true);
+    expect(hasBytes(typedSaved, "V2Artist"), "ID3v2 artist untouched").toBe(
+      true,
+    );
+    expect(hasBytes(typedSaved, "ApeHiddenComment")).toBe(true);
+    expect(hasBytes(typedSaved, "CUSTOM")).toBe(true);
+
+    const rawSaved = new Uint8Array(await readFile(rawPath));
+    expect(
+      hasBytes(rawSaved, "ApeHiddenComment"),
+      "the raw [] clear reaches APEv2",
+    ).toBe(false);
+    expect(hasBytes(rawSaved, "V2Artist"), "unrelated ID3v2 frame").toBe(true);
+    expect(hasBytes(rawSaved, "CUSTOM"), "APE binary item").toBe(true);
+  });
 });

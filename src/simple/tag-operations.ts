@@ -158,6 +158,10 @@ export async function readFormat(
  * The input is read, never written: a path is only where the bytes come from,
  * so the file on disk is left untouched.
  *
+ * Clearing is expressed as an empty value list (`[]`). On the one-shot
+ * `TagInput` surface an empty string is a literal empty value, not a removal;
+ * this function therefore never uses `[""]` to clear.
+ *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Modified audio file contents with all tags and pictures cleared
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
@@ -170,7 +174,21 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     // both backends, whose setProperties merges (taglib-nc5). properties()
     // already excludes audio/derived props, structured fields, and lyrics, so
     // only user-set text metadata is touched.
-    const cleared: PropertyMap = {};
+    //
+    // The seven basic fields are always part of the intent, not only the keys
+    // properties() surfaces: the read projection cannot name a value that lives
+    // only in a secondary tag — its COMMENT is deliberately not merged from
+    // the secondary tags (taglib-o3sl) — so an enumeration alone would leave
+    // such a value behind and the clear would not clear it.
+    const cleared: PropertyMap = {
+      title: [],
+      artist: [],
+      album: [],
+      comment: [],
+      genre: [],
+      date: [],
+      trackNumber: [],
+    };
     for (const key of Object.keys(audioFile.properties())) cleared[key] = [];
     audioFile.setProperties(cleared);
 
