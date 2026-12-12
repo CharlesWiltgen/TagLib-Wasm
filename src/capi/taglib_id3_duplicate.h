@@ -47,10 +47,78 @@
 #include <mpegfile.h>
 #include <xiphcomment.h>
 #include <tag.h>
+#include <tbytevector.h>
+#include <tfilestream.h>
+#include <tiostream.h>
 #include <tpropertymap.h>
 #include <tstring.h>
 
+#include <cstring>
+#include <string>
+#include <vector>
+
 namespace taglib_wasm {
+
+/*!
+ * The comment + track region of a trailing ID3v1 block (file offsets 97..126).
+ *
+ * ID3v1::Tag::render() always writes 28 comment bytes + a NUL + the track byte
+ * (id3v1tag.cpp:100-114), so saving a valid ID3v1.0 tag -- a 30-byte comment
+ * with no v1.1 marker -- truncates its last two bytes even on a save that
+ * never touched COMMENT or TRACKNUMBER. The save paths capture this region
+ * before the save and restore it afterwards unless the delta touched those
+ * fields. For a v1.1 block the round trip is lossless, so the restore is an
+ * identity (and also freezes a comment the save did not touch).
+ */
+struct Id3v1CommentRegion {
+    bool present = false;
+    TagLib::ByteVector bytes;  // exactly 30 bytes (offsets 97..126)
+};
+
+/*! Capture the region from a 128-byte block; absent when it is not ID3v1. */
+inline Id3v1CommentRegion id3v1_comment_region(
+    const TagLib::ByteVector& block) {
+    Id3v1CommentRegion region;
+    if (block.size() != 128 || !block.startsWith(TagLib::ByteVector("TAG")))
+        return region;
+    region.present = true;
+    region.bytes = block.mid(97, 30);
+    return region;
+}
+
+/*! Capture the trailing ID3v1 block through \a stream (read or write mode). */
+inline Id3v1CommentRegion capture_id3v1_comment_region(
+    TagLib::IOStream& stream) {
+    if (stream.length() < 128) return Id3v1CommentRegion();
+    stream.seek(-128, TagLib::IOStream::End);
+    return id3v1_comment_region(stream.readBlock(128));
+}
+
+/*!
+ * Restore the captured bytes when the stream still ends with an ID3v1 block.
+ * A stripped tag (id3v1: "remove") is never recreated.
+ */
+inline bool restore_id3v1_comment_region(
+    TagLib::IOStream& stream, const Id3v1CommentRegion& region) {
+    if (!region.present || stream.length() < 128) return false;
+    stream.seek(-128, TagLib::IOStream::End);
+    TagLib::ByteVector block = stream.readBlock(128);
+    if (block.size() != 128 || !block.startsWith(TagLib::ByteVector("TAG")))
+        return false;
+    std::memcpy(block.data() + 97, region.bytes.data(), 30);
+    stream.seek(-128, TagLib::IOStream::End);
+    stream.writeBlock(block);
+    return true;
+}
+
+/*! True when \a frameId is in the caller's v1 -> v2 fill suppression list. */
+inline bool id3v2_fill_suppressed(const std::vector<std::string>& ids,
+                                  const char* frameId) {
+    for (const std::string& candidate : ids) {
+        if (candidate == frameId) return true;
+    }
+    return false;
+}
 
 /*! True when \a props carries at least one non-empty value for \a key. */
 inline bool property_has_value(const TagLib::PropertyMap& props,
@@ -159,11 +227,22 @@ inline bool id3_duplicate_would_destroy(TagLib::File* file) {
  * Run the Duplicate pass by hand, skipping only the guards that would delete a
  * hidden value. Mirrors mpegfile.cpp:216-226 and tag.cpp:175-190; the caller
  * must then save with DoNotDuplicate so TagLib does not redo it destructively.
+ *
+ * \a suppressedFillIds names ID3v2 frame IDs whose v1 -> v2 half is skipped: a
+ * pending raw removal must not be recreated from ID3v1, and a field the
+ * caller's delta touched must not be filled over (an explicit delta or clear
+ * is authoritative even when the value reads empty). The v2 -> v1 half still
+ * runs for them, so ID3v1 sync is preserved.
  */
-inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg) {
+inline void duplicate_id3_tags_losslessly(
+    TagLib::MPEG::File* mpeg,
+    const std::vector<std::string>& suppressedFillIds = {}) {
     if (!mpeg) return;
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(true);
     if (!v2) return;
+    auto suppressed = [&suppressedFillIds](const char* frameId) {
+        return id3v2_fill_suppressed(suppressedFillIds, frameId);
+    };
 
     // ID3v1 -> ID3v2, the destructive half. Every string field keeps
     // Tag::duplicate's exact "only if the target is empty" semantics.
@@ -178,32 +257,34 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg) {
         auto apeHas = [&apeProps](const char* key) {
             return property_has_value(apeProps, key);
         };
-        if (v2->title().isEmpty() && !apeHas("TITLE")) v2->setTitle(v1->title());
-        if (v2->artist().isEmpty() && !apeHas("ARTIST")) {
+        if (v2->title().isEmpty() && !apeHas("TITLE") && !suppressed("TIT2"))
+            v2->setTitle(v1->title());
+        if (v2->artist().isEmpty() && !apeHas("ARTIST") && !suppressed("TPE1")) {
             v2->setArtist(v1->artist());
         }
-        if (v2->album().isEmpty() && !apeHas("ALBUM")) v2->setAlbum(v1->album());
+        if (v2->album().isEmpty() && !apeHas("ALBUM") && !suppressed("TALB"))
+            v2->setAlbum(v1->album());
         // setComment("") deletes EVERY COMM frame, described ones included
         // (id3v2tag.cpp:250-256), and comment() reads empty whenever the bare
         // frame is empty, so copying an empty ID3v1 comment would destroy
         // iTunNORM/iTunSMPB on a save that changed nothing.
         if (v2->comment().isEmpty() && !v1->comment().isEmpty() &&
-            !apeHas("COMMENT")) {
+            !apeHas("COMMENT") && !suppressed("COMM")) {
             v2->setComment(v1->comment());
         }
         if (v2->genre().isEmpty() && !id3v2_genre_is_hidden(v2) &&
-            !apeHas("GENRE")) {
+            !apeHas("GENRE") && !suppressed("TCON")) {
             v2->setGenre(v1->genre());
         }
         // The two guards that carry the defect. "Reads 0" is kept as the
         // trigger so a genuinely absent frame is still filled in from ID3v1 —
         // only a frame that EXISTS and merely narrows to 0 is now left alone.
         if (v2->year() == 0 && !id3v2_year_is_hidden(v2) &&
-            !apeHas("DATE")) {
+            !apeHas("DATE") && !suppressed("TDRC")) {
             v2->setYear(v1->year());
         }
         if (v2->track() == 0 && !id3v2_track_is_hidden(v2) &&
-            !apeHas("TRACKNUMBER")) {
+            !apeHas("TRACKNUMBER") && !suppressed("TRCK")) {
             v2->setTrack(v1->track());
         }
     }

@@ -66,6 +66,25 @@ function id3v1(
   };
 }
 
+/** The fixture plus a distinct ID3v1 block (the fixture itself has none). */
+function withId3v1(source: Uint8Array): {
+  seed: Uint8Array;
+  block: Uint8Array;
+} {
+  const text = new TextEncoder();
+  const block = new Uint8Array(128);
+  block.set(text.encode("TAG"), 0);
+  block.set(text.encode("V1Title"), 3);
+  block.set(text.encode("V1Artist"), 33);
+  block.set(text.encode("V1Album"), 63);
+  block.set(text.encode("V1Comment"), 97);
+  block[127] = 17;
+  const seed = new Uint8Array(source.length + block.length);
+  seed.set(source);
+  seed.set(block, source.length);
+  return { seed, block };
+}
+
 interface Step {
   title: string;
   year?: number;
@@ -133,6 +152,24 @@ describe("MP3 save options (taglib-oxav)", () => {
       ]);
       expect(id3v1(buf)?.title).toStrictEqual("First Title");
       expect(await readTitle(backend, buf)).toStrictEqual("Second Title");
+    });
+
+    // Baseline at the base commit: the keep mask already excluded ID3v1. It
+    // pins that a delta write plus "keep" leaves the whole trailing block
+    // byte-for-byte alone, distinct fields included.
+    it(`keeps a distinct ID3v1 block byte-identical under keep [${backend}]`, async () => {
+      const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+      const { seed, block } = withId3v1(source);
+      const file = await taglibs[backend].open(seed);
+      try {
+        file.tag().setTitle("Second Title");
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        const buf = file.getFileBuffer();
+        expect(file.tag().title).toStrictEqual("Second Title");
+        expect(buf.subarray(buf.length - 128)).toStrictEqual(block);
+      } finally {
+        file.dispose();
+      }
     });
 
     it(`updates ID3v1 on an explicit write [${backend}]`, async () => {

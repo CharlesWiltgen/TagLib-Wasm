@@ -114,12 +114,18 @@ function apev2Tag(items: Uint8Array[]): Uint8Array {
   return cat(...items, footer);
 }
 
-/** ID3v1.1 block; `comment` occupies the 28 bytes before the track byte. */
+/**
+ * ID3v1 block; `comment` occupies the 28 bytes before the track byte (v1.1).
+ * `comment30` fills the whole 30-byte field and leaves no v1.1 marker (v1.0):
+ * TagLib's renderer truncates it to 28 bytes + NUL + track unless the save
+ * path restores it (Task 10).
+ */
 function id3v1Tag(fields: {
   title?: string;
   artist?: string;
   album?: string;
   comment?: string;
+  comment30?: string;
   genre?: number;
 }): Uint8Array {
   const tag = new Uint8Array(128);
@@ -132,6 +138,7 @@ function id3v1Tag(fields: {
   put(33, 30, fields.artist);
   put(63, 30, fields.album);
   put(97, 28, fields.comment);
+  put(97, 30, fields.comment30);
   tag[127] = fields.genre ?? 255;
   return tag;
 }
@@ -182,6 +189,15 @@ async function mp3With(seed: Mp3Seed): Promise<Uint8Array> {
 async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
   const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
   return cat(id3v2Tag(frames), flac);
+}
+
+/** The shipped FLAC plus a hand-rendered ID3v1.0 block after the stream. */
+async function flacWithId3v10(
+  title: string,
+  comment30: string,
+): Promise<Uint8Array> {
+  const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+  return cat(flac, id3v1Tag({ title, comment30 }));
 }
 
 /** The same, with the Vorbis-comment block removed (no on-disk Xiph block). */
@@ -1123,6 +1139,278 @@ describe("public cutover: saved bytes", () => {
         expect(reopened.properties().artist).toStrictEqual(["Original Artist"]);
       } finally {
         reopened.dispose();
+      }
+    });
+  }
+});
+
+/**
+ * Task 10: the save masks consume the mutation-time dirty bits, and the
+ * default Duplicate pass may fill missing fields but must not overwrite an
+ * explicit delta or recreate a raw-removed frame. ID3v1's v1.1 renderer
+ * truncates a valid 30-byte v1.0 comment on every save that renders the tag;
+ * the save paths restore that region unless the delta touched COMMENT or
+ * TRACKNUMBER.
+ */
+describe("save masks and duplicate control (Task 10)", () => {
+  const COMMENT30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+
+  function trailingId3v1Block(bytes: Uint8Array): Uint8Array | undefined {
+    if (bytes.length < 128) return undefined;
+    const block = bytes.subarray(bytes.length - 128);
+    return dec.decode(block.subarray(0, 3)) === "TAG" ? block : undefined;
+  }
+
+  for (const backend of BACKENDS) {
+    // RED at the base commit: the keep mask was ID3v2-only, so the APEv2
+    // mutation applied by the delta never reached the file.
+    it(`[${backend}] an APEv2-only artist clear is saved under id3v1 keep`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TIT2", "V2Title")],
+          ape: [apeText("ARTIST", "ApeArtist"), apeText("TITLE", "ApeTitle")],
+          id3v1: { title: "V1Title", artist: "V1Artist" },
+        }),
+      );
+      try {
+        file.setProperty("artist", "");
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        expect(hasBytes(saved, "ApeArtist"), "APE ARTIST removed").toBe(false);
+        expect(hasBytes(saved, "ApeTitle"), "untouched APE item").toBe(true);
+        // "keep" never rewrites ID3v1, even though the delta cleared it.
+        expect(id3v1AtEnd(saved)).toStrictEqual({
+          title: "V1Title",
+          artist: "V1Artist",
+          album: "",
+          comment: "",
+          genre: 255,
+        });
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] an APEv2-only artist clear is saved under id3v1 remove`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TIT2", "V2Title")],
+          ape: [apeText("ARTIST", "ApeArtist"), apeText("TITLE", "ApeTitle")],
+          id3v1: { title: "V1Title", artist: "V1Artist" },
+        }),
+      );
+      try {
+        file.setProperty("artist", "");
+        expect(file.save({ id3v1: "remove" })).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        expect(hasBytes(saved, "ApeArtist")).toBe(false);
+        expect(hasBytes(saved, "ApeTitle")).toBe(true);
+        expect(id3v1AtEnd(saved), "ID3v1 stripped").toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit: the written APE value was never saved, so the
+    // APE item kept its old bytes.
+    for (const mode of ["keep", "remove"] as const) {
+      it(`[${backend}] an APEv2-only artist write is saved under id3v1 ${mode}`, async () => {
+        const file = await taglibs[backend].open(
+          await mp3With({
+            id3v2: [textFrame("TIT2", "V2Title")],
+            ape: [apeText("ARTIST", "ApeArtist")],
+            id3v1: { title: "V1Title", artist: "V1Artist" },
+          }),
+        );
+        try {
+          file.setProperty("artist", "NewArtist");
+          expect(file.save({ id3v1: mode })).toStrictEqual(true);
+          const saved = file.getFileBuffer();
+
+          expect(hasBytes(saved, "ARTIST\0NewArtist")).toBe(true);
+          expect(hasBytes(saved, "ApeArtist")).toBe(false);
+          const v1 = id3v1AtEnd(saved);
+          if (mode === "keep") {
+            expect(v1?.artist, "keep leaves ID3v1 alone").toStrictEqual(
+              "V1Artist",
+            );
+          } else {
+            expect(v1, "remove strips ID3v1").toBeUndefined();
+          }
+        } finally {
+          file.dispose();
+        }
+      });
+    }
+
+    // RED at the base commit: the emptied APE tag stayed on disk because the
+    // mutation never reached the save mask.
+    it(`[${backend}] removing the last APE item strips the tag`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TIT2", "V2Title")],
+          ape: [apeText("TITLE", "ApeTitle")],
+          id3v1: { title: "V1Title" },
+        }),
+      );
+      try {
+        file.setProperty("title", "");
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        expect(hasBytes(saved, "APETAGEX"), "empty APE tag removed").toBe(
+          false,
+        );
+        expect(hasBytes(saved, "ApeTitle")).toBe(false);
+        expect(id3v1AtEnd(saved)?.title, "ID3v1 kept").toStrictEqual("V1Title");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // Baseline: with no delta the historical masks (AllTags + Duplicate) run.
+    it(`[${backend}] a no-intent save keeps all three MPEG tags`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(file.getId3v2Frames("TIT2")).toHaveLength(1);
+        expect(hasBytes(saved, "ApeArtist")).toBe(true);
+        expect(id3v1AtEnd(saved)).toBeDefined();
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit: the v1 -> v2 Duplicate fill recreated TIT2 from
+    // the ID3v1 title. The v2 -> v1 half must still fill ID3v1's empty artist,
+    // so the fix cannot simply skip the whole pass.
+    it(`[${backend}] a raw TIT2 removal survives the default save with ID3v1 sync`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+          id3v1: { title: "V1Title" },
+        }),
+      );
+      let saved: Uint8Array;
+      try {
+        file.removeId3v2Frames("TIT2");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames("TIT2"),
+          "the raw removal is not recreated",
+        ).toStrictEqual([]);
+        expect(id3v1AtEnd(saved)).toStrictEqual({
+          title: "V1Title",
+          artist: "V2Artist",
+          album: "",
+          comment: "",
+          genre: 255,
+        });
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Baseline: an explicit clear reaches the ID3v1 owner too, so the fill has
+    // no source to resurrect. Guards "never overwrite an explicit delta".
+    it(`[${backend}] an explicit title clear is not refilled from ID3v1`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TIT2", "V2Title")],
+          id3v1: { title: "V1Title" },
+        }),
+      );
+      try {
+        file.setProperty("title", "");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(file.getId3v2Frames("TIT2")).toStrictEqual([]);
+        // The delta cleared ID3v1's only field too, and an empty ID3v1 tag is
+        // removed rather than refilled from ID3v2.
+        expect(
+          id3v1AtEnd(saved),
+          "the emptied ID3v1 tag is removed",
+        ).toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit: ID3v1::Tag::render() always writes 28 comment
+    // bytes + NUL + track, truncating the 30-byte v1.0 comment. The ID3v1
+    // title already equals the written title, so the whole trailing block
+    // must be byte-identical.
+    it(`[${backend}] an untouched 30-byte ID3v1.0 comment survives an MPEG title save`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle")],
+        id3v1: { title: "NewTitle", comment30: COMMENT30 },
+      });
+      const before = trailingId3v1Block(seed);
+      expect(
+        before?.[125],
+        "seed is v1.0 (no zero at the 29th comment byte)",
+      ).not.toStrictEqual(0);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("title", "NewTitle");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(file.tag().title, "the save is dirty").toStrictEqual("NewTitle");
+        expect(trailingId3v1Block(saved)).toStrictEqual(before);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // The bounded exception: when TRACKNUMBER IS in the delta, the v1.1
+    // renderer owns the comment tail (28 comment bytes + NUL + track), so the
+    // last two bytes of a v1.0 comment may change. This is the only case.
+    it(`[${backend}] a track write renders ID3v1.1 over a v1.0 comment`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "V2Title")],
+        id3v1: { title: "V1Title", comment30: COMMENT30 },
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("trackNumber", "5");
+        expect(file.save()).toStrictEqual(true);
+        const block = trailingId3v1Block(file.getFileBuffer());
+        expect(block?.slice(97, 125)).toStrictEqual(
+          enc.encode(COMMENT30.slice(0, 28)),
+        );
+        expect(block?.[125], "v1.1 marker").toStrictEqual(0);
+        expect(block?.[126], "track byte").toStrictEqual(5);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // FLAC renders an existing ID3v1 block unconditionally
+    // (flacfile.cpp:410-423), so the same truncation happens there.
+    it(`[${backend}] an untouched 30-byte ID3v1.0 comment survives a FLAC title save`, async () => {
+      const seed = await flacWithId3v10("V10Title", COMMENT30);
+      const before = trailingId3v1Block(seed);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("title", "V10Title");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(
+          hasBytes(saved, "TITLE=V10Title"),
+          "the Xiph title was written",
+        ).toBe(true);
+        expect(trailingId3v1Block(saved)).toStrictEqual(before);
+      } finally {
+        file.dispose();
       }
     });
   }

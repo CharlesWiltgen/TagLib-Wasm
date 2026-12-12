@@ -6,6 +6,9 @@
 
 #ifdef __cplusplus
 
+#include <string>
+#include <vector>
+
 namespace TagLib { class File; }
 
 // Serialize raw ID3v2 frames to msgpack array [{id, data, flags}].
@@ -19,14 +22,17 @@ tl_error_code read_id3v2_frames_to_msgpack(
 // ({id: [bin, ...]}): per-ID replace with synthesized UnknownFrames.
 // out_needs_no_duplicate (may be NULL): set to true if any NON-EMPTY body
 // list was applied to an ID3v1-mapped frame ID (see ID3V1_MAPPED_FRAME_IDS
-// in this file and its twin in build/taglib_embind.cpp) — removals/empty
-// lists do NOT set it, since after removeFrames no raw frame is at risk and
-// normal ID3v1/ID3v2 duplication is desired. The caller must skip the
-// default Duplicate save mode when this comes back true (see
+// in this file and its twin in build/taglib_embind.cpp). The caller must skip
+// the default Duplicate save mode when this comes back true (see
 // taglib_write.cpp write_to_path/write_to_buffer).
+// out_touched_mapped_ids (may be NULL): receives every ID3v1-mapped frame ID
+// this save touched, REMOVALS INCLUDED. The caller suppresses the Duplicate
+// pass's v1 -> v2 fill for those IDs, so a raw-removed frame is not recreated
+// from ID3v1 while the v2 -> v1 sync still runs (write-intent Task 10).
 tl_error_code apply_id3v2_frames_from_msgpack(
     TagLib::File* file, const uint8_t* data, size_t len,
-    bool* out_needs_no_duplicate = nullptr);
+    bool* out_needs_no_duplicate = nullptr,
+    std::vector<std::string>* out_touched_mapped_ids = nullptr);
 
 #endif
 

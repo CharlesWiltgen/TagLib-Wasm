@@ -70,6 +70,7 @@
 #include <iterator>
 #include <memory>
 #include <numeric>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -949,9 +950,10 @@ static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
 }
 
 /*!
- * Save `file`, keeping MPEG's ID3v1<->ID3v2 sync from destroying tag data.
+ * Save an MPEG file whose tag IDs were selected by the caller, choosing the
+ * Duplicate mode from the pending write state.
  *
- * Two distinct cases need the DoNotDuplicate save mode, and they are NOT
+ * Three distinct cases need the DoNotDuplicate save mode, and they are NOT
  * interchangeable:
  *
  *  - taglib-b67 (`raw_frames_written`): a raw write to an ID3v1-mapped frame ID
@@ -962,9 +964,40 @@ static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
  *    deleted by TagLib's pass, so we run an equivalent pass ourselves first and
  *    then suppress TagLib's. Skipping it outright would be wrong here — the sync
  *    still has a job in both directions.
+ *  - write-intent Task 10: `suppressed_fills` names fields an explicit delta
+ *    touched and ID3v2 frame IDs a raw write/removal touched. TagLib's pass
+ *    fills an empty target from ID3v1, which would recreate a raw-removed frame
+ *    or overwrite a delta-written empty value; the lossless variant skips only
+ *    those v1 -> v2 fills and keeps the v2 -> v1 sync.
  */
-static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written,
-                                const Id3SaveOptions& opts) {
+static bool save_mpeg_with_duplicate_control(
+    TagLib::MPEG::File* mpeg, TagLib::ID3v2::Version version,
+    bool raw_frames_written, const std::vector<std::string>& suppressed_fills) {
+    using MPEG = TagLib::MPEG::File;
+    if (raw_frames_written) {
+        return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
+                          TagLib::File::DoNotDuplicate);
+    }
+    if (!suppressed_fills.empty() ||
+        taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+        taglib_wasm::duplicate_id3_tags_losslessly(mpeg, suppressed_fills);
+        return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
+                          TagLib::File::DoNotDuplicate);
+    }
+    return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
+                      TagLib::File::Duplicate);
+}
+
+/*!
+ * Save `file`, keeping MPEG's ID3v1<->ID3v2 sync from destroying tag data.
+ *
+ * For keep/remove the mask is ID3v2 plus APE when the delta mutated the APE
+ * tag: without the APE bit the in-memory mutation would be silently discarded.
+ * "keep" still leaves ID3v1 alone and "remove" strips it explicitly.
+ */
+static bool save_preserving_id3(
+    TagLib::File* file, bool raw_frames_written, const Id3SaveOptions& opts,
+    bool ape_dirty, const std::vector<std::string>& suppressed_fills) {
     // ASF multi-value attributes are rotated by TagLib's render+parse
     // (ECDO/MLO split); right-rotate before render, restore after save
     // (taglib-ilrg). Inert for every other format.
@@ -972,47 +1005,78 @@ static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written,
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return file->save();  // save options are MP3-only
 
+    const int masked_tags = TagLib::MPEG::File::ID3v2 |
+                            (ape_dirty ? TagLib::MPEG::File::APE : 0);
     if (opts.explicit_any()) {
         const auto version = opts.version == 3 ? TagLib::ID3v2::v3
                                                : TagLib::ID3v2::v4;
         switch (opts.id3v1_mode) {
-            case 2:  // remove: strip ID3v1, then write ID3v2 only
+            case 2:  // remove: strip ID3v1, then write ID3v2 (+disk-dirty APE)
                 mpeg->strip(TagLib::MPEG::File::ID3v1);
-                return mpeg->save(TagLib::MPEG::File::ID3v2,
-                                  TagLib::File::StripNone, version,
-                                  TagLib::File::DoNotDuplicate);
-            case 1:  // keep: write ID3v2 only, leaving ID3v1/APE untouched
-                return mpeg->save(TagLib::MPEG::File::ID3v2,
-                                  TagLib::File::StripNone, version,
-                                  TagLib::File::DoNotDuplicate);
+                return mpeg->save(masked_tags, TagLib::File::StripNone,
+                                  version, TagLib::File::DoNotDuplicate);
+            case 1:  // keep: write ID3v2 (+disk-dirty APE), leave ID3v1 alone
+                return mpeg->save(masked_tags, TagLib::File::StripNone,
+                                  version, TagLib::File::DoNotDuplicate);
             case 0:
             default:  // write: sync ID3v1 from ID3v2 (default behavior)
-                if (raw_frames_written) {
-                    return mpeg->save(TagLib::MPEG::File::AllTags,
-                                      TagLib::File::StripOthers, version,
-                                      TagLib::File::DoNotDuplicate);
-                }
-                if (taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-                    taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
-                    return mpeg->save(TagLib::MPEG::File::AllTags,
-                                      TagLib::File::StripOthers, version,
-                                      TagLib::File::DoNotDuplicate);
-                }
-                return mpeg->save(TagLib::MPEG::File::AllTags,
-                                  TagLib::File::StripOthers, version,
-                                  TagLib::File::Duplicate);
+                return save_mpeg_with_duplicate_control(
+                    mpeg, version, raw_frames_written, suppressed_fills);
         }
     }
 
-    bool skip_taglib_duplicate = raw_frames_written;
-    if (!skip_taglib_duplicate && taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-        taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
-        skip_taglib_duplicate = true;
-    }
-    if (!skip_taglib_duplicate) return file->save();
+    // No explicit options: the historical AllTags save, with the Duplicate
+    // pass replaced or kept as the pending state requires.
+    return save_mpeg_with_duplicate_control(
+        mpeg, TagLib::ID3v2::v4, raw_frames_written, suppressed_fills);
+}
 
-    return mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripOthers,
-                      TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate);
+/*! The ID3v2 frame ID that backs a basic PropertyMap key, if any. */
+static const char* basic_key_frame_id(const TagLib::String& upper_key) {
+    static constexpr const char* kMapped[][2] = {
+        {"TITLE", "TIT2"},  {"ARTIST", "TPE1"}, {"ALBUM", "TALB"},
+        {"COMMENT", "COMM"}, {"GENRE", "TCON"}, {"DATE", "TDRC"},
+        {"TRACKNUMBER", "TRCK"},
+    };
+    for (const auto& [key, id] : kMapped) {
+        if (upper_key == key) return id;
+    }
+    return nullptr;
+}
+
+/*!
+ * ID3v2 frame IDs whose v1 -> v2 Duplicate fill must not run: every basic key
+ * the delta touched (an explicit write or clear is authoritative even when the
+ * value reads empty) and every raw frame ID the save touched (a pending raw
+ * removal must not be recreated from ID3v1).
+ */
+static std::vector<std::string> suppressed_id3v2_fills(
+    const taglib_wasm::Delta& delta,
+    const std::vector<std::string>& raw_touched_ids) {
+    std::set<std::string> ids(raw_touched_ids.begin(), raw_touched_ids.end());
+    for (const auto& entry : delta.entries) {
+        if (const char* id = basic_key_frame_id(entry.key.upper()))
+            ids.insert(id);
+    }
+    return {ids.begin(), ids.end()};
+}
+
+/*! Whether the delta/raw writes touched ID3v1's comment or track bytes. */
+static bool id3v1_comment_region_touched(
+    const taglib_wasm::Delta& delta,
+    const std::vector<std::string>& raw_touched_ids) {
+    auto isCommentOrTrack = [](const char* id) {
+        return std::strcmp(id, "COMM") == 0 || std::strcmp(id, "TRCK") == 0;
+    };
+    for (const auto& entry : delta.entries) {
+        if (const char* id = basic_key_frame_id(entry.key.upper());
+            id && isCommentOrTrack(id))
+            return true;
+    }
+    for (const std::string& id : raw_touched_ids) {
+        if (id == "COMM" || id == "TRCK") return true;
+    }
+    return false;
 }
 
 /*!
@@ -1027,11 +1091,15 @@ static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written,
  * Embind boundary uses. A property key without `_delta` is the retired
  * full-snapshot wire; it is rejected rather than replayed, because silently
  * dropping it would report a successful save that wrote nothing.
+ *
+ * `ape_dirty` accumulates the dispatcher's APE mutations for the save mask
+ * (Task 10): an APE write applied to the in-memory tag only reaches the file
+ * when the MPEG save mask includes APE.
  */
 static tl_error_code apply_tag_channels(
     TagLib::File* file, const TagLib::PropertyMap& propMap,
     taglib_wasm::Delta& delta, const uint8_t* tags_msgpack,
-    size_t tags_msgpack_len) {
+    size_t tags_msgpack_len, bool& ape_dirty) {
     // Foreign-mean atom deletions queued by removeMP4Item: the PropertyMap
     // cannot express them, so delete them here (taglib-65nm).
     apply_mp4_item_removals(
@@ -1068,6 +1136,7 @@ static tl_error_code apply_tag_channels(
         }
         result = taglib_wasm::apply_delta(file, delta);
     }
+    ape_dirty = ape_dirty || result.applied.apeDirty;
     return result.error.kind == taglib_wasm::DeltaError::None
                ? TL_SUCCESS
                : TL_ERROR_INVALID_INPUT;
@@ -1094,6 +1163,18 @@ static tl_error_code write_to_path(const char* path,
 
         taglib_wasm::FlacNoXiphState flac_state;
         bool reconcile_flac = false;
+        // ID3v1.0 comment preservation (Task 10): the v1.1 renderer truncates
+        // a valid 30-byte comment on every save that renders the tag. Capture
+        // the untouched region before any mutation.
+        taglib_wasm::Id3v1CommentRegion id3v1_region;
+        {
+            TagLib::FileStream original(path, true);
+            if (original.isOpen()) {
+                id3v1_region =
+                    taglib_wasm::capture_id3v1_comment_region(original);
+            }
+        }
+        bool id3v1_region_touched = true;
         {
             TagLib::FileRef ref(path);
             if (ref.isNull() || !ref.tag()) return TL_ERROR_IO_WRITE;
@@ -1111,9 +1192,11 @@ static tl_error_code write_to_path(const char* path,
                 flac_state = taglib_wasm::record_flac_no_xiph(flac, delta);
             }
 
+            bool ape_dirty = false;
             if (const tl_error_code rc =
                     apply_tag_channels(ref.file(), propMap, delta,
-                                       tags_msgpack, tags_msgpack_len);
+                                       tags_msgpack, tags_msgpack_len,
+                                       ape_dirty);
                 rc != TL_SUCCESS) {
                 return rc;
             }
@@ -1130,9 +1213,17 @@ static tl_error_code write_to_path(const char* path,
             // raw write always wins over a same-save typed write to the same
             // ID (see I3 spec note).
             bool needs_no_duplicate = false;
+            std::vector<std::string> raw_touched_ids;
             apply_id3v2_frames_from_msgpack(ref.file(), tags_msgpack,
                                              tags_msgpack_len,
-                                             &needs_no_duplicate);
+                                             &needs_no_duplicate,
+                                             &raw_touched_ids);
+            // The duplicate fill must not recreate a raw-removed frame or
+            // overwrite a field the delta touched (Task 10).
+            const std::vector<std::string> suppressed_fills =
+                suppressed_id3v2_fills(delta, raw_touched_ids);
+            id3v1_region_touched =
+                id3v1_comment_region_touched(delta, raw_touched_ids);
 
             // ADR-010 decision 4: the atom-edit log is the LAST mutation, after
             // the property map, the freeform name restore and every structured
@@ -1144,7 +1235,8 @@ static tl_error_code write_to_path(const char* path,
             if (const Id3SaveOptions id3_options =
                     read_id3_save_options(tags_msgpack, tags_msgpack_len);
                 !save_preserving_id3(ref.file(), needs_no_duplicate,
-                                     id3_options)) {
+                                     id3_options, ape_dirty,
+                                     suppressed_fills)) {
                 return TL_ERROR_IO_WRITE;
             }
         }
@@ -1156,6 +1248,13 @@ static tl_error_code write_to_path(const char* path,
             if (!flac.isValid() ||
                 !taglib_wasm::reconcile_flac_no_xiph(&flac, flac_state)) {
                 return TL_ERROR_IO_WRITE;
+            }
+        }
+        if (!id3v1_region_touched) {
+            TagLib::FileStream saved(path, false);
+            if (saved.isOpen()) {
+                taglib_wasm::restore_id3v1_comment_region(saved,
+                                                          id3v1_region);
             }
         }
         return TL_SUCCESS;
@@ -1184,6 +1283,12 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
 
         taglib_wasm::VectorStream stream(
             std::span<const char>(reinterpret_cast<const char*>(buf), len));
+        // ID3v1.0 comment preservation (Task 10): capture the untouched region
+        // before the save renders the tag. The capture seeks to EOF, so rewind
+        // before the format constructor parses from the current position.
+        const taglib_wasm::Id3v1CommentRegion id3v1_region =
+            taglib_wasm::capture_id3v1_comment_region(stream);
+        stream.seek(0, TagLib::IOStream::Beginning);
 
         tl_format format = tl_detect_format(buf, len);
         std::unique_ptr<TagLib::File> file(create_file_for_format(format, &stream));
@@ -1210,9 +1315,10 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
             flac_state = taglib_wasm::record_flac_no_xiph(flac, delta);
         }
 
+        bool ape_dirty = false;
         if (const tl_error_code rc =
                 apply_tag_channels(f, propMap, delta, tags_msgpack,
-                                   tags_msgpack_len);
+                                   tags_msgpack_len, ape_dirty);
             rc != TL_SUCCESS) {
             return rc;
         }
@@ -1227,8 +1333,16 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         // write always wins over a same-save typed write to the same ID (see
         // I3 spec note).
         bool needs_no_duplicate = false;
+        std::vector<std::string> raw_touched_ids;
         apply_id3v2_frames_from_msgpack(f, tags_msgpack, tags_msgpack_len,
-                                         &needs_no_duplicate);
+                                         &needs_no_duplicate,
+                                         &raw_touched_ids);
+        // The duplicate fill must not recreate a raw-removed frame or
+        // overwrite a field the delta touched (Task 10).
+        const std::vector<std::string> suppressed_fills =
+            suppressed_id3v2_fills(delta, raw_touched_ids);
+        const bool id3v1_region_touched =
+            id3v1_comment_region_touched(delta, raw_touched_ids);
 
         // ADR-010 decision 4: last mutation, after the property map and every
         // structured channel.
@@ -1238,7 +1352,8 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
 
         if (const Id3SaveOptions id3_options =
                 read_id3_save_options(tags_msgpack, tags_msgpack_len);
-            !save_preserving_id3(f, needs_no_duplicate, id3_options))
+            !save_preserving_id3(f, needs_no_duplicate, id3_options,
+                                 ape_dirty, suppressed_fills))
             return TL_ERROR_IO_WRITE;
 
         if (reconcile_flac && !flac_state.hadXiph) {
@@ -1253,6 +1368,10 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
                     return TL_ERROR_IO_WRITE;
                 }
             }
+            if (!id3v1_region_touched) {
+                taglib_wasm::restore_id3v1_comment_region(reconciled,
+                                                          id3v1_region);
+            }
             *out_size = reconciled.bufSize();
             *out_buf = static_cast<uint8_t*>(malloc(reconciled.bufSize()));
             if (!*out_buf) return TL_ERROR_MEMORY_ALLOCATION;
@@ -1260,6 +1379,9 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
             return TL_SUCCESS;
         }
 
+        if (!id3v1_region_touched) {
+            taglib_wasm::restore_id3v1_comment_region(stream, id3v1_region);
+        }
         *out_size = stream.bufSize();
         *out_buf = static_cast<uint8_t*>(malloc(stream.bufSize()));
         if (!*out_buf) return TL_ERROR_MEMORY_ALLOCATION;

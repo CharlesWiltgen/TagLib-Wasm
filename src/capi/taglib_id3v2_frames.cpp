@@ -110,15 +110,23 @@ tl_error_code read_id3v2_frames_to_msgpack(
 
 static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
                             const std::vector<TagLib::ByteVector>& bodies,
-                            bool* out_needs_no_duplicate)
+                            bool* out_needs_no_duplicate,
+                            std::vector<std::string>* out_touched_mapped_ids)
 {
     TagLib::ByteVector idBv(id, 4);
+    const bool mapped =
+        ID3V1_MAPPED_FRAME_IDS.contains(std::string_view(id, 4));
+    // Report every ID3v1-mapped ID this save touched, removal included: the
+    // save path must not let the Duplicate pass recreate a raw-removed frame
+    // (write-intent Task 10).
+    if (out_touched_mapped_ids && mapped) {
+        out_touched_mapped_ids->emplace_back(id, 4);
+    }
     if (bodies.empty()) {
         if (mpeg->hasID3v2Tag()) mpeg->ID3v2Tag()->removeFrames(idBv);
         return;
     }
-    if (out_needs_no_duplicate &&
-        ID3V1_MAPPED_FRAME_IDS.contains(std::string_view(id, 4))) {
+    if (mapped && out_needs_no_duplicate) {
         *out_needs_no_duplicate = true;
     }
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
@@ -138,9 +146,10 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
 // but application is skipped, matching the silent-skip idiom of other
 // modules). Returns TL_ERROR_PARSE_FAILED on malformed input; the caller is
 // responsible for destroying the reader and propagating the failure.
-static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
-                                            TagLib::MPEG::File* mpeg,
-                                            bool* out_needs_no_duplicate)
+static tl_error_code parse_one_frame_entry(
+    mpack_reader_t* reader, TagLib::MPEG::File* mpeg,
+    bool* out_needs_no_duplicate,
+    std::vector<std::string>* out_touched_mapped_ids)
 {
     uint32_t idlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_SUCCESS;
@@ -172,7 +181,10 @@ static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
     }
     mpack_done_array(reader);
 
-    if (mpeg) apply_frame_set(mpeg, frame_id.data(), bodies, out_needs_no_duplicate);
+    if (mpeg) {
+        apply_frame_set(mpeg, frame_id.data(), bodies, out_needs_no_duplicate,
+                        out_touched_mapped_ids);
+    }
     return TL_SUCCESS;
 }
 
@@ -181,9 +193,9 @@ static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
 // below to keep the reader in sync, but skips application, matching the
 // silent-skip idiom of other modules. Returns TL_ERROR_PARSE_FAILED on
 // malformed input; the caller is responsible for destroying the reader.
-static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
-                                             TagLib::File* file,
-                                             bool* out_needs_no_duplicate)
+static tl_error_code apply_id3v2_frames_map(
+    mpack_reader_t* reader, TagLib::File* file, bool* out_needs_no_duplicate,
+    std::vector<std::string>* out_touched_mapped_ids)
 {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpack_tag_t tag = mpack_peek_tag(reader); tag.type != mpack_type_map) {
@@ -193,8 +205,8 @@ static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
 
     uint32_t id_count = mpack_expect_map(reader);
     for (uint32_t j = 0; j < id_count; j++) {
-        if (parse_one_frame_entry(reader, mpeg, out_needs_no_duplicate) !=
-            TL_SUCCESS) {
+        if (parse_one_frame_entry(reader, mpeg, out_needs_no_duplicate,
+                                  out_touched_mapped_ids) != TL_SUCCESS) {
             return TL_ERROR_PARSE_FAILED;
         }
         if (mpack_reader_error(reader) != mpack_ok) break;
@@ -205,9 +217,11 @@ static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
 
 tl_error_code apply_id3v2_frames_from_msgpack(
     TagLib::File* file, const uint8_t* data, size_t len,
-    bool* out_needs_no_duplicate)
+    bool* out_needs_no_duplicate,
+    std::vector<std::string>* out_touched_mapped_ids)
 {
     if (out_needs_no_duplicate) *out_needs_no_duplicate = false;
+    if (out_touched_mapped_ids) out_touched_mapped_ids->clear();
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
 
@@ -235,8 +249,8 @@ tl_error_code apply_id3v2_frames_from_msgpack(
             continue;
         }
         found = true;
-        if (apply_id3v2_frames_map(&reader, file, out_needs_no_duplicate) !=
-            TL_SUCCESS) {
+        if (apply_id3v2_frames_map(&reader, file, out_needs_no_duplicate,
+                                   out_touched_mapped_ids) != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }

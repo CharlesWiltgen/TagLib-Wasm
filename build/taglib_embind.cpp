@@ -759,6 +759,35 @@ private:
     // them). Retained on failure, reset on a successful save or a fresh load.
     bool apeDirty = false;
     bool id3v1Dirty = false;
+    // Write-intent Task 10: ID3v1-mapped frame IDs the typed delta touched
+    // (write or clear). The Duplicate pass must not fill those from ID3v1, so
+    // an empty explicit value cannot be overwritten or deleted. Cleared on a
+    // successful save (the values are on disk) and on a fresh load.
+    std::set<std::string> deltaMappedFrameIds;
+
+    // Task 10: choose the MPEG save's Duplicate mode from the pending state.
+    // Twin of save_mpeg_with_duplicate_control() in src/capi/taglib_write.cpp.
+    bool save_mpeg_with_duplicate_control(
+        TagLib::MPEG::File* mpeg, TagLib::ID3v2::Version version,
+        const std::vector<std::string>& suppressedFills) {
+        if (!rawMappedFrameIds.empty()) {  // taglib-b67
+            return mpeg->save(TagLib::MPEG::File::AllTags,
+                              TagLib::File::StripOthers, version,
+                              TagLib::File::DoNotDuplicate);
+        }
+        if (!suppressedFills.empty() ||
+            taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+            // taglib-9m0w: run the sync losslessly, skipping only the fills an
+            // explicit delta or a raw write/removal owns (Task 10).
+            taglib_wasm::duplicate_id3_tags_losslessly(mpeg, suppressedFills);
+            return mpeg->save(TagLib::MPEG::File::AllTags,
+                              TagLib::File::StripOthers, version,
+                              TagLib::File::DoNotDuplicate);
+        }
+        return mpeg->save(TagLib::MPEG::File::AllTags,
+                          TagLib::File::StripOthers, version,
+                          TagLib::File::Duplicate);
+    }
 
 public:
     FileHandle() = default;
@@ -767,6 +796,7 @@ public:
         try {
             // A fresh load owns no pending write state (see rawFrameWrites).
             rawFrameWrites.clear();
+            deltaMappedFrameIds.clear();
             apeDirty = false;
             id3v1Dirty = false;
             unsigned int length = jsBuffer["length"].as<unsigned int>();
@@ -911,6 +941,30 @@ public:
 
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
         if (!fileRef) return false;
+        // Task 10: ID3v1.0 comment preservation. The v1.1 renderer always
+        // writes 28 comment bytes + NUL + track, truncating a valid 30-byte
+        // comment; capture the region before the save renders the tag.
+        taglib_wasm::Id3v1CommentRegion id3v1Region;
+        if (stream) {
+            id3v1Region = taglib_wasm::capture_id3v1_comment_region(*stream);
+            // The capture seeks to EOF; keep the stream at the start for the
+            // save's own absolute seeks.
+            stream->seek(0, TagLib::IOStream::Beginning);
+        }
+        // The Duplicate pass may fill an empty ID3v2 field from ID3v1. A field
+        // the typed delta touched or a raw frame this handle wrote/removed must
+        // not be filled over (Task 10).
+        std::set<std::string> suppressedSet = deltaMappedFrameIds;
+        bool id3v1RegionTouched = deltaMappedFrameIds.count("COMM") > 0 ||
+                                  deltaMappedFrameIds.count("TRCK") > 0;
+        for (const auto& [frameId, removed] : rawFrameWrites) {
+            if (frameId == "COMM" || frameId == "TRCK")
+                id3v1RegionTouched = true;
+            if (removed && ID3V1_MAPPED_FRAME_IDS.count(frameId))
+                suppressedSet.insert(frameId);
+        }
+        const std::vector<std::string> suppressedFills(suppressedSet.begin(),
+                                                       suppressedSet.end());
         bool saved = false;
         {
             // ASF multi-value attributes are rotated by TagLib's render+parse
@@ -924,71 +978,49 @@ public:
             if (!mpegFile) {
                 // Save options are MP3-only; every other format keeps its path.
                 saved = fileRef->save();
-            } else if (explicitOptions) {
-                const auto id3Version = version == 3 ? TagLib::ID3v2::v3
-                                                     : TagLib::ID3v2::v4;
-                switch (id3v1Mode) {
-                    case 2:  // remove: strip ID3v1, then write ID3v2 only
-                        mpegFile->strip(TagLib::MPEG::File::ID3v1);
-                        saved = mpegFile->save(
-                            TagLib::MPEG::File::ID3v2,
-                            TagLib::File::StripNone, id3Version,
-                            TagLib::File::DoNotDuplicate);
-                        break;
-                    case 1:  // keep: write ID3v2 only, leave ID3v1/APE alone
-                        saved = mpegFile->save(
-                            TagLib::MPEG::File::ID3v2,
-                            TagLib::File::StripNone, id3Version,
-                            TagLib::File::DoNotDuplicate);
-                        break;
-                    case 0:
-                    default:  // write: sync ID3v1 from ID3v2
-                        if (!rawMappedFrameIds.empty()) {  // taglib-b67
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::DoNotDuplicate);
-                        } else if (taglib_wasm::id3_duplicate_would_destroy(
-                                       mpegFile)) {
-                            // taglib-9m0w: run the sync losslessly.
-                            taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::DoNotDuplicate);
-                        } else {
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::Duplicate);
-                        }
-                        break;
-                }
             } else {
-                // Two separate reasons to suppress MPEG::File's default
-                // Duplicate sync, handled in this order because they are not
-                // interchangeable — see save_preserving_id3() in
-                // src/capi/taglib_write.cpp, the WASI twin.
-                bool skipTagLibDuplicate = !rawMappedFrameIds.empty(); // taglib-b67
-                if (!skipTagLibDuplicate &&
-                    taglib_wasm::id3_duplicate_would_destroy(mpegFile)) {
-                    // taglib-9m0w: run the sync losslessly rather than skip it.
-                    taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                    skipTagLibDuplicate = true;
+                // For keep/remove the mask is ID3v2 plus APE when the delta
+                // mutated the APE tag (Task 10); without the APE bit the
+                // in-memory mutation would be silently discarded.
+                const int maskedTags =
+                    TagLib::MPEG::File::ID3v2 |
+                    (apeDirty ? TagLib::MPEG::File::APE : 0);
+                if (!explicitOptions) {
+                    saved = save_mpeg_with_duplicate_control(
+                        mpegFile, TagLib::ID3v2::v4, suppressedFills);
+                } else {
+                    const auto id3Version = version == 3 ? TagLib::ID3v2::v3
+                                                         : TagLib::ID3v2::v4;
+                    switch (id3v1Mode) {
+                        case 2:  // remove: strip ID3v1, write ID3v2 (+APE)
+                            mpegFile->strip(TagLib::MPEG::File::ID3v1);
+                            saved = mpegFile->save(
+                                maskedTags, TagLib::File::StripNone,
+                                id3Version, TagLib::File::DoNotDuplicate);
+                            break;
+                        case 1:  // keep: write ID3v2 (+APE), leave ID3v1 alone
+                            saved = mpegFile->save(
+                                maskedTags, TagLib::File::StripNone,
+                                id3Version, TagLib::File::DoNotDuplicate);
+                            break;
+                        case 0:
+                        default:  // write: sync ID3v1 from ID3v2
+                            saved = save_mpeg_with_duplicate_control(
+                                mpegFile, id3Version, suppressedFills);
+                            break;
+                    }
                 }
-                saved = skipTagLibDuplicate
-                            ? mpegFile->save(TagLib::MPEG::File::AllTags,
-                                             TagLib::File::StripOthers,
-                                             TagLib::ID3v2::v4,
-                                             TagLib::File::DoNotDuplicate)
-                            : fileRef->save();
             }
         }
         if (saved) {
             // The raw frames are on disk and the delta reached its tags; a
             // later write starts from the settled file, so nothing stays
             // pending (and a failed save keeps the state for a retry).
+            if (!id3v1RegionTouched && stream) {
+                taglib_wasm::restore_id3v1_comment_region(*stream, id3v1Region);
+            }
             rawFrameWrites.clear();
+            deltaMappedFrameIds.clear();
             apeDirty = false;
             id3v1Dirty = false;
             reloadAfterSave();
@@ -1173,6 +1205,18 @@ public:
             outcome.tag = tag_kind_name(result.error.tag);
             outcome.key = result.error.key.toCString(true);
             return outcome;
+        }
+        // Record the ID3v1-mapped fields this delta owns so the save's
+        // Duplicate pass cannot fill them over from ID3v1 (Task 10). Only the
+        // seven basic keys count: a nonbasic key that happens to share a frame
+        // (COMMENT:iTunNORM) does not own ID3v1's comment.
+        for (const auto& entry : parsed.entries) {
+            if (!taglib_wasm::delta_detail::is_basic_field(entry.key.upper()))
+                continue;
+            const std::string frameId = id3v2_frame_id_for_key(entry.key);
+            if (ID3V1_MAPPED_FRAME_IDS.count(frameId) > 0) {
+                deltaMappedFrameIds.insert(frameId);
+            }
         }
         apeDirty = apeDirty || result.applied.apeDirty;
         id3v1Dirty = id3v1Dirty || result.applied.id3v1Dirty;
