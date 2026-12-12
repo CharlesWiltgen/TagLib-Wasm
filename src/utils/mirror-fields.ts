@@ -106,33 +106,40 @@ export function isShadowedNumericMirror(
 }
 
 /**
- * Stage a RAW write: store the string and re-derive the mirror. An empty value
- * list clears the field, which is what lets `clearTags()` remove it under WASI's
- * merge model; an unparseable value drops the mirror rather than leaving a stale
- * number behind. Mutates `target`.
+ * Stage a RAW write: store the value list verbatim and re-derive the mirror.
+ *
+ * Only an EMPTY list is a clear. `[""]` is a literal empty value and
+ * `["", "2024"]` stays a two-element list; collapsing either into a deletion
+ * would silently destroy a write the caller made. An empty list deletes both
+ * keys, which is what lets `clearTags()` remove the field under WASI's merge
+ * model; an unparseable first value drops the mirror rather than leaving a
+ * stale number behind. Mutates `target`.
  */
 export function stageRawWrite(
   target: Record<string, unknown>,
   field: MirrorField,
   values: readonly string[],
 ): void {
-  const first = values[0] ?? "";
-  if (values.length === 0 || first === "") {
+  if (values.length === 0) {
     delete target[field.raw];
     delete target[field.numeric];
     return;
   }
   target[field.raw] = [...values];
-  const narrowed = parseLeadingInt(first);
+  const narrowed = parseLeadingInt(values[0] ?? "");
   if (narrowed === undefined) delete target[field.numeric];
   else target[field.numeric] = narrowed;
 }
 
 /**
  * Stage a NUMERIC write from the typed `tag()` surface: the number is
- * authoritative, so the raw mirror is replaced rather than merged — a stale
- * "3/12" must not shadow a newly set 7. A non-positive value is a clear, not a
- * renumbering. Mutates `target`.
+ * authoritative, so the raw value is replaced rather than merged — a stale
+ * "3/12" must not shadow a newly set 7.
+ *
+ * A non-positive value is a clear, staged as the explicit empty list (`[]`),
+ * not by deleting the keys: under the delta model an absent key means
+ * "untouched", so a delete is an implicit-clear channel that cannot express
+ * this write once the intent is carried to the save. Mutates `target`.
  */
 export function stageNumericWrite(
   target: Record<string, unknown>,
@@ -142,10 +149,10 @@ export function stageNumericWrite(
   if (value > 0) {
     target[field.numeric] = value;
     target[field.raw] = [String(value)];
-  } else {
-    delete target[field.numeric];
-    delete target[field.raw];
+    return;
   }
+  target[field.raw] = [];
+  delete target[field.numeric];
 }
 
 /**

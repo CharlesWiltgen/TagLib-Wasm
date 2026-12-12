@@ -142,7 +142,16 @@ function applyBasicInput(
   }
 }
 
-/** Year/date and the numeric/raw track pair, with raw values winning. */
+/**
+ * Year/date and the numeric/raw track pair, with raw values winning.
+ *
+ * One-shot `TagInput` values are LITERAL (write-intent Task 6): `year: 0` and
+ * `track: 0` become DATE/TRACKNUMBER "0", and `""` becomes a literal empty
+ * value — never an implicit clear. The deliberate clear paths are the typed
+ * setters (`setYear(0)` / `setTrack(0)`) and an explicit empty property list.
+ * Pinned in tests/numeric-staging.test.ts so the distinction stays a decision
+ * rather than a stringification accident.
+ */
 function applyDateAndTrack(
   input: Partial<TagInput>,
   props: Record<string, string[]>,

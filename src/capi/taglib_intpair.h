@@ -34,33 +34,60 @@ static inline bool uses_intpair_format(TagLib::File* file) {
 }
 
 /*!
- * Fold a separate TRACKTOTAL/DISCTOTAL into the number field.
+ * Normalize a separate TRACKTOTAL/DISCTOTAL into the number field, ONCE.
  *
- * Skipped when the number already carries a "/": the caller supplied the pair
- * themselves and it is authoritative, so we must not append a second total.
+ * The pair is ONE stored value, so the caller's intent for the numerator
+ * decides what happens; nothing is synthesized before that intent is known:
+ *
+ *  - An empty numerator list (`[]`) is an EXPLICIT CLEAR. It clears the
+ *    pending total too, and the empty entry stays in the map so the apply pass
+ *    removes the field. A lone `[""]` is a literal value, NOT a clear.
+ *  - A total with no numerator key at all must not synthesize one: "0/total"
+ *    invents track zero, and leaving the total in place would let TagLib
+ *    materialize it as a separate TXXX/freeform property nobody reads. The
+ *    total is dropped; callers that can read the file pair a total-only write
+ *    with the stored number BEFORE this runs (`carry_written_pair_numbers`,
+ *    the read-modify-write total pairing in tag-mapping-write.ts).
+ *  - A numerator that already contains "/" is the caller's own pair and is
+ *    authoritative: a separate total is redundant and dropped, never appended
+ *    again.
+ *  - Otherwise a non-empty total folds into the numerator exactly once
+ *    ("5" + "12" -> "5/12") and the total key is consumed.
+ *
+ * Every non-empty total is consumed by one of the branches above, so running
+ * this on its own output is a no-op and a second pass over one handle cannot
+ * append a second denominator.
  */
 static inline void merge_intpair_properties(TagLib::PropertyMap& propMap) {
-    auto mergePair = [&propMap](const char* numberKey, const char* totalKey) {
+    auto normalizePair = [&propMap](const char* numberKey, const char* totalKey) {
         auto totalIt = propMap.find(totalKey);
         if (totalIt == propMap.end() || totalIt->second.isEmpty()) return;
 
-        TagLib::String number = "0";
-        if (auto numIt = propMap.find(numberKey);
-            numIt != propMap.end() && !numIt->second.isEmpty()) {
-            number = numIt->second.front();
-            // Already a pair — the raw value wins and the separate total is
-            // redundant rather than additional.
-            if (number.find("/") != -1) {
-                propMap.erase(totalKey);
-                return;
-            }
+        auto numIt = propMap.find(numberKey);
+        if (numIt == propMap.end()) {
+            // Total-only: no numerator exists to pair with. Never fabricate
+            // "0/total" and never leak the total into a separate property.
+            propMap.erase(totalKey);
+            return;
         }
-        propMap[numberKey] =
-            TagLib::StringList(number + "/" + totalIt->second.front());
+        if (numIt->second.isEmpty()) {
+            // Explicit numerator clear: the pair goes with it.
+            propMap.erase(totalKey);
+            return;
+        }
+        const TagLib::String number = numIt->second.front();
+        if (number.find("/") != -1) {
+            // The caller supplied the pair themselves and it is authoritative,
+            // so a separate total is redundant rather than additional.
+            propMap.erase(totalKey);
+            return;
+        }
+        const TagLib::String total = totalIt->second.front();
+        propMap[numberKey] = TagLib::StringList(number + "/" + total);
         propMap.erase(totalKey);
     };
-    mergePair("TRACKNUMBER", "TRACKTOTAL");
-    mergePair("DISCNUMBER", "DISCTOTAL");
+    normalizePair("TRACKNUMBER", "TRACKTOTAL");
+    normalizePair("DISCNUMBER", "DISCTOTAL");
 }
 
 } // namespace taglib_wasm
