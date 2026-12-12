@@ -720,7 +720,8 @@ archives embed the builder's paths, so a macOS build cannot match it
 is the one place that builds and compares it: it runs advisory on pushes that
 touch the WASI inputs, build-and-upload for `pnpm run refresh:wasi` (which
 verifies the artifact's source SHA and sha256 before committing), and as a hard
-gate (`mode: check`) in the publish workflow before any registry write.
+gate (`mode: check`) in the publish workflow and `release-safe.sh` before any
+registry write.
 
 **Browser smoke (local/pre-release).** CI does not run a browser binary. The
 browser loader contract (`tests/browser-loader-config.test.ts`), the browser
