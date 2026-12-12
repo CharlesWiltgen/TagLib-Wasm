@@ -7,6 +7,10 @@ set -euo pipefail
 # created by that workflow's finalize job, only after JSR, npm and GitHub
 # Packages all carry the version (taglib-rkx0).
 #
+# When main is protected, the bump lands through a PR instead of a direct push.
+# The committed WASI reference is verified against a CI/Linux build before any
+# version bump.
+#
 # Usage:
 #   pnpm run release                       # Auto-increment patch version (0.0.1)
 #   pnpm run release -- 2.3.4              # Set specific version
@@ -516,6 +520,62 @@ wait_for_remote_ci() {
     print_success "Remote CI passed — safe to publish"
 }
 
+# The WASI reference is a CI/Linux binary: the SDK embeds builder paths, so a
+# macOS build can never match it and verify_wasm_freshness skips that file. Ask
+# the reference workflow (mode=check, the same check the publish workflow runs)
+# before bumping anything, and stop with the recovery command instead of after
+# a 15-minute dispatch.
+verify_wasi_reference() {
+    local sha started_at run_id state
+
+    sha=$(git rev-parse HEAD)
+    started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+    print_step "Verifying build/taglib-wasi.wasm is the CI/Linux reference for ${sha:0:7}..."
+    print_warning "This builds the reference on Linux; typically 5–10 minutes; do not interrupt."
+
+    if ! gh workflow run wasi-reference.yml --ref main -f mode=check; then
+        print_error "Could not dispatch the WASI reference check"
+        exit 1
+    fi
+
+    run_id=""
+    for _ in $(seq 1 60); do
+        run_id=$(gh run list --workflow=wasi-reference.yml --limit 20 \
+            --json databaseId,headSha,event,createdAt \
+            --jq "[.[] | select(.headSha == \"$sha\" and .event == \"workflow_dispatch\" and .createdAt >= \"$started_at\")][0].databaseId // empty" 2>/dev/null || true)
+        [ -n "$run_id" ] && break
+        sleep 5
+    done
+    if [ -z "$run_id" ]; then
+        print_error "The WASI reference check did not appear within 5 minutes"
+        print_warning "Check: gh run list --workflow=wasi-reference.yml"
+        exit 1
+    fi
+
+    for _ in $(seq 1 120); do
+        state=$(gh run view "$run_id" --json status,conclusion \
+            --jq '"\(.status) \(.conclusion)"' 2>/dev/null || true)
+        case "$state" in
+            "completed success") break ;;
+            "completed "*)
+                print_error "build/taglib-wasi.wasm is not the CI/Linux reference for ${sha:0:7}"
+                print_warning "Recover: pnpm run refresh:wasi, land the refresh commit through a PR, then retry."
+                print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+                gh run view "$run_id" --log-failed >&2 || true
+                exit 1
+                ;;
+            *) sleep 10 ;;
+        esac
+    done
+    if [ "$state" != "completed success" ]; then
+        print_error "Timed out waiting for the WASI reference check"
+        print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+        exit 1
+    fi
+    print_success "WASI reference matches the CI/Linux build of ${sha:0:7}"
+}
+
 # A GitHub Environment with required reviewers pauses the publish run at the job
 # that references it. The run has not failed — it is waiting for a human — and
 # `gh run watch` below waits with it for as long as that takes (it has no timeout
@@ -609,6 +669,80 @@ watch_publish_run() {
     done
 }
 
+# Land the version-bump commit on main. A direct push is the fast path. When
+# main requires the Summary check with admins enforced, the push is rejected
+# before CI can run on the new commit, so fall back to the path a human uses:
+# a release branch, a PR, the required check, then a merge.
+push_release_commit() {
+    local version=$1 branch pr attempt output
+
+    branch="release/v$version"
+
+    print_step "Pushing version bump to remote..."
+    if output=$(git push origin main 2>&1); then
+        print_success "Version bump pushed to remote"
+        return 0
+    fi
+    if ! grep -qiE 'GH006|protected branch|Required status check' <<<"$output"; then
+        printf '%s\n' "$output" >&2
+        print_error "Could not push the version bump"
+        exit 1
+    fi
+
+    print_warning "main is protected; landing the version bump through a PR."
+    git switch -C "$branch"
+    if ! output=$(git push -u origin "$branch" 2>&1); then
+        printf '%s\n' "$output" >&2
+        print_error "Could not push $branch"
+        exit 1
+    fi
+
+    pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+    if [ -z "$pr" ]; then
+        if ! gh pr create --base main --head "$branch" \
+            --title "chore: bump version to $version" \
+            --body "Automated release bump for v$version. Local release gates passed." >/dev/null; then
+            print_error "Could not open the release PR"
+            exit 1
+        fi
+        pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+    fi
+    if [ -z "$pr" ]; then
+        print_error "Could not find the release PR for $branch"
+        exit 1
+    fi
+
+    print_step "Waiting for the required checks on PR #$pr..."
+    print_warning "This typically takes 5–10 minutes; do not interrupt."
+    output=""
+    for attempt in $(seq 1 12); do
+        if output=$(gh pr checks "$pr" --required --watch 2>&1); then
+            break
+        fi
+        if grep -qi "no checks reported" <<<"$output"; then
+            sleep 5
+            continue
+        fi
+        printf '%s\n' "$output" >&2
+        print_error "Required checks failed on PR #$pr"
+        exit 1
+    done
+    if grep -qi "no checks reported" <<<"$output"; then
+        print_error "No checks were reported for PR #$pr"
+        exit 1
+    fi
+
+    print_step "Merging PR #$pr..."
+    if ! gh pr merge "$pr" --merge --delete-branch; then
+        print_error "Could not merge PR #$pr"
+        exit 1
+    fi
+    git switch main
+    git pull --ff-only origin main
+    git branch -D "$branch" >/dev/null 2>&1 || true
+    print_success "Version bump merged to main"
+}
+
 # Function to dispatch the publish workflow and report the outcome
 publish_release() {
     local version=$1
@@ -634,9 +768,9 @@ publish_release() {
     fi
 
     # Push commit FIRST so CI runs against the exact commit we're about to tag.
-    print_step "Pushing version bump to remote..."
-    git push origin main
-    print_success "Version bump pushed to remote"
+    # Under branch protection the direct push is rejected; land the same commit
+    # through a PR and continue from the merge.
+    push_release_commit "$version"
 
     # Block until remote CI passes on this commit. Never tag an unvalidated commit.
     wait_for_remote_ci
@@ -867,6 +1001,11 @@ main() {
         print_warning "Release cancelled"
         exit 0
     fi
+
+    # Verify the committed WASI reference before bumping. The local byte-compare
+    # cannot check this file on macOS, so ask CI now rather than discovering the
+    # drift after the publish dispatch.
+    verify_wasi_reference
 
     # Run comprehensive tests (includes build)
     run_tests
