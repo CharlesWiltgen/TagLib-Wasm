@@ -321,7 +321,7 @@ jobs:
       - name: Install Emscripten
         uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
-          version: 6.0.12
+          version: 7.0.5
 
       - name: Build WebAssembly
         # Emscripten-only by design: this job installs emsdk but not the WASI
@@ -459,9 +459,11 @@ jobs:
           echo "$WASI_SDK_DIR/bin" >> "$GITHUB_PATH"
 
       - name: Install wasm-opt (binaryen) and ninja
-        # binaryen is pinned at 132.0.0 — the same version as emsdk 6.0.12's
-        # vendored Binaryen — so the WASI rebuild is byte-deterministic and
-        # the freshness compare below is meaningful (taglib-peml).
+        # binaryen is pinned at 132.0.0 — the newest npm release — for the
+        # WASI step's --strip-debug, so the WASI rebuild is byte-deterministic
+        # and the freshness compare below is meaningful (taglib-peml). It does
+        # not track emsdk's vendored Binaryen: the WASI build never invokes
+        # emcc, and no npm binaryen newer than 132.0.0 exists.
         #
         # npm is the installer for global CLI tools (its global bin dir is on
         # PATH on every runner, and pnpm's is not); project dependencies are
