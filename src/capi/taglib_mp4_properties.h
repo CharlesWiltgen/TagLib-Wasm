@@ -67,9 +67,25 @@ inline void carry_written_pair_numbers(TagLib::MP4::Tag* tag,
     auto carryPair = [&](const char* numberKey, const char* totalKey) {
         if (!props.contains(totalKey) || props.contains(numberKey)) return;
         auto const it = current.find(numberKey);
-        if (it != current.end() && !it->second.isEmpty()) {
-            props[numberKey] = TagLib::StringList(it->second.front());
+        if (it == current.end() || it->second.isEmpty()) return;
+        const TagLib::String stored = it->second.front();
+        const TagLib::StringList total = props.value(totalKey);
+        const bool clearing =
+            total.isEmpty() || (total.size() == 1 && total.front().isEmpty());
+        if (clearing) {
+            // A total CLEAR does not fold: the pair's own stored value is the
+            // authoritative number, denominator included (the exact-atom
+            // contract keeps a raw trkn's denominator).
+            props[numberKey] = TagLib::StringList(stored);
+            return;
         }
+        // A nonempty total carries the NUMERATOR only. Copying the stored
+        // "n/old" pair would make merge_intpair_properties treat the caller's
+        // own pair as authoritative and drop the new total, silently ignoring
+        // the write.
+        const int slash = stored.find("/");
+        props[numberKey] = TagLib::StringList(
+            slash == -1 ? stored : stored.substr(0, slash));
     };
     carryPair("TRACKNUMBER", "TRACKTOTAL");
     carryPair("DISCNUMBER", "DISCTOTAL");

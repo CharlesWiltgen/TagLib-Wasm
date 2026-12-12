@@ -176,20 +176,12 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       source,
       targetPath,
       false,
-      this.partialDeletedPropertyKeys(),
       options,
     );
     // The handle still holds only the spliced windows, so the file stays
     // partially loaded and every later saveToFile() rebuilds from the original
     // source plus this handle's accumulated edits. Rebuilding from the target
-    // instead would pull in whatever audio that path holds by then. An in-place
-    // save made the source hold the handle's keys, so a later removal of any of
-    // them is a deletion the next rebuild must carry.
-    if (targetPath === source) {
-      this.partialSourceKeys = new Set(
-        Object.keys(this.handle.getProperties()),
-      );
-    }
+    // instead would pull in whatever audio that path holds by then.
   }
 
   /** WASI path-mode "save as" (taglib-cd0): rebuild from the source bytes. */
@@ -211,7 +203,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       sourcePath,
       targetPath,
       true,
-      undefined,
       options,
     );
   }

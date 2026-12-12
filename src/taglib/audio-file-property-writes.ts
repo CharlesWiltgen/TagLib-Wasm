@@ -11,11 +11,13 @@ import {
   toTagLibKey,
 } from "../constants/properties.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
+import { rejectControlKeys } from "../utils/control-keys.ts";
 
 export function setPropertiesOnHandle(
   handle: WasmFileHandle,
   properties: PropertyMap,
 ): void {
+  rejectControlKeys(Object.keys(properties));
   const translated: Record<string, string[]> = {};
   for (const [key, values] of Object.entries(properties)) {
     if (values !== undefined) {
@@ -33,15 +35,20 @@ export function setPropertiesOnHandle(
       translated[wireKey] = emptyTotal ? [] : values;
     }
   }
-  pairTotalsWithExistingNumbers(handle, translated);
+  // MP4 stores the pair in ONE atom and its exact-atom log folds a raw trkn
+  // edit into the written fields at save; pair a total-only write with the
+  // atom's own numerator here so that fold cannot keep the stale denominator.
+  // MPEG and the other unions stay a total-only intent for the native pair
+  // planner, which pairs each owning tag's OWN numerator (review #2).
+  if (handle.isMP4()) pairTotalsWithExistingNumbers(handle, translated);
   appendMp4AtomNames(translated);
   handle.setProperties(translated);
 }
 
 /**
- * A total-only write pairs with the number the file already has: without the
- * numerator, the int-pair fold would keep the old denominator. A pair in the
- * same map still wins (the w53y read-modify-write rule).
+ * A total-only MP4 write pairs with the atom's materialized numerator: the
+ * exact-atom log folds a pending trkn/disk edit into the written fields, and a
+ * pair that already states a denominator would otherwise drop the new total.
  */
 function pairTotalsWithExistingNumbers(
   handle: WasmFileHandle,
@@ -74,16 +81,19 @@ export function setPropertyOnHandle(
   key: string,
   value: string,
 ): void {
+  rejectControlKeys([key]);
   // Alias wire keys normalize to canonical, matching setProperties (taglib-7ru2).
   const wireKey = toTagLibKey(fromTagLibKey(key));
   if ((wireKey === "TRACKTOTAL" || wireKey === "DISCTOTAL") && value === "") {
     clearTotal(handle, wireKey);
     return;
   }
+  // An explicit total REPLACES a denominator the handle's current pair states
+  // (taglib-6ubi.19: the later of a raw pair and a separate total wins). The
+  // numerator is rewritten first so the fold cannot keep the stale "n/old".
+  // This is the imperative setProperty contract; setProperties({totalTracks})
+  // stays a total-only intent for the native pair planner (review #2).
   if (wireKey === "TRACKTOTAL" || wireKey === "DISCTOTAL") {
-    // An explicit total replaces a denominator the pair value already states;
-    // the int-pair fold would otherwise keep the pair's own denominator and
-    // silently ignore the write.
     const rawKey = wireKey === "TRACKTOTAL" ? "TRACKNUMBER" : "DISCNUMBER";
     const current = handle.getProperty(rawKey);
     const slash = current.indexOf("/");

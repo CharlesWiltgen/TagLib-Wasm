@@ -12,7 +12,6 @@ import { writeFileData } from "../utils/write.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
 import { copyExtraState } from "./extra-state-registry.ts";
 import { mp4FreeformAtomNames, toTagLibKey } from "../constants/properties.ts";
-import { canonicalField } from "./mp4-atom-edits.ts";
 import { atomDerivedField, atomFields } from "./mp4-atom-fields.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
 import type { SaveOptions } from "../types/save-options.ts";
@@ -44,7 +43,6 @@ function copyMp4EditedState(
   target: FileHandle,
   source: FileHandle,
   edited: EditedFieldValues,
-  deletedKeys: ReadonlySet<string>,
 ): void {
   const owned = pendingEditFields(source);
 
@@ -56,13 +54,6 @@ function copyMp4EditedState(
   for (const [field, values] of Object.entries(edited)) {
     if (field === "lyrics") continue;
     changes[toTagLibKey(field)] = values === null ? [] : [...values];
-  }
-  // A partial source's explicitly deleted keys: skip the ones a written value
-  // or the exact-atom log already owns.
-  for (const key of deletedKeys) {
-    const field = canonicalField(key);
-    if (Object.hasOwn(edited, field) || owned.has(field)) continue;
-    changes[key] = [];
   }
   // Atom names are a write-time directive derived at each write site, not state
   // carried on the handle, so neither getEditedFields() nor the log supplies
@@ -96,26 +87,24 @@ function copyMp4EditedState(
  * the scalar first value. An equal-valued write still applies, and a cleared
  * field replays as a clear, because the record is the caller's write, not a
  * diff against the target.
+ *
+ * Lyrics replay through the same record: their written value (texts, or an
+ * explicit null clear) is exactly what the live save sends under LYRICS. An
+ * untouched lyrics field is ABSENT from the record, so the fresh handle's
+ * original USLT/description/language survive; the old overlaid read rewrote
+ * them as a bare lyric (review #12).
+ *
+ * There is deliberately no projection-derived deletion: a key missing from the
+ * handle's read may be a raw-frame edit or a secondary tag's hidden value, and
+ * every typed clear already has an explicit null in this record (review #13).
  */
 function copyWrittenProperties(
   target: FileHandle,
   edited: EditedFieldValues,
-  deletedKeys: ReadonlySet<string>,
 ): void {
   const changes: Record<string, string[]> = {};
   for (const [field, values] of Object.entries(edited)) {
-    // Lyrics ride their own channel (the registry entry): their MP4 and
-    // non-MP4 semantics differ from a generic text property.
-    if (field === "lyrics") continue;
     changes[toTagLibKey(field)] = values === null ? [] : [...values];
-  }
-  // A partial source's explicitly deleted keys: skip the ones a written value
-  // already owns. Deletion-only state has no written record of its own
-  // (taglib-d14).
-  for (const key of deletedKeys) {
-    const field = canonicalField(key);
-    if (Object.hasOwn(edited, field)) continue;
-    changes[key] = [];
   }
   if (Object.keys(changes).length > 0) target.setProperties(changes);
 }
@@ -136,7 +125,6 @@ function copyEditedState(
   target: FileHandle,
   source: FileHandle,
   sourceComplete: boolean,
-  deletedKeys: ReadonlySet<string>,
 ): void {
   const edited = source.getEditedFields?.();
   if (edited === undefined) {
@@ -149,9 +137,9 @@ function copyEditedState(
     );
   }
   if (target.isMP4()) {
-    copyMp4EditedState(target, source, edited, deletedKeys);
+    copyMp4EditedState(target, source, edited);
   } else {
-    copyWrittenProperties(target, edited, deletedKeys);
+    copyWrittenProperties(target, edited);
   }
   copyExtraState(target, source, sourceComplete);
 }
@@ -166,7 +154,6 @@ export async function saveViaFreshHandle(
   source: string | Uint8Array | ArrayBuffer | File,
   targetPath: string,
   sourceComplete: boolean,
-  deletedKeys: ReadonlySet<string> = new Set(),
   options?: SaveOptions,
 ): Promise<void> {
   const rawFullHandle = module.createFileHandle();
@@ -184,7 +171,7 @@ export async function saveViaFreshHandle(
         );
       }
     }
-    copyEditedState(fullFileHandle, editing, sourceComplete, deletedKeys);
+    copyEditedState(fullFileHandle, editing, sourceComplete);
     if (!fullFileHandle.save(options)) {
       throw new FileOperationError(
         "save",

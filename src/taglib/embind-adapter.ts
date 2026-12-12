@@ -31,6 +31,7 @@ import {
   sameGroup,
 } from "./mp4-atom-writes.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
+import { isControlKey } from "../utils/control-keys.ts";
 import {
   planPropertyWrite,
   type PlannedPropertyWrite,
@@ -252,12 +253,20 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     }
     const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
     for (const [key, values] of Object.entries(entries)) {
-      // `_`-prefixed keys are write-time directives (`_mp4ItemNames`), not
-      // fields; the rebuild recomputes them from the changed keys.
-      if (key.startsWith("_")) continue;
+      // `_`+lowercase keys are write-time directives (`_mp4ItemNames`), not
+      // fields; `_FOO` is legitimate metadata. The rebuild recomputes the
+      // directives from the changed keys.
+      if (isControlKey(key)) continue;
       const field = canonicalField(key);
       const empty = cleared.has(field) || values === undefined;
       writtenFields.set(field, empty ? null : [...values]);
+      // A cleared number clears the WHOLE pair: the sibling total is the same
+      // stored value on every format, and leaving it pending would re-emit it
+      // as "0/total" (the FLAC TRACKTOTAL divergence, review #14).
+      if (empty && !raw.isMP4()) {
+        if (field === "trackNumber") writtenFields.set("totalTracks", null);
+        else if (field === "discNumber") writtenFields.set("totalDiscs", null);
+      }
     }
     for (const [field, values] of folded) writtenFields.set(field, values);
     return plan;
@@ -319,13 +328,23 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     }
     const delta: Record<string, string[]> = {};
     for (const [key, values] of Object.entries(entries)) {
-      // `_`-prefixed keys are write-time directives, not properties.
-      if (key.startsWith("_") || values === undefined) continue;
+      // `_`+lowercase keys are write-time directives, not properties; `_FOO`
+      // is legitimate user metadata.
+      if (isControlKey(key) || values === undefined) continue;
       const canonical = toTagLibKey(fromTagLibKey(key));
       delta[canonical] = [...values];
       for (const existing of spellings.get(canonical) ?? []) {
         if (existing !== canonical) delta[existing] = [];
       }
+    }
+    // A cleared number clears the whole pair (review #14): the sibling total
+    // would otherwise survive as an independent FLAC/Xiph key. A total the
+    // caller wrote in the same call still wins.
+    if (delta.TRACKNUMBER?.length === 0 && delta.TRACKTOTAL === undefined) {
+      delta.TRACKTOTAL = [];
+    }
+    if (delta.DISCNUMBER?.length === 0 && delta.DISCTOTAL === undefined) {
+      delta.DISCTOTAL = [];
     }
     if (Object.keys(delta).length === 0) return;
     const outcome = raw.setDelta(delta);
@@ -337,6 +356,31 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     }
   };
 
+  /**
+   * Apply a non-MP4 property delta and commit its written-value record ONLY
+   * after the native dispatcher accepts it. Embind applies immediately, so a
+   * rejected plan (binary collision, unrepresentable key) must leave both the
+   * tags and the rebuild record exactly as they were (review #5).
+   */
+  const applyNonMp4Write = (
+    entries: Readonly<Record<string, readonly string[] | undefined>>,
+    kind: PropertyWriteKind,
+  ): void => {
+    const previousEdits = atomEdits;
+    const previousWritten = new Map(writtenFields);
+    try {
+      recordWrite(entries, kind);
+      applyDelta(entries);
+    } catch (error) {
+      atomEdits = previousEdits;
+      writtenFields.clear();
+      for (const [field, values] of previousWritten) {
+        writtenFields.set(field, values);
+      }
+      throw error;
+    }
+  };
+
   // A property write on a non-MP4 format is a delta: only the written keys
   // reach the tags that own them. MP4 uses its written-fields delta.
   const writeProperty = (key: string, value: string): void => {
@@ -345,8 +389,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       applyMp4Write(update, "propertyMap");
       return;
     }
-    recordWrite(update, "propertyMap");
-    applyDelta(update);
+    applyNonMp4Write(update, "propertyMap");
   };
 
   const overrides: Record<string, unknown> = {
@@ -355,8 +398,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         applyMp4Write(update, "propertyMap");
         return;
       }
-      recordWrite(update, "propertyMap");
-      applyDelta(update);
+      applyNonMp4Write(update, "propertyMap");
     },
     // Through the delta too: Embind's C++ setProperty only added the key, so an
     // alias spelling of the same field survived beside the new value.
@@ -469,10 +511,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         applyMp4Write(entries, kind);
         return;
       }
-      recordWrite(entries, kind);
       // Typed setters are one-entry deltas like every other write; the native
       // dispatcher reaches every tag that owns the field (APEv2/ID3v1 too).
-      applyDelta(entries);
+      applyNonMp4Write(entries, kind);
     },
     getBextData(): Uint8Array | undefined {
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();
@@ -522,10 +563,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         applyMp4Write({ LYRICS: texts }, "propertyMap");
         return;
       }
-      recordWrite({ LYRICS: texts }, "propertyMap");
       // LYRICS is a nonbasic key: the delta lands on the file's primary tag
       // (ID3v2 USLT / Xiph LYRICS) and leaves the basic fields untouched.
-      applyDelta({ LYRICS: texts });
+      applyNonMp4Write({ LYRICS: texts }, "propertyMap");
     },
     // The ratings channel is authoritative over a pending RATING item edit,
     // exactly as WASI's setRatings makes it (the write mirrors the atom).

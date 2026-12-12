@@ -123,7 +123,11 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
         out_touched_mapped_ids->emplace_back(id, 4);
     }
     if (bodies.empty()) {
-        if (mpeg->hasID3v2Tag()) mpeg->ID3v2Tag()->removeFrames(idBv);
+        // Remove from the in-memory tag, whether or not the file ORIGINALLY
+        // had an ID3v2 block: a typed write may have populated it in this same
+        // save, and hasID3v2Tag() still reports the original on-disk location
+        // (write-intent review #10).
+        if (auto* tag = mpeg->ID3v2Tag(false)) tag->removeFrames(idBv);
         return;
     }
     if (mapped && out_needs_no_duplicate) {

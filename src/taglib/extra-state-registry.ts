@@ -48,12 +48,13 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
   {
     name: "lyrics",
     copy(target, source, complete) {
-      // MP4 lyrics are copied from the written value by copyMp4EditedState
-      // (ADR-010 decision 10). Running this overlaid getLyrics() read on top
-      // re-applies a property write: it deletes a ----:LYRICS twin left by a
-      // ©lyr removal (WASI save-as) and, on Emscripten, its full-map rewrite
-      // re-creates a freeform twin as the standard atom.
-      if (target.isMP4() && source.getEditedFields !== undefined) return;
+      // Lyrics replay from the WRITTEN record on every format, alongside the
+      // other properties (copyMp4EditedState / copyWrittenProperties). Running
+      // this overlaid getLyrics() read on top re-applies an untouched read: it
+      // deletes a ----:LYRICS twin left by a ©lyr removal, re-creates a
+      // freeform twin as the standard atom, and turns a bare USLT into a new
+      // lyric without its language/description (review #12).
+      if (source.getEditedFields !== undefined) return;
       const v = source.getLyrics();
       if (complete || v.length > 0) target.setLyrics(v);
     },

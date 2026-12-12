@@ -243,14 +243,20 @@ inline bool carries_member(const TagLib::StringList &fields,
     return false;
 }
 
-/** The rebuilt pair list: target member replaced once, or dropped. */
+/**
+ * The rebuilt pair list for ONE frame. \a emitted is shared across the whole
+ * matching frame set: the replacement value is written into the FIRST frame
+ * that carries the member, and every later frame merely drops its member while
+ * keeping its siblings. Per-frame replacement duplicated the value into every
+ * frame a merged read then surfaced (review #15).
+ */
 inline TagLib::StringList rebuild_member_list(const TagLib::StringList &fields,
                                               const TagLib::String &member,
                                               const TagLib::StringList &values,
-                                              bool remove)
+                                              bool remove,
+                                              bool &emitted)
 {
     TagLib::StringList rebuilt;
-    bool emitted = false;
     for(unsigned int i = 0; i < fields.size(); i += 2) {
         if(fields[i].upper() != member) {
             rebuilt.append(fields[i]);
@@ -303,9 +309,10 @@ inline DeltaError apply_grouped_delta(Tag &tag, const TagLib::String &key,
     for(Frame *frame : singleKey)
         tag.removeFrame(frame, true);
 
+    bool emitted = false;
     for(const GroupedFrameEdit &edit : edits) {
         const TagLib::StringList rebuilt =
-            rebuild_member_list(edit.fields, member, values, remove);
+            rebuild_member_list(edit.fields, member, values, remove, emitted);
         if(rebuilt.isEmpty())
             tag.removeFrame(edit.frame, true);
         else

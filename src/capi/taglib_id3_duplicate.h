@@ -40,11 +40,15 @@
 #include <id3v2tag.h>
 #include <algorithm>
 
+#include <apefile.h>
 #include <apetag.h>
 #include <commentsframe.h>
 #include <textidentificationframe.h>
 #include <flacfile.h>
+#include <mpcfile.h>
 #include <mpegfile.h>
+#include <trueaudiofile.h>
+#include <wavpackfile.h>
 #include <xiphcomment.h>
 #include <tag.h>
 #include <tbytevector.h>
@@ -111,6 +115,28 @@ inline bool restore_id3v1_comment_region(
     return true;
 }
 
+/*!
+ * Whether the file currently has a physical ID3v1 tag. The comment-region
+ * restore is only meaningful when a block the save rendered survives: a
+ * stripped tag must never be re-created, and a coincidental `TAG` in an APE
+ * payload must not be mistaken for one (review #1).
+ */
+inline bool has_physical_id3v1(const TagLib::File* file) {
+    if (auto* mpeg = dynamic_cast<const TagLib::MPEG::File*>(file))
+        return mpeg->hasID3v1Tag();
+    if (auto* flac = dynamic_cast<const TagLib::FLAC::File*>(file))
+        return flac->hasID3v1Tag();
+    if (auto* ape = dynamic_cast<const TagLib::APE::File*>(file))
+        return ape->hasID3v1Tag();
+    if (auto* mpc = dynamic_cast<const TagLib::MPC::File*>(file))
+        return mpc->hasID3v1Tag();
+    if (auto* tta = dynamic_cast<const TagLib::TrueAudio::File*>(file))
+        return tta->hasID3v1Tag();
+    if (auto* wavpack = dynamic_cast<const TagLib::WavPack::File*>(file))
+        return wavpack->hasID3v1Tag();
+    return false;
+}
+
 /*! True when \a frameId is in the caller's v1 -> v2 fill suppression list. */
 inline bool id3v2_fill_suppressed(const std::vector<std::string>& ids,
                                   const char* frameId) {
@@ -129,6 +155,20 @@ inline bool property_has_value(const TagLib::PropertyMap& props,
         if (!value.isEmpty()) return true;
     }
     return false;
+}
+
+/*!
+ * True when the ID3v2 tag holds ANY non-empty physical representation of
+ * \a key (its own PropertyMap: every frame, TXXX spellings, described frames
+ * under their own keys). The scalar getters read only the FIRST frame, so an
+ * empty first frame followed by a real one made them report absent -- and
+ * Tag::duplicate's "fill what is missing" then deleted every frame with an
+ * empty-source setter (review #3).
+ */
+inline bool id3v2_holds_property(const TagLib::ID3v2::Tag* tag,
+                                 const char* key) {
+    if (!tag) return false;
+    return property_has_value(tag->properties(), key);
 }
 
 /*!
@@ -215,12 +255,36 @@ inline bool id3_duplicate_would_destroy(TagLib::File* file) {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return false;
     const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
+    const TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag();
     // A described COMM (iTunNORM, iTunSMPB) too: Tag::duplicate's comment step
     // calls setComment(""), deleting every COMM frame, whenever the bare frame
     // reads empty, and copies a described payload into ID3v1 when there is no
     // bare frame (tag.cpp:180-181, id3v2tag.cpp:250-256).
-    return id3v2_track_is_hidden(v2) || id3v2_year_is_hidden(v2) ||
-           id3v2_genre_is_hidden(v2) || id3v2_has_described_comment(v2);
+    if (id3v2_track_is_hidden(v2) || id3v2_year_is_hidden(v2) ||
+        id3v2_genre_is_hidden(v2) || id3v2_has_described_comment(v2))
+        return true;
+    if (!v1) return false;
+    // Tag::duplicate calls setField(source->field()) whenever the TARGET
+    // scalar reads empty. With an EMPTY source that setter deletes every
+    // physical representation — including ones the scalar getter cannot see
+    // (an empty first TPE1 followed by a real one). Treat that as destructive
+    // so the lossless pass runs and skips only the fill (review #3).
+    const TagLib::PropertyMap v2props = v2->properties();
+    auto emptyFillWouldClear = [&v2props](const TagLib::String& source,
+                                          const TagLib::String& target,
+                                          const char* key) {
+        return source.isEmpty() && target.isEmpty() &&
+               property_has_value(v2props, key);
+    };
+    return emptyFillWouldClear(v1->title(), v2->title(), "TITLE") ||
+           emptyFillWouldClear(v1->artist(), v2->artist(), "ARTIST") ||
+           emptyFillWouldClear(v1->album(), v2->album(), "ALBUM") ||
+           emptyFillWouldClear(v1->comment(), v2->comment(), "COMMENT") ||
+           emptyFillWouldClear(v1->genre(), v2->genre(), "GENRE") ||
+           (v1->year() == 0 && v2->year() == 0 &&
+            property_has_value(v2props, "DATE")) ||
+           (v1->track() == 0 && v2->track() == 0 &&
+            property_has_value(v2props, "TRACKNUMBER"));
 }
 
 /*!
@@ -257,34 +321,44 @@ inline void duplicate_id3_tags_losslessly(
         auto apeHas = [&apeProps](const char* key) {
             return property_has_value(apeProps, key);
         };
-        if (v2->title().isEmpty() && !apeHas("TITLE") && !suppressed("TIT2"))
+        // A fill is safe only when the target holds NO representation of the
+        // field and the source is non-empty: an empty-source setter deletes
+        // every physical representation, which is the defect (review #3).
+        if (!id3v2_holds_property(v2, "TITLE") && !apeHas("TITLE") &&
+            !suppressed("TIT2") && !v1->title().isEmpty())
             v2->setTitle(v1->title());
-        if (v2->artist().isEmpty() && !apeHas("ARTIST") && !suppressed("TPE1")) {
+        if (!id3v2_holds_property(v2, "ARTIST") && !apeHas("ARTIST") &&
+            !suppressed("TPE1") && !v1->artist().isEmpty()) {
             v2->setArtist(v1->artist());
         }
-        if (v2->album().isEmpty() && !apeHas("ALBUM") && !suppressed("TALB"))
+        if (!id3v2_holds_property(v2, "ALBUM") && !apeHas("ALBUM") &&
+            !suppressed("TALB") && !v1->album().isEmpty())
             v2->setAlbum(v1->album());
         // setComment("") deletes EVERY COMM frame, described ones included
         // (id3v2tag.cpp:250-256), and comment() reads empty whenever the bare
         // frame is empty, so copying an empty ID3v1 comment would destroy
         // iTunNORM/iTunSMPB on a save that changed nothing.
-        if (v2->comment().isEmpty() && !v1->comment().isEmpty() &&
+        // A described COMM is still a comment representation (comment() falls
+        // back to it), so it blocks the fill exactly as before.
+        if (!id3v2_holds_property(v2, "COMMENT") &&
+            !id3v2_has_described_comment(v2) && !v1->comment().isEmpty() &&
             !apeHas("COMMENT") && !suppressed("COMM")) {
             v2->setComment(v1->comment());
         }
-        if (v2->genre().isEmpty() && !id3v2_genre_is_hidden(v2) &&
-            !apeHas("GENRE") && !suppressed("TCON")) {
+        if (!id3v2_holds_property(v2, "GENRE") && !id3v2_genre_is_hidden(v2) &&
+            !apeHas("GENRE") && !suppressed("TCON") &&
+            !v1->genre().isEmpty()) {
             v2->setGenre(v1->genre());
         }
-        // The two guards that carry the defect. "Reads 0" is kept as the
-        // trigger so a genuinely absent frame is still filled in from ID3v1 —
-        // only a frame that EXISTS and merely narrows to 0 is now left alone.
-        if (v2->year() == 0 && !id3v2_year_is_hidden(v2) &&
-            !apeHas("DATE") && !suppressed("TDRC")) {
+        // A TDRC/TRCK that EXISTS and merely narrows to 0 is left alone; a
+        // genuinely absent one is still filled from ID3v1.
+        if (!id3v2_holds_property(v2, "DATE") && !id3v2_year_is_hidden(v2) &&
+            !apeHas("DATE") && !suppressed("TDRC") && v1->year() != 0) {
             v2->setYear(v1->year());
         }
-        if (v2->track() == 0 && !id3v2_track_is_hidden(v2) &&
-            !apeHas("TRACKNUMBER") && !suppressed("TRCK")) {
+        if (!id3v2_holds_property(v2, "TRACKNUMBER") &&
+            !id3v2_track_is_hidden(v2) && !apeHas("TRACKNUMBER") &&
+            !suppressed("TRCK") && v1->track() != 0) {
             v2->setTrack(v1->track());
         }
     }

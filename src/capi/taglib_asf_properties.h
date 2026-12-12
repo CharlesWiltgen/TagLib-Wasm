@@ -5,9 +5,12 @@
 
 #include <tfile.h>
 #include <tpropertymap.h>
+#include <tstringlist.h>
 #include <asffile.h>
 #include <asftag.h>
 #include <asfattribute.h>
+
+#include "taglib_write_delta.h"
 
 namespace taglib_wasm {
 
@@ -135,6 +138,90 @@ inline void apply_asf_properties(
         }
         tag->setAttribute(key, list);
     }
+}
+
+/**
+ * Remove every case variant of a physical ASF attribute name.
+ *
+ * ASF attribute names are matched case-insensitively by TagLib's translator but
+ * stored case-sensitively, and taggers disagree on casing. TagLib's own
+ * setProperties() erases case-insensitively; a targeted write must too, or a
+ * differently-cased twin survives beside the canonical value.
+ */
+inline void remove_asf_attribute(TagLib::ASF::Tag& tag,
+                                 const TagLib::String& name)
+{
+    TagLib::StringList toRemove;
+    for(const auto& [existing, attributes] : tag.attributeListMap()) {
+        (void)attributes;
+        if(existing.upper() == name.upper())
+            toRemove.append(existing);
+    }
+    for(const auto& existing : toRemove)
+        tag.removeItem(existing);
+}
+
+/** Replace one physical attribute with \a values (empty removes it). */
+inline void set_asf_attributes(TagLib::ASF::Tag& tag, const char* name,
+                               const TagLib::StringList& values)
+{
+    remove_asf_attribute(tag, TagLib::String(name));
+    for(const auto& value : values)
+        tag.addAttribute(name, TagLib::ASF::Attribute(value));
+}
+
+/**
+ * Targeted mutation of ONE basic field on an ASF tag (write-intent review #8).
+ *
+ * ASF::Tag::setProperties() is replace-style: it erases every translated
+ * attribute absent from the incoming map and recreates the included ones,
+ * dropping each attribute's language/stream ownership. The seven basic fields
+ * are addressable individually instead — the title/artist/comment are the
+ * tag's own scalar members and the other four are exact physical attribute
+ * names (verified against pinned TagLib 2.3.2 asftag.cpp) — so mutating one
+ * leaves every unrelated attribute and its qualifiers byte-identical.
+ *
+ * Returns false for any key this helper cannot own (the caller falls back to
+ * the replace-style path only for nonbasic keys).
+ */
+inline bool apply_asf_basic_delta(TagLib::ASF::Tag& tag,
+                                  const taglib_wasm::KeyDelta& delta)
+{
+    const TagLib::String key = delta.key.upper();
+    const bool remove = delta.remove || delta.values.isEmpty();
+    const TagLib::String value =
+        remove ? TagLib::String() : delta.values.front();
+    // The fixture class carries a raw attribute under the plain field name
+    // (e.g. "title") BESIDE the content-description scalar. That attribute
+    // projects to the same key and would survive an unrelated clear, so a
+    // targeted mutation removes the field's raw spelling first.
+    if(key == "TITLE") {
+        remove_asf_attribute(tag, TagLib::String("title"));
+        tag.setTitle(value);
+        return true;
+    }
+    if(key == "ARTIST") {
+        remove_asf_attribute(tag, TagLib::String("artist"));
+        tag.setArtist(value);
+        return true;
+    }
+    if(key == "COMMENT") {
+        remove_asf_attribute(tag, TagLib::String("comment"));
+        tag.setComment(value);
+        return true;
+    }
+    const char* name = nullptr;
+    if(key == "ALBUM") name = "WM/AlbumTitle";
+    else if(key == "GENRE") name = "WM/Genre";
+    else if(key == "DATE") name = "WM/Year";
+    else if(key == "TRACKNUMBER") name = "WM/TrackNumber";
+    if(!name)
+        return false;
+    if(remove)
+        remove_asf_attribute(tag, TagLib::String(name));
+    else
+        set_asf_attributes(tag, name, delta.values);
+    return true;
 }
 
 } // namespace taglib_wasm

@@ -1069,6 +1069,9 @@ static bool id3v1_comment_region_touched(
         return std::strcmp(id, "COMM") == 0 || std::strcmp(id, "TRCK") == 0;
     };
     for (const auto& entry : delta.entries) {
+        // An already-physical entry (the pair planner's targeted pair write)
+        // never reaches ID3v1, so it does not own the comment/track region.
+        if (entry.kind != taglib_wasm::TagKind::Other) continue;
         if (const char* id = basic_key_frame_id(entry.key.upper());
             id && isCommentOrTrack(id))
             return true;
@@ -1125,13 +1128,14 @@ static tl_error_code apply_tag_channels(
 
     taglib_wasm::ApplyResult result;
     if (taglib_wasm::owning_tags(file).empty()) {
-        // One PropertyMap-backed tag (ASF, Matroska, DSDIFF, Ogg, ...).
+        // One PropertyMap-backed tag (ASF, Matroska, Ogg, ...).
         result = taglib_wasm::apply_single_tag_delta(file, delta);
     } else {
-        // The pair is one stored value on MPEG; complete a total-only write
-        // with the number the file states, then fold once.
+        // The pair is one stored value on MPEG; a total-only write is planned
+        // against the owning tag's OWN number first, then a stated numerator
+        // and total fold once.
         if (taglib_wasm::uses_intpair_format(file)) {
-            taglib_wasm::carry_file_pair_numbers(file, delta);
+            taglib_wasm::plan_pair_totals(file, delta);
             taglib_wasm::merge_intpair_delta(delta);
         }
         result = taglib_wasm::apply_delta(file, delta);
@@ -1164,20 +1168,31 @@ static tl_error_code write_to_path(const char* path,
         taglib_wasm::FlacNoXiphState flac_state;
         bool reconcile_flac = false;
         // ID3v1.0 comment preservation (Task 10): the v1.1 renderer truncates
-        // a valid 30-byte comment on every save that renders the tag. Capture
-        // the untouched region before any mutation.
+        // a valid 30-byte comment on every save that renders the tag. The
+        // restore is only meaningful for a save that RENDERS a physical ID3v1
+        // tag: capture from the opened file (not a blind trailing-`TAG` scan)
+        // and skip the "keep"/"remove" modes, which never render it
+        // (write-intent review #1).
+        const Id3SaveOptions id3_options =
+            read_id3_save_options(tags_msgpack, tags_msgpack_len);
         taglib_wasm::Id3v1CommentRegion id3v1_region;
-        {
-            TagLib::FileStream original(path, true);
-            if (original.isOpen()) {
-                id3v1_region =
-                    taglib_wasm::capture_id3v1_comment_region(original);
-            }
-        }
+        bool restore_id3v1_region = false;
+        bool id3v1_survived = false;
         bool id3v1_region_touched = true;
         {
             TagLib::FileRef ref(path);
             if (ref.isNull() || !ref.tag()) return TL_ERROR_IO_WRITE;
+            restore_id3v1_region =
+                taglib_wasm::has_physical_id3v1(ref.file()) &&
+                (!id3_options.explicit_id3v1 ||
+                 id3_options.id3v1_mode == 0);
+            if (restore_id3v1_region) {
+                TagLib::FileStream original(path, true);
+                if (original.isOpen()) {
+                    id3v1_region =
+                        taglib_wasm::capture_id3v1_comment_region(original);
+                }
+            }
 
             // The save opens a fresh MP4::File; the read/open genre rule must
             // run here too or a bare save re-renders ©gen from the folded gnre
@@ -1232,13 +1247,14 @@ static tl_error_code write_to_path(const char* path,
                 return TL_ERROR_INVALID_INPUT;
             }
 
-            if (const Id3SaveOptions id3_options =
-                    read_id3_save_options(tags_msgpack, tags_msgpack_len);
-                !save_preserving_id3(ref.file(), needs_no_duplicate,
+            if (!save_preserving_id3(ref.file(), needs_no_duplicate,
                                      id3_options, ape_dirty,
                                      suppressed_fills)) {
                 return TL_ERROR_IO_WRITE;
             }
+            // The save's own physical ownership, after the write: a stripped
+            // tag is gone, and a coincidental `TAG` payload is not a tag.
+            id3v1_survived = taglib_wasm::has_physical_id3v1(ref.file());
         }
 
         // Reopen the file the first save wrote: the compensation must run on
@@ -1249,8 +1265,10 @@ static tl_error_code write_to_path(const char* path,
                 !taglib_wasm::reconcile_flac_no_xiph(&flac, flac_state)) {
                 return TL_ERROR_IO_WRITE;
             }
+            // The reconcile save rendered ID3v1 again.
+            id3v1_survived = taglib_wasm::has_physical_id3v1(&flac);
         }
-        if (!id3v1_region_touched) {
+        if (!id3v1_region_touched && restore_id3v1_region && id3v1_survived) {
             TagLib::FileStream saved(path, false);
             if (saved.isOpen()) {
                 taglib_wasm::restore_id3v1_comment_region(saved,
@@ -1283,12 +1301,6 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
 
         taglib_wasm::VectorStream stream(
             std::span<const char>(reinterpret_cast<const char*>(buf), len));
-        // ID3v1.0 comment preservation (Task 10): capture the untouched region
-        // before the save renders the tag. The capture seeks to EOF, so rewind
-        // before the format constructor parses from the current position.
-        const taglib_wasm::Id3v1CommentRegion id3v1_region =
-            taglib_wasm::capture_id3v1_comment_region(stream);
-        stream.seek(0, TagLib::IOStream::Beginning);
 
         tl_format format = tl_detect_format(buf, len);
         std::unique_ptr<TagLib::File> file(create_file_for_format(format, &stream));
@@ -1306,6 +1318,20 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
 
         // Same open-time genre rule as the read boundary and write_to_path.
         taglib_wasm::resolve_mp4_genre_precedence(f);
+
+        // ID3v1.0 comment preservation (Task 10): the v1.1 renderer truncates
+        // a valid 30-byte comment, so capture the untouched region before the
+        // save. Only a save that RENDERS a physical ID3v1 tag qualifies, and a
+        // stripped tag must not be re-created (write-intent review #1).
+        const Id3SaveOptions id3_options =
+            read_id3_save_options(tags_msgpack, tags_msgpack_len);
+        taglib_wasm::Id3v1CommentRegion id3v1_region;
+        const bool restore_id3v1_region =
+            taglib_wasm::has_physical_id3v1(f) &&
+            (!id3_options.explicit_id3v1 || id3_options.id3v1_mode == 0);
+        if (restore_id3v1_region) {
+            id3v1_region = taglib_wasm::capture_id3v1_comment_region(stream);
+        }
 
         // FLAC no-Xiph compensation: capture before any mutation (Task 5).
         taglib_wasm::FlacNoXiphState flac_state;
@@ -1350,11 +1376,10 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
             return TL_ERROR_INVALID_INPUT;
         }
 
-        if (const Id3SaveOptions id3_options =
-                read_id3_save_options(tags_msgpack, tags_msgpack_len);
-            !save_preserving_id3(f, needs_no_duplicate, id3_options,
+        if (!save_preserving_id3(f, needs_no_duplicate, id3_options,
                                  ape_dirty, suppressed_fills))
             return TL_ERROR_IO_WRITE;
+        bool id3v1_survived = taglib_wasm::has_physical_id3v1(f);
 
         if (reconcile_flac && !flac_state.hadXiph) {
             // Reopen the bytes the first save produced; hasXiphComment() is
@@ -1367,8 +1392,10 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
                     !taglib_wasm::reconcile_flac_no_xiph(&flac, flac_state)) {
                     return TL_ERROR_IO_WRITE;
                 }
+                id3v1_survived = taglib_wasm::has_physical_id3v1(&flac);
             }
-            if (!id3v1_region_touched) {
+            if (!id3v1_region_touched && restore_id3v1_region &&
+                id3v1_survived) {
                 taglib_wasm::restore_id3v1_comment_region(reconciled,
                                                           id3v1_region);
             }
@@ -1379,7 +1406,7 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
             return TL_SUCCESS;
         }
 
-        if (!id3v1_region_touched) {
+        if (!id3v1_region_touched && restore_id3v1_region && id3v1_survived) {
             taglib_wasm::restore_id3v1_comment_region(stream, id3v1_region);
         }
         *out_size = stream.bufSize();

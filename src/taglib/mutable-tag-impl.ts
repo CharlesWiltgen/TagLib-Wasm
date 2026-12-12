@@ -75,13 +75,19 @@ function stageTrackWrite(
   // setTagData rather than staging "0/12" — with or without a total.
   if (value > 0 && total !== undefined) {
     // The raw TRACKNUMBER is the one canonical pair field on both backends.
-    // A positive total writes "n/total"; a non-positive one must drop the
-    // denominator, and a bare value through the handle does exactly that
-    // (the AudioFile.setProperty facade is what re-attaches stated totals).
-    handle.setProperty(
-      RAW_TRACK_WIRE_KEY,
-      total > 0 ? `${value}/${total}` : String(value),
-    );
+    // A positive total writes "n/total"; a non-positive one is the documented
+    // denominator CLEAR, so the bare number and the sibling total clear ride
+    // ONE write. Writing only the bare number left a pending total from an
+    // earlier call in the WASI record, which then re-folded it into "n/old"
+    // (review #14).
+    if (total > 0) {
+      handle.setProperty(RAW_TRACK_WIRE_KEY, `${value}/${total}`);
+    } else {
+      handle.setProperties({
+        [RAW_TRACK_WIRE_KEY]: [String(value)],
+        TRACKTOTAL: [],
+      });
+    }
     return;
   }
   // ID3v2::Tag::setTrack replaces the whole TRCK/trkn field, so a bare number

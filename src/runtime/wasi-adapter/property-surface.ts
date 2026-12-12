@@ -18,6 +18,7 @@ import {
   stringifyScalar,
   TRACK_MIRROR,
 } from "../../utils/mirror-fields.ts";
+import { isControlKey } from "../../utils/control-keys.ts";
 import { AUDIO_KEYS, INTERNAL_KEYS, type RawMP4ItemEntry } from "./tag-keys.ts";
 
 /** The readable basic-tag surface (first-value idiom, numeric mirrors). */
@@ -85,6 +86,9 @@ export function getProperties(
 
   for (const [key, value] of Object.entries(data)) {
     if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;
+    // A reserved write-time directive staged in the snapshot (`_delta`) is
+    // never a readable property; `_FOO` (uppercase) is user metadata.
+    if (isControlKey(key)) continue;
     // The foreign-atom read channel (taglib-5ibr): full `----:mean:name`
     // keys are getMP4Item's, not properties — TagLib's PropertyMap never
     // carries a foreign mean, so Emscripten's properties() has no such key.

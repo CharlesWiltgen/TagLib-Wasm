@@ -153,7 +153,12 @@ export async function readFormat(
 }
 
 /**
- * Removes all metadata tags and pictures from an audio file and returns the stripped content.
+ * Clears the writable metadata — every text property the library can name (the
+ * seven basic fields plus each key `properties()` surfaces) and all embedded
+ * pictures — and returns the stripped content.
+ *
+ * Metadata outside that surface can survive: a secondary tag's nonbasic item,
+ * or a binary/locator record TagLib cannot represent as a text property.
  *
  * The input is read, never written: a path is only where the bytes come from,
  * so the file on disk is left untouched.

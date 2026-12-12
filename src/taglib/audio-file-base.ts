@@ -38,8 +38,6 @@ import { registerAutoDispose, unregisterAutoDispose } from "./auto-dispose.ts";
 const LYRICS_PROPERTY_KEY = "lyrics"; // camelCase
 const LYRICS_WIRE_KEY = toTagLibKey(LYRICS_PROPERTY_KEY); // "LYRICS"
 
-const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
-
 /**
  * Base implementation with core read/property operations.
  * Extended by AudioFileSurface (tag surfaces) and AudioFileImpl (save/state).
@@ -59,11 +57,6 @@ export abstract class BaseAudioFileImpl {
   /** Fixed at load: saveToFile() never reloads the handle. */
   protected readonly isPartiallyLoaded: boolean;
   protected readonly partialLoadOptions: OpenOptions | undefined;
-  /**
-   * Text-property wire keys the partial source holds: those in the header at
-   * load, refreshed when a save rewrites the source in place. Undefined if full.
-   */
-  protected partialSourceKeys: ReadonlySet<string> | undefined;
 
   constructor(
     protected readonly module: TagLibModule,
@@ -78,30 +71,10 @@ export abstract class BaseAudioFileImpl {
     this.originalSource = originalSource;
     this.isPartiallyLoaded = isPartiallyLoaded;
     this.partialLoadOptions = partialLoadOptions;
-    this.partialSourceKeys = isPartiallyLoaded
-      ? new Set(Object.keys(fileHandle.getProperties()))
-      : undefined;
     // taglib-t4sn: best-effort release when the wrapper is dropped without an
     // explicit dispose(). dispose() unregisters, so this only fires for
     // forgetful callers.
     registerAutoDispose(this, fileHandle);
-  }
-
-  /**
-   * Wire-key text properties the partial source holds but the handle no longer
-   * does — the user deleted them. The partial-load reconstruct subtracts these
-   * from its preserve-the-original merge so a deletion persists without wiping
-   * frames beyond the loaded header (taglib-d14). Lyrics are excluded (they ride
-   * their own reconstruct path); empty for a full load.
-   */
-  protected partialDeletedPropertyKeys(): ReadonlySet<string> {
-    if (!this.partialSourceKeys) return EMPTY_KEY_SET;
-    const current = new Set(Object.keys(this.handle.getProperties()));
-    const deleted = new Set<string>();
-    for (const key of this.partialSourceKeys) {
-      if (key !== LYRICS_WIRE_KEY && !current.has(key)) deleted.add(key);
-    }
-    return deleted;
   }
 
   protected get handle(): WasmFileHandle {

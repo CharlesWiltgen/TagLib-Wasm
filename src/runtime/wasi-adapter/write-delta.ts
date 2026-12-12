@@ -19,6 +19,7 @@
 
 import { toTagLibKey } from "../../constants/properties.ts";
 import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
+import { isControlKey } from "../../utils/control-keys.ts";
 import { mirrorForRawKey } from "../../utils/mirror-fields.ts";
 import type { AliasRecord } from "./alias-spellings.ts";
 
@@ -43,7 +44,9 @@ export function recordWrittenValues(
   entries: Readonly<Record<string, readonly string[] | undefined>>,
 ): void {
   for (const [key, values] of Object.entries(entries)) {
-    if (key.startsWith("_")) continue;
+    // Reserved `_`+lowercase directives never cross as properties; `_FOO` is
+    // legitimate user metadata (taglib-984r review).
+    if (isControlKey(key)) continue;
     const field = canonicalField(key);
     const cleared = values === undefined || values.length === 0;
     written.set(field, cleared ? null : [...values]);

@@ -24,10 +24,12 @@
  *   WAV                 -> ID3v2, RIFF INFO
  *   APE/MPC/WavPack     -> APEv2, ID3v1
  *   TrueAudio           -> ID3v2, ID3v1 (not APE)
- *   ASF/Matroska/DSDIFF/MP4 (and any unlisted format) -> none
+ *   DSDIFF              -> ID3v2, DIIN (TITLE/ARTIST only)
+ *   ASF/Matroska/MP4 (and any unlisted format) -> none
  *
  * ID3v1 holds one value per fixed-width field, so a multi-value write skips
- * the ID3v1 owner; the other owners still take it.
+ * the ID3v1 owner; the other owners still take it. DIIN carries only TITLE
+ * and ARTIST, so those are the only keys it owns.
  */
 
 #include <tfile.h>
@@ -35,6 +37,7 @@
 #include <tstringlist.h>
 
 #include <apefile.h>
+#include <dsdifffile.h>
 #include <flacfile.h>
 #include <mpegfile.h>
 #include <mpcfile.h>
@@ -47,7 +50,7 @@
 
 namespace taglib_wasm {
 
-enum class TagKind { Id3v2, Ape, Id3v1, Xiph, Info, Other };
+enum class TagKind { Id3v2, Ape, Id3v1, Xiph, Info, Diin, Other };
 
 struct KeyDelta {
     TagKind kind;
@@ -93,18 +96,6 @@ inline bool is_basic_field(const TagLib::String &key)
     return false;
 }
 
-/** Whether a pending raw frame write outranks the typed ID3v2 mutation. */
-inline bool suppresses_id3v2(const std::vector<TagLib::String> &keys,
-                             const TagLib::String &key)
-{
-    const TagLib::String upper = key.upper();
-    for(const TagLib::String &candidate : keys) {
-        if(candidate.upper() == upper)
-            return true;
-    }
-    return false;
-}
-
 } // namespace delta_detail
 
 /** Physical tags that own the seven basic fields for this file's format. */
@@ -124,6 +115,8 @@ inline std::vector<TagKind> owning_tags(const TagLib::File *file)
         return {TagKind::Ape, TagKind::Id3v1};
     if(dynamic_cast<const TagLib::TrueAudio::File *>(file))
         return {TagKind::Id3v2, TagKind::Id3v1};
+    if(dynamic_cast<const TagLib::DSDIFF::File *>(file))
+        return {TagKind::Id3v2, TagKind::Diin};
     return {};
 }
 
@@ -132,20 +125,22 @@ inline std::vector<TagKind> owning_tags(const TagLib::File *file)
  * table order for each entry's owners. A logical entry that expands to nothing
  * has no writable owner and is preflight_delta()'s error.
  *
- * suppressId3v2Keys names logical keys whose typed ID3v2 mutation is outranked
- * by a pending raw frame write on the handle (Embind applies raw frames
- * immediately, so the typed half must not overwrite or recreate them). Only the
- * ID3v2 owner entry is skipped: the same logical key still reaches APEv2,
- * ID3v1 and Xiph. The list contains PropertyMap keys (case-insensitive).
+ * An entry whose `kind` is already concrete is PHYSICAL: it was targeted by a
+ * caller that knows the owner (the int-pair total planner writes only the pair
+ * that holds the visible total), so it is emitted unchanged instead of being
+ * expanded across every owner.
  */
-inline std::vector<KeyDelta> physical_deltas(
-    const TagLib::File *file, const Delta &delta,
-    const std::vector<TagLib::String> &suppressId3v2Keys = {})
+inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
+                                             const Delta &delta)
 {
     const std::vector<TagKind> owners = owning_tags(file);
     std::vector<KeyDelta> physical;
     physical.reserve(delta.entries.size() * owners.size());
     for(const KeyDelta &entry : delta.entries) {
+        if(entry.kind != TagKind::Other) {
+            physical.push_back(entry);
+            continue;
+        }
         if(delta_detail::is_basic_field(entry.key)) {
             for(TagKind kind : owners) {
                 // ID3v1 renders one value per field; a multi-value write
@@ -153,21 +148,16 @@ inline std::vector<KeyDelta> physical_deltas(
                 if(kind == TagKind::Id3v1 && !entry.remove &&
                    entry.values.size() > 1)
                     continue;
-                if(kind == TagKind::Id3v2 &&
-                   delta_detail::suppresses_id3v2(suppressId3v2Keys,
-                                                  entry.key))
+                // DIIN carries only a title and an artist.
+                if(kind == TagKind::Diin && entry.key.upper() != "TITLE" &&
+                   entry.key.upper() != "ARTIST")
                     continue;
                 physical.push_back(
                     KeyDelta{kind, entry.key, entry.values, entry.remove});
             }
         }
         else if(!owners.empty()) {
-            // A nonbasic key is owned by the primary tag. When that primary is
-            // ID3v2 and its physical frame is raw-touched, the typed write is
-            // suppressed entirely (there is no secondary owner to carry it).
-            if(owners.front() == TagKind::Id3v2 &&
-               delta_detail::suppresses_id3v2(suppressId3v2Keys, entry.key))
-                continue;
+            // A nonbasic key is owned by the primary tag.
             physical.push_back(
                 KeyDelta{owners.front(), entry.key, entry.values, entry.remove});
         }
@@ -181,8 +171,6 @@ inline std::vector<KeyDelta> physical_deltas(
  * the file. The walk lives in taglib_delta_dispatch.cpp (Task 5) because the
  * collision checks need the real tags, not just the format table.
  */
-DeltaError preflight_delta(
-    const TagLib::File *file, const Delta &delta,
-    const std::vector<TagLib::String> &suppressId3v2Keys = {});
+DeltaError preflight_delta(const TagLib::File *file, const Delta &delta);
 
 } // namespace taglib_wasm

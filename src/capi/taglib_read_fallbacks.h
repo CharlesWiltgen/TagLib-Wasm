@@ -35,6 +35,7 @@
 
 #include <apefile.h>
 #include <apetag.h>
+#include <dsdifffile.h>
 #include <flacfile.h>
 #include <mpcfile.h>
 #include <mpegfile.h>
@@ -45,6 +46,7 @@
 #include <wavfile.h>
 #include <wavpackfile.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "taglib_id3_duplicate.h"
@@ -55,8 +57,9 @@ namespace taglib_wasm {
  * The tags of \a file's tag union, in the order the union resolves them
  * (highest priority first).
  *
- * Formats without a union (or whose second tag is container metadata:
- * Matroska, DSDIFF's DIIN chunk) contribute nothing.
+ * Formats without a union contribute nothing. DSDIFF's DIIN chunk is a real
+ * tag in the union (ID3v2 first), so its title/artist fallbacks are surfaced
+ * exactly like a secondary tag's.
  */
 inline void collect_union_tag_sources(
     TagLib::File* file, std::vector<const TagLib::Tag*>& out) {
@@ -83,6 +86,9 @@ inline void collect_union_tag_sources(
     } else if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) {
         if (auto* tag = wv->APETag()) out.push_back(tag);
         if (auto* v1 = wv->ID3v1Tag()) out.push_back(v1);
+    } else if (auto* dsdiff = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        if (auto* v2 = dsdiff->ID3v2Tag(false)) out.push_back(v2);
+        if (auto* diin = dsdiff->DIINTag(false)) out.push_back(diin);
     }
 }
 
@@ -115,6 +121,22 @@ inline bool has_hidden_id3v2_genre(
 inline void merge_secondary_tag_fallbacks(TagLib::File* file,
                                           TagLib::PropertyMap& props) {
     if (!file) return;
+    // DSDIFF's DIIN::Tag::properties() ALWAYS emits TITLE and ARTIST, even
+    // when empty (dsdiffdiintag.cpp). When DIIN is the union's first non-empty
+    // tag, that synthetic empty is the projection: a cleared title reads as
+    // [""] instead of absent. Strip it unless ID3v2 itself holds the key.
+    if (auto* dsdiff = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        const TagLib::ID3v2::Tag* v2 = dsdiff->ID3v2Tag(false);
+        for (const char* key : {"TITLE", "ARTIST"}) {
+            if (v2 && v2->properties().contains(key)) continue;
+            const auto it = props.find(key);
+            if (it == props.end()) continue;
+            const bool anyValue = std::any_of(
+                it->second.begin(), it->second.end(),
+                [](const TagLib::String& value) { return !value.isEmpty(); });
+            if (!anyValue) props.erase(key);
+        }
+    }
     std::vector<const TagLib::Tag*> sources;
     collect_union_tag_sources(file, sources);
     // One source cannot have a union fallback: File::properties() already is

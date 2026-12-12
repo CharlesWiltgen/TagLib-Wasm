@@ -748,13 +748,18 @@ private:
     // remains under that ID, so unrelated raw writes (PRIV, RGAD, ...) and
     // fully-removed raw writes don't disable normal ID3v1/ID3v2 sync.
     std::set<std::string> rawMappedFrameIds;
-    // Write-intent Task 7: every ID3v2 frame ID holding a raw write (value =
-    // true for a removal) since load or the last successful save. A typed delta
-    // must not overwrite a pending raw replacement or recreate a raw-removed
-    // frame; the typed write still reaches the other owning tags. Cleared on a
-    // successful save (the raw bytes are then on disk, no longer pending) and
-    // on load.
-    std::map<std::string, bool> rawFrameWrites;
+    // Write-intent Task 7: every ID3v2 frame ID holding a raw write since
+    // load or the last successful save, WITH its bodies so the write can be
+    // replayed AFTER a typed delta. That replay (not a logical-key suppression)
+    // is what makes raw precedence per PHYSICAL frame: the typed mutation
+    // removes every representation of its key, then the raw frame is restored
+    // on top (write-intent review #11). Cleared on a successful save and on
+    // load.
+    struct RawFrameWrite {
+        bool removed = false;
+        std::vector<TagLib::ByteVector> bodies;
+    };
+    std::map<std::string, RawFrameWrite> rawFrameWrites = {};
     // Aggregate write-intent dirty flags for the save masks (Task 10 consumes
     // them). Retained on failure, reset on a successful save or a fresh load.
     bool apeDirty = false;
@@ -764,6 +769,15 @@ private:
     // an empty explicit value cannot be overwritten or deleted. Cleared on a
     // successful save (the values are on disk) and on a fresh load.
     std::set<std::string> deltaMappedFrameIds;
+    // Task 10: whether the CALLER's delta touched ID3v1's comment/track
+    // region. A targeted pair write (plan_pair_totals) never reaches ID3v1 and
+    // must not disable the v1.0 comment restore (review #1/#2).
+    bool id3v1RegionTouched = false;
+    // Write-intent review #7: the no-Xiph-block duplicate state for a FLAC
+    // loaded without a Vorbis comment. Recorded at load (before any write) and
+    // its intent updated per successful delta; reconciled after the save.
+    taglib_wasm::FlacNoXiphState flacNoXiph;
+    bool flacNoXiphActive = false;
 
     // Task 10: choose the MPEG save's Duplicate mode from the pending state.
     // Twin of save_mpeg_with_duplicate_control() in src/capi/taglib_write.cpp.
@@ -797,6 +811,8 @@ public:
             // A fresh load owns no pending write state (see rawFrameWrites).
             rawFrameWrites.clear();
             deltaMappedFrameIds.clear();
+            id3v1RegionTouched = false;
+            flacNoXiphActive = false;
             apeDirty = false;
             id3v1Dirty = false;
             unsigned int length = jsBuffer["length"].as<unsigned int>();
@@ -827,6 +843,7 @@ public:
                 // model, so resolving it at load fixes tag().genre,
                 // properties(), getMP4Item("©gen") and save() at once.
                 taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+                recordFlacNoXiphState();
                 return true;
             }
             
@@ -873,6 +890,7 @@ public:
                 // letting `detected` keep ownership too would free it twice.
                 fileRef = std::make_unique<TagLib::FileRef>(detected.release());
                 taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+                if (!fileRef->isNull()) recordFlacNoXiphState();
                 return !fileRef->isNull();
             }
 
@@ -933,6 +951,38 @@ public:
         taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
     }
 
+    /** Record the no-Xiph block state BEFORE the first write (review #7). */
+    void recordFlacNoXiphState() {
+        flacNoXiphActive = false;
+        if (!fileRef || !fileRef->file()) return;
+        auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file());
+        if (!flac || flac->hasXiphComment()) return;
+        flacNoXiph = taglib_wasm::record_flac_no_xiph(flac,
+                                                     taglib_wasm::Delta{});
+        flacNoXiphActive = true;
+    }
+
+    /** Replay every pending raw frame write after a typed delta (review #11). */
+    void reapplyRawFrames(TagLib::MPEG::File* mpeg) {
+        if (!mpeg) return;
+        for (const auto& [id, write] : rawFrameWrites) {
+            const TagLib::ByteVector idBv(id.data(), id.size());
+            TagLib::ID3v2::Tag* tag =
+                write.removed ? mpeg->ID3v2Tag(false) : mpeg->ID3v2Tag(true);
+            if (!tag) continue;
+            tag->removeFrames(idBv);
+            if (write.removed) continue;
+            for (const auto& body : write.bodies) {
+                TagLib::ByteVector full;
+                full.append(idBv);
+                full.append(TagLib::ID3v2::SynchData::fromUInt(body.size()));
+                full.append(TagLib::ByteVector("\0\0", 2));
+                full.append(body);
+                tag->addFrame(new TagLib::ID3v2::UnknownFrame(full));
+            }
+        }
+    }
+
     bool save() { return save_with_id3_options(4, 0, false); }
 
     bool saveWithId3Options(int version, int id3v1Mode) {
@@ -943,9 +993,14 @@ public:
         if (!fileRef) return false;
         // Task 10: ID3v1.0 comment preservation. The v1.1 renderer always
         // writes 28 comment bytes + NUL + track, truncating a valid 30-byte
-        // comment; capture the region before the save renders the tag.
+        // comment. Only a save that RENDERS a physical ID3v1 tag qualifies:
+        // capture from the opened file, skip the keep/remove modes (and a
+        // file with no tag), and never re-create a stripped one (review #1).
+        const bool restoreId3v1Region =
+            stream && taglib_wasm::has_physical_id3v1(fileRef->file()) &&
+            (!explicitOptions || id3v1Mode == 0);
         taglib_wasm::Id3v1CommentRegion id3v1Region;
-        if (stream) {
+        if (restoreId3v1Region) {
             id3v1Region = taglib_wasm::capture_id3v1_comment_region(*stream);
             // The capture seeks to EOF; keep the stream at the start for the
             // save's own absolute seeks.
@@ -955,12 +1010,11 @@ public:
         // the typed delta touched or a raw frame this handle wrote/removed must
         // not be filled over (Task 10).
         std::set<std::string> suppressedSet = deltaMappedFrameIds;
-        bool id3v1RegionTouched = deltaMappedFrameIds.count("COMM") > 0 ||
-                                  deltaMappedFrameIds.count("TRCK") > 0;
-        for (const auto& [frameId, removed] : rawFrameWrites) {
+        bool regionTouched = id3v1RegionTouched;
+        for (const auto& [frameId, write] : rawFrameWrites) {
             if (frameId == "COMM" || frameId == "TRCK")
-                id3v1RegionTouched = true;
-            if (removed && ID3V1_MAPPED_FRAME_IDS.count(frameId))
+                regionTouched = true;
+            if (write.removed && ID3V1_MAPPED_FRAME_IDS.count(frameId))
                 suppressedSet.insert(frameId);
         }
         const std::vector<std::string> suppressedFills(suppressedSet.begin(),
@@ -1012,15 +1066,28 @@ public:
                 }
             }
         }
+        if (saved && flacNoXiphActive && !flacNoXiph.hadXiph) {
+            // Embedded FLAC without a Xiph block: the duplicate pass just
+            // leaked a described COMM and possibly re-created cleared keys.
+            // Reconcile on the just-saved tag and save again (review #7).
+            auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file());
+            if (!flac ||
+                !taglib_wasm::reconcile_flac_no_xiph(flac, flacNoXiph)) {
+                saved = false;
+            }
+        }
         if (saved) {
             // The raw frames are on disk and the delta reached its tags; a
             // later write starts from the settled file, so nothing stays
             // pending (and a failed save keeps the state for a retry).
-            if (!id3v1RegionTouched && stream) {
+            if (!regionTouched && restoreId3v1Region &&
+                taglib_wasm::has_physical_id3v1(fileRef->file())) {
                 taglib_wasm::restore_id3v1_comment_region(*stream, id3v1Region);
             }
             rawFrameWrites.clear();
             deltaMappedFrameIds.clear();
+            id3v1RegionTouched = false;
+            flacNoXiphActive = false;
             apeDirty = false;
             id3v1Dirty = false;
             reloadAfterSave();
@@ -1151,8 +1218,13 @@ public:
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
             const std::string key = keys[i].as<std::string>();
-            // `_`-prefixed keys are write-time directives, never properties.
-            if (key.empty() || key[0] == '_') continue;
+            // `_`+lowercase keys are write-time directives, never
+            // properties; `_FOO` (uppercase) is legitimate user metadata
+            // (taglib-984r review).
+            if (key.empty() ||
+                (key.size() >= 2 && key[0] == '_' && key[1] >= 'a' &&
+                 key[1] <= 'z'))
+                continue;
             val values = delta[key];
             if (!values.isArray()) continue;
             TagLib::StringList list;
@@ -1174,27 +1246,14 @@ public:
         if (taglib_wasm::owning_tags(file).empty()) {
             result = taglib_wasm::apply_single_tag_delta(file, parsed);
         } else {
-            // The pair is one stored value on MPEG; complete a total-only write
-            // with the number the file states, then fold once.
+            // The pair is one stored value on MPEG; a total-only write is
+            // planned against each owner's OWN number first, then a stated
+            // numerator and total fold once.
             if (taglib_wasm::uses_intpair_format(file)) {
-                taglib_wasm::carry_file_pair_numbers(file, parsed);
+                taglib_wasm::plan_pair_totals(file, parsed);
                 taglib_wasm::merge_intpair_delta(parsed);
             }
-            // A raw ID3v2 frame write on this handle outranks a typed mutation
-            // of the same physical frame ID (per-ID, so a raw TIT2 leaves
-            // APE's title writable); the other owning tags still receive the
-            // entry. Computed after the pair fold so a synthesized numerator
-            // cannot overwrite a raw TRCK either.
-            std::vector<TagLib::String> suppressed;
-            if (!rawFrameWrites.empty()) {
-                for (const auto& entry : parsed.entries) {
-                    if (rawFrameWrites.count(
-                            id3v2_frame_id_for_key(entry.key)) > 0) {
-                        suppressed.push_back(entry.key);
-                    }
-                }
-            }
-            result = taglib_wasm::apply_delta(file, parsed, suppressed);
+            result = taglib_wasm::apply_delta(file, parsed);
         }
         if (result.error.kind != taglib_wasm::DeltaError::None) {
             outcome.ok = false;
@@ -1206,16 +1265,33 @@ public:
             outcome.key = result.error.key.toCString(true);
             return outcome;
         }
+        // Raw precedence is per PHYSICAL frame and is enforced by replaying
+        // the pending raw writes AFTER the typed delta: the typed clear removes
+        // every representation of its key, then the raw frame is restored on
+        // top (review #11).
+        if (!rawFrameWrites.empty()) {
+            reapplyRawFrames(dynamic_cast<TagLib::MPEG::File*>(file));
+        }
+        if (flacNoXiphActive) {
+            taglib_wasm::update_flac_no_xiph_intent(flacNoXiph, parsed);
+        }
         // Record the ID3v1-mapped fields this delta owns so the save's
         // Duplicate pass cannot fill them over from ID3v1 (Task 10). Only the
         // seven basic keys count: a nonbasic key that happens to share a frame
-        // (COMMENT:iTunNORM) does not own ID3v1's comment.
+        // (COMMENT:iTunNORM) does not own ID3v1's comment. A targeted pair
+        // entry suppresses the fill but does NOT own ID3v1's comment/track
+        // region (review #1/#2).
         for (const auto& entry : parsed.entries) {
-            if (!taglib_wasm::delta_detail::is_basic_field(entry.key.upper()))
+            const TagLib::String upper = entry.key.upper();
+            if (!taglib_wasm::delta_detail::is_basic_field(upper))
                 continue;
-            const std::string frameId = id3v2_frame_id_for_key(entry.key);
-            if (ID3V1_MAPPED_FRAME_IDS.count(frameId) > 0) {
-                deltaMappedFrameIds.insert(frameId);
+            const std::string frameId = id3v2_frame_id_for_key(upper);
+            if (ID3V1_MAPPED_FRAME_IDS.count(frameId) == 0)
+                continue;
+            deltaMappedFrameIds.insert(frameId);
+            if (entry.kind == taglib_wasm::TagKind::Other &&
+                (frameId == "COMM" || frameId == "TRCK")) {
+                id3v1RegionTouched = true;
             }
         }
         apeDirty = apeDirty || result.applied.apeDirty;
@@ -2260,20 +2336,25 @@ public:
         int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
 
         if (length == 0) {
-            if (mpegFile->hasID3v2Tag()) {
-                mpegFile->ID3v2Tag()->removeFrames(idBv);
-            }
+            // Remove from the in-memory tag even when the file ORIGINALLY had
+            // no ID3v2 block: a typed write in this same handle may have
+            // populated it, and hasID3v2Tag() reports the on-disk location
+            // (review #10).
+            if (auto* tag = mpegFile->ID3v2Tag(false)) tag->removeFrames(idBv);
             rawMappedFrameIds.erase(id);
             // A pending raw removal blocks a later typed delta from recreating
             // the frame until a successful save settles it.
-            rawFrameWrites[id] = true;
+            RawFrameWrite write;
+            write.removed = true;
+            rawFrameWrites[id] = std::move(write);
             return;
         }
 
         if (ID3V1_MAPPED_FRAME_IDS.count(id)) {
             rawMappedFrameIds.insert(id);
         }
-        rawFrameWrites[id] = false;
+        RawFrameWrite write;
+        write.removed = false;
         TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
         tag->removeFrames(idBv);
         for (int i = 0; i < length; i++) {
@@ -2284,7 +2365,9 @@ public:
             full.append(TagLib::ByteVector("\0\0", 2));  // zero flags (v1)
             full.append(body);
             tag->addFrame(new TagLib::ID3v2::UnknownFrame(full));
+            write.bodies.push_back(body);
         }
+        rawFrameWrites[id] = std::move(write);
     }
 
     void removeId3v2Frames(const std::string& id) {

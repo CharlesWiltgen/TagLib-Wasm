@@ -65,6 +65,13 @@ FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
                                     const Delta &delta);
 
 /**
+ * Fold one more delta into a recorded state's intended snapshot. Embind applies
+ * writes immediately, so it records the state once at load and updates the
+ * intent per successful setDelta; WASI records immediately before the save.
+ */
+void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta);
+
+/**
  * Remove basic Xiph keys absent from the post-delta intended snapshot and save
  * again. Call on a freshly reparsed FLAC file after its first save; the state's
  * hadXiph decides whether anything runs. Returns true when no reconciliation
@@ -78,14 +85,8 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
  * Apply a delta after a clean preflight. Returns the aggregate dirty flags and
  * the first error; on error, preflight has established that nothing was
  * mutated (a helper error surfaced after mutation would be a dispatcher bug).
- *
- * suppressId3v2Keys names logical keys whose typed ID3v2 mutation is outranked
- * by a pending raw frame write on the caller's handle. The logical-key spelling
- * is matched case-insensitively; the other owners still receive the entry.
  */
-ApplyResult apply_delta(
-    TagLib::File *file, const Delta &delta,
-    const std::vector<TagLib::String> &suppressId3v2Keys = {});
+ApplyResult apply_delta(TagLib::File *file, const Delta &delta);
 
 /**
  * Fold TRACKTOTAL/DISCTOTAL entries into their number entry, ONCE, with the
@@ -100,18 +101,24 @@ ApplyResult apply_delta(
 void merge_intpair_delta(Delta &delta);
 
 /**
- * Complete a TOTAL-ONLY pair write with the number the file already states.
+ * Turn a TOTAL-ONLY pair write/clear into a PHYSICAL pair mutation on the tag
+ * that owns the visible pair (write-intent review #2).
  *
- * The pair is one stored value, so writing only TRACKTOTAL must land inside the
- * existing TRACKNUMBER ("3" + "12" -> "3/12"), not as a separate property and
- * not as the "0" sentinel. A delta that names the numerator at all — including
- * an explicit empty list, which is a clear — is left alone: an empty numerator
- * must never resurrect the file's old number. Call before
- * merge_intpair_delta() on an int-pair format; the current value is the same
- * merged read projection the read path reports (union plus secondary/ID3v1
- * fallbacks).
+ * The total is not a field of its own: it lives inside one tag's "n/total"
+ * value. Copying the MERGED read projection's numerator into the plan would
+ * write that number into every other owner (an MPEG APEv2 TRACK, an ID3v1
+ * track) even though the caller never touched it. This planner instead reads
+ * the projection OWNER's own numerator and emits a targeted entry for that tag
+ * only:
+ *   - a nonempty total: "<owner numerator or 0>/<total>";
+ *   - an empty total (clear): the bare numerator, stripping the denominator;
+ *     with no numerator there is nothing to clear and the entry is dropped.
+ *
+ * A delta that names the numerator at all — including an explicit empty list,
+ * which is a clear — is left alone: that is a basic-field write owned by every
+ * tag, and merge_intpair_delta() folds it. Call before merge_intpair_delta().
  */
-void carry_file_pair_numbers(TagLib::File *file, Delta &delta);
+void plan_pair_totals(TagLib::File *file, Delta &delta);
 
 /**
  * Apply a delta to a format whose PropertyMap surface is ONE tag object

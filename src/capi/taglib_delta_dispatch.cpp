@@ -5,11 +5,13 @@
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v2_delta.h"
 #include "taglib_info_delta.h"
+#include "taglib_matroska_delta.h"
 #include "taglib_read_fallbacks.h"
 
 #include <apefile.h>
 #include <apetag.h>
 #include <commentsframe.h>
+#include <dsdifffile.h>
 #include <flacfile.h>
 #include <id3v1tag.h>
 #include <id3v2tag.h>
@@ -22,6 +24,7 @@
 #include <wavpackfile.h>
 #include <xiphcomment.h>
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -52,6 +55,8 @@ TagLib::ID3v2::Tag *id3v2_tag(TagLib::File *file, bool create)
         return flac->ID3v2Tag(create);
     if(auto *tta = dynamic_cast<TagLib::TrueAudio::File *>(file))
         return tta->ID3v2Tag(create);
+    if(auto *dsdiff = dynamic_cast<TagLib::DSDIFF::File *>(file))
+        return dsdiff->ID3v2Tag(create);
     // RIFF::WAV::File always keeps both union tags in memory; the on-disk
     // block is reported by hasID3v2Tag() and is not needed to mutate.
     if(auto *wav = dynamic_cast<TagLib::RIFF::WAV::File *>(file))
@@ -114,8 +119,12 @@ bool secondary_tag_available(const TagLib::File *file, TagKind kind)
     case TagKind::Id3v2:
         if(auto *mpeg = dynamic_cast<const TagLib::MPEG::File *>(file))
             return mpeg->hasID3v2Tag();
+        // FLAC's strip() nulls the tag POINTER but leaves the on-disk location
+        // hasID3v2Tag() reports until save(). A pending strip must remove the
+        // owner from the plan (review #6).
         if(auto *flac = dynamic_cast<const TagLib::FLAC::File *>(file))
-            return flac->hasID3v2Tag();
+            return const_cast<TagLib::FLAC::File *>(flac)->ID3v2Tag(false) !=
+                   nullptr;
         if(auto *tta = dynamic_cast<const TagLib::TrueAudio::File *>(file))
             return tta->hasID3v2Tag();
         if(dynamic_cast<const TagLib::RIFF::WAV::File *>(file))
@@ -135,7 +144,8 @@ bool secondary_tag_available(const TagLib::File *file, TagKind kind)
         if(auto *mpeg = dynamic_cast<const TagLib::MPEG::File *>(file))
             return mpeg->hasID3v1Tag();
         if(auto *flac = dynamic_cast<const TagLib::FLAC::File *>(file))
-            return flac->hasID3v1Tag();
+            return const_cast<TagLib::FLAC::File *>(flac)->ID3v1Tag(false) !=
+                   nullptr;
         if(auto *ape = dynamic_cast<const TagLib::APE::File *>(file))
             return ape->hasID3v1Tag();
         if(auto *mpc = dynamic_cast<const TagLib::MPC::File *>(file))
@@ -153,6 +163,10 @@ bool secondary_tag_available(const TagLib::File *file, TagKind kind)
         // WAV always keeps an INFO tag object; an absent on-disk LIST block is
         // created on the next save, exactly as the old setProperties did.
         return dynamic_cast<const TagLib::RIFF::WAV::File *>(file) != nullptr;
+    case TagKind::Diin:
+        if(auto *dsdiff = dynamic_cast<const TagLib::DSDIFF::File *>(file))
+            return dsdiff->hasDIINTag();
+        return false;
     case TagKind::Other:
         return false;
     }
@@ -174,17 +188,34 @@ std::vector<KeyDelta> affected_deltas(
     return affected;
 }
 
-/** Mirrors apply_ape_delta()'s preconditions without mutating the tag. */
-DeltaError preflight_ape(const TagLib::APE::Tag &tag, const KeyDelta &entry)
+/*!
+ * The tag-independent half of apply_ape_delta()'s preconditions.
+ *
+ * An APE-primary file with no APE tag legitimately reports a null tag, and the
+ * old preflight skipped every entry for it — then apply created the tag,
+ * mutated the title/ID3v1 and rejected the ONE invalid key, leaving a partial
+ * write behind. Key representability does not depend on the tag existing
+ * (review #5).
+ */
+DeltaError preflight_ape_key(const KeyDelta &entry)
 {
     using namespace ape_delta_detail;
     const TagLib::String key = entry.key.upper();
     if(key.isEmpty())
         return make_error(DeltaError::NoWritableOwner, TagKind::Ape, key);
     const bool remove = entry.remove || entry.values.isEmpty();
-    const TagLib::String canonical = canonical_key(key);
-    if(!remove && !TagLib::APE::Tag::checkKey(canonical))
+    if(!remove && !TagLib::APE::Tag::checkKey(canonical_key(key)))
         return make_error(DeltaError::NoWritableOwner, TagKind::Ape, key);
+    return DeltaError{};
+}
+
+/** Mirrors apply_ape_delta()'s collision check without mutating the tag. */
+DeltaError preflight_ape(const TagLib::APE::Tag &tag, const KeyDelta &entry)
+{
+    using namespace ape_delta_detail;
+    const TagLib::String key = entry.key.upper();
+    const bool remove = entry.remove || entry.values.isEmpty();
+    const TagLib::String canonical = canonical_key(key);
     for(const TagLib::String &candidate : candidate_keys(key)) {
         if(!tag.itemListMap().contains(candidate))
             continue;
@@ -248,6 +279,9 @@ DeltaError preflight_entry(const TagLib::File *file, const KeyDelta &entry)
         return tag ? preflight_id3v2(*tag, entry) : DeltaError{};
     }
     case TagKind::Ape: {
+        const DeltaError keyError = preflight_ape_key(entry);
+        if(keyError.kind != DeltaError::None)
+            return keyError;
         TagLib::APE::Tag *tag = ape_tag(mutable_file(file), false);
         return tag ? preflight_ape(*tag, entry) : DeltaError{};
     }
@@ -262,6 +296,12 @@ DeltaError preflight_entry(const TagLib::File *file, const KeyDelta &entry)
             return make_error(DeltaError::NoWritableOwner, TagKind::Info,
                               entry.key);
         return DeltaError{};
+    case TagKind::Diin:
+        // The DIIN chunk carries exactly two fields.
+        if(entry.key.upper() == "TITLE" || entry.key.upper() == "ARTIST")
+            return DeltaError{};
+        return make_error(DeltaError::NoWritableOwner, TagKind::Diin,
+                          entry.key);
     case TagKind::Id3v1:
         return id3v1_applyable(entry.key)
                    ? DeltaError{}
@@ -359,6 +399,25 @@ DeltaError apply_physical_entry(TagLib::File *file, const KeyDelta &entry,
                    : make_error(DeltaError::NoWritableOwner, TagKind::Info,
                                 entry.key);
     }
+    case TagKind::Diin: {
+        auto *dsdiff = dynamic_cast<TagLib::DSDIFF::File *>(file);
+        TagLib::DSDIFF::DIIN::Tag *tag =
+            dsdiff ? dsdiff->DIINTag(create) : nullptr;
+        if(!tag)
+            return make_error(DeltaError::NoWritableOwner, TagKind::Diin,
+                              entry.key);
+        const bool remove = entry.remove || entry.values.isEmpty();
+        const TagLib::String value =
+            remove ? TagLib::String() : entry.values.front();
+        if(entry.key.upper() == "TITLE")
+            tag->setTitle(value);
+        else if(entry.key.upper() == "ARTIST")
+            tag->setArtist(value);
+        else
+            return make_error(DeltaError::NoWritableOwner, TagKind::Diin,
+                              entry.key);
+        return DeltaError{};
+    }
     case TagKind::Other:
         break;
     }
@@ -378,11 +437,53 @@ TagLib::PropertyMap basic_read_projection(TagLib::File *file)
     return basics;
 }
 
+/*!
+ * Resolve entries that name the SAME physical field for one tag.
+ *
+ * APE maps both DATE and the legacy YEAR key to the single physical YEAR item
+ * (apetag.cpp keyConversions). The typed surface writes DATE and then clears
+ * YEAR so a stale legacy spelling cannot survive; on APE that clear renames
+ * the canonical destination and erases the write. The canonical DATE write
+ * wins (review #4).
+ */
+void resolve_physical_overlaps(std::vector<KeyDelta> &physical)
+{
+    bool apeDateWritten = false;
+    for(const KeyDelta &entry : physical) {
+        if(entry.kind == TagKind::Ape && entry.key.upper() == "DATE" &&
+           !entry.remove && !entry.values.isEmpty()) {
+            apeDateWritten = true;
+            break;
+        }
+    }
+    if(!apeDateWritten)
+        return;
+    physical.erase(
+        std::remove_if(physical.begin(), physical.end(),
+                       [](const KeyDelta &entry) {
+                           return entry.kind == TagKind::Ape &&
+                                  entry.key.upper() == "YEAR" &&
+                                  (entry.remove || entry.values.isEmpty());
+                       }),
+        physical.end());
+}
+
+/** The physical plan preflight and apply MUST agree on: expand, prune, resolve. */
+std::vector<KeyDelta> physical_plan(const TagLib::File *file,
+                                    const Delta &delta)
+{
+    const std::vector<TagKind> owners = owning_tags(file);
+    if(owners.empty())
+        return {};
+    std::vector<KeyDelta> affected = affected_deltas(
+        file, owners, physical_deltas(file, delta));
+    resolve_physical_overlaps(affected);
+    return affected;
+}
+
 } // namespace
 
-DeltaError preflight_delta(
-    const TagLib::File *file, const Delta &delta,
-    const std::vector<TagLib::String> &suppressId3v2Keys)
+DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
 {
     if(delta.entries.empty())
         return DeltaError{};
@@ -392,8 +493,7 @@ DeltaError preflight_delta(
                           delta.entries.front().key);
     }
 
-    const std::vector<KeyDelta> affected = affected_deltas(
-        file, owners, physical_deltas(file, delta, suppressId3v2Keys));
+    const std::vector<KeyDelta> affected = physical_plan(file, delta);
     // Two-phase: walk every affected physical entry before apply_delta()
     // mutates anything, so a collision in the last tag cannot follow a write
     // to the first.
@@ -405,12 +505,10 @@ DeltaError preflight_delta(
     return DeltaError{};
 }
 
-ApplyResult apply_delta(
-    TagLib::File *file, const Delta &delta,
-    const std::vector<TagLib::String> &suppressId3v2Keys)
+ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
 {
     ApplyResult result;
-    result.error = preflight_delta(file, delta, suppressId3v2Keys);
+    result.error = preflight_delta(file, delta);
     if(result.error.kind != DeltaError::None || delta.entries.empty())
         return result;
 
@@ -420,8 +518,7 @@ ApplyResult apply_delta(
                                   delta.entries.front().key);
         return result;
     }
-    const std::vector<KeyDelta> affected = affected_deltas(
-        file, owners, physical_deltas(file, delta, suppressId3v2Keys));
+    const std::vector<KeyDelta> affected = physical_plan(file, delta);
     for(const KeyDelta &entry : affected) {
         // preflight_delta() established a clean plan; an error here is a
         // dispatcher bug, but it must still surface rather than be swallowed.
@@ -440,13 +537,29 @@ ApplyResult apply_delta(
     return result;
 }
 
-void carry_file_pair_numbers(TagLib::File *file, Delta &delta)
+/*! The union tag object for one owner kind, or null when the file has none. */
+TagLib::Tag *owner_tag(TagLib::File *file, TagKind kind)
+{
+    switch(kind) {
+    case TagKind::Id3v2: return id3v2_tag(file, false);
+    case TagKind::Ape:   return ape_tag(file, false);
+    case TagKind::Id3v1: return id3v1_tag(file, false);
+    case TagKind::Xiph:  return xiph_tag(file, false);
+    case TagKind::Info:  return info_tag(file);
+    case TagKind::Diin:
+    case TagKind::Other:
+        return nullptr;
+    }
+    return nullptr;
+}
+
+void plan_pair_totals(TagLib::File *file, Delta &delta)
 {
     if(!file)
         return;
-    TagLib::PropertyMap current = file->properties();
-    merge_secondary_tag_fallbacks(file, current);
-    merge_id3v1_only_properties(file, current);
+    const std::vector<TagKind> owners = owning_tags(file);
+    if(owners.empty())
+        return;
 
     auto indexOf = [&delta](const char *key) -> int {
         for(size_t i = 0; i < delta.entries.size(); ++i) {
@@ -455,36 +568,77 @@ void carry_file_pair_numbers(TagLib::File *file, Delta &delta)
         }
         return -1;
     };
-    auto carry = [&delta, &current, &indexOf](const char *numberKey,
-                                             const char *totalKey) {
+    auto plan = [&delta, &indexOf, file, &owners](const char *numberKey,
+                                                  const char *totalKey) {
         const int totalIndex = indexOf(totalKey);
         if(totalIndex < 0)
             return;
-        const KeyDelta &total = delta.entries[totalIndex];
-        if(total.remove || total.values.isEmpty())
-            return;
-        // The caller named the numerator (possibly as an explicit clear), so
-        // the file's old number must not re-enter the plan.
+        // A stated numerator (including an explicit clear) is a basic-field
+        // write: merge_intpair_delta() owns the fold and every owner receives
+        // it through the normal expansion.
         if(indexOf(numberKey) >= 0)
             return;
-        const TagLib::StringList stored = current.value(numberKey);
-        if(stored.isEmpty())
+        const KeyDelta total = delta.entries[totalIndex];
+        const bool clear = total.remove || total.values.isEmpty();
+        const TagLib::String totalValue =
+            clear ? TagLib::String() : total.values.front();
+
+        // One targeted write per owner that STATES a numerator, using that
+        // owner's own number. The merged read projection must never supply it
+        // (that is what copied ID3v2's "3" into APEv2's TRACK 7). ID3v1 has a
+        // one-byte track field and no total, so a denominator-only change must
+        // leave it alone.
+        std::vector<KeyDelta> targeted;
+        for(TagKind kind : owners) {
+            if(kind == TagKind::Id3v1)
+                continue;
+            TagLib::Tag *tag = owner_tag(mutable_file(file), kind);
+            if(!tag)
+                continue;
+            const TagLib::StringList values =
+                tag->properties().value(numberKey);
+            if(values.isEmpty())
+                continue;
+            const TagLib::String value = values.front();
+            const int slash = value.find("/");
+            const TagLib::String numerator =
+                slash == -1 ? value : value.substr(0, slash);
+            if(numerator.isEmpty())
+                continue;
+            KeyDelta entry;
+            entry.kind = kind;
+            entry.key = TagLib::String(numberKey);
+            entry.values = TagLib::StringList(
+                clear ? numerator : numerator + "/" + totalValue);
+            entry.remove = false;
+            targeted.push_back(entry);
+        }
+
+        if(clear) {
+            // A separate literal TRACKTOTAL item is still the primary tag's
+            // to remove; the pair rewrites ride beside it.
+            delta.entries.insert(delta.entries.end(), targeted.begin(),
+                                 targeted.end());
             return;
-        const TagLib::String value = stored.front();
-        const int slash = value.find("/");
-        const TagLib::String numerator =
-            slash == -1 ? value : value.substr(0, slash);
-        if(numerator.isEmpty())
-            return;
-        KeyDelta entry;
-        entry.kind = TagKind::Other;
-        entry.key = TagLib::String(numberKey);
-        entry.values = TagLib::StringList(numerator);
-        entry.remove = false;
-        delta.entries.push_back(entry);
+        }
+        if(targeted.empty()) {
+            // No owner states a number: the total is still a value. Store the
+            // documented "0/total" sentinel on the primary tag.
+            KeyDelta entry;
+            entry.kind = owners.front();
+            entry.key = TagLib::String(numberKey);
+            entry.values = TagLib::StringList("0/" + totalValue);
+            entry.remove = false;
+            targeted.push_back(entry);
+        }
+        // A total write is CONSUMED into the pair writes; no separate property
+        // item is created or left behind.
+        delta.entries.erase(delta.entries.begin() + totalIndex);
+        delta.entries.insert(delta.entries.end(), targeted.begin(),
+                             targeted.end());
     };
-    carry("TRACKNUMBER", "TRACKTOTAL");
-    carry("DISCNUMBER", "DISCTOTAL");
+    plan("TRACKNUMBER", "TRACKTOTAL");
+    plan("DISCNUMBER", "DISCTOTAL");
 }
 
 void merge_intpair_delta(Delta &delta)
@@ -588,6 +742,43 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
         return result;
     }
 
+    // ASF and Matroska are single-tag formats whose setProperties() is a
+    // REPLACE: it erases every translated record absent from the incoming map
+    // and reconstructs the included ones without their language/stream
+    // qualifiers. A BASIC-field delta is mutated field by field instead, so an
+    // unrelated translated tag keeps its physical record (review #8). A
+    // nonbasic key keeps the replace-style contract (its whole map is this one
+    // tag, so no merged projection can leak).
+    const bool allBasic = std::all_of(
+        delta.entries.begin(), delta.entries.end(),
+        [](const KeyDelta &entry) {
+            return delta_detail::is_basic_field(entry.key.upper());
+        });
+    if(allBasic) {
+        if(auto *asf = dynamic_cast<TagLib::ASF::Tag *>(tag)) {
+            for(const KeyDelta &entry : delta.entries) {
+                if(!apply_asf_basic_delta(*asf, entry)) {
+                    result.error = make_error(DeltaError::NoWritableOwner,
+                                              TagKind::Other, entry.key);
+                    return result;
+                }
+                result.applied.any = true;
+            }
+            return result;
+        }
+        if(auto *matroska = dynamic_cast<TagLib::Matroska::Tag *>(tag)) {
+            for(const KeyDelta &entry : delta.entries) {
+                if(!apply_matroska_basic_delta(*matroska, entry)) {
+                    result.error = make_error(DeltaError::NoWritableOwner,
+                                              TagKind::Other, entry.key);
+                    return result;
+                }
+                result.applied.any = true;
+            }
+            return result;
+        }
+    }
+
     // A replace-style tag class whose property map IS this one tag: merge the
     // delta into it. No multi-tag projection exists here, so entries the caller
     // did not write are rewritten from the same tag's own state.
@@ -606,6 +797,21 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
     return result;
 }
 
+void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
+{
+    if(state.hadXiph)
+        return;
+    for(const KeyDelta &entry : delta.entries) {
+        const TagLib::String key = entry.key.upper();
+        if(!delta_detail::is_basic_field(key))
+            continue;
+        if(entry.remove || entry.values.isEmpty())
+            state.intended_basics.erase(key);
+        else
+            state.intended_basics.insert(key, entry.values);
+    }
+}
+
 FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
                                     const Delta &delta)
 {
@@ -620,15 +826,7 @@ FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
     state.pre_save_basics =
         basic_read_projection(mutable_file(file));
     state.intended_basics = state.pre_save_basics;
-    for(const KeyDelta &entry : delta.entries) {
-        const TagLib::String key = entry.key.upper();
-        if(!delta_detail::is_basic_field(key))
-            continue;
-        if(entry.remove || entry.values.isEmpty())
-            state.intended_basics.erase(key);
-        else
-            state.intended_basics.insert(key, entry.values);
-    }
+    update_flac_no_xiph_intent(state, delta);
     return state;
 }
 
@@ -649,6 +847,8 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
            !state.intended_basics.contains(key))
             leaked.append(key);
     }
+    if(leaked.isEmpty())
+        return true;
     for(const TagLib::String &key : leaked)
         xiph->removeFields(key);
     // The second save sees an on-disk Xiph block, so Tag::duplicate does not
