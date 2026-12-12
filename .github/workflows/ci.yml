@@ -267,7 +267,7 @@ jobs:
         run: bash tests/run-capi-tests.sh
 
   test-write-semantics:
-    name: Test (native write-semantics matrix)
+    name: Test (native TagLib contract tests)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -280,7 +280,7 @@ jobs:
 
       - name: Cache the native TagLib build
         # Keyed on the submodule commit, so a pin bump is a clean miss. A stale
-        # cache entry is self-healing: tests/run-write-semantics.sh compares
+        # cache entry is self-healing: tests/native-taglib.sh compares
         # build/taglib-native/taglib-rev with the submodule HEAD and rebuilds
         # when they differ.
         uses: actions/cache@v6
@@ -290,6 +290,9 @@ jobs:
 
       - name: Build TagLib and run the write-semantics probes
         run: bash tests/run-write-semantics.sh
+
+      - name: Run the write-delta contract tests
+        run: bash tests/run-write-delta.sh
 
   build-embind:
     name: Build (Embind)
