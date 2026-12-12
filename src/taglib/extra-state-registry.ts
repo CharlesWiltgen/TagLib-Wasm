@@ -132,6 +132,16 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
     },
   },
   {
+    name: "_stripId3",
+    copy(target, source) {
+      // A pending FLAC strip is a write directive, not a read: the fresh
+      // handle loads the original bytes, so the strip must replay or a
+      // save-as resurrects the ID3 tags (write-intent Task 9).
+      const staged = source.getStagedId3Strip?.();
+      if (staged !== undefined) target.setStagedId3Strip?.(staged);
+    },
+  },
+  {
     name: "_mp4AtomEdits",
     copy(target, source, complete) {
       // The pending atom-edit log (ADR-010 decision 10), pinned LAST: it is

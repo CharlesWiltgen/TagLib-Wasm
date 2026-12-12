@@ -89,17 +89,48 @@ function copyMp4EditedState(
 }
 
 /**
+ * The non-MP4 rebuild: replay the WRITTEN property values, never the overlaid
+ * read (write-intent Task 9). The fresh handle already holds every untouched
+ * property from the full file; sending the read instead would rewrite every
+ * secondary tag from a merged projection and collapse multi-value fields to
+ * the scalar first value. An equal-valued write still applies, and a cleared
+ * field replays as a clear, because the record is the caller's write, not a
+ * diff against the target.
+ */
+function copyWrittenProperties(
+  target: FileHandle,
+  edited: EditedFieldValues,
+  deletedKeys: ReadonlySet<string>,
+): void {
+  const changes: Record<string, string[]> = {};
+  for (const [field, values] of Object.entries(edited)) {
+    // Lyrics ride their own channel (the registry entry): their MP4 and
+    // non-MP4 semantics differ from a generic text property.
+    if (field === "lyrics") continue;
+    changes[toTagLibKey(field)] = values === null ? [] : [...values];
+  }
+  // A partial source's explicitly deleted keys: skip the ones a written value
+  // already owns. Deletion-only state has no written record of its own
+  // (taglib-d14).
+  for (const key of deletedKeys) {
+    const field = canonicalField(key);
+    if (Object.hasOwn(edited, field)) continue;
+    changes[key] = [];
+  }
+  if (Object.keys(changes).length > 0) target.setProperties(changes);
+}
+
+/**
  * Copy editable in-memory state from one handle onto another (e.g. a freshly
  * reloaded full-file handle). All structured metadata goes through the single
  * {@link copyExtraState} registry so a field can't be silently forgotten.
  *
- * MP4 edits are copied from the WRITTEN values plus the exact-atom log
- * (ADR-010 decision 10): the fresh handle already holds every untouched atom
- * from the full file, and the overlaid read cannot represent an item edit
- * (it invents the field's canonical atom), an equal-valued write, or a typed
- * setter's twin-preserving clear. `sourceComplete` and `deletedKeys` still
- * matter for the non-MP4 property-map merge below, which every container
- * other than MP4 keeps using.
+ * Both formats replay the WRITTEN values: the fresh handle already holds every
+ * untouched property or atom from the full file, and the overlaid read cannot
+ * represent an item edit, an equal-valued write, or a typed setter's clear.
+ * MP4 additionally replays the exact-atom log (ADR-010 decision 10);
+ * non-MP4 rebuilds the property map from the written-value record.
+ * `sourceComplete` only governs the structured channels copied below.
  */
 function copyEditedState(
   target: FileHandle,
@@ -108,42 +139,20 @@ function copyEditedState(
   deletedKeys: ReadonlySet<string>,
 ): void {
   const edited = source.getEditedFields?.();
-  if (target.isMP4() && edited !== undefined) {
+  if (edited === undefined) {
+    // Every library handle records its written values. Without that record a
+    // reconstruct could only guess from the lossy read, so refuse rather than
+    // destroy metadata the caller never touched.
+    throw new FileOperationError(
+      "save",
+      "The editing handle cannot report its written values",
+    );
+  }
+  if (target.isMP4()) {
     copyMp4EditedState(target, source, edited, deletedKeys);
-    copyExtraState(target, source, sourceComplete);
-    return;
+  } else {
+    copyWrittenProperties(target, edited, deletedKeys);
   }
-
-  target.setTagData(source.getTagData());
-  const merged = sourceComplete
-    ? source.getProperties()
-    : { ...target.getProperties(), ...source.getProperties() };
-  // A partial source can't represent "deleted" as an absent key (absent may just
-  // mean unread), so the merge above re-adds it from the full reload. Subtract
-  // the keys the editing handle reports as explicitly deleted (taglib-d14).
-  for (const key of deletedKeys) delete merged[key];
-  // setProperties merges, so send only what differs from the target: an
-  // unchanged key re-sent would count as edited and lose its alias spellings
-  // (decision taglib-ry0r). Every key the target holds that the result drops is
-  // removed explicitly: deletions and, for a complete source, its absences.
-  const targetProps = target.getProperties();
-  const changes: Record<string, string[]> = {};
-  for (const [key, values] of Object.entries(merged)) {
-    if (JSON.stringify(values) !== JSON.stringify(targetProps[key])) {
-      changes[key] = values;
-    }
-  }
-  for (const key of Object.keys(targetProps)) {
-    if (!(key in merged)) changes[key] = [];
-  }
-  // Atom names are a write-time directive derived at each write site, not state
-  // carried on the handle, so neither getEditedFields() nor the log supplies
-  // them. Recompute here or the reconstruct writes MP4 freeform atoms under
-  // TagLib's upper-cased name — the casing fix would hold for save() and
-  // silently revert for saveToFile() (taglib-bnhl).
-  const atomNames = mp4FreeformAtomNames(Object.keys(changes));
-  if (atomNames.length > 0) changes[MP4_ITEM_NAMES_KEY] = atomNames;
-  target.setProperties(changes);
   copyExtraState(target, source, sourceComplete);
 }
 

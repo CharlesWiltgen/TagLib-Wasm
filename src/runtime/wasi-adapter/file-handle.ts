@@ -306,6 +306,21 @@ export class WasiFileHandle implements FileHandle {
     this.state.tagData = fields.stripId3Tags(this.state.tagData, opts);
   }
 
+  getStagedId3Strip(): { v1: boolean; v2: boolean } | undefined {
+    this.checkNotDestroyed();
+    const staged = this.state.tagData?._stripId3 as
+      | { v1?: boolean; v2?: boolean }
+      | undefined;
+    return staged === undefined
+      ? undefined
+      : { v1: staged.v1 === true, v2: staged.v2 === true };
+  }
+
+  setStagedId3Strip(opts: { v1: boolean; v2: boolean }): void {
+    this.checkNotDestroyed();
+    this.state.tagData = fields.stripId3Tags(this.state.tagData, opts);
+  }
+
   getRatings(): { rating: number; email: string; counter: number }[] {
     this.checkNotDestroyed();
     return mp4.getRatings(this.state);

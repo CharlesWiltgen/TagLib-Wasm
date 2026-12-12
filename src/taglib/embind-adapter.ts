@@ -164,6 +164,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // both backends; the underlying Embind handle still applies each write
   // immediately, this just mirrors that write into `stagedId3v2Frames`.
   const stagedId3v2Frames: Record<string, Uint8Array[]> = {};
+  // The pending FLAC ID3-strip request. Embind applies the strip immediately;
+  // this record lets a partial-load reconstruct replay it on the fresh handle
+  // (write-intent Task 9).
+  let stagedId3Strip: { v1: boolean; v2: boolean } | undefined;
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
@@ -435,6 +439,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       if (ok) {
         atomEdits = new Map();
         writtenFields.clear();
+        stagedId3Strip = undefined;
       }
       return ok;
     },
@@ -569,6 +574,24 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           stripId3Tags(o: { v1: boolean; v2: boolean }): void;
         }
       ).stripId3Tags(opts);
+      stagedId3Strip = {
+        v1: (stagedId3Strip?.v1 ?? false) || opts.v1,
+        v2: (stagedId3Strip?.v2 ?? false) || opts.v2,
+      };
+    },
+    getStagedId3Strip(): { v1: boolean; v2: boolean } | undefined {
+      return stagedId3Strip === undefined ? undefined : { ...stagedId3Strip };
+    },
+    setStagedId3Strip(opts: { v1: boolean; v2: boolean }): void {
+      (
+        raw as unknown as {
+          stripId3Tags(o: { v1: boolean; v2: boolean }): void;
+        }
+      ).stripId3Tags(opts);
+      stagedId3Strip = {
+        v1: (stagedId3Strip?.v1 ?? false) || opts.v1,
+        v2: (stagedId3Strip?.v2 ?? false) || opts.v2,
+      };
     },
     destroy(): void {
       if (destroyed) return;

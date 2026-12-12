@@ -180,6 +180,14 @@ export interface FileHandle extends MP4AtomEditAccessors {
    * save-reconstruct copying. Absent on Embind (writes apply immediately).
    */
   getStagedId3v2Frames?(): Record<string, Uint8Array[]> | undefined;
+  /**
+   * The pending FLAC ID3-strip directive, for save-reconstruct copying. WASI
+   * holds it until the save consumes it; Embind applies the strip immediately
+   * and mirrors the request here.
+   */
+  getStagedId3Strip?(): { v1: boolean; v2: boolean } | undefined;
+  /** Replay a pending strip on a reconstruct target; OR-merged with any. */
+  setStagedId3Strip?(opts: { v1: boolean; v2: boolean }): void;
   hasId3Tags(): { v1: boolean; v2: boolean };
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
   /**
