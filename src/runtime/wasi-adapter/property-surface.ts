@@ -7,9 +7,9 @@
 
 import type { BasicTagData } from "../../types/tags.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
+import { basicTagStrings } from "../../utils/basic-tag.ts";
 import {
   DATE_MIRROR,
-  firstValueString,
   isShadowedNumericMirror,
   mirrorForRawKey,
   readNumericMirror,
@@ -26,11 +26,7 @@ export function getBasicTagData(
 ): BasicTagData {
   const d = tagData ?? {};
   return {
-    title: firstValueString(d.title),
-    artist: firstValueString(d.artist),
-    album: firstValueString(d.album),
-    comment: firstValueString(d.comment),
-    genre: firstValueString(d.genre),
+    ...basicTagStrings((field) => d[field]),
     year: readNumericMirror(d, DATE_MIRROR),
     track: readNumericMirror(d, TRACK_MIRROR),
   };

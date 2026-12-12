@@ -1,8 +1,11 @@
 /**
  * Mutable tag interface for the Full API's direct C++ binding.
  *
- * Returns single strings from TagLib's C++ Tag accessors. This is the interface
- * returned by `AudioFile.tag()` in the Full API. Setters are chainable.
+ * Returns single strings. A multi-value field reads as the FIRST value of its
+ * property map entry, the same scalar view on both backends; the property map
+ * (`properties()` / `getProperty()`) is the array view and the way to write a
+ * one-element list deliberately. This is the interface returned by
+ * `AudioFile.tag()` in the Full API. Setters are chainable.
  *
  * The Simple API's `Tag` type is different: it wraps values in `string[]` arrays
  * for multi-value support (e.g. multiple artists). Use `readTags()` from

@@ -35,7 +35,8 @@ export interface Tag {
 
 /**
  * Basic tag data as returned by the internal FileHandle interface.
- * Single string values (not arrays) matching TagLib's C++ Tag accessors.
+ * Single string values (not arrays): each scalar field is the first value of
+ * its property map entry, the same read on both backends.
  * @internal
  */
 export interface BasicTagData {

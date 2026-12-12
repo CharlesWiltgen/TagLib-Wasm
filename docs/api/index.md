@@ -1355,6 +1355,13 @@ console.log(tag.title); // Read
 tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 ```
 
+A multi-value field reads as its **first** value, the same scalar view on both
+backends (e.g. a FLAC `TITLE` holding `["T1", "T2"]` reads as `"T1"`). Use
+`properties()`, `getProperty()`, and `setProperties()` for the array view.
+Writing the scalar read back is a no-op while the field holds more than one
+value, so a read-modify-write loop never drops hidden values; to collapse it
+deliberately, write a one-element list through `setProperties()`.
+
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 

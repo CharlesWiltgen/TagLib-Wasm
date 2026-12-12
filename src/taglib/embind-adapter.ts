@@ -18,6 +18,7 @@ import {
   mp4FreeformAtomNames,
   toTagLibKey,
 } from "../constants/properties.ts";
+import { BASIC_WIRE_KEYS, basicTagStrings } from "../utils/basic-tag.ts";
 import {
   canonicalField,
   clearedPropertyFields,
@@ -451,19 +452,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     },
     getTagData(): BasicTagData {
       const tw = raw.getTag();
-      // The comment is the PropertyMap's COMMENT, as WASI reads it: the bare
-      // COMM frame or ID3v1's comment. Tag::comment() falls back to the first
-      // DESCRIBED frame, so it reported iTunNORM's hex as the comment, and
-      // writing that echo back stored it as a real one.
-      const { COMMENT: comment = [] } = (
+      // Every scalar field is the property map's first value, as WASI reads
+      // it: the scalar view must not depend on which backend is in use
+      // (taglib-6ubi.14). Tag accessors join multi-values ("T1 / T2") and
+      // Tag::comment() falls back to the first DESCRIBED frame, so an echoed
+      // read could collapse a field or store iTunNORM's hex as the comment.
+      const properties = (
         raw as unknown as RawPropertyMapHandle
       ).getProperties();
       return {
-        title: tw.title(),
-        artist: tw.artist(),
-        album: tw.album(),
-        comment: comment[0] ?? "",
-        genre: tw.genre(),
+        ...basicTagStrings((field) => properties[BASIC_WIRE_KEYS[field]]),
         year: tw.year(),
         track: tw.track(),
       };

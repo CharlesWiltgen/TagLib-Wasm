@@ -12,6 +12,7 @@ import type { BasicTagData } from "../types/tags.ts";
 import type { FileHandle } from "../wasm.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import { toTagLibKey } from "../constants/properties.ts";
+import { BASIC_WIRE_KEYS, isBasicTagField } from "../utils/basic-tag.ts";
 
 /** Wire key for the raw track field, whose value may be "n" or "n/total". */
 const RAW_TRACK_WIRE_KEY = toTagLibKey("trackNumber"); // "TRACKNUMBER"
@@ -105,14 +106,6 @@ function stageDateWrite(handle: FileHandle, value: string): void {
   }
 }
 
-const BASIC_WIRE_KEYS: Partial<Record<keyof BasicTagData, string>> = {
-  title: "TITLE",
-  artist: "ARTIST",
-  album: "ALBUM",
-  comment: "COMMENT",
-  genre: "GENRE",
-};
-
 /**
  * A multi-value field reads as one string, so writing that read back would
  * collapse the field to it. Only that echo is skipped: a single-value write,
@@ -124,9 +117,8 @@ function echoesMultiValue(
   field: keyof BasicTagData,
   value: unknown,
 ): boolean {
-  const wireKey = BASIC_WIRE_KEYS[field];
-  if (wireKey === undefined || typeof value !== "string") return false;
-  const values = handle.getProperties()[wireKey];
+  if (!isBasicTagField(field) || typeof value !== "string") return false;
+  const values = handle.getProperties()[BASIC_WIRE_KEYS[field]];
   return (
     values !== undefined &&
     values.length > 1 &&
