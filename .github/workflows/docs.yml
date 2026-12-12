@@ -1,12 +1,15 @@
 name: Deploy Docs
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "docs/**"
-      - ".github/workflows/docs.yml"
+  # Deliberately NOT on push: every docs-touching commit used to run this
+  # workflow, and a Pages deploy costs ~50s (checkout, pnpm, VitePress build,
+  # Pages API) for a ~5s build. The site is rebuilt from the latest main once
+  # a day and on demand; docs correctness per commit is covered by the Tests
+  # workflow's docs:snippets and docs:coverage gates. The trade-off is that a
+  # VitePress-only build break surfaces at the next scheduled run, so dispatch
+  # this manually after a large docs restructure.
+  schedule:
+    - cron: "23 7 * * *"
   workflow_dispatch:
 
 permissions:
