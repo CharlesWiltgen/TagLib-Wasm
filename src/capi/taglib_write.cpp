@@ -1126,6 +1126,18 @@ static tl_error_code apply_tag_channels(
     if (!propMap.isEmpty()) return TL_ERROR_INVALID_INPUT;
     if (delta.entries.empty()) return TL_SUCCESS;
 
+    // Pending raw ID3v2 edits are this save's final word for their frame IDs,
+    // so the shared grouped-frame preflight must not validate a TIPL/TMCL
+    // mutation against a frame the raw replay replaces. Raw frames apply only
+    // to MPEG (the frame channel ignores every other format).
+    if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr) {
+        if (const tl_error_code rc = read_id3v2_frame_ids_from_msgpack(
+                tags_msgpack, tags_msgpack_len, &delta.raw_frame_ids);
+            rc != TL_SUCCESS) {
+            return rc;
+        }
+    }
+
     taglib_wasm::ApplyResult result;
     if (taglib_wasm::owning_tags(file).empty()) {
         // One PropertyMap-backed tag (ASF, Matroska, Ogg, ...).
@@ -1135,8 +1147,12 @@ static tl_error_code apply_tag_channels(
         // against the owning tag's OWN number first, then a stated numerator
         // and total fold once.
         if (taglib_wasm::uses_intpair_format(file)) {
-            taglib_wasm::plan_pair_totals(file, delta);
-            taglib_wasm::merge_intpair_delta(delta);
+            if (taglib_wasm::plan_pair_totals(file, delta).kind !=
+                taglib_wasm::DeltaError::None)
+                return TL_ERROR_INVALID_INPUT;
+            if (taglib_wasm::merge_intpair_delta(delta).kind !=
+                taglib_wasm::DeltaError::None)
+                return TL_ERROR_INVALID_INPUT;
         }
         result = taglib_wasm::apply_delta(file, delta);
     }

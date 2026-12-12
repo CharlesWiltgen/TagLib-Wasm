@@ -34,6 +34,14 @@ tl_error_code apply_id3v2_frames_from_msgpack(
     bool* out_needs_no_duplicate = nullptr,
     std::vector<std::string>* out_touched_mapped_ids = nullptr);
 
+// Decode-only: the 4-char frame IDs a save's "id3v2Frames" map touches
+// (replacements and removals alike). The write-intent delta preflight consumes
+// this so a grouped-frame mutation is not validated against a physical frame
+// the same save definitely replaces. Malformed input is TL_ERROR_PARSE_FAILED;
+// an absent key or empty map leaves *out_ids empty.
+tl_error_code read_id3v2_frame_ids_from_msgpack(
+    const uint8_t* data, size_t len, std::vector<std::string>* out_ids);
+
 #endif
 
 #endif // TAGLIB_ID3V2_FRAMES_H

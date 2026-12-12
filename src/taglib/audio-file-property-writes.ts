@@ -88,18 +88,19 @@ export function setPropertyOnHandle(
     clearTotal(handle, wireKey);
     return;
   }
-  // An explicit total REPLACES a denominator the handle's current pair states
-  // (taglib-6ubi.19: the later of a raw pair and a separate total wins). The
-  // numerator is rewritten first so the fold cannot keep the stale "n/old".
-  // This is the imperative setProperty contract; setProperties({totalTracks})
-  // stays a total-only intent for the native pair planner (review #2).
-  if (wireKey === "TRACKTOTAL" || wireKey === "DISCTOTAL") {
+  // On MP4 the pair is ONE atom and the resolved map is the only owner, so the
+  // later-write-wins rule needs the current numerator rewritten bare before the
+  // total; the atom planner then folds `<number>/<new total>`. On the union
+  // formats an explicit total is a TOTAL-ONLY intent instead: the native
+  // planner replaces the denominator on each owning tag that states a number,
+  // preserving that tag's own numerator. Copying the merged read's numerator
+  // into every owner is what destroyed APEv2's and ID3v1's own numbers
+  // (review #2).
+  if (handle.isMP4() && (wireKey === "TRACKTOTAL" || wireKey === "DISCTOTAL")) {
     const rawKey = wireKey === "TRACKTOTAL" ? "TRACKNUMBER" : "DISCNUMBER";
     const current = handle.getProperty(rawKey);
     const slash = current.indexOf("/");
-    if (slash !== -1) {
-      handle.setProperty(rawKey, current.slice(0, slash));
-    }
+    if (slash !== -1) handle.setProperty(rawKey, current.slice(0, slash));
   }
   const nextValue = preserveIntPairTotal(handle, wireKey, value);
   // Same atom-name channel setProperties uses: without it, a property backed

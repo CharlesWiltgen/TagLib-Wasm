@@ -33,6 +33,10 @@ import {
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
 import { isControlKey } from "../utils/control-keys.ts";
 import {
+  applyNumericPairOperation,
+  isNumericPairField,
+} from "../utils/numeric-pair-intent.ts";
+import {
   planPropertyWrite,
   type PlannedPropertyWrite,
 } from "./mp4-property-plan.ts";
@@ -233,7 +237,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const recordWrite = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
-  ): PlannedPropertyWrite | undefined => {
+  ): {
+    plan: PlannedPropertyWrite | undefined;
+    pairDelta: Map<string, readonly string[] | null>;
+  } => {
     let folded: ReadonlyMap<string, readonly string[] | null>;
     let plan: PlannedPropertyWrite | undefined;
     if (raw.isMP4()) {
@@ -252,24 +259,27 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       atomEdits = planned.nextLog;
     }
     const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
+    // `_`+lowercase keys are write-time directives (`_mp4ItemNames`), not
+    // fields; `_FOO` is legitimate metadata. The rebuild recomputes the
+    // directives from the changed keys.
+    const canonical = new Map<string, readonly string[] | undefined>();
     for (const [key, values] of Object.entries(entries)) {
-      // `_`+lowercase keys are write-time directives (`_mp4ItemNames`), not
-      // fields; `_FOO` is legitimate metadata. The rebuild recomputes the
-      // directives from the changed keys.
       if (isControlKey(key)) continue;
-      const field = canonicalField(key);
+      canonical.set(canonicalField(key), values);
+    }
+    // Non-MP4 number/total pairs go through the SAME ordered reducer as WASI,
+    // so a reconstruction replays the operation's whole pair decision rather
+    // than the last key encountered. MP4's pair rides its exact-atom log.
+    const pairDelta = raw.isMP4()
+      ? new Map<string, readonly string[] | null>()
+      : applyNumericPairOperation(writtenFields, canonical, cleared);
+    for (const [field, values] of canonical) {
+      if (isNumericPairField(field) && !raw.isMP4()) continue;
       const empty = cleared.has(field) || values === undefined;
       writtenFields.set(field, empty ? null : [...values]);
-      // A cleared number clears the WHOLE pair: the sibling total is the same
-      // stored value on every format, and leaving it pending would re-emit it
-      // as "0/total" (the FLAC TRACKTOTAL divergence, review #14).
-      if (empty && !raw.isMP4()) {
-        if (field === "trackNumber") writtenFields.set("totalTracks", null);
-        else if (field === "discNumber") writtenFields.set("totalDiscs", null);
-      }
     }
     for (const [field, values] of folded) writtenFields.set(field, values);
-    return plan;
+    return { plan, pairDelta };
   };
 
   /**
@@ -280,7 +290,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
   ): void => {
-    const plan = recordWrite(entries, kind);
+    const { plan } = recordWrite(entries, kind);
     const fields: Record<string, string[]> = {};
     for (const [key, values] of Object.entries(entries)) {
       if (key === MP4_ITEM_NAMES_KEY) continue;
@@ -313,12 +323,26 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
    */
   const applyDelta = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
+    pairDelta: ReadonlyMap<string, readonly string[] | null> = new Map(),
   ): void => {
+    // Build the COMPLETE logical operation first: the caller's entries plus
+    // the pair components the whole operation resolves to. Aliases expand only
+    // afterwards, so a computed sibling clear reaches every spelling the file
+    // holds (a FLAC TOTALTRACKS used to survive beside the canonical clear).
+    const logical = new Map<string, string[]>();
+    for (const [key, values] of Object.entries(entries)) {
+      // `_`+lowercase keys are write-time directives, not properties; `_FOO`
+      // is legitimate user metadata.
+      if (isControlKey(key) || values === undefined) continue;
+      logical.set(toTagLibKey(fromTagLibKey(key)), [...values]);
+    }
+    for (const [field, values] of pairDelta) {
+      logical.set(toTagLibKey(field), values === null ? [] : [...values]);
+    }
     // Editing a field replaces EVERY spelling of it (decision taglib-ry0r):
     // Embind reads the file's own spelling ("ALBUM ARTIST", "ORGANIZATION"),
-    // while writes arrive canonical (ALBUMARTIST, LABEL). Enumerate the
-    // spellings the file holds once, so the clear reaches them too. Only the
-    // edited fields' spellings are added; untouched fields are never sent.
+    // while writes arrive canonical (ALBUMARTIST, LABEL). Only the edited
+    // fields' spellings are added; untouched fields are never sent.
     const spellings = new Map<string, string[]>();
     for (const key of Object.keys(raw.getProperties())) {
       const field = toTagLibKey(fromTagLibKey(key));
@@ -327,24 +351,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       else keys.push(key);
     }
     const delta: Record<string, string[]> = {};
-    for (const [key, values] of Object.entries(entries)) {
-      // `_`+lowercase keys are write-time directives, not properties; `_FOO`
-      // is legitimate user metadata.
-      if (isControlKey(key) || values === undefined) continue;
-      const canonical = toTagLibKey(fromTagLibKey(key));
-      delta[canonical] = [...values];
+    for (const [canonical, values] of logical) {
+      delta[canonical] = values;
       for (const existing of spellings.get(canonical) ?? []) {
-        if (existing !== canonical) delta[existing] = [];
+        if (existing !== canonical && !logical.has(existing)) {
+          delta[existing] = [];
+        }
       }
-    }
-    // A cleared number clears the whole pair (review #14): the sibling total
-    // would otherwise survive as an independent FLAC/Xiph key. A total the
-    // caller wrote in the same call still wins.
-    if (delta.TRACKNUMBER?.length === 0 && delta.TRACKTOTAL === undefined) {
-      delta.TRACKTOTAL = [];
-    }
-    if (delta.DISCNUMBER?.length === 0 && delta.DISCTOTAL === undefined) {
-      delta.DISCTOTAL = [];
     }
     if (Object.keys(delta).length === 0) return;
     const outcome = raw.setDelta(delta);
@@ -369,8 +382,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     const previousEdits = atomEdits;
     const previousWritten = new Map(writtenFields);
     try {
-      recordWrite(entries, kind);
-      applyDelta(entries);
+      const { pairDelta } = recordWrite(entries, kind);
+      applyDelta(entries, pairDelta);
     } catch (error) {
       atomEdits = previousEdits;
       writtenFields.clear();

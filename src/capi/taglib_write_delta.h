@@ -29,7 +29,10 @@
  *
  * ID3v1 holds one value per fixed-width field, so a multi-value write skips
  * the ID3v1 owner; the other owners still take it. DIIN carries only TITLE
- * and ARTIST, so those are the only keys it owns.
+ * and ARTIST, each ONE Latin-1 string: a multi-value list, or a value it
+ * cannot render (a character above U+00FF, an embedded NUL), is deliberately
+ * excluded from the DIIN owner the same way, and the ID3v2 owner still takes
+ * the write. A clear always reaches DIIN.
  */
 
 #include <tfile.h>
@@ -46,6 +49,7 @@
 #include <wavpackfile.h>
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace taglib_wasm {
@@ -67,10 +71,27 @@ struct AppliedDelta {
 
 struct Delta {
     std::vector<KeyDelta> entries;
+    /**
+     * Pending raw ID3v2 frame IDs the SAME save replays after this delta.
+     *
+     * A raw replacement/removal is the operation's final word for that frame
+     * ID, so the grouped-frame preflight must not reject a typed TIPL/TMCL
+     * mutation because of a physical frame the same save definitively
+     * replaces: doing so made the identical call sequence pass on Embind
+     * (whose raw edits apply immediately) and fail on WASI (whose raw edits
+     * replay after the delta). Populated only when raw frames are actually
+     * applied (MPEG).
+     */
+    std::vector<std::string> raw_frame_ids;
 };
 
 struct DeltaError {
-    enum Kind { None, BinaryCollision, NoWritableOwner };
+    /**
+     * AmbiguousValue: a total-only or pair write would have to guess between
+     * several numerators (an owner states more than one number, or the total
+     * list itself is multi-valued). Guessing silently collapsed the others.
+     */
+    enum Kind { None, BinaryCollision, NoWritableOwner, AmbiguousValue };
     Kind kind = None;
     TagKind tag = TagKind::Other;
     TagLib::String key;
@@ -82,6 +103,26 @@ struct ApplyResult {
 };
 
 namespace delta_detail {
+
+/**
+ * Whether DIIN can carry \a value as one field.
+ *
+ * DSDIFF's DIIN chunk records a character count but serializes through the
+ * default Latin-1 toCString() and ByteVector::fromCString() (strlen). Any
+ * character above U+00FF narrows to a zero byte, and an embedded NUL
+ * terminates the payload, so either produces a declared length longer than the
+ * data written. Such a value is deliberately excluded from the DIIN owner
+ * (the ID3v2 owner carries it) rather than emitting a malformed chunk.
+ */
+inline bool diin_text_representable(const TagLib::String &value)
+{
+    for(unsigned int i = 0; i < value.length(); ++i) {
+        const wchar_t ch = value[i];
+        if(ch == 0 || ch > 0xFF)
+            return false;
+    }
+    return true;
+}
 
 /** The seven Tag interface scalars a basic-field write can reach. */
 inline bool is_basic_field(const TagLib::String &key)
@@ -148,10 +189,20 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
                 if(kind == TagKind::Id3v1 && !entry.remove &&
                    entry.values.size() > 1)
                     continue;
-                // DIIN carries only a title and an artist.
-                if(kind == TagKind::Diin && entry.key.upper() != "TITLE" &&
-                   entry.key.upper() != "ARTIST")
-                    continue;
+                // DIIN carries only a title and an artist, each ONE Latin-1
+                // string. A list or a value DIIN cannot render is deliberately
+                // excluded (the ID3v2 owner still takes it): writing it would
+                // declare a length the serialized payload does not have.
+                if(kind == TagKind::Diin) {
+                    const TagLib::String key = entry.key.upper();
+                    if(key != "TITLE" && key != "ARTIST")
+                        continue;
+                    const bool remove = entry.remove || entry.values.isEmpty();
+                    if(!remove && (entry.values.size() != 1 ||
+                                   !delta_detail::diin_text_representable(
+                                       entry.values.front())))
+                        continue;
+                }
                 physical.push_back(
                     KeyDelta{kind, entry.key, entry.values, entry.remove});
             }

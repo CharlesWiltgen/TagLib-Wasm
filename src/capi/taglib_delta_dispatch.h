@@ -97,8 +97,12 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta);
  * value (MPEG). The caller's intent must already be complete: an explicit
  * numerator clear that intends to remove the whole pair must carry the sibling
  * total clear (see tests/numeric-staging.test.ts).
+ *
+ * Returns AmbiguousValue without mutating when the fold would have to choose
+ * between several numbers or totals (picking the first silently dropped the
+ * rest; second review round).
  */
-void merge_intpair_delta(Delta &delta);
+DeltaError merge_intpair_delta(Delta &delta);
 
 /**
  * Turn a TOTAL-ONLY pair write/clear into a PHYSICAL pair mutation on the tag
@@ -117,8 +121,16 @@ void merge_intpair_delta(Delta &delta);
  * A delta that names the numerator at all — including an explicit empty list,
  * which is a clear — is left alone: that is a basic-field write owned by every
  * tag, and merge_intpair_delta() folds it. Call before merge_intpair_delta().
+ *
+ * Ownership follows the ordinary physical table: TRACKNUMBER is one of the
+ * seven basic fields, so it reaches every owning tag (ID3v1 has no total and
+ * is skipped); DISCNUMBER is not, so a disc total targets the primary
+ * property-map tag only. A literal total spelling (TXXX:TRACKTOTAL, an APE
+ * TRACKTOTAL item) is removed from every owner it is consumed from. Returns
+ * AmbiguousValue without mutating when an owner states several numerators or
+ * the total list is multi-valued.
  */
-void plan_pair_totals(TagLib::File *file, Delta &delta);
+DeltaError plan_pair_totals(TagLib::File *file, Delta &delta);
 
 /**
  * Apply a delta to a format whose PropertyMap surface is ONE tag object

@@ -1006,6 +1006,13 @@ public:
             // save's own absolute seeks.
             stream->seek(0, TagLib::IOStream::Beginning);
         }
+        // Raw precedence is INDEPENDENT of API order: replay every pending raw
+        // frame after all structured edits (ratings/POPM, pictures/APIC) and
+        // before the save's duplicate handling. setDelta's replay only keeps
+        // staged reads honest between calls; this is the final word.
+        if (!rawFrameWrites.empty()) {
+            reapplyRawFrames(dynamic_cast<TagLib::MPEG::File*>(fileRef->file()));
+        }
         // The Duplicate pass may fill an empty ID3v2 field from ID3v1. A field
         // the typed delta touched or a raw frame this handle wrote/removed must
         // not be filled over (Task 10).
@@ -1242,6 +1249,32 @@ public:
         }
         if (parsed.entries.empty()) return outcome;
 
+        // A pending raw write/removal for an ID is this save's final word for
+        // it; the shared preflight must not validate a typed TIPL/TMCL
+        // mutation against physical frames the raw replay replaces.
+        for (const auto& [id, write] : rawFrameWrites) {
+            (void)write;
+            parsed.raw_frame_ids.push_back(id);
+        }
+
+        auto fail = [&outcome](const taglib_wasm::DeltaError& error) {
+            outcome.ok = false;
+            switch(error.kind) {
+            case taglib_wasm::DeltaError::BinaryCollision:
+                outcome.code = "BINARY_COLLISION";
+                break;
+            case taglib_wasm::DeltaError::AmbiguousValue:
+                outcome.code = "AMBIGUOUS_VALUE";
+                break;
+            default:
+                outcome.code = "NO_WRITABLE_OWNER";
+                break;
+            }
+            outcome.tag = tag_kind_name(error.tag);
+            outcome.key = error.key.toCString(true);
+            return outcome;
+        };
+
         taglib_wasm::ApplyResult result;
         if (taglib_wasm::owning_tags(file).empty()) {
             result = taglib_wasm::apply_single_tag_delta(file, parsed);
@@ -1250,21 +1283,18 @@ public:
             // planned against each owner's OWN number first, then a stated
             // numerator and total fold once.
             if (taglib_wasm::uses_intpair_format(file)) {
-                taglib_wasm::plan_pair_totals(file, parsed);
-                taglib_wasm::merge_intpair_delta(parsed);
+                if (const auto error =
+                        taglib_wasm::plan_pair_totals(file, parsed);
+                    error.kind != taglib_wasm::DeltaError::None)
+                    return fail(error);
+                if (const auto error = taglib_wasm::merge_intpair_delta(parsed);
+                    error.kind != taglib_wasm::DeltaError::None)
+                    return fail(error);
             }
             result = taglib_wasm::apply_delta(file, parsed);
         }
-        if (result.error.kind != taglib_wasm::DeltaError::None) {
-            outcome.ok = false;
-            outcome.code =
-                result.error.kind == taglib_wasm::DeltaError::BinaryCollision
-                    ? "BINARY_COLLISION"
-                    : "NO_WRITABLE_OWNER";
-            outcome.tag = tag_kind_name(result.error.tag);
-            outcome.key = result.error.key.toCString(true);
-            return outcome;
-        }
+        if (result.error.kind != taglib_wasm::DeltaError::None)
+            return fail(result.error);
         // Raw precedence is per PHYSICAL frame and is enforced by replaying
         // the pending raw writes AFTER the typed delta: the typed clear removes
         // every representation of its key, then the raw frame is restored on

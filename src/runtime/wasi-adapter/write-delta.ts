@@ -20,7 +20,10 @@
 import { toTagLibKey } from "../../constants/properties.ts";
 import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
 import { isControlKey } from "../../utils/control-keys.ts";
-import { mirrorForRawKey } from "../../utils/mirror-fields.ts";
+import {
+  applyNumericPairOperation,
+  isNumericPairField,
+} from "../../utils/numeric-pair-intent.ts";
 import type { AliasRecord } from "./alias-spellings.ts";
 
 /** One `_delta` wire entry: the values a field now holds, or a clear. */
@@ -33,27 +36,29 @@ export interface WriteDeltaEntry {
 /**
  * Record the values one property write staged.
  *
- * An absent or empty value list is an explicit clear (`null`). A numeric
- * mirror's clear also clears the sibling total: the pair is one stored value,
- * and a surviving pending total would be re-emitted as `0/total` by the
- * int-pair fold (Task 6 follow-up). `_`-prefixed keys are write-time
- * directives, never properties.
+ * An absent or empty value list is an explicit clear (`null`). The number/
+ * total components are resolved by the SHARED reducer over the whole logical
+ * operation (src/utils/numeric-pair-intent.ts), so key order and backend stop
+ * deciding which clear wins; a cleared number still clears the sibling total
+ * because the reducer owns the pair, not the individual key. `_`-prefixed keys
+ * are write-time directives, never properties.
  */
 export function recordWrittenValues(
   written: Map<string, readonly string[] | null>,
   entries: Readonly<Record<string, readonly string[] | undefined>>,
 ): void {
+  const canonical = new Map<string, readonly string[] | undefined>();
   for (const [key, values] of Object.entries(entries)) {
     // Reserved `_`+lowercase directives never cross as properties; `_FOO` is
     // legitimate user metadata (taglib-984r review).
     if (isControlKey(key)) continue;
-    const field = canonicalField(key);
+    canonical.set(canonicalField(key), values);
+  }
+  applyNumericPairOperation(written, canonical);
+  for (const [field, values] of canonical) {
+    if (isNumericPairField(field)) continue;
     const cleared = values === undefined || values.length === 0;
     written.set(field, cleared ? null : [...values]);
-    const mirror = mirrorForRawKey(field);
-    if (cleared && mirror?.pairTotal !== undefined) {
-      written.set(mirror.pairTotal, null);
-    }
   }
 }
 

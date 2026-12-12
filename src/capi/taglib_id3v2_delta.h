@@ -75,6 +75,8 @@
 #include <unsynchronizedlyricsframe.h>
 #include <urllinkframe.h>
 
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace taglib_wasm {
@@ -100,6 +102,26 @@ inline bool is_grouped_key(const TagLib::String &key)
 {
     return TextIdentificationFrame::involvedPeopleMap().contains(key) ||
            key.startsWith(TagLib::ID3v2::Frame::instrumentPrefix);
+}
+
+/**
+ * Whether the same save replays a raw write/removal for \a frameID.
+ *
+ * A pending raw replacement or removal is the operation's final word for that
+ * ID, so a grouped-frame mutation is not validated against (nor blocked by) a
+ * physical frame the raw replay definitively replaces. Enforcing this in BOTH
+ * preflight and apply keeps the two-phase contract: preflight cannot pass on a
+ * frame the apply would then reject mid-plan.
+ */
+inline bool frame_id_pending(const std::vector<std::string> &raw_frame_ids,
+                             const TagLib::ByteVector &frameID)
+{
+    for(const std::string &id : raw_frame_ids) {
+        if(frameID.size() == id.size() &&
+           std::memcmp(frameID.data(), id.data(), id.size()) == 0)
+            return true;
+    }
+    return false;
 }
 
 /**
@@ -271,9 +293,9 @@ inline TagLib::StringList rebuild_member_list(const TagLib::StringList &fields,
     return rebuilt;
 }
 
-inline DeltaError apply_grouped_delta(Tag &tag, const TagLib::String &key,
-                                      const TagLib::StringList &values,
-                                      bool remove)
+inline DeltaError apply_grouped_delta(
+    Tag &tag, const TagLib::String &key, const TagLib::StringList &values,
+    bool remove, const std::vector<std::string> &raw_frame_ids = {})
 {
     const bool tipl =
         TextIdentificationFrame::involvedPeopleMap().contains(key);
@@ -285,21 +307,26 @@ inline DeltaError apply_grouped_delta(Tag &tag, const TagLib::String &key,
             .upper();
 
     std::vector<GroupedFrameEdit> edits;
-    for(Frame *frame : tag.frameList()) {
-        if(frame->frameID() != frameID)
-            continue;
-        auto *text = dynamic_cast<TextIdentificationFrame *>(frame);
-        if(!text)
-            continue;
-        const TagLib::StringList fields = text->fieldList();
-        if(!carries_member(fields, member))
-            continue;
-        const bool representable =
-            tipl ? is_representable_tipl(fields)
-                 : is_representable_tmcl(fields);
-        if(!representable)
-            return error_for(DeltaError::NoWritableOwner, key);
-        edits.push_back(GroupedFrameEdit{text, fields});
+    // A pending raw write/removal for this frame ID replaces the physical
+    // frames after the delta, so this mutation must not be validated against
+    // them (write-intent second review: TIPL with an unsupported role).
+    if(!frame_id_pending(raw_frame_ids, frameID)) {
+        for(Frame *frame : tag.frameList()) {
+            if(frame->frameID() != frameID)
+                continue;
+            auto *text = dynamic_cast<TextIdentificationFrame *>(frame);
+            if(!text)
+                continue;
+            const TagLib::StringList fields = text->fieldList();
+            if(!carries_member(fields, member))
+                continue;
+            const bool representable =
+                tipl ? is_representable_tipl(fields)
+                     : is_representable_tmcl(fields);
+            if(!representable)
+                return error_for(DeltaError::NoWritableOwner, key);
+            edits.push_back(GroupedFrameEdit{text, fields});
+        }
     }
 
     // Single-key frames projecting the same logical key (e.g. TXXX:PRODUCER)
@@ -335,8 +362,9 @@ inline DeltaError apply_grouped_delta(Tag &tag, const TagLib::String &key,
  * Apply one logical delta entry to an ID3v2 tag. Returns DeltaError::None on
  * success; on NoWritableOwner nothing has been mutated.
  */
-inline DeltaError apply_id3v2_delta(TagLib::ID3v2::Tag &tag,
-                                    const KeyDelta &delta)
+inline DeltaError apply_id3v2_delta(
+    TagLib::ID3v2::Tag &tag, const KeyDelta &delta,
+    const std::vector<std::string> &raw_frame_ids = {})
 {
     using namespace id3v2_delta_detail;
     const TagLib::String key = delta.key.upper();
@@ -344,7 +372,8 @@ inline DeltaError apply_id3v2_delta(TagLib::ID3v2::Tag &tag,
         return error_for(DeltaError::NoWritableOwner, delta.key);
     const bool remove = delta.remove || delta.values.isEmpty();
     if(is_grouped_key(key))
-        return apply_grouped_delta(tag, key, delta.values, remove);
+        return apply_grouped_delta(tag, key, delta.values, remove,
+                                   raw_frame_ids);
     return apply_single_key_delta(tag, key, delta.values, remove);
 }
 

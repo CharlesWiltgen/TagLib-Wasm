@@ -30,21 +30,19 @@ function reconcilePair(
     return;
   }
 
-  // A typed total replaces a denominator the file already states. The raw value
-  // must go out as the numerator alone, or the int-pair fold (MP3/MP4) keeps
-  // the pair's own denominator and the typed total is silently ignored. A raw
-  // pair supplied in the SAME call still wins (handled above).
+  // A total supplied with the number in the SAME call: keep the number BARE so
+  // the native fold applies THIS total. Inheriting the file's denominator here
+  // (the numeric-only rule below) would make the raw pair outrank the total.
+  // A total-only call supplies no numerator and falls through unchanged: the
+  // native planner pairs it with each owning tag's OWN number. Synthesizing a
+  // numerator from the merged read is what destroyed APEv2's 7 and ID3v1's 9
+  // (second review round).
   if (
     input[totalKey] !== undefined &&
     input[rawKey as keyof TagInput] === undefined
   ) {
-    const existing = currentProps[rawKey]?.[0];
-    const numerator =
-      input[numericKey] !== undefined
-        ? String(input[numericKey])
-        : existing?.split("/")[0];
-    if (numerator !== undefined && numerator !== "") {
-      newProps[rawKey] = [numerator];
+    if (input[numericKey] !== undefined) {
+      newProps[rawKey] = [String(input[numericKey])];
     }
     return;
   }
