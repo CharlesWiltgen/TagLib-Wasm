@@ -2069,6 +2069,9 @@ describe("comment writes leave described COMM frames alone", () => {
       .replace(/\0/g, "")
       .trim();
 
+  /** ID3v1 genre byte: the last byte of the file whenever a TAG block exists. */
+  const v1GenreOf = (bytes: Uint8Array) => bytes[bytes.length - 1];
+
   async function markersAfter(
     backend: Backend,
     seed: Uint8Array,
@@ -2171,7 +2174,9 @@ describe("comment writes leave described COMM frames alone", () => {
     });
 
     // A TCON holding a number outside the ID3v1 list reads as GENRE [""], but
-    // the frame holds a value: ID3v1's genre must not be filled over it.
+    // the frame holds a value: ID3v1's genre must not be filled over it. The
+    // empty projection used to be written BACK into ID3v1 on every
+    // property-map write, clearing genre 17 to 255 (taglib-nvn5).
     it(`a hidden numeric TCON survives a save beside an ID3v1 genre [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
@@ -2182,7 +2187,8 @@ describe("comment writes leave described COMM frames alone", () => {
       try {
         file.setProperty("artist", "Someone");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
-        const reopened = await taglibs[backend].open(file.getFileBuffer());
+        const saved = file.getFileBuffer();
+        const reopened = await taglibs[backend].open(saved);
         const tcon = reopened
           .getId3v2Frames("TCON")
           .map((f) =>
@@ -2190,9 +2196,55 @@ describe("comment writes leave described COMM frames alone", () => {
           );
         reopened.dispose();
         expect(tcon).toStrictEqual(["200"]);
+        expect(v1GenreOf(saved), `${backend}: ID3v1 genre`).toStrictEqual(17);
       } finally {
         file.dispose();
       }
+    });
+
+    // The untended save: WASI replays the whole snapshot on EVERY save, so the
+    // hidden TCON's empty GENRE projection reached ID3v1 with no edit at all.
+    // Emscripten is a baseline for this row — its no-op save never wiped it.
+    it(`a hidden numeric TCON keeps the ID3v1 genre on a no-op save [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          v1GenreOf(file.getFileBuffer()),
+          `${backend}: ID3v1 genre`,
+        ).toStrictEqual(17);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // The guard must not freeze ID3v1: a real genre write updates it, and an
+    // explicit clear still clears it (255).
+    it(`a real genre write still updates and clears ID3v1 beside a hidden TCON [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const saveWith = async (genre: string) => {
+        const file = await taglibs[backend].open(seed.slice());
+        try {
+          file.setProperty("genre", genre);
+          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          return v1GenreOf(file.getFileBuffer());
+        } finally {
+          file.dispose();
+        }
+      };
+      expect({
+        jazz: await saveWith("Jazz"),
+        cleared: await saveWith(""),
+      }).toStrictEqual({ jazz: 8, cleared: 255 });
     });
 
     // A value read from ID3v1 alone, written back, must land in ID3v2: the

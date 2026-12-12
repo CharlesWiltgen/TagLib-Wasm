@@ -1076,6 +1076,10 @@ public:
         // can follow it directly.
         const auto commentGuard =
             taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
+        // A hidden numeric TCON projects GENRE as [""]; writing the map back
+        // must not clear ID3v1's genre byte (taglib-nvn5).
+        const auto genreGuard =
+            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
         // MP4 content advisory: apply to the native rtng item and hand
         // setProperties the effective map (taglib-an30).
         const TagLib::PropertyMap effective =
@@ -1089,6 +1093,7 @@ public:
         restore_mp4_freeform_names(fileRef->file(), captured);
         taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
         taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
+        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard);
     }
     
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
@@ -1167,6 +1172,9 @@ public:
         }
         auto captured = capture_mp4_freeform_names(file);
         const auto commentGuard = taglib_wasm::capture_id3v2_comment_guard(file);
+        // writeComment re-sends the whole map, so a hidden TCON's empty GENRE
+        // would clear ID3v1's genre byte too (taglib-nvn5).
+        const auto genreGuard = taglib_wasm::capture_id3v1_genre_guard(file);
         const TagLib::PropertyMap effective =
             taglib_wasm::normalize_advisory_write(file, properties);
         auto freeformItems = taglib_wasm::capture_mp4_freeform_items(file);
@@ -1179,6 +1187,7 @@ public:
             file->tag()->setComment(text);
         }
         taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
+        taglib_wasm::apply_id3v1_genre_guard(file, genreGuard);
     }
 
     void setProperty(const std::string& key, const std::string& value) {
@@ -1206,6 +1215,10 @@ public:
         auto captured = capture_mp4_freeform_names(fileRef->file());
         const auto commentGuard =
             taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
+        // A hidden numeric TCON projects GENRE as [""]; writing the map back
+        // must not clear ID3v1's genre byte (taglib-nvn5).
+        const auto genreGuard =
+            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
         const TagLib::PropertyMap effective =
             taglib_wasm::normalize_advisory_write(fileRef->file(), properties);
         auto freeformItems =
@@ -1220,6 +1233,7 @@ public:
         restore_mp4_freeform_names(fileRef->file(), captured);
         taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
         taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
+        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard);
     }
     
     // MP4-specific methods

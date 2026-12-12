@@ -335,6 +335,9 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // the comment, whose merged value must not materialise as a second ID3v2
     // frame (taglib-o3sl).
     const auto commentGuard = taglib_wasm::capture_id3v2_comment_guard(file);
+    // A hidden numeric TCON projects GENRE as [""]; writing the snapshot back
+    // must not clear ID3v1's genre byte (taglib-nvn5).
+    const auto genreGuard = taglib_wasm::capture_id3v1_genre_guard(file);
     // Prior properties are read ONLY when an incoming value is empty — see
     // echoesPriorEmpty below. file->properties() walks every frame allocating
     // a String/StringList per frame, so build it lazily on the first empty
@@ -431,6 +434,7 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // that changed nothing. Running after leaves the mirror a bare frame to
     // write to, and only then is it taken away again.
     taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
+    taglib_wasm::apply_id3v1_genre_guard(file, genreGuard);
     // NOTE: DATE is intentionally NOT mirrored to tag->setYear() here.
     // file->setProperties() above already wrote the full DATE string; calling
     // setYear(front().toInt()) would truncate "1975-10-31" back to 1975 and

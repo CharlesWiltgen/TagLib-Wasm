@@ -318,6 +318,51 @@ inline void apply_id3v2_comment_guard(TagLib::File* file,
     }
 }
 
+/*!
+ * State needed to keep a property-map write from clearing ID3v1's genre when
+ * ID3v2's TCON is a number outside the ID3v1 list (taglib-nvn5).
+ *
+ * That TCON reads as genre "" (id3v2_genre_is_hidden above), so the map the
+ * read path builds projects GENRE as [""]. MPEG::File::setProperties applies
+ * the incoming map to EVERY tag type, so writing that empty string back clears
+ * ID3v1's genre byte to 255 — on the WASI backend on every save, because it
+ * replays the whole snapshot even when nothing changed.
+ *
+ * Capture the readable genre before the write and put it back afterwards, but
+ * only while ID3v2 still has no readable genre to be authoritative. A real
+ * genre write makes TCON visible and keeps its normal authority over ID3v1; an
+ * explicit clear removes TCON, so the guard stays out of that too.
+ */
+struct Id3v1GenreGuard {
+    bool active = false;
+    TagLib::String genre;
+};
+
+inline Id3v1GenreGuard capture_id3v1_genre_guard(TagLib::File* file) {
+    Id3v1GenreGuard guard;
+    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+    if (!mpeg) return guard;
+    TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
+    if (!v1 || v1->genre().isEmpty()) return guard;
+    if (!id3v2_genre_is_hidden(mpeg->ID3v2Tag())) return guard;
+    guard.active = true;
+    guard.genre = v1->genre();
+    return guard;
+}
+
+inline void apply_id3v1_genre_guard(TagLib::File* file,
+                                    const Id3v1GenreGuard& guard) {
+    if (!guard.active) return;
+    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+    if (!mpeg) return;
+    // A visible TCON (a real genre write) or no TCON at all (an explicit
+    // clear) both leave ID3v1 to TagLib's normal rules.
+    if (!id3v2_genre_is_hidden(mpeg->ID3v2Tag())) return;
+    TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag();
+    if (!v1 || v1->genre() == guard.genre) return;
+    v1->setGenre(guard.genre);
+}
+
 }  // namespace taglib_wasm
 
 #endif  // TAGLIB_ID3_DUPLICATE_H
