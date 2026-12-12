@@ -21,6 +21,7 @@
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_read_fallbacks.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
@@ -290,6 +291,10 @@ void write_audio(mpack_writer_t* writer, const TagLib::AudioProperties* audio,
 static tl_error_code encode_file_to_msgpack(TagLib::File* file,
                                             uint8_t** out_buf, size_t* out_size) {
     TagLib::PropertyMap props = file->properties();
+    // The tag union's first-tag map misses values that live only in APEv2,
+    // RIFF INFO or a Matroska segment title; fill them before the ID3v1 pass
+    // so the union's own priority (ID3v2 -> APE -> ID3v1) is preserved.
+    taglib_wasm::merge_secondary_tag_fallbacks(file, props);
     taglib_wasm::merge_id3v1_only_properties(file, props);
     taglib_wasm::merge_asf_unsupported_properties(file, props);
     taglib_wasm::merge_mp4_rtng_advisory(file, props);

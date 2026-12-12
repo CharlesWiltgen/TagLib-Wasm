@@ -68,6 +68,7 @@
 #include "../src/capi/taglib_mp4_freeform.h"
 #include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_id3_duplicate.h"
+#include "../src/capi/taglib_read_fallbacks.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
 #include "../src/capi/taglib_asf_properties.h"
@@ -985,6 +986,10 @@ public:
             TagLib::PropertyMap properties = fileRef->file()->properties();
             // See merge_id3v1_only_properties(): TagUnion reports ID3v2 alone,
             // so an ID3v1-only value would otherwise be invisible (taglib-nft5).
+            // Secondary tags (APEv2, RIFF INFO, a Matroska segment title) have
+            // the same problem and are filled first for the union's priority
+            // order (taglib-fs46).
+            taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
             taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
             taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
             // MP4 content advisory: the rtng item is invisible to the
