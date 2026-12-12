@@ -148,8 +148,8 @@ Different audio formats have varying levels of picture support:
   distinctions are unrepresentable, and only JPEG, PNG, GIF and BMP MIME types
   are representable
 - **OGG Vorbis, Opus, Ogg FLAC**: Full support via METADATA_BLOCK_PICTURE
-- **WAV**: Pictures are stored in an ID3v2 `id3 ` chunk (TagLib's convention;
-  RIFF itself has no picture chunk)
+- **WAV**: Pictures are stored in an ID3v2 `ID3 ` chunk (TagLib's convention;
+  it also accepts `id3 ` on read; RIFF itself has no picture chunk)
 - **AIFF**: Pictures are stored in an ID3v2 APIC frame in the `ID3 ` chunk
 - **DSF**: Pictures are stored in the trailing ID3v2 tag
 - **ASF/WMA**: Full support via ASF picture attributes

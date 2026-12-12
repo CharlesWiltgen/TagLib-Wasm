@@ -240,8 +240,10 @@ suite's `beforeAll` — it pins the backend and asserts the loaded one
    `picture-formats.test.ts`, which loops both backends over the nine formats
    this test covers, an ID3v1-only TTA and WavPack, MP4 covr removal, and a
    foreign ffmpeg APIC read from AIFF; the Emscripten cases were observed
-   failing before the fix (`0` pictures, and the MP4 residue) while the WASI
-   baseline passed the read/write cases.
+   failing before the fix (`0` pictures), while the WASI baseline passed the
+   read/write cases and failed only the MP4 residue (its generic setter stores
+   an empty `covr` item). The `[emscripten]` instance of that residue case is a
+   cross-backend agreement check, not the regression guard.
 
 Minor/unpaired (tracked here, not filed): `getProperty` string-overload
 (single-backend each).
