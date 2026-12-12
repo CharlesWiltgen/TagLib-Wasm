@@ -266,6 +266,31 @@ jobs:
       - name: Run C++ unit tests
         run: bash tests/run-capi-tests.sh
 
+  test-write-semantics:
+    name: Test (native write-semantics matrix)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Resolve the pinned TagLib commit
+        id: taglib
+        run: echo "sha=$(git -C lib/taglib rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the native TagLib build
+        # Keyed on the submodule commit, so a pin bump is a clean miss. A stale
+        # cache entry is self-healing: tests/run-write-semantics.sh compares
+        # build/taglib-native/taglib-rev with the submodule HEAD and rebuilds
+        # when they differ.
+        uses: actions/cache@v6
+        with:
+          path: build/taglib-native
+          key: taglib-native-${{ runner.os }}-${{ steps.taglib.outputs.sha }}
+
+      - name: Build TagLib and run the write-semantics probes
+        run: bash tests/run-write-semantics.sh
+
   build-embind:
     name: Build (Embind)
     runs-on: ubuntu-24.04
@@ -852,6 +877,7 @@ jobs:
         api-report,
         bundle,
         test-capi-cpp,
+        test-write-semantics,
         build-embind,
         build-wasi,
         test,
@@ -869,13 +895,14 @@ jobs:
 
           # Required jobs (must pass)
           FAILED=false
-          for job in lint api-report bundle test-capi-cpp build-embind test package-compat; do
+          for job in lint api-report bundle test-capi-cpp test-write-semantics build-embind test package-compat; do
             result="${{ needs.lint.result }}"
             case "$job" in
               lint) result="${{ needs.lint.result }}" ;;
               api-report) result="${{ needs.api-report.result }}" ;;
               bundle) result="${{ needs.bundle.result }}" ;;
               test-capi-cpp) result="${{ needs.test-capi-cpp.result }}" ;;
+              test-write-semantics) result="${{ needs.test-write-semantics.result }}" ;;
               build-embind) result="${{ needs.build-embind.result }}" ;;
               test) result="${{ needs.test.result }}" ;;
               package-compat) result="${{ needs.package-compat.result }}" ;;
