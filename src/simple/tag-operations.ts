@@ -168,7 +168,9 @@ export async function readFormat(
  * this function therefore never uses `[""]` to clear.
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
- * @returns Modified audio file contents with all tags and pictures cleared
+ * @returns Modified audio file contents with every writable text property and
+ *   embedded picture cleared; metadata outside that surface (a secondary tag's
+ *   nonbasic item, a binary record) can survive
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
  * @throws {FileOperationError} If saving the modified metadata fails

@@ -1403,12 +1403,21 @@ omits are left unchanged, and an empty array removes a key. Both backends behave
 the same way; `setProperties({ albumArtist: ["VA"] })` changes only
 `albumArtist`.
 
-A total-only write (`{ TRACKTOTAL: ["12"] }` or `{ DISCTOTAL: … }`) pairs with
-the number already on the file, in every format (`"5/11"` → `"5/12"`). Vorbis
-(FLAC, OGG), WAV and AIFF store the result as separate `TRACKNUMBER`/
-`TRACKTOTAL` fields; ID3 (MP3) and MP4 store the combined `"n/total"` value. A
-pair supplied in the same map wins. A total needs a number: on a file with no
-number, the pair encodes as `0/<total>` (`"0/12"`).
+A total-only write (`{ TRACKTOTAL: ["12"] }` or `{ DISCTOTAL: … }`) replaces the
+denominator the number field already states on the formats that store the pair
+as ONE value — ID3 (MP3) and MP4 — while preserving each owning tag's own
+number (`"5/11"` → `"5/12"`); on MP3 every tag that states a number keeps its
+own numerator. Formats that store the total as its own field (Vorbis on
+FLAC/OGG, APE, and the ID3v2 property map on WAV/AIFF) receive the total
+property itself and the number field is left unchanged. A pair supplied in the
+same map is folded once on ID3/MP4 and stays two properties elsewhere. On
+ID3/MP4 a total with no number encodes as `0/<total>` (`"0/12"`).
+
+On DSDIFF, the legacy DIIN chunk carries exactly one Latin-1 title and artist.
+A title/artist value DIIN cannot represent — a non-Latin-1 character or a
+multi-value list — is written to the ID3v2 chunk only; a clear reaches DIIN
+normally. This avoids a declared DIIN length that the Latin-1 payload cannot
+fill.
 
 ```typescript
 setProperties(properties: PropertyMap): void
@@ -2318,14 +2327,16 @@ interface TagInput {
 }
 ```
 
-Writing `totalTracks`/`totalDiscs` replaces a denominator the number field
-already states, in every format: `applyTags({ totalTracks: 11 })` on a file
-reading `"3/12"` writes `"3/11"`. Vorbis (FLAC, OGG), WAV and AIFF store the
-result as a separate `TRACKNUMBER`/`TRACKTOTAL` pair; ID3 (MP3) and MP4 store
-the combined `"n/total"` value. On one open handle the later of a pair and a
-total wins; a pair supplied in the same update still clears a stale separate
-total. A total needs a number: on a file with no number, the pair encodes as
-`0/<total>` (`"0/12"`).
+Writing `totalTracks`/`totalDiscs` follows the same rule as the raw
+`TRACKTOTAL`/`DISCTOTAL` keys. On ID3 (MP3) and MP4, where the pair is one
+stored value, it replaces the denominator the number field already states and
+preserves each owning tag's own numerator: `applyTags({ totalTracks: 11 })` on
+a file reading `"3/12"` writes `"3/11"`. Formats that store the total as its
+own field (Vorbis on FLAC/OGG, APE, and the ID3v2 property map on WAV/AIFF)
+write that total property and leave the number property alone. On one open
+handle the later of a pair and a total wins; a pair supplied in the same update
+still clears a stale separate total. On ID3/MP4 a total with no number encodes
+as `0/<total>` (`"0/12"`).
 
 #### PictureType
 
