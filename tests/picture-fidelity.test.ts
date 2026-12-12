@@ -114,7 +114,8 @@ for (const backend of ["wasi", "emscripten"] as const) {
   it(`[${backend}] preserves long picture MIME and description values`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     // Over both WASI read caps (MIME 256, description 1024) and past the
-    // requested 64 KiB description floor.
+    // requested 64 KiB description floor. The MIME is 308 bytes:
+    // "image/x-" plus 300.
     const longMime = `image/x-${"a".repeat(300)}`;
     const longDescription = "d".repeat(70_000);
 
