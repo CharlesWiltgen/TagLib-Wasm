@@ -30,6 +30,18 @@ describe("stageRawWrite: only an empty list is a clear", () => {
     expect(target).toStrictEqual({});
   });
 
+  it("clears the pair's pending total with the numerator", () => {
+    // A raw numerator clear owns the whole pair: a total left in the cache
+    // would re-emit as "0/total" at save and re-create the field.
+    const target: Record<string, unknown> = {
+      trackNumber: ["3"],
+      track: 3,
+      totalTracks: ["12"],
+    };
+    stageRawWrite(target, TRACK_MIRROR, []);
+    expect(target).toStrictEqual({});
+  });
+
   it("keeps a literal empty value instead of clearing", () => {
     const target: Record<string, unknown> = {
       date: ["1975-10-31"],
@@ -69,13 +81,28 @@ describe("stageNumericWrite: a clear stages an explicit empty list", () => {
     expect(target).toStrictEqual({ track: 7, trackNumber: ["7"] });
   });
 
-  it("stages zero as an empty raw list, not by deleting the keys", () => {
+  it("stages zero as an explicit clear of the whole pair", () => {
     const target: Record<string, unknown> = {
       trackNumber: ["3/12"],
       track: 3,
+      totalTracks: ["12"],
     };
     stageNumericWrite(target, TRACK_MIRROR, 0);
-    expect(target).toStrictEqual({ trackNumber: [] });
+    expect(target).toStrictEqual({ trackNumber: [], totalTracks: [] });
+  });
+
+  it("keeps a pending total when setting a positive number", () => {
+    const target: Record<string, unknown> = {
+      trackNumber: ["3"],
+      track: 3,
+      totalTracks: ["12"],
+    };
+    stageNumericWrite(target, TRACK_MIRROR, 7);
+    expect(target).toStrictEqual({
+      track: 7,
+      trackNumber: ["7"],
+      totalTracks: ["12"],
+    });
   });
 
   it("stages a negative value the same way", () => {

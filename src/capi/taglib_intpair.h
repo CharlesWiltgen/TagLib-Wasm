@@ -37,22 +37,25 @@ static inline bool uses_intpair_format(TagLib::File* file) {
  * Normalize a separate TRACKTOTAL/DISCTOTAL into the number field, ONCE.
  *
  * The pair is ONE stored value, so the caller's intent for the numerator
- * decides what happens; nothing is synthesized before that intent is known:
+ * decides what happens:
  *
- *  - An empty numerator list (`[]`) is an EXPLICIT CLEAR. It clears the
- *    pending total too, and the empty entry stays in the map so the apply pass
- *    removes the field. A lone `[""]` is a literal value, NOT a clear.
- *  - A total with no numerator key at all must not synthesize one: "0/total"
- *    invents track zero, and leaving the total in place would let TagLib
- *    materialize it as a separate TXXX/freeform property nobody reads. The
- *    total is dropped; callers that can read the file pair a total-only write
- *    with the stored number BEFORE this runs (`carry_written_pair_numbers`,
- *    the read-modify-write total pairing in tag-mapping-write.ts).
- *  - A numerator that already contains "/" is the caller's own pair and is
- *    authoritative: a separate total is redundant and dropped, never appended
- *    again.
- *  - Otherwise a non-empty total folds into the numerator exactly once
- *    ("5" + "12" -> "5/12") and the total key is consumed.
+ *  - A stated numerator is authoritative. One that already contains "/" is
+ *    the caller's own pair, so a separate total is redundant and dropped,
+ *    never appended again. Otherwise a non-empty total folds into it exactly
+ *    once ("5" + "12" -> "5/12").
+ *  - NO stated numerator -- the key is absent or its list is empty (`[]`) --
+ *    pairs with the "0" SENTINEL when a nonempty total is pending: "0/total"
+ *    is the established encoding for a total with no stated number (a pair
+ *    removal followed by a total write must store it, taglib-6ubi.19). It must
+ *    never reuse the file's old number: an empty numerator is not a licence to
+ *    resurrect a stale real numerator. A typed numerator clear therefore also
+ *    clears the pending total in its own cache, so a plain clear removes the
+ *    pair instead of re-creating it; callers that can read the file pair a
+ *    total-only write with the stored number BEFORE this runs
+ *    (`carry_written_pair_numbers`, the read-modify-write total pairing in
+ *    tag-mapping-write.ts).
+ *  - An empty total list is a clear of the separate key, not a value: nothing
+ *    folds.
  *
  * Every non-empty total is consumed by one of the branches above, so running
  * this on its own output is a no-op and a second pass over one handle cannot
@@ -63,15 +66,13 @@ static inline void merge_intpair_properties(TagLib::PropertyMap& propMap) {
         auto totalIt = propMap.find(totalKey);
         if (totalIt == propMap.end() || totalIt->second.isEmpty()) return;
 
+        const TagLib::String total = totalIt->second.front();
         auto numIt = propMap.find(numberKey);
-        if (numIt == propMap.end()) {
-            // Total-only: no numerator exists to pair with. Never fabricate
-            // "0/total" and never leak the total into a separate property.
-            propMap.erase(totalKey);
-            return;
-        }
-        if (numIt->second.isEmpty()) {
-            // Explicit numerator clear: the pair goes with it.
+        if (numIt == propMap.end() || numIt->second.isEmpty()) {
+            // No stated numerator: pair with the "0" sentinel. Never drag in a
+            // stale real numerator, and never leave the total to materialize
+            // as a separate property.
+            propMap[numberKey] = TagLib::StringList("0/" + total);
             propMap.erase(totalKey);
             return;
         }
@@ -82,7 +83,6 @@ static inline void merge_intpair_properties(TagLib::PropertyMap& propMap) {
             propMap.erase(totalKey);
             return;
         }
-        const TagLib::String total = totalIt->second.front();
         propMap[numberKey] = TagLib::StringList(number + "/" + total);
         propMap.erase(totalKey);
     };

@@ -27,11 +27,16 @@ export type MirrorField = {
   readonly raw: string;
   /** camelCase key holding the narrowed number. Derived, never authoritative. */
   readonly numeric: string;
+  /**
+   * camelCase key of the sibling total this field's pair folds with, when the
+   * format stores number and total in one value (track/disc on MP3/MP4).
+   */
+  readonly pairTotal?: string;
 };
 
 export const MIRROR_FIELDS: readonly MirrorField[] = [
   { raw: "date", numeric: "year" },
-  { raw: "trackNumber", numeric: "track" },
+  { raw: "trackNumber", numeric: "track", pairTotal: "totalTracks" },
 ];
 
 /**
@@ -110,10 +115,12 @@ export function isShadowedNumericMirror(
  *
  * Only an EMPTY list is a clear. `[""]` is a literal empty value and
  * `["", "2024"]` stays a two-element list; collapsing either into a deletion
- * would silently destroy a write the caller made. An empty list deletes both
- * keys, which is what lets `clearTags()` remove the field under WASI's merge
- * model; an unparseable first value drops the mirror rather than leaving a
- * stale number behind. Mutates `target`.
+ * would silently destroy a write the caller made. An empty list clears the
+ * whole pair — the raw and numeric keys and any pending sibling total, which
+ * must not survive in the cache and re-emit as "0/total" — which is also what
+ * lets `clearTags()` remove the field under WASI's merge model; an unparseable
+ * first value drops the mirror rather than leaving a stale number behind.
+ * Mutates `target`.
  */
 export function stageRawWrite(
   target: Record<string, unknown>,
@@ -123,6 +130,7 @@ export function stageRawWrite(
   if (values.length === 0) {
     delete target[field.raw];
     delete target[field.numeric];
+    if (field.pairTotal !== undefined) delete target[field.pairTotal];
     return;
   }
   target[field.raw] = [...values];
@@ -139,7 +147,10 @@ export function stageRawWrite(
  * A non-positive value is a clear, staged as the explicit empty list (`[]`),
  * not by deleting the keys: under the delta model an absent key means
  * "untouched", so a delete is an implicit-clear channel that cannot express
- * this write once the intent is carried to the save. Mutates `target`.
+ * this write once the intent is carried to the save. The clear owns the whole
+ * pair, so any pending sibling total is cleared too — otherwise it would
+ * survive in the cache and the int-pair fold would re-create the pair as
+ * "0/total" on a save that meant to remove it. Mutates `target`.
  */
 export function stageNumericWrite(
   target: Record<string, unknown>,
@@ -153,6 +164,7 @@ export function stageNumericWrite(
   }
   target[field.raw] = [];
   delete target[field.numeric];
+  if (field.pairTotal !== undefined) target[field.pairTotal] = [];
 }
 
 /**

@@ -118,9 +118,11 @@ void testNumeratorAndTotalNormalizeOnce()
         "normalizing the output is a no-op, got " + dump(map));
 }
 
-// `[]` is the explicit clear of the numerator. It clears the pair's pending
-// total too, and the empty entry stays so the apply pass removes the field.
-void testClearingNumeratorClearsPendingTotal()
+// A cleared numerator never resurrects a real number. With a pending nonempty
+// total it re-pairs with the "0" sentinel (the same shape a total-only or
+// pair-removal-then-total write produces); with no pending total it stays the
+// bare clear and no pair is fabricated.
+void testClearedNumeratorNeverReusesRealNumber()
 {
   TagLib::PropertyMap map = mapWith({
     {"TRACKNUMBER", TagLib::StringList()},
@@ -129,34 +131,55 @@ void testClearingNumeratorClearsPendingTotal()
     {"DISCTOTAL", list({"2"})},
   });
   merge_intpair_properties(map);
-  check(map.contains("TRACKNUMBER"),
-        "the explicit clear entry stays in the map, got " + dump(map));
-  check(map["TRACKNUMBER"].isEmpty(), "the clear entry carries no values");
+  check(valueOf(map, "TRACKNUMBER") == "0/12",
+        "an empty track numerator pairs with the zero sentinel, got " +
+          dump(map));
+  check(countOf(map, "TRACKNUMBER") == 1, "the track pair is one value");
   check(!map.contains("TRACKTOTAL"),
-        "the pending track total is cleared, got " + dump(map));
+        "the pending track total is consumed, got " + dump(map));
+  check(valueOf(map, "DISCNUMBER") == "0/2",
+        "an empty disc numerator pairs with the zero sentinel, got " +
+          dump(map));
   check(!map.contains("DISCTOTAL"),
-        "the pending disc total is cleared, got " + dump(map));
+        "the pending disc total is consumed, got " + dump(map));
+
+  // Without a pending total the clear stands alone: the empty entry stays so
+  // the apply pass removes the field, and no "0/..." pair is invented.
+  TagLib::PropertyMap cleared = mapWith({
+    {"TRACKNUMBER", TagLib::StringList()},
+    {"TRACKTOTAL", TagLib::StringList()},
+  });
+  merge_intpair_properties(cleared);
+  check(valueOf(cleared, "TRACKNUMBER") == "",
+        "a clear with an empty total stays a clear, got " + dump(cleared));
+  check(!cleared.contains("TRACKTOTAL") ||
+          cleared["TRACKTOTAL"].isEmpty(),
+        "the empty total list is not a value, got " + dump(cleared));
 }
 
-// A total with no numerator must not fabricate "0/total" (track zero is a lie)
-// and must not be left to materialize as a separate TXXX/freeform property.
-void testTotalOnlyDoesNotInjectNumerator()
+// A total with no numerator pairs with the "0" sentinel: that is the
+// established encoding for "a total without a stated number" (a pair removal
+// followed by a total write must store "0/total", taglib-6ubi.19). It must
+// never inject a previously carried real numerator -- a numerator key that is
+// present is authoritative.
+void testTotalOnlyUsesZeroSentinel()
 {
   TagLib::PropertyMap map = mapWith({
     {"TRACKTOTAL", list({"12"})},
     {"DISCTOTAL", list({"2"})},
   });
   merge_intpair_properties(map);
-  check(!map.contains("TRACKNUMBER"),
-        "no synthesized track numerator, got " + dump(map));
-  check(!map.contains("DISCNUMBER"),
-        "no synthesized disc numerator, got " + dump(map));
+  check(valueOf(map, "TRACKNUMBER") == "0/12",
+        "a total-only track write stores the zero-sentinel pair, got " +
+          dump(map));
+  check(countOf(map, "TRACKNUMBER") == 1, "the track pair is one value");
   check(!map.contains("TRACKTOTAL"),
-        "the un-pairable track total is dropped, got " + dump(map));
+        "the separate track total is consumed, got " + dump(map));
+  check(valueOf(map, "DISCNUMBER") == "0/2",
+        "a total-only disc write stores the zero-sentinel pair, got " +
+          dump(map));
   check(!map.contains("DISCTOTAL"),
-        "the un-pairable disc total is dropped, got " + dump(map));
-  check(map.isEmpty(), "a total-only write normalizes to no pair, got " +
-                         dump(map));
+        "the separate disc total is consumed, got " + dump(map));
 }
 
 // One handle, three successive writes: fold, renumber, then a merged map that
@@ -202,10 +225,10 @@ int main()
 {
   const Test tests[] = {
     {"a numerator and total normalize once", testNumeratorAndTotalNormalizeOnce},
-    {"clearing the numerator clears the pending total",
-     testClearingNumeratorClearsPendingTotal},
-    {"a total-only write does not inject a numerator",
-     testTotalOnlyDoesNotInjectNumerator},
+    {"a cleared numerator never reuses a real number",
+     testClearedNumeratorNeverReusesRealNumber},
+    {"a total-only write pairs with the zero sentinel",
+     testTotalOnlyUsesZeroSentinel},
     {"successive writes on one handle do not re-fold",
      testSuccessiveWritesDoNotRefold},
   };
