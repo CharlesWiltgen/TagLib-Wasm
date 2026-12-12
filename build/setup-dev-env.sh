@@ -74,10 +74,11 @@ check_command pnpm "Install pnpm (https://pnpm.io/installation) or run corepack 
 echo ""
 echo "Optional tools:"
 check_command bun "Install from https://bun.sh" || true
-# binaryen is pinned at the same version as emsdk 6.0.12's vendored Binaryen
-# so dev builds are byte-identical to CI's (taglib-peml byte-compare gate).
-# Local toolchains (node, binaryen) also come from mise.toml, which
-# pins the same versions for this repo.
+# binaryen is pinned to the newest npm release (132.0.0) so the WASI
+# --strip-debug step is byte-identical to CI's (taglib-peml byte-compare
+# gate); it is independent of emsdk's vendored Binaryen, since the WASI build
+# never invokes emcc. Local toolchains (node, binaryen) also come from
+# mise.toml, which pins the same versions for this repo.
 check_command wasm-opt "npm install -g binaryen@132.0.0" || true
 
 if [ "$MISSING_TOOLS" = true ]; then
@@ -106,8 +107,8 @@ else
     cd "$HOME/emsdk"
     
     # Install pinned SDK (must match CI: .github/workflows/ci.yml)
-    ./emsdk install 6.0.12
-    ./emsdk activate 6.0.12
+    ./emsdk install 7.0.5
+    ./emsdk activate 7.0.5
     
     # Add to shell config
     SHELL_CONFIG=""
@@ -231,9 +232,10 @@ fi
 # Install global tools
 echo ""
 echo "Installing global WebAssembly tools..."
-# binaryen@132.0.0: pinned to emsdk 6.0.12's vendored Binaryen version so the
-# WASI rebuild is byte-deterministic across machines (taglib-peml). wasm-strip
-# has no npm package and is no longer used by the build.
+# binaryen@132.0.0: the newest npm release, pinned for the WASI --strip-debug
+# step so the rebuild is byte-deterministic across machines (taglib-peml); it
+# is independent of emsdk's vendored Binaryen (the WASI build never invokes
+# emcc). wasm-strip has no npm package and is no longer used by the build.
 # npm is retained here as the global-tool installer; pnpm owns project dependencies.
 npm install -g binaryen@132.0.0 2>/dev/null || true
 

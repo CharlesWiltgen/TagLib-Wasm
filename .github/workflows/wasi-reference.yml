@@ -101,9 +101,11 @@ jobs:
           echo "$WASI_SDK_DIR/bin" >> "$GITHUB_PATH"
 
       - name: Install wasm-opt (binaryen) and ninja
-        # binaryen is pinned at 132.0.0 — the same version as emsdk 6.0.12's
-        # vendored Binaryen — so the rebuild is byte-deterministic. npm is the
-        # installer for global CLI tools; project dependencies are pnpm's.
+        # binaryen is pinned at 132.0.0 — the newest npm release — for the
+        # --strip-debug step, so the rebuild is byte-deterministic. It does not
+        # track emsdk's vendored Binaryen (the WASI build never invokes emcc),
+        # and no npm binaryen newer than 132.0.0 exists. npm is the installer
+        # for global CLI tools; project dependencies are pnpm's.
         run: |
           npm install -g --ignore-scripts binaryen@132.0.0
           # ninja-build ships on ubuntu-24.04 images; apt is only a fallback

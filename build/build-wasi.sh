@@ -53,7 +53,11 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "📦 Step 0.5: Building zlib for WASI"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-ZLIB_VERSION="1.3.2"
+ZLIB_VERSION="1.4"
+# sha256 of zlib-${ZLIB_VERSION}.tar.gz — identical from zlib.net and the
+# GitHub release mirror. The downloader validates the payload against it, so a
+# mirror serving different bytes fails the build instead of shipping them.
+ZLIB_SHA256="02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
 ZLIB_BUILD_DIR="$BUILD_DIR/zlib"
 
 if [ ! -f "$ZLIB_BUILD_DIR/libz.a" ]; then
@@ -65,10 +69,23 @@ if [ ! -f "$ZLIB_BUILD_DIR/libz.a" ]; then
         # with HTTP 200, which then dies in tar with "not in gzip format"
         # (taglib-71u1). Validate the payload is real gzip and retry both
         # mirrors before giving up.
+        sha256_of() {
+            if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum "$1" | awk '{print $1}'
+            else
+                shasum -a 256 "$1" | awk '{print $1}'
+            fi
+        }
         download_zlib() {
-            local url="$1" out="$2" attempt
+            local url="$1" out="$2" attempt got
             for attempt in 1 2 3; do
-                curl -sfL "$url" -o "$out" && gzip -t "$out" 2>/dev/null && return 0
+                if curl -sfL "$url" -o "$out" && gzip -t "$out" 2>/dev/null; then
+                    got="$(sha256_of "$out")"
+                    if [ "$got" = "$ZLIB_SHA256" ]; then
+                        return 0
+                    fi
+                    echo "  (zlib checksum mismatch: got $got, expected $ZLIB_SHA256)"
+                fi
                 echo "  (zlib download attempt $attempt failed, retrying...)"
                 sleep 2
             done
@@ -351,8 +368,9 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 
 # wasm-strip (wasm-tools) has no npm package and its version is unpinned
 # everywhere, so the WASI reference check (taglib-peml) cannot rely
-# on it. wasm-opt (binaryen, pinned in CI and setup-dev-env.sh at the same
-# version as emsdk's vendored Binaryen) covers both steps: binaryen's
+# on it. wasm-opt (binaryen, pinned in CI and setup-dev-env.sh; independent of
+# emsdk's vendored Binaryen because the WASI build never invokes emcc) covers
+# both steps: binaryen's
 # --strip-debug removes debug info including the name section, matching
 # wasm-strip's observable effect with one pinned tool.
 if command -v wasm-opt &> /dev/null; then
