@@ -29,7 +29,6 @@ import {
 import type { ByteRange } from "../src/taglib/media-ranges.ts";
 import { mediaChecksum } from "../src/taglib/audio-file-checksum.ts";
 import { getPlatformIO } from "../src/runtime/platform-io.ts";
-import type { PlatformIO } from "../src/runtime/platform-io.ts";
 import {
   FileOperationError,
   MetadataError,
@@ -278,7 +277,7 @@ it("the source rule prefers the file over the handle's image", async () => {
     const fromBytes = await mediaChecksum(
       { bytes, partiallyLoaded: false },
       "mp3",
-      io,
+      () => io,
     );
 
     // A spliced header+footer image is what a partial handle holds. It must not
@@ -288,7 +287,7 @@ it("the source rule prefers the file over the handle's image", async () => {
     const viaPath = await mediaChecksum(
       { bytes: image, path, partiallyLoaded: true },
       "mp3",
-      io,
+      () => io,
     );
     expect(viaPath.hex).toStrictEqual(fromBytes.hex);
     expect(viaPath.bytesHashed).toStrictEqual(fromBytes.bytesHashed);
@@ -297,14 +296,15 @@ it("the source rule prefers the file over the handle's image", async () => {
     const viaBlob = await mediaChecksum(
       { bytes: image, blob: new Blob([bytes]), partiallyLoaded: true },
       "mp3",
-      io,
+      () => io,
     );
     expect(viaBlob.hex).toStrictEqual(fromBytes.hex);
 
     // Neither: the image would be hashed as a truncated file while the result
     // claims source: "audio-payload", so this case refuses instead.
     await expectRejects(
-      () => mediaChecksum({ bytes: image, partiallyLoaded: true }, "mp3", io),
+      () =>
+        mediaChecksum({ bytes: image, partiallyLoaded: true }, "mp3", () => io),
       MetadataError,
     );
   } finally {
@@ -340,19 +340,16 @@ it("several payload ranges join in order into one digest", async () => {
   expected.set(bytes.subarray(160, 160 + 16), 56);
 
   // A call whose sources are in hand with no path, no blob and no partial flag
-  // must not touch IO at all: the stub throwing on either read is the
-  // assertion, and it is cast because the interface's other members are
-  // unreachable from here.
-  const io = {
-    readFile: () => {
-      throw new Error("in-hand sources must not read the file");
-    },
-    readPartial: () => {
-      throw new Error("in-hand sources must not read a window");
-    },
-  } as unknown as PlatformIO;
+  // must not even resolve platform IO: the resolver throwing is the assertion.
+  const getIO = () => {
+    throw new Error("in-hand sources must not resolve platform IO");
+  };
 
-  const sum = await mediaChecksum({ bytes, partiallyLoaded: false }, "MP4", io);
+  const sum = await mediaChecksum(
+    { bytes, partiallyLoaded: false },
+    "MP4",
+    getIO,
+  );
   expect(sum.source).toStrictEqual("audio-payload");
   expect(sum.bytesHashed).toStrictEqual(72);
   expect(sum.hex).toStrictEqual(await sha256Hex(expected));

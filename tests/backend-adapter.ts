@@ -228,7 +228,7 @@ class AudioFileBackendAdapter implements BackendAdapter {
     return await mediaChecksum(
       { bytes: buffer, partiallyLoaded: false },
       ext,
-      getPlatformIO(),
+      getPlatformIO,
       options,
     );
   }

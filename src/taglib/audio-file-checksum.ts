@@ -81,9 +81,12 @@ const STREAMINFO_WINDOW = 65536;
  */
 async function fileBytes(
   source: ChecksumHandleSource,
-  io: PlatformIO,
+  getIO: () => PlatformIO,
 ): Promise<Uint8Array> {
-  if (source.path) return await io.readFile(source.path);
+  // Resolve the platform only when a path has to be read. In-memory bytes and
+  // Blobs need no filesystem at all — and in the browser the resolver is a
+  // stub that throws, so an eager call would break every checksum.
+  if (source.path) return await getIO().readFile(source.path);
   if (source.blob) return new Uint8Array(await source.blob.arrayBuffer());
   if (!source.partiallyLoaded && source.bytes.length > 0) return source.bytes;
   throw new MetadataError(
@@ -148,15 +151,18 @@ function joinRanges(
 /** STREAMINFO window: caller bytes, or a header read in path mode. */
 async function streamInfoWindow(
   source: ChecksumHandleSource,
-  io: PlatformIO,
+  getIO: () => PlatformIO,
 ): Promise<Uint8Array | undefined> {
   // STREAMINFO sits at the very start of the *file*, so a partial image (which
   // always begins at offset 0) already carries it. A handle with no bytes at
   // all (WASI path mode) reads a header window first — never the file, since
   // the digest is 16 bytes.
   if (source.bytes.length > 0) return source.bytes;
-  if (source.path && io.readPartial) {
-    return await io.readPartial(source.path, STREAMINFO_WINDOW, 0);
+  if (source.path) {
+    const io = getIO();
+    if (io.readPartial) {
+      return await io.readPartial(source.path, STREAMINFO_WINDOW, 0);
+    }
   }
   return undefined;
 }
@@ -173,7 +179,7 @@ async function streamInfoWindow(
  */
 async function streamInfoMd5(
   source: ChecksumHandleSource,
-  io: PlatformIO,
+  getIO: () => PlatformIO,
   windowed: Uint8Array | undefined,
 ): Promise<string | undefined> {
   let md5 = windowed === undefined ? undefined : flacStreamInfoMd5(windowed);
@@ -183,7 +189,7 @@ async function streamInfoMd5(
   // again. The source is not re-read when the window already WAS the source —
   // the caller's own bytes are the file.
   if (md5 === undefined && windowed !== source.bytes) {
-    md5 = flacStreamInfoMd5(await fileBytes(source, io));
+    md5 = flacStreamInfoMd5(await fileBytes(source, getIO));
   }
   return md5;
 }
@@ -192,7 +198,7 @@ async function streamInfoMd5(
 async function pcmChecksum(
   source: ChecksumHandleSource,
   format: string,
-  io: PlatformIO,
+  getIO: () => PlatformIO,
 ): Promise<MediaChecksum> {
   // Case-insensitive like `mediaRanges`: the AudioFile reports "FLAC" while
   // callers pass the extension ("flac"), and a case-sensitive compare here
@@ -202,8 +208,8 @@ async function pcmChecksum(
       operation: "media checksum (basis: pcm)",
     });
   }
-  const windowed = await streamInfoWindow(source, io);
-  const md5 = await streamInfoMd5(source, io, windowed);
+  const windowed = await streamInfoWindow(source, getIO);
+  const md5 = await streamInfoMd5(source, getIO, windowed);
   if (md5 === undefined) {
     throw new MetadataError("read", "STREAMINFO digest unavailable");
   }
@@ -218,12 +224,12 @@ async function pcmChecksum(
 export async function mediaChecksum(
   source: ChecksumHandleSource,
   format: string,
-  io: PlatformIO,
+  getIO: () => PlatformIO,
   options: MediaChecksumOptions = {},
 ): Promise<MediaChecksum> {
-  if (options.basis === "pcm") return pcmChecksum(source, format, io);
+  if (options.basis === "pcm") return pcmChecksum(source, format, getIO);
 
-  const bytes = await fileBytes(source, io);
+  const bytes = await fileBytes(source, getIO);
   // A fallback already carries the whole file as one range, so this is also the
   // whole-file path — `kind` is the only authority on which it was.
   const walk = mediaRanges(format, bytes);

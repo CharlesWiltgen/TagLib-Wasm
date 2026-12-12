@@ -129,7 +129,9 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         partiallyLoaded: this.isPartiallyLoaded,
       },
       this.getFormat(),
-      getPlatformIO(),
+      // Pass the resolver, not its result: the browser build replaces it with
+      // a throwing stub, and Uint8Array/File inputs never need the filesystem.
+      getPlatformIO,
       options,
     );
   }
