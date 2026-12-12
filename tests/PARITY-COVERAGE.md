@@ -60,10 +60,10 @@ WASI adapter layer.
 | `save`                  |  ✓   |     ✓      |   ✓    | audio-file-save, all `forEachBackend` suites; MPEG ID3v1 sync must not delete a TRCK/TDRC narrowing to 0 (9m0w); MP4 genre precedence (lna2); MP3 `id3v2Version`/`id3v1` save options (oxav); untouched channels kept on save/save-as (21pu)                                                                                                                   |
 | `getFileBuffer`         |  ✓   |     ✓      |   ✓    | audio-file-save loops both; 0sv read-failure throws (WASI) vs in-memory (EM)                                                                                                                                                                                                                                                                                   |
 | `saveToFile`            |  ✓   |     ✓      |   ✓    | audio-file-parity-gaps (path save-as target + no-path error on both); backend-specific paths: EM full-load (0iq) + EM partial + WASI save-as; mp4-items: MP4 rebuild replays item edits, folded pairs and written values (6ubi.21)                                                                                                                             |
-| `getPictures`           |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both; MP4 covr→FrontCover (cvr, WASI boundary maps missing pictureType for MP4)                                                                                                                                                                                                                                                      |
-| `setPictures`           |  ✓   |     ✓      |   ✓    | picture-api 1dr loops both (replace round-trip)                                                                                                                                                                                                                                                                                                                |
+| `getPictures`           |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both; picture-formats loops both across WAV, Opus, Ogg FLAC, AIFF, ASF, WavPack, TTA, Matroska and DSF, an ID3v1-only TTA/WavPack, and a foreign ffmpeg APIC in AIFF; MP4 covr→FrontCover (cvr, WASI boundary maps missing pictureType for MP4)                                                                                      |
+| `setPictures`           |  ✓   |     ✓      |   ✓    | picture-api 1dr loops both (replace round-trip); picture-formats loops both across the nine formats this test covers and the ID3v1-only tag-creation cases (taglib-6ubi.3)                                                                                                                                                                                     |
 | `addPicture`            |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both                                                                                                                                                                                                                                                                                                                                 |
-| `removePictures`        |  ✓   |     ✓      |   ✓    | audio-file-save nc5 (clearTags) loops both                                                                                                                                                                                                                                                                                                                     |
+| `removePictures`        |  ✓   |     ✓      |   ✓    | audio-file-save nc5 (clearTags) loops both; picture-formats clears each of the nine formats on both backends and asserts no empty MP4 covr atom remains                                                                                                                                                                                                        |
 | `getRatings`            |  ✓   |     ✓      |   ✓    | nc5 + cross-backend-parity readRatingCount; mp4-items: the RATING item and list edits mirror the channel                                                                                                                                                                                                                                                       |
 | `setRatings`            |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both                                                                                                                                                                                                                                                                                                                                 |
 | `getRating`             |  ✓   |     ✓      |   ✓    | rating-api 86z loops both                                                                                                                                                                                                                                                                                                                                      |
@@ -220,6 +220,28 @@ suite's `beforeAll` — it pins the backend and asserts the loaded one
    vendored fork. Proposed upstream as taglib-ri4b; if merged, the boundary
    fallback can be deleted. Behavior is byte-identical; this parity test
    remains the guard.
+
+8. ~~**Emscripten pictures are a silent no-op outside MPEG/MP4/FLAC/Ogg
+   Vorbis.**~~ **RESOLVED (taglib-6ubi.3).** The Embind reader and writer
+   dynamic-cast the file to four classes; `Ogg::Opus::File` and
+   `Ogg::FLAC::File` derive from `Ogg::File`, not their Vorbis sibling, and
+   every other format fell through to an empty array or a dropped write with no
+   error. Both methods now use TagLib's generic `complexProperties("PICTURE")`
+   / `setComplexProperties("PICTURE", ...)`, the same calls the WASI boundary
+   uses, so the format decision is TagLib's. MP4 keeps its Front Cover
+   normalization (covr has no picture type), and the read shape matches the
+   WASI encoder's missing-key defaults (`application/octet-stream` for MIME,
+   Front Cover for MP4's missing type). The shared boundary
+   (`src/capi/taglib_pictures_support.h`) supplies the two things TagLib's
+   generic setter does not: it creates the modern tag for ID3v1-only MPEG/TTA/
+   WavPack/APE/MPC files (otherwise the write returns false and is silently
+   dropped), and it removes MP4's `covr` item for an empty list (otherwise
+   `removePictures()` / `clearTags()` leaves an empty atom). Pinned by
+   `picture-formats.test.ts`, which loops both backends over the nine formats
+   this test covers, an ID3v1-only TTA and WavPack, MP4 covr removal, and a
+   foreign ffmpeg APIC read from AIFF; the Emscripten cases were observed
+   failing before the fix (`0` pictures, and the MP4 residue) while the WASI
+   baseline passed the read/write cases.
 
 Minor/unpaired (tracked here, not filed): `getProperty` string-overload
 (single-backend each).

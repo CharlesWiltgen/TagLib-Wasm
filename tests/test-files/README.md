@@ -11,6 +11,7 @@ test-files/
 ├── flac/          # FLAC files with metadata
 ├── ogg/           # Ogg Vorbis files
 ├── wav/           # WAV files (some with INFO tags)
+├── aiff/          # AIFF with an embedded APIC, for picture parity
 ├── mp4/           # MP4/M4A files with iTunes-style metadata
 ├── opus/          # Opus files (Ogg container)
 ├── oga/           # Ogg files: Vorbis (.oga alias) + FLAC-in-Ogg
@@ -30,6 +31,22 @@ the TagLib file class — ADTS shares `MPEG::File` with MP3, and FLAC/Speex shar
 the Ogg reader with Vorbis/Opus. They are consumed by `tests/adts-label.test.ts`
 and `tests/ogg-flavor-parity.test.ts`; regenerate with
 `bash tests/test-files/_gen/make-codec-identity-fixtures.sh --regen`.
+
+### AIFF picture fixture
+
+`aiff/kiss-snippet.aiff` is a 0.2 s self-generated tone carrying the 69-byte
+`RED_PNG` from `tests/test-utils.ts` as an ID3v2 APIC — a _foreign_ writer's
+picture, not one TagLib wrote, so `tests/picture-formats.test.ts` can assert the
+read path independently of the write path. Regenerate it with:
+
+```sh
+ffmpeg -f lavfi -i sine=duration=0.2 -i red.png \
+  -map 0:a -map 1:v -c:a pcm_s16be -c:v copy \
+  -disposition:v attached_pic -write_id3v2 1 kiss-snippet.aiff
+```
+
+(`red.png` is the `RED_PNG` byte array from `tests/test-utils.ts`.) ffmpeg
+writes the APIC type as 0 ("Other"), which the test pins.
 
 ### MP4 genre-precedence fixtures
 
