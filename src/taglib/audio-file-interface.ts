@@ -160,16 +160,40 @@ export interface AudioFile {
   /** Check if the file was loaded successfully and is valid. */
   isValid(): boolean;
 
-  /** Get all pictures/cover art from the audio file. */
+  /**
+   * Get all pictures/cover art from the audio file.
+   *
+   * Before `save()` this reports the backend's view, not the on-disk state:
+   * WASI returns the staged list and Emscripten returns TagLib's normalized
+   * view. Only values read after reopening the saved bytes are contractual.
+   * Two formats normalize on storage: APEv2 has no MIME field (reads back
+   * `application/octet-stream`) and Matroska attachments have no picture type
+   * (reads back `Other`).
+   */
   getPictures(): Picture[];
 
-  /** Set pictures/cover art in the audio file (replaces all existing). */
+  /**
+   * Set pictures/cover art in the audio file (replaces all existing).
+   *
+   * An empty list clears them and always succeeds. A non-empty list throws
+   * {@link MetadataError} on a format with no picture-capable tag (the tracker
+   * formats); on WASI that error surfaces from `save()`, because writes are
+   * staged.
+   */
   setPictures(pictures: Picture[]): void;
 
-  /** Add a single picture to the audio file. */
+  /**
+   * Add a single picture to the audio file.
+   *
+   * Formats with list storage keep every picture. APEv2 (APE, WavPack, MPC)
+   * stores one front and one back cover, so adding a picture whose type already
+   * exists replaces that slot and leaves the other one intact. Use
+   * `setPictures()` when replacing deliberately. Throws {@link MetadataError}
+   * on formats with no picture storage (see `setPictures()`).
+   */
   addPicture(picture: Picture): void;
 
-  /** Remove all pictures from the audio file. */
+  /** Remove all pictures from the audio file. A no-op success on every format. */
   removePictures(): void;
 
   /**

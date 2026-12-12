@@ -219,7 +219,8 @@ static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
                            const ParsedPicture& parsed) {
     TagLib::VariantMap picture;
     picture["data"] = parsed.data;
-    picture["mimeType"] = parsed.mimeType;
+    picture["mimeType"] =
+        taglib_wasm::normalize_picture_mime(parsed.mimeType);
     picture["pictureType"] = TagLib::String(
         picture_type_to_string(parsed.type), TagLib::String::UTF8);
     picture["description"] = parsed.description;
@@ -253,7 +254,10 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
     }
 
     mpack_done_array(reader);
-    taglib_wasm::set_pictures(file, pictures);
+    if (!taglib_wasm::set_pictures(file, pictures) && !pictures.isEmpty()) {
+        // No tag in this format can store pictures (the tracker formats).
+        return TL_ERROR_UNSUPPORTED_METADATA;
+    }
     return TL_SUCCESS;
 }
 

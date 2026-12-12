@@ -154,12 +154,29 @@ Different audio formats have varying levels of picture support:
 - **TTA**: Pictures are stored in an ID3v2 tag, created on first write when the
   file carries only ID3v1
 - **WavPack**: APEv2 cover art; the tag stores one front and one back cover and
-  has no MIME type field (reads back as `"application/octet-stream"`)
+  has no MIME type field (reads back as `"application/octet-stream"`).
+  `addPicture()` replaces the occupied front or back slot when that type already
+  exists; call `setPictures()` when replacing deliberately
 - **Matroska**: Pictures are attachments; attachments carry no picture type, so
-  every picture reads back as `"Other"`
+  every picture reads back as `"Other"`. `addPicture()` rewrites the attachment
+  list: every picture's bytes survive, but attachment filenames and UIDs are
+  regenerated
 
-Formats without a picture-capable tag (e.g. the tracker formats) have no
-picture storage; `setPictures()` finds nothing to write to.
+Formats without a picture-capable tag (e.g. the tracker formats) reject a
+non-empty picture write with a `MetadataError`. Emscripten applies writes
+immediately and throws from `setPictures()`/`addPicture()`; WASI stages writes,
+so the same error surfaces from `save()`. `removePictures()` and
+`setPictures([])` are no-ops that succeed, because there is nothing to store.
+
+`image/jpg` (any case) is normalized to `image/jpeg` on every format, so MP4's
+enum-backed `covr` atom never stores an unknown image format.
+
+### Staged vs saved reads
+
+`getPictures()` before `save()` is not contractual: WASI returns the staged
+list, while Emscripten returns TagLib's normalized view. Read pictures after
+reopening the saved bytes when the MIME type or picture type matters —
+especially for APEv2 (no MIME field) and Matroska (no picture type).
 
 ## Example: Album Art Manager
 

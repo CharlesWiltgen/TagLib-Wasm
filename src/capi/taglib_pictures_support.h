@@ -32,6 +32,25 @@
 
 namespace taglib_wasm {
 
+/** Canonical MIME spellings for the formats TagLib stores as an enum.
+ *
+ * MP4 maps the exact string `image/jpeg` (plus png/gif/bmp) to `CoverArt::Format`
+ * and stores every other spelling as `Unknown`, which reads back as `"image/"`.
+ * `image/jpg` is the common alias, and MIME types are case-insensitive, so both
+ * are folded to the canonical lower-case spelling before the write. Other MIME
+ * types are left untouched: Xiph/Matroska store the string verbatim, and
+ * rewriting an unrecognised type would be a guess.
+ */
+inline TagLib::String normalize_picture_mime(const TagLib::String& mime) {
+    const TagLib::String stripped = mime.stripWhiteSpace();
+    const TagLib::String upper = stripped.upper();
+    if (upper == "IMAGE/JPG" || upper == "IMAGE/JPEG") return "image/jpeg";
+    if (upper == "IMAGE/PNG") return "image/png";
+    if (upper == "IMAGE/GIF") return "image/gif";
+    if (upper == "IMAGE/BMP") return "image/bmp";
+    return stripped;
+}
+
 /** Create the modern tag a picture can live in, for the tag-union formats.
  * The tag union's accessor inserts the new tag into the union, so a following
  * `File::setComplexProperties` reaches it. */
@@ -55,6 +74,12 @@ inline void ensure_picture_tag(TagLib::File* file) {
 }
 
 /** Replace all pictures on \a file. An empty list clears them.
+ *
+ * An empty list always succeeds: there is nothing to store, so a format with no
+ * picture-capable tag has no work to fail. A non-empty list returns false only
+ * when no tag accepted it, which is exactly the unsupported-format signal both
+ * backends turn into a `MetadataError`.
+ *
  * \returns whether the write found a tag that can store pictures. */
 inline bool set_pictures(
     TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
@@ -68,7 +93,12 @@ inline bool set_pictures(
         return file->setComplexProperties("PICTURE", pictures);
     }
 
-    if (!pictures.isEmpty()) ensure_picture_tag(file);
+    if (pictures.isEmpty()) {
+        file->setComplexProperties("PICTURE", pictures);
+        return true;
+    }
+
+    ensure_picture_tag(file);
     return file->setComplexProperties("PICTURE", pictures);
 }
 

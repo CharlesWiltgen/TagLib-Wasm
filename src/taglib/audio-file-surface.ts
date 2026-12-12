@@ -31,7 +31,7 @@ import {
   assertMp3,
   toPublicFrame,
 } from "./id3v2-frames.ts";
-import { UnsupportedFormatError } from "../errors.ts";
+import { MetadataError, UnsupportedFormatError } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
 
@@ -59,6 +59,15 @@ function inferEndTimeMs(
   return next ? next.startTimeMs : trackEndMs;
 }
 
+function pictureUnsupportedError(format: string): MetadataError {
+  return new MetadataError(
+    "write",
+    `Pictures are not supported for this format: ${format}. The format has no picture-capable tag.`,
+    "pictures",
+    { format },
+  );
+}
+
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
   getPictures(): Picture[] {
@@ -74,7 +83,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setPictures(pictures: Picture[]): void {
-    this.handle.setPictures(
+    const supported = this.handle.setPictures(
       pictures.map((pic) => ({
         mimeType: pic.mimeType,
         data: pic.data,
@@ -82,19 +91,23 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         description: pic.description ?? "",
       })),
     );
+    if (!supported) throw pictureUnsupportedError(this.getFormat());
   }
 
   addPicture(picture: Picture): void {
-    this.handle.addPicture({
+    const supported = this.handle.addPicture({
       mimeType: picture.mimeType,
       data: picture.data,
       type: PICTURE_TYPE_VALUES[picture.type] ?? 0,
       description: picture.description ?? "",
     });
+    if (!supported) throw pictureUnsupportedError(this.getFormat());
   }
 
   removePictures(): void {
-    this.handle.removePictures();
+    if (!this.handle.removePictures()) {
+      throw pictureUnsupportedError(this.getFormat());
+    }
   }
 
   getChapters(): Chapter[] {

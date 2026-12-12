@@ -1503,8 +1503,10 @@ public:
 
     // Set pictures in the audio file (replace all existing). TagLib's generic
     // setter removes the format's existing pictures and writes the new list.
-    void setPictures(const val& pictures) {
-        if (!fileRef || !fileRef->file() || !pictures.isArray()) return;
+    // Returns false when a non-empty list has no picture-capable tag (the
+    // tracker formats); the JS surface turns that into MetadataError.
+    bool setPictures(const val& pictures) {
+        if (!fileRef || !fileRef->file() || !pictures.isArray()) return false;
 
         TagLib::List<TagLib::VariantMap> entries;
         const int length = pictures["length"].as<int>();
@@ -1513,8 +1515,9 @@ public:
             val picture = pictures[i];
             TagLib::VariantMap entry;
             entry["data"] = uint8ArrayToByteVector(picture["data"]);
-            entry["mimeType"] = TagLib::String(
-                picture["mimeType"].as<std::string>(), TagLib::String::UTF8);
+            entry["mimeType"] = taglib_wasm::normalize_picture_mime(
+                TagLib::String(picture["mimeType"].as<std::string>(),
+                               TagLib::String::UTF8));
             entry["description"] = TagLib::String(
                 picture["description"].as<std::string>(), TagLib::String::UTF8);
             entry["pictureType"] = TagLib::Utils::pictureTypeToString(
@@ -1522,27 +1525,28 @@ public:
             entries.append(entry);
         }
 
-        taglib_wasm::set_pictures(fileRef->file(), entries);
+        return taglib_wasm::set_pictures(fileRef->file(), entries);
     }
 
     // Add a single picture to the audio file
-    void addPicture(const val& picture) {
-        if (!fileRef || !fileRef->file()) return;
-        
+    bool addPicture(const val& picture) {
+        if (!fileRef || !fileRef->file()) return false;
+
         // Get existing pictures
         val existingPictures = getPictures();
-        
+
         // Add the new picture
         existingPictures.call<void>("push", picture);
-        
+
         // Set all pictures
-        setPictures(existingPictures);
+        return setPictures(existingPictures);
     }
-    
-    // Remove all pictures from the audio file
-    void removePictures() {
+
+    // Remove all pictures from the audio file. Always succeeds: an empty list
+    // is a no-op on formats that cannot store pictures.
+    bool removePictures() {
         val emptyArray = val::array();
-        setPictures(emptyArray);
+        return setPictures(emptyArray);
     }
 
     // Get all chapters from the audio file (ID3v2 CHAP / MP4 QuickTime > Nero).

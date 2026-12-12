@@ -211,22 +211,27 @@ export class WasiFileHandle implements FileHandle {
     return fields.getPictures(this.state.tagData);
   }
 
-  setPictures(pictures: RawPicture[]): void {
+  // Writes are staged: whether the format has a picture-capable tag is decided
+  // at save, where the boundary returns TL_ERROR_UNSUPPORTED_METADATA.
+  setPictures(pictures: RawPicture[]): boolean {
     this.checkNotDestroyed();
     this.state.tagData = fields.setPictures(this.state.tagData, pictures);
     markDirty(this.state, "pictures");
+    return true;
   }
 
-  addPicture(picture: RawPicture): void {
+  addPicture(picture: RawPicture): boolean {
     this.checkNotDestroyed();
     this.state.tagData = fields.addPicture(this.state.tagData, picture);
     markDirty(this.state, "pictures");
+    return true;
   }
 
-  removePictures(): void {
+  removePictures(): boolean {
     this.checkNotDestroyed();
     this.state.tagData = fields.removePictures(this.state.tagData);
     markDirty(this.state, "pictures");
+    return true;
   }
 
   getChapters(): RawChapter[] {

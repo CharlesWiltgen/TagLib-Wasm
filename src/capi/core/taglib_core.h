@@ -24,6 +24,10 @@ typedef enum {
     TL_ERROR_IO_WRITE = -5,
     TL_ERROR_PARSE_FAILED = -6,
     TL_ERROR_SERIALIZE_FAILED = -7,
+    // A channel (currently pictures) has no storage in this file's format.
+    // Distinct from UNSUPPORTED_FORMAT: the file opened fine, only the write
+    // cannot be represented.
+    TL_ERROR_UNSUPPORTED_METADATA = -8,
     TL_ERROR_NOT_IMPLEMENTED = -99
 } tl_error_code;
 
