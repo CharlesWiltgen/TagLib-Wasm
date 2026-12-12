@@ -158,9 +158,10 @@ Different audio formats have varying levels of picture support:
 - **WavPack**: APEv2 cover art. The tag has one front and one back slot and no
   MIME field (reads back as `"application/octet-stream"`). FrontCover and every
   other type compete for the front slot: a FrontCover wins, otherwise the first
-  non-back picture is kept, and extras are discarded. `addPicture()` therefore
-  replaces the occupied slot; `setPictures()` subjects its whole list to the
-  same two-slot rule
+  non-back picture is kept, and extras are discarded; back covers are
+  first-wins. `addPicture()` replaces the front slot only with a FrontCover — a
+  BackCover or other type fills its slot only when empty and is discarded when
+  occupied. `setPictures()` subjects its whole list to the same two-slot rule
 - **Matroska**: Pictures are attachments; attachments carry no picture type, so
   every picture reads back as `"Other"`. `addPicture()` rewrites the attachment
   list: every picture's bytes survive, but attachment filenames and UIDs are

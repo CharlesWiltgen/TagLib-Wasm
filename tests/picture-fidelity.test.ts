@@ -10,10 +10,10 @@
  *   public surface knows the format before any backend staging), instead of
  *   reporting a write that stored nothing. An empty list is never an error —
  *   there is nothing to store.
- * - APEv2 stores one front and one back cover. A FrontCover and every other
- *   type share the front slot: a FrontCover wins, otherwise the first non-back
- *   picture is kept, and extras are discarded. `addPicture` therefore replaces
- *   the occupied slot. This is the documented contract, not a hidden loss.
+ * - APEv2 stores one front and one back cover. A FrontCover wins the front
+ *   slot; otherwise the first non-back picture is kept, and extras are
+ *   discarded. Back covers are first-wins. `addPicture(FrontCover)` replaces
+ *   the front slot; a BackCover or other type fills its slot only when empty.
  * - Matroska pictures are attachments. Rewriting the attachment list through
  *   `addPicture` regenerates attachment filenames/UIDs (not part of `Picture`),
  *   but every picture's bytes survive.
@@ -131,6 +131,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
           () => file.addPicture(TEST_PICTURES.frontCover),
           `${label}: addPicture`,
         ).toThrow(UnsupportedFormatError);
+        expect(
+          file.getPictures(),
+          `${label}: nothing staged by the rejected calls`,
+        ).toStrictEqual([]);
 
         // An empty list has nothing to store and is not an error. SHN has no
         // writable tag at all, so its bare save fails for a reason unrelated
@@ -151,7 +155,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
     }
   });
 
-  it(`[${backend}] APEv2 addPicture replaces the occupied slot`, async () => {
+  it(`[${backend}] APEv2 addPicture follows the front/back slot rules`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const seeded = await seedPictures(
       taglib,
@@ -174,6 +178,23 @@ for (const backend of ["wasi", "emscripten"] as const) {
       "Replacement front",
     );
     expect(back?.data, "back preserved").toStrictEqual(BLUE_JPEG);
+
+    // Back covers are first-wins: an added BackCover cannot displace the
+    // existing one, so it is discarded.
+    const addedBack = await addAndSave(taglib, seeded, {
+      ...TEST_PICTURES.backCover,
+      data: THIRD_PNG,
+      description: "Replacement back",
+    });
+    const afterBack = await reread(taglib, addedBack);
+    expect(
+      afterBack.find((pic) => pic.type === "FrontCover")?.data,
+      "back add: front preserved",
+    ).toStrictEqual(RED_PNG);
+    expect(
+      afterBack.find((pic) => pic.type === "BackCover")?.data,
+      "back add: existing back wins",
+    ).toStrictEqual(BLUE_JPEG);
   });
 
   it(`[${backend}] APEv2 folds other picture types into the front slot`, async () => {

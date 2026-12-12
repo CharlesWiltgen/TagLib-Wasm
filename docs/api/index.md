@@ -1499,7 +1499,9 @@ addPicture(picture: Picture): void
 
 Throws `UnsupportedFormatError` on the same formats. APEv2 (APE, WavPack, MPC)
 keeps one front and one back picture; other types share the front slot, and
-extras are discarded — see the [cover-art guide](/guide/cover-art).
+extras are discarded. Adding a FrontCover replaces the front slot; a BackCover
+or other type fills its slot only when empty and is discarded when occupied —
+see the [cover-art guide](/guide/cover-art).
 
 ##### removePictures()
 

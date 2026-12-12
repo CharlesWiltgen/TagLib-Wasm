@@ -187,12 +187,12 @@ export interface AudioFile {
    * Add a single picture to the audio file.
    *
    * Formats with list storage keep every picture. APEv2 (APE, WavPack, MPC)
-   * has one front and one back slot: FrontCover and every other type compete
-   * for the front slot (a FrontCover wins, otherwise the first non-back picture
-   * is kept, and extras are discarded). Adding a picture therefore replaces the
-   * occupied slot and leaves the other one intact. Throws
-   * {@link UnsupportedFormatError} on formats with no picture storage (see
-   * `setPictures()`).
+   * has one front and one back slot: a FrontCover wins the front slot,
+   * otherwise the first non-back picture is kept, and extras are discarded;
+   * back covers are first-wins. Adding a FrontCover therefore replaces the
+   * front slot, while a BackCover or other type fills its slot only when empty
+   * and is discarded when occupied. Throws {@link UnsupportedFormatError} on
+   * formats with no picture storage (see `setPictures()`).
    */
   addPicture(picture: Picture): void;
 
