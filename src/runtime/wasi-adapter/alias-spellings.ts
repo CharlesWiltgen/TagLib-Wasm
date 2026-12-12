@@ -47,8 +47,10 @@ export function collectAliasSpellings(
   return records;
 }
 
-const asList = (value: unknown): unknown[] | undefined =>
-  value === undefined ? undefined : Array.isArray(value) ? value : [value];
+function asList(value: unknown): unknown[] | undefined {
+  if (value === undefined) return undefined;
+  return Array.isArray(value) ? (value as unknown[]) : [value];
+}
 
 /** Whether the snapshot still shows the field as it was read. */
 function isUntouched(value: unknown, record: AliasRecord): boolean {

@@ -138,8 +138,9 @@ inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
     if (edit.key.empty()) return false;
     if (edit.type < 0 || edit.type > 255) return false;
     const TagLib::String atom(edit.key, TagLib::String::UTF8);
-    static const MP4ItemTypeProbe probe;
-    if (probe.isComplex(atom)) return false;
+    if (static const MP4ItemTypeProbe probe; probe.isComplex(atom)) {
+        return false;
+    }
     if (edit.values.empty()) return true;
     if (is_mp4_freeform_atom(edit.key)) return true;
 
@@ -223,8 +224,10 @@ inline bool replay_mp4_atom_edits(
     auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return false;
     if (!std::ranges::all_of(edits, validate_mp4_atom_edit)) return false;
-    for (const auto& edit : edits) {
-        if (!apply_mp4_atom_edit(mp4->tag(), edit)) return false;
+    if (!std::ranges::all_of(edits, [&](const auto& edit) {
+            return apply_mp4_atom_edit(mp4->tag(), edit);
+        })) {
+        return false;
     }
     return true;
 }

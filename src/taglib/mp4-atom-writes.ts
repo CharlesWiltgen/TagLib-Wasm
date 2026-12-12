@@ -69,13 +69,12 @@ export function sameGroup(
   return a.every((item, index) => {
     const other = b[index];
     if (
-      other === undefined ||
-      item.type !== other.type ||
-      item.value.length !== other.value.length
+      item.type !== other?.type ||
+      item.value.length !== other?.value.length
     ) {
       return false;
     }
-    return item.value.every((byte, i) => byte === other.value[i]);
+    return item.value.every((byte, i) => byte === other?.value[i]);
   });
 }
 

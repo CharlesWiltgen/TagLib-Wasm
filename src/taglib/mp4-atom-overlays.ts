@@ -16,7 +16,6 @@ import {
   asciiUpper,
   atomPropertyKey,
   MP4_ATOM_PROPERTY,
-  MP4_FREEFORM_PREFIX,
 } from "./mp4-atom-fields.ts";
 import { renderItemValue } from "./mp4-item-render.ts";
 import {
@@ -34,6 +33,69 @@ interface Contribution {
   readonly atom: string;
 }
 
+function existingContribution(
+  atom: string,
+  property: string | undefined,
+  tagData: Record<string, unknown> | null,
+  log: AtomEditLog,
+  affected: ReadonlySet<string>,
+): Contribution | undefined {
+  if (atom.startsWith("----:") || property === undefined) return undefined;
+  const field = fromTagLibKey(property);
+  if (!affected.has(field)) return undefined;
+  const edit = log.get(atom);
+  if (edit !== undefined) {
+    return edit.values.length === 0
+      ? undefined
+      : {
+          atom,
+          wireKey: asciiUpper(property),
+          field,
+          values: [renderItemValue(atom, edit)],
+        };
+  }
+  // An existing atom contributes even an empty slot: it still owns the
+  // property key and suppresses a twin of the same field.
+  return {
+    atom,
+    wireKey: asciiUpper(property),
+    field,
+    values: storedSlot(tagData, property),
+  };
+}
+
+function missingContribution(
+  atom: string,
+  property: string,
+  tagData: Record<string, unknown> | null,
+  log: AtomEditLog,
+  affected: ReadonlySet<string>,
+  present: boolean,
+): Contribution | undefined {
+  if (atom.startsWith("----:") || present) return undefined;
+  const field = fromTagLibKey(property);
+  if (!affected.has(field)) return undefined;
+  const edit = log.get(atom);
+  if (edit !== undefined) {
+    return edit.values.length > 0
+      ? {
+          atom,
+          wireKey: asciiUpper(property),
+          field,
+          values: [renderItemValue(atom, edit)],
+        }
+      : undefined;
+  }
+  const values = storedSlot(tagData, property);
+  if (
+    values.length === 0 ||
+    !standardAtomExists(tagData, log, atom, property, field)
+  ) {
+    return undefined;
+  }
+  return { atom, wireKey: asciiUpper(property), field, values };
+}
+
 function standardContributions(
   tagData: Record<string, unknown> | null,
   log: AtomEditLog,
@@ -42,55 +104,26 @@ function standardContributions(
   const out: Contribution[] = [];
   const items = snapshotStandardItems(tagData);
   for (const [atom, entry] of Object.entries(items)) {
-    if (atom.startsWith("----:")) continue;
-    const property = entry.property;
-    if (property === undefined) continue;
-    const field = fromTagLibKey(property);
-    if (!affected.has(field)) continue;
-    const edit = log.get(atom);
-    if (edit !== undefined) {
-      if (edit.values.length === 0) continue;
-      out.push({
-        atom,
-        wireKey: asciiUpper(property),
-        field,
-        values: [renderItemValue(atom, edit)],
-      });
-      continue;
-    }
-    // An existing atom contributes even an empty slot: it still owns the
-    // property key and suppresses a twin of the same field.
-    out.push({
+    const contribution = existingContribution(
       atom,
-      wireKey: asciiUpper(property),
-      field,
-      values: storedSlot(tagData, property),
-    });
+      entry.property,
+      tagData,
+      log,
+      affected,
+    );
+    if (contribution !== undefined) out.push(contribution);
   }
   // A property write or pending edit can provision an atom the raw map lacks.
   for (const [atom, property] of MP4_ATOM_PROPERTY) {
-    if (atom.startsWith("----:") || items[atom] !== undefined) continue;
-    const field = fromTagLibKey(property);
-    if (!affected.has(field)) continue;
-    const edit = log.get(atom);
-    if (edit !== undefined) {
-      if (edit.values.length > 0) {
-        out.push({
-          atom,
-          wireKey: asciiUpper(property),
-          field,
-          values: [renderItemValue(atom, edit)],
-        });
-      }
-      continue;
-    }
-    const values = storedSlot(tagData, property);
-    if (
-      values.length > 0 &&
-      standardAtomExists(tagData, log, atom, property, field)
-    ) {
-      out.push({ atom, wireKey: asciiUpper(property), field, values });
-    }
+    const contribution = missingContribution(
+      atom,
+      property,
+      tagData,
+      log,
+      affected,
+      items[atom] !== undefined,
+    );
+    if (contribution !== undefined) out.push(contribution);
   }
   return out;
 }
@@ -127,7 +160,11 @@ function affectedFields(log: AtomEditLog): Set<string> {
   return affected;
 }
 
-const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+function compare(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
 
 function winner(
   field: string,
@@ -138,14 +175,14 @@ function winner(
   if (canonical.length > 0) {
     // TagLib's item map is sorted by atom name; the last one wins the slot.
     const sorted = [...canonical].sort((a, b) => compare(a.atom, b.atom));
-    return sorted[sorted.length - 1];
+    return sorted.at(-1);
   }
   if (contributions.length === 0) return undefined;
   // TagLib's PropertyMap sorts its keys; the last alias spelling wins.
   const sorted = [...contributions].sort((a, b) =>
     compare(a.wireKey, b.wireKey),
   );
-  return sorted[sorted.length - 1];
+  return sorted.at(-1);
 }
 
 /** The property map as if every pending atom edit had been applied. */
