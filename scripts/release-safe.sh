@@ -249,6 +249,15 @@ verify_wasm_freshness() {
     fi
 }
 
+# Restore the committed CI/Linux WASI reference after a local rebuild so the
+# release PR can fast-forward main without a dirty build/taglib-wasi.wasm.
+restore_local_wasi_reference() {
+    if [[ "$(uname -s)" != "Linux" ]] && ! git diff --quiet -- build/taglib-wasi.wasm; then
+        print_warning "Restoring the committed CI/Linux WASI reference after the local rebuild."
+        git checkout -- build/taglib-wasi.wasm
+    fi
+}
+
 # Function to run package publishing preflight checks
 run_preflight_checks() {
     print_step "Running package publishing preflight checks..."
@@ -514,66 +523,101 @@ wait_for_remote_ci() {
     if ! bash "${script_dir}/wait-for-ci.sh" "$commit_sha"; then
         print_error "Remote CI failed for ${commit_sha:0:7}"
         print_warning "The version-bump commit is on main, but no tag was created."
-        print_warning "Fix the failures, push another commit, and re-run the release."
+        print_warning "Fix the failures and re-run the release."
         exit 1
     fi
     print_success "Remote CI passed — safe to publish"
 }
 
 # The WASI reference is a CI/Linux binary: the SDK embeds builder paths, so a
-# macOS build can never match it and verify_wasm_freshness skips that file. Ask
-# the reference workflow (mode=check, the same check the publish workflow runs)
-# before bumping anything, and stop with the recovery command instead of after
-# a 15-minute dispatch.
-verify_wasi_reference() {
-    local sha started_at run_id state
+# macOS build can never match it and verify_wasm_freshness skips that file.
+# Dispatch the same mode=check gate the publish workflow runs, let it build
+# while the local gates run, and stop before any bump on a mismatch.
+WASI_CHECK_SHA=""
+WASI_CHECK_RUN_ID=""
 
-    sha=$(git rev-parse HEAD)
-    started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+start_wasi_reference_check() {
+    local dispatch run_id
 
-    print_step "Verifying build/taglib-wasi.wasm is the CI/Linux reference for ${sha:0:7}..."
-    print_warning "This builds the reference on Linux; typically 5–10 minutes; do not interrupt."
+    WASI_CHECK_SHA=$(git rev-parse HEAD)
+    WASI_CHECK_RUN_ID=""
 
-    if ! gh workflow run wasi-reference.yml --ref main -f mode=check; then
+    print_step "Dispatching the WASI reference check for ${WASI_CHECK_SHA:0:7}..."
+    print_warning "It builds the reference on Linux; the local gates run while it works."
+
+    if ! dispatch=$(gh workflow run wasi-reference.yml --ref main -f mode=check 2>&1); then
+        printf '%s\n' "$dispatch" >&2
         print_error "Could not dispatch the WASI reference check"
         exit 1
     fi
-
-    run_id=""
-    for _ in $(seq 1 60); do
-        run_id=$(gh run list --workflow=wasi-reference.yml --limit 20 \
-            --json databaseId,headSha,event,createdAt \
-            --jq "[.[] | select(.headSha == \"$sha\" and .event == \"workflow_dispatch\" and .createdAt >= \"$started_at\")][0].databaseId // empty" 2>/dev/null || true)
-        [ -n "$run_id" ] && break
-        sleep 5
-    done
-    if [ -z "$run_id" ]; then
-        print_error "The WASI reference check did not appear within 5 minutes"
+    run_id=$(printf '%s\n' "$dispatch" | grep -oE 'https://[^ ]+/runs/[0-9]+' | tail -1)
+    run_id="${run_id##*/}"
+    if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$dispatch" >&2
+        print_error "Could not read the WASI reference run id from gh's output"
         print_warning "Check: gh run list --workflow=wasi-reference.yml"
         exit 1
     fi
+    WASI_CHECK_RUN_ID=$run_id
+    print_warning "WASI reference check queued: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+}
 
+await_wasi_reference_check() {
+    local run_id="${WASI_CHECK_RUN_ID:-}" sha="${WASI_CHECK_SHA:-}"
+    local state head_sha compare
+
+    if [ -z "$run_id" ] || [ -z "$sha" ]; then
+        print_error "No WASI reference check was dispatched"
+        exit 1
+    fi
+
+    print_step "Waiting for the WASI reference check (run $run_id)..."
     for _ in $(seq 1 120); do
         state=$(gh run view "$run_id" --json status,conclusion \
             --jq '"\(.status) \(.conclusion)"' 2>/dev/null || true)
         case "$state" in
-            "completed success") break ;;
-            "completed "*)
-                print_error "build/taglib-wasi.wasm is not the CI/Linux reference for ${sha:0:7}"
-                print_warning "Recover: pnpm run refresh:wasi, land the refresh commit through a PR, then retry."
-                print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
-                gh run view "$run_id" --log-failed >&2 || true
-                exit 1
-                ;;
+            "completed "*) break ;;
             *) sleep 10 ;;
         esac
     done
-    if [ "$state" != "completed success" ]; then
-        print_error "Timed out waiting for the WASI reference check"
-        print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+    case "$state" in
+        "completed "*) ;;
+        *)
+            print_error "Timed out waiting for the WASI reference check"
+            print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+            exit 1
+            ;;
+    esac
+
+    head_sha=$(gh run view "$run_id" --json headSha --jq .headSha 2>/dev/null || true)
+    if [ "$head_sha" != "$sha" ]; then
+        print_error "The WASI reference run built ${head_sha:0:7}, not ${sha:0:7} — main moved"
+        print_warning "Re-run the release from the current main."
         exit 1
     fi
-    print_success "WASI reference matches the CI/Linux build of ${sha:0:7}"
+
+    # A refresh run never runs the compare step; requiring its success also
+    # prevents a same-commit refresh run from being mistaken for a check.
+    compare=$(gh run view "$run_id" --json jobs \
+        --jq '[.jobs[].steps[] | select(.name == "Compare with the committed reference")][0].conclusion // "missing"' 2>/dev/null || true)
+    case "$compare" in
+        success)
+            print_success "WASI reference matches the CI/Linux build of ${sha:0:7}"
+            ;;
+        failure)
+            print_error "build/taglib-wasi.wasm is not the CI/Linux reference for ${sha:0:7}"
+            print_warning "Recover: pnpm run refresh:wasi, land the refresh through a PR, then retry."
+            print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+            gh run view "$run_id" --log-failed >&2 || true
+            exit 1
+            ;;
+        *)
+            print_error "The WASI reference check did not verify the binary (run: $state, compare: $compare)"
+            print_warning "Re-run the check: gh run rerun $run_id"
+            print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
+            exit 1
+            ;;
+    esac
 }
 
 # A GitHub Environment with required reviewers pauses the publish run at the job
@@ -674,9 +718,11 @@ watch_publish_run() {
 # before CI can run on the new commit, so fall back to the path a human uses:
 # a release branch, a PR, the required check, then a merge.
 push_release_commit() {
-    local version=$1 branch pr attempt output
+    local version=$1 branch pr pr_url output head_sha state script_dir
+    local checks_ok
 
     branch="release/v$version"
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
     print_step "Pushing version bump to remote..."
     if output=$(git push origin main 2>&1); then
@@ -690,55 +736,110 @@ push_release_commit() {
     fi
 
     print_warning "main is protected; landing the version bump through a PR."
-    git switch -C "$branch"
-    if ! output=$(git push -u origin "$branch" 2>&1); then
-        printf '%s\n' "$output" >&2
-        print_error "Could not push $branch"
+    if ! git switch -C "$branch"; then
+        print_error "Could not create $branch"
         exit 1
     fi
+    # Leave main at origin/main so a failed attempt can be re-run cleanly.
+    git branch -f main origin/main
 
-    pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
-    if [ -z "$pr" ]; then
-        if ! gh pr create --base main --head "$branch" \
-            --title "chore: bump version to $version" \
-            --body "Automated release bump for v$version. Local release gates passed." >/dev/null; then
-            print_error "Could not open the release PR"
+    if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+        git fetch origin "refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || true
+        if ! output=$(git push --force-with-lease origin "$branch" 2>&1); then
+            printf '%s\n' "$output" >&2
+            print_error "Could not update $branch"
+            print_warning "Recovery: git switch main, fix, then re-run: pnpm run release -- $version"
             exit 1
         fi
-        pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+    else
+        if ! output=$(git push -u origin "$branch" 2>&1); then
+            printf '%s\n' "$output" >&2
+            print_error "Could not push $branch"
+            print_warning "Recovery: git switch main, fix, then re-run: pnpm run release -- $version"
+            exit 1
+        fi
     fi
+
+    # Reuse only a same-repository PR; `--head` matches a branch name in forks.
+    pr=$(gh pr list --head "$branch" --state open \
+        --json number,isCrossRepository \
+        --jq '[.[] | select(.isCrossRepository | not)][0].number // empty' 2>/dev/null || true)
     if [ -z "$pr" ]; then
-        print_error "Could not find the release PR for $branch"
+        if ! pr_url=$(gh pr create --base main --head "$branch" \
+            --title "chore: bump version to $version" \
+            --body "Automated release bump for v$version. Local release gates passed."); then
+            print_error "Could not open the release PR"
+            print_warning "Recovery: git switch main, fix, then re-run: pnpm run release -- $version"
+            exit 1
+        fi
+        pr="${pr_url##*/}"
+    fi
+    if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+        print_error "Could not determine the release PR number (got: $pr)"
         exit 1
     fi
 
-    print_step "Waiting for the required checks on PR #$pr..."
+    head_sha=$(git rev-parse "$branch")
+    print_step "Waiting for CI on ${head_sha:0:7} (PR #$pr)..."
     print_warning "This typically takes 5–10 minutes; do not interrupt."
-    output=""
-    for attempt in $(seq 1 12); do
-        if output=$(gh pr checks "$pr" --required --watch 2>&1); then
+    if ! bash "${script_dir}/wait-for-ci.sh" "$head_sha"; then
+        print_error "Remote CI failed for ${head_sha:0:7} (PR #$pr)"
+        print_warning "Recovery: git switch main, fix, then re-run: pnpm run release -- $version"
+        exit 1
+    fi
+
+    # wait-for-ci.sh already requires Summary; this retries the check-run
+    # attachment lag and otherwise confirms the required contexts are green.
+    checks_ok=0
+    for _ in $(seq 1 12); do
+        if output=$(gh pr checks "$pr" --required 2>&1); then
+            checks_ok=1
             break
         fi
-        if grep -qi "no checks reported" <<<"$output"; then
+        if grep -qiE 'no (required )?checks reported' <<<"$output"; then
             sleep 5
             continue
         fi
-        printf '%s\n' "$output" >&2
-        print_error "Required checks failed on PR #$pr"
-        exit 1
+        break
     done
-    if grep -qi "no checks reported" <<<"$output"; then
-        print_error "No checks were reported for PR #$pr"
+    if [ "$checks_ok" != "1" ]; then
+        printf '%s\n' "$output" >&2
+        print_error "Required checks are not green on PR #$pr"
+        print_warning "Recovery: git switch main, fix, then re-run: pnpm run release -- $version"
+        exit 1
+    fi
+
+    # strict=false allows a merge after main moves; refuse so this run's gates
+    # are the ones that validated the shipped tree.
+    git fetch origin main
+    if [ "$(git rev-parse origin/main)" != "$(git rev-parse "$branch^")" ]; then
+        print_error "main moved while PR #$pr was being checked"
+        print_warning "The release must run against the current main; pull and re-run."
+        print_warning "Recovery: git switch main, fix, then re-run: pnpm run release -- $version"
         exit 1
     fi
 
     print_step "Merging PR #$pr..."
-    if ! gh pr merge "$pr" --merge --delete-branch; then
-        print_error "Could not merge PR #$pr"
+    if ! output=$(gh pr merge "$pr" --merge --delete-branch --match-head-commit "$head_sha" 2>&1); then
+        state=$(gh pr view "$pr" --json state --jq .state 2>/dev/null || true)
+        if [ "$state" != "MERGED" ]; then
+            printf '%s\n' "$output" >&2
+            print_error "Could not merge PR #$pr"
+            print_warning "Recovery: git switch main, fix, then re-run: pnpm run release -- $version"
+            exit 1
+        fi
+        print_warning "PR #$pr merged; gh reported a cleanup error:"
+        printf '%s\n' "$output" >&2
+    fi
+
+    if ! git switch main; then
+        print_error "PR #$pr merged, but could not switch to main"
         exit 1
     fi
-    git switch main
-    git pull --ff-only origin main
+    if ! git pull --ff-only origin main; then
+        print_error "PR #$pr merged, but could not fast-forward main"
+        exit 1
+    fi
     git branch -D "$branch" >/dev/null 2>&1 || true
     print_success "Version bump merged to main"
 }
@@ -924,8 +1025,9 @@ main() {
                 # Run every gate with the real commands, then stop before any
                 # version bump, commit, push, CI wait or dispatch. Skips exactly:
                 # check_main_branch, check_clean_working_tree, check_up_to_date,
-                # the version prompt, update_versions, the post-update test
-                # re-run, and publish_release.
+                # the version prompt, start_wasi_reference_check,
+                # await_wasi_reference_check, update_versions, the post-update
+                # test re-run, and publish_release.
                 DRY_RUN=1
                 ;;
             *)
@@ -1002,10 +1104,8 @@ main() {
         exit 0
     fi
 
-    # Verify the committed WASI reference before bumping. The local byte-compare
-    # cannot check this file on macOS, so ask CI now rather than discovering the
-    # drift after the publish dispatch.
-    verify_wasi_reference
+    # Dispatch the WASI reference check now; the local gates run while it builds.
+    start_wasi_reference_check
 
     # Run comprehensive tests (includes build)
     run_tests
@@ -1016,12 +1116,19 @@ main() {
     # Run preflight checks for package publishing
     run_preflight_checks
 
+    # The check has had the local gate duration to finish; a mismatch stops here.
+    await_wasi_reference_check
+
     # Update versions
     update_versions "$new_version"
 
     # Run tests again after version update
     print_step "Running tests after version update..."
     run_tests
+
+    # The second build leaves a macOS WASI rebuild in the tree; restore the
+    # committed CI/Linux reference before the PR merge fast-forwards main.
+    restore_local_wasi_reference
 
     # Publish: CI owns the tag and the GitHub release
     publish_release "$new_version"

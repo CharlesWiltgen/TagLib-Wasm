@@ -181,8 +181,11 @@ git commit -m "chore(wasm): refresh the WASI reference for ${HEAD_SHA:0:7}"
 echo "Committed build/taglib-wasi.wasm for ${HEAD_SHA:0:7}."
 
 if [[ "$PUSH" == "1" ]]; then
-  git push origin main
+  if ! git push origin main; then
+    echo "main is protected; land this commit through a PR instead of --push." >&2
+    exit 1
+  fi
   echo "Pushed to origin/main."
 else
-  echo "Push with: git push origin main   (or rerun with --push)"
+  echo "Land this commit through a PR (main is protected)."
 fi

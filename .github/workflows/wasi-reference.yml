@@ -10,8 +10,8 @@ name: WASI Reference
 #     uploads the fresh bytes, but never blocks the Tests workflow.
 #   * workflow_dispatch mode=refresh: builds and uploads the artifact that
 #     `pnpm run refresh:wasi` verifies and commits.
-#   * workflow_call mode=check: hard gate called by publish-everywhere.yml
-#     before any registry write.
+#   * workflow_call / workflow_dispatch mode=check: hard gate called by
+#     publish-everywhere.yml and release-safe.sh before any registry write.
 #
 # The artifact carries wasi-reference.json (source SHA + sha256) so the refresh
 # script can prove the bytes belong to the commit it is about to modify.
