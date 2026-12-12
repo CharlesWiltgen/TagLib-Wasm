@@ -139,13 +139,27 @@ formats:
 
 Different audio formats have varying levels of picture support:
 
-- **MP3 (ID3v2)**: Full support for all picture types
+- **MP3 (ID3v2)**: Full support for all picture types. An MP3 carrying only an
+  ID3v1 tag gets an ID3v2 tag created on the first picture write.
 - **FLAC**: Full support via PICTURE blocks
 - **MP4/M4A**: Multiple `covr` atoms allowed, but the atom carries no picture
   type, so every picture reads back as `"FrontCover"` (matching the other
   formats' convention); BackCover/Media distinctions are unrepresentable
-- **OGG Vorbis**: Full support via METADATA_BLOCK_PICTURE
-- **WAV**: No standard picture support
+- **OGG Vorbis, Opus, Ogg FLAC**: Full support via METADATA_BLOCK_PICTURE
+- **WAV**: Pictures are stored in an ID3v2 `id3 ` chunk (TagLib's convention;
+  RIFF itself has no picture chunk)
+- **AIFF**: Pictures are stored in an ID3v2 APIC frame in the `ID3 ` chunk
+- **DSF**: Pictures are stored in the trailing ID3v2 tag
+- **ASF/WMA**: Full support via ASF picture attributes
+- **TTA**: Pictures are stored in an ID3v2 tag, created on first write when the
+  file carries only ID3v1
+- **WavPack**: APEv2 cover art; the tag stores one front and one back cover and
+  has no MIME type field (reads back as `"application/octet-stream"`)
+- **Matroska**: Pictures are attachments; attachments carry no picture type, so
+  every picture reads back as `"Other"`
+
+Formats without a picture-capable tag (e.g. the tracker formats) have no
+picture storage; `setPictures()` finds nothing to write to.
 
 ## Example: Album Art Manager
 

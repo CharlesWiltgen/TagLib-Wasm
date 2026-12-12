@@ -1,4 +1,5 @@
 #include "taglib_pictures.h"
+#include "taglib_pictures_support.h"
 #include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
@@ -233,7 +234,7 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
     for (uint32_t i = 0; i < count; i++) {
         uint32_t fields = mpack_expect_map(reader);
         if (mpack_reader_error(reader) != mpack_ok) {
-            file->setComplexProperties("PICTURE", pictures);
+            taglib_wasm::set_pictures(file, pictures);
             return TL_ERROR_PARSE_FAILED;
         }
 
@@ -246,13 +247,13 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
         if (result == ReaderError) {
             // Match the old parser: apply the completed list plus the partial
             // entry, then fail.
-            file->setComplexProperties("PICTURE", pictures);
+            taglib_wasm::set_pictures(file, pictures);
             return TL_ERROR_PARSE_FAILED;
         }
     }
 
     mpack_done_array(reader);
-    file->setComplexProperties("PICTURE", pictures);
+    taglib_wasm::set_pictures(file, pictures);
     return TL_SUCCESS;
 }
 

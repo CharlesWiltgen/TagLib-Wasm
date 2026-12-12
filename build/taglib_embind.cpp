@@ -54,6 +54,7 @@
 #include <id3v2synchdata.h>
 #include <unknownframe.h>
 #include <attachedpictureframe.h>
+#include <tpicturetype.h>
 #include <popularimeterframe.h>
 #include <chapterframe.h>
 #include <eventtimingcodesframe.h>
@@ -72,6 +73,7 @@
 #include "../src/capi/taglib_asf_properties.h"
 #include "../src/capi/taglib_mp4_advisory.h"
 #include "../src/capi/taglib_mp4_genre.h"
+#include "../src/capi/taglib_pictures_support.h"
 #include "../src/capi/core/vector_stream.h"
 #include <memory>
 #include <string>
@@ -1452,235 +1454,77 @@ public:
         return val::global("Uint8Array").new_(0);
     }
     
-    // Get all pictures from the audio file
+    // Get all pictures from the audio file. TagLib's generic PICTURE complex
+    // property is implemented by every tag type that stores pictures, so the
+    // file class is not part of the decision here.
     val getPictures() const {
         val pictures = val::array();
-        
         if (!fileRef || !fileRef->file()) return pictures;
-        
+
         TagLib::File* f = fileRef->file();
-        
-        // Handle MP3 files (ID3v2)
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (mpegFile->hasID3v2Tag()) {
-                TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag();
-                const TagLib::ID3v2::FrameList& frameList = id3v2Tag->frameList("APIC");
-                
-                for (const auto& frame : frameList) {
-                    if (TagLib::ID3v2::AttachedPictureFrame* pictureFrame = 
-                        dynamic_cast<TagLib::ID3v2::AttachedPictureFrame*>(frame)) {
-                        
-                        val pictureObj = val::object();
-                        pictureObj.set("mimeType", std::string(pictureFrame->mimeType().toCString(true)));
-                        pictureObj.set("type", static_cast<int>(pictureFrame->type()));
-                        pictureObj.set("description", std::string(pictureFrame->description().toCString(true)));
-                        
-                        // Convert picture data to Uint8Array (fast bulk copy)
-                        TagLib::ByteVector picData = pictureFrame->picture();
-                        pictureObj.set("data", byteVectorToUint8Array(picData));
-                        
-                        pictures.call<void>("push", pictureObj);
-                    }
-                }
-            }
+        const bool isMp4 = dynamic_cast<TagLib::MP4::File*>(f) != nullptr;
+
+        for (const auto& picture : f->complexProperties("PICTURE")) {
+            auto data = picture.find("data");
+            if (data == picture.end()) continue;
+
+            val pictureObj = val::object();
+
+            auto mimeType = picture.find("mimeType");
+            pictureObj.set("mimeType",
+                mimeType != picture.end()
+                    ? std::string(mimeType->second.toString().toCString(true))
+                    : std::string("application/octet-stream"));
+
+            // An MP4 covr atom carries no per-picture type; covr is album art
+            // by definition, so it reads back as Front Cover (3), the same
+            // normalization the WASI backend applies.
+            auto type = picture.find("pictureType");
+            pictureObj.set("type",
+                type != picture.end()
+                    ? TagLib::Utils::pictureTypeFromString(
+                          type->second.toString())
+                    : (isMp4 ? 3 : 0));
+
+            auto description = picture.find("description");
+            pictureObj.set("description",
+                description != picture.end()
+                    ? std::string(
+                          description->second.toString().toCString(true))
+                    : std::string(""));
+
+            pictureObj.set("data",
+                byteVectorToUint8Array(data->second.toByteVector()));
+            pictures.call<void>("push", pictureObj);
         }
-        // Handle MP4/M4A files
-        else if (TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            if (mp4File->tag() && mp4File->tag()->contains("covr")) {
-                TagLib::MP4::Item coverItem = mp4File->tag()->item("covr");
-                if (coverItem.isValid() && coverItem.type() == TagLib::MP4::Item::Type::CoverArtList) {
-                    TagLib::MP4::CoverArtList coverList = coverItem.toCoverArtList();
-                    
-                    for (const auto& cover : coverList) {
-                        val pictureObj = val::object();
-                        
-                        // Determine MIME type from format
-                        std::string mimeType;
-                        switch (cover.format()) {
-                            case TagLib::MP4::CoverArt::JPEG:
-                                mimeType = "image/jpeg";
-                                break;
-                            case TagLib::MP4::CoverArt::PNG:
-                                mimeType = "image/png";
-                                break;
-                            case TagLib::MP4::CoverArt::BMP:
-                                mimeType = "image/bmp";
-                                break;
-                            case TagLib::MP4::CoverArt::GIF:
-                                mimeType = "image/gif";
-                                break;
-                            default:
-                                mimeType = "image/unknown";
-                        }
-                        
-                        pictureObj.set("mimeType", mimeType);
-                        pictureObj.set("type", 3); // FrontCover for MP4
-                        pictureObj.set("description", "");
-                        
-                        // Convert picture data to Uint8Array (fast bulk copy)
-                        TagLib::ByteVector picData = cover.data();
-                        pictureObj.set("data", byteVectorToUint8Array(picData));
-                        
-                        pictures.call<void>("push", pictureObj);
-                    }
-                }
-            }
-        }
-        // Handle FLAC files
-        else if (TagLib::FLAC::File* flacFile = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            const TagLib::List<TagLib::FLAC::Picture*>& pictureList = flacFile->pictureList();
-            
-            for (const auto& picture : pictureList) {
-                val pictureObj = val::object();
-                pictureObj.set("mimeType", std::string(picture->mimeType().toCString(true)));
-                pictureObj.set("type", static_cast<int>(picture->type()));
-                pictureObj.set("description", std::string(picture->description().toCString(true)));
-                
-                // Convert picture data to Uint8Array (fast bulk copy)
-                TagLib::ByteVector picData = picture->data();
-                pictureObj.set("data", byteVectorToUint8Array(picData));
-                
-                pictures.call<void>("push", pictureObj);
-            }
-        }
-        // Handle Ogg Vorbis/Opus files
-        else if (TagLib::Ogg::Vorbis::File* vorbisFile = dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) {
-            if (vorbisFile->tag()) {
-                const TagLib::List<TagLib::FLAC::Picture*>& pictureList = vorbisFile->tag()->pictureList();
-                
-                for (const auto& picture : pictureList) {
-                    val pictureObj = val::object();
-                    pictureObj.set("mimeType", std::string(picture->mimeType().toCString(true)));
-                    pictureObj.set("type", static_cast<int>(picture->type()));
-                    pictureObj.set("description", std::string(picture->description().toCString(true)));
-                    
-                    // Convert picture data to Uint8Array (fast bulk copy)
-                    TagLib::ByteVector picData = picture->data();
-                    pictureObj.set("data", byteVectorToUint8Array(picData));
-                    
-                    pictures.call<void>("push", pictureObj);
-                }
-            }
-        }
-        
+
         return pictures;
     }
-    
-    // Set pictures in the audio file (replace all existing)
+
+    // Set pictures in the audio file (replace all existing). TagLib's generic
+    // setter removes the format's existing pictures and writes the new list.
     void setPictures(const val& pictures) {
         if (!fileRef || !fileRef->file() || !pictures.isArray()) return;
-        
-        TagLib::File* f = fileRef->file();
-        int length = pictures["length"].as<int>();
-        
-        // Handle MP3 files (ID3v2)
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) {
-                mpegFile->ID3v2Tag(true); // Create ID3v2 tag if it doesn't exist
-            }
-            
-            TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag();
-            
-            // Remove all existing APIC frames
-            id3v2Tag->removeFrames("APIC");
-            
-            // Add new pictures
-            for (int i = 0; i < length; i++) {
-                val picture = pictures[i];
-                
-                TagLib::ID3v2::AttachedPictureFrame* frame = new TagLib::ID3v2::AttachedPictureFrame();
-                
-                frame->setMimeType(TagLib::String(picture["mimeType"].as<std::string>(), TagLib::String::UTF8));
-                frame->setType(static_cast<TagLib::ID3v2::AttachedPictureFrame::Type>(picture["type"].as<int>()));
-                frame->setDescription(TagLib::String(picture["description"].as<std::string>(), TagLib::String::UTF8));
-                
-                // Convert Uint8Array to ByteVector (fast bulk copy)
-                frame->setPicture(uint8ArrayToByteVector(picture["data"]));
-                
-                id3v2Tag->addFrame(frame);
-            }
+
+        TagLib::List<TagLib::VariantMap> entries;
+        const int length = pictures["length"].as<int>();
+
+        for (int i = 0; i < length; i++) {
+            val picture = pictures[i];
+            TagLib::VariantMap entry;
+            entry["data"] = uint8ArrayToByteVector(picture["data"]);
+            entry["mimeType"] = TagLib::String(
+                picture["mimeType"].as<std::string>(), TagLib::String::UTF8);
+            entry["description"] = TagLib::String(
+                picture["description"].as<std::string>(), TagLib::String::UTF8);
+            entry["pictureType"] = TagLib::Utils::pictureTypeToString(
+                picture["type"].as<int>());
+            entries.append(entry);
         }
-        // Handle MP4/M4A files
-        else if (TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            if (!mp4File->tag()) return;
-            
-            TagLib::MP4::Tag* tag = mp4File->tag();
-            TagLib::MP4::CoverArtList coverList;
-            
-            for (int i = 0; i < length; i++) {
-                val picture = pictures[i];
-                
-                // Determine format from MIME type
-                TagLib::MP4::CoverArt::Format format = TagLib::MP4::CoverArt::Unknown;
-                std::string mimeType = picture["mimeType"].as<std::string>();
-                
-                if (mimeType == "image/jpeg" || mimeType == "image/jpg") {
-                    format = TagLib::MP4::CoverArt::JPEG;
-                } else if (mimeType == "image/png") {
-                    format = TagLib::MP4::CoverArt::PNG;
-                } else if (mimeType == "image/bmp") {
-                    format = TagLib::MP4::CoverArt::BMP;
-                } else if (mimeType == "image/gif") {
-                    format = TagLib::MP4::CoverArt::GIF;
-                }
-                
-                // Convert Uint8Array to ByteVector (fast bulk copy)
-                TagLib::MP4::CoverArt coverArt(format, uint8ArrayToByteVector(picture["data"]));
-                coverList.append(coverArt);
-            }
-            
-            if (!coverList.isEmpty()) {
-                tag->setItem("covr", TagLib::MP4::Item(coverList));
-            } else {
-                tag->removeItem("covr");
-            }
-        }
-        // Handle FLAC files
-        else if (TagLib::FLAC::File* flacFile = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            // Remove all existing pictures
-            flacFile->removePictures();
-            
-            // Add new pictures
-            for (int i = 0; i < length; i++) {
-                val picture = pictures[i];
-                
-                TagLib::FLAC::Picture* flacPicture = new TagLib::FLAC::Picture();
-                
-                flacPicture->setMimeType(TagLib::String(picture["mimeType"].as<std::string>(), TagLib::String::UTF8));
-                flacPicture->setType(static_cast<TagLib::FLAC::Picture::Type>(picture["type"].as<int>()));
-                flacPicture->setDescription(TagLib::String(picture["description"].as<std::string>(), TagLib::String::UTF8));
-                
-                // Convert Uint8Array to ByteVector (fast bulk copy)
-                flacPicture->setData(uint8ArrayToByteVector(picture["data"]));
-                
-                flacFile->addPicture(flacPicture);
-            }
-        }
-        // Handle Ogg Vorbis files
-        else if (TagLib::Ogg::Vorbis::File* vorbisFile = dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) {
-            if (!vorbisFile->tag()) return;
-            
-            // Remove all existing pictures
-            vorbisFile->tag()->removeAllPictures();
-            
-            // Add new pictures
-            for (int i = 0; i < length; i++) {
-                val picture = pictures[i];
-                
-                TagLib::FLAC::Picture* flacPicture = new TagLib::FLAC::Picture();
-                
-                flacPicture->setMimeType(TagLib::String(picture["mimeType"].as<std::string>(), TagLib::String::UTF8));
-                flacPicture->setType(static_cast<TagLib::FLAC::Picture::Type>(picture["type"].as<int>()));
-                flacPicture->setDescription(TagLib::String(picture["description"].as<std::string>(), TagLib::String::UTF8));
-                
-                // Convert Uint8Array to ByteVector (fast bulk copy)
-                flacPicture->setData(uint8ArrayToByteVector(picture["data"]));
-                
-                vorbisFile->tag()->addPicture(flacPicture);
-            }
-        }
+
+        taglib_wasm::set_pictures(fileRef->file(), entries);
     }
-    
+
     // Add a single picture to the audio file
     void addPicture(const val& picture) {
         if (!fileRef || !fileRef->file()) return;
