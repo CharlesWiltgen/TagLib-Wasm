@@ -118,10 +118,7 @@ export function stageRawWrite(
 ): void {
   const first = values[0] ?? "";
   if (values.length === 0 || first === "") {
-    // Keep the clear ON THE WIRE: an absent key means "no instruction" to a
-    // read-modify-write save, so a deleted key could not clear the value from
-    // the tags the PropertyMap write does not own (taglib-addh).
-    target[field.raw] = [];
+    delete target[field.raw];
     delete target[field.numeric];
     return;
   }

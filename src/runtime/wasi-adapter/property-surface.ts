@@ -38,26 +38,11 @@ export function getBasicTagData(
  * "1975-10-31" or "3/12" cannot shadow the new number, and a non-positive
  * value clears the field outright (taglib-bk7, taglib-qpl).
  */
-/** The five text fields: a cleared one crosses as an explicit empty list. */
-const BASIC_TEXT_FIELDS = [
-  "title",
-  "artist",
-  "album",
-  "comment",
-  "genre",
-] as const;
-
 export function setBasicTagData(
   tagData: Record<string, unknown> | null,
   data: Partial<BasicTagData>,
 ): Record<string, unknown> {
   const merged = { ...tagData, ...data } as Record<string, unknown>;
-  // typed setters clear with "". An absent key means "no instruction" on the
-  // wire, so the clear must be sent as [] or a secondary tag keeps the value
-  // and the read fallback resurfaces it (taglib-addh).
-  for (const field of BASIC_TEXT_FIELDS) {
-    if (merged[field] === "") merged[field] = [];
-  }
   if (data.year !== undefined) {
     stageNumericWrite(merged, DATE_MIRROR, data.year);
   }
@@ -174,14 +159,15 @@ export function setProperties(
       stageRawWrite(next, mirror, values);
     } else if (values.length === 0) {
       // An empty value list clears the property (TagLib PropertyMap
-      // semantics). The empty list ITSELF must cross the boundary: absence in
-      // a read-modify-write snapshot means "no instruction", so a deleted key
-      // left the tags the write path does not own (APEv2 on MPEG, embedded
-      // ID3 on FLAC) holding the old value and the read fallback showed it
-      // again (taglib-addh). C++ applies a present-but-empty list to every tag
-      // in the union. getProperties() hides empty arrays from the surface, so
-      // the cleared field still reads as absent.
-      next[camelKey] = [];
+      // semantics). This is what lets clearTags() actually remove a field
+      // under the merge model both backends share (taglib-nc5).
+      // EXCEPT itunesAdvisory: MP4's rtng item is invisible to TagLib's
+      // property map, so the C++ layer must SEE the empty list to remove
+      // it (taglib-an30) — an absent key would leave the stale rtng atom
+      // behind on MP4. The wire carries [] and apply_mp4_advisory removes
+      // the item; getProperties() hides empty arrays from the surface.
+      if (camelKey === "itunesAdvisory") next[camelKey] = [];
+      else delete next[camelKey];
     } else {
       next[camelKey] = values;
     }
@@ -221,10 +207,10 @@ export function setProperty(
     // The mirror must never outlive the raw string: an empty value is a clear,
     // and an unparseable one has no valid mirror. Leaving a stale number made
     // a delete a silent no-op and let tag() contradict the file (taglib-qpl,
-    // taglib-iyfr). The clear crosses as an explicit [] (taglib-addh).
+    // taglib-iyfr).
     stageRawWrite(next, mirror, value === "" ? [] : [value]);
   } else {
-    next[mappedKey] = value === "" ? [] : value;
+    next[mappedKey] = value;
   }
   syncRawItemSlots(next, toTagLibKey(key), value === "" ? undefined : value);
   return next;

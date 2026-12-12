@@ -42,16 +42,7 @@ static inline bool uses_intpair_format(TagLib::File* file) {
 static inline void merge_intpair_properties(TagLib::PropertyMap& propMap) {
     auto mergePair = [&propMap](const char* numberKey, const char* totalKey) {
         auto totalIt = propMap.find(totalKey);
-        if (totalIt == propMap.end()) return;
-        // An empty total (an empty list, or a single empty string) is a CLEAR.
-        // Erasing it lets TRACKNUMBER stand alone: forwarding the empty key
-        // made TagLib write "3/" and the total came back as [""]
-        // (taglib-addh).
-        if (totalIt->second.isEmpty() ||
-            (totalIt->second.size() == 1 && totalIt->second.front().isEmpty())) {
-            propMap.erase(totalKey);
-            return;
-        }
+        if (totalIt == propMap.end() || totalIt->second.isEmpty()) return;
 
         TagLib::String number = "0";
         if (auto numIt = propMap.find(numberKey);

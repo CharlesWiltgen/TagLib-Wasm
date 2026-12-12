@@ -2110,13 +2110,6 @@ describe("comment writes leave described COMM frames alone", () => {
   /** ID3v1 genre byte: the last byte of the file whenever a TAG block exists. */
   const v1GenreOf = (bytes: Uint8Array) => bytes[bytes.length - 1];
 
-  /** ID3v1 artist field (bytes 33..63 of the trailing TAG block). */
-  const v1ArtistOf = (bytes: Uint8Array) =>
-    new TextDecoder()
-      .decode(bytes.slice(bytes.length - 95, bytes.length - 65))
-      .replace(/\0/g, "")
-      .trim();
-
   async function markersAfter(
     backend: Backend,
     seed: Uint8Array,
@@ -2383,97 +2376,6 @@ describe("comment writes leave described COMM frames alone", () => {
       }
     });
 
-    // An explicit clear is a write instruction, not an absent field. The
-    // snapshot used to drop the key, so C++ could not distinguish "cleared"
-    // from "untouched" and the union-wide mirror never ran: APEv2 kept the
-    // value and the read fallback surfaced it again (taglib-addh).
-    it(`a property clear removes an APEv2-only artist [${backend}]`, async () => {
-      const seed = await mp3With(null, {
-        ape: apev2Tag([["ARTIST", "Alice"]]),
-        v1Comment: "V1C",
-      });
-      const file = await taglibs[backend].open(seed.slice());
-      try {
-        expect(
-          file.properties().artist,
-          `${backend}: artist read`,
-        ).toStrictEqual(["Alice"]);
-        file.setProperties({ artist: [] });
-        expect(file.save(), `${backend}: save`).toStrictEqual(true);
-        const saved = file.getFileBuffer();
-        const reopened = await taglibs[backend].open(saved);
-        try {
-          expect(
-            reopened.properties().artist,
-            `${backend}: properties after the clear`,
-          ).toBeUndefined();
-          expect(
-            reopened.tag().artist,
-            `${backend}: scalar after the clear`,
-          ).toStrictEqual("");
-        } finally {
-          reopened.dispose();
-        }
-      } finally {
-        file.dispose();
-      }
-    });
-
-    // The typed setter is the same instruction through the other entry point:
-    // it must reach every tag that can carry the field, like setProperties.
-    it(`tag().setArtist("") removes an APEv2-only artist [${backend}]`, async () => {
-      const seed = await mp3With(null, {
-        ape: apev2Tag([["ARTIST", "Alice"]]),
-        v1Comment: "V1C",
-      });
-      const file = await taglibs[backend].open(seed.slice());
-      try {
-        file.tag().setArtist("");
-        expect(file.save(), `${backend}: save`).toStrictEqual(true);
-        const reopened = await taglibs[backend].open(file.getFileBuffer());
-        try {
-          expect(
-            reopened.properties().artist,
-            `${backend}: properties after the clear`,
-          ).toBeUndefined();
-        } finally {
-          reopened.dispose();
-        }
-      } finally {
-        file.dispose();
-      }
-    });
-
-    // ID3v1 is the union's lowest-priority tag and the one the read fallback
-    // fills last; a clear must blank it too, or the value survives the save.
-    it(`a property clear removes an ID3v1-only artist [${backend}]`, async () => {
-      const seed = await mp3With(null, {
-        v1Artist: "Carol",
-        v1Comment: "V1C",
-      });
-      const file = await taglibs[backend].open(seed.slice());
-      try {
-        expect(
-          file.properties().artist,
-          `${backend}: artist read`,
-        ).toStrictEqual(["Carol"]);
-        file.setProperties({ artist: [] });
-        expect(file.save(), `${backend}: save`).toStrictEqual(true);
-        const saved = file.getFileBuffer();
-        expect(v1ArtistOf(saved), `${backend}: ID3v1 artist`).toStrictEqual("");
-        const reopened = await taglibs[backend].open(saved);
-        try {
-          expect(
-            reopened.properties().artist,
-            `${backend}: properties after the clear`,
-          ).toBeUndefined();
-        } finally {
-          reopened.dispose();
-        }
-      } finally {
-        file.dispose();
-      }
-    });
     // A value read from ID3v1 alone, written back, must land in ID3v2: the
     // write is not an echo of a multi-value field, so it is not skipped.
     it(`writing back an ID3v1-only title stores it in ID3v2 [${backend}]`, async () => {

@@ -69,7 +69,6 @@
 #include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_id3_duplicate.h"
 #include "../src/capi/taglib_read_fallbacks.h"
-#include "../src/capi/taglib_write_mirrors.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
 #include "../src/capi/taglib_asf_properties.h"
@@ -1089,16 +1088,10 @@ public:
         // directly, and that removal must not be undone by the restore.
         auto freeformItems =
             taglib_wasm::capture_mp4_freeform_items(fileRef->file());
-        const TagLib::PropertyMap ignored = fileRef->file()->setProperties(
-            taglib_wasm::without_empty_values(effective));
+        const TagLib::PropertyMap ignored = fileRef->file()->setProperties(effective);
         taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
         restore_mp4_freeform_names(fileRef->file(), captured);
         taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        // The WASI save mirrors the five basic fields to EVERY tag in the
-        // union, and an explicit clear (an empty list) must reach them all;
-        // without this an APEv2-only artist survived every property clear
-        // (taglib-addh). Same helper, same ordering: before the guards.
-        taglib_wasm::apply_basic_tag_mirrors(fileRef->file(), effective);
         taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
         taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
     }
@@ -1242,7 +1235,6 @@ public:
         taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
         restore_mp4_freeform_names(fileRef->file(), captured);
         taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        taglib_wasm::apply_basic_tag_mirrors(fileRef->file(), effective);
         taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
         taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
     }

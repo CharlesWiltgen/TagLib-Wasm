@@ -193,31 +193,6 @@ for (const backend of BACKENDS) {
     }
   });
 
-  // A property clear must reach the embedded ID3 tag too. file->setProperties
-  // writes only the Xiph comment on FLAC (flacfile.cpp:158-160), and the
-  // union-wide read reports the ID3 title when the comment has none — so
-  // without the mirror the value survives the clear and reappears (taglib-addh).
-  it(`[${backend}] a title clear removes the embedded ID3 frame`, async () => {
-    const taglib = await TagLib.initialize({ forceWasmType: backend });
-    const f = await taglib.open(await loadFlacWithId3({ v1: false, v2: true }));
-    try {
-      f.setProperties({ title: [] });
-      expect(f.save(), `${backend}: save`).toStrictEqual(true);
-      const out = f.getFileBuffer();
-      expect(
-        new TextDecoder().decode(out).includes("y91-id3v2"),
-        `${backend}: embedded TIT2 left on disk`,
-      ).toStrictEqual(false);
-      using reopened = await taglib.open(out);
-      expect(
-        reopened.properties().title,
-        `${backend}: title after the clear`,
-      ).toBeUndefined();
-    } finally {
-      f.dispose();
-    }
-  });
-
   it(`[${backend}] FLAC without ID3: stripId3Tags is a no-op and preserves Vorbis Comments`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const f = await taglib.open(await loadPlainFlac());

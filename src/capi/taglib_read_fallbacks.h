@@ -58,9 +58,8 @@ namespace taglib_wasm {
  * Formats without a union (or whose second tag is container metadata:
  * Matroska, DSDIFF's DIIN chunk) contribute nothing.
  */
-template <typename TagPtr>
-inline void collect_union_tag_sources(TagLib::File* file,
-                                     std::vector<TagPtr>& out) {
+inline void collect_union_tag_sources(
+    TagLib::File* file, std::vector<const TagLib::Tag*>& out) {
     if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
         if (auto* v2 = mpeg->ID3v2Tag()) out.push_back(v2);
         if (auto* ape = mpeg->APETag()) out.push_back(ape);
