@@ -138,9 +138,6 @@ int tl_write_tags(const char* path, const uint8_t* buf, size_t len,
             case TL_ERROR_PARSE_FAILED:
                 error_msg = "Failed to access tags for writing";
                 break;
-            case TL_ERROR_UNSUPPORTED_METADATA:
-                error_msg = "Metadata is not supported for this format";
-                break;
             case TL_ERROR_MEMORY_ALLOCATION:
                 error_msg = "Memory allocation failed during write";
                 break;

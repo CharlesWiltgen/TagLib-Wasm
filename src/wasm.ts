@@ -148,15 +148,9 @@ export interface FileHandle extends MP4AtomEditAccessors {
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
   getPictures(): RawPicture[];
-  /**
-   * Replace all pictures. Returns false when a non-empty list has no
-   * picture-capable tag; an empty list always succeeds.
-   */
-  setPictures(pictures: RawPicture[]): boolean;
-  /** Add one picture; false on the same unsupported-format signal. */
-  addPicture(picture: RawPicture): boolean;
-  /** Remove all pictures; always true (an empty list has nothing to store). */
-  removePictures(): boolean;
+  setPictures(pictures: RawPicture[]): void;
+  addPicture(picture: RawPicture): void;
+  removePictures(): void;
   getChapters(): RawChapter[];
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void;
   getSynchronizedLyrics(): RawSynchronizedLyrics[];

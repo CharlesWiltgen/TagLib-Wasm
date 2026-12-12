@@ -6,14 +6,14 @@
  *   and maps only the exact string, so the alias used to save as
  *   `CoverArt::Unknown` and read back as `"image/"`.
  * - Tracker formats have no picture-capable tag. A non-empty picture write is
- *   rejected with a `MetadataError` instead of reporting a successful write
- *   that stored nothing. Emscripten applies writes immediately and throws from
- *   `setPictures`; WASI stages writes, so the same error surfaces from
- *   `save()`. An empty list is never an error — there is nothing to store.
- * - APEv2 stores one front and one back cover. `addPicture` on WavPack adds to
- *   the same slot when the type is already occupied: the new picture replaces
- *   the old one and the other slot survives. This is the documented contract,
- *   not a hidden loss.
+ *   rejected with `UnsupportedFormatError` at the call on both backends (the
+ *   public surface knows the format before any backend staging), instead of
+ *   reporting a write that stored nothing. An empty list is never an error —
+ *   there is nothing to store.
+ * - APEv2 stores one front and one back cover. A FrontCover and every other
+ *   type share the front slot: a FrontCover wins, otherwise the first non-back
+ *   picture is kept, and extras are discarded. `addPicture` therefore replaces
+ *   the occupied slot. This is the documented contract, not a hidden loss.
  * - Matroska pictures are attachments. Rewriting the attachment list through
  *   `addPicture` regenerates attachment filenames/UIDs (not part of `Picture`),
  *   but every picture's bytes survive.
@@ -26,7 +26,7 @@
 
 import { readFileSync } from "node:fs";
 import { expect, it } from "vite-plus/test";
-import { MetadataError } from "../src/errors.ts";
+import { UnsupportedFormatError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { Picture } from "../src/types.ts";
 import { readFileData } from "../src/utils/file.ts";
@@ -120,25 +120,29 @@ for (const backend of ["wasi", "emscripten"] as const) {
       try {
         expect(file.getPictures(), `${label}: no pictures`).toStrictEqual([]);
 
-        if (backend === "emscripten") {
-          // Writes apply immediately, so the unsupported format is detectable
-          // at the call.
-          expect(
-            () => file.setPictures([TEST_PICTURES.frontCover]),
-            `${label}: setPictures`,
-          ).toThrow(MetadataError);
-        } else {
-          // Writes are staged; the boundary rejects them at save.
-          file.setPictures([TEST_PICTURES.frontCover]);
-          expect(() => file.save(), `${label}: save`).toThrow(MetadataError);
-        }
+        // The format check is in the public surface, so both backends reject
+        // the same call without staging a write that a later save cannot
+        // clear.
+        expect(
+          () => file.setPictures([TEST_PICTURES.frontCover]),
+          `${label}: setPictures`,
+        ).toThrow(UnsupportedFormatError);
+        expect(
+          () => file.addPicture(TEST_PICTURES.frontCover),
+          `${label}: addPicture`,
+        ).toThrow(UnsupportedFormatError);
 
-        // An empty list has nothing to store and must stay a no-op success.
-        // SHN has no writable tag at all, so its bare save already fails for
-        // a reason unrelated to pictures; the picture channel is still a
-        // no-op there.
+        // An empty list has nothing to store and is not an error. SHN has no
+        // writable tag at all, so its bare save fails for a reason unrelated
+        // to pictures; the picture channel is still a no-op there.
         file.removePictures();
-        if (label !== "SHN") {
+        expect(
+          () => file.setPictures([]),
+          `${label}: empty setPictures`,
+        ).not.toThrow();
+        if (label === "SHN") {
+          expect(file.save(), `${label}: clear (no writable tag)`).toBe(false);
+        } else {
           expect(file.save(), `${label}: clear`).toStrictEqual(true);
         }
       } finally {
@@ -170,6 +174,49 @@ for (const backend of ["wasi", "emscripten"] as const) {
       "Replacement front",
     );
     expect(back?.data, "back preserved").toStrictEqual(BLUE_JPEG);
+  });
+
+  it(`[${backend}] APEv2 folds other picture types into the front slot`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const seeded = await seedPictures(
+      taglib,
+      await readFileData("tests/test-files/wv/kiss-snippet.wv"),
+      [TEST_PICTURES.frontCover, TEST_PICTURES.backCover],
+    );
+
+    // Media is not representable in APEv2: it competes for the front slot and
+    // loses to the existing FrontCover, leaving front + back unchanged.
+    const added = await addAndSave(taglib, seeded, {
+      ...TEST_PICTURES.frontCover,
+      data: THIRD_PNG,
+      type: "Media",
+    });
+    const afterAdd = await reread(taglib, added);
+    expect(afterAdd.length, "add Media: slot count").toStrictEqual(2);
+    expect(
+      afterAdd.find((pic) => pic.type === "FrontCover")?.data,
+      "add Media: front unchanged",
+    ).toStrictEqual(RED_PNG);
+    expect(
+      afterAdd.find((pic) => pic.type === "BackCover")?.data,
+      "add Media: back unchanged",
+    ).toStrictEqual(BLUE_JPEG);
+
+    // With no FrontCover, the first non-back picture takes the front slot and
+    // the rest are discarded.
+    const replaced = await seedPictures(taglib, seeded, [
+      { ...TEST_PICTURES.frontCover, data: THIRD_PNG, type: "Artist" },
+      { ...TEST_PICTURES.frontCover, data: RED_PNG, type: "Media" },
+    ]);
+    const afterReplace = await reread(taglib, replaced);
+    expect(afterReplace.length, "set types: slot count").toStrictEqual(1);
+    expect(afterReplace[0].type, "set types: slot type").toStrictEqual(
+      "FrontCover",
+    );
+    expect(
+      afterReplace[0].data,
+      "set types: first non-back wins",
+    ).toStrictEqual(THIRD_PNG);
   });
 
   it(`[${backend}] Matroska addPicture preserves every picture`, async () => {

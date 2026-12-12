@@ -166,9 +166,11 @@ export interface AudioFile {
    * Before `save()` this reports the backend's view, not the on-disk state:
    * WASI returns the staged list and Emscripten returns TagLib's normalized
    * view. Only values read after reopening the saved bytes are contractual.
-   * Two formats normalize on storage: APEv2 has no MIME field (reads back
-   * `application/octet-stream`) and Matroska attachments have no picture type
-   * (reads back `Other`).
+   * Storage normalizes per format: APEv2 has no MIME field (reads back
+   * `application/octet-stream`) and keeps at most a front and a back picture;
+   * Matroska attachments have no picture type (reads back `Other`); MP4 `covr`
+   * carries no type or description (reads back `FrontCover`, no description)
+   * and supports only JPEG, PNG, GIF and BMP MIME types.
    */
   getPictures(): Picture[];
 
@@ -176,9 +178,8 @@ export interface AudioFile {
    * Set pictures/cover art in the audio file (replaces all existing).
    *
    * An empty list clears them and always succeeds. A non-empty list throws
-   * {@link MetadataError} on a format with no picture-capable tag (the tracker
-   * formats); on WASI that error surfaces from `save()`, because writes are
-   * staged.
+   * {@link UnsupportedFormatError} on a format with no picture-capable tag
+   * (MOD, S3M, XM, IT and SHN) before either backend sees the write.
    */
   setPictures(pictures: Picture[]): void;
 
@@ -186,10 +187,12 @@ export interface AudioFile {
    * Add a single picture to the audio file.
    *
    * Formats with list storage keep every picture. APEv2 (APE, WavPack, MPC)
-   * stores one front and one back cover, so adding a picture whose type already
-   * exists replaces that slot and leaves the other one intact. Use
-   * `setPictures()` when replacing deliberately. Throws {@link MetadataError}
-   * on formats with no picture storage (see `setPictures()`).
+   * has one front and one back slot: FrontCover and every other type compete
+   * for the front slot (a FrontCover wins, otherwise the first non-back picture
+   * is kept, and extras are discarded). Adding a picture therefore replaces the
+   * occupied slot and leaves the other one intact. Throws
+   * {@link UnsupportedFormatError} on formats with no picture storage (see
+   * `setPictures()`).
    */
   addPicture(picture: Picture): void;
 

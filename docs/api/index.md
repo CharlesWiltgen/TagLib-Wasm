@@ -1485,6 +1485,10 @@ Set pictures/cover art in the audio file (replaces all existing).
 setPictures(pictures: Picture[]): void
 ```
 
+An empty list clears pictures on every format. A non-empty list throws
+`UnsupportedFormatError` on formats with no picture-capable tag (MOD, S3M, XM,
+IT, SHN) before either backend sees the write.
+
 ##### addPicture()
 
 Add a single picture to the audio file.
@@ -1492,6 +1496,10 @@ Add a single picture to the audio file.
 ```typescript
 addPicture(picture: Picture): void
 ```
+
+Throws `UnsupportedFormatError` on the same formats. APEv2 (APE, WavPack, MPC)
+keeps one front and one back picture; other types share the front slot, and
+extras are discarded — see the [cover-art guide](/guide/cover-art).
 
 ##### removePictures()
 

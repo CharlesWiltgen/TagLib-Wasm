@@ -1503,10 +1503,10 @@ public:
 
     // Set pictures in the audio file (replace all existing). TagLib's generic
     // setter removes the format's existing pictures and writes the new list.
-    // Returns false when a non-empty list has no picture-capable tag (the
-    // tracker formats); the JS surface turns that into MetadataError.
-    bool setPictures(const val& pictures) {
-        if (!fileRef || !fileRef->file() || !pictures.isArray()) return false;
+    // The public surface rejects formats with no picture-capable tag before
+    // this call (UnsupportedFormatError), so the boundary does not report it.
+    void setPictures(const val& pictures) {
+        if (!fileRef || !fileRef->file() || !pictures.isArray()) return;
 
         TagLib::List<TagLib::VariantMap> entries;
         const int length = pictures["length"].as<int>();
@@ -1525,12 +1525,12 @@ public:
             entries.append(entry);
         }
 
-        return taglib_wasm::set_pictures(fileRef->file(), entries);
+        taglib_wasm::set_pictures(fileRef->file(), entries);
     }
 
     // Add a single picture to the audio file
-    bool addPicture(const val& picture) {
-        if (!fileRef || !fileRef->file()) return false;
+    void addPicture(const val& picture) {
+        if (!fileRef || !fileRef->file()) return;
 
         // Get existing pictures
         val existingPictures = getPictures();
@@ -1539,14 +1539,14 @@ public:
         existingPictures.call<void>("push", picture);
 
         // Set all pictures
-        return setPictures(existingPictures);
+        setPictures(existingPictures);
     }
 
-    // Remove all pictures from the audio file. Always succeeds: an empty list
-    // is a no-op on formats that cannot store pictures.
-    bool removePictures() {
+    // Remove all pictures from the audio file. An empty list has nothing to
+    // store, so the public surface permits it on every format.
+    void removePictures() {
         val emptyArray = val::array();
-        return setPictures(emptyArray);
+        setPictures(emptyArray);
     }
 
     // Get all chapters from the audio file (ID3v2 CHAP / MP4 QuickTime > Nero).

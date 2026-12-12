@@ -1025,10 +1025,7 @@ static tl_error_code write_to_path(const char* path,
         apply_tag_channels(ref.file(), propMap, tags_msgpack,
                            tags_msgpack_len);
         auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
-        if (tl_error_code rc = apply_pictures_from_msgpack(ref.file(), tags_span);
-            rc != TL_SUCCESS) {
-            return rc;
-        }
+        apply_pictures_from_msgpack(ref.file(), tags_span);
         apply_ratings_from_msgpack(ref.file(), tags_span);
         apply_chapters_from_msgpack(ref.file(), tags_span);
         apply_synchronized_from_msgpack(ref.file(), tags_span);
@@ -1094,10 +1091,7 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
 
         apply_tag_channels(f, propMap, tags_msgpack, tags_msgpack_len);
         auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
-        if (tl_error_code rc = apply_pictures_from_msgpack(f, tags_span);
-            rc != TL_SUCCESS) {
-            return rc;
-        }
+        apply_pictures_from_msgpack(f, tags_span);
         apply_ratings_from_msgpack(f, tags_span);
         apply_chapters_from_msgpack(f, tags_span);
         apply_synchronized_from_msgpack(f, tags_span);

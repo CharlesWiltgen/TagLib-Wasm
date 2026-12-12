@@ -30,25 +30,30 @@
 #include <tvariant.h>
 #include <wavpackfile.h>
 
+#include <algorithm>
+#include <cctype>
+#include <string>
+
 namespace taglib_wasm {
 
-/** Canonical MIME spellings for the formats TagLib stores as an enum.
+/** Canonical MIME spelling for a picture write.
  *
- * MP4 maps the exact string `image/jpeg` (plus png/gif/bmp) to `CoverArt::Format`
- * and stores every other spelling as `Unknown`, which reads back as `"image/"`.
- * `image/jpg` is the common alias, and MIME types are case-insensitive, so both
- * are folded to the canonical lower-case spelling before the write. Other MIME
- * types are left untouched: Xiph/Matroska store the string verbatim, and
- * rewriting an unrecognised type would be a guess.
+ * MIME types are case-insensitive, so the value is trimmed and lower-cased;
+ * `image/jpg` is folded to the canonical `image/jpeg`. MP4 stores four exact
+ * strings as an enum (`image/jpeg`, png, gif, bmp) and maps everything else to
+ * `Unknown`, which reads back as `"image/"`; the alias fold is what keeps the
+ * common spelling representable. Matroska replaces a MIME that does not start
+ * with lower-case `image/` by one guessed from the bytes, so lower-casing also
+ * preserves an upper-case `IMAGE/PNG` there.
  */
 inline TagLib::String normalize_picture_mime(const TagLib::String& mime) {
-    const TagLib::String stripped = mime.stripWhiteSpace();
-    const TagLib::String upper = stripped.upper();
-    if (upper == "IMAGE/JPG" || upper == "IMAGE/JPEG") return "image/jpeg";
-    if (upper == "IMAGE/PNG") return "image/png";
-    if (upper == "IMAGE/GIF") return "image/gif";
-    if (upper == "IMAGE/BMP") return "image/bmp";
-    return stripped;
+    std::string lower = mime.stripWhiteSpace().to8Bit(true);
+    std::transform(
+        lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+    if (lower == "image/jpg") return "image/jpeg";
+    return TagLib::String(lower, TagLib::String::UTF8);
 }
 
 /** Create the modern tag a picture can live in, for the tag-union formats.
@@ -76,9 +81,10 @@ inline void ensure_picture_tag(TagLib::File* file) {
 /** Replace all pictures on \a file. An empty list clears them.
  *
  * An empty list always succeeds: there is nothing to store, so a format with no
- * picture-capable tag has no work to fail. A non-empty list returns false only
- * when no tag accepted it, which is exactly the unsupported-format signal both
- * backends turn into a `MetadataError`.
+ * picture-capable tag has no work to fail. A non-empty list returns false when
+ * no tag accepted it. The public surface rejects those formats with
+ * `UnsupportedFormatError` before either backend calls this, so the return is a
+ * backstop rather than the user-facing contract.
  *
  * \returns whether the write found a tag that can store pictures. */
 inline bool set_pictures(

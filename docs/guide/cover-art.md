@@ -143,8 +143,10 @@ Different audio formats have varying levels of picture support:
   ID3v1 tag gets an ID3v2 tag created on the first picture write.
 - **FLAC**: Full support via PICTURE blocks
 - **MP4/M4A**: Multiple `covr` atoms allowed, but the atom carries no picture
-  type, so every picture reads back as `"FrontCover"` (matching the other
-  formats' convention); BackCover/Media distinctions are unrepresentable
+  type or description, so every picture reads back as `"FrontCover"` with no
+  description (matching the other formats' convention); BackCover/Media
+  distinctions are unrepresentable, and only JPEG, PNG, GIF and BMP MIME types
+  are representable
 - **OGG Vorbis, Opus, Ogg FLAC**: Full support via METADATA_BLOCK_PICTURE
 - **WAV**: Pictures are stored in an ID3v2 `id3 ` chunk (TagLib's convention;
   RIFF itself has no picture chunk)
@@ -153,30 +155,36 @@ Different audio formats have varying levels of picture support:
 - **ASF/WMA**: Full support via ASF picture attributes
 - **TTA**: Pictures are stored in an ID3v2 tag, created on first write when the
   file carries only ID3v1
-- **WavPack**: APEv2 cover art; the tag stores one front and one back cover and
-  has no MIME type field (reads back as `"application/octet-stream"`).
-  `addPicture()` replaces the occupied front or back slot when that type already
-  exists; call `setPictures()` when replacing deliberately
+- **WavPack**: APEv2 cover art. The tag has one front and one back slot and no
+  MIME field (reads back as `"application/octet-stream"`). FrontCover and every
+  other type compete for the front slot: a FrontCover wins, otherwise the first
+  non-back picture is kept, and extras are discarded. `addPicture()` therefore
+  replaces the occupied slot; `setPictures()` subjects its whole list to the
+  same two-slot rule
 - **Matroska**: Pictures are attachments; attachments carry no picture type, so
   every picture reads back as `"Other"`. `addPicture()` rewrites the attachment
   list: every picture's bytes survive, but attachment filenames and UIDs are
   regenerated
 
-Formats without a picture-capable tag (e.g. the tracker formats) reject a
-non-empty picture write with a `MetadataError`. Emscripten applies writes
-immediately and throws from `setPictures()`/`addPicture()`; WASI stages writes,
-so the same error surfaces from `save()`. `removePictures()` and
-`setPictures([])` are no-ops that succeed, because there is nothing to store.
+Formats without a picture-capable tag (MOD, S3M, XM, IT and SHN) reject a
+non-empty `setPictures()`/`addPicture()` with `UnsupportedFormatError` at the
+call on both backends. `removePictures()` and `setPictures([])` are no-ops that
+are not rejected — a format whose save is unsupported for an unrelated reason
+can still fail at `save()` (SHN).
 
-`image/jpg` (any case) is normalized to `image/jpeg` on every format, so MP4's
-enum-backed `covr` atom never stores an unknown image format.
+`image/jpg` (any case, surrounding whitespace trimmed) is normalized to
+`image/jpeg` on every format. MP4's `covr` atom can represent only JPEG, PNG,
+GIF and BMP; every other MIME type reads back as `"image/"`.
 
 ### Staged vs saved reads
 
 `getPictures()` before `save()` is not contractual: WASI returns the staged
 list, while Emscripten returns TagLib's normalized view. Read pictures after
-reopening the saved bytes when the MIME type or picture type matters —
-especially for APEv2 (no MIME field) and Matroska (no picture type).
+reopening the saved bytes when the MIME type, picture type or description
+matters. Storage normalizes per format: APEv2 has no MIME field and keeps at
+most a front and a back picture; Matroska attachments carry no picture type;
+MP4 `covr` carries no type or description and supports only the four MIME types
+above.
 
 ## Example: Album Art Manager
 

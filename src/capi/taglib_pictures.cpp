@@ -254,10 +254,7 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
     }
 
     mpack_done_array(reader);
-    if (!taglib_wasm::set_pictures(file, pictures) && !pictures.isEmpty()) {
-        // No tag in this format can store pictures (the tracker formats).
-        return TL_ERROR_UNSUPPORTED_METADATA;
-    }
+    taglib_wasm::set_pictures(file, pictures);
     return TL_SUCCESS;
 }
 

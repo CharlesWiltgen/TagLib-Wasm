@@ -10,7 +10,6 @@ import { WasmArena, WasmMemoryError } from "../wasi-memory.ts";
 import {
   FileOperationError,
   InvalidFormatError,
-  MetadataError,
   UnsupportedFormatError,
 } from "../../errors/classes.ts";
 import { encodeTagData } from "../../msgpack/encoder.ts";
@@ -25,7 +24,6 @@ const TL_ERROR_MEMORY_ALLOCATION = -3;
 const TL_ERROR_IO_READ = -4;
 const TL_ERROR_IO_WRITE = -5;
 const TL_ERROR_PARSE_FAILED = -6;
-const TL_ERROR_UNSUPPORTED_METADATA = -8;
 
 /**
  * The one code→class rule for a failing `tl_*` call, so a consumer's
@@ -38,8 +36,6 @@ const TL_ERROR_UNSUPPORTED_METADATA = -8;
  *   not open", and these read paths decide that from the content, never from the
  *   caller's reach — a path outside the WASI preopens fails the same way.
  * - `IO_WRITE` is the file refusing the write, which is a file operation.
- * - `UNSUPPORTED_METADATA` says the file opened fine but has no storage for a
- *   channel (pictures in the tracker formats); it is a metadata write failure.
  * - `MEMORY_ALLOCATION` is the only genuine memory failure. An unrecognised code
  *   (a module built against a different enum) keeps `WASM_MEMORY` rather than
  *   being folded into a format error.
@@ -67,12 +63,6 @@ function throwForErrorCode(
       );
     case TL_ERROR_IO_WRITE:
       throw new FileOperationError("write", `Failed to write tags${where}`);
-    case TL_ERROR_UNSUPPORTED_METADATA:
-      throw new MetadataError(
-        "write",
-        `Pictures are not supported for this file format${where}`,
-        "pictures",
-      );
     default:
       throw new WasmMemoryError(
         `error code ${errorCode}${where}`,
@@ -252,20 +242,6 @@ export function writeTagsToWasm(
       wasi.free(bufferPtr);
       return output;
     }
-    return null;
-  }
-  // The buffer path historically reports failure as `null` (save() returns
-  // false). An unsupported channel is a typed error, so it cannot be mistaken
-  // for a generic write refusal.
-  if (
-    result !== 0 &&
-    wasi.tl_get_last_error_code() === TL_ERROR_UNSUPPORTED_METADATA
-  ) {
-    throwForErrorCode(
-      TL_ERROR_UNSUPPORTED_METADATA,
-      "write tags to buffer",
-      `. Buffer size: ${fileData.length} bytes`,
-    );
   }
   return null;
 }
