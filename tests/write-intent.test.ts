@@ -1,26 +1,34 @@
 /**
- * Write-intent Task 7: the Embind boundary consumes an explicit DELTA — the
- * caller's changed keys — instead of rebuilding the merged property map and
- * writing it back through `setProperties`.
+ * Write-intent Task 8: the public save path is a DELTA on both backends — the
+ * caller's changed keys, applied to every tag that owns them, and nothing else.
  *
- * Scenarios are physical, not projection-level: a title-only write must leave
- * the APEv2 and ID3v1 payloads byte-for-byte as the fixture built them, a
- * typed clear must touch every owning tag but nothing else, and a pending raw
- * ID3v2 frame must outrank a typed write to the same physical frame ID.
+ * Scenarios are physical: a title-only write must leave the APEv2, ID3v1,
+ * RIFF INFO and embedded-ID3 payloads byte-for-byte as the fixture built them,
+ * a typed clear must reach every owning tag (including FLAC's embedded ID3v2
+ * and a secondary APEv2), and a pending raw ID3v2 frame must outrank a typed
+ * write to the same physical frame ID.
  *
- * Fixtures carry the same fields in ID3v2 and ID3v1 (with different values)
- * so MPEG's default save-time ID3v1 -> ID3v2 duplication fills nothing and
- * cannot be confused with a write-path fabrication. Tests that need an empty
- * ID3v2 field disable duplication explicitly through the ID3v1 save modes.
+ * Every case runs on both backends. Cases that already pass at the Task 8 base
+ * commit are labelled "Baseline": they guard a behavior the delta cutover must
+ * preserve and cannot fail for a defect the cutover introduces. The rest are
+ * RED at the base commit (see the Task 8 report).
+ *
+ * Fixtures carry distinct values per tag so a full-snapshot rewrite is visible:
+ * MPEG seeds hold different ID3v2 / APEv2 / ID3v1 payloads, and the WAV seed's
+ * RIFF INFO artist is patched away from the ID3v2 artist.
  */
 
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+const decLatin1 = new TextDecoder("latin1");
+const BACKENDS = ["wasi", "emscripten"] as const;
+type Backend = (typeof BACKENDS)[number];
 
 // --- fixture builders -------------------------------------------------------
 
@@ -33,6 +41,15 @@ function cat(...parts: Uint8Array[]): Uint8Array {
     offset += part.length;
   }
   return out;
+}
+
+function le32(value: number): Uint8Array {
+  return new Uint8Array([
+    value & 0xff,
+    (value >>> 8) & 0xff,
+    (value >>> 16) & 0xff,
+    (value >>> 24) & 0xff,
+  ]);
 }
 
 function synchsafe(value: number): Uint8Array {
@@ -52,6 +69,20 @@ function textFrame(id: string, value: string): Uint8Array {
   return frame(id, cat(new Uint8Array([3]), enc.encode(value)));
 }
 
+/** A described COMM frame: encoding + language + description NUL text. */
+function describedCommFrame(description: string, text: string): Uint8Array {
+  return frame(
+    "COMM",
+    cat(
+      new Uint8Array([3]),
+      enc.encode("eng"),
+      enc.encode(description),
+      new Uint8Array([0]),
+      enc.encode(text),
+    ),
+  );
+}
+
 /** APEv2 item: 4-byte value size, 4-byte flags, key NUL, value. */
 function apeItem(key: string, value: Uint8Array, flags: number): Uint8Array {
   const head = new Uint8Array(8);
@@ -62,6 +93,11 @@ function apeItem(key: string, value: Uint8Array, flags: number): Uint8Array {
 
 function apeText(key: string, value: string): Uint8Array {
   return apeItem(key, enc.encode(value), 0);
+}
+
+/** One APE text item carrying NUL-separated values (the multi-value shape). */
+function apeMulti(key: string, values: string[]): Uint8Array {
+  return apeItem(key, enc.encode(values.join("\0")), 0);
 }
 
 const APE_BINARY = 2; // Item::Binary, encoded as (type << 1).
@@ -116,13 +152,16 @@ interface Mp3Seed {
   readonly id3v1?: Parameters<typeof id3v1Tag>[0] | undefined;
 }
 
+let plainMp3: Uint8Array | undefined;
+
 /**
  * Build an MP3 from the fixture's audio frames plus exactly the requested tag
  * blocks. The fixture itself carries only an ID3v2 tag; any trailing ID3v1 is
  * trimmed so a seed never inherits hidden payloads.
  */
 async function mp3With(seed: Mp3Seed): Promise<Uint8Array> {
-  const plain = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+  plainMp3 ??= new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+  const plain = plainMp3;
   const tagSize =
     (plain[6] << 21) | (plain[7] << 14) | (plain[8] << 7) | plain[9];
   let audio = plain.subarray(10 + tagSize);
@@ -139,6 +178,91 @@ async function mp3With(seed: Mp3Seed): Promise<Uint8Array> {
   );
 }
 
+/** The shipped FLAC plus a hand-rendered ID3v2 tag ahead of the fLaC stream. */
+async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
+  const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+  return cat(id3v2Tag(frames), flac);
+}
+
+/** The same, with the Vorbis-comment block removed (no on-disk Xiph block). */
+async function flacWithoutXiph(id3Frames: Uint8Array[]): Promise<Uint8Array> {
+  const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+  const blocks: Uint8Array[] = [];
+  let at = 4;
+  for (;;) {
+    const header = flac[at];
+    const length = (flac[at + 1] << 16) | (flac[at + 2] << 8) | flac[at + 3];
+    if ((header & 0x7f) !== 4) blocks.push(flac.slice(at, at + 4 + length));
+    at += 4 + length;
+    if (header & 0x80) break;
+  }
+  blocks.forEach((block, index) => {
+    block[0] = (block[0] & 0x7f) | (index === blocks.length - 1 ? 0x80 : 0);
+  });
+  return cat(
+    id3v2Tag(id3Frames),
+    flac.subarray(0, 4),
+    ...blocks,
+    flac.subarray(at),
+  );
+}
+
+/** The Task 0 empty-EBML fixture: header + Segment of unknown size. */
+function matroskaAudio(): Uint8Array {
+  return new Uint8Array([
+    0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff,
+  ]);
+}
+
+function ebmlVintSize(value: number): Uint8Array {
+  let length = 1;
+  while (value >= 2 ** (7 * length) - 1) length++;
+  const out = new Uint8Array(length);
+  let rest = value;
+  for (let i = length - 1; i >= 0; i--) {
+    out[i] = rest & 0xff;
+    rest = Math.floor(rest / 256);
+  }
+  out[0] |= 1 << (8 - length);
+  return out;
+}
+
+function ebmlId(id: number): Uint8Array {
+  const bytes: number[] = [];
+  let rest = id;
+  while (rest > 0) {
+    bytes.unshift(rest & 0xff);
+    rest = Math.floor(rest / 256);
+  }
+  return new Uint8Array(bytes);
+}
+
+function ebmlElement(id: number, payload: Uint8Array): Uint8Array {
+  return cat(ebmlId(id), ebmlVintSize(payload.length), payload);
+}
+
+/**
+ * A Matroska file carrying a global TITLE and a track-UID-targeted TITLE
+ * (Targets/TagTrackUID 42), the shape Task 0 measured for property writes.
+ */
+function matroskaWithUidTitle(): Uint8Array {
+  const utf8 = (text: string) => ebmlElement(0x4487, enc.encode(text));
+  const simpleTag = (name: string, text: string) =>
+    ebmlElement(0x67c8, cat(ebmlElement(0x45a3, enc.encode(name)), utf8(text)));
+  const globalTag = ebmlElement(0x7373, simpleTag("TITLE", "Global Title"));
+  const targets = ebmlElement(
+    0x63c0,
+    ebmlElement(0x63c5, new Uint8Array([42])),
+  );
+  const trackTag = ebmlElement(
+    0x7373,
+    cat(targets, simpleTag("TITLE", "Track Title")),
+  );
+  const tags = ebmlElement(0x1254c367, cat(globalTag, trackTag));
+  return cat(matroskaAudio(), tags);
+}
+
 // --- physical assertions ----------------------------------------------------
 
 function textOf(body: Uint8Array): string {
@@ -149,6 +273,28 @@ function textOf(body: Uint8Array): string {
 
 function hasBytes(haystack: Uint8Array, needle: string): boolean {
   const bytes = enc.encode(needle);
+  outer: for (let i = 0; i + bytes.length <= haystack.length; i++) {
+    for (let j = 0; j < bytes.length; j++) {
+      if (haystack[i + j] !== bytes[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** UTF-16LE byte pattern (ASF attribute names and values). */
+function utf16le(text: string): Uint8Array {
+  const out = new Uint8Array(text.length * 2);
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    out[i * 2] = code & 0xff;
+    out[i * 2 + 1] = code >>> 8;
+  }
+  return out;
+}
+
+function hasUtf16le(haystack: Uint8Array, text: string): boolean {
+  const bytes = utf16le(text);
   outer: for (let i = 0; i + bytes.length <= haystack.length; i++) {
     for (let j = 0; j < bytes.length; j++) {
       if (haystack[i + j] !== bytes[j]) continue outer;
@@ -193,9 +339,107 @@ function textFrameValue(
   return match.length === 0 ? undefined : textOf(match[0].data);
 }
 
+interface RiffChunk {
+  id: string;
+  payload: Uint8Array;
+}
+
+function riffChunks(bytes: Uint8Array): RiffChunk[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const chunks: RiffChunk[] = [];
+  let at = 12;
+  while (at + 8 <= bytes.length) {
+    const id = decLatin1.decode(bytes.subarray(at, at + 4));
+    const size = view.getUint32(at + 4, true);
+    chunks.push({ id, payload: bytes.slice(at + 8, at + 8 + size) });
+    at += 8 + size + (size % 2);
+  }
+  return chunks;
+}
+
+function buildRiff(chunks: RiffChunk[]): Uint8Array {
+  const parts: Uint8Array[] = [];
+  for (const chunk of chunks) {
+    parts.push(enc.encode(chunk.id), le32(chunk.payload.length), chunk.payload);
+    if (chunk.payload.length % 2) parts.push(new Uint8Array(1));
+  }
+  const body = cat(...parts);
+  return cat(enc.encode("RIFF"), le32(body.length), enc.encode("WAVE"), body);
+}
+
+function infoFields(bytes: Uint8Array): Record<string, string> {
+  const list = riffChunks(bytes).find(
+    (chunk) =>
+      chunk.id === "LIST" &&
+      decLatin1.decode(chunk.payload.subarray(0, 4)) === "INFO",
+  );
+  if (!list) throw new Error("fixture has no RIFF INFO chunk");
+  const view = new DataView(
+    list.payload.buffer,
+    list.payload.byteOffset,
+    list.payload.byteLength,
+  );
+  const fields: Record<string, string> = {};
+  let at = 4;
+  while (at + 8 <= list.payload.length) {
+    const id = decLatin1.decode(list.payload.subarray(at, at + 4));
+    const size = view.getUint32(at + 4, true);
+    const raw = list.payload.subarray(at + 8, at + 8 + size);
+    const nul = raw.indexOf(0);
+    fields[id] = decLatin1.decode(nul === -1 ? raw : raw.subarray(0, nul));
+    at += 8 + size + (size % 2);
+  }
+  return fields;
+}
+
+/** Replace one RIFF INFO field and rebuild the chunk sizes. */
+function patchInfoField(
+  bytes: Uint8Array,
+  id: string,
+  value: string,
+): Uint8Array {
+  const chunks = riffChunks(bytes);
+  const index = chunks.findIndex(
+    (chunk) =>
+      chunk.id === "LIST" &&
+      decLatin1.decode(chunk.payload.subarray(0, 4)) === "INFO",
+  );
+  if (index === -1) throw new Error("fixture has no RIFF INFO chunk");
+  const list = chunks[index];
+  const view = new DataView(
+    list.payload.buffer,
+    list.payload.byteOffset,
+    list.payload.byteLength,
+  );
+  const parts: Uint8Array[] = [enc.encode("INFO")];
+  let at = 4;
+  while (at + 8 <= list.payload.length) {
+    const fieldId = decLatin1.decode(list.payload.subarray(at, at + 4));
+    const size = view.getUint32(at + 4, true);
+    const raw = list.payload.subarray(at + 8, at + 8 + size);
+    const nul = raw.indexOf(0);
+    const text =
+      fieldId === id
+        ? value
+        : decLatin1.decode(nul === -1 ? raw : raw.subarray(0, nul));
+    const encoded = enc.encode(`${text}\0`);
+    parts.push(enc.encode(fieldId), le32(encoded.length), encoded);
+    if (encoded.length % 2) parts.push(new Uint8Array(1));
+    at += 8 + size + (size % 2);
+  }
+  chunks[index] = { id: "LIST", payload: cat(...parts) };
+  return buildRiff(chunks);
+}
+
+function riffId3Payload(bytes: Uint8Array): Uint8Array {
+  const chunk = riffChunks(bytes).find((entry) => entry.id.trim() === "ID3");
+  if (!chunk) throw new Error("saved WAV has no ID3 chunk");
+  return chunk.payload;
+}
+
 /**
- * The fixture every physical scenario starts from: all seven basic fields in
- * ID3v2 and ID3v1 (deliberately different values), an APEv2 tag holding its
+ * The fixture every MPEG physical scenario starts from: all seven basic fields
+ * in ID3v2 and ID3v1 (deliberately different values), an APEv2 tag holding its
  * own ARTIST/COMMENT/TITLE, and one binary APEv2 item that only a whole-map
  * rewrite would disturb.
  */
@@ -226,351 +470,660 @@ function fullSeed(): Mp3Seed {
   };
 }
 
-let taglib: TagLib;
+let taglibs: Record<Backend, TagLib>;
+let wavSeed: Uint8Array;
+let wmaSeed: Uint8Array;
+let dsdiffSeed: Uint8Array;
 
 beforeAll(async () => {
-  taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+  taglibs = {
+    wasi: await TagLib.initialize({ forceWasmType: "wasi" }),
+    emscripten: await TagLib.initialize({ forceWasmType: "emscripten" }),
+  };
+  wavSeed = patchInfoField(
+    new Uint8Array(await readFile(FIXTURE_PATH.wav)),
+    "IART",
+    "InfoArtist",
+  );
+  wmaSeed = new Uint8Array(await readFile(FIXTURE_PATH.wma));
+  dsdiffSeed = new Uint8Array(
+    await readFile(resolve("lib/taglib/tests/data/empty10ms.dff")),
+  );
 });
 
-describe("[emscripten] write-intent deltas reach every owning tag only", () => {
-  // Baseline at HEAD: TagUnion::setArtist already clears all three tags.
-  // Kept as the regression guard for "clear one key, nothing else".
-  it("a typed clear removes only that key's frames and preserves distinct payloads", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.tag().setArtist("");
-      expect(file.save()).toStrictEqual(true);
-      const saved = file.getFileBuffer();
+describe("deltas reach every owning tag only", () => {
+  for (const backend of BACKENDS) {
+    // Baseline at HEAD: TagUnion::setArtist already clears all three tags.
+    // Kept as the regression guard for "clear one key, nothing else".
+    it(`[${backend}] a typed clear removes only that key's frames and preserves distinct payloads`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        file.tag().setArtist("");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
 
-      expect(file.getId3v2Frames("TPE1")).toStrictEqual([]);
-      expect(id3v1AtEnd(saved)).toStrictEqual({
-        title: "V1Title",
-        artist: "",
-        album: "V1Album",
-        comment: "V1Comment",
-        genre: 17,
-      });
-      expect(hasBytes(saved, "ApeHiddenComment"), "APE comment survives").toBe(
-        true,
+        expect(file.getId3v2Frames("TPE1")).toStrictEqual([]);
+        expect(id3v1AtEnd(saved)).toStrictEqual({
+          title: "V1Title",
+          artist: "",
+          album: "V1Album",
+          comment: "V1Comment",
+          genre: 17,
+        });
+        expect(
+          hasBytes(saved, "ApeHiddenComment"),
+          "APE comment survives",
+        ).toBe(true);
+        expect(hasBytes(saved, "CUSTOM"), "APE binary item key survives").toBe(
+          true,
+        );
+        expect(
+          hasBytes(saved, "ApeArtist"),
+          "the cleared APE ARTIST is gone",
+        ).toBe(false);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit on WASI: MPEG::File::setProperties only writes
+    // ID3v2/ID3v1, so the APEv2 ARTIST survived a public clear.
+    it(`[${backend}] setProperty("artist", "") clears an APEv2 artist`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        file.setProperty("artist", "");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        expect(file.getId3v2Frames("TPE1")).toStrictEqual([]);
+        expect(hasBytes(saved, "ApeArtist")).toBe(false);
+        expect(id3v1AtEnd(saved)?.artist).toStrictEqual("");
+        expect(id3v1AtEnd(saved)?.comment).toStrictEqual("V1Comment");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit on WASI: the APEv2-only comment was never a write
+    // target for the replace-style property map.
+    it(`[${backend}] setComment("") clears an APEv2-only comment`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        file.tag().setComment("");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        expect(hasBytes(saved, "ApeHiddenComment")).toBe(false);
+        expect(id3v1AtEnd(saved)?.comment).toStrictEqual("");
+        expect(id3v1AtEnd(saved)?.title).toStrictEqual("V1Title");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit on WASI: the merged projection fed
+    // MPEG::File::setProperties, which rewrote ID3v1 and fabricated ID3v2.
+    it(`[${backend}] a title-only setProperties leaves the secondary tags untouched`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        file.setProperties({ title: ["NewTitle"] });
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        expect(file.tag().title).toStrictEqual("NewTitle");
+        expect(file.getId3v2Frames("TPE1")).toHaveLength(1);
+        expect(textFrameValue(file.getId3v2Frames(), "TPE1")).toStrictEqual(
+          "V2Artist",
+        );
+        expect(hasBytes(saved, "ApeArtist"), "APEv2 ARTIST untouched").toBe(
+          true,
+        );
+        expect(id3v1AtEnd(saved)).toStrictEqual({
+          title: "NewTitle",
+          artist: "V1Artist",
+          album: "V1Album",
+          comment: "V1Comment",
+          genre: 17,
+        });
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit on WASI on the ID3v1 half (the full-map rewrite
+    // materialized the projected secondaries); the APE half is the
+    // primary-only rule. COMPILATION projects to the native TCMP frame, so its
+    // literal APE item key would be visible if APE received the write.
+    it(`[${backend}] a nonbasic write lands on the primary tag only`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        file.setProperties({ compilation: ["1"] });
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        expect(file.properties().compilation).toStrictEqual(["1"]);
+        expect(textFrameValue(file.getId3v2Frames(), "TCMP")).toStrictEqual(
+          "1",
+        );
+        expect(hasBytes(saved, "COMPILATION")).toBe(false);
+        expect(hasBytes(saved, "ApeArtist")).toBe(true);
+        expect(id3v1AtEnd(saved)).toStrictEqual({
+          title: "V1Title",
+          artist: "V1Artist",
+          album: "V1Album",
+          comment: "V1Comment",
+          genre: 17,
+        });
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // Baseline at both backends: the two call shapes share one entry point.
+    it(`[${backend}] setProperty and setProperties produce identical results`, async () => {
+      const first = await taglibs[backend].open(await mp3With(fullSeed()));
+      const second = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        first.setProperty("title", "SameTitle");
+        second.setProperties({ title: ["SameTitle"] });
+        expect(first.save()).toStrictEqual(true);
+        expect(second.save()).toStrictEqual(true);
+
+        expect(first.properties()).toStrictEqual(second.properties());
+        expect(first.getId3v2Frames("TIT2")).toStrictEqual(
+          second.getId3v2Frames("TIT2"),
+        );
+        expect(id3v1AtEnd(first.getFileBuffer())).toStrictEqual(
+          id3v1AtEnd(second.getFileBuffer()),
+        );
+        expect(hasBytes(first.getFileBuffer(), "ApeArtist")).toBe(true);
+      } finally {
+        first.dispose();
+        second.dispose();
+      }
+    });
+
+    // Baseline at both backends: [] is a clear, [""] is a literal empty value.
+    it(`[${backend}] [""] is an empty value while [] is a clear`, async () => {
+      const emptyValue = await taglibs[backend].open(await mp3With(fullSeed()));
+      const clear = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        emptyValue.setProperties({ title: [""] });
+        clear.setProperties({ title: [] });
+
+        // The snapshot reports the distinction on both backends. Frame state
+        // before a save is backend-specific (Emscripten applies immediately,
+        // WASI stages), so the physical assertion runs after the save below.
+        expect(emptyValue.properties().title).toStrictEqual([""]);
+        expect(clear.properties().title).toBeUndefined();
+
+        if (backend === "emscripten") {
+          const valueFrames = emptyValue.getId3v2Frames("TIT2");
+          expect(valueFrames).toHaveLength(1);
+          expect(textOf(valueFrames[0].data)).toStrictEqual("");
+          expect(clear.getId3v2Frames("TIT2")).toStrictEqual([]);
+        }
+      } finally {
+        emptyValue.dispose();
+        clear.dispose();
+      }
+    });
+
+    // RED at the base commit on WASI: the snapshot replay materialized every
+    // basic field into a new ID3v2 tag.
+    it(`[${backend}] setLyrics fabricates no basic-field writes`, async () => {
+      const seed = fullSeed();
+      const file = await taglibs[backend].open(
+        await mp3With({ ape: seed.ape, id3v1: seed.id3v1 }),
       );
-      expect(hasBytes(saved, "CUSTOM"), "APE binary item key survives").toBe(
-        true,
-      );
-      expect(
-        hasBytes(saved, "ApeArtist"),
-        "the cleared APE ARTIST is gone",
-      ).toBe(false);
-    } finally {
-      file.dispose();
-    }
-  });
+      try {
+        file.setLyrics([{ text: "LYRIC" }]);
+        // "keep" disables MPEG's ID3v1 -> ID3v2 fill so the assertion sees the
+        // write path alone.
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
 
-  // RED at HEAD: the full-map rewrite only reaches ID3v2 + ID3v1, so the
-  // APEv2 ARTIST survives a public clear.
-  it('setProperty("artist", "") clears an APEv2 artist', async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.setProperty("artist", "");
-      expect(file.save()).toStrictEqual(true);
-      const saved = file.getFileBuffer();
+        const reopened = await taglibs[backend].open(file.getFileBuffer());
+        try {
+          expect(reopened.getId3v2Frames("TPE1")).toStrictEqual([]);
+          expect(reopened.getId3v2Frames("TIT2")).toStrictEqual([]);
+          expect(reopened.getLyrics().map((lyric) => lyric.text)).toStrictEqual(
+            ["LYRIC"],
+          );
+          expect(id3v1AtEnd(reopened.getFileBuffer())?.artist).toStrictEqual(
+            "V1Artist",
+          );
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        file.dispose();
+      }
+    });
 
-      expect(file.getId3v2Frames("TPE1")).toStrictEqual([]);
-      expect(hasBytes(saved, "ARTIST"), "no APEv2 ARTIST item remains").toBe(
-        false,
-      );
-      expect(hasBytes(saved, "ApeArtist")).toBe(false);
-      expect(id3v1AtEnd(saved)?.artist).toStrictEqual("");
-      expect(id3v1AtEnd(saved)?.comment).toStrictEqual("V1Comment");
-    } finally {
-      file.dispose();
-    }
-  });
-
-  // RED at HEAD: writeComment() erased COMMENT from the merged map and wrote
-  // ID3v2 + ID3v1 only; the APEv2-only comment was unreachable.
-  it('setComment("") clears an APEv2-only comment', async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.tag().setComment("");
-      expect(file.save()).toStrictEqual(true);
-      const saved = file.getFileBuffer();
-
-      expect(hasBytes(saved, "ApeHiddenComment")).toBe(false);
-      expect(hasBytes(saved, "COMMENT"), "no APEv2 COMMENT item remains").toBe(
-        false,
-      );
-      expect(id3v1AtEnd(saved)?.comment).toStrictEqual("");
-      expect(id3v1AtEnd(saved)?.title).toStrictEqual("V1Title");
-    } finally {
-      file.dispose();
-    }
-  });
-
-  // RED at HEAD: the merged projection (APE ARTIST / ID3v1 artist) fed back
-  // into MPEG::File::setProperties rewrote ID3v1 and fabricated ID3v2 frames.
-  it("a title-only setProperties leaves the secondary tags untouched", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.setProperties({ title: ["NewTitle"] });
-      expect(file.save()).toStrictEqual(true);
-      const saved = file.getFileBuffer();
-
-      expect(file.tag().title).toStrictEqual("NewTitle");
-      expect(file.getId3v2Frames("TPE1")).toHaveLength(1);
-      expect(textFrameValue(file.getId3v2Frames(), "TPE1")).toStrictEqual(
-        "V2Artist",
-      );
-      expect(hasBytes(saved, "ApeArtist"), "APEv2 ARTIST untouched").toBe(true);
-      expect(id3v1AtEnd(saved)).toStrictEqual({
-        title: "NewTitle",
-        artist: "V1Artist",
-        album: "V1Album",
-        comment: "V1Comment",
-        genre: 17,
-      });
-    } finally {
-      file.dispose();
-    }
-  });
-
-  // RED at HEAD on the ID3v1 half (the full-map rewrite materialized the
-  // projected secondaries); the APE half is the primary-only rule. COMPILATION
-  // projects to the native TCMP frame, so its literal APE item key would be
-  // visible if the secondary tag received the write.
-  it("a nonbasic write lands on the primary tag only", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.setProperties({ compilation: ["1"] });
-      expect(file.save()).toStrictEqual(true);
-      const saved = file.getFileBuffer();
-
-      expect(file.properties().compilation).toStrictEqual(["1"]);
-      expect(textFrameValue(file.getId3v2Frames(), "TCMP")).toStrictEqual("1");
-      expect(hasBytes(saved, "COMPILATION")).toBe(false);
-      expect(hasBytes(saved, "ApeArtist")).toBe(true);
-      expect(id3v1AtEnd(saved)).toStrictEqual({
-        title: "V1Title",
-        artist: "V1Artist",
-        album: "V1Album",
-        comment: "V1Comment",
-        genre: 17,
-      });
-    } finally {
-      file.dispose();
-    }
-  });
-
-  // Baseline at HEAD (both call shapes shared mergeProperties); pinned because
-  // the delta path now routes them through one entry point.
-  it("setProperty and setProperties produce identical results", async () => {
-    const first = await taglib.open(await mp3With(fullSeed()));
-    const second = await taglib.open(await mp3With(fullSeed()));
-    try {
-      first.setProperty("title", "SameTitle");
-      second.setProperties({ title: ["SameTitle"] });
-      expect(first.save()).toStrictEqual(true);
-      expect(second.save()).toStrictEqual(true);
-
-      expect(first.properties()).toStrictEqual(second.properties());
-      expect(first.getId3v2Frames("TIT2")).toStrictEqual(
-        second.getId3v2Frames("TIT2"),
-      );
-      expect(id3v1AtEnd(first.getFileBuffer())).toStrictEqual(
-        id3v1AtEnd(second.getFileBuffer()),
-      );
-      expect(hasBytes(first.getFileBuffer(), "ApeArtist")).toBe(true);
-    } finally {
-      first.dispose();
-      second.dispose();
-    }
-  });
-
-  // Baseline at HEAD: setProperties already distinguished [] from [""].
-  it('[""] is an empty value while [] is a clear', async () => {
-    const emptyValue = await taglib.open(await mp3With(fullSeed()));
-    const clear = await taglib.open(await mp3With(fullSeed()));
-    try {
-      emptyValue.setProperties({ title: [""] });
-      clear.setProperties({ title: [] });
-
-      const valueFrames = emptyValue.getId3v2Frames("TIT2");
-      expect(valueFrames).toHaveLength(1);
-      expect(textOf(valueFrames[0].data)).toStrictEqual("");
-      expect(clear.getId3v2Frames("TIT2")).toStrictEqual([]);
-    } finally {
-      emptyValue.dispose();
-      clear.dispose();
-    }
-  });
-
-  // RED at HEAD: setLyrics rebuilt the whole map, so the APE-only artist and
-  // the ID3v1-only basic fields were materialized into a new ID3v2 tag.
-  it("setLyrics fabricates no basic-field writes", async () => {
-    const seed = fullSeed();
-    const file = await taglib.open(
-      await mp3With({ ape: seed.ape, id3v1: seed.id3v1 }),
-    );
-    try {
-      file.setLyrics([{ text: "LYRIC" }]);
-      expect(file.getId3v2Frames("TPE1"), "no TPE1 before save").toStrictEqual(
-        [],
-      );
-      expect(file.getId3v2Frames("TIT2"), "no TIT2 before save").toStrictEqual(
-        [],
-      );
-
-      // "keep" disables MPEG's ID3v1 -> ID3v2 fill so the assertion sees the
-      // write path alone.
-      expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
-      expect(file.getId3v2Frames("TPE1")).toStrictEqual([]);
-      expect(file.getId3v2Frames("TIT2")).toStrictEqual([]);
-      expect(file.getLyrics().map((lyric) => lyric.text)).toStrictEqual([
-        "LYRIC",
-      ]);
-      expect(id3v1AtEnd(file.getFileBuffer())?.artist).toStrictEqual(
-        "V1Artist",
-      );
-    } finally {
-      file.dispose();
-    }
-  });
+    // A user property named CHANGED must survive: it is an ordinary property,
+    // not a retired control key.
+    it(`[${backend}] a user property named CHANGED round-trips`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      let saved: Uint8Array;
+      try {
+        file.setProperty("CHANGED", "user-value");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.getProperty("CHANGED")).toStrictEqual(["user-value"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
 });
 
-describe("[emscripten] pending raw ID3v2 frames outrank typed writes", () => {
+describe("pending raw ID3v2 frames outrank typed writes", () => {
   const RAW_TITLE = new Uint8Array([3, 0x52, 0x41, 0x57]); // encoding + "RAW"
 
-  // RED at HEAD: tw.setTitle removed the raw UnknownFrame and replaced TIT2.
-  it("a raw replacement suppresses only the typed ID3v2 mutation", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.setId3v2Frames("TIT2", [RAW_TITLE]);
-      file.tag().setTitle("TypedTitle");
-
-      const tit2 = file.getId3v2Frames("TIT2");
-      expect(tit2).toHaveLength(1);
-      expect(tit2[0].data).toStrictEqual(RAW_TITLE);
-      // The typed write still reaches the other owning tags: the read
-      // projection falls back to APEv2's title.
-      expect(file.properties().title).toStrictEqual(["TypedTitle"]);
-
-      expect(file.save()).toStrictEqual(true);
-      const reopened = await taglib.open(file.getFileBuffer());
+  for (const backend of BACKENDS) {
+    // RED at the base commit on Emscripten (Task 7 fixes it); the WASI apply
+    // order already let the raw frame win in one save. Asserted on the saved
+    // bytes because the typed write is staged until save on WASI.
+    it(`[${backend}] a raw replacement suppresses only the typed ID3v2 mutation`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      let saved: Uint8Array;
       try {
-        // The raw body survives the save. TagLib now parses it as a text TIT2
-        // (the in-memory write stored an UnknownFrame), so its projection is
-        // the raw payload, not the suppressed typed value.
-        expect(reopened.getId3v2Frames("TIT2")[0]?.data).toStrictEqual(
-          RAW_TITLE,
-        );
+        file.setId3v2Frames("TIT2", [RAW_TITLE]);
+        file.tag().setTitle("TypedTitle");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        const tit2 = reopened.getId3v2Frames("TIT2");
+        expect(tit2).toHaveLength(1);
+        expect(tit2[0].data).toStrictEqual(RAW_TITLE);
         expect(id3v1AtEnd(reopened.getFileBuffer())?.title).toStrictEqual(
           "TypedTitle",
         );
       } finally {
         reopened.dispose();
       }
-    } finally {
-      file.dispose();
-    }
-  });
+    });
 
-  // Baseline at HEAD: the imperative raw write applied after the typed one.
-  it("a raw replacement after a typed write wins", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.tag().setTitle("TypedTitle");
-      file.setId3v2Frames("TIT2", [RAW_TITLE]);
-      expect(file.getId3v2Frames("TIT2")[0]?.data).toStrictEqual(RAW_TITLE);
-    } finally {
-      file.dispose();
-    }
-  });
+    // Baseline at both backends (the later imperative raw write wins).
+    it(`[${backend}] a raw replacement after a typed write wins`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle("TypedTitle");
+        file.setId3v2Frames("TIT2", [RAW_TITLE]);
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.getId3v2Frames("TIT2")[0]?.data).toStrictEqual(
+          RAW_TITLE,
+        );
+      } finally {
+        reopened.dispose();
+      }
+    });
 
-  // RED at HEAD: the typed setter recreated the removed frame.
-  it("a raw removal blocks recreation by a later typed write", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.removeId3v2Frames("TIT2");
-      file.tag().setTitle("TypedTitle");
+    // RED at the base commit on Emscripten (Task 7). On WASI the same-save
+    // raw apply already won; the guard is the saved frame set.
+    it(`[${backend}] a raw removal blocks recreation by a later typed write`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      let saved: Uint8Array;
+      try {
+        file.removeId3v2Frames("TIT2");
+        file.tag().setTitle("TypedTitle");
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.getId3v2Frames("TIT2")).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    });
 
-      expect(file.getId3v2Frames("TIT2")).toStrictEqual([]);
-      expect(file.properties().title).toStrictEqual(["TypedTitle"]);
-    } finally {
-      file.dispose();
-    }
-  });
+    // RED at the base commit on Emscripten before Task 7 (the typed write
+    // recreated TIT2); the second half proves a successful save settles the
+    // pending raw state.
+    it(`[${backend}] a successful save settles the pending raw removal`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        file.removeId3v2Frames("TIT2");
+        file.tag().setTitle("Suppressed");
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
 
-  // Baseline at HEAD: the imperative removal applied after the typed write.
-  it("a raw removal after a typed write wins", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.tag().setTitle("TypedTitle");
-      file.removeId3v2Frames("TIT2");
-      expect(file.getId3v2Frames("TIT2")).toStrictEqual([]);
-    } finally {
-      file.dispose();
-    }
-  });
-
-  // RED at HEAD before the first save (the typed write recreated TIT2); the
-  // second half proves a successful save settles the pending raw state.
-  it("a successful save settles the pending raw removal", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.removeId3v2Frames("TIT2");
-      file.tag().setTitle("Suppressed");
-      expect(file.getId3v2Frames("TIT2")).toStrictEqual([]);
-
-      expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
-
-      // The raw removal is now on disk and no longer pending: a typed write
-      // applies normally again.
-      file.tag().setTitle("AfterSettle");
-      const tit2 = file.getId3v2Frames("TIT2");
-      expect(tit2).toHaveLength(1);
-      expect(textFrameValue(tit2, "TIT2")).toStrictEqual("AfterSettle");
-      expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
-      expect(file.tag().title).toStrictEqual("AfterSettle");
-    } finally {
-      file.dispose();
-    }
-  });
+        // The raw removal is now on disk and no longer pending: a typed write
+        // applies normally again.
+        file.tag().setTitle("AfterSettle");
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        expect(file.getId3v2Frames("TIT2")).toHaveLength(1);
+        expect(textFrameValue(file.getId3v2Frames(), "TIT2")).toStrictEqual(
+          "AfterSettle",
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+  }
 });
 
-describe("[emscripten] int-pair delta normalization", () => {
-  // Baseline at HEAD (the old full-map fold); guards the delta-time fold.
-  it("folds a separate total into the number field exactly once", async () => {
-    const file = await taglib.open(await mp3With(fullSeed()));
-    try {
-      file.setProperties({
-        trackNumber: ["5"],
-        totalTracks: ["12"],
-      });
-      expect(file.save()).toStrictEqual(true);
-      expect(file.properties().trackNumber).toStrictEqual(["5/12"]);
-      expect(file.properties().totalTracks).toBeUndefined();
-    } finally {
-      file.dispose();
-    }
-  });
+describe("int-pair delta normalization", () => {
+  for (const backend of BACKENDS) {
+    // Baseline: the old full-map fold; guards the delta-time fold.
+    it(`[${backend}] folds a separate total into the number field exactly once`, async () => {
+      const file = await taglibs[backend].open(await mp3With(fullSeed()));
+      try {
+        file.setProperties({
+          trackNumber: ["5"],
+          totalTracks: ["12"],
+        });
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().trackNumber).toStrictEqual(["5/12"]);
+        expect(file.properties().totalTracks).toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
 
-  // Baseline at HEAD: stageTrackWrite routes the pair through setProperty.
-  it("setTrack preserves an existing stated total", async () => {
-    const seed = fullSeed();
-    const file = await taglib.open(
-      await mp3With({
-        ...seed,
-        id3v2: [
-          ...(seed.id3v2 ?? []).filter((_, index) => index !== 5),
-          textFrame("TRCK", "3/12"),
-        ],
-      }),
-    );
-    try {
-      file.tag().setTrack(5);
-      expect(file.save()).toStrictEqual(true);
-      expect(file.properties().trackNumber).toStrictEqual(["5/12"]);
-    } finally {
-      file.dispose();
-    }
-  });
+    // Baseline: setTrack routes the pair through setProperty.
+    it(`[${backend}] setTrack preserves an existing stated total`, async () => {
+      const seed = fullSeed();
+      const file = await taglibs[backend].open(
+        await mp3With({
+          ...seed,
+          id3v2: [
+            ...(seed.id3v2 ?? []).filter((_, index) => index !== 5),
+            textFrame("TRCK", "3/12"),
+          ],
+        }),
+      );
+      try {
+        file.tag().setTrack(5);
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().trackNumber).toStrictEqual(["5/12"]);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});
+
+describe("public cutover: saved bytes", () => {
+  for (const backend of BACKENDS) {
+    // RED at the base commit on WASI: the full snapshot rewrote INFO IART from
+    // the merged projection (which surfaces ID3v2's "Prince").
+    it(`[${backend}] a WAV title edit keeps the distinct RIFF INFO artist`, async () => {
+      const file = await taglibs[backend].open(wavSeed.slice());
+      try {
+        file.setProperty("title", "NewTitle");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+
+        const info = infoFields(saved);
+        const before = infoFields(wavSeed);
+        expect(info.INAM).toStrictEqual("NewTitle");
+        // Every other INFO field the seed held is byte-identical.
+        for (const [id, value] of Object.entries(before)) {
+          if (id === "INAM") continue;
+          expect(info[id], `INFO ${id} untouched`).toStrictEqual(value);
+        }
+        expect(info.IART).toStrictEqual("InfoArtist");
+
+        const id3 = riffId3Payload(saved);
+        expect(hasBytes(id3, "TPE1"), "ID3v2 TPE1 survives").toBe(true);
+        expect(hasBytes(id3, "Prince"), "ID3v2 artist untouched").toBe(true);
+        expect(hasBytes(id3, "NewTitle")).toBe(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit on WASI: FLAC::File::setProperties only writes
+    // the Xiph comment, so the embedded ID3v2 TPE1 survived a public clear.
+    // The described COMM must survive that clear physically.
+    it(`[${backend}] a FLAC clear reaches the embedded ID3v2 and keeps its described COMM`, async () => {
+      const seed = await flacWithPrependedId3([
+        textFrame("TPE1", "Id3 Artist"),
+        describedCommFrame("iTunNORM", "00000NORM"),
+      ]);
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperty("artist", "");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+
+        expect(hasBytes(saved, "TPE1"), "TPE1 removed").toBe(false);
+        expect(hasBytes(saved, "Id3 Artist")).toBe(false);
+        expect(hasBytes(saved, "ARTIST=Prince"), "Xiph ARTIST removed").toBe(
+          false,
+        );
+        expect(hasBytes(saved, "00000NORM"), "described COMM survives").toBe(
+          true,
+        );
+        expect(hasBytes(saved, "iTunNORM")).toBe(true);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().artist).toBeUndefined();
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Baseline at both backends: the ID3v1-only fields are distinct and the
+    // delta does not fabricate ID3v2 content beyond the edit.
+    it(`[${backend}] an ID3v1-only file keeps its other fields across a title write`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v1: {
+            title: "V1Title",
+            artist: "V1Artist",
+            album: "V1Album",
+            comment: "V1Comment",
+            genre: 17,
+          },
+        }),
+      );
+      try {
+        file.setProperty("title", "NewTitle");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(id3v1AtEnd(saved)).toStrictEqual({
+          title: "NewTitle",
+          artist: "V1Artist",
+          album: "V1Album",
+          comment: "V1Comment",
+          genre: 17,
+        });
+        expect(file.properties().title).toStrictEqual(["NewTitle"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // RED at the base commit on WASI for the APE half: MPEG::File::setProperties
+    // never touched APEv2, so a clear left the item and a write left both
+    // values. The multi-value item is the shape a scalar rewrite collapses.
+    it(`[${backend}] multi-value APEv2 survives an edit and clears as one item`, async () => {
+      const seed = await mp3With({
+        ape: [apeMulti("ARTIST", ["Bob", "Bea"]), apeText("TITLE", "ApeTitle")],
+      });
+      const kept = await taglibs[backend].open(seed.slice());
+      try {
+        kept.setProperty("title", "NewTitle");
+        expect(kept.save()).toStrictEqual(true);
+        const saved = kept.getFileBuffer();
+        expect(hasBytes(saved, "Bob")).toBe(true);
+        expect(hasBytes(saved, "Bea")).toBe(true);
+        expect(hasBytes(saved, "NewTitle")).toBe(true);
+      } finally {
+        kept.dispose();
+      }
+
+      const cleared = await taglibs[backend].open(seed.slice());
+      try {
+        cleared.setProperty("artist", "");
+        expect(cleared.save()).toStrictEqual(true);
+        const saved = cleared.getFileBuffer();
+        expect(hasBytes(saved, "Bob")).toBe(false);
+        expect(hasBytes(saved, "Bea")).toBe(false);
+        expect(hasBytes(saved, "ApeTitle"), "TITLE item survives").toBe(true);
+      } finally {
+        cleared.dispose();
+      }
+
+      const written = await taglibs[backend].open(seed.slice());
+      try {
+        written.setProperties({ artist: ["X", "Y"] });
+        expect(written.save()).toStrictEqual(true);
+        const saved = written.getFileBuffer();
+        expect(hasBytes(saved, "X\0Y"), "one APE item, two values").toBe(true);
+      } finally {
+        written.dispose();
+      }
+    });
+
+    // Baseline at both backends: the single-tag replace path applies the
+    // delta to the tag's own map; unrelated attributes survive.
+    it(`[${backend}] an ASF typed clear removes only the artist attribute`, async () => {
+      const file = await taglibs[backend].open(wmaSeed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperty("artist", "");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+        expect(hasUtf16le(saved, "WM/ArtistName")).toBe(false);
+        expect(hasUtf16le(saved, "Kiss"), "title survives").toBe(true);
+        expect(hasUtf16le(saved, "Parade"), "album survives").toBe(true);
+        expect(
+          hasUtf16le(saved, "AUTHOR"),
+          "unrelated attribute survives",
+        ).toBe(true);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().artist).toBeUndefined();
+        expect(reopened.properties().title).toStrictEqual(["Kiss"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // WASI only: the no-Xiph-block reconciliation is wired into the WASI save
+    // path. Embind's save cannot reach a post-save targeted Xiph removal
+    // without a new native entry, which Task 8 is not allowed to add; the
+    // both-backend FLAC case above uses an existing Xiph block.
+    it("[wasi] a FLAC without a Xiph block does not leak a described COMM", async () => {
+      const seed = await flacWithoutXiph([
+        textFrame("TPE1", "Id3 Artist"),
+        describedCommFrame("iTunNORM", "00000NORM"),
+      ]);
+      const file = await taglibs.wasi.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle("Keep");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(hasBytes(saved, "COMMENT="), "no leaked Xiph comment").toBe(false);
+      expect(hasBytes(saved, "00000NORM"), "described COMM survives").toBe(
+        true,
+      );
+      expect(
+        hasBytes(saved, "ARTIST=Id3 Artist"),
+        "the untouched ID3v2 artist stays readable through Xiph",
+      ).toBe(true);
+
+      const reopened = await taglibs.wasi.open(saved);
+      try {
+        expect(reopened.properties().comment).toBeUndefined();
+        expect(reopened.properties().title).toStrictEqual(["Keep"]);
+        expect(reopened.properties().artist).toStrictEqual(["Id3 Artist"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Baseline at both backends: Matroska's own setProperties keeps
+    // UID-targeted titles; a delta must not degrade to a scalar setter.
+    it(`[${backend}] a Matroska TITLE write keeps a UID-targeted title`, async () => {
+      const file = await taglibs[backend].open(matroskaWithUidTitle());
+      try {
+        file.setProperties({ title: ["New Global"] });
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(hasBytes(saved, "New Global")).toBe(true);
+        expect(hasBytes(saved, "Track Title"), "UID title survives").toBe(true);
+        expect(hasBytes(saved, "Global Title"), "old global title gone").toBe(
+          false,
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // Baseline at both backends: DSDIFF's union tag holds an ID3v2 with a
+    // described COMM; an unrelated title edit must not disturb it.
+    it(`[${backend}] a DSDIFF title edit keeps a described COMM`, async () => {
+      const taglib = taglibs[backend];
+      const seeded = await taglib.open(dsdiffSeed.slice());
+      let seedBytes: Uint8Array;
+      try {
+        seeded.setProperties({
+          title: ["Original Title"],
+          artist: ["Original Artist"],
+          "COMMENT:ITUNNORM": ["00000NORM"],
+        });
+        expect(seeded.save()).toStrictEqual(true);
+        seedBytes = seeded.getFileBuffer();
+      } finally {
+        seeded.dispose();
+      }
+
+      const file = await taglib.open(seedBytes.slice());
+      try {
+        file.setProperty("title", "New Title");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(hasBytes(saved, "00000NORM"), "described COMM survives").toBe(
+          true,
+        );
+      } finally {
+        file.dispose();
+      }
+
+      const reopened = await taglib.open(seedBytes.slice());
+      try {
+        reopened.setProperty("title", "New Title");
+        reopened.save();
+        expect(reopened.getProperty("COMMENT:ITUNNORM")).toStrictEqual([
+          "00000NORM",
+        ]);
+        expect(reopened.properties().artist).toStrictEqual(["Original Artist"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
 });

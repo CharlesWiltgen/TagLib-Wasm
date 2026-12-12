@@ -6,6 +6,7 @@ import { statSync } from "node:fs";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
 import { encodeTagData } from "../src/msgpack/encoder.ts";
+import { fromTagLibKey, toTagLibKey } from "../src/constants/properties.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import type { ExtendedTag } from "../src/types.ts";
 
@@ -134,6 +135,30 @@ export function readTagsViaBuffer(
   );
 }
 
+/**
+ * The `_delta` wire list for a property map, matching the handle's save path:
+ * canonical wire keys, empty lists as clears.
+ */
+function writeDeltaOf(tags: ExtendedTag): {
+  key: string;
+  values: string[];
+  remove: boolean;
+}[] {
+  const delta: { key: string; values: string[]; remove: boolean }[] = [];
+  for (const [key, value] of Object.entries(tags)) {
+    if (key.startsWith("_") || value === undefined) continue;
+    const wireKey = toTagLibKey(fromTagLibKey(key));
+    const values =
+      value === ""
+        ? []
+        : Array.isArray(value)
+          ? value.map(String)
+          : [String(value)];
+    delta.push({ key: wireKey, values, remove: values.length === 0 });
+  }
+  return delta;
+}
+
 export function writeTagsWasi(
   wasi: WasiModule,
   virtualPath: string,
@@ -141,7 +166,12 @@ export function writeTagsWasi(
 ): void {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(virtualPath);
-  const tagBytes = encodeTagData(tags);
+  // MP4 keeps its written-properties delta (the atom model); every other
+  // format takes the `_delta` control key (write-intent Task 8).
+  const isMp4 = /\.(m4a|mp4)$/i.test(virtualPath);
+  const tagBytes = encodeTagData(
+    isMp4 ? tags : ({ _delta: writeDeltaOf(tags) } as unknown as ExtendedTag),
+  );
   const tagBuf = arena.allocBuffer(tagBytes);
   const outSizePtr = arena.allocUint32();
 

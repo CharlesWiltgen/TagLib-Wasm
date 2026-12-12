@@ -14,6 +14,13 @@ extern "C" {
 // API version
 #define TAGLIB_WASM_API_VERSION 3
 
+// Write protocol version. 1 = the write-intent delta: `tl_write_tags` accepts a
+// `_delta` control key carrying only the written property values, and a
+// non-MP4 property map without it is rejected instead of replayed as a full
+// snapshot. The JS loader refuses a binary that does not export this so an old
+// custom binary fails at load instead of silently dropping every write.
+#define TAGLIB_WASM_WRITE_PROTOCOL 1
+
 // Error codes
 typedef enum {
     TL_SUCCESS = 0,
@@ -82,6 +89,7 @@ void tl_clear_error(void);
 // Version and capability detection
 const char* tl_version(void);
 int tl_api_version(void);
+int tl_write_protocol(void);
 bool tl_has_capability(const char* capability);
 
 // Format detection from buffer magic bytes

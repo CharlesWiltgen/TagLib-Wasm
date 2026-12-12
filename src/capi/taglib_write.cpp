@@ -28,6 +28,7 @@
 #include "taglib_mp4_advisory.h"
 #include "taglib_mp4_genre.h"
 #include "taglib_intpair.h"
+#include "taglib_delta_dispatch.h"
 #include "core/taglib_msgpack_safe.h"
 #include "core/taglib_core.h"
 
@@ -326,127 +327,169 @@ static tl_error_code decode_msgpack_to_propmap(
     return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
 }
 
-static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap) {
-    // The callers reject a null file, but this function is the one that
-    // dereferences it; keep the guard local so the analyzer can see it.
-    if (!file) return;
-    // No ID3v1 preservation here any more: the read path now reports ID3v1-only
-    // values, so the incoming map already carries them and an absent key means
-    // the caller genuinely dropped the field (taglib-nft5). The one exception is
-    // the comment, whose merged value must not materialise as a second ID3v2
-    // frame (taglib-o3sl).
-    const auto commentGuard = taglib_wasm::capture_id3v2_comment_guard(file);
-    // A hidden numeric TCON projects GENRE as [""]; writing the snapshot back
-    // must not clear ID3v1's genre byte (taglib-nvn5).
-    const auto genreGuard = taglib_wasm::capture_id3v1_genre_guard(file);
-    // Prior properties are read ONLY when an incoming value is empty — see
-    // echoesPriorEmpty below. file->properties() walks every frame allocating
-    // a String/StringList per frame, so build it lazily on the first empty
-    // hit instead of eagerly on every save (taglib-k3vw).
+/*!
+ * The write-intent delta (`_delta`, write-intent Task 8): the ordered list of
+ * property values the caller wrote, `[]` meaning an explicit clear. Only these
+ * entries are applied — the read snapshot never is.
+ */
+static tl_error_code read_delta_string(mpack_reader_t& reader,
+                                       TagLib::String& value) {
+    const uint32_t len = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (len > MAX_STRING_VALUE_LEN) return TL_ERROR_PARSE_FAILED;
+    if (!taglib_wasm::msgpack_has_remaining(&reader, len)) {
+        taglib_wasm::msgpack_flag_malformed(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+    std::string bytes(len, '\0');
+    if (len > 0) mpack_read_bytes(&reader, bytes.data(), len);
+    mpack_done_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    value = TagLib::String(bytes, TagLib::String::UTF8);
+    return TL_SUCCESS;
+}
 
-    // MP4 content advisory: apply to the native rtng item before the
-    // PropertyMap write, and hand setProperties the effective map (a set
-    // suppresses the freeform write; an empty list clears rtng and lets the
-    // generic path clear any freeform atom) (taglib-an30). MP4 property writes
-    // do NOT come through here (delta protocol, taglib-6ubi.22): this path is
-    // the full-snapshot formats only.
-    const TagLib::PropertyMap effective =
-        taglib_wasm::normalize_advisory_write(file, propMap);
-
-    // TagLib ignores untranslated keys for ASF (asftag.cpp:394); write them
-    // as real attributes so nothing is silently dropped (taglib-984r).
-    const TagLib::PropertyMap ignored = file->setProperties(effective);
-    taglib_wasm::apply_asf_properties(file, effective, ignored);
-
-    TagLib::Tag* tag = file->tag();
-    if (!tag) return;
-
-    // setProperties() keeps a frame whose projection matches the incoming map
-    // (id3v2tag.cpp:450-453), so an unchanged empty value survives it. These
-    // typed mirrors would then destroy it anyway — setGenre("") is defined as
-    // removeFrames("TCON") — deleting a frame on a save that changed nothing
-    // (taglib-yc1x). An empty value equal to what the file already held is a
-    // round-trip echo, not an instruction, so the mirror is skipped.
-    //
-    // Note this needs no knowledge of caller intent: it compares against the
-    // FILE, which is why it can live here and could not live in
-    // normalizeTagInput, where the earlier attempt put it.
-    // Why sampling AFTER setProperties is safe here (reviewed 2026-08-10):
-    // a clear (incoming [""] over a stored non-empty value) deletes the old
-    // frame and does NOT materialize an empty replacement on this TagLib
-    // build — ID3v2 renders drop empty text frames, so the post-write read
-    // sees the frame absent and the echo check correctly returns false
-    // (measured: setProperties({genre:[""]}) removes TCON outright). The
-    // only case the echo check must skip is a frame that already WAS empty
-    // pre-write, which setProperties leaves untouched — identical before
-    // and after the call. Lazy sampling is therefore behavior-neutral while
-    // keeping the k3vw win for the common save.
-    struct PriorCache {
-        bool built = false;
-        TagLib::PropertyMap map;
-    };
-    PriorCache prior;
-    auto echoesPriorEmpty = [&prior, file](const char* key,
-                                           const TagLib::String& incoming) {
-        if (!incoming.isEmpty()) return false;
-        if (!prior.built) {
-            // Merged exactly as the read path builds the snapshot
-            // (taglib_read.cpp encode_file_to_msgpack) — otherwise an ID3v1-only value would look
-            // changed here when the caller never touched it.
-            prior.map = file->properties();
-            // Same order as the read path (taglib_read.cpp): union fallbacks
-            // first, then the ID3v1-only fill.
-            taglib_wasm::merge_secondary_tag_fallbacks(file, prior.map);
-            taglib_wasm::merge_id3v1_only_properties(file, prior.map);
-            prior.built = true;
+/** The `values` array of one delta entry. */
+static tl_error_code read_delta_values(mpack_reader_t& reader,
+                                       TagLib::StringList& values) {
+    const mpack_tag_t tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
+    const uint32_t count = mpack_expect_array(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    for (uint32_t j = 0; j < count; j++) {
+        TagLib::String value;
+        if (const tl_error_code rc = read_delta_string(reader, value);
+            rc != TL_SUCCESS) {
+            return rc;
         }
-        auto p = prior.map.find(key);
-        return p != prior.map.end() && p->second.size() == 1 &&
-               p->second.front().isEmpty();
-    };
+        values.append(value);
+    }
+    mpack_done_array(&reader);
+    return (mpack_reader_error(&reader) == mpack_ok)
+               ? TL_SUCCESS
+               : TL_ERROR_PARSE_FAILED;
+}
 
-    // Table-driven mirrors (taglib-hahs): each block used to repeat its key
-    // literal twice — a wrong key in one call compiled, passed every test,
-    // and silently reinstated the data-loss bug for one field. One table,
-    // iterated once, has no second spelling to drift.
-    struct Mirror {
-        const char* key;
-        void (TagLib::Tag::*setter)(const TagLib::String&);
-    };
-    static constexpr std::array<Mirror, 5> MIRRORS = {{
-        {"TITLE", &TagLib::Tag::setTitle},
-        {"ARTIST", &TagLib::Tag::setArtist},
-        {"ALBUM", &TagLib::Tag::setAlbum},
-        {"COMMENT", &TagLib::Tag::setComment},
-        {"GENRE", &TagLib::Tag::setGenre},
-    }};
-    const bool xiphComment = taglib_wasm::has_xiph_comment(file);
-    for (const auto& m : MIRRORS) {
-        if (xiphComment && m.setter == &TagLib::Tag::setComment) continue;
-        auto it = propMap.find(m.key);
-        if (it != propMap.end() && it->second.size() == 1 &&
-            !echoesPriorEmpty(m.key, it->second.front())) {
-            (tag->*m.setter)(it->second.front());
+/** One `{key, values, remove}` map of the `_delta` array. */
+static tl_error_code read_delta_entry(mpack_reader_t& reader,
+                                      taglib_wasm::Delta& delta) {
+    const mpack_tag_t tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (tag.type != mpack_type_map) return TL_ERROR_INVALID_INPUT;
+    const uint32_t fields = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    taglib_wasm::KeyDelta entry;
+    entry.kind = taglib_wasm::TagKind::Other;
+    bool remove = false;
+    for (uint32_t i = 0; i < fields; i++) {
+        const uint32_t name_len = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        std::array<char, 16> name{};
+        if (name_len >= name.size()) {
+            mpack_skip_bytes(&reader, name_len);
+            mpack_done_str(&reader);
+            taglib_wasm::discard_value(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
+                return TL_ERROR_PARSE_FAILED;
+            }
+            continue;
+        }
+        mpack_read_bytes(&reader, name.data(), name_len);
+        mpack_done_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            return TL_ERROR_PARSE_FAILED;
+        }
+        name[name_len] = '\0';
+
+        if (strcmp(name.data(), "key") == 0) {
+            TagLib::String key;
+            if (const tl_error_code rc = read_delta_string(reader, key);
+                rc != TL_SUCCESS) {
+                return rc;
+            }
+            entry.key = key.upper();
+        } else if (strcmp(name.data(), "values") == 0) {
+            if (const tl_error_code rc = read_delta_values(reader, entry.values);
+                rc != TL_SUCCESS) {
+                return rc;
+            }
+        } else if (strcmp(name.data(), "remove") == 0) {
+            remove = mpack_expect_bool(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
+                return TL_ERROR_PARSE_FAILED;
+            }
+        } else {
+            taglib_wasm::discard_value(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
+                return TL_ERROR_PARSE_FAILED;
+            }
         }
     }
+    mpack_done_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (entry.key.isEmpty()) return TL_SUCCESS;
+    entry.remove = remove || entry.values.isEmpty();
+    delta.entries.push_back(std::move(entry));
+    return TL_SUCCESS;
+}
 
-    // LAST, and the ordering is load-bearing. ID3v2::Tag::setComment prefers a
-    // bare frame and FALLS BACK to comments.front()->setText() when there is
-    // none (id3v2tag.cpp:265). Withdrawing the bare frame before the COMMENT
-    // mirror ran therefore aimed that mirror at the DESCRIBED frame and
-    // overwrote its payload — an iTunes Sound Check value destroyed by a save
-    // that changed nothing. Running after leaves the mirror a bare frame to
-    // write to, and only then is it taken away again.
-    taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
-    taglib_wasm::apply_id3v1_genre_guard(file, genreGuard, effective);
-    // NOTE: DATE is intentionally NOT mirrored to tag->setYear() here.
-    // file->setProperties() above already wrote the full DATE string; calling
-    // setYear(front().toInt()) would truncate "1975-10-31" back to 1975 and
-    // overwrite it (taglib-bk7 / GitHub #23).
-    //
-    // TRACKNUMBER is omitted for exactly the same reason (taglib-qpl):
-    // setTrack(front().toInt()) would rewrite a "3/12" or "03" that
-    // setProperties() just stored correctly as a bare "3".
+/*! Read the reserved `_delta` directive; absent means no property writes. */
+static tl_error_code read_write_delta(const uint8_t* data, size_t len,
+                                      taglib_wasm::Delta& delta) {
+    mpack_reader_t reader;
+    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    const uint32_t count = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) {
+        mpack_reader_destroy(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        TagLib::String key;
+        if (const tl_error_code rc = read_delta_string(reader, key);
+            rc != TL_SUCCESS) {
+            mpack_reader_destroy(&reader);
+            return rc;
+        }
+        if (key != "_delta") {
+            taglib_wasm::discard_value(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
+                mpack_reader_destroy(&reader);
+                return TL_ERROR_PARSE_FAILED;
+            }
+            continue;
+        }
+        const mpack_tag_t tag = mpack_peek_tag(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        if (tag.type != mpack_type_array) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_INVALID_INPUT;
+        }
+        const uint32_t entries = mpack_expect_array(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) {
+            mpack_reader_destroy(&reader);
+            return TL_ERROR_PARSE_FAILED;
+        }
+        for (uint32_t j = 0; j < entries; j++) {
+            if (const tl_error_code rc = read_delta_entry(reader, delta);
+                rc != TL_SUCCESS) {
+                mpack_reader_destroy(&reader);
+                return rc;
+            }
+        }
+        mpack_done_array(&reader);
+        const mpack_error_t error = mpack_reader_destroy(&reader);
+        return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+    }
+    mpack_done_map(&reader);
+    const mpack_error_t error = mpack_reader_destroy(&reader);
+    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
 }
 
 /*! Read one top-level entry; \a matched reports the wanted key was consumed. */
@@ -977,12 +1020,18 @@ static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written,
  *
  * MP4 is a DELTA protocol (taglib-6ubi.22): the incoming map holds only the
  * fields the caller wrote, so it is applied field by field — never through
- * TagLib's replace-style setProperties(). Every other format still ships its
- * full snapshot and keeps the replace-style path it has always used.
+ * TagLib's replace-style setProperties().
+ *
+ * Every other format is now a delta too (write-intent Task 8): `_delta` holds
+ * the written property values, applied through the same dispatcher the
+ * Embind boundary uses. A property key without `_delta` is the retired
+ * full-snapshot wire; it is rejected rather than replayed, because silently
+ * dropping it would report a successful save that wrote nothing.
  */
-static void apply_tag_channels(TagLib::File* file, TagLib::PropertyMap& propMap,
-                               const uint8_t* tags_msgpack,
-                               size_t tags_msgpack_len) {
+static tl_error_code apply_tag_channels(
+    TagLib::File* file, const TagLib::PropertyMap& propMap,
+    taglib_wasm::Delta& delta, const uint8_t* tags_msgpack,
+    size_t tags_msgpack_len) {
     // Foreign-mean atom deletions queued by removeMP4Item: the PropertyMap
     // cannot express them, so delete them here (taglib-65nm).
     apply_mp4_item_removals(
@@ -1000,13 +1049,28 @@ static void apply_tag_channels(TagLib::File* file, TagLib::PropertyMap& propMap,
         taglib_wasm::apply_mp4_written_properties(
             file, propMap,
             read_mp4_item_names(tags_msgpack, tags_msgpack_len));
-        return;
+        return TL_SUCCESS;
     }
 
-    if (taglib_wasm::uses_intpair_format(file)) {
-        taglib_wasm::merge_intpair_properties(propMap);
+    if (!propMap.isEmpty()) return TL_ERROR_INVALID_INPUT;
+    if (delta.entries.empty()) return TL_SUCCESS;
+
+    taglib_wasm::ApplyResult result;
+    if (taglib_wasm::owning_tags(file).empty()) {
+        // One PropertyMap-backed tag (ASF, Matroska, DSDIFF, Ogg, ...).
+        result = taglib_wasm::apply_single_tag_delta(file, delta);
+    } else {
+        // The pair is one stored value on MPEG; complete a total-only write
+        // with the number the file states, then fold once.
+        if (taglib_wasm::uses_intpair_format(file)) {
+            taglib_wasm::carry_file_pair_numbers(file, delta);
+            taglib_wasm::merge_intpair_delta(delta);
+        }
+        result = taglib_wasm::apply_delta(file, delta);
     }
-    apply_propmap(file, propMap);
+    return result.error.kind == taglib_wasm::DeltaError::None
+               ? TL_SUCCESS
+               : TL_ERROR_INVALID_INPUT;
 }
 
 static tl_error_code write_to_path(const char* path,
@@ -1014,6 +1078,11 @@ static tl_error_code write_to_path(const char* path,
     try {
         TagLib::PropertyMap propMap;
         if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
+            rc != TL_SUCCESS) return rc;
+        // The write-intent delta is decoded (and structurally rejected) before
+        // any mutation, like the atom-edit log below.
+        taglib_wasm::Delta delta;
+        if (tl_error_code rc = read_write_delta(tags_msgpack, tags_msgpack_len, delta);
             rc != TL_SUCCESS) return rc;
         // The MP4 atom-edit log is read (and structurally rejected) before any
         // mutation; it replays last, after every property/structured channel.
@@ -1023,38 +1092,71 @@ static tl_error_code write_to_path(const char* path,
                                                    atom_edits);
             rc != TL_SUCCESS) return rc;
 
-        TagLib::FileRef ref(path);
-        if (ref.isNull() || !ref.tag()) return TL_ERROR_IO_WRITE;
+        taglib_wasm::FlacNoXiphState flac_state;
+        bool reconcile_flac = false;
+        {
+            TagLib::FileRef ref(path);
+            if (ref.isNull() || !ref.tag()) return TL_ERROR_IO_WRITE;
 
-        // The save opens a fresh MP4::File; the read/open genre rule must run
-        // here too or a bare save re-renders ©gen from the folded gnre value.
-        taglib_wasm::resolve_mp4_genre_precedence(ref.file());
+            // The save opens a fresh MP4::File; the read/open genre rule must
+            // run here too or a bare save re-renders ©gen from the folded gnre
+            // value.
+            taglib_wasm::resolve_mp4_genre_precedence(ref.file());
 
-        apply_tag_channels(ref.file(), propMap, tags_msgpack,
-                           tags_msgpack_len);
-        auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
-        apply_pictures_from_msgpack(ref.file(), tags_span);
-        apply_ratings_from_msgpack(ref.file(), tags_span);
-        apply_chapters_from_msgpack(ref.file(), tags_span);
-        apply_synchronized_from_msgpack(ref.file(), tags_span);
-        apply_bwf_from_msgpack(ref.file(), tags_span);
-        apply_id3_strip_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
-        // Raw id3v2Frames apply runs after propmap/strip so a raw write always
-        // wins over a same-save typed write to the same ID (see I3 spec note).
-        bool needs_no_duplicate = false;
-        apply_id3v2_frames_from_msgpack(ref.file(), tags_msgpack,
-                                         tags_msgpack_len, &needs_no_duplicate);
+            // FLAC without an on-disk Xiph block: TagLib's save duplicates the
+            // union scalars into the new comment and leaks a described COMM as
+            // a plain COMMENT. Capture the pre-save state first (Task 5).
+            if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(ref.file())) {
+                reconcile_flac = true;
+                flac_state = taglib_wasm::record_flac_no_xiph(flac, delta);
+            }
 
-        // ADR-010 decision 4: the atom-edit log is the LAST mutation, after the
-        // property map, the freeform name restore and every structured channel.
-        if (!taglib_wasm::replay_mp4_atom_edits(ref.file(), atom_edits)) {
-            return TL_ERROR_INVALID_INPUT;
+            if (const tl_error_code rc =
+                    apply_tag_channels(ref.file(), propMap, delta,
+                                       tags_msgpack, tags_msgpack_len);
+                rc != TL_SUCCESS) {
+                return rc;
+            }
+            auto tags_span =
+                std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
+            apply_pictures_from_msgpack(ref.file(), tags_span);
+            apply_ratings_from_msgpack(ref.file(), tags_span);
+            apply_chapters_from_msgpack(ref.file(), tags_span);
+            apply_synchronized_from_msgpack(ref.file(), tags_span);
+            apply_bwf_from_msgpack(ref.file(), tags_span);
+            apply_id3_strip_from_msgpack(ref.file(), tags_msgpack,
+                                        tags_msgpack_len);
+            // Raw id3v2Frames apply runs after the property delta/strip so a
+            // raw write always wins over a same-save typed write to the same
+            // ID (see I3 spec note).
+            bool needs_no_duplicate = false;
+            apply_id3v2_frames_from_msgpack(ref.file(), tags_msgpack,
+                                             tags_msgpack_len,
+                                             &needs_no_duplicate);
+
+            // ADR-010 decision 4: the atom-edit log is the LAST mutation, after
+            // the property map, the freeform name restore and every structured
+            // channel.
+            if (!taglib_wasm::replay_mp4_atom_edits(ref.file(), atom_edits)) {
+                return TL_ERROR_INVALID_INPUT;
+            }
+
+            if (const Id3SaveOptions id3_options =
+                    read_id3_save_options(tags_msgpack, tags_msgpack_len);
+                !save_preserving_id3(ref.file(), needs_no_duplicate,
+                                     id3_options)) {
+                return TL_ERROR_IO_WRITE;
+            }
         }
 
-        if (const Id3SaveOptions id3_options =
-                read_id3_save_options(tags_msgpack, tags_msgpack_len);
-            !save_preserving_id3(ref.file(), needs_no_duplicate, id3_options)) {
-            return TL_ERROR_IO_WRITE;
+        // Reopen the file the first save wrote: the compensation must run on
+        // the materialized Xiph block (hasXiphComment() is false until then).
+        if (reconcile_flac && !flac_state.hadXiph) {
+            TagLib::FLAC::File flac(path);
+            if (!flac.isValid() ||
+                !taglib_wasm::reconcile_flac_no_xiph(&flac, flac_state)) {
+                return TL_ERROR_IO_WRITE;
+            }
         }
         return TL_SUCCESS;
     } catch (...) {
@@ -1070,6 +1172,9 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
     try {
         TagLib::PropertyMap propMap;
         if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
+            rc != TL_SUCCESS) return rc;
+        taglib_wasm::Delta delta;
+        if (tl_error_code rc = read_write_delta(tags_msgpack, tags_msgpack_len, delta);
             rc != TL_SUCCESS) return rc;
         std::vector<taglib_wasm::MP4AtomEdit> atom_edits;
         if (tl_error_code rc = read_mp4_atom_edits(tags_msgpack,
@@ -1097,7 +1202,20 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         // Same open-time genre rule as the read boundary and write_to_path.
         taglib_wasm::resolve_mp4_genre_precedence(f);
 
-        apply_tag_channels(f, propMap, tags_msgpack, tags_msgpack_len);
+        // FLAC no-Xiph compensation: capture before any mutation (Task 5).
+        taglib_wasm::FlacNoXiphState flac_state;
+        bool reconcile_flac = false;
+        if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f)) {
+            reconcile_flac = true;
+            flac_state = taglib_wasm::record_flac_no_xiph(flac, delta);
+        }
+
+        if (const tl_error_code rc =
+                apply_tag_channels(f, propMap, delta, tags_msgpack,
+                                   tags_msgpack_len);
+            rc != TL_SUCCESS) {
+            return rc;
+        }
         auto tags_span = std::span<const uint8_t>(tags_msgpack, tags_msgpack_len);
         apply_pictures_from_msgpack(f, tags_span);
         apply_ratings_from_msgpack(f, tags_span);
@@ -1105,8 +1223,9 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         apply_synchronized_from_msgpack(f, tags_span);
         apply_bwf_from_msgpack(f, tags_span);
         apply_id3_strip_from_msgpack(f, tags_msgpack, tags_msgpack_len);
-        // Raw id3v2Frames apply runs after propmap/strip so a raw write always
-        // wins over a same-save typed write to the same ID (see I3 spec note).
+        // Raw id3v2Frames apply runs after the property delta/strip so a raw
+        // write always wins over a same-save typed write to the same ID (see
+        // I3 spec note).
         bool needs_no_duplicate = false;
         apply_id3v2_frames_from_msgpack(f, tags_msgpack, tags_msgpack_len,
                                          &needs_no_duplicate);
@@ -1122,8 +1241,27 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
             !save_preserving_id3(f, needs_no_duplicate, id3_options))
             return TL_ERROR_IO_WRITE;
 
+        if (reconcile_flac && !flac_state.hadXiph) {
+            // Reopen the bytes the first save produced; hasXiphComment() is
+            // only true on a parse, never on the in-memory tag object.
+            taglib_wasm::VectorStream reconciled(
+                std::span<const char>(stream.bufData(), stream.bufSize()));
+            {
+                TagLib::FLAC::File flac(&reconciled, false);
+                if (!flac.isValid() ||
+                    !taglib_wasm::reconcile_flac_no_xiph(&flac, flac_state)) {
+                    return TL_ERROR_IO_WRITE;
+                }
+            }
+            *out_size = reconciled.bufSize();
+            *out_buf = static_cast<uint8_t*>(malloc(reconciled.bufSize()));
+            if (!*out_buf) return TL_ERROR_MEMORY_ALLOCATION;
+            memcpy(*out_buf, reconciled.bufData(), reconciled.bufSize());
+            return TL_SUCCESS;
+        }
+
         *out_size = stream.bufSize();
-        *out_buf = (uint8_t*)malloc(stream.bufSize());
+        *out_buf = static_cast<uint8_t*>(malloc(stream.bufSize()));
         if (!*out_buf) return TL_ERROR_MEMORY_ALLOCATION;
         memcpy(*out_buf, stream.bufData(), stream.bufSize());
         return TL_SUCCESS;

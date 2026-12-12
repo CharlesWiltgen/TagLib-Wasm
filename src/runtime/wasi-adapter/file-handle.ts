@@ -26,9 +26,10 @@ import {
   loadBuffer,
   loadPath,
   markDirty,
-  markFieldsEdited,
   save,
 } from "./handle-state.ts";
+import { recordWrittenValues } from "./write-delta.ts";
+import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import { isStructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
@@ -87,6 +88,8 @@ export class WasiFileHandle implements FileHandle {
       mp4.applyBasicWrite(this.state, data);
       return;
     }
+    const { entries } = basicTagWriteEntries(data);
+    recordWrittenValues(this.state.writtenFields, entries);
     this.state.tagData = props.setBasicTagData(this.state.tagData, data);
   }
 
@@ -118,11 +121,11 @@ export class WasiFileHandle implements FileHandle {
 
   setProperties(properties: Record<string, string[]>): void {
     this.checkNotDestroyed();
-    markFieldsEdited(this.state, Object.keys(properties));
     if (audio.isMP4(this.state.tagData, this.state.fileData)) {
       mp4.applyProperties(this.state, properties);
       return;
     }
+    recordWrittenValues(this.state.writtenFields, properties);
     this.state.tagData = props.setProperties(this.state.tagData, properties);
   }
 
@@ -133,11 +136,13 @@ export class WasiFileHandle implements FileHandle {
 
   setProperty(key: string, value: string): void {
     this.checkNotDestroyed();
-    markFieldsEdited(this.state, [key]);
     if (audio.isMP4(this.state.tagData, this.state.fileData)) {
       mp4.applyProperty(this.state, key, value);
       return;
     }
+    recordWrittenValues(this.state.writtenFields, {
+      [key]: value === "" ? [] : [value],
+    });
     this.state.tagData = props.setProperty(this.state.tagData, key, value);
   }
 
@@ -325,6 +330,9 @@ export class WasiFileHandle implements FileHandle {
       mp4.applyLyrics(this.state, lyrics);
       return;
     }
+    recordWrittenValues(this.state.writtenFields, {
+      LYRICS: lyrics.map((lyric) => lyric.text).filter((text) => text !== ""),
+    });
     this.state.tagData = fields.setLyrics(this.state.tagData, lyrics);
   }
 

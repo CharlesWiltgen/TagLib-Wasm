@@ -44,6 +44,10 @@ export const PASSTHROUGH_KEYS = new Set([
   // Save-time ID3 controls (taglib-oxav): pseudo-tags the C++ write parses.
   "_id3v2Version",
   "_id3v1Mode",
+  // The WASI write-intent delta (write-intent Task 8): the written property
+  // values only, never the remaining snapshot. A write-time directive built by
+  // the adapter at save time, not handle state a reconstruct carries.
+  "_delta",
 ]);
 
 const MSGPACK_ENCODE_OPTIONS: EncoderOptions = {

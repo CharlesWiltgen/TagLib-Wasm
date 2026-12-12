@@ -13,23 +13,18 @@ import {
 } from "../../types/save-options.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import {
-  fromTagLibKey,
   remapKeysFromTagLib,
   toTagLibKey,
 } from "../../constants/properties.ts";
-import {
-  type AliasRecord,
-  collectAliasSpellings,
-  withAliasSpellings,
-} from "./alias-spellings.ts";
+import { type AliasRecord, collectAliasSpellings } from "./alias-spellings.ts";
 import { isMP4 } from "./audio-properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import {
   CHANNEL_KEYS,
   preserveEmptyValues,
   type StructuredChannel,
-  withoutCleanChannels,
 } from "./tag-keys.ts";
+import { buildWriteDelta } from "./write-delta.ts";
 import * as wasmIo from "./wasm-io.ts";
 
 /** The mutable handle state: source bytes/path + the tag-data snapshot. */
@@ -42,11 +37,13 @@ export interface HandleState {
   dirty: Set<StructuredChannel>;
   /** Fields the file holds under alias spellings, as read (taglib-ry0r). */
   aliases: Map<string, AliasRecord>;
-  /** Fields written through setProperties/setProperty since load or save. */
-  editedFields: Set<string>;
   /** Pending MP4 atom edits, replayed by C++ as the last save mutation. */
   atomEdits: AtomEditLog;
-  /** The written property value per field (null = cleared), for rebuilds. */
+  /**
+   * The written property value per field (null = cleared), for rebuilds and
+   * for the non-MP4 `_delta` wire. Cleared only by a fresh load or after a
+   * successful write commits it.
+   */
   writtenFields: Map<string, readonly string[] | null>;
 }
 
@@ -58,29 +55,18 @@ export function createHandleState(wasi: WasiModule): HandleState {
     tagData: null,
     dirty: new Set(),
     aliases: new Map(),
-    editedFields: new Set(),
     atomEdits: new Map(),
     writtenFields: new Map(),
   };
 }
 
-/** Record the fields a property write names, under any spelling. */
-export function markFieldsEdited(
-  state: HandleState,
-  wireKeys: Iterable<string>,
-): void {
-  for (const key of wireKeys) state.editedFields.add(fromTagLibKey(key));
-}
-
 /** Decode a read into the snapshot, recording alias spellings before remap. */
 function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
   const raw = decodeMessagePack<Record<string, unknown>>(bytes);
-  const snapshot = preserveEmptyValues(remapKeysFromTagLib(raw));
-  state.aliases = collectAliasSpellings(raw, snapshot, toTagLibKey);
-  state.editedFields.clear();
+  state.aliases = collectAliasSpellings(raw);
+  state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
   state.atomEdits = new Map();
   state.writtenFields.clear();
-  state.tagData = snapshot;
 }
 
 export function markDirty(
@@ -88,6 +74,23 @@ export function markDirty(
   channel: StructuredChannel,
 ): void {
   state.dirty.add(channel);
+}
+
+/**
+ * Drop every pending mutation. A successful WRITE has committed them; the
+ * reload that follows only refreshes the read snapshot, so clearing first
+ * keeps a reload failure atomic — committed mutations are never replayed.
+ */
+function clearPendingWrites(state: HandleState): void {
+  state.dirty.clear();
+  state.atomEdits = new Map();
+  state.writtenFields.clear();
+}
+
+function readSnapshot(state: HandleState): Uint8Array {
+  return state.filePath !== null
+    ? wasmIo.readTagsFromWasmPath(state.wasi, state.filePath)
+    : wasmIo.readTagsFromWasm(state.wasi, state.fileData ?? new Uint8Array(0));
 }
 
 /**
@@ -103,15 +106,8 @@ export function markDirty(
  * so an edit-only reload reverted a rating on the next save (ADR-010 N2).
  */
 function settleAfterSave(state: HandleState): void {
-  state.dirty.clear();
-  if (state.filePath !== null) {
-    loadSnapshot(
-      state,
-      wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
-    );
-  } else if (state.fileData !== null) {
-    loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, state.fileData));
-  }
+  clearPendingWrites(state);
+  loadSnapshot(state, readSnapshot(state));
 }
 
 /** Read + decode + normalize a buffer source into the snapshot. */
@@ -150,16 +146,46 @@ function mp4WrittenState(state: HandleState): Record<string, unknown> {
   for (const [field, values] of state.writtenFields) {
     outgoing[toTagLibKey(field)] = values === null ? [] : [...values];
   }
-  const tagData = state.tagData ?? {};
-  for (const channel of state.dirty) {
-    for (const key of CHANNEL_KEYS[channel]) {
-      if (key in tagData) outgoing[key] = tagData[key];
-    }
+  for (const keys of channelKeys(state)) {
+    for (const key of keys) outgoing[key] = state.tagData?.[key];
   }
   for (const key of ["_mp4ItemNames", "_mp4ItemRemovals"]) {
-    if (tagData[key] !== undefined) outgoing[key] = tagData[key];
+    if (state.tagData?.[key] !== undefined) outgoing[key] = state.tagData[key];
   }
   return outgoing;
+}
+
+/**
+ * The non-MP4 save map: the written-value delta plus the write-time channels
+ * that are not properties (structured fields, raw ID3v2 frames, strip).
+ *
+ * The read snapshot never crosses: unchanged fields are not written, not
+ * rewritten, and not removed anywhere (write-intent Task 8).
+ */
+function writtenState(state: HandleState): Record<string, unknown> {
+  const outgoing: Record<string, unknown> = {};
+  const delta = buildWriteDelta(state.writtenFields, state.aliases);
+  if (delta.length > 0) outgoing._delta = delta;
+  for (const keys of channelKeys(state)) {
+    for (const key of keys) outgoing[key] = state.tagData?.[key];
+  }
+  const tagData = state.tagData ?? {};
+  if (tagData.id3v2Frames !== undefined) {
+    outgoing.id3v2Frames = tagData.id3v2Frames;
+  }
+  if (tagData._stripId3 !== undefined) outgoing._stripId3 = tagData._stripId3;
+  return outgoing;
+}
+
+/** The wire keys of the dirty channels that the snapshot carries. */
+function channelKeys(state: HandleState): string[][] {
+  const entries: string[][] = [];
+  for (const channel of state.dirty) {
+    entries.push(
+      CHANNEL_KEYS[channel].filter((key) => state.tagData?.[key] !== undefined),
+    );
+  }
+  return entries;
 }
 
 export function save(state: HandleState, options?: SaveOptions): boolean {
@@ -173,12 +199,7 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
   // boundary. Untouched atoms are never re-encoded, so the replace-style
   // PropertyMap write cannot canonicalize or delete them.
   const mp4 = isMP4(state.tagData, state.fileData);
-  const base = mp4
-    ? mp4WrittenState(state)
-    : withoutCleanChannels(
-        withAliasSpellings(state.tagData, state.aliases, state.editedFields),
-        state.dirty,
-      );
+  const base = mp4 ? mp4WrittenState(state) : writtenState(state);
   const tagData: Record<string, unknown> = { ...base, ...directives };
   if (mp4 && state.atomEdits.size > 0) {
     // ADR-010 decision 4: the log crosses as [key, type, values] entries and

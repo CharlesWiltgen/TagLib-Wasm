@@ -75,10 +75,13 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
           preopens: { "/tmp": resolve(TEST_FILES_DIR, "..") },
         });
 
-        const tags: ExtendedTag = {
-          title: ["Written Via Path"],
-          artist: ["WASI Test"],
-        };
+        // A non-MP4 save is a delta (write-intent Task 8).
+        const tags = {
+          _delta: [
+            { key: "TITLE", values: ["Written Via Path"], remove: false },
+            { key: "ARTIST", values: ["WASI Test"], remove: false },
+          ],
+        } as unknown as ExtendedTag;
         writeTagsToWasmPath(wasi, "/tmp/path-write-test.mp3", tags);
 
         const result = readTagsFromWasmPath(wasi, "/tmp/path-write-test.mp3");

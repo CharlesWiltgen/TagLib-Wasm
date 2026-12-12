@@ -147,6 +147,23 @@ async function loadEmscriptenModule(
     );
 
     const module = await createModule(moduleConfig);
+    // The delta write protocol is an Embind method on the handle (write-intent
+    // Task 7). A custom binary built before it would throw a TypeError on the
+    // first property write; fail at load with a clear error instead.
+    const prototype: unknown = module.FileHandle.prototype;
+    const hasDelta =
+      typeof prototype === "object" &&
+      prototype !== null &&
+      "setDelta" in prototype &&
+      typeof prototype.setDelta === "function";
+    if (!hasDelta) {
+      throw new ModuleLoadError(
+        "The Emscripten binary predates the delta write protocol (no " +
+          "FileHandle.setDelta). Rebuild taglib-web.wasm or pass a current " +
+          "binary",
+        "emscripten",
+      );
+    }
     return module;
   } catch (error) {
     throw new ModuleLoadError(

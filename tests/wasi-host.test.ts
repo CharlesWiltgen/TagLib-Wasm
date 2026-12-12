@@ -6,14 +6,16 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { join, resolve } from "node:path";
-import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
+import {
+  loadWasiHost,
+  WasiHostLoadError,
+} from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
-import { encodeTagData } from "../src/msgpack/encoder.ts";
 import type { ExtendedTag } from "../src/types.ts";
 
 type RawTag = Record<string, unknown>;
@@ -32,6 +34,41 @@ const WASM_PATH = resolve(PROJECT_ROOT, "build/taglib-wasi.wasm");
 
 const HAS_WASM = fileExists(WASM_PATH);
 
+/**
+ * A valid Wasm module exporting only `memory` — the shape of a taglib-wasi
+ * binary built before the delta protocol. 8-byte header, memory section
+ * (one 1-page memory), export section ("memory", kind 2, index 0).
+ */
+function minimalWasmWithMemory(): Uint8Array {
+  return new Uint8Array([
+    0x00,
+    0x61,
+    0x73,
+    0x6d,
+    0x01,
+    0x00,
+    0x00,
+    0x00, // "\0asm" + version
+    0x05,
+    0x03,
+    0x01,
+    0x00,
+    0x01, // memory section: one memory, min 1 page
+    0x07,
+    0x0a,
+    0x01,
+    0x06,
+    0x6d,
+    0x65,
+    0x6d,
+    0x6f,
+    0x72,
+    0x79,
+    0x02,
+    0x00,
+  ]);
+}
+
 describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
   it("should load wasi module with preopens", async () => {
     using wasi = await loadWasiHost({
@@ -42,6 +79,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     expectDefined(wasi);
     expect(typeof wasi.tl_version()).toStrictEqual("string");
     expect(wasi.tl_version().length).toBeGreaterThan(0);
+    expect(wasi.tl_write_protocol()).toBeGreaterThanOrEqual(1);
   });
 
   for (const [format, paths] of Object.entries(FORMAT_FILES)) {
@@ -127,26 +165,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         preopens: { "/tmp": tempDir },
       });
 
-      // Write new tags
-      {
-        using arena = new WasmArena(wasi);
-        const pathAlloc = arena.allocString("/tmp/test-write.flac");
-        const tags = { title: "New Title" } as unknown as ExtendedTag;
-        const tagBytes = encodeTagData(tags);
-        const tagBuf = arena.allocBuffer(tagBytes);
-        const outSizePtr = arena.allocUint32();
-
-        const result = wasi.tl_write_tags(
-          pathAlloc.ptr,
-          0,
-          0,
-          tagBuf.ptr,
-          tagBuf.size,
-          0,
-          outSizePtr.ptr,
-        );
-        expect(result, "Write should succeed (return 0)").toStrictEqual(0);
-      }
+      writeTagsWasi(wasi, "/tmp/test-write.flac", {
+        title: "New Title",
+      } as unknown as ExtendedTag);
 
       // Re-instantiate to read back (fresh file handles)
       using wasi2 = await loadWasiHost({
@@ -1173,6 +1194,24 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     } finally {
       audioFile.dispose();
       await rm(tempDir, { recursive: true });
+    }
+  });
+});
+
+// Independent of the real binary: the check runs on whatever module is loaded.
+describe("WASI write protocol capability", () => {
+  it("fails fast on a binary without the delta write protocol", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "taglib-old-"));
+    const oldPath = join(tempDir, "old.wasm");
+    await writeFile(oldPath, minimalWasmWithMemory());
+    try {
+      await expectRejects(
+        loadWasiHost({ wasmPath: oldPath }),
+        WasiHostLoadError,
+        "predates the delta write protocol",
+      );
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 });

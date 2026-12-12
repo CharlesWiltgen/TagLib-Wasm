@@ -161,9 +161,9 @@ inline std::string mp4_propertymap_roundtrip_name(const std::string& name)
  * Delete exact MP4 freeform atom names supplied by the JS layer under the
  * reserved "_mp4ItemRemovals" key (taglib-65nm). The PropertyMap cannot
  * express foreign-mean atoms, so setProperties' erase pass can never delete
- * them — this is the write-time deletion channel. Call BEFORE apply_propmap:
- * the atoms are not in the incoming map either way, but removing first keeps
- * the save from ever seeing them.
+ * them — this is the write-time deletion channel. Call before the property
+ * channels: the atoms are not in the incoming map either way, but removing
+ * first keeps the save from ever seeing them.
  *
  * Exact-name matching is safe because the restore pass below re-bases each
  * atom to the caller's exact spelling on the seed write (taglib-wkyi), so the

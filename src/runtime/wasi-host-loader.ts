@@ -76,6 +76,37 @@ function createImportObject(
   };
 }
 
+/** The delta write protocol this library requires from taglib-wasi.wasm. */
+export const REQUIRED_WRITE_PROTOCOL = 1;
+
+/**
+ * Refuse a WASI binary that predates the delta write protocol.
+ *
+ * A `wasmUrl` may point at any taglib-wasi.wasm, including one built before
+ * write-intent. On such a build every save would send the `_delta` control key,
+ * which the old C++ decoder skips as an unknown directive — a save reporting
+ * success while writing nothing. The capability is the exported function
+ * itself: `tl_types.ts` cannot see the binary, only the instantiated exports
+ * can, so the check runs at load.
+ */
+export function assertWriteProtocol(exports: WebAssembly.Exports): void {
+  const probe = exports.tl_write_protocol;
+  if (typeof probe !== "function") {
+    throw new WasiHostLoadError(
+      "The WASI binary predates the delta write protocol (no " +
+        "tl_write_protocol export). Rebuild taglib-wasi.wasm or pass a " +
+        "current wasmUrl",
+    );
+  }
+  const version = (probe as () => number)();
+  if (!(version >= REQUIRED_WRITE_PROTOCOL)) {
+    throw new WasiHostLoadError(
+      `The WASI binary implements write protocol ${version}; this library ` +
+        `requires ${REQUIRED_WRITE_PROTOCOL} or newer`,
+    );
+  }
+}
+
 /** Instantiate, point the proxy at real memory, and run _initialize. */
 async function instantiateWasi(
   wasmModule: WebAssembly.Module,
@@ -115,6 +146,7 @@ export async function loadWasiHost(
     importObject,
     memoryProxy,
   );
+  assertWriteProtocol(instance.exports);
   return createWasiModuleFromInstance(instance, memory, wasiImports, preopens);
 }
 
@@ -151,6 +183,7 @@ type MetadataOps = Pick<
   WasiModule,
   | "tl_version"
   | "tl_api_version"
+  | "tl_write_protocol"
   | "malloc"
   | "free"
   | "tl_get_last_error"
@@ -166,6 +199,7 @@ function createMetadataOps(
     tl_version: () => readCStringAt((exports.tl_version as () => number)()),
     tl_api_version: () =>
       exports.tl_api_version ? (exports.tl_api_version as () => number)() : 100,
+    tl_write_protocol: () => (exports.tl_write_protocol as () => number)(),
     malloc: (size: number) =>
       (exports.tl_malloc as (size: number) => number)(size),
     free: (ptr: number) => (exports.tl_free as (ptr: number) => void)(ptr),

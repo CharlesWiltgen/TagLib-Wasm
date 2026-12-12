@@ -31,13 +31,26 @@ import type { Id3v2Frame } from "../src/index.ts";
 const MP3_FIXTURE = "tests/test-files/mp3/kiss-snippet.mp3";
 const FLAC_FIXTURE = "tests/test-files/flac/kiss-snippet.flac";
 
+/** A `tl_write_tags` payload carrying only the given property writes. */
+function deltaTag(...entries: [string, string[]][]): ExtendedTag {
+  return {
+    _delta: entries.map(([key, values]) => ({
+      key,
+      values,
+      remove: values.length === 0,
+    })),
+  } as unknown as ExtendedTag;
+}
+
 describe("readId3v2FramesFromWasm (wasm-io boundary)", () => {
   it("returns a TIT2 frame after a title write", async () => {
     using wasi = await loadWasiHost({});
     const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const tagged = writeTagsToWasm(wasi, buffer, {
-      title: "Frame Test",
-    } as unknown as ExtendedTag);
+    const tagged = writeTagsToWasm(
+      wasi,
+      buffer,
+      deltaTag(["TITLE", ["Frame Test"]]),
+    );
     expectDefined(tagged, "seeding title via writeTagsToWasm failed");
     const frames = readId3v2FramesFromWasm(wasi, tagged);
     const tit2 = frames.filter((f: RawId3v2Frame) => f.id === "TIT2");
@@ -49,10 +62,11 @@ describe("readId3v2FramesFromWasm (wasm-io boundary)", () => {
   it("id filter returns only matching frames", async () => {
     using wasi = await loadWasiHost({});
     const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const tagged = writeTagsToWasm(wasi, buffer, {
-      title: "T",
-      artist: "A",
-    } as unknown as ExtendedTag);
+    const tagged = writeTagsToWasm(
+      wasi,
+      buffer,
+      deltaTag(["TITLE", ["T"]], ["ARTIST", ["A"]]),
+    );
     expectDefined(tagged);
     const frames = readId3v2FramesFromWasm(wasi, tagged, "TPE1");
     expect(frames.length >= 1).toBeTruthy();
@@ -80,9 +94,7 @@ describe("readId3v2FramesFromWasm (wasm-io boundary)", () => {
   it("a filter shorter than 4 chars matches nothing (no over-read)", async () => {
     using wasi = await loadWasiHost({});
     const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const tagged = writeTagsToWasm(wasi, buffer, {
-      title: "T",
-    } as unknown as ExtendedTag);
+    const tagged = writeTagsToWasm(wasi, buffer, deltaTag(["TITLE", ["T"]]));
     expectDefined(tagged);
     expect(readId3v2FramesFromWasm(wasi, tagged, "TP")).toStrictEqual([]);
   });
@@ -219,9 +231,11 @@ describe("apply_id3v2_frames_from_msgpack (write contract)", () => {
       encode({ id3v2Frames: { NCON: [new Uint8Array([9, 9, 9])] } }),
     );
     expectDefined(seeded);
-    const titled = writeTagsToWasm(wasi, seeded, {
-      title: "New Title",
-    } as unknown as ExtendedTag);
+    const titled = writeTagsToWasm(
+      wasi,
+      seeded,
+      deltaTag(["TITLE", ["New Title"]]),
+    );
     expectDefined(titled);
     const ncon = readId3v2FramesFromWasm(wasi, titled, "NCON");
     expect(ncon.length).toStrictEqual(1);

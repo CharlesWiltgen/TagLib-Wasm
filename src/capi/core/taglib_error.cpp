@@ -81,6 +81,13 @@ int tl_api_version(void) {
     return TAGLIB_WASM_API_VERSION;
 }
 
+// Write protocol version. The exported symbol is itself the capability: a
+// binary built before the delta protocol does not have it, so the JS loader can
+// fail fast instead of letting `_delta` be skipped as an unknown directive.
+int tl_write_protocol(void) {
+    return TAGLIB_WASM_WRITE_PROTOCOL;
+}
+
 // Capability detection - Pure C implementation
 bool tl_has_capability(const char* capability) {
     if (!capability) return false;

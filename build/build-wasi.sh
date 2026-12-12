@@ -232,6 +232,7 @@ CAPI_SOURCES=(
     "$SRC_DIR/taglib_shim_common.cpp"     # Shared PropertyMap field map + file factory
     "$SRC_DIR/taglib_read.cpp"            # Read half: TagLib -> MessagePack snapshot
     "$SRC_DIR/taglib_write.cpp"           # Write half: MessagePack -> TagLib save
+    "$SRC_DIR/taglib_delta_dispatch.cpp"  # Write-intent dispatcher (shared with Embind)
     "$SRC_DIR/taglib_pictures.cpp"        # C++ picture encode/decode via complexProperties
     "$SRC_DIR/taglib_ratings.cpp"         # C++ rating encode/decode via format-specific APIs
     "$SRC_DIR/taglib_chapters.cpp"        # C++ chapter encode/decode via ID3v2 CHAP frames
@@ -268,7 +269,8 @@ for src in "${CAPI_SOURCES[@]}"; do
          [[ "$(basename "$src")" == "taglib_id3_strip.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_id3v2_frames.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_audio_props.cpp" ]] || \
-         [[ "$(basename "$src")" == "taglib_lame.cpp" ]]; then
+         [[ "$(basename "$src")" == "taglib_lame.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_delta_dispatch.cpp" ]]; then
         echo "Compiling C++ with TagLib headers + Wasm EH: $src"
         # Collect all TagLib subdirectories for include paths
         TAGLIB_INCLUDES=(-I"$SRC_DIR" -I"$TAGLIB_DIR" -I"$TAGLIB_DIR/taglib" -I"$TAGLIB_DIR/taglib/toolkit" -I"$BUILD_DIR/taglib" -I"$MPACK_DIR/src")
@@ -321,6 +323,7 @@ done
     -Wl,--export=tl_get_last_error_code \
     -Wl,--export=tl_clear_error \
     -Wl,--export=tl_api_version \
+    -Wl,--export=tl_write_protocol \
     -Wl,--export=tl_has_capability \
     -Wl,--export=tl_detect_format \
     -Wl,--export=tl_format_name \
@@ -407,6 +410,7 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_get_last_error_code",
     "tl_clear_error",
     "tl_api_version",
+    "tl_write_protocol",
     "tl_has_capability",
     "tl_detect_format",
     "tl_format_name",

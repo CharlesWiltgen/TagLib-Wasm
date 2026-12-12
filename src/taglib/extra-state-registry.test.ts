@@ -22,6 +22,9 @@ const CONTROL_KEYS = new Set([
   // never part of handle state, so a reconstruct must not carry them.
   "_id3v2Version",
   "_id3v1Mode",
+  // The WASI write-intent delta (write-intent Task 8): built at save time from
+  // the handle's written values, so there is no reconstruct state to carry.
+  "_delta",
 ]);
 
 it("extra-state registry covers every passthrough data field", () => {

@@ -27,6 +27,12 @@ export interface WasiModule {
   // Core metadata functions
   tl_version(): string;
   tl_api_version(): number;
+  /**
+   * The write protocol the binary implements (1 = the write-intent delta).
+   * The loader refuses a binary without this export: a save would otherwise
+   * send `_delta` to a build that skips it and silently write nothing.
+   */
+  tl_write_protocol(): number;
 
   // Memory management
   malloc(size: number): number;

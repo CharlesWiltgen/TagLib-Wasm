@@ -612,7 +612,11 @@ FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
     FlacNoXiphState state;
     if(!file)
         return state;
+    // An existing on-disk Xiph block means no duplicate pass, so the
+    // reconciliation is inert and the property-map walk is pure cost.
     state.hadXiph = file->hasXiphComment();
+    if(state.hadXiph)
+        return state;
     state.pre_save_basics =
         basic_read_projection(mutable_file(file));
     state.intended_basics = state.pre_save_basics;
