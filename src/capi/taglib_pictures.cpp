@@ -219,7 +219,8 @@ static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
                            const ParsedPicture& parsed) {
     TagLib::VariantMap picture;
     picture["data"] = parsed.data;
-    picture["mimeType"] = parsed.mimeType;
+    picture["mimeType"] =
+        taglib_wasm::normalize_picture_mime(parsed.mimeType);
     picture["pictureType"] = TagLib::String(
         picture_type_to_string(parsed.type), TagLib::String::UTF8);
     picture["description"] = parsed.description;

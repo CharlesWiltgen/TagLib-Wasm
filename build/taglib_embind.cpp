@@ -1503,6 +1503,8 @@ public:
 
     // Set pictures in the audio file (replace all existing). TagLib's generic
     // setter removes the format's existing pictures and writes the new list.
+    // The public surface rejects formats with no picture-capable tag before
+    // this call (UnsupportedFormatError), so the boundary does not report it.
     void setPictures(const val& pictures) {
         if (!fileRef || !fileRef->file() || !pictures.isArray()) return;
 
@@ -1513,8 +1515,9 @@ public:
             val picture = pictures[i];
             TagLib::VariantMap entry;
             entry["data"] = uint8ArrayToByteVector(picture["data"]);
-            entry["mimeType"] = TagLib::String(
-                picture["mimeType"].as<std::string>(), TagLib::String::UTF8);
+            entry["mimeType"] = taglib_wasm::normalize_picture_mime(
+                TagLib::String(picture["mimeType"].as<std::string>(),
+                               TagLib::String::UTF8));
             entry["description"] = TagLib::String(
                 picture["description"].as<std::string>(), TagLib::String::UTF8);
             entry["pictureType"] = TagLib::Utils::pictureTypeToString(
@@ -1528,18 +1531,19 @@ public:
     // Add a single picture to the audio file
     void addPicture(const val& picture) {
         if (!fileRef || !fileRef->file()) return;
-        
+
         // Get existing pictures
         val existingPictures = getPictures();
-        
+
         // Add the new picture
         existingPictures.call<void>("push", picture);
-        
+
         // Set all pictures
         setPictures(existingPictures);
     }
-    
-    // Remove all pictures from the audio file
+
+    // Remove all pictures from the audio file. An empty list has nothing to
+    // store, so the public surface permits it on every format.
     void removePictures() {
         val emptyArray = val::array();
         setPictures(emptyArray);

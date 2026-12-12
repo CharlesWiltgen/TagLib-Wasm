@@ -30,7 +30,31 @@
 #include <tvariant.h>
 #include <wavpackfile.h>
 
+#include <algorithm>
+#include <cctype>
+#include <string>
+
 namespace taglib_wasm {
+
+/** Canonical MIME spelling for a picture write.
+ *
+ * MIME types are case-insensitive, so the value is trimmed and lower-cased;
+ * `image/jpg` is folded to the canonical `image/jpeg`. MP4 stores four exact
+ * strings as an enum (`image/jpeg`, png, gif, bmp) and maps everything else to
+ * `Unknown`, which reads back as `"image/"`; the alias fold is what keeps the
+ * common spelling representable. Matroska replaces a MIME that does not start
+ * with lower-case `image/` by one guessed from the bytes, so lower-casing also
+ * preserves an upper-case `IMAGE/PNG` there.
+ */
+inline TagLib::String normalize_picture_mime(const TagLib::String& mime) {
+    std::string lower = mime.stripWhiteSpace().to8Bit(true);
+    std::transform(
+        lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+    if (lower == "image/jpg") return "image/jpeg";
+    return TagLib::String(lower, TagLib::String::UTF8);
+}
 
 /** Create the modern tag a picture can live in, for the tag-union formats.
  * The tag union's accessor inserts the new tag into the union, so a following
@@ -55,6 +79,13 @@ inline void ensure_picture_tag(TagLib::File* file) {
 }
 
 /** Replace all pictures on \a file. An empty list clears them.
+ *
+ * An empty list always succeeds: there is nothing to store, so a format with no
+ * picture-capable tag has no work to fail. A non-empty list returns false when
+ * no tag accepted it. The public surface rejects those formats with
+ * `UnsupportedFormatError` before either backend calls this, so the return is a
+ * backstop rather than the user-facing contract.
+ *
  * \returns whether the write found a tag that can store pictures. */
 inline bool set_pictures(
     TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
@@ -68,7 +99,12 @@ inline bool set_pictures(
         return file->setComplexProperties("PICTURE", pictures);
     }
 
-    if (!pictures.isEmpty()) ensure_picture_tag(file);
+    if (pictures.isEmpty()) {
+        file->setComplexProperties("PICTURE", pictures);
+        return true;
+    }
+
+    ensure_picture_tag(file);
     return file->setComplexProperties("PICTURE", pictures);
 }
 

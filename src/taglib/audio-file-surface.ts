@@ -31,7 +31,7 @@ import {
   assertMp3,
   toPublicFrame,
 } from "./id3v2-frames.ts";
-import { UnsupportedFormatError } from "../errors.ts";
+import { SUPPORTED_FORMATS, UnsupportedFormatError } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
 
@@ -59,6 +59,30 @@ function inferEndTimeMs(
   return next ? next.startTimeMs : trackEndMs;
 }
 
+/**
+ * Formats with no picture-capable tag. The public surface rejects a non-empty
+ * write before either backend sees it, so Emscripten and WASI throw at the same
+ * call and WASI cannot stage a picture list that every later save replays.
+ */
+const PICTURE_UNSUPPORTED_FORMATS: Readonly<Record<string, true>> = {
+  MOD: true,
+  S3M: true,
+  IT: true,
+  XM: true,
+  SHN: true,
+};
+const PICTURE_FORMATS = SUPPORTED_FORMATS.filter(
+  (format) => !Object.hasOwn(PICTURE_UNSUPPORTED_FORMATS, format),
+);
+
+function assertPicturesSupported(format: string): void {
+  if (!Object.hasOwn(PICTURE_UNSUPPORTED_FORMATS, format)) return;
+  throw new UnsupportedFormatError(format, PICTURE_FORMATS, {
+    operation: "pictures",
+    reason: "The format has no picture-capable tag.",
+  });
+}
+
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
   getPictures(): Picture[] {
@@ -74,6 +98,8 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setPictures(pictures: Picture[]): void {
+    // An empty list is a clear, not a storage request: every format accepts it.
+    if (pictures.length > 0) assertPicturesSupported(this.getFormat());
     this.handle.setPictures(
       pictures.map((pic) => ({
         mimeType: pic.mimeType,
@@ -85,6 +111,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   addPicture(picture: Picture): void {
+    assertPicturesSupported(this.getFormat());
     this.handle.addPicture({
       mimeType: picture.mimeType,
       data: picture.data,

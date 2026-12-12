@@ -23,6 +23,7 @@ export async function readPictures(file: AudioFileInput): Promise<Picture[]> {
  * @param pictures - Complete set of pictures to embed; replaces any existing pictures
  * @returns Modified audio file contents with the updated picture set
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
+ * @throws {UnsupportedFormatError} If a non-empty picture set is written to a format with no picture-capable tag (MOD, S3M, XM, IT, SHN)
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
  * @throws {FileOperationError} If saving the modified picture data fails
  */
@@ -45,6 +46,7 @@ export async function applyPictures(
  * @param picture - Picture to append to the file
  * @returns Modified audio file contents with the new picture added
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
+ * @throws {UnsupportedFormatError} If the format has no picture-capable tag (MOD, S3M, XM, IT, SHN)
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
  * @throws {FileOperationError} If saving the modified picture data fails
  */
@@ -102,6 +104,7 @@ export async function readCoverArt(
  * @param mimeType - MIME type of the image (e.g., `"image/jpeg"`, `"image/png"`)
  * @returns Modified audio file contents with the new cover art
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
+ * @throws {UnsupportedFormatError} If the format has no picture-capable tag (MOD, S3M, XM, IT, SHN)
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
  * @throws {FileOperationError} If saving the modified picture data fails
  */
@@ -140,6 +143,7 @@ export function findPictureByType(
  * @param newPicture - Replacement picture; its `type` determines which existing pictures are removed
  * @returns Modified audio file contents with the updated picture
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
+ * @throws {UnsupportedFormatError} If the format has no picture-capable tag (MOD, S3M, XM, IT, SHN)
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
  * @throws {FileOperationError} If saving the modified picture data fails
  */

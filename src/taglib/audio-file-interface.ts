@@ -160,16 +160,43 @@ export interface AudioFile {
   /** Check if the file was loaded successfully and is valid. */
   isValid(): boolean;
 
-  /** Get all pictures/cover art from the audio file. */
+  /**
+   * Get all pictures/cover art from the audio file.
+   *
+   * Before `save()` this reports the backend's view, not the on-disk state:
+   * WASI returns the staged list and Emscripten returns TagLib's normalized
+   * view. Only values read after reopening the saved bytes are contractual.
+   * Storage normalizes per format: APEv2 has no MIME field (reads back
+   * `application/octet-stream`) and keeps at most a front and a back picture;
+   * Matroska attachments have no picture type (reads back `Other`); MP4 `covr`
+   * carries no type or description (reads back `FrontCover`, no description)
+   * and supports only JPEG, PNG, GIF and BMP MIME types.
+   */
   getPictures(): Picture[];
 
-  /** Set pictures/cover art in the audio file (replaces all existing). */
+  /**
+   * Set pictures/cover art in the audio file (replaces all existing).
+   *
+   * An empty list clears them and always succeeds. A non-empty list throws
+   * {@link UnsupportedFormatError} on a format with no picture-capable tag
+   * (MOD, S3M, XM, IT and SHN) before either backend sees the write.
+   */
   setPictures(pictures: Picture[]): void;
 
-  /** Add a single picture to the audio file. */
+  /**
+   * Add a single picture to the audio file.
+   *
+   * Formats with list storage keep every picture. APEv2 (APE, WavPack, MPC)
+   * has one front and one back slot: a FrontCover wins the front slot,
+   * otherwise the first non-back picture is kept, and extras are discarded;
+   * back covers are first-wins. Adding a FrontCover therefore replaces the
+   * front slot, while a BackCover or other type fills its slot only when empty
+   * and is discarded when occupied. Throws {@link UnsupportedFormatError} on
+   * formats with no picture storage (see `setPictures()`).
+   */
   addPicture(picture: Picture): void;
 
-  /** Remove all pictures from the audio file. */
+  /** Remove all pictures from the audio file. A no-op success on every format. */
   removePictures(): void;
 
   /**
