@@ -203,7 +203,13 @@ function mergeProperties(
   for (const [key, values] of Object.entries(update)) {
     const atomKey = isMP4 ? mp4AtomReadKey(fieldOf(key)) : undefined;
     const target = atomKey !== undefined && atomKey in current ? atomKey : key;
+    // A clear must be sent as [], not by dropping the key: setProperties()
+    // writes only the format's own tags, so absence left APEv2 (MPEG) and
+    // embedded ID3 (FLAC) holding the old value and the read fallback showed
+    // it again (taglib-addh). C++ applies a present-but-empty list to every
+    // tag in the union.
     if (values.length > 0 || key === "ITUNESADVISORY") next[target] = values;
+    else next[target] = [];
   }
   raw.setProperties(next);
 }

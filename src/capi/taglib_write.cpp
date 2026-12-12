@@ -23,6 +23,7 @@
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_read_fallbacks.h"
+#include "taglib_write_mirrors.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
@@ -355,80 +356,19 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
 
     // TagLib ignores untranslated keys for ASF (asftag.cpp:394); write them
     // as real attributes so nothing is silently dropped (taglib-984r).
-    const TagLib::PropertyMap ignored = file->setProperties(effective);
+    // Explicit clears stay OUT of this write: absence is TagLib's removal
+    // idiom, while the mirrors below read the [] entries and clear every tag
+    // in the union (taglib-addh).
+    const TagLib::PropertyMap ignored =
+        file->setProperties(taglib_wasm::without_empty_values(effective));
     taglib_wasm::apply_asf_properties(file, effective, ignored);
 
-    TagLib::Tag* tag = file->tag();
-    if (!tag) return;
-
-    // setProperties() keeps a frame whose projection matches the incoming map
-    // (id3v2tag.cpp:450-453), so an unchanged empty value survives it. These
-    // typed mirrors would then destroy it anyway — setGenre("") is defined as
-    // removeFrames("TCON") — deleting a frame on a save that changed nothing
-    // (taglib-yc1x). An empty value equal to what the file already held is a
-    // round-trip echo, not an instruction, so the mirror is skipped.
-    //
-    // Note this needs no knowledge of caller intent: it compares against the
-    // FILE, which is why it can live here and could not live in
-    // normalizeTagInput, where the earlier attempt put it.
-    // Why sampling AFTER setProperties is safe here (reviewed 2026-08-10):
-    // a clear (incoming [""] over a stored non-empty value) deletes the old
-    // frame and does NOT materialize an empty replacement on this TagLib
-    // build — ID3v2 renders drop empty text frames, so the post-write read
-    // sees the frame absent and the echo check correctly returns false
-    // (measured: setProperties({genre:[""]}) removes TCON outright). The
-    // only case the echo check must skip is a frame that already WAS empty
-    // pre-write, which setProperties leaves untouched — identical before
-    // and after the call. Lazy sampling is therefore behavior-neutral while
-    // keeping the k3vw win for the common save.
-    struct PriorCache {
-        bool built = false;
-        TagLib::PropertyMap map;
-    };
-    PriorCache prior;
-    auto echoesPriorEmpty = [&prior, file](const char* key,
-                                           const TagLib::String& incoming) {
-        if (!incoming.isEmpty()) return false;
-        if (!prior.built) {
-            // Merged exactly as the read path builds the snapshot
-            // (taglib_read.cpp encode_file_to_msgpack) — otherwise an ID3v1-only value would look
-            // changed here when the caller never touched it.
-            prior.map = file->properties();
-            // Same order as the read path (taglib_read.cpp): union fallbacks
-            // first, then the ID3v1-only fill.
-            taglib_wasm::merge_secondary_tag_fallbacks(file, prior.map);
-            taglib_wasm::merge_id3v1_only_properties(file, prior.map);
-            prior.built = true;
-        }
-        auto p = prior.map.find(key);
-        return p != prior.map.end() && p->second.size() == 1 &&
-               p->second.front().isEmpty();
-    };
-
-    // Table-driven mirrors (taglib-hahs): each block used to repeat its key
-    // literal twice — a wrong key in one call compiled, passed every test,
-    // and silently reinstated the data-loss bug for one field. One table,
-    // iterated once, has no second spelling to drift.
-    struct Mirror {
-        const char* key;
-        void (TagLib::Tag::*setter)(const TagLib::String&);
-    };
-    static constexpr std::array<Mirror, 5> MIRRORS = {{
-        {"TITLE", &TagLib::Tag::setTitle},
-        {"ARTIST", &TagLib::Tag::setArtist},
-        {"ALBUM", &TagLib::Tag::setAlbum},
-        {"COMMENT", &TagLib::Tag::setComment},
-        {"GENRE", &TagLib::Tag::setGenre},
-    }};
-    const bool xiphComment = taglib_wasm::has_xiph_comment(file);
-    for (const auto& m : MIRRORS) {
-        if (xiphComment && m.setter == &TagLib::Tag::setComment) continue;
-        auto it = propMap.find(m.key);
-        if (it != propMap.end() && it->second.size() == 1 &&
-            !echoesPriorEmpty(m.key, it->second.front())) {
-            (tag->*m.setter)(it->second.front());
-        }
-    }
+    // The five basic fields go to EVERY tag in the union, and an explicit
+    // clear (an empty list) reaches them all. file->setProperties writes only
+    // the tags the format owns (mpegfile.cpp:187-194, flacfile.cpp:158-160),
+    // so without this the read fallback resurfaces a value the caller cleared
+    // (taglib-addh). The echo and ordering rules live in the header.
+    taglib_wasm::apply_basic_tag_mirrors(file, effective);
 
     // LAST, and the ordering is load-bearing. ID3v2::Tag::setComment prefers a
     // bare frame and FALLS BACK to comments.front()->setText() when there is
@@ -439,10 +379,11 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // write to, and only then is it taken away again.
     taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
     taglib_wasm::apply_id3v1_genre_guard(file, genreGuard, effective);
-    // NOTE: DATE is intentionally NOT mirrored to tag->setYear() here.
-    // file->setProperties() above already wrote the full DATE string; calling
-    // setYear(front().toInt()) would truncate "1975-10-31" back to 1975 and
-    // overwrite it (taglib-bk7 / GitHub #23).
+    // NOTE: DATE is never mirrored on WRITE here. file->setProperties() above
+    // already wrote the full DATE string; calling setYear(front().toInt())
+    // would truncate "1975-10-31" back to 1975 and overwrite it (taglib-bk7 /
+    // GitHub #23). Only an explicit CLEAR is union-wide (setYear(0)), inside
+    // apply_basic_tag_mirrors.
     //
     // TRACKNUMBER is omitted for exactly the same reason (taglib-qpl):
     // setTrack(front().toInt()) would rewrite a "3/12" or "03" that
