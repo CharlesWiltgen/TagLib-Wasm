@@ -585,37 +585,55 @@ void testFlacNoXiphReconciliation()
   }
 }
 
-// write-intent review #8: a basic-field delta on ASF must mutate exactly that
-// field. The old replace-style path erased every translated attribute and
-// recreated it without its language/stream ownership.
+// write-intent review #8 (second review round): a basic-field delta on ASF
+// must mutate exactly that field through the PRODUCTION dispatcher. The old
+// guard used WM/ArtistName, which is not in the pinned translation table, so a
+// replace-style regression could not have failed it. WM/AlbumTitle IS
+// translated (to ALBUM): the replace path erases it and recreates it without
+// its language/stream ownership.
 void testAsfBasicDeltaKeepsAttributeQualifiers()
 {
-  TagLib::ASF::Tag tag;
-  TagLib::ASF::AttributeList artists;
-  TagLib::ASF::Attribute artist(TagLib::String("Alice"));
-  artist.setLanguage(5);
-  artist.setStream(3);
-  artists.append(artist);
-  tag.setAttribute("WM/ArtistName", artists);
-  tag.setAlbum("Old Album");
-
-  const Delta delta = deltaOf({writeEntry("TITLE", {"New Title"})});
-  check(taglib_wasm::apply_asf_basic_delta(tag, delta.entries.front()),
-        "ASF helper owns TITLE");
-  check(tag.title() == "New Title", "ASF title is written");
-
-  const TagLib::ASF::AttributeList preserved =
-    tag.attribute("WM/ArtistName");
-  check(preserved.size() == 1, "the unrelated artist attribute survives");
-  if(!preserved.isEmpty()) {
-    check(preserved.front().toString() == "Alice",
-          "the unrelated artist value survives");
-    check(preserved.front().language() == 5,
-          "the unrelated artist language survives");
-    check(preserved.front().stream() == 3,
-          "the unrelated artist stream survives");
+  // Build a real ASF file carrying a qualified, translated album attribute.
+  TagLib::ByteVectorStream built(asfAudio());
+  {
+    TagLib::ASF::File file(&built, false);
+    TagLib::ASF::AttributeList albums;
+    TagLib::ASF::Attribute album(TagLib::String("Old Album"));
+    album.setLanguage(5);
+    album.setStream(3);
+    albums.append(album);
+    file.tag()->setAttribute("WM/AlbumTitle", albums);
+    file.tag()->setTitle("Original");
+    file.save();
   }
-  check(tag.album() == "Old Album", "the unrelated album survives");
+
+  TagLib::ByteVectorStream stream(*built.data());
+  {
+    TagLib::ASF::File file(&stream, false);
+    const Delta delta = deltaOf({writeEntry("TITLE", {"New Title"})});
+    const ApplyResult result =
+      taglib_wasm::apply_single_tag_delta(&file, delta);
+    check(result.error.kind == DeltaError::None, "the ASF delta is clean");
+    check(result.applied.any, "the ASF delta applied");
+    check(file.tag()->title() == "New Title", "ASF title is written");
+    check(file.save(), "the ASF save succeeds");
+  }
+
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::ASF::File file(&reparsed, false);
+  check(file.tag()->title() == "New Title", "the title survives the save");
+  const TagLib::ASF::AttributeList preserved =
+    file.tag()->attribute("WM/AlbumTitle");
+  check(preserved.size() == 1,
+        "the translated unrelated attribute survives");
+  if(!preserved.isEmpty()) {
+    check(preserved.front().toString() == "Old Album",
+          "the unrelated album value survives");
+    check(preserved.front().language() == 5,
+          "the unrelated album language survives");
+    check(preserved.front().stream() == 3,
+          "the unrelated album stream survives");
+  }
 }
 
 // write-intent review #8 (Matroska): the unrelated global ARTIST keeps its

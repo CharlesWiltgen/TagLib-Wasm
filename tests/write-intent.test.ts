@@ -383,6 +383,72 @@ function dsdiffWithDiin(title: string, artist: string): Uint8Array {
   return out;
 }
 
+/** A DSDIFF child chunk's payload (DITI/DIAR), or undefined when absent. */
+function dsdiffChunk(bytes: Uint8Array, id: string): Uint8Array | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let at = 0; at + 12 <= bytes.length; at++) {
+    if (decLatin1.decode(bytes.subarray(at, at + 4)) !== id) continue;
+    const size = Number(view.getBigUint64(at + 4));
+    if (at + 12 + size > bytes.length) continue;
+    return bytes.slice(at + 12, at + 12 + size);
+  }
+  return undefined;
+}
+
+/** The shipped FLAC with its Vorbis comment replaced by `fields`. */
+async function flacWithCommentFields(
+  fields: readonly (readonly [string, string])[],
+): Promise<Uint8Array> {
+  const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+  const vendor = enc.encode("taglib-wasm-test");
+  const parts: Uint8Array[] = [
+    le32(vendor.length),
+    vendor,
+    le32(fields.length),
+  ];
+  for (const [key, value] of fields) {
+    const entry = enc.encode(`${key}=${value}`);
+    parts.push(le32(entry.length), entry);
+  }
+  const comment = cat(...parts);
+  const block = cat(
+    new Uint8Array([
+      4,
+      (comment.length >> 16) & 0xff,
+      (comment.length >> 8) & 0xff,
+      comment.length & 0xff,
+    ]),
+    comment,
+  );
+  const blocks: Uint8Array[] = [];
+  let at = 4;
+  for (;;) {
+    const header = flac[at];
+    const length = (flac[at + 1] << 16) | (flac[at + 2] << 8) | flac[at + 3];
+    if ((header & 0x7f) === 4) blocks.push(block);
+    else blocks.push(flac.slice(at, at + 4 + length));
+    at += 4 + length;
+    if (header & 0x80) break;
+  }
+  blocks.forEach((entry, index) => {
+    entry[0] = (entry[0] & 0x7f) | (index === blocks.length - 1 ? 0x80 : 0);
+  });
+  return cat(flac.subarray(0, 4), ...blocks, flac.subarray(at));
+}
+
+/**
+ * The tagless TagLib WavPack fixture plus a trailing ID3v1 block. With only
+ * ID3v1 on disk, WavPack::read() leaves the APE tag NULL (it creates one only
+ * when no ID3v1 exists), which is the absent-owner shape the key preflight
+ * must handle. `kiss-snippet.wv` carries an APE tag and would not exercise it.
+ */
+async function wavpackWithId3v1Only(): Promise<Uint8Array> {
+  const wv = new Uint8Array(
+    await readFile(resolve("lib/taglib/tests/data/click.wv")),
+  );
+  return cat(wv, id3v1Tag({ title: "V1Title", artist: "V1Artist", track: 9 }));
+}
+
 // --- physical assertions ----------------------------------------------------
 
 function textOf(body: Uint8Array): string {
@@ -2186,11 +2252,12 @@ describe("review regressions", () => {
   }
 
   // #5 (first half): a rejected delta must not partially mutate the handles.
+  // The fixture is a REAL null-owner shape: WavPack with only ID3v1 on disk
+  // keeps APETag() null (click.wv has no ID3v1, so read() fabricated an APE
+  // tag and the old guard could not exercise the absent-owner path).
   // WASI applies at save, so its failure point is the save itself.
   it(`a delta rejected by preflight mutates nothing [wasi]`, async () => {
-    const wv = new Uint8Array(
-      await readFile(resolve("lib/taglib/tests/data/click.wv")),
-    );
+    const wv = await wavpackWithId3v1Only();
     const file = await taglibs.wasi.open(wv.slice());
     try {
       file.setProperties({ title: ["Changed"], X: ["invalid"] });
@@ -2202,6 +2269,39 @@ describe("review regressions", () => {
     const reopened = await taglibs.wasi.open(wv.slice());
     try {
       expect(reopened.properties().title).not.toStrictEqual(["Changed"]);
+      expect(reopened.getProperty("X")).toBeUndefined();
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  // #5 (first half, Embind): native application is immediate, so inspect the
+  // LIVE state right after the rejection on the same null-owner fixture.
+  it("[emscripten] a rejected delta leaves the null-owner WavPack untouched", async () => {
+    const wv = await wavpackWithId3v1Only();
+    const file = await taglibs.emscripten.open(wv.slice());
+    let saved: Uint8Array;
+    try {
+      expect(() =>
+        file.setProperties({ title: ["Changed"], X: ["invalid"] }),
+      ).toThrow();
+      expect(
+        file.properties().title,
+        "the ID3v1 title is still the live value",
+      ).toStrictEqual(["V1Title"]);
+      expect(
+        file.getProperty("X"),
+        "no rejected key was written",
+      ).toBeUndefined();
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer().slice();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglibs.emscripten.open(saved);
+    try {
+      expect(reopened.properties().title).toStrictEqual(["V1Title"]);
+      expect(reopened.getProperty("X")).toBeUndefined();
     } finally {
       reopened.dispose();
     }
@@ -2399,5 +2499,473 @@ describe("review regressions: Simple API on an APE-primary format", () => {
         reopened.dispose();
       }
     }
+  });
+});
+
+/**
+ * Second adversarial-review round (2026-12-12). These cases cover the
+ * remaining write-path findings: total-only intent through every entry point,
+ * the shared numeric-pair component reducer, final raw replay at the Embind
+ * save boundary, grouped-frame preflight with pending raw edits, and DIIN
+ * representability. Every case is RED against the reviewed tip's binaries
+ * unless labelled a baseline.
+ */
+describe("second review round: total-only writes and pair components", () => {
+  for (const backend of BACKENDS) {
+    // #2 (open): a denominator-only intent must survive every entry point and
+    // reach the native planner, which pairs each owning tag's OWN number. The
+    // old imperative path synthesized the merged read's numerator first, so
+    // APE's 7 and ID3v1's 9 became 3.
+    it(`[${backend}] setProperty(totalTracks) preserves each owner's numerator`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TRCK", "3/12")],
+        ape: [apeText("TRACK", "7")],
+        id3v1: { title: "V1Title", track: 9 },
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperty("totalTracks", "15");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+        expect(textFrameValue(file.getId3v2Frames(), "TRCK")).toStrictEqual(
+          "3/15",
+        );
+      } finally {
+        file.dispose();
+      }
+      expect(
+        containsBytes(saved, apeText("TRACK", "7/15")),
+        "the APE pair keeps its own numerator",
+      ).toBe(true);
+      expect(
+        id3v1TrackAtEnd(saved),
+        "the ID3v1 track is untouched",
+      ).toStrictEqual(9);
+    });
+
+    // #2 (second half): consuming a total must remove the obsolete literal
+    // spelling, or the read projection prefers the stale TXXX and reports 12.
+    it(`[${backend}] a total-only write removes a stale literal total`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TRCK", "3/12"), txxxFrame("TRACKTOTAL", "12")],
+        }),
+      );
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ totalTracks: ["15"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames("TXXX"),
+          "the stale TXXX:TRACKTOTAL is gone",
+        ).toStrictEqual([]);
+        expect(textFrameValue(reopened.getId3v2Frames(), "TRCK")).toStrictEqual(
+          "3/15",
+        );
+        // Only the pair carries the total now; the typed derivation runs a
+        // layer up (readTags/tag()), while properties() is the raw map.
+        expect(reopened.properties().totalTracks).toBeUndefined();
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // #2 (third half): an owner with several TRACKNUMBER values cannot name
+    // "its own numerator"; guessing collapsed all but the first.
+    it(`[${backend}] an ambiguous multi-number total edit is rejected before mutation`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TRCK", "1/12"), textFrame("TRCK", "2/11")],
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      let bytes: Uint8Array;
+      try {
+        let threw = false;
+        try {
+          file.setProperties({ totalTracks: ["15"] });
+        } catch {
+          threw = true;
+        }
+        const saved = file.save();
+        if (backend === "emscripten") {
+          expect(threw, "the ambiguous delta is rejected at the write").toBe(
+            true,
+          );
+          expect(saved).toStrictEqual(true);
+          bytes = file.getFileBuffer().slice();
+        } else {
+          expect(saved, "the ambiguous delta fails the save").toBe(false);
+          bytes = seed.slice();
+        }
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(bytes);
+      try {
+        expect(
+          reopened.getId3v2Frames("TRCK").map((entry) => textOf(entry.data)),
+          "both numbers survive untouched",
+        ).toStrictEqual(["1/12", "2/11"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // #3 (open): DISCNUMBER is not a basic field, so a disc total must reach
+    // the primary property-map owner only — never a secondary APE DISC.
+    it(`[${backend}] a disc total leaves a secondary APE disc alone`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TPOS", "1/2")],
+        ape: [apeText("DISC", "7/8")],
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ totalDiscs: ["3"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+        expect(textFrameValue(file.getId3v2Frames(), "TPOS")).toStrictEqual(
+          "1/3",
+        );
+      } finally {
+        file.dispose();
+      }
+      expect(
+        containsBytes(saved, apeText("DISC", "7/8")),
+        "the APE disc pair is byte-identical",
+      ).toBe(true);
+      expect(
+        containsBytes(saved, apeText("DISC", "7/3")),
+        "the APE denominator was not rewritten",
+      ).toBe(false);
+    });
+
+    // #14 (open): the whole logical operation decides the pair, never the
+    // object's key order. An explicit numerator clear plus a supplied total is
+    // the 0/<total> sentinel in either order.
+    it(`[${backend}] a cleared number plus a total writes 0/12 in either order`, async () => {
+      const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/12")] });
+      const updates: Record<string, string[]>[] = [
+        { totalTracks: ["12"], trackNumber: [] },
+        { trackNumber: [], totalTracks: ["12"] },
+      ];
+      for (const update of updates) {
+        const file = await taglibs[backend].open(seed.slice());
+        try {
+          file.setProperties(update);
+          expect(file.save()).toStrictEqual(true);
+          expect(
+            file.properties().trackNumber,
+            `order: ${Object.keys(update).join(",")}`,
+          ).toStrictEqual(["0/12"]);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
+    // #14 (FLAC disc): DISCTOTAL is an independent Xiph field, so clearing the
+    // number must clear it too — on BOTH adapters.
+    it(`[${backend}] clearing a FLAC disc number clears the sibling total`, async () => {
+      const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const seeded = await taglibs[backend].open(flac.slice());
+      let seedBytes: Uint8Array;
+      try {
+        seeded.setProperties({ discNumber: ["1"], totalDiscs: ["3"] });
+        expect(seeded.save()).toStrictEqual(true);
+        seedBytes = seeded.getFileBuffer().slice();
+      } finally {
+        seeded.dispose();
+      }
+      const file = await taglibs[backend].open(seedBytes.slice());
+      try {
+        file.setProperty("discNumber", "");
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().discNumber).toBeUndefined();
+        expect(file.properties().totalDiscs).toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // #14 (successive writes): the later total replaces the denominator the
+    // earlier raw pair stated.
+    it(`[${backend}] a later total replaces an earlier raw pair's denominator`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TRCK", "3/12")] }),
+      );
+      try {
+        file.setProperties({ trackNumber: ["3/12"] });
+        file.setProperties({ totalTracks: ["15"] });
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().trackNumber).toStrictEqual(["3/15"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // #14 (reverse order): a later bare number keeps the total written
+    // earlier; the accumulator, not encounter order, decides the pair.
+    it(`[${backend}] a later bare number keeps a total written earlier`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TRCK", "3/12")] }),
+      );
+      try {
+        file.setProperties({ totalTracks: ["15"] });
+        file.setProperties({ trackNumber: ["3"] });
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().trackNumber).toStrictEqual(["3/15"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // #14 (alias expansion): a computed sibling clear must run AFTER the whole
+    // operation is known, so it reaches the spelling the file actually holds.
+    it(`[${backend}] a computed total clear removes the alias spelling`, async () => {
+      const seed = await flacWithCommentFields([
+        ["TRACKNUMBER", "1"],
+        ["TOTALTRACKS", "12"],
+      ]);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("trackNumber", "");
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().trackNumber).toBeUndefined();
+        expect(file.properties().totalTracks).toBeUndefined();
+        expect(file.getProperty("TOTALTRACKS")).toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // #11/#4 (open): raw removal is the operation's final word for its frame
+    // ID. The grouped-frame preflight must not validate the TIPL it replaces.
+    it(`[${backend}] a pending raw TIPL removal outranks an unsupported grouped frame`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [
+            tiplFrame([
+              ["PRODUCER", "Old"],
+              ["UNKNOWNROLE", "X"],
+            ]),
+          ],
+        }),
+      );
+      let saved: Uint8Array;
+      try {
+        file.removeId3v2Frames("TIPL");
+        file.setProperty("PRODUCER", "New");
+        expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames("TIPL"),
+          "the pending raw removal wins",
+        ).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // #11/#3 (open): raw precedence must not depend on which structured API
+    // runs last. A rating/picture write after a raw removal must not survive.
+    it(`[${backend}] a raw POPM removal outranks a later rating write`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TIT2", "Title")] }),
+      );
+      let saved: Uint8Array;
+      try {
+        file.removeId3v2Frames("POPM");
+        file.setRatings([{ rating: 0.8 }]);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.getId3v2Frames("POPM")).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] a raw APIC removal outranks a later picture write`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TIT2", "Title")] }),
+      );
+      let saved: Uint8Array;
+      try {
+        file.removeId3v2Frames("APIC");
+        file.addPicture({
+          mimeType: "image/png",
+          data: new Uint8Array([1, 2, 3]),
+          type: "FrontCover",
+          description: "cover",
+        });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.getId3v2Frames("APIC")).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // #9/#5 DIIN: the chunk declares a character count but serializes Latin-1
+    // through strlen, so a Unicode title would write a payload shorter than
+    // its declared length. The unrepresentable write is excluded from DIIN.
+    it(`[${backend}] a DIIN-unrepresentable title leaves the DIIN chunk intact`, async () => {
+      const seed = dsdiffWithDiin("Diin Title", "Diin Artist");
+      const originalDiti = dsdiffChunk(seed, "DITI");
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperty("title", "ĀB");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        dsdiffChunk(saved, "DITI"),
+        "the DIIN title is not rewritten with a truncated payload",
+      ).toStrictEqual(originalDiti);
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().title).toStrictEqual(["ĀB"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // #5 DIIN (multi-value policy): DIIN holds ONE string, so a list write is
+    // excluded from it exactly like the ID3v1 multi-value rule.
+    it(`[${backend}] a multi-value title is excluded from DIIN`, async () => {
+      const seed = dsdiffWithDiin("Diin Title", "Diin Artist");
+      const originalDiti = dsdiffChunk(seed, "DITI");
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ title: ["A", "B"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      expect(dsdiffChunk(saved, "DITI")).toStrictEqual(originalDiti);
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().title).toStrictEqual(["A", "B"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Baseline: a representable single value still reaches DIIN. Guards the
+    // exclusion above from becoming a blanket skip.
+    it(`[${backend}] a Latin-1 title still reaches DIIN`, async () => {
+      const seed = dsdiffWithDiin("Diin Title", "Diin Artist");
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperty("title", "Nouveau");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const expected = new Uint8Array(4 + 7);
+      new DataView(expected.buffer).setUint32(0, 7);
+      expected.set(enc.encode("Nouveau"), 4);
+      expect(
+        dsdiffChunk(saved, "DITI"),
+        "the representable title is written to DIIN",
+      ).toStrictEqual(expected);
+    });
+  }
+});
+
+/**
+ * The same denominator-only intent through the Simple API entry points. The
+ * standalone API writes in place, so the assertions are the saved bytes.
+ */
+describe("second review round: Simple API total-only writes", () => {
+  const tempDirs: string[] = [];
+
+  beforeAll(() => useSimpleBackend(false));
+
+  afterAll(async () => {
+    await Promise.all(
+      tempDirs.map((dir) => rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  const totalSeed = () =>
+    mp3With({
+      id3v2: [textFrame("TRCK", "3/12")],
+      ape: [apeText("TRACK", "7")],
+      id3v1: { title: "V1Title", track: 9 },
+    });
+
+  it("applyTagsToFile preserves each owner's numerator", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-review-total-"));
+    tempDirs.push(dir);
+    const path = join(dir, "seed.mp3");
+    await writeFile(path, await totalSeed());
+
+    await applyTagsToFile(path, { totalTracks: 15 });
+
+    const saved = new Uint8Array(await readFile(path));
+    expect(
+      containsBytes(saved, apeText("TRACK", "7/15")),
+      "the APE pair keeps its own numerator",
+    ).toBe(true);
+    expect(
+      id3v1TrackAtEnd(saved),
+      "the ID3v1 track is untouched",
+    ).toStrictEqual(9);
+    const reopened = await taglibs.wasi.open(saved);
+    try {
+      expect(textFrameValue(reopened.getId3v2Frames(), "TRCK")).toStrictEqual(
+        "3/15",
+      );
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  it("writeTagsBatch preserves each owner's numerator", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-review-total-"));
+    tempDirs.push(dir);
+    const path = join(dir, "seed.mp3");
+    await writeFile(path, await totalSeed());
+
+    await writeTagsBatch([{ path, tags: { totalTracks: 15 } }]);
+
+    const saved = new Uint8Array(await readFile(path));
+    expect(
+      containsBytes(saved, apeText("TRACK", "7/15")),
+      "the APE pair keeps its own numerator",
+    ).toBe(true);
+    expect(
+      id3v1TrackAtEnd(saved),
+      "the ID3v1 track is untouched",
+    ).toStrictEqual(9);
   });
 });
