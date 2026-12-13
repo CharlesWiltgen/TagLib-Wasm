@@ -83,7 +83,13 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       expectDefined(props.sampleRate);
     });
 
-    it("save() aborts without writing when the ID3v1 footer cannot be read", async () => {
+    // POSIX-only provocation: `chmod(0o200)` makes the path writable but not
+    // readable, which is how a fresh footer read is made to fail after the
+    // save. Windows ignores those bits, so the read succeeds and there is
+    // nothing to abort — the guard still runs on Linux and macOS.
+    it.skipIf(process.platform === "win32")(
+      "save() aborts without writing when the ID3v1 footer cannot be read",
+      async () => {
       // The v1.0 comment restore used to read the whole file after the save
       // and write it back with fopen("wb"): a failed read became an empty
       // write. Now the footer is captured with a bounded read BEFORE the
@@ -119,7 +125,8 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
         await chmod(tmpPath, 0o600).catch(() => undefined);
         await rm(tmpPath, { force: true });
       }
-    });
+      },
+    );
 
     it("save() writes in-place for path-opened files", async () => {
       const tmpPath = resolve(TEST_FILES_DIR, "../path-save-test.mp3");
