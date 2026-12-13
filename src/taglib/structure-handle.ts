@@ -41,15 +41,21 @@ import { bytesOf } from "./structure-state.ts";
 import {
   attachStructure,
   editPair,
+  effectiveTags,
   mp4AtomDelta,
+  mp4ChangedAtoms,
+  mp4RatingState,
   pairKindOf,
   primaryOwner,
   propertyTargets,
   refreshDerived,
+  removeMp4ItemStructure,
+  setMp4FreeformStructure,
+  setMp4ItemStructure,
+  setMp4RatingAtom,
   structureCommitted,
   structureDiff,
   structureTags,
-  syncMp4Item,
   writeScalar,
   writeToOwners,
   type OwnerDelta,
@@ -294,7 +300,22 @@ export class StructureFileHandle implements FileHandle {
   private savePayload(options?: SaveOptions): Record<string, unknown> {
     const tagData = this.data;
     const payload: Record<string, unknown> = {};
-    const owners = structureDiff(tagData);
+    // The MP4 pair components ride the exact atom edits; their staged `_tags`
+    // values exist only so a later bare numerator can inherit a staged total.
+    // Sending them through the property map would create freeform TRACKTOTAL
+    // atoms and duplicate the pair write.
+    const owners = structureDiff(tagData)
+      .map((delta) =>
+        delta.owner === "MP4"
+          ? {
+              ...delta,
+              entries: delta.entries.filter(
+                (entry) => !isMp4PairComponentKey(entry.key),
+              ),
+            }
+          : delta,
+      )
+      .filter((delta) => delta.entries.length > 0);
     if (owners.length > 0) payload._owners = owners;
     const base =
       typeof tagData[CHANNEL_BASE_KEY] === "string"
@@ -318,16 +339,24 @@ export class StructureFileHandle implements FileHandle {
     if (rawFrames !== undefined) payload.id3v2Frames = rawFrames;
     if (tagData._stripId3 !== undefined) payload._stripId3 = tagData._stripId3;
     const atoms = mp4AtomDelta(tagData);
-    if (atoms.length > 0) {
-      payload._mp4AtomEdits = atoms.map((edit) => [
-        edit.key,
-        edit.type,
-        edit.values,
-      ]);
+    const pending = Array.isArray(tagData._mp4AtomEdits)
+      ? (tagData._mp4AtomEdits as readonly unknown[])
+      : [];
+    if (atoms.length > 0 || pending.length > 0) {
+      payload._mp4AtomEdits = [
+        ...atoms.map((edit) => [edit.key, edit.type, edit.values]),
+        ...pending,
+      ];
     }
+    // A CLEARED key must not supply a creation name: the C++ restore would
+    // move an existing atom onto it, resurrecting the value the clear removed.
     const mp4Keys = owners
       .filter((owner) => owner.owner === "MP4")
-      .flatMap((owner) => owner.entries.map((entry) => entry.key));
+      .flatMap((owner) =>
+        owner.entries
+          .filter((entry) => entry.values.length > 0)
+          .map((entry) => entry.key),
+      );
     const names = mp4FreeformAtomNames(mp4Keys);
     if (names.length > 0) payload._mp4ItemNames = [...new Set(names)];
     if (options !== undefined)
@@ -343,8 +372,8 @@ export class StructureFileHandle implements FileHandle {
   getProperties(): Record<string, string[]> {
     this.check();
     const result = props.getProperties(this.tagData);
-    const ratings = this.channel<StructureChannelState["ratings"]>("ratings");
-    if (ratings !== undefined) {
+    const ratings = this.getRatings();
+    if (ratings.length > 0) {
       result.RATING = ratings.map((entry) => String(entry.rating));
     }
     return result;
@@ -369,9 +398,6 @@ export class StructureFileHandle implements FileHandle {
         wire,
         cleared ? null : [...values],
       );
-      if (pairKindOf(next) === "mp4") {
-        next = syncMp4Item(next, wire, values[0]);
-      }
     }
     for (const pair of pairs) {
       next = editPair(next, pairEdit(pair, "property"));
@@ -382,6 +408,10 @@ export class StructureFileHandle implements FileHandle {
   getProperty(key: string): string {
     this.check();
     const wire = toTagLibKey(fromTagLibKey(key));
+    if (pairKindOf(this.data) === "mp4") {
+      const tags = effectiveTags(this.data);
+      return tags[primaryOwner(this.data)]?.[wire]?.[0] ?? "";
+    }
     const values = props.getProperties(this.tagData)[wire];
     return values?.[0] ?? "";
   }
@@ -442,13 +472,7 @@ export class StructureFileHandle implements FileHandle {
       );
       return;
     }
-    if (value === "") {
-      this.removeMP4Item(key);
-      return;
-    }
-    const items = { ...this.items(), [key]: { value } };
-    const next = { ...this.data, _mp4Items: items };
-    this.refresh(refreshDerived(next));
+    this.refresh(setMp4ItemStructure(this.data, key, value));
   }
 
   removeMP4Item(key: string): void {
@@ -463,22 +487,7 @@ export class StructureFileHandle implements FileHandle {
       );
       return;
     }
-    if (key.startsWith("----:")) {
-      const freeform = this.freeform().filter(
-        (entry) => atomName(entry) !== key,
-      );
-      this.refresh({ ...this.data, _mp4Freeform: freeform });
-      return;
-    }
-    const items = { ...this.items() };
-    const removed = items[key];
-    delete items[key];
-    let next: Record<string, unknown> = { ...this.data, _mp4Items: items };
-    if (removed?.property !== undefined) {
-      const property = toTagLibKey(removed.property);
-      next = writeToOwners(next, propertyTargets(next), property, null);
-    }
-    this.refresh(next);
+    this.refresh(removeMp4ItemStructure(this.data, key));
   }
 
   hasMP4Item(key: string): boolean {
@@ -499,44 +508,39 @@ export class StructureFileHandle implements FileHandle {
 
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
     this.check();
-    this.refresh({
-      ...this.data,
-      _mp4Freeform: items.map((entry) => ({
-        mean: entry.mean,
-        name: entry.name,
-        type: entry.type,
-        value: new Uint8Array(entry.value),
-      })),
-    });
+    this.refresh(setMp4FreeformStructure(this.data, items));
   }
 
   getMp4AtomEdits(): MP4AtomEditWire[] {
-    return mp4AtomDelta(this.data).map((edit) => [
-      edit.key,
-      edit.type,
-      edit.values,
-    ]);
+    const pending = Array.isArray(this.data._mp4AtomEdits)
+      ? (this.data._mp4AtomEdits as readonly MP4AtomEditWire[])
+      : [];
+    return [
+      ...mp4AtomDelta(this.data).map((edit): MP4AtomEditWire => [
+        edit.key,
+        edit.type,
+        edit.values,
+      ]),
+      ...pending,
+    ];
   }
 
   setMp4AtomEdits(edits: readonly MP4AtomEditWire[]): void {
     this.check();
-    let next = this.data;
-    for (const [key, type, values] of edits) {
-      if (key.startsWith("----:")) continue;
-      const items = { ...this.items() };
-      if (values.length === 0) delete items[key];
-      else items[key] = { value: decodeText(values[0]) };
-      next = { ...next, _mp4Items: items };
-    }
-    this.refresh(refreshDerived(next));
+    // Pending raw edits are validated by the native preflight at save time
+    // (a malformed entry must fail the save, not throw here), so they are
+    // carried verbatim and superseded by the next structural save.
+    this.refresh({ ...this.data, _mp4AtomEdits: [...edits] });
   }
 
   getEditedFields(): EditedFieldValues {
     const out: Record<string, string[] | null> = {};
-    for (const [owner, values] of Object.entries(structureTags(this.data))) {
-      if (owner !== primaryOwner(this.data)) continue;
-      for (const [key, list] of Object.entries(values)) {
-        out[fromTagLibKey(key)] = [...list];
+    const primary = primaryOwner(this.data);
+    for (const delta of structureDiff(this.data)) {
+      if (delta.owner !== primary) continue;
+      for (const entry of delta.entries) {
+        out[fromTagLibKey(entry.key)] =
+          entry.values.length === 0 ? null : [...entry.values];
       }
     }
     return out;
@@ -551,6 +555,11 @@ export class StructureFileHandle implements FileHandle {
     this.check();
     let next = this.data;
     const { entries } = basicTagWriteEntries(data);
+    const written = Object.keys(entries);
+    const kind =
+      written.length === 1 && written[0] === "comment"
+        ? "comment"
+        : "typedSetter";
     for (const [field, values] of Object.entries(entries)) {
       const wire = toTagLibKey(field);
       next = writeScalar(
@@ -558,6 +567,7 @@ export class StructureFileHandle implements FileHandle {
         null,
         wire,
         values.length === 0 ? null : [...values],
+        kind,
       );
     }
     if (data.track !== undefined) {
@@ -718,6 +728,16 @@ export class StructureFileHandle implements FileHandle {
   }
 
   getRatings(): { rating: number; email: string; counter: number }[] {
+    if (pairKindOf(this.data) === "mp4") {
+      const exact = mp4RatingState(this.data);
+      if (exact.changed) {
+        const rating =
+          exact.value === undefined ? Number.NaN : Number(exact.value);
+        return Number.isFinite(rating)
+          ? [{ rating, email: "", counter: 0 }]
+          : [];
+      }
+    }
     const staged = this.channel<StructureChannelState["ratings"]>("ratings");
     if (staged !== undefined) {
       return staged.map((entry) => ({
@@ -732,6 +752,10 @@ export class StructureFileHandle implements FileHandle {
   setRatings(
     ratings: { rating: number; email?: string; counter?: number }[],
   ): void {
+    if (pairKindOf(this.data) === "mp4") {
+      this.refresh(setMp4RatingAtom(this.data, ratings[0]?.rating));
+      return;
+    }
     this.refresh({
       ...this.data,
       ratings: ratings.map((entry) => ({ ...entry })),
@@ -742,6 +766,14 @@ export class StructureFileHandle implements FileHandle {
     // A fresh read carries LYRICS as the owner's text property; setLyrics
     // stages the public RawLyrics shape so description/language survive until
     // the save. fields.getLyrics normalizes both.
+    if (
+      pairKindOf(this.data) === "mp4" &&
+      mp4ChangedAtoms(this.data).has("©lyr")
+    ) {
+      const text =
+        effectiveTags(this.data)[primaryOwner(this.data)]?.LYRICS?.[0] ?? "";
+      return text === "" ? [] : [{ text, description: "", language: "" }];
+    }
     return fields.getLyrics(this.tagData);
   }
 
@@ -869,6 +901,19 @@ export class StructureFileHandle implements FileHandle {
   private channel<T>(name: keyof StructureChannelState): T | undefined {
     return this.data[name] as T | undefined;
   }
+}
+
+/** Track/disc components a staged MP4 pair record may carry. */
+function isMp4PairComponentKey(key: string): boolean {
+  const wire = toTagLibKey(fromTagLibKey(key)).toUpperCase();
+  return (
+    wire === "TRACKNUMBER" ||
+    wire === "TRACKTOTAL" ||
+    wire === "TOTALTRACKS" ||
+    wire === "DISCNUMBER" ||
+    wire === "DISCTOTAL" ||
+    wire === "TOTALDISCS"
+  );
 }
 
 function pairEdit(pair: PairEntry, scope: "typed" | "property"): PairEdit {

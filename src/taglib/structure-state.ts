@@ -11,6 +11,7 @@
 
 import {
   fromTagLibKey,
+  mp4FreeformAtomNames,
   remapKeysFromTagLib,
   toTagLibKey,
 } from "../constants/properties.ts";
@@ -23,10 +24,20 @@ import { MetadataError } from "../errors.ts";
 import { parseLeadingInt } from "../utils/mirror-fields.ts";
 import type { RawMP4FreeformItem } from "../types/tags.ts";
 import {
+  asciiUpper,
+  atomDerivedField,
   atomFields,
+  atomPropertyKey,
   atomsForField,
+  freeformAtomForProperty,
+  MP4_ADVISORY_ATOM,
+  MP4_ADVISORY_FIELD,
   MP4_ATOM_PROPERTY,
+  MP4_FREEFORM_PREFIX,
+  MP4_RATING_ATOM,
+  renderAtomText,
   splitFreeformAtom,
+  writtenKeyForTypedAtom,
 } from "./mp4-atom-fields.ts";
 
 export interface OwnerDescriptor {
@@ -183,53 +194,111 @@ function isPairKey(key: string): boolean {
   );
 }
 
-/** The exact atom names currently holding a field (captured before a write). */
-export function ownedMp4Atoms(
-  tagData: Record<string, unknown>,
-  wireKey: string,
-): { items: string[]; freeform: RawMP4FreeformItem[] } {
-  if (tagData._pairValidation !== "mp4") return { items: [], freeform: [] };
-  const identity = fromTagLibKey(toTagLibKey(wireKey));
-  const items = Object.keys(
-    (tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>,
-  ).filter((atom) => atomFields(atom).includes(identity));
-  const freeform = (
-    (tagData._mp4Freeform ?? []) as RawMP4FreeformItem[]
-  ).filter((entry) => {
-    const atom = `----:${entry.mean}:${entry.name}`;
-    return atomFields(atom, entry.type).includes(identity);
-  });
-  return { items, freeform };
+/** A property write's effect on one field: its values, or a clear. */
+export type PropertyWriteKind = "propertyMap" | "typedSetter" | "comment";
+
+interface FreeformAtomGroup {
+  atom: string;
+  mean: string;
+  name: string;
+  type: number;
+  texts: string[];
 }
 
-/** The exact MP4 atoms a property write owns; the later write supersedes them. */
-function dropOwnedMp4Atoms(
-  tagData: Record<string, unknown>,
-  wireKey: string,
-): Record<string, unknown> {
-  if (tagData._pairValidation !== "mp4") return tagData;
-  const identity = fromTagLibKey(toTagLibKey(wireKey));
-  const owns = (atom: string, type?: number): boolean =>
-    atomFields(atom, type).includes(identity);
-  const items = {
-    ...((tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
-  };
-  let changed = false;
-  for (const atom of Object.keys(items)) {
-    if (!owns(atom)) continue;
-    delete items[atom];
-    changed = true;
+function freeformAtomKey(entry: RawMP4FreeformItem): string {
+  return `----:${entry.mean}:${entry.name}`;
+}
+
+function groupFreeform(
+  entries: readonly RawMP4FreeformItem[],
+): Map<string, RawMP4FreeformItem[]> {
+  const groups = new Map<string, RawMP4FreeformItem[]>();
+  for (const entry of entries) {
+    const key = freeformAtomKey(entry);
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [entry]);
+    else group.push(entry);
   }
-  const freeform = (tagData._mp4Freeform ?? []) as RawMP4FreeformItem[];
-  const kept = freeform.filter((entry) => {
-    const parts = splitFreeformAtom(`----:${entry.mean}:${entry.name}`);
-    if (parts === undefined) return true;
-    return !owns(`----:${entry.mean}:${entry.name}`, entry.type);
+  return groups;
+}
+
+function freeformAtomGroups(
+  entries: readonly RawMP4FreeformItem[],
+): Map<string, FreeformAtomGroup> {
+  const groups = new Map<string, FreeformAtomGroup>();
+  for (const [atom, items] of groupFreeform(entries)) {
+    const first = items[0];
+    if (first === undefined) continue;
+    groups.set(atom, {
+      atom,
+      mean: first.mean,
+      name: first.name,
+      type: first.type,
+      texts:
+        first.type === 1
+          ? items.map((item) => textDecoder.decode(item.value))
+          : [],
+    });
+  }
+  return groups;
+}
+
+function sameFreeformEntries(
+  a: readonly RawMP4FreeformItem[],
+  b: readonly RawMP4FreeformItem[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((item, index) => {
+    const other = b[index];
+    if (other === undefined || item.type !== other.type) return false;
+    const left = bytesOf(item.value);
+    const right = bytesOf(other.value);
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+      if (left[i] !== right[i]) return false;
+    }
+    return true;
   });
-  if (kept.length !== freeform.length) changed = true;
-  return changed
-    ? { ...tagData, _mp4Items: items, _mp4Freeform: kept }
-    : tagData;
+}
+
+function mp4Baseline(tagData: Record<string, unknown>): {
+  items: Record<string, RawMP4ItemEntry>;
+  freeform: RawMP4FreeformItem[];
+} {
+  const raw = tagData._mp4BaselineJson;
+  if (typeof raw !== "string") return { items: {}, freeform: [] };
+  try {
+    return JSON.parse(raw) as {
+      items: Record<string, RawMP4ItemEntry>;
+      freeform: RawMP4FreeformItem[];
+    };
+  } catch {
+    return { items: {}, freeform: [] };
+  }
+}
+
+/** The exact atoms whose value differs from the loaded baseline. */
+export function mp4ChangedAtoms(tagData: Record<string, unknown>): Set<string> {
+  const changed = new Set<string>();
+  if (pairKindOf(tagData) !== "mp4") return changed;
+  const base = mp4Baseline(tagData);
+  const items = (tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>;
+  for (const key of new Set([
+    ...Object.keys(base.items),
+    ...Object.keys(items),
+  ])) {
+    if (base.items[key]?.value !== items[key]?.value) changed.add(key);
+  }
+  const before = groupFreeform(base.freeform);
+  const after = groupFreeform(
+    (tagData._mp4Freeform ?? []) as RawMP4FreeformItem[],
+  );
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    if (!sameFreeformEntries(before.get(key) ?? [], after.get(key) ?? [])) {
+      changed.add(key);
+    }
+  }
+  return changed;
 }
 
 function setOwnerValue(
@@ -269,19 +338,14 @@ export function writeScalar(
   owner: string | null,
   key: string,
   values: readonly string[] | null,
+  kind: PropertyWriteKind = "typedSetter",
 ): Record<string, unknown> {
-  const captured = ownedMp4Atoms(tagData, key);
-  tagData = dropOwnedMp4Atoms(tagData, key);
+  tagData = applyMp4PropertyWrite(tagData, key, values, kind);
   const tags = structureTags(tagData);
   for (const target of owner === null ? ownerNames(tagData) : [owner]) {
     setOwnerValue(tags, target, key, values);
   }
-  const next: Record<string, unknown> = { ...tagData, [TAGS_KEY]: tags };
-  return refreshDerived(
-    next._pairValidation === "mp4"
-      ? syncMp4Item(next, key, values?.[0], captured)
-      : next,
-  );
+  return refreshDerived({ ...tagData, [TAGS_KEY]: tags });
 }
 
 /** A property-map write (File::setProperties) reaches the format subset. */
@@ -290,17 +354,12 @@ export function writeToOwners(
   targets: readonly string[],
   key: string,
   values: readonly string[] | null,
+  kind: PropertyWriteKind = "propertyMap",
 ): Record<string, unknown> {
-  const captured = ownedMp4Atoms(tagData, key);
-  tagData = dropOwnedMp4Atoms(tagData, key);
+  tagData = applyMp4PropertyWrite(tagData, key, values, kind);
   const tags = structureTags(tagData);
   for (const owner of targets) setOwnerValue(tags, owner, key, values);
-  const next: Record<string, unknown> = { ...tagData, [TAGS_KEY]: tags };
-  return refreshDerived(
-    next._pairValidation === "mp4"
-      ? syncMp4Item(next, key, values?.[0], captured)
-      : next,
-  );
+  return refreshDerived({ ...tagData, [TAGS_KEY]: tags });
 }
 
 export function propertyTargets(tagData: Record<string, unknown>): string[] {
@@ -634,7 +693,12 @@ function editSeparateOwner(
 
 /** One MP4 item value as TagLib renders it: a zero total is omitted. */
 function renderPair(number: string, total: string): string {
-  return total === "0" ? number : `${number}/${total}`;
+  const parsedNumber = Number.parseInt(number, 10);
+  const parsedTotal = Number.parseInt(total, 10);
+  const normalized = Number.isNaN(parsedNumber) ? "0" : String(parsedNumber);
+  return Number.isNaN(parsedTotal) || parsedTotal === 0
+    ? normalized
+    : `${normalized}/${parsedTotal}`;
 }
 
 function splitPair(value: string): { number: string; total: string } {
@@ -654,13 +718,27 @@ function applyMp4Edit(
     ...((tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
   };
   const current = splitPair(items[atom]?.value ?? "");
-  const baselineRaw =
-    typeof tagData._mp4BaselineJson === "string"
-      ? (JSON.parse(tagData._mp4BaselineJson) as {
-          items?: Record<string, RawMP4ItemEntry>;
-        })
-      : {};
-  const paired = splitPair(baselineRaw.items?.[atom]?.value ?? "");
+  /**
+   * A property total write stages the effective pair in `_tags` (the fact a
+   * later bare numerator inherits); the pair itself rides the exact atom edit,
+   * so the owner delta never carries these keys (the save payload drops them).
+   */
+  const stagePair = (
+    next: Record<string, unknown>,
+    value: string | null,
+  ): Record<string, unknown> => {
+    const key = NUM[family];
+    const primary = primaryOwner(next);
+    const tags = structureTags(next);
+    const values = { ...tags[primary] };
+    if (value === null) {
+      if (!(key in values)) return next;
+      delete values[key];
+    } else {
+      values[key] = [value];
+    }
+    return { ...next, [TAGS_KEY]: { ...tags, [primary]: values } };
+  };
   const validateInt = (value: string): void => {
     if (!/^[0-9]+$/.test(value) || Number.parseInt(value, 10) > 32767) {
       throw new MetadataError(
@@ -671,14 +749,23 @@ function applyMp4Edit(
       );
     }
   };
-  const write = (value: string): Record<string, unknown> => {
+  const write = (
+    value: string,
+    staged?: string | null,
+  ): Record<string, unknown> => {
+    const slash = value.indexOf("/");
+    const rendered =
+      slash === -1
+        ? renderPair(value, "0")
+        : renderPair(value.slice(0, slash), value.slice(slash + 1));
     items[atom] = {
-      value,
+      value: rendered,
       ...(items[atom]?.property !== undefined
         ? { property: items[atom].property }
         : {}),
     };
-    return refreshDerived({ ...tagData, _mp4Items: items });
+    const next = refreshDerived({ ...tagData, _mp4Items: items });
+    return staged === undefined ? next : stagePair(next, staged);
   };
   const remove = (): Record<string, unknown> => {
     delete items[atom];
@@ -701,9 +788,9 @@ function applyMp4Edit(
   if (edit.familyClear || edit.numeratorClear) {
     if (edit.total !== undefined && edit.total.length === 1) {
       validateInt(edit.total[0]);
-      return write(`0/${edit.total[0]}`);
+      return write(`0/${edit.total[0]}`, `0/${edit.total[0]}`);
     }
-    return remove();
+    return stagePair(remove(), null);
   }
   if (edit.raw !== undefined) {
     if (edit.raw.length !== 1) throw ambiguous();
@@ -719,36 +806,40 @@ function applyMp4Edit(
     }
     for (const part of parts) validateInt(part);
     // A complete raw pair is the whole pair.
-    if (parts.length === 2) return write(`${parts[0]}/${parts[1]}`);
+    if (parts.length === 2) {
+      return write(renderPair(parts[0], parts[1]));
+    }
     const number = parts[0];
     // A total from the same operation joins the bare numerator.
     if (edit.total !== undefined && edit.total.length === 1) {
       validateInt(edit.total[0]);
-      return write(`${number}/${edit.total[0]}`);
+      const value = renderPair(number, edit.total[0]);
+      return write(value, value);
     }
-    // A denominator this handle staged joins it; the loaded one does not.
-    const staged =
-      current.total !== "0" && current.total !== paired.total
-        ? current.total
-        : "0";
-    return write(renderPair(number, staged));
+    // A bare raw numerator replaces the pair; it inherits only a total this
+    // handle staged through a property total write.
+    const staged = stagedSuffix(tagData, primaryOwner(tagData), family, [
+      ...(structureTags(tagData)[primaryOwner(tagData)]?.[NUM[family]] ?? []),
+    ]);
+    return write(renderPair(number, staged ?? "0"));
   }
   if (edit.totalClear === true) {
     if (edit.number !== undefined) {
       if (edit.number.length !== 1) throw ambiguous();
       validateInt(edit.number[0]);
-      return write(edit.number[0]);
+      return write(renderPair(edit.number[0], "0"), null);
     }
-    if (current.number === "") return remove();
+    if (current.number === "") return stagePair(remove(), null);
     validateInt(current.number);
-    return write(current.number);
+    return write(renderPair(current.number, "0"), null);
   }
   if (edit.total !== undefined && edit.total.length === 1) {
     validateInt(edit.total[0]);
     const number =
       edit.number?.[0] ?? (current.number === "" ? "0" : current.number);
     validateInt(number);
-    return write(`${number}/${edit.total[0]}`);
+    const value = renderPair(number, edit.total[0]);
+    return write(value, value);
   }
   if (edit.number !== undefined) {
     if (edit.number.length !== 1) throw ambiguous();
@@ -813,9 +904,531 @@ export function structureDiff(tagData: Record<string, unknown>): OwnerDelta[] {
   return out;
 }
 
+/** The property key an exact atom contributes to, if any. */
+function mp4ProjectionKey(atom: string): string | undefined {
+  if (atom === "rtng") return "ITUNESADVISORY";
+  const property = atomPropertyKey(atom);
+  return property === undefined ? undefined : asciiUpper(property);
+}
+
+/** Every value the current atom structure contributes to one property key. */
+function collectAtomPropertyValues(
+  tagData: Record<string, unknown>,
+  key: string,
+): string[] {
+  const contributions: { atom: string; values: string[] }[] = [];
+  for (const [atom, entry] of Object.entries(
+    (tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>,
+  )) {
+    if (mp4ProjectionKey(atom) !== key) continue;
+    contributions.push({ atom, values: [entry.value] });
+  }
+  for (const group of freeformAtomGroups(
+    (tagData._mp4Freeform ?? []) as RawMP4FreeformItem[],
+  ).values()) {
+    if (group.type !== 1 || mp4ProjectionKey(group.atom) !== key) continue;
+    contributions.push({ atom: group.atom, values: group.texts });
+  }
+  contributions.sort((left, right) =>
+    left.atom < right.atom ? -1 : left.atom > right.atom ? 1 : 0,
+  );
+  // TagLib's item map is sorted by atom name and the LAST atom of a property
+  // key wins it, so two spellings never merge into one value list.
+  return contributions.at(-1)?.values ?? [];
+}
+
+/**
+ * `_tags` as the exact-atom structure projects it: a property an exact atom
+ * edit changed (or removed) answers from the atoms, never from the stale
+ * property-write snapshot beside them.
+ */
+export function effectiveTags(
+  tagData: Record<string, unknown>,
+): Record<string, Record<string, string[]>> {
+  const tags = structureTags(tagData);
+  if (pairKindOf(tagData) !== "mp4") return tags;
+  const changed = mp4ChangedAtoms(tagData);
+  if (changed.size === 0) return tags;
+  const primary = primaryOwner(tagData);
+  const base = tags[primary] ?? {};
+  const overrides = new Map<string, string[] | undefined>();
+  for (const atom of changed) {
+    const key = mp4ProjectionKey(atom);
+    if (key === undefined || overrides.has(key)) continue;
+    const values = collectAtomPropertyValues(tagData, key);
+    overrides.set(key, values.length === 0 ? undefined : values);
+  }
+  // TagLib's PropertyMap iterates sorted keys, and the last alias spelling
+  // wins a field; the projection must preserve that order.
+  const projection: Record<string, string[]> = {};
+  const keys = [...new Set([...Object.keys(base), ...overrides.keys()])].sort();
+  for (const key of keys) {
+    if (overrides.has(key)) {
+      const values = overrides.get(key);
+      if (values !== undefined) projection[key] = values;
+      continue;
+    }
+    const values = base[key];
+    if (values !== undefined) projection[key] = values;
+  }
+  return { ...tags, [primary]: projection };
+}
+
+/** Drop a `_tags` key whose last atom contribution an exact edit removed. */
+function releasePropertyKeys(
+  tagData: Record<string, unknown>,
+  atoms: Iterable<string>,
+): Record<string, unknown> {
+  const keys = new Set<string>();
+  for (const atom of atoms) {
+    const key = mp4ProjectionKey(atom);
+    if (key === undefined) continue;
+    if (collectAtomPropertyValues(tagData, key).length === 0) keys.add(key);
+  }
+  if (keys.size === 0) return tagData;
+  const primary = primaryOwner(tagData);
+  const tags = structureTags(tagData);
+  const values = { ...tags[primary] };
+  let changed = false;
+  for (const key of keys) {
+    if (!(key in values)) continue;
+    delete values[key];
+    changed = true;
+  }
+  if (!changed) return tagData;
+  return { ...tagData, [TAGS_KEY]: { ...tags, [primary]: values } };
+}
+
 /** Whether any owner value differs from the baseline. */
 export function structureDirty(tagData: Record<string, unknown>): boolean {
   return structureDiff(tagData).length > 0;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** A property write's non-empty values by canonical field. */
+function writeValuesByField(
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+): Map<string, readonly string[]> {
+  const values = new Map<string, readonly string[]>();
+  for (const [key, list] of Object.entries(entries)) {
+    const nonEmpty = (list ?? []).filter((value) => value !== "");
+    if (nonEmpty.length > 0) {
+      values.set(fromTagLibKey(toTagLibKey(key)), nonEmpty);
+    }
+  }
+  return values;
+}
+
+/** The fields a write clears: no value, or a typed setter's `[""]`. */
+function writeClearedFields(
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+  kind: PropertyWriteKind,
+): Set<string> {
+  const cleared = new Set<string>();
+  for (const [key, list] of Object.entries(entries)) {
+    const values = list ?? [];
+    if (
+      values.length === 0 ||
+      (kind === "typedSetter" && values.every((value) => value === ""))
+    ) {
+      cleared.add(fromTagLibKey(toTagLibKey(key)));
+    }
+  }
+  return cleared;
+}
+
+/** The text freeform atom currently provisioning a field, if any. */
+function liveTextGroup(
+  groups: ReadonlyMap<string, FreeformAtomGroup>,
+  field: string,
+): string | undefined {
+  for (const group of groups.values()) {
+    if (group.type !== 1) continue;
+    if (atomFields(group.atom, 1).includes(field)) return group.atom;
+  }
+  return undefined;
+}
+
+/** The atom each written freeform field must land on after the write. */
+function freeformWriteTargets(
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+  values: ReadonlyMap<string, readonly string[]>,
+  groups: ReadonlyMap<string, FreeformAtomGroup>,
+): Map<string, string> {
+  const targets = new Map<string, string>();
+  for (const field of values.keys()) {
+    if (field === MP4_ADVISORY_FIELD) continue;
+    if (atomsForField(field).some((atom) => !atom.startsWith("----:"))) {
+      continue;
+    }
+    const key = Object.keys(entries).find(
+      (candidate) => fromTagLibKey(toTagLibKey(candidate)) === field,
+    );
+    if (key === undefined) continue;
+    const canonical = freeformAtomForProperty(key);
+    if (canonical === undefined || canonical === MP4_ADVISORY_ATOM) continue;
+    // Reuse a live spelling only while it is the same name modulo case, and
+    // never when the property supplies Apple's exact mixed-case atom name.
+    const live = liveTextGroup(groups, field);
+    const reuse =
+      live !== undefined &&
+      asciiUpper(live) === asciiUpper(canonical) &&
+      mp4FreeformAtomNames([key]).length === 0;
+    targets.set(field, reuse ? live : canonical);
+  }
+  return targets;
+}
+
+function dropFreeformAtom(
+  items: RawMP4FreeformItem[],
+  mean: string,
+  name: string,
+): void {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item !== undefined && item.mean === mean && item.name === name) {
+      items.splice(i, 1);
+    }
+  }
+}
+
+function pushTextFreeform(
+  items: RawMP4FreeformItem[],
+  atom: string,
+  values: readonly string[],
+): void {
+  const parts = splitFreeformAtom(atom);
+  if (parts === undefined) return;
+  for (const value of values) {
+    items.push({
+      mean: parts.mean,
+      name: parts.name,
+      type: 1,
+      value: textEncoder.encode(value),
+    });
+  }
+}
+
+/**
+ * The freeform list a property write leaves behind: text atoms of a written
+ * field are replaced (or dropped when the field's atom is a standard 4CC),
+ * typed atoms only by an explicit same-name write, and a cleared field's text
+ * twin is deleted for every kind except a typed setter.
+ */
+function applyFreeformWrite(
+  tagData: Record<string, unknown>,
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+  kind: PropertyWriteKind,
+): Record<string, unknown> {
+  const values = writeValuesByField(entries);
+  const cleared = writeClearedFields(entries, kind);
+  const items = [...((tagData._mp4Freeform ?? []) as RawMP4FreeformItem[])];
+  const groups = freeformAtomGroups(items);
+  const present = new Set(groups.keys());
+  const targets = freeformWriteTargets(entries, values, groups);
+  const advisoryWritten =
+    values.has(MP4_ADVISORY_FIELD) || cleared.has(MP4_ADVISORY_FIELD);
+  const drop = (atom: string): void => {
+    const parts = splitFreeformAtom(atom);
+    if (parts === undefined) return;
+    dropFreeformAtom(items, parts.mean, parts.name);
+    present.delete(atom);
+  };
+  for (const group of groups.values()) {
+    const atom = group.atom;
+    if (!atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
+    if (atom === MP4_ADVISORY_ATOM) {
+      if (advisoryWritten) drop(atom);
+      continue;
+    }
+    if (group.type !== 1) {
+      const key = writtenKeyForTypedAtom(atom, entries);
+      if (key === undefined) continue;
+      drop(atom);
+      pushTextFreeform(
+        items,
+        atom,
+        values.get(fromTagLibKey(toTagLibKey(key))) ?? [],
+      );
+      present.add(atom);
+      continue;
+    }
+    const owned = atomFields(atom, 1);
+    const writtenField = owned.find((field) => values.has(field));
+    if (writtenField !== undefined) {
+      const target = targets.get(writtenField);
+      if (target === undefined || atom !== target) {
+        drop(atom);
+        continue;
+      }
+      drop(atom);
+      pushTextFreeform(items, atom, values.get(writtenField) ?? []);
+      present.add(atom);
+      continue;
+    }
+    const derived = atomDerivedField(atom);
+    if (
+      kind !== "typedSetter" &&
+      derived !== undefined &&
+      cleared.has(derived)
+    ) {
+      drop(atom);
+    }
+  }
+  for (const [field, list] of values) {
+    const target = targets.get(field);
+    if (target === undefined || present.has(target)) continue;
+    pushTextFreeform(items, target, list);
+    present.add(target);
+  }
+  return { ...tagData, _mp4Freeform: items };
+}
+
+/**
+ * Keep `_mp4Items` in step with a property write: a written field's standard
+ * atom gains the rendered value, a cleared field loses it, and the native
+ * advisory byte mirrors an ITUNESADVISORY write.
+ */
+function applyStandardWrite(
+  tagData: Record<string, unknown>,
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+): Record<string, unknown> {
+  const values = writeValuesByField(entries);
+  const items = {
+    ...((tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
+  };
+  let changed = false;
+  for (const key of Object.keys(entries)) {
+    const field = fromTagLibKey(toTagLibKey(key));
+    if (field === MP4_ADVISORY_FIELD) {
+      const value = values.get(field)?.[0];
+      if (value === undefined) {
+        if (items.rtng !== undefined) {
+          delete items.rtng;
+          changed = true;
+        }
+      } else if (items.rtng?.value !== value) {
+        items.rtng = { value };
+        changed = true;
+      }
+      continue;
+    }
+    for (const atom of atomsForField(field)) {
+      if (atom.startsWith("----:") || atom === "rtng") continue;
+      if (atom === "trkn" || atom === "disk") continue;
+      const property = MP4_ATOM_PROPERTY.get(atom);
+      if (property === undefined) continue;
+      const list = values.get(field);
+      if (list === undefined) {
+        if (items[atom] !== undefined) {
+          delete items[atom];
+          changed = true;
+        }
+        continue;
+      }
+      const value = renderAtomText(atom, list[0] ?? "");
+      const current = items[atom];
+      if (current?.value === value && current.property === property) continue;
+      items[atom] = { value, property };
+      changed = true;
+    }
+  }
+  return changed ? { ...tagData, _mp4Items: items } : tagData;
+}
+
+/** Apply one property write to the MP4 atom structure. */
+function applyMp4PropertyWrite(
+  tagData: Record<string, unknown>,
+  wireKey: string,
+  values: readonly string[] | null,
+  kind: PropertyWriteKind,
+): Record<string, unknown> {
+  if (pairKindOf(tagData) !== "mp4") return tagData;
+  const entries = { [wireKey]: values ?? [] };
+  let next = applyFreeformWrite(tagData, entries, kind);
+  next = applyStandardWrite(next, entries);
+  return next;
+}
+
+/** One exact `setMP4Item` on the structure (no property-map write). */
+export function setMp4ItemStructure(
+  tagData: Record<string, unknown>,
+  key: string,
+  value: string,
+): Record<string, unknown> {
+  if (value === "") return removeMp4ItemStructure(tagData, key);
+  const freeform = (tagData._mp4Freeform ?? []) as RawMP4FreeformItem[];
+  if (key.startsWith("----:")) {
+    const parts = splitFreeformAtom(key);
+    // A freeform name that cannot be split still rides the exact atom edit;
+    // only its typed read view is unavailable.
+    if (parts === undefined) {
+      const items = {
+        ...((tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
+      };
+      items[key] = { value };
+      return refreshDerived({ ...tagData, _mp4Items: items });
+    }
+    const kept = freeform.filter(
+      (entry) => entry.mean !== parts.mean || entry.name !== parts.name,
+    );
+    kept.push({
+      mean: parts.mean,
+      name: parts.name,
+      type: 1,
+      value: textEncoder.encode(value),
+    });
+    return refreshDerived({ ...tagData, _mp4Freeform: kept });
+  }
+  const items = {
+    ...((tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
+  };
+  items[key] = { value: renderAtomText(key, value) };
+  const property = atomPropertyKey(key);
+  if (property !== undefined) items[key].property = property;
+  let next: Record<string, unknown> = { ...tagData, _mp4Items: items };
+  if (key === "rtng") {
+    const parts = splitFreeformAtom(MP4_ADVISORY_ATOM);
+    if (parts !== undefined) {
+      next = {
+        ...next,
+        _mp4Freeform: (
+          (next._mp4Freeform ?? []) as RawMP4FreeformItem[]
+        ).filter(
+          (entry) => entry.mean !== parts.mean || entry.name !== parts.name,
+        ),
+      };
+    }
+  }
+  return refreshDerived(next);
+}
+
+/** One exact `removeMP4Item` on the structure (no property-map write). */
+export function removeMp4ItemStructure(
+  tagData: Record<string, unknown>,
+  key: string,
+): Record<string, unknown> {
+  let next = tagData;
+  const removed: string[] = [];
+  const dropFreeform = (atom: string): void => {
+    const parts = splitFreeformAtom(atom);
+    if (parts === undefined) return;
+    const before = (next._mp4Freeform ?? []) as RawMP4FreeformItem[];
+    const after = before.filter(
+      (entry) => entry.mean !== parts.mean || entry.name !== parts.name,
+    );
+    if (after.length === before.length) return;
+    next = { ...next, _mp4Freeform: after };
+    removed.push(atom);
+  };
+  if (key.startsWith("----:")) {
+    dropFreeform(key);
+  } else {
+    const items = {
+      ...((next._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
+    };
+    if (key in items) {
+      delete items[key];
+      next = { ...next, _mp4Items: items };
+      removed.push(key);
+    }
+    if (key === "rtng") dropFreeform(MP4_ADVISORY_ATOM);
+  }
+  return refreshDerived(releasePropertyKeys(next, removed));
+}
+
+/** Replace the exact freeform list; unrepresentable disk atoms stay untouched. */
+export function setMp4FreeformStructure(
+  tagData: Record<string, unknown>,
+  entries: readonly RawMP4FreeformItem[],
+): Record<string, unknown> {
+  const before = groupFreeform(
+    (tagData._mp4Freeform ?? []) as RawMP4FreeformItem[],
+  );
+  const after = entries.map((entry) => ({
+    mean: entry.mean,
+    name: entry.name,
+    type: entry.type,
+    value: new Uint8Array(entry.value),
+  }));
+  const afterGroups = groupFreeform(after);
+  const removed: string[] = [];
+  for (const key of before.keys()) {
+    if (afterGroups.has(key)) continue;
+    removed.push(key);
+  }
+  const next = releasePropertyKeys(
+    { ...tagData, _mp4Freeform: after },
+    removed,
+  );
+  return refreshDerived(next);
+}
+
+/**
+ * C's `%.6g` (the MP4 RATING writer's format): six significant digits,
+ * trailing zeros stripped, an exponent outside `[-4, 6)` with a signed
+ * two-digit exponent (`1e-07`, `0.333333`, `0.8`).
+ */
+export function formatRating(value: number): string {
+  if (!Number.isFinite(value)) return value > 0 ? "1" : "0";
+  if (value === 0) return "0";
+  const exponent = Math.floor(Math.log10(Math.abs(value)));
+  if (exponent < -4 || exponent >= 6) {
+    const [mantissa = "", rawExponent = "+0"] = value
+      .toExponential(5)
+      .split("e");
+    const trimmed = mantissa.replace(/0+$/, "").replace(/\.$/, "");
+    const digits = rawExponent.slice(1).padStart(2, "0");
+    return `${trimmed}e${rawExponent[0]}${digits}`;
+  }
+  const decimals = Math.max(0, 6 - 1 - exponent);
+  const fixed = value.toFixed(decimals);
+  return fixed.includes(".")
+    ? fixed.replace(/0+$/, "").replace(/\.$/, "")
+    : fixed;
+}
+
+/** The exact RATING atom this handle wrote, if the channel was superseded. */
+export function mp4RatingState(tagData: Record<string, unknown>): {
+  changed: boolean;
+  value: string | undefined;
+} {
+  if (pairKindOf(tagData) !== "mp4") {
+    return { changed: false, value: undefined };
+  }
+  if (!mp4ChangedAtoms(tagData).has(MP4_RATING_ATOM)) {
+    return { changed: false, value: undefined };
+  }
+  const entry = ((tagData._mp4Freeform ?? []) as RawMP4FreeformItem[]).find(
+    (item) => freeformAtomKey(item) === MP4_RATING_ATOM,
+  );
+  return {
+    changed: true,
+    value: entry?.type === 1 ? textDecoder.decode(entry.value) : undefined,
+  };
+}
+
+/** Write (or remove) the MP4 RATING atom the public rating mirrors. */
+export function setMp4RatingAtom(
+  tagData: Record<string, unknown>,
+  rating: number | undefined,
+): Record<string, unknown> {
+  const parts = splitFreeformAtom(MP4_RATING_ATOM);
+  if (parts === undefined) return tagData;
+  const entries = ((tagData._mp4Freeform ?? []) as RawMP4FreeformItem[]).filter(
+    (entry) => entry.mean !== parts.mean || entry.name !== parts.name,
+  );
+  if (rating !== undefined && Number.isFinite(rating)) {
+    entries.push({
+      mean: parts.mean,
+      name: parts.name,
+      type: 1,
+      value: textEncoder.encode(formatRating(rating)),
+    });
+  }
+  return refreshDerived({ ...tagData, _mp4Freeform: entries });
 }
 
 /** Carry the saved state as the new baseline (the snapshot swap). */
@@ -869,6 +1482,19 @@ export function mp4AtomDelta(
     freeform: RawMP4FreeformItem[];
   };
   const after = JSON.parse(now) as typeof before;
+  // A standard atom the computed property delta writes is carried by that
+  // delta (it preserves multi-value lists the single-value atom edit cannot);
+  // it is skipped only while the item still agrees with the write.
+  const written = new Map<string, readonly string[]>();
+  for (const delta of structureDiff(tagData)) {
+    if (delta.owner !== "MP4") continue;
+    for (const entry of delta.entries) {
+      // Pair components never ride the property delta (the save payload drops
+      // them), so the exact atom edit is their only writer.
+      if (isPairKey(entry.key)) continue;
+      written.set(entry.key.toUpperCase(), entry.values);
+    }
+  }
   const edits: { key: string; type: number; values: Uint8Array[] }[] = [];
   const items = new Set([
     ...Object.keys(before.items),
@@ -878,6 +1504,25 @@ export function mp4AtomDelta(
     const a = before.items[key];
     const b = after.items[key];
     if (a?.value === b?.value) continue;
+    const property = MP4_ATOM_PROPERTY.get(key);
+    const ownerKey =
+      property !== undefined
+        ? property
+        : key === "rtng"
+          ? "ITUNESADVISORY"
+          : undefined;
+    const ownerValues =
+      ownerKey === undefined ? undefined : written.get(ownerKey.toUpperCase());
+    // A property clear is ABSENT from the native property map, so it cannot
+    // remove the atom: the exact removal edit is what clears it.
+    if (
+      b !== undefined &&
+      ownerValues !== undefined &&
+      ownerValues.length > 0 &&
+      b.value === renderAtomText(key, ownerValues[0] ?? "")
+    ) {
+      continue;
+    }
     edits.push({
       key,
       type: 1,
@@ -924,84 +1569,6 @@ export function mp4AtomDelta(
   return edits;
 }
 
-/** Sync the exact MP4 item a property edit owns (removeMP4Item + title). */
-export function syncMp4Item(
-  tagData: Record<string, unknown>,
-  wireKey: string,
-  value: string | undefined,
-  captured: { items: string[]; freeform: RawMP4FreeformItem[] } = {
-    items: [],
-    freeform: [],
-  },
-): Record<string, unknown> {
-  const items = {
-    ...((tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
-  };
-  let changed = false;
-  for (const [name, entry] of Object.entries(items)) {
-    if (entry.property !== wireKey) continue;
-    changed = true;
-    if (value === undefined || value === "") delete items[name];
-    else items[name] = { ...entry, value };
-  }
-  const pairOrAdvisory =
-    wireKey === "ITUNESADVISORY" ||
-    wireKey === "TRACKNUMBER" ||
-    wireKey === "DISCNUMBER";
-  if (!pairOrAdvisory && value !== undefined && value !== "") {
-    // A property write recreates its owned atom (the later write wins over an
-    // earlier removal), landing on the captured spelling when the file had one
-    // so Apple's casing survives a read-modify-write.
-    const capturedItem = captured.items.find((atom) => !items[atom]);
-    const freeformEntry = captured.freeform.find(
-      (entry) =>
-        !((tagData._mp4Freeform ?? []) as RawMP4FreeformItem[]).some(
-          (current) =>
-            current.mean === entry.mean && current.name === entry.name,
-        ),
-    );
-    if (capturedItem !== undefined) {
-      items[capturedItem] = { value, property: wireKey };
-      return { ...tagData, _mp4Items: items };
-    }
-    if (freeformEntry !== undefined) {
-      const freeform = [
-        ...((tagData._mp4Freeform ?? []) as RawMP4FreeformItem[]),
-        {
-          mean: freeformEntry.mean,
-          name: freeformEntry.name,
-          type: 1,
-          value: new TextEncoder().encode(value),
-        },
-      ];
-      return { ...tagData, _mp4Freeform: freeform };
-    }
-    if (!changed) {
-      const atom = atomsForField(wireKey)[0];
-      if (atom !== undefined) {
-        if (atom.startsWith("----:")) {
-          const parts = splitFreeformAtom(atom);
-          if (parts !== undefined) {
-            const freeform = [
-              ...((tagData._mp4Freeform ?? []) as RawMP4FreeformItem[]),
-              {
-                mean: parts.mean,
-                name: parts.name,
-                type: 1,
-                value: new TextEncoder().encode(value),
-              },
-            ];
-            return { ...tagData, _mp4Freeform: freeform };
-          }
-        }
-        items[atom] = { value, property: wireKey };
-        changed = true;
-      }
-    }
-  }
-  return changed ? { ...tagData, _mp4Items: items } : tagData;
-}
-
 /** A numeric/list property's current first value on the primary owner. */
 export function primaryValue(
   tagData: Record<string, unknown>,
@@ -1012,13 +1579,13 @@ export function primaryValue(
 }
 
 function scalarField(
-  tagData: Record<string, unknown>,
+  tags: Record<string, Record<string, string[]>>,
   wire: string,
 ): string | undefined {
-  for (const owner of structureOwners(tagData)) {
-    const values = structureTags(tagData)[owner.name]?.[wire];
-    if (values === undefined) continue;
-    const nonEmpty = values.find((value) => value !== "");
+  for (const values of Object.values(tags)) {
+    const entry = values[wire];
+    if (entry === undefined) continue;
+    const nonEmpty = entry.find((value) => value !== "");
     if (nonEmpty !== undefined) return nonEmpty;
   }
   return undefined;
@@ -1035,7 +1602,7 @@ export function refreshDerived(
   const next: Record<string, unknown> = { ...tagData };
   const owners = structureOwners(next);
   if (owners.length === 0) return tagData;
-  const tags = structureTags(next);
+  const tags = effectiveTags(next);
   const previousView = Array.isArray(next[VIEW_KEY])
     ? (next[VIEW_KEY] as string[])
     : [];
@@ -1065,21 +1632,21 @@ export function refreshDerived(
   const fields: Record<string, string> = {};
   const multi: string[] = [];
   for (const wire of ["TITLE", "ARTIST", "ALBUM", "COMMENT", "GENRE"]) {
-    for (const owner of owners) {
-      const values = tags[owner.name]?.[wire];
-      if (values === undefined) continue;
-      const first = values.find((value) => value !== "");
+    for (const values of Object.values(tags)) {
+      const entry = values[wire];
+      if (entry === undefined) continue;
+      const first = entry.find((value) => value !== "");
       if (first === undefined) continue;
       fields[fromTagLibKey(wire)] = first;
-      if (values.length > 1) multi.push(fromTagLibKey(wire));
+      if (entry.length > 1) multi.push(fromTagLibKey(wire));
       break;
     }
   }
   next._basicSurface = fields;
   next._basicSurfaceMulti = multi;
 
-  const yearText = scalarField(next, "DATE");
-  const trackText = scalarField(next, "TRACKNUMBER");
+  const yearText = scalarField(tags, "DATE");
+  const trackText = scalarField(tags, "TRACKNUMBER");
   const year =
     yearText === undefined ? 0 : Number.parseInt(yearText.slice(0, 4), 10) || 0;
   const track = trackText === undefined ? 0 : (parseLeadingInt(trackText) ?? 0);

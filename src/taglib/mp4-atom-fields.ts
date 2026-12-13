@@ -10,6 +10,7 @@
 import {
   fromTagLibKey,
   isAliasSpelling,
+  PROPERTIES,
   toTagLibKey,
 } from "../constants/properties.ts";
 
@@ -219,6 +220,183 @@ for (const [atom, property] of MP4_ATOM_PROPERTY) {
   if (atom === "disk") addFieldAtom("totalDiscs", atom);
 }
 addFieldAtom("itunesAdvisory", "rtng");
+
+/** The native RATING atom the ratings channel mirrors on MP4. */
+export const MP4_RATING_ATOM = `${MP4_FREEFORM_PREFIX}RATING`;
+
+/** The freeform advisory atom the native rtng byte supersedes. */
+export const MP4_ADVISORY_ATOM = `${MP4_FREEFORM_PREFIX}ITUNESADVISORY`;
+
+/** The property field the native rtng atom provisions. */
+export const MP4_ADVISORY_FIELD = "itunesAdvisory";
+
+/** The exact MP4 freeform atom a property write lands in, or `undefined`. */
+export function freeformAtomForProperty(wireKey: string): string | undefined {
+  if (wireKey.startsWith("_") || wireKey.startsWith("----:")) return undefined;
+  const table = PROPERTIES as Record<
+    string,
+    { mappings?: { mp4?: unknown } } | undefined
+  >;
+  const meta = table[fromTagLibKey(wireKey)] ?? table[wireKey];
+  const atom = meta?.mappings?.mp4;
+  if (typeof atom === "string") {
+    return atom.startsWith("----:") ? atom : undefined;
+  }
+  return `${MP4_FREEFORM_PREFIX}${wireKey}`;
+}
+
+/**
+ * The write key that explicitly rewrites a TYPED freeform atom: a non-empty
+ * value under the atom's own bare name or TagLib property key, never an alias
+ * (`barcode` does not name UPC). A field TagLib stores on a standard 4CC never
+ * targets a freeform twin, so a typed `----:TITLE` survives `title` writes.
+ */
+export function writtenKeyForTypedAtom(
+  atom: string,
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+): string | undefined {
+  const parts = splitFreeformAtom(atom);
+  if (parts === undefined) return undefined;
+  const property = atomPropertyKey(atom) ?? parts.name;
+  const names = new Set([parts.name, property].map(asciiUpper));
+  for (const [key, values] of Object.entries(entries)) {
+    if (!names.has(asciiUpper(toTagLibKey(key)))) continue;
+    const field = fromTagLibKey(toTagLibKey(key));
+    if (
+      atomsForField(field).some((candidate) => !candidate.startsWith("----:"))
+    )
+      continue;
+    if (values?.some((value) => value !== "")) return key;
+  }
+  return undefined;
+}
+
+type AtomHandler =
+  | "freeform"
+  | "intPair"
+  | "intPairNoTrailing"
+  | "bool"
+  | "int"
+  | "textOrInt"
+  | "uint"
+  | "longLong"
+  | "byte"
+  | "gnre"
+  | "covr"
+  | "stem"
+  | "textImplicit"
+  | "text";
+
+/** TagLib's `nameHandlerMap()`, keyed by the atom's raw name. */
+const ATOM_HANDLERS: ReadonlyMap<string, AtomHandler> = new Map([
+  ["----", "freeform"],
+  ["trkn", "intPair"],
+  ["disk", "intPairNoTrailing"],
+  ["cpil", "bool"],
+  ["pgap", "bool"],
+  ["pcst", "bool"],
+  ["shwm", "bool"],
+  ["tmpo", "int"],
+  ["©mvi", "int"],
+  ["©mvc", "int"],
+  ["hdvd", "int"],
+  ["rate", "textOrInt"],
+  ["tvsn", "uint"],
+  ["tves", "uint"],
+  ["cnID", "longLong"],
+  ["sfID", "uint"],
+  ["atID", "uint"],
+  ["geID", "uint"],
+  ["cmID", "uint"],
+  ["plID", "longLong"],
+  ["stik", "byte"],
+  ["rtng", "byte"],
+  ["akID", "byte"],
+  ["gnre", "gnre"],
+  ["covr", "covr"],
+  ["stem", "stem"],
+  ["purl", "textImplicit"],
+  ["egid", "textImplicit"],
+]);
+
+const STORED_AS_INT: ReadonlySet<AtomHandler> = new Set([
+  "bool",
+  "int",
+  "uint",
+  "longLong",
+  "byte",
+  "gnre",
+]);
+
+// `String::toInt` uses wcstol; Emscripten's musl skips its wide whitespace set.
+const LEADING_MAPPED_INTEGER =
+  /^[ \t\n\v\f\r\u0085\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]*([+-]?\d+)/;
+const LEADING_ASCII_INTEGER = /^[ \t\n\v\f\r]*([+-]?\d+)/;
+const WHOLE_ASCII_INTEGER = /^[ \t\n\v\f\r]*[+-]?\d+$/;
+const INT32_MIN = -2147483648;
+const INT32_MAX = 2147483647;
+
+function clampLong(value: number): number {
+  if (value > INT32_MAX) return INT32_MAX;
+  if (value < INT32_MIN) return INT32_MIN;
+  return value;
+}
+
+function parseIntLike(text: string): number {
+  const match = LEADING_MAPPED_INTEGER.exec(text);
+  return match === null ? 0 : clampLong(Number(match[1]));
+}
+
+function parseAsciiInt(text: string): number {
+  const match = LEADING_ASCII_INTEGER.exec(text);
+  return match === null ? 0 : clampLong(Number(match[1]));
+}
+
+/** The IntPair property form: the total is omitted when it is zero. */
+function renderPairText(text: string): string {
+  const [first = "", second] = text.split("/");
+  const number = parseIntLike(first);
+  const total = second === undefined ? 0 : parseIntLike(second);
+  return total === 0 ? String(number) : `${number}/${total}`;
+}
+
+/**
+ * Render a written atom value the way `getMP4Item()` reads the applied item
+ * (`mp4itemfactory.cpp`'s handler map): `tmpo "120.5"` -> `"120"`, `trkn
+ * "07/09"` -> `"7/9"`, `disk "5/0"` -> `"5"`, `cpil "true"` -> `"0"`.
+ */
+export function renderAtomText(atom: string, text: string): string {
+  if (atom.startsWith("----:")) return text;
+  const handler = ATOM_HANDLERS.get(atom);
+  if (!MP4_ATOM_PROPERTY.has(atom)) {
+    if (handler === "covr" || handler === "stem") return "";
+    if (
+      handler !== undefined &&
+      STORED_AS_INT.has(handler) &&
+      WHOLE_ASCII_INTEGER.test(text)
+    ) {
+      return String(parseAsciiInt(text));
+    }
+    return text;
+  }
+  switch (handler) {
+    case "intPair":
+    case "intPairNoTrailing":
+      return renderPairText(text);
+    case "bool":
+      return parseIntLike(text) !== 0 ? "1" : "0";
+    case "int":
+    case "gnre":
+      return String(parseIntLike(text));
+    case "uint":
+      // String::number takes an int, so a UInt reads back signed on wasm32.
+      return String(parseIntLike(text));
+    case "byte":
+      return String(parseIntLike(text) & 0xff);
+    default:
+      return text;
+  }
+}
 
 /** A captured atom name, or its name with the AtomDataType when known. */
 export type CapturedAtom = string | readonly [atom: string, type?: number];
