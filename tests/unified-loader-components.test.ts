@@ -13,6 +13,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { expectThrows } from "./_assert-helpers.ts";
 import { assertEmscriptenWriteProtocol } from "../src/runtime/unified-loader/module-loading.ts";
+import { REQUIRED_WRITE_PROTOCOL } from "../src/runtime/write-protocol.ts";
 
 // Mock WASI exports for testing
 const createMockWasiExports = (
@@ -49,13 +50,21 @@ describe("Model A write-protocol capability", () => {
     // getPairValidationKind on the handle prototype; they are not the Model A
     // capability. The protocol version is.
     expect(() => assertEmscriptenWriteProtocol(legacy)).toThrow(
-      /Model A write protocol/,
+      /write protocol/,
     );
     expect(() =>
       assertEmscriptenWriteProtocol({ ...legacy, getWriteProtocol: () => 3 }),
-    ).toThrow(/Model A write protocol/);
+    ).toThrow(/write protocol/);
+    // The required protocol moves with the write model; a handle from the
+    // previous model is exactly what this guard exists to refuse.
     expect(() =>
       assertEmscriptenWriteProtocol({ ...legacy, getWriteProtocol: () => 4 }),
+    ).toThrow(/write protocol/);
+    expect(() =>
+      assertEmscriptenWriteProtocol({
+        ...legacy,
+        getWriteProtocol: () => REQUIRED_WRITE_PROTOCOL,
+      }),
     ).not.toThrow();
   });
 });
