@@ -1413,11 +1413,27 @@ property itself and the number field is left unchanged. A pair supplied in the
 same map is folded once on ID3/MP4 and stays two properties elsewhere. On
 ID3/MP4 a total with no number encodes as `0/<total>` (`"0/12"`).
 
+A track/disc pair edit that would have to guess is rejected **at the call** with
+`MetadataError` (`AMBIGUOUS_VALUE`), on both backends, before anything is
+staged: a total written while the number states several values (a staged
+multi-value numerator, or an on-disk owner with several numbers), or a
+multi-value total. `save()` is never the failure point for these edits. A
+pending raw removal/replacement of the pair's ID3v2 frame
+(`removeId3v2Frames("TRCK")` / `"TPOS"`) is the save's final word for those
+frames, so removing them first makes the total edit unambiguous. A multi-value
+total on a format with a separate total field is an ordinary property write,
+not an ambiguity.
+
 On DSDIFF, the legacy DIIN chunk carries exactly one Latin-1 title and artist.
 A title/artist value DIIN cannot represent — a non-Latin-1 character or a
 multi-value list — is written to the ID3v2 chunk only; a clear reaches DIIN
 normally. This avoids a declared DIIN length that the Latin-1 payload cannot
-fill.
+fill. Successive writes follow **the last representable write wins**: every
+representable title/artist write (or clear) updates the DIIN copy, and an
+unrepresentable one leaves it in place. If the FINAL written value is
+unrepresentable, that last representable value is still what a save writes to
+DIIN, so the saved bytes agree on both backends. A clear followed by an
+unrepresentable value removes the DIIN copy on both.
 
 ```typescript
 setProperties(properties: PropertyMap): void
@@ -1438,9 +1454,12 @@ getProperty(key: string): string[] | undefined
 Set a single property value.
 
 A `TRACKTOTAL`/`DISCTOTAL` write follows the same rule as `setProperties`: it
-replaces a denominator the number field already states, in every format —
-separate `TRACKNUMBER`/`TRACKTOTAL` fields on Vorbis (FLAC, OGG), WAV and AIFF;
-the combined `"n/total"` value on ID3 (MP3) and MP4.
+replaces a denominator the number field already states only where the pair is
+one stored value — ID3 (MP3) and MP4. On formats with a separate total field
+(Vorbis on FLAC/OGG, APE, WAV/AIFF) it writes the total property itself and
+leaves the number field unchanged. The ambiguous-pair rejection described under
+`setProperties()` applies here too, with the same
+`MetadataError`/`AMBIGUOUS_VALUE` at the call.
 
 ```typescript
 setProperty(key: string, value: string): void
@@ -2132,6 +2151,12 @@ save(options?: SaveOptions): boolean
 Returns `true` if successful. A failed write throws `FileOperationError` — in
 particular when the handle is partially loaded (open with `{ partial: false }`
 or use `saveToFile()`), and when a WASI path-mode write fails.
+
+A pair edit the write-intent planner refuses (an ambiguity only the native
+planner could see, e.g. a hidden secondary tag) throws `MetadataError` with
+`AMBIGUOUS_VALUE` — never `InvalidFormatError`, and never a silent `false`.
+The shared JS validation catches every ambiguity visible in `properties()` or
+in the handle's written values at the write itself, so this backstop is rare.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 

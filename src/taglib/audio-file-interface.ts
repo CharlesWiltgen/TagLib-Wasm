@@ -45,6 +45,15 @@ export interface AudioFile {
   /**
    * Merge a partial PropertyMap into the file: named keys are replaced, keys
    * the map omits are left unchanged, and an empty array removes a key.
+   *
+   * A track/disc pair edit that would have to guess — a total written while
+   * the number states several values (a staged multi-value numerator or an
+   * on-disk owner with several numbers), or a multi-value total — is rejected
+   * at this call with `MetadataError` (`AMBIGUOUS_VALUE`) on both backends;
+   * nothing is staged and `save()` is not the failure point. Removing the
+   * conflicting raw ID3v2 frame (`removeId3v2Frames("TRCK")` / `"TPOS")`
+   * first makes the total edit unambiguous. See the API guide for the bounded
+   * total-replacement rule (`docs/api/index.md`, setProperties).
    */
   setProperties(properties: PropertyMap): void;
 
@@ -74,7 +83,15 @@ export interface AudioFile {
     value: import("../constants.ts").PropertyValue<K>,
   ): void;
 
-  /** Set a single property value (string version). */
+  /**
+   * Set a single property value (string version).
+   *
+   * Track/disc pair rules and the ambiguous-pair rejection are identical to
+   * `setProperties()`: a `TRACKTOTAL`/`DISCTOTAL` write replaces a stated
+   * denominator only where the pair is one stored value (ID3/MP4), and an
+   * edit that would have to choose between several numbers throws
+   * `MetadataError` (`AMBIGUOUS_VALUE`) at the call on both backends.
+   */
   setProperty(key: string, value: string): void;
 
   /**
