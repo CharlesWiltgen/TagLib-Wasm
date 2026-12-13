@@ -1670,24 +1670,47 @@ describe("track and disc totals land in the standard on-disk field", () => {
             ).toStrictEqual(undefined);
           }
 
-          // The same clear expressed as an empty string list.
-          const file2 = await taglibs[writer].open(path);
-          try {
-            file2.setProperties({ TRACKNUMBER: ["4"], TRACKTOTAL: [""] });
-            file2.save();
-            await writeFile(path, file2.getFileBuffer());
-          } finally {
-            file2.dispose();
-          }
-          for (const reader of BACKENDS) {
-            expect(
-              await readProperty(reader, path, "trackNumber"),
-              `${reader} reading a file written by ${writer}: empty total list`,
-            ).toStrictEqual(["4"]);
-            expect(
-              await readProperty(reader, path, "totalTracks"),
-              `${reader} reading a file written by ${writer}: empty total list must clear the total`,
-            ).toStrictEqual(undefined);
+          // A literal empty total is NOT an implicit clear under rev 3: on a
+          // text owner the empty component is excluded (the independent
+          // number still applies); on MP4 it rejects INVALID_INPUT.
+          if (format === "m4a") {
+            const file2 = await taglibs[writer].open(path);
+            try {
+              let error: unknown;
+              try {
+                file2.setProperties({
+                  TRACKNUMBER: ["4"],
+                  TRACKTOTAL: [""],
+                });
+              } catch (caught) {
+                error = caught;
+              }
+              expect(
+                error instanceof Error ? error.message : String(error),
+                "an empty MP4 total must reject",
+              ).toMatch(/INVALID_INPUT/);
+            } finally {
+              file2.dispose();
+            }
+          } else {
+            const file2 = await taglibs[writer].open(path);
+            try {
+              file2.setProperties({ TRACKNUMBER: ["4"], TRACKTOTAL: [""] });
+              file2.save();
+              await writeFile(path, file2.getFileBuffer());
+            } finally {
+              file2.dispose();
+            }
+            for (const reader of BACKENDS) {
+              expect(
+                await readProperty(reader, path, "trackNumber"),
+                `${reader} reading a file written by ${writer}: empty total list`,
+              ).toStrictEqual(["4"]);
+              expect(
+                await readProperty(reader, path, "totalTracks"),
+                `${reader} reading a file written by ${writer}: the excluded total leaves no total`,
+              ).toStrictEqual(undefined);
+            }
           }
         } finally {
           await rm(path).catch(() => {});
@@ -1719,14 +1742,16 @@ describe("track and disc totals land in the standard on-disk field", () => {
             file.dispose();
           }
           for (const reader of BACKENDS) {
+            // A raw BARE numerator is a complete replacement of the pair: it
+            // does not inherit the stated denominator (plan §B4/B5.2).
             expect(
               await readProperty(reader, path, "trackNumber"),
-              `${reader} reading a file written by ${writer}: track total lost`,
-            ).toStrictEqual(["5/12"]);
+              `${reader} reading a file written by ${writer}: a raw bare number must replace the pair`,
+            ).toStrictEqual(["5"]);
             expect(
               await readProperty(reader, path, "discNumber"),
-              `${reader} reading a file written by ${writer}: disc total lost`,
-            ).toStrictEqual(["2/2"]);
+              `${reader} reading a file written by ${writer}: a raw bare disc must replace the pair`,
+            ).toStrictEqual(["2"]);
           }
 
           // Reverse order: a total written before its number must survive too.
@@ -1876,14 +1901,16 @@ describe("track and disc totals land in the standard on-disk field", () => {
       );
       const props = await readProperty("wasi", path, "trackNumber");
       expect(props).toStrictEqual(["3/12"]);
+      // A separate-field owner stores the raw pair and the explicit total
+      // independently (plan §B5.2/§C): both survive.
       expect(
         await readProperty("wasi", path, "totalTracks"),
-        "a stale total survived alongside the new pair",
-      ).toStrictEqual(undefined);
+        "the explicit total is an independent Xiph field",
+      ).toStrictEqual(["12"]);
       const tags = await readTags(path);
       expect(
         tags.totalTracks,
-        "readTags reported the stale total",
+        "readTags reports the explicit total",
       ).toStrictEqual(12);
     } finally {
       await rm(path).catch(() => {});

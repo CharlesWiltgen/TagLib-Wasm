@@ -1,6 +1,11 @@
 /**
  * Write half of the typed PropertyMap bridge (taglib-saq6 split): TagInput
- * normalization and read-modify-write merges.
+ * normalization.
+ *
+ * Numeric provenance is preserved (plan §F1): a raw `trackNumber` stays the
+ * raw component and a typed `track` stays the typed numerator under the
+ * synthetic `track` key. No layer here reads the file or folds a pair — the
+ * handle stages the components and the owning writer resolves them at save.
  */
 
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
@@ -8,107 +13,17 @@ import type { PropertyMap, TagInput } from "../types.ts";
 import { BASIC_FIELDS, NUMERIC_FIELDS } from "./tag-mapping-shared.ts";
 
 /**
- * Reconcile one track/disc pair against the value the file already has. See
- * {@link reconcilePairFields} for the two rules this encodes.
- */
-function reconcilePair(
-  currentProps: PropertyMap,
-  newProps: Record<string, string[] | undefined>,
-  input: Partial<TagInput>,
-  rawKey: "trackNumber" | "discNumber",
-  totalKey: "totalTracks" | "totalDiscs",
-  numericKey: "track" | "discNumber",
-): void {
-  const incoming = newProps[rawKey]?.[0];
-
-  if (incoming?.includes("/")) {
-    // The incoming pair is authoritative, so the separate total must be
-    // REMOVED, not merely omitted: under WASI's merge model an absent key means
-    // "unchanged", so dropping it would leave the file's stale total in place
-    // to contradict the new pair. An empty list is the explicit clear.
-    newProps[totalKey] = [];
-    return;
-  }
-
-  // A total supplied with the number in the SAME call: keep the number BARE so
-  // the native fold applies THIS total. Inheriting the file's denominator here
-  // (the numeric-only rule below) would make the raw pair outrank the total.
-  // A total-only call supplies no numerator and falls through unchanged: the
-  // native planner pairs it with each owning tag's OWN number. Synthesizing a
-  // numerator from the merged read is what destroyed APEv2's 7 and ID3v1's 9
-  // (second review round).
-  if (
-    input[totalKey] !== undefined &&
-    input[rawKey as keyof TagInput] === undefined
-  ) {
-    if (input[numericKey] !== undefined) {
-      newProps[rawKey] = [String(input[numericKey])];
-    }
-    return;
-  }
-
-  // Only the bare number was given, so inherit the total the file already has.
-  const numericOnly =
-    input[numericKey] !== undefined &&
-    input[rawKey as keyof TagInput] === undefined;
-  if (!numericOnly || incoming === undefined) return;
-  const existing = currentProps[rawKey]?.[0];
-  const slash = existing?.indexOf("/") ?? -1;
-  if (existing !== undefined && slash !== -1) {
-    newProps[rawKey] = [`${incoming}${existing.slice(slash)}`];
-  }
-}
-
-/**
- * Reconcile the two ways a track/disc pair can be expressed, against the value
- * the file already has. Only this function has all three inputs — the current
- * properties, the normalized update, and the caller's original intent — which
- * is why neither `normalizeTagInput` (a pure transform, blind to the file) nor
- * the `tag()` surface (blind to the update) can do it.
- *
- * Two rules, both learned from getting them wrong:
- *
- *  - Setting only the NUMBER preserves an existing total. `tag().setTrack(5)`
- *    on a "3/12" yields "5/12", and `applyTags({track: 5})` used to yield "5" —
- *    the same intent producing different files.
- *  - A new raw pair supersedes any existing separate total. Spreading
- *    `currentProps` first meant a stale `totalTracks` of 5 could survive next
- *    to a new "3/12" and contradict it.
- */
-function reconcilePairFields(
-  currentProps: PropertyMap,
-  newProps: Record<string, string[] | undefined>,
-  input: Partial<TagInput>,
-): void {
-  const pairs = [
-    ["trackNumber", "totalTracks", "track"],
-    ["discNumber", "totalDiscs", "discNumber"],
-  ] as const;
-
-  for (const [rawKey, totalKey, numericKey] of pairs) {
-    reconcilePair(currentProps, newProps, input, rawKey, totalKey, numericKey);
-  }
-}
-
-/**
- * The property changes typed tag input makes to a file whose current map is
- * `currentProps`, WITHOUT touching the file. Only the changes: setProperties
+ * The property changes typed tag input makes. Only the changes: setProperties
  * merges on both backends, and re-sending an untouched field rewrites it under
  * its canonical spelling, which deleted an alias such as ORGANIZATION or EAN
- * (decision taglib-ry0r). Shared by {@link mergeTagUpdates} and the batch
- * writer, which folds raw wire-key entries into the same map so one
- * `setProperties` call carries every change (taglib-pmhp review).
+ * (decision taglib-ry0r).
  */
-export function mergeTagUpdatesInto(
-  currentProps: PropertyMap,
-  tags: Partial<TagInput>,
-): PropertyMap {
+export function mergeTagUpdatesInto(tags: Partial<TagInput>): PropertyMap {
   const newProps = normalizeTagInput(tags);
-  reconcilePairFields(currentProps, newProps, tags);
   // The typed surface resolves the DATE-then-YEAR fallback (taglib-7ru2);
   // writing the canonical date back must not leave the legacy YEAR field
-  // behind — same "authoritative incoming value" rule as the pair fields. An
-  // empty list is the explicit clear (taglib-nc5).
+  // behind — same "authoritative incoming value" rule as before. An empty
+  // list is the explicit clear (taglib-nc5).
   if (newProps.date !== undefined || newProps.year !== undefined) {
     newProps.YEAR = [];
   }
@@ -119,7 +34,7 @@ export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
 ): void {
-  file.setProperties(mergeTagUpdatesInto(file.properties(), tags));
+  file.setProperties(mergeTagUpdatesInto(tags));
 }
 
 /** Apply the basic text fields. */
@@ -141,33 +56,28 @@ function applyBasicInput(
 }
 
 /**
- * Year/date and the numeric/raw track pair, with raw values winning.
+ * Year/date and the numeric/raw track pair with explicit provenance.
  *
- * One-shot `TagInput` values are LITERAL (write-intent Task 6): `year: 0` and
- * `track: 0` become DATE/TRACKNUMBER "0", and `""` becomes a literal empty
- * value — never an implicit clear. The deliberate clear paths are the typed
- * setters (`setYear(0)` / `setTrack(0)`) and an explicit empty property list.
- * Pinned in tests/numeric-staging.test.ts so the distinction stays a decision
- * rather than a stringification accident.
+ * One-shot `TagInput` values are LITERAL: `year: 0` and `track: 0` become
+ * DATE "0" and typed numerator "0", and `""` becomes a literal empty value —
+ * never an implicit clear. The deliberate clear paths are the typed setters
+ * (`setYear(0)` / `setTrack(0)`) and an explicit empty property list. A raw
+ * `trackNumber` wins over the typed `track` when both are supplied.
  */
 function applyDateAndTrack(
   input: Partial<TagInput>,
   props: Record<string, string[]>,
 ): void {
-  if (input.year !== undefined) {
-    props.date = [String(input.year)];
-  }
-  // `date` carries full precision and wins over the numeric `year` when both
-  // are set (taglib-bk7).
+  if (input.year !== undefined) props.date = [String(input.year)];
+  // `date` carries full precision and wins over the numeric `year`.
   if (input.date !== undefined) {
     props.date = Array.isArray(input.date) ? input.date : [input.date];
   }
   if (input.track !== undefined) {
-    props.trackNumber = [String(input.track)];
+    props.track = [String(input.track)];
   }
-  // `trackNumber` carries the raw string ("03", "3/12") and wins over the
-  // numeric `track` when both are set, exactly as `date` wins over `year`.
-  // Explicit rather than relying on the generic loop below running later.
+  // The raw string ("03", "3/12") wins over the typed number and keeps its
+  // raw provenance.
   if (input.trackNumber !== undefined) {
     props.trackNumber = Array.isArray(input.trackNumber)
       ? input.trackNumber
@@ -185,26 +95,19 @@ function applyExtendedField(
     props[field] = [val ? "1" : "0"];
   } else if (field === "advisory") {
     // Tri-state -> ITUNESADVISORY (taglib-an30): "unspecified" is an explicit
-    // clear via the empty-list semantics (taglib-nc5). Anything else at
-    // runtime is ignored — never guess destructively.
+    // clear via the empty-list semantics (taglib-nc5).
     if (val === "explicit") props.itunesAdvisory = ["1"];
     else if (val === "clean") props.itunesAdvisory = ["2"];
     else if (val === "unspecified") props.itunesAdvisory = [];
   } else if (field === "bpm") {
     // The typed surface treats BPM as an integer: the read side narrows any
-    // wire value to its leading integer (parseLeadingInt), so a fractional
-    // typed write would not round-trip — ID3v2 TBPM stores "120.5" verbatim
-    // while MP4's tmpo atom int-converts, producing format-divergent files
-    // from one input (taglib-ory8). Truncate toward zero here to mirror the
-    // read-side narrowing, and every format agrees. The raw wire surface is
-    // untouched: a raw setProperties({ BPM: ["120.5"] }) still stores the
-    // decimal verbatim on text frames (ID3v2, Vorbis).
+    // wire value to its leading integer, so truncate toward zero here. The raw
+    // wire surface is untouched (taglib-ory8).
     props[field] = [String(Math.trunc(val as number))];
   } else if (Object.hasOwn(NUMERIC_FIELDS, field)) {
     props[field] = [String(val)];
   } else if (field === "r128TrackGain" || field === "r128AlbumGain") {
-    // A number is decibels -> Q7.8 (dB x 256, rounded); a string[] is the raw
-    // wire integer and passes through verbatim.
+    // A number is decibels -> Q7.8; a string[] is the raw wire integer.
     props[field] = Array.isArray(val)
       ? (val as string[])
       : [String(Math.round((val as number) * 256))];
@@ -229,26 +132,10 @@ function applyExtendedInput(
   }
 }
 
-/** Raw "n/total" already carries the total; never emit the derived field too. */
-function suppressDerivedTotals(props: Record<string, string[]>): void {
-  for (const [rawField, totalField] of [
-    ["trackNumber", "totalTracks"],
-    ["discNumber", "totalDiscs"],
-  ] as const) {
-    if (props[rawField]?.[0]?.includes("/")) delete props[totalField];
-  }
-}
-
 export function normalizeTagInput(input: Partial<TagInput>): PropertyMap {
   const props: Record<string, string[]> = {};
   applyBasicInput(input, props);
   applyDateAndTrack(input, props);
   applyExtendedInput(input, props);
-  // A raw "n/total" already carries the total, so do NOT also emit the derived
-  // `totalTracks`/`totalDiscs`: that would store the total twice (in the pair
-  // AND in a separate tag) on a readTags() -> applyTags() round-trip, since the
-  // typed read derives them. Raw wins, as it does for date-over-year
-  // (taglib-asg).
-  suppressDerivedTotals(props);
   return props;
 }

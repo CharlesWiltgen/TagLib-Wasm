@@ -61,7 +61,7 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
     free: () => {},
     tl_version: () => "test",
     tl_api_version: () => 3,
-    tl_write_protocol: () => 1,
+    tl_write_protocol: () => 2,
     tl_read_tags: (
       _path: number,
       _buf: number,
@@ -282,16 +282,13 @@ describe("numeric mirror clears on the wire", () => {
     handle.setProperties({ totalTracks: ["12"] });
     handle.setTagData({ track: 0 });
     expect(handle.save()).toStrictEqual(true);
-    const delta = deltaOf(mock.writes[0]) as {
-      key: string;
-      values: string[];
-      remove: boolean;
-    }[];
-    expect(delta.filter((entry) => entry.key === "TRACKNUMBER")).toStrictEqual([
-      { key: "TRACKNUMBER", values: [], remove: true },
-    ]);
-    expect(delta.filter((entry) => entry.key === "TRACKTOTAL")).toStrictEqual([
-      { key: "TRACKTOTAL", values: [], remove: true },
+    // Rev 3 wire shape: typed pair entries, one per non-absent slot, with the
+    // family-local operation `seq`. A family clear encodes BOTH components as
+    // remove:true at the same seq (no `key` entries).
+    const delta = deltaOf(mock.writes[0]);
+    expect(delta).toStrictEqual([
+      { family: "track", slot: "number", values: [], remove: true, seq: 2 },
+      { family: "track", slot: "total", values: [], remove: true, seq: 2 },
     ]);
   });
 });

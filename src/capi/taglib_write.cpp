@@ -384,6 +384,9 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
     taglib_wasm::KeyDelta entry;
     entry.kind = taglib_wasm::TagKind::Other;
     bool remove = false;
+    TagLib::String family;
+    TagLib::String slot;
+    int seq = 0;
     for (uint32_t i = 0; i < fields; i++) {
         const uint32_t name_len = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) {
@@ -423,6 +426,21 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
             if (mpack_reader_error(&reader) != mpack_ok) {
                 return TL_ERROR_PARSE_FAILED;
             }
+        } else if (strcmp(name.data(), "family") == 0) {
+            if (const tl_error_code rc = read_delta_string(reader, family);
+                rc != TL_SUCCESS) {
+                return rc;
+            }
+        } else if (strcmp(name.data(), "slot") == 0) {
+            if (const tl_error_code rc = read_delta_string(reader, slot);
+                rc != TL_SUCCESS) {
+                return rc;
+            }
+        } else if (strcmp(name.data(), "seq") == 0) {
+            seq = mpack_expect_int(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
+                return TL_ERROR_PARSE_FAILED;
+            }
         } else {
             taglib_wasm::discard_value(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) {
@@ -432,6 +450,24 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
     }
     mpack_done_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (!family.isEmpty()) {
+        // Typed pair entry: {family, slot, values, remove, seq}. No key.
+        taglib_wasm::PairIntent &intent =
+            family == "disc" ? delta.pair_intent.disc
+                             : delta.pair_intent.track;
+        taglib_wasm::PairSlot *target = nullptr;
+        if (slot == "raw") target = &intent.raw;
+        else if (slot == "number") target = &intent.number;
+        else if (slot == "total") target = &intent.total;
+        if (!target) return TL_ERROR_INVALID_INPUT;
+        target->kind = (remove || entry.values.isEmpty())
+                           ? taglib_wasm::PairSlotKind::Clear
+                           : taglib_wasm::PairSlotKind::Values;
+        target->values = entry.values;
+        target->seq = seq;
+        if (seq > intent.next_seq) intent.next_seq = seq;
+        return TL_SUCCESS;
+    }
     if (entry.key.isEmpty()) return TL_SUCCESS;
     entry.remove = remove || entry.values.isEmpty();
     delta.entries.push_back(std::move(entry));
@@ -1058,10 +1094,27 @@ static std::vector<std::string> suppressed_id3v2_fills(
         if (const char* id = basic_key_frame_id(entry.key.upper()))
             ids.insert(id);
     }
+    // A pair intent owns TRCK/TPOS even when its owner was skipped or
+    // excluded: duplicate/sync must not fill the field it deliberately left.
+    const auto& track = delta.pair_intent.track;
+    const auto& disc = delta.pair_intent.disc;
+    if (track.raw.kind != taglib_wasm::PairSlotKind::Absent ||
+        track.number.kind != taglib_wasm::PairSlotKind::Absent ||
+        track.total.kind != taglib_wasm::PairSlotKind::Absent)
+        ids.insert("TRCK");
+    if (disc.raw.kind != taglib_wasm::PairSlotKind::Absent ||
+        disc.number.kind != taglib_wasm::PairSlotKind::Absent ||
+        disc.total.kind != taglib_wasm::PairSlotKind::Absent)
+        ids.insert("TPOS");
+    for (const auto& entry : delta.pair_mutations) {
+        if (entry.owner == taglib_wasm::PairOwner::Id3v2 &&
+            entry.target == taglib_wasm::PairMutation::Target::Id3v2FrameId)
+            ids.insert(entry.key.to8Bit(true));
+    }
     return {ids.begin(), ids.end()};
 }
 
-/*! Whether the delta/raw writes touched ID3v1's comment or track bytes. */
+/*! Whether the delta/raw/pair writes touched ID3v1's comment or track bytes. */
 static bool id3v1_comment_region_touched(
     const taglib_wasm::Delta& delta,
     const std::vector<std::string>& raw_touched_ids) {
@@ -1069,12 +1122,13 @@ static bool id3v1_comment_region_touched(
         return std::strcmp(id, "COMM") == 0 || std::strcmp(id, "TRCK") == 0;
     };
     for (const auto& entry : delta.entries) {
-        // An already-physical entry (the pair planner's targeted pair write)
-        // never reaches ID3v1, so it does not own the comment/track region.
         if (entry.kind != taglib_wasm::TagKind::Other) continue;
         if (const char* id = basic_key_frame_id(entry.key.upper());
             id && isCommentOrTrack(id))
             return true;
+    }
+    for (const auto& entry : delta.pair_mutations) {
+        if (entry.owner == taglib_wasm::PairOwner::Id3v1) return true;
     }
     for (const std::string& id : raw_touched_ids) {
         if (id == "COMM" || id == "TRCK") return true;
@@ -1124,7 +1178,20 @@ static tl_error_code apply_tag_channels(
     }
 
     if (!propMap.isEmpty()) return TL_ERROR_INVALID_INPUT;
-    if (delta.entries.empty()) return TL_SUCCESS;
+    {
+        // Pair entries live in pair_intent, not entries; a pair-only save
+        // must still reach the planner.
+        const auto& track = delta.pair_intent.track;
+        const auto& disc = delta.pair_intent.disc;
+        const bool pairTouched =
+            track.raw.kind != taglib_wasm::PairSlotKind::Absent ||
+            track.number.kind != taglib_wasm::PairSlotKind::Absent ||
+            track.total.kind != taglib_wasm::PairSlotKind::Absent ||
+            disc.raw.kind != taglib_wasm::PairSlotKind::Absent ||
+            disc.number.kind != taglib_wasm::PairSlotKind::Absent ||
+            disc.total.kind != taglib_wasm::PairSlotKind::Absent;
+        if (delta.entries.empty() && !pairTouched) return TL_SUCCESS;
+    }
 
     // Pending raw ID3v2 edits are this save's final word for their frame IDs,
     // so the shared grouped-frame preflight must not validate a TIPL/TMCL
@@ -1138,28 +1205,22 @@ static tl_error_code apply_tag_channels(
         }
     }
 
+    // The ONLY pair planner: component slots resolve against each owner's own
+    // representations (§B3). An unresolved PRIMARY ambiguity rejects the save
+    // before anything is mutated; every owner either takes its mutation or is
+    // deliberately skipped.
+    if (const auto error = taglib_wasm::plan_pairs(file, delta);
+        error.kind != taglib_wasm::DeltaError::None) {
+        return error.kind == taglib_wasm::DeltaError::AmbiguousValue
+                   ? TL_ERROR_AMBIGUOUS_VALUE
+                   : TL_ERROR_INVALID_INPUT;
+    }
+
     taglib_wasm::ApplyResult result;
     if (taglib_wasm::owning_tags(file).empty()) {
         // One PropertyMap-backed tag (ASF, Matroska, Ogg, ...).
         result = taglib_wasm::apply_single_tag_delta(file, delta);
     } else {
-        // The pair is one stored value on MPEG; a total-only write is planned
-        // against the owning tag's OWN number first, then a stated numerator
-        // and total fold once.
-        if (taglib_wasm::uses_intpair_format(file)) {
-            if (const auto error = taglib_wasm::plan_pair_totals(file, delta);
-                error.kind != taglib_wasm::DeltaError::None) {
-                return error.kind == taglib_wasm::DeltaError::AmbiguousValue
-                           ? TL_ERROR_AMBIGUOUS_VALUE
-                           : TL_ERROR_INVALID_INPUT;
-            }
-            if (const auto error = taglib_wasm::merge_intpair_delta(delta);
-                error.kind != taglib_wasm::DeltaError::None) {
-                return error.kind == taglib_wasm::DeltaError::AmbiguousValue
-                           ? TL_ERROR_AMBIGUOUS_VALUE
-                           : TL_ERROR_INVALID_INPUT;
-            }
-        }
         result = taglib_wasm::apply_delta(file, delta);
     }
     ape_dirty = ape_dirty || result.applied.apeDirty;

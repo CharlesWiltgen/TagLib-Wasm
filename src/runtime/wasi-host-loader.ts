@@ -77,7 +77,7 @@ function createImportObject(
 }
 
 /** The delta write protocol this library requires from taglib-wasi.wasm. */
-export const REQUIRED_WRITE_PROTOCOL = 1;
+export const REQUIRED_WRITE_PROTOCOL = 2;
 
 /**
  * Refuse a WASI binary that predates the delta write protocol.

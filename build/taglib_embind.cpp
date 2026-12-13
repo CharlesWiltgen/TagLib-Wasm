@@ -1279,18 +1279,6 @@ public:
         if (taglib_wasm::owning_tags(file).empty()) {
             result = taglib_wasm::apply_single_tag_delta(file, parsed);
         } else {
-            // The pair is one stored value on MPEG; a total-only write is
-            // planned against each owner's OWN number first, then a stated
-            // numerator and total fold once.
-            if (taglib_wasm::uses_intpair_format(file)) {
-                if (const auto error =
-                        taglib_wasm::plan_pair_totals(file, parsed);
-                    error.kind != taglib_wasm::DeltaError::None)
-                    return fail(error);
-                if (const auto error = taglib_wasm::merge_intpair_delta(parsed);
-                    error.kind != taglib_wasm::DeltaError::None)
-                    return fail(error);
-            }
             result = taglib_wasm::apply_delta(file, parsed);
         }
         if (result.error.kind != taglib_wasm::DeltaError::None)
@@ -1326,6 +1314,111 @@ public:
         }
         apeDirty = apeDirty || result.applied.apeDirty;
         id3v1Dirty = id3v1Dirty || result.applied.id3v1Dirty;
+        return outcome;
+    }
+
+    /**
+     * Stage the complete numeric pair intent immediately before the save
+     * (plan §B1). The entries are the same `{family, slot, values, remove,
+     * seq}` shape the WASI wire carries; nothing is applied at write time, so
+     * §A4's operation-time rejections already happened in the JS layer and
+     * this call is the save-time, owner-dependent phase. MP4 resolves its
+     * pair in TS against the exact-atom baseline and never reaches here.
+     */
+    DeltaOutcome setPairIntent(const val& entries) {
+        DeltaOutcome outcome;
+        TagLib::File* file = fileRef ? fileRef->file() : nullptr;
+        if (!file) {
+            outcome.ok = false;
+            outcome.code = "NO_WRITABLE_OWNER";
+            outcome.tag = "Other";
+            return outcome;
+        }
+        if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
+            outcome.ok = false;
+            outcome.code = "INVALID_INPUT";
+            outcome.tag = "MP4";
+            return outcome;
+        }
+        taglib_wasm::Delta parsed;
+        const int count = entries["length"].as<int>();
+        for (int i = 0; i < count; i++) {
+            const val entry = entries[i];
+            const std::string family = entry["family"].as<std::string>();
+            const std::string slot = entry["slot"].as<std::string>();
+            taglib_wasm::PairIntent& intent =
+                family == "disc" ? parsed.pair_intent.disc
+                                 : parsed.pair_intent.track;
+            taglib_wasm::PairSlot* target = slot == "raw"      ? &intent.raw
+                                            : slot == "number" ? &intent.number
+                                            : slot == "total"  ? &intent.total
+                                                               : nullptr;
+            if (!target) {
+                outcome.ok = false;
+                outcome.code = "INVALID_INPUT";
+                outcome.tag = "Other";
+                return outcome;
+            }
+            const val values = entry["values"];
+            const int valueCount = values["length"].as<int>();
+            for (int j = 0; j < valueCount; j++) {
+                target->values.append(
+                    TagLib::String(values[j].as<std::string>(),
+                                   TagLib::String::UTF8));
+            }
+            const bool remove = entry["remove"].as<bool>();
+            target->kind = (remove || target->values.isEmpty())
+                               ? taglib_wasm::PairSlotKind::Clear
+                               : taglib_wasm::PairSlotKind::Values;
+            target->seq = entry["seq"].as<int>();
+            if (target->seq > intent.next_seq) intent.next_seq = target->seq;
+        }
+        for (const auto& [id, write] : rawFrameWrites) {
+            (void)write;
+            parsed.raw_frame_ids.push_back(id);
+        }
+        if (const auto error = taglib_wasm::plan_pairs(file, parsed);
+            error.kind != taglib_wasm::DeltaError::None) {
+            outcome.ok = false;
+            outcome.code = error.kind == taglib_wasm::DeltaError::AmbiguousValue
+                               ? "AMBIGUOUS_VALUE"
+                               : "NO_WRITABLE_OWNER";
+            outcome.tag = tag_kind_name(error.tag);
+            outcome.key = error.key.toCString(true);
+            return outcome;
+        }
+        const taglib_wasm::ApplyResult result =
+            taglib_wasm::owning_tags(file).empty()
+                ? taglib_wasm::apply_single_tag_delta(file, parsed)
+                : taglib_wasm::apply_delta(file, parsed);
+        if (result.error.kind != taglib_wasm::DeltaError::None) {
+            outcome.ok = false;
+            outcome.code = result.error.kind ==
+                                   taglib_wasm::DeltaError::AmbiguousValue
+                               ? "AMBIGUOUS_VALUE"
+                               : "NO_WRITABLE_OWNER";
+            outcome.tag = tag_kind_name(result.error.tag);
+            outcome.key = result.error.key.toCString(true);
+            return outcome;
+        }
+        if (!rawFrameWrites.empty()) {
+            reapplyRawFrames(dynamic_cast<TagLib::MPEG::File*>(file));
+        }
+        const auto& track = parsed.pair_intent.track;
+        const auto& disc = parsed.pair_intent.disc;
+        auto touched = [](const taglib_wasm::PairIntent& intent) {
+            return intent.raw.kind != taglib_wasm::PairSlotKind::Absent ||
+                   intent.number.kind != taglib_wasm::PairSlotKind::Absent ||
+                   intent.total.kind != taglib_wasm::PairSlotKind::Absent;
+        };
+        if (touched(track)) deltaMappedFrameIds.insert("TRCK");
+        if (touched(disc)) deltaMappedFrameIds.insert("TPOS");
+        if (flacNoXiphActive) {
+            taglib_wasm::update_flac_no_xiph_intent(flacNoXiph, parsed);
+        }
+        apeDirty = apeDirty || result.applied.apeDirty;
+        id3v1Dirty = id3v1Dirty || result.applied.id3v1Dirty;
+        if (result.applied.id3v1Dirty) id3v1RegionTouched = true;
         return outcome;
     }
 
@@ -2433,6 +2526,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setDelta", &FileHandle::setDelta)
+        .function("setPairIntent", &FileHandle::setPairIntent)
         .function("getProperty", &FileHandle::getProperty)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)

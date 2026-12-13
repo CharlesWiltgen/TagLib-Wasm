@@ -62,24 +62,33 @@ function buildGetters(state: TagState, handle: FileHandle): MutableTag {
 }
 
 /**
- * Apply a track write. An explicit total writes the pair the caller asked for
- * (or the bare number when it is non-positive); an omitted total preserves a
- * pair the file already states.
+ * Apply a track write as COMPONENTS (plan §A3): `setTrack(n)` is a typed
+ * numerator, `setTrack(n, t)` adds a typed total, and a non-positive number is
+ * a whole-family clear. No write path reads the file to compose "n/t".
  */
 function stageTrackWrite(
   handle: FileHandle,
   value: number,
   total?: number,
 ): void {
-  // A non-positive value is a clear, not a renumbering, so it must reach
-  // setTagData rather than staging "0/12" — with or without a total.
+  if (handle.stagePairWrite) {
+    if (value <= 0) {
+      handle.stagePairWrite({ track: { familyClear: true } });
+    } else if (total === undefined) {
+      handle.stagePairWrite({ track: { number: [String(value)] } });
+    } else if (total > 0) {
+      handle.stagePairWrite({
+        track: { number: [String(value)], total: [String(total)] },
+      });
+    } else {
+      handle.stagePairWrite({
+        track: { number: [String(value)], totalClear: true },
+      });
+    }
+    return;
+  }
+  // Legacy fallback for non-library test doubles.
   if (value > 0 && total !== undefined) {
-    // The raw TRACKNUMBER is the one canonical pair field on both backends.
-    // A positive total writes "n/total"; a non-positive one is the documented
-    // denominator CLEAR, so the bare number and the sibling total clear ride
-    // ONE write. Writing only the bare number left a pending total from an
-    // earlier call in the WASI record, which then re-folded it into "n/old"
-    // (review #14).
     if (total > 0) {
       handle.setProperty(RAW_TRACK_WIRE_KEY, `${value}/${total}`);
     } else {
@@ -90,10 +99,6 @@ function stageTrackWrite(
     }
     return;
   }
-  // ID3v2::Tag::setTrack replaces the whole TRCK/trkn field, so a bare number
-  // over a stated "3/12" would destroy the total. When the raw field carries a
-  // pair, rewrite it through the property surface with the new numerator
-  // (taglib-eq3). A non-positive value is a clear and takes the setTagData path.
   const existing = value > 0 ? handle.getProperty(RAW_TRACK_WIRE_KEY) : "";
   const slash = existing.indexOf("/");
   if (slash !== -1) {

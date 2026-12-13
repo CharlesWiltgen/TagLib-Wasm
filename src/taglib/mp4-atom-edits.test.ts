@@ -426,12 +426,10 @@ describe("propertyWriteDrops: pair atoms stay unless the number is cleared", () 
   }
 });
 
-describe("materializeFields + the facade's total pairing", () => {
-  /** A handle whose overlaid read feeds `setPropertiesOnHandle`'s pairing. */
-  function pairingHandle(tagData: Record<string, unknown>) {
+describe("the facade passes pair components through verbatim (plan §A1)", () => {
+  function captureHandle() {
     let outgoing: Record<string, string[]> | undefined;
     const handle = {
-      getProperty: (key: string) => getProperty(tagData, key),
       setProperties: (props: Record<string, string[]>) => {
         outgoing = props;
       },
@@ -440,47 +438,30 @@ describe("materializeFields + the facade's total pairing", () => {
     return { handle, outgoing: () => outgoing };
   }
 
-  const data = () =>
-    snapshot({
-      items: { trkn: { value: "", property: "TRACKNUMBER" } },
-      props: { trackNumber: ["5/10"], track: 5 },
-    });
-
-  it("a number-only write replaces the raw pair (7/0)", () => {
-    const staged = materializeFields(data(), logOf(textEdit("trkn", "5/10")), [
-      "trackNumber",
-    ]);
-    const { handle, outgoing } = pairingHandle(staged);
+  it("a raw number-only write sends exactly TRACKNUMBER", () => {
+    const { handle, outgoing } = captureHandle();
     setPropertiesOnHandle(handle, { trackNumber: ["7"] });
     const sent = outgoing();
     expect(sent?.["TRACKNUMBER"]).toStrictEqual(["7"]);
     expect(sent?.["TRACKTOTAL"]).toBeUndefined();
   });
 
-  it("a total-only write pairs with the materialized numerator (5/12)", () => {
-    // MP4's total-only write pairs with the ATOM's own numerator here; the
-    // exact-atom log would otherwise fold the raw trkn edit into the written
-    // fields and drop the new total.
-    const staged = materializeFields(data(), logOf(textEdit("trkn", "5/10")), [
-      "totalTracks",
-    ]);
-    const { handle, outgoing } = pairingHandle(staged);
+  it("a total-only write sends exactly TRACKTOTAL (no synthesized numerator)", () => {
+    const { handle, outgoing } = captureHandle();
     setPropertiesOnHandle(handle, { totalTracks: ["12"] });
     const sent = outgoing();
-    expect(sent?.["TRACKNUMBER"]).toStrictEqual(["5"]);
+    expect(sent?.["TRACKNUMBER"]).toBeUndefined();
     expect(sent?.["TRACKTOTAL"]).toStrictEqual(["12"]);
   });
 
-  it("a removed pair leaves the total to fold to 0/12", () => {
-    const staged = materializeFields(data(), logOf(removal("trkn")), [
-      "totalTracks",
-    ]);
-    expect(staged.trackNumber).toBeUndefined();
-    const { handle, outgoing } = pairingHandle(staged);
-    setPropertiesOnHandle(handle, { totalTracks: ["12"] });
+  it("a same-operation clear plus total sends both components", () => {
+    const { handle, outgoing } = captureHandle();
+    setPropertiesOnHandle(handle, {
+      TRACKNUMBER: [],
+      TRACKTOTAL: ["12"],
+    });
     const sent = outgoing();
-    // The C++ int-pair fold defaults the absent numerator to 0.
-    expect(sent?.["TRACKNUMBER"]).toBeUndefined();
+    expect(sent?.["TRACKNUMBER"]).toStrictEqual([]);
     expect(sent?.["TRACKTOTAL"]).toStrictEqual(["12"]);
   });
 });

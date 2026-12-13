@@ -21,6 +21,7 @@ import {
 import { renderItemValue } from "../../taglib/mp4-item-render.ts";
 import { standardAtomExists } from "../../taglib/mp4-atom-snapshot.ts";
 import { RATING_ATOM } from "../../taglib/mp4-atom-writes.ts";
+import { applyPairOverlay } from "../../utils/pair-intent.ts";
 import * as props from "./property-surface.ts";
 import { getLyrics as channelLyrics } from "./structured-fields.ts";
 import {
@@ -59,7 +60,19 @@ export function getMP4Item(state: AtomEditState, key: string): string {
     return item?.type === 1 ? decodeText(item.value) : "";
   }
   const entry = itemMap(state)[key];
-  return entry === undefined ? "" : String(entry.value ?? "");
+  const entryValue =
+    entry === undefined ? undefined : String(entry.value ?? "");
+  if (entryValue !== undefined && entryValue !== "") return entryValue;
+  // A pair atom's `_mp4Items` entry is an existence marker: the exact value
+  // lives in the item's property projection (twin-aware existence decides).
+  if (key === "trkn" || key === "disk") {
+    if (!hasMP4Item(state, key)) return "";
+    return props.getProperty(
+      state.tagData,
+      key === "trkn" ? "TRACKNUMBER" : "DISCNUMBER",
+    );
+  }
+  return entryValue ?? "";
 }
 
 /** Exact-atom existence (the facade's standard-atom read gate). */
@@ -99,7 +112,10 @@ function stagedRating(state: AtomEditState): string | undefined {
 
 export function getProperties(state: AtomEditState): Record<string, string[]> {
   const result = props.getProperties(
-    overlayPropertySurface(state.tagData, state.atomEdits),
+    applyPairOverlay(
+      overlayPropertySurface(state.tagData, state.atomEdits),
+      state.pairIntent,
+    ),
   );
   const rating = stagedRating(state);
   // The dirty ratings channel is applied after the property map at save, so
@@ -120,19 +136,23 @@ export function getProperty(state: AtomEditState, key: string): string {
     if (lyrics.length > 0) return lyrics[0].text;
   }
   return props.getProperty(
-    overlayPropertySurface(state.tagData, state.atomEdits),
+    applyPairOverlay(
+      overlayPropertySurface(state.tagData, state.atomEdits),
+      state.pairIntent,
+    ),
     key,
   );
 }
 
 export function getTagData(state: AtomEditState): BasicTagData {
   // With no pending edit the snapshot is already the live state; the overlay
-  // exists to apply the log.
-  return props.getBasicTagData(
+  // exists to apply the log. The component slots then project the staged
+  // numerator/total (plan §B2), including the typed `track` narrowing.
+  const base =
     state.atomEdits.size === 0
       ? state.tagData
-      : overlayBasicTagData(state.tagData, state.atomEdits),
-  );
+      : overlayBasicTagData(state.tagData, state.atomEdits);
+  return props.getBasicTagData(applyPairOverlay(base ?? {}, state.pairIntent));
 }
 
 export function getLyrics(state: AtomEditState): RawLyrics[] {

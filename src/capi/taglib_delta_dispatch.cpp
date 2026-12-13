@@ -8,10 +8,18 @@
 #include "taglib_matroska_delta.h"
 #include "taglib_read_fallbacks.h"
 
+#include <aifffile.h>
 #include <apefile.h>
 #include <apetag.h>
+#include <asfattribute.h>
+#include <asffile.h>
+#include <asftag.h>
 #include <commentsframe.h>
 #include <dsdifffile.h>
+#include <matroskafile.h>
+#include <matroskasimpletag.h>
+#include <matroskatag.h>
+#include <tstringlist.h>
 #include <flacfile.h>
 #include <id3v1tag.h>
 #include <id3v2tag.h>
@@ -508,6 +516,8 @@ std::vector<KeyDelta> physical_plan(const TagLib::File *file,
 
 } // namespace
 
+#include "taglib_pair_plan.h"
+
 DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
 {
     if(delta.entries.empty())
@@ -535,11 +545,19 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
 {
     ApplyResult result;
     result.error = preflight_delta(file, delta);
-    if(result.error.kind != DeltaError::None || delta.entries.empty())
+    if(result.error.kind != DeltaError::None ||
+       (delta.entries.empty() && delta.pair_mutations.empty()))
         return result;
 
     const std::vector<TagKind> owners = owning_tags(file);
     if(owners.empty()) {
+        if(delta.entries.empty()) {
+            const AppliedDelta applied = apply_pair_mutations(file, delta);
+            result.applied.any = applied.any;
+            result.applied.apeDirty = applied.apeDirty;
+            result.applied.id3v1Dirty = applied.id3v1Dirty;
+            return result;
+        }
         result.error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
                                   delta.entries.front().key);
         return result;
@@ -561,283 +579,35 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
         else if(entry.kind == TagKind::Id3v1)
             result.applied.id3v1Dirty = true;
     }
+    const AppliedDelta pairApplied = apply_pair_mutations(file, delta);
+    result.applied.any = result.applied.any || pairApplied.any;
+    result.applied.apeDirty = result.applied.apeDirty || pairApplied.apeDirty;
+    result.applied.id3v1Dirty =
+        result.applied.id3v1Dirty || pairApplied.id3v1Dirty;
     return result;
-}
-
-TagLib::Tag *owner_tag(TagLib::File *file, TagKind kind);
-
-/**
- * Targeted removals of a literal spelling of the pair total on each owner.
- *
- * A total the caller supplies is CONSUMED into the pair value; a literal
- * TRACKTOTAL (TXXX, an APE item) is then obsolete. Cleaning it up cannot be
- * left to the ordinary logical expansion because TRACKTOTAL is not one of the
- * seven basic fields, so it would reach only the primary tag. The same cleanup
- * is needed whether the total arrives alone (plan_pair_totals' older path) or
- * beside a stated numerator (where merge_intpair_delta erases the entry).
- */
-std::vector<KeyDelta> literal_total_removals(
-    TagLib::File *file, const std::vector<TagKind> &owners, bool everyOwner,
-    const char *totalKey)
-{
-    std::vector<KeyDelta> removals;
-    for(TagKind kind : owners) {
-        if(!everyOwner && kind != owners.front())
-            continue;
-        TagLib::Tag *tag = owner_tag(file, kind);
-        if(!tag)
-            continue;
-        if(!tag->properties().contains(totalKey))
-            continue;
-        KeyDelta cleanup;
-        cleanup.kind = kind;
-        cleanup.key = TagLib::String(totalKey);
-        cleanup.remove = true;
-        removals.push_back(cleanup);
-    }
-    return removals;
-}
-
-/*! The union tag object for one owner kind, or null when the file has none. */
-TagLib::Tag *owner_tag(TagLib::File *file, TagKind kind)
-{
-    switch(kind) {
-    case TagKind::Id3v2: return id3v2_tag(file, false);
-    case TagKind::Ape:   return ape_tag(file, false);
-    case TagKind::Id3v1: return id3v1_tag(file, false);
-    case TagKind::Xiph:  return xiph_tag(file, false);
-    case TagKind::Info:  return info_tag(file);
-    case TagKind::Diin:
-    case TagKind::Other:
-        return nullptr;
-    }
-    return nullptr;
-}
-
-DeltaError plan_pair_totals(TagLib::File *file, Delta &delta)
-{
-    if(!file)
-        return DeltaError{};
-    const std::vector<TagKind> owners = owning_tags(file);
-    if(owners.empty())
-        return DeltaError{};
-
-    auto indexOf = [&delta](const char *key) -> int {
-        for(size_t i = 0; i < delta.entries.size(); ++i) {
-            if(delta.entries[i].key.upper() == key)
-                return static_cast<int>(i);
-        }
-        return -1;
-    };
-    auto plan = [&delta, &indexOf, file, &owners](const char *numberKey,
-                                                  const char *totalKey,
-                                                  const char *frameId,
-                                                  bool everyOwner) {
-        DeltaError error;
-        const int totalIndex = indexOf(totalKey);
-        if(totalIndex < 0)
-            return error;
-        const KeyDelta total = delta.entries[totalIndex];
-        const bool clear = total.remove || total.values.isEmpty();
-        if(!clear && total.values.size() > 1) {
-            // Which total? Guessing would silently drop the others.
-            error.kind = DeltaError::AmbiguousValue;
-            error.tag = owners.front();
-            error.key = TagLib::String(totalKey);
-            return error;
-        }
-        const TagLib::String totalValue =
-            clear ? TagLib::String() : total.values.front();
-        // A stated numerator (including an explicit clear) is a basic-field
-        // write: merge_intpair_delta() owns the fold and every owner receives
-        // it through the normal expansion. The total is still consumed into
-        // that fold, so every literal spelling of it is obsolete on every
-        // owner — the surface TXXX:TRACKTOTAL survived exactly this way when
-        // the numerator arrived in a later map write (third review).
-        if(indexOf(numberKey) >= 0) {
-            const std::vector<KeyDelta> cleanups =
-                literal_total_removals(mutable_file(file), owners, everyOwner,
-                                       totalKey);
-            delta.entries.insert(delta.entries.end(), cleanups.begin(),
-                                 cleanups.end());
-            return error;
-        }
-        // A pending raw replacement/removal for the frame that stores this
-        // pair is the same save's final word for the numerator (WASI decodes
-        // raw IDs before applying the delta); reading the physical frames it
-        // replaces would reject the edit on one backend only.
-        const bool rawPairPending = id3v2_delta_detail::frame_id_pending(
-            delta.raw_frame_ids, TagLib::ByteVector(frameId));
-
-        // One targeted write per owner that STATES a numerator, using that
-        // owner's own number. The merged read projection must never supply it
-        // (that is what copied ID3v2's "3" into APEv2's TRACK 7). ID3v1 has a
-        // one-byte track field and no total, so a denominator-only change must
-        // leave it alone. DISCNUMBER is not one of the seven basic fields, so
-        // the ordinary ownership rule confines a disc total to the primary
-        // property-map tag (never a secondary APE DISC).
-        std::vector<KeyDelta> targeted = literal_total_removals(
-            mutable_file(file), owners, everyOwner, totalKey);
-        bool statesNumber = false;
-        for(TagKind kind : owners) {
-            if(!everyOwner && kind != owners.front())
-                continue;
-            if(kind == TagKind::Id3v1)
-                continue;
-            TagLib::Tag *tag = owner_tag(mutable_file(file), kind);
-            if(!tag)
-                continue;
-            if(kind == TagKind::Id3v2 && rawPairPending)
-                continue;
-            const TagLib::PropertyMap properties = tag->properties();
-            const TagLib::StringList values = properties.value(numberKey);
-            if(values.isEmpty())
-                continue;
-            if(values.size() > 1) {
-                // "Its own numerator" does not exist; collapsing to the first
-                // number silently loses the others.
-                error.kind = DeltaError::AmbiguousValue;
-                error.tag = kind;
-                error.key = TagLib::String(numberKey);
-                return error;
-            }
-            const TagLib::String value = values.front();
-            const int slash = value.find("/");
-            const TagLib::String numerator =
-                slash == -1 ? value : value.substr(0, slash);
-            if(numerator.isEmpty())
-                continue;
-            KeyDelta entry;
-            entry.kind = kind;
-            entry.key = TagLib::String(numberKey);
-            entry.values = TagLib::StringList(
-                clear ? numerator : numerator + "/" + totalValue);
-            entry.remove = false;
-            targeted.push_back(entry);
-            statesNumber = true;
-        }
-
-        if(clear) {
-            // A separate literal TRACKTOTAL item is still the primary tag's
-            // to remove; the pair rewrites ride beside it.
-            delta.entries.insert(delta.entries.end(), targeted.begin(),
-                                 targeted.end());
-            return error;
-        }
-        if(!statesNumber) {
-            // No owner states a number: the total is still a value. Store the
-            // documented "0/total" sentinel on the primary tag.
-            KeyDelta entry;
-            entry.kind = owners.front();
-            entry.key = TagLib::String(numberKey);
-            entry.values = TagLib::StringList("0/" + totalValue);
-            entry.remove = false;
-            targeted.push_back(entry);
-        }
-        // A total write is CONSUMED into the pair writes; no separate property
-        // item is created or left behind.
-        delta.entries.erase(delta.entries.begin() + totalIndex);
-        delta.entries.insert(delta.entries.end(), targeted.begin(),
-                             targeted.end());
-        return error;
-    };
-    if(const DeltaError error = plan("TRACKNUMBER", "TRACKTOTAL", "TRCK", true);
-       error.kind != DeltaError::None)
-        return error;
-    return plan("DISCNUMBER", "DISCTOTAL", "TPOS", false);
-}
-
-DeltaError merge_intpair_delta(Delta &delta)
-{
-    // Only LOGICAL entries participate in the fold. plan_pair_totals() appends
-    // targeted cleanup entries (`kind` already concrete) for literal total
-    // spellings; treating one of those as the caller's total would fold the
-    // wrong entry (or silently skip the fold).
-    auto indexOf = [&delta](const char *key) -> int {
-        for(size_t i = 0; i < delta.entries.size(); ++i) {
-            if(delta.entries[i].kind != TagKind::Other)
-                continue;
-            if(delta.entries[i].key.upper() == key)
-                return static_cast<int>(i);
-        }
-        return -1;
-    };
-    auto normalizePair = [&delta, &indexOf](const char *numberKey,
-                                            const char *totalKey) {
-        DeltaError error;
-        const int totalIndex = indexOf(totalKey);
-        if(totalIndex < 0)
-            return error;
-        const KeyDelta total = delta.entries[totalIndex];
-        // An empty total list is a clear of the separate key, not a value:
-        // nothing folds (mirrors merge_intpair_properties).
-        if(total.remove || total.values.isEmpty())
-            return error;
-        if(total.values.size() > 1) {
-            error.kind = DeltaError::AmbiguousValue;
-            error.tag = TagKind::Other;
-            error.key = TagLib::String(totalKey);
-            return error;
-        }
-        const TagLib::String totalValue = total.values.front();
-        const int numberIndex = indexOf(numberKey);
-        if(numberIndex < 0 || delta.entries[numberIndex].remove ||
-           delta.entries[numberIndex].values.isEmpty()) {
-            // No stated numerator: pair with the "0" sentinel, never a stale
-            // real numerator from the file.
-            if(numberIndex < 0) {
-                KeyDelta entry;
-                entry.kind = TagKind::Other;
-                entry.key = TagLib::String(numberKey);
-                entry.values = TagLib::StringList("0/" + totalValue);
-                entry.remove = false;
-                delta.entries.push_back(entry);
-            }
-            else {
-                delta.entries[numberIndex].remove = false;
-                delta.entries[numberIndex].values =
-                    TagLib::StringList("0/" + totalValue);
-            }
-        }
-        else {
-            const TagLib::StringList numbers =
-                delta.entries[numberIndex].values;
-            if(numbers.size() > 1) {
-                // Folding the total into the first of several supplied
-                // numbers and erasing it loses the rest; refuse instead.
-                error.kind = DeltaError::AmbiguousValue;
-                error.tag = TagKind::Other;
-                error.key = TagLib::String(numberKey);
-                return error;
-            }
-            const TagLib::String number = numbers.front();
-            // A caller-supplied "n/total" is authoritative; a separate total
-            // is redundant rather than additional.
-            if(number.find("/") == -1) {
-                delta.entries[numberIndex].values =
-                    TagLib::StringList(number + "/" + totalValue);
-            }
-        }
-        delta.entries.erase(delta.entries.begin() + totalIndex);
-        return error;
-    };
-    if(const DeltaError error = normalizePair("TRACKNUMBER", "TRACKTOTAL");
-       error.kind != DeltaError::None)
-        return error;
-    return normalizePair("DISCNUMBER", "DISCTOTAL");
 }
 
 ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
 {
     ApplyResult result;
-    if(!file || delta.entries.empty())
+    if(!file || (delta.entries.empty() && delta.pair_mutations.empty()))
         return result;
     TagLib::Tag *tag = file->tag();
     if(!tag) {
         result.error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
-                                  delta.entries.front().key);
+                                  delta.entries.empty()
+                                      ? TagLib::String("TRACKNUMBER")
+                                      : delta.entries.front().key);
         return result;
     }
+    auto finish = [&result, file, &delta]() {
+        const AppliedDelta pairApplied = apply_pair_mutations(file, delta);
+        result.applied.any = result.applied.any || pairApplied.any;
+        result.applied.apeDirty =
+            result.applied.apeDirty || pairApplied.apeDirty;
+        result.applied.id3v1Dirty =
+            result.applied.id3v1Dirty || pairApplied.id3v1Dirty;
+    };
 
     // Targeted tags: validate the whole plan before mutating (the two-phase
     // rule apply_delta() follows for union formats).
@@ -855,6 +625,7 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
                 return result;
             result.applied.any = true;
         }
+        finish();
         return result;
     }
     if(auto *xiph = dynamic_cast<TagLib::Ogg::XiphComment *>(tag)) {
@@ -872,6 +643,7 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
                 return result;
             result.applied.any = true;
         }
+        finish();
         return result;
     }
 
@@ -897,6 +669,7 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
                 }
                 result.applied.any = true;
             }
+            finish();
             return result;
         }
         if(auto *matroska = dynamic_cast<TagLib::Matroska::Tag *>(tag)) {
@@ -908,6 +681,7 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
                 }
                 result.applied.any = true;
             }
+            finish();
             return result;
         }
     }
@@ -927,6 +701,7 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
     }
     const TagLib::PropertyMap ignored = file->setProperties(properties);
     apply_asf_properties(file, properties, ignored);
+    finish();
     return result;
 }
 

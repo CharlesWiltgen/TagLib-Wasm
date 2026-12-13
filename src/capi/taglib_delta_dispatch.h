@@ -89,48 +89,18 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
 ApplyResult apply_delta(TagLib::File *file, const Delta &delta);
 
 /**
- * Fold TRACKTOTAL/DISCTOTAL entries into their number entry, ONCE, with the
- * exact rules of merge_intpair_properties(): a stated numerator is
- * authoritative, a missing or empty numerator pairs with the "0" sentinel, and
- * every non-empty total is consumed so a second pass cannot append a second
- * denominator. Call before apply_delta() on a format whose pair is one stored
- * value (MPEG). The caller's intent must already be complete: an explicit
- * numerator clear that intends to remove the whole pair must carry the sibling
- * total clear (see tests/numeric-staging.test.ts).
- *
- * Returns AmbiguousValue without mutating when the fold would have to choose
- * between several numbers or totals (picking the first silently dropped the
- * rest; second review round).
+ * Resolve the staged pair intent into concrete per-owner mutations (plan §B3).
+ * The ONLY pair planner: it reads each owner's own representations, applies
+ * counterpart agreement (§B4), the ordered secondary rules (§B4a), raw/total
+ * precedence (§B5) and the owner policy (§C), and appends PairMutations to
+ * `delta`. Returns AmbiguousValue only for an unresolved PRIMARY owner
+ * partial intent; a secondary owner is skipped instead. Call before
+ * apply_delta()/apply_single_tag_delta(); nothing is mutated here.
  */
-DeltaError merge_intpair_delta(Delta &delta);
+DeltaError plan_pairs(TagLib::File *file, Delta &delta);
 
-/**
- * Turn a TOTAL-ONLY pair write/clear into a PHYSICAL pair mutation on the tag
- * that owns the visible pair (write-intent review #2).
- *
- * The total is not a field of its own: it lives inside one tag's "n/total"
- * value. Copying the MERGED read projection's numerator into the plan would
- * write that number into every other owner (an MPEG APEv2 TRACK, an ID3v1
- * track) even though the caller never touched it. This planner instead reads
- * the projection OWNER's own numerator and emits a targeted entry for that tag
- * only:
- *   - a nonempty total: "<owner numerator or 0>/<total>";
- *   - an empty total (clear): the bare numerator, stripping the denominator;
- *     with no numerator there is nothing to clear and the entry is dropped.
- *
- * A delta that names the numerator at all — including an explicit empty list,
- * which is a clear — is left alone: that is a basic-field write owned by every
- * tag, and merge_intpair_delta() folds it. Call before merge_intpair_delta().
- *
- * Ownership follows the ordinary physical table: TRACKNUMBER is one of the
- * seven basic fields, so it reaches every owning tag (ID3v1 has no total and
- * is skipped); DISCNUMBER is not, so a disc total targets the primary
- * property-map tag only. A literal total spelling (TXXX:TRACKTOTAL, an APE
- * TRACKTOTAL item) is removed from every owner it is consumed from. Returns
- * AmbiguousValue without mutating when an owner states several numerators or
- * the total list is multi-valued.
- */
-DeltaError plan_pair_totals(TagLib::File *file, Delta &delta);
+/** Apply the planned pair mutations after the ordinary typed delta. */
+AppliedDelta apply_pair_mutations(TagLib::File *file, const Delta &delta);
 
 /**
  * Apply a delta to a format whose PropertyMap surface is ONE tag object

@@ -2,9 +2,13 @@
  * @fileoverview WebAssembly module interface types for Emscripten
  */
 
-import type { RawMP4FreeformItem } from "./types/tags.ts";
+import type { BasicTagData, RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
 import type { MP4AtomEditAccessors } from "./types/mp4-atom-edits.ts";
+import type {
+  PairIntentTransfer,
+  PairWriteUpdate,
+} from "./utils/pair-intent.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -137,8 +141,18 @@ export interface FileHandle extends MP4AtomEditAccessors {
   getMP4AtomPropertyMap?(): string;
   getMP4FreeformItems?(): RawMP4FreeformItem[];
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
-  getTagData(): import("./types/tags.ts").BasicTagData;
-  setTagData(data: Partial<import("./types/tags.ts").BasicTagData>): void;
+  getTagData(): BasicTagData;
+  setTagData(data: Partial<BasicTagData>): void;
+  /**
+   * Stage one public operation's numeric pair components (plan §A3). Embind
+   * stops applying pair keys at write time; WASI never rewrites its snapshot
+   * for them. Both keep the slots until the save.
+   */
+  stagePairWrite?(update: PairWriteUpdate): void;
+  /** The complete staged pair state, for a save-as/reconstruct transfer. */
+  getPairIntent?(): PairIntentTransfer;
+  /** Restore a transferred pair state (sequence relationships included). */
+  setPairIntent?(transfer: PairIntentTransfer): void;
   /**
    * Whether an extra-state field changed since load or the last save:
    * undefined for a field the handle does not track. A reconstruct skips an

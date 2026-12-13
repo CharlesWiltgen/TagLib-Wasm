@@ -142,44 +142,6 @@ export function syncRawItemSlots(
   }
 }
 
-/**
- * The visible values of one pair component, as `getProperties()` would show
- * them. The shared numeric-pair reducer reads this to inherit a denominator the
- * file already states; both adapters feed it their own read surface, which is
- * the same merged projection.
- */
-export function readPropertyValues(
-  tagData: Record<string, unknown> | null,
-  field: string,
-): readonly string[] {
-  return propertyValues(tagData?.[field]) ?? [];
-}
-
-/**
- * Stage the numeric-pair reducer's accumulated components into the live
- * snapshot, so a handle's staged read is the same record the save will send.
- * The reducer owns the pair; this function only projects it onto the snapshot
- * shape (raw array + derived mirror for a number, a plain field for a total).
- */
-export function stageNumericPairIntent(
-  tagData: Record<string, unknown> | null,
-  pairDelta: ReadonlyMap<string, readonly string[] | null>,
-): Record<string, unknown> {
-  const next = { ...tagData } as Record<string, unknown>;
-  for (const [field, values] of pairDelta) {
-    const mirror = mirrorForRawKey(field);
-    if (mirror !== undefined) {
-      // `[]` clears the raw value and its mirror; stageRawWrite keeps any
-      // sibling total, which the reducer's own entry stages next.
-      stageRawWrite(next, mirror, values ?? []);
-      continue;
-    }
-    if (values === null) delete next[field];
-    else next[field] = [...values];
-  }
-  return next;
-}
-
 /** Merge-style property write ([] removes); returns the next snapshot record. */
 export function setProperties(
   tagData: Record<string, unknown> | null,

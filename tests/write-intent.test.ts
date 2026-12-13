@@ -30,7 +30,7 @@ import {
 } from "../src/simple/index.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
-import { isMetadataError } from "../src/errors.ts";
+import { isMetadataError, MetadataError } from "../src/errors.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -1896,8 +1896,12 @@ describe("review regressions", () => {
         file.dispose();
       }
       expect(
-        containsBytes(saved, apeText("TRACK", "7/15")),
-        "the APE pair keeps its own numerator and gets the new total",
+        containsBytes(saved, apeText("TRACK", "7")),
+        "the APE number keeps its own numerator",
+      ).toBe(true);
+      expect(
+        containsBytes(saved, apeText("TRACKTOTAL", "15")),
+        "the APE total is an independent item",
       ).toBe(true);
       expect(
         id3v1TrackAtEnd(saved),
@@ -2516,7 +2520,8 @@ describe("second review round: total-only writes and pair components", () => {
     // #2 (open): a denominator-only intent must survive every entry point and
     // reach the native planner, which pairs each owning tag's OWN number. The
     // old imperative path synthesized the merged read's numerator first, so
-    // APE's 7 and ID3v1's 9 became 3.
+    // APE's 7 and ID3v1's 9 became 3. §C: APE stores number and total as
+    // independent items (TRACK=7 + TRACKTOTAL=15); ID3v1 has no total.
     it(`[${backend}] setProperty(totalTracks) preserves each owner's numerator`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TRCK", "3/12")],
@@ -2536,9 +2541,17 @@ describe("second review round: total-only writes and pair components", () => {
         file.dispose();
       }
       expect(
-        containsBytes(saved, apeText("TRACK", "7/15")),
-        "the APE pair keeps its own numerator",
+        containsBytes(saved, apeText("TRACK", "7")),
+        "the APE number keeps its own numerator",
       ).toBe(true);
+      expect(
+        containsBytes(saved, apeText("TRACKTOTAL", "15")),
+        "the APE total is an independent item",
+      ).toBe(true);
+      expect(
+        containsBytes(saved, apeText("TRACK", "7/15")),
+        "the APE number is not folded",
+      ).toBe(false);
       expect(
         id3v1TrackAtEnd(saved),
         "the ID3v1 track is untouched",
@@ -2579,30 +2592,25 @@ describe("second review round: total-only writes and pair components", () => {
     });
 
     // #2 (third half): an owner with several TRACKNUMBER values cannot name
-    // "its own numerator"; guessing collapsed all but the first. Third review
-    // round: the shared JS layer now rejects the edit at the public write on
-    // BOTH backends with MetadataError/AMBIGUOUS_VALUE (the old contract let
-    // WASI's save return false, and a path save misclassified it as a format
-    // error).
-    it(`[${backend}] an ambiguous multi-number total edit is rejected at the write`, async () => {
+    // "its own numerator". Rev 3: staging succeeds (the multiplicity is an
+    // OWNER property, not an intrinsic one) and the SAVE rejects with
+    // MetadataError/AMBIGUOUS_VALUE on both backends; the path bytes stay
+    // unchanged and a corrected retry succeeds.
+    it(`[${backend}] an ambiguous multi-number total edit is rejected at the save`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TRCK", "1/12"), textFrame("TRCK", "2/11")],
       });
       const file = await taglibs[backend].open(seed.slice());
       let bytes: Uint8Array;
       try {
-        let error: unknown;
-        try {
-          file.setProperties({ totalTracks: ["15"] });
-        } catch (caught) {
-          error = caught;
-        }
-        expect(
-          isMetadataError(error),
-          `expected MetadataError, got ${String(error)}`,
-        ).toBe(true);
-        expect((error as Error).message).toMatch(/AMBIGUOUS_VALUE/);
+        file.setProperties({ totalTracks: ["15"] });
+        expectAmbiguousEdit(() => file.save());
         // The failed handle is unmutated: inspect ITS buffer, not the seed.
+        bytes = file.getFileBuffer().slice();
+        // The corrected retry uses the retained intent plus a complete
+        // replacement and succeeds on the same handle.
+        file.tag().setTrack(1, 15);
+        expect(file.save()).toStrictEqual(true);
         bytes = file.getFileBuffer().slice();
       } finally {
         file.dispose();
@@ -2611,8 +2619,8 @@ describe("second review round: total-only writes and pair components", () => {
       try {
         expect(
           reopened.getId3v2Frames("TRCK").map((entry) => textOf(entry.data)),
-          "both numbers survive untouched",
-        ).toStrictEqual(["1/12", "2/11"]);
+          "the complete replacement resolves the duplicates",
+        ).toStrictEqual(["1/15"]);
       } finally {
         reopened.dispose();
       }
@@ -2939,8 +2947,12 @@ describe("second review round: Simple API total-only writes", () => {
 
     const saved = new Uint8Array(await readFile(path));
     expect(
-      containsBytes(saved, apeText("TRACK", "7/15")),
-      "the APE pair keeps its own numerator",
+      containsBytes(saved, apeText("TRACK", "7")),
+      "the APE number keeps its own numerator",
+    ).toBe(true);
+    expect(
+      containsBytes(saved, apeText("TRACKTOTAL", "15")),
+      "the APE total is an independent item",
     ).toBe(true);
     expect(
       id3v1TrackAtEnd(saved),
@@ -2966,8 +2978,12 @@ describe("second review round: Simple API total-only writes", () => {
 
     const saved = new Uint8Array(await readFile(path));
     expect(
-      containsBytes(saved, apeText("TRACK", "7/15")),
-      "the APE pair keeps its own numerator",
+      containsBytes(saved, apeText("TRACK", "7")),
+      "the APE number keeps its own numerator",
+    ).toBe(true);
+    expect(
+      containsBytes(saved, apeText("TRACKTOTAL", "15")),
+      "the APE total is an independent item",
     ).toBe(true);
     expect(
       id3v1TrackAtEnd(saved),
@@ -2989,6 +3005,9 @@ function expectAmbiguousEdit(run: () => void): void {
     `expected MetadataError, got ${String(error)}`,
   ).toBe(true);
   expect((error as Error).message).toMatch(/AMBIGUOUS_VALUE/);
+  expect((error as MetadataError).details?.code).toStrictEqual(
+    "AMBIGUOUS_VALUE",
+  );
 }
 
 /**
@@ -3163,7 +3182,7 @@ describe("third review round: numeric intent and the ambiguity contract", () => 
     });
   }
 
-  it("[wasi] a path-open ambiguous edit throws at the write, not the save", async () => {
+  it("[wasi] a path-open ambiguous edit throws at the save, not the write", async () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-review-ambiguous-"));
     const path = join(dir, "seed.mp3");
     const seed = await mp3With({
@@ -3173,12 +3192,33 @@ describe("third review round: numeric intent and the ambiguity contract", () => 
       await writeFile(path, seed);
       const file = await taglibs.wasi.open(path);
       try {
-        expectAmbiguousEdit(() => file.setProperties({ totalTracks: ["15"] }));
+        // Owner-dependent ambiguity cannot be decided above the owners, so
+        // staging succeeds and the save is the rejection boundary.
+        file.setProperties({ totalTracks: ["15"] });
+        expectAmbiguousEdit(() => file.save());
       } finally {
         file.dispose();
       }
-      // The rejected edit never reached a save, so the file is untouched.
+      // The rejected save never wrote the path, so it is untouched.
       expect(new Uint8Array(await readFile(path))).toStrictEqual(seed);
+
+      // A corrected retry on a fresh handle succeeds.
+      const retry = await taglibs.wasi.open(path);
+      try {
+        retry.setProperties({ totalTracks: ["15"] });
+        retry.tag().setTrack(1, 15);
+        expect(retry.save()).toStrictEqual(true);
+      } finally {
+        retry.dispose();
+      }
+      const reopened = await taglibs.wasi.open(path);
+      try {
+        expect(
+          reopened.getId3v2Frames("TRCK").map((entry) => textOf(entry.data)),
+        ).toStrictEqual(["1/15"]);
+      } finally {
+        reopened.dispose();
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -3313,4 +3353,272 @@ describe("third review round: numeric intent and the ambiguity contract", () => 
       ).toBeUndefined();
     }
   });
+});
+
+/** One trkn/disk atom payload (reserved, number, total, reserved). */
+function pairAtomBytes(number: number, total: number): Uint8Array {
+  return new Uint8Array([
+    0,
+    0,
+    (number >> 8) & 0xff,
+    number & 0xff,
+    (total >> 8) & 0xff,
+    total & 0xff,
+    0,
+    0,
+  ]);
+}
+
+/**
+ * Rev 3 acceptance (plan §D): component writes, the discriminator scenarios,
+ * and the staged/saved read split. Every scenario runs on both backends.
+ */
+describe("rev-3 component writes: discriminator scenarios", () => {
+  const tempDirs: string[] = [];
+  afterAll(async () => {
+    await Promise.all(
+      tempDirs.map((dir) => rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  async function tempPath(name: string, bytes: Uint8Array): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-rev3-"));
+    tempDirs.push(dir);
+    const path = join(dir, name);
+    await writeFile(path, bytes);
+    return path;
+  }
+
+  it("(a) a total-only MPEG write preserves APE 7 and ID3v1 9 byte-identically", async () => {
+    const seed = await mp3With({
+      id3v2: [textFrame("TRCK", "3/12")],
+      ape: [apeText("TRACK", "7")],
+      id3v1: { title: "V1Title", track: 9 },
+    });
+    const saved = {} as Record<Backend, Uint8Array>;
+    for (const backend of BACKENDS) {
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperties({ totalTracks: ["15"] });
+        expect(file.save()).toStrictEqual(true);
+        saved[backend] = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved[backend]);
+      try {
+        expect(
+          textFrameValue(reopened.getId3v2Frames(), "TRCK"),
+          `${backend}: ID3v2 folds the total`,
+        ).toStrictEqual("3/15");
+      } finally {
+        reopened.dispose();
+      }
+      expect(
+        containsBytes(saved[backend], apeText("TRACK", "7")),
+        `${backend}: APE keeps its own numerator`,
+      ).toBe(true);
+      expect(
+        containsBytes(saved[backend], apeText("TRACKTOTAL", "15")),
+        `${backend}: APE stores the total independently`,
+      ).toBe(true);
+      expect(
+        id3v1TrackAtEnd(saved[backend]),
+        `${backend}: ID3v1 has no total and keeps its byte`,
+      ).toStrictEqual(9);
+    }
+    expect(saved.wasi, "the discriminator is byte-identical").toStrictEqual(
+      saved.emscripten,
+    );
+  });
+
+  it("(b) raw 03/012 on FLAC stays literal and byte-identical", async () => {
+    const seed = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+    const saved = {} as Record<Backend, Uint8Array>;
+    for (const backend of BACKENDS) {
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("TRACKNUMBER", "03/012");
+        expect(file.save()).toStrictEqual(true);
+        saved[backend] = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved[backend]);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend}: the raw pair is literal on a separate-field owner`,
+        ).toStrictEqual(["03/012"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+    expect(saved.wasi, "the literal pair is byte-identical").toStrictEqual(
+      saved.emscripten,
+    );
+  });
+
+  it("(c) exact MP4 5/10 -> typed 7 -> total clear is (7,0) on the atom", async () => {
+    const seed = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+    const saved = {} as Record<Backend, Uint8Array>;
+    for (const backend of BACKENDS) {
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setMP4Item("trkn", "5/10");
+        file.tag().setTrack(7);
+        expect(
+          file.getMP4Item("trkn"),
+          `${backend}: the typed numerator inherits the exact baseline`,
+        ).toStrictEqual("7/10");
+        file.setProperties({ totalTracks: [] });
+        expect(
+          file.getMP4Item("trkn"),
+          `${backend}: the total clear resolves (7,0); the item getter renders a zero total bare`,
+        ).toStrictEqual("7");
+        expect(file.save()).toStrictEqual(true);
+        saved[backend] = file.getFileBuffer().slice();
+        expect(
+          containsBytes(saved[backend], pairAtomBytes(7, 0)),
+          `${backend}: the saved atom is (7,0)`,
+        ).toBe(true);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved[backend]);
+      try {
+        expect(
+          reopened.getMP4Item("trkn"),
+          `${backend}: the reopened atom renders the zero total bare`,
+        ).toStrictEqual("7");
+      } finally {
+        reopened.dispose();
+      }
+    }
+    expect(saved.wasi, "the resolved atom is byte-identical").toStrictEqual(
+      saved.emscripten,
+    );
+  });
+});
+
+describe("rev-3 component writes: clear algebra and precedence", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] setTrack(0) then a numerator list saves with no denominator`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TRCK", "3/12")] }),
+      );
+      try {
+        file.tag().setTrack(0);
+        file.setProperties({ trackNumber: ["1", "2"] });
+        expect(file.save()).toStrictEqual(true);
+        const frames = file.getId3v2Frames("TRCK");
+        expect(frames).toHaveLength(1);
+        expect(textOf(frames[0].data).split("\0")).toStrictEqual(["1", "2"]);
+        expect(textOf(frames[0].data)).not.toContain("/");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] raw 3/12 then total 15 saves 3/15; the reverse keeps 3/12`, async () => {
+      const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/12")] });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperties({ trackNumber: ["3/12"] });
+        file.setProperties({ totalTracks: ["15"] });
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().trackNumber).toStrictEqual(["3/15"]);
+      } finally {
+        file.dispose();
+      }
+      const reverse = await taglibs[backend].open(seed.slice());
+      try {
+        reverse.setProperties({ totalTracks: ["15"] });
+        reverse.setProperties({ trackNumber: ["3/12"] });
+        expect(reverse.save()).toStrictEqual(true);
+        expect(reverse.properties().trackNumber).toStrictEqual(["3/12"]);
+      } finally {
+        reverse.dispose();
+      }
+    });
+
+    it(`[${backend}] raw 3/12 then total clear saves 3; then typed 5 saves 5/12`, async () => {
+      const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/12")] });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperties({ trackNumber: ["3/12"] });
+        file.setProperties({ totalTracks: [] });
+        expect(file.save()).toStrictEqual(true);
+        expect(file.properties().trackNumber).toStrictEqual(["3"]);
+      } finally {
+        file.dispose();
+      }
+      const typed = await taglibs[backend].open(seed.slice());
+      try {
+        typed.setProperties({ trackNumber: ["3/12"] });
+        typed.tag().setTrack(5);
+        expect(typed.save()).toStrictEqual(true);
+        expect(typed.properties().trackNumber).toStrictEqual(["5/12"]);
+      } finally {
+        typed.dispose();
+      }
+    });
+
+    it(`[${backend}] a superseded raw pair does not supply the typed denominator`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TRCK", "3/10")] }),
+      );
+      try {
+        file.setProperties({ trackNumber: ["3/12"] });
+        file.tag().setTrack(5);
+        expect(file.save()).toStrictEqual(true);
+        expect(
+          file.properties().trackNumber,
+          "the typed numerator inherits the on-disk denominator, not the raw one",
+        ).toStrictEqual(["5/10"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] WAV setTrack keeps TRCK's slash and leaves a TXXX total alone`, async () => {
+      // Seed the on-disk pair + independent total first; a typed number-only
+      // operation then inherits TRCK's own slash (only number frames count).
+      const seeded = await taglibs[backend].open(wavSeed.slice());
+      let seed: Uint8Array;
+      try {
+        seeded.setProperties({ TRACKNUMBER: ["3/12"], TRACKTOTAL: ["15"] });
+        expect(seeded.save()).toStrictEqual(true);
+        seed = seeded.getFileBuffer().slice();
+      } finally {
+        seeded.dispose();
+      }
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTrack(5);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const id3 = riffId3Payload(saved);
+      // The number assignment mutates only TRCK (its own slash is preserved);
+      // the TXXX total is an independent component and is never folded in.
+      expect(hasBytes(id3, "5/12"), `${backend}: TRCK keeps its slash`).toBe(
+        true,
+      );
+      expect(hasBytes(id3, "TRACKTOTAL")).toBe(true);
+      expect(hasBytes(id3, "5/15"), `${backend}: no fold into TRCK`).toBe(
+        false,
+      );
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().trackNumber).toStrictEqual(["5/12"]);
+        expect(reopened.properties().totalTracks).toStrictEqual(["15"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
 });

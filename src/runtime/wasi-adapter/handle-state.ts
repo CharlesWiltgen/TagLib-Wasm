@@ -24,6 +24,14 @@ import { type AliasRecord, collectAliasSpellings } from "./alias-spellings.ts";
 import { isMP4 } from "./audio-properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import {
+  createPairIntentState,
+  type PairIntentState,
+} from "../../utils/pair-intent.ts";
+import {
+  createMp4Baseline,
+  type Mp4Baseline,
+} from "../../taglib/mp4-pair-intent.ts";
+import {
   CHANNEL_KEYS,
   preserveEmptyValues,
   type StructuredChannel,
@@ -49,6 +57,10 @@ export interface HandleState {
    * successful write commits it.
    */
   writtenFields: Map<string, readonly string[] | null>;
+  /** Staged numeric pair components (plan §A2/B1); settled by a save. */
+  pairIntent: PairIntentState;
+  /** MP4's independently retained exact-atom baseline (null = no atom). */
+  mp4Baseline: Mp4Baseline;
   /**
    * The last DIIN-representable title/artist write (null = clear). DIIN cannot
    * carry a non-Latin-1 value or a list, so an excluded final write must still
@@ -68,6 +80,8 @@ export function createHandleState(wasi: WasiModule): HandleState {
     atomEdits: new Map(),
     writtenFields: new Map(),
     diinIntent: new Map(),
+    pairIntent: createPairIntentState(),
+    mp4Baseline: createMp4Baseline(),
   };
 }
 
@@ -79,6 +93,8 @@ function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
   state.atomEdits = new Map();
   state.writtenFields.clear();
   state.diinIntent.clear();
+  state.pairIntent = createPairIntentState();
+  state.mp4Baseline.clear();
 }
 
 export function markDirty(
@@ -98,6 +114,8 @@ function clearPendingWrites(state: HandleState): void {
   state.atomEdits = new Map();
   state.writtenFields.clear();
   state.diinIntent.clear();
+  state.pairIntent = createPairIntentState();
+  state.mp4Baseline.clear();
 }
 
 function readSnapshot(state: HandleState): Uint8Array {
@@ -190,7 +208,7 @@ function writtenState(state: HandleState): Record<string, unknown> {
   }));
   const delta = [
     ...deferred,
-    ...buildWriteDelta(state.writtenFields, state.aliases),
+    ...buildWriteDelta(state.writtenFields, state.aliases, state.pairIntent),
   ];
   if (delta.length > 0) outgoing._delta = delta;
   for (const keys of channelKeys(state)) {

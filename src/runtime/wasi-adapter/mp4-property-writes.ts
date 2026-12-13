@@ -35,6 +35,60 @@ import {
   recordWrittenValues,
 } from "./mp4-property-specials.ts";
 import * as basicSurface from "./property-surface.ts";
+import { getMP4Item } from "./mp4-edit-reads.ts";
+import {
+  applyExactMp4Pair,
+  stageMp4PairOperation,
+  withMp4PairChanges,
+} from "../../taglib/mp4-pair-intent.ts";
+import {
+  isPairComponentKey,
+  pairUpdateFromEntries,
+  PAIR_FAMILIES,
+  type PairFamily,
+  type PairWriteUpdate,
+} from "../../utils/pair-intent.ts";
+
+/** A property map with the pair components removed (they stage as slots). */
+export function withoutPairEntries(
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+): Record<string, string[]> {
+  const rest: Record<string, string[]> = {};
+  for (const [key, values] of Object.entries(entries)) {
+    if (values === undefined || isPairComponentKey(key)) continue;
+    rest[key] = [...values];
+  }
+  return rest;
+}
+
+/** Stage one pair operation and write its resolved exact-atom edits LAST. */
+export function stageMp4PairUpdate(
+  state: AtomEditState,
+  update: PairWriteUpdate,
+): void {
+  const families = PAIR_FAMILIES.filter(
+    (family: PairFamily) => update[family] !== undefined,
+  );
+  if (families.length === 0) return;
+  const staged = stageMp4PairOperation(
+    state.pairIntent,
+    state.mp4Baseline,
+    update,
+    (atom) => getMP4Item(state, atom),
+  );
+  state.pairIntent = staged.intent;
+  state.atomEdits = withMp4PairChanges(state.atomEdits, staged.changes);
+}
+
+/** Stage the pair components of a property map, atom edits last. */
+function stageMp4Pairs(
+  state: AtomEditState,
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+): void {
+  stageMp4PairUpdate(state, pairUpdateFromEntries(entries));
+}
+
+export { applyExactMp4Pair };
 
 /** Re-exported so the WASI call sites keep one import site. */
 export type { PropertyWriteSpec } from "../../taglib/mp4-property-plan.ts";
@@ -117,13 +171,22 @@ export function applyBasicWrite(
   state: AtomEditState,
   data: Partial<BasicTagData>,
 ): void {
-  const { entries, clearingTrack } = basicTagWriteEntries(data);
+  const rest: Partial<BasicTagData> = { ...data };
+  delete rest.track;
+  if (data.track !== undefined) {
+    stageMp4PairUpdate(
+      state,
+      data.track <= 0
+        ? { track: { familyClear: true } }
+        : { track: { number: [String(data.track)] } },
+    );
+  }
+  const { entries } = basicTagWriteEntries(rest);
+  if (Object.keys(entries).length === 0) return;
   const keys = Object.keys(entries);
   const kind: PropertyWriteKind =
     keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
-  applyPropertyWrite(state, { kind, entries }, (base) => {
-    const next = basicSurface.setBasicTagData(base, data);
-    if (clearingTrack) delete next.totalTracks;
-    return next;
-  });
+  applyPropertyWrite(state, { kind, entries }, (base) =>
+    basicSurface.setBasicTagData(base, rest),
+  );
 }

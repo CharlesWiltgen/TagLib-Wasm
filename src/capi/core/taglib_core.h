@@ -14,12 +14,11 @@ extern "C" {
 // API version
 #define TAGLIB_WASM_API_VERSION 3
 
-// Write protocol version. 1 = the write-intent delta: `tl_write_tags` accepts a
-// `_delta` control key carrying only the written property values, and a
-// non-MP4 property map without it is rejected instead of replayed as a full
-// snapshot. The JS loader refuses a binary that does not export this so an old
-// custom binary fails at load instead of silently dropping every write.
-#define TAGLIB_WASM_WRITE_PROTOCOL 1
+// Write protocol version. 1 = the write-intent delta; 2 adds the typed pair
+// entries (`family`/`slot`/`seq`) inside `_delta` and the component-write
+// planner. The JS loader refuses an older binary so a custom build cannot
+// silently drop pair writes.
+#define TAGLIB_WASM_WRITE_PROTOCOL 2
 
 // Error codes
 typedef enum {

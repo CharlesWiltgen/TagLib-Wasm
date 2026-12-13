@@ -12,6 +12,10 @@ import {
 } from "../utils/mp4-freeform.ts";
 import { MP4_ATOM_PROPERTY } from "./mp4-atom-fields.ts";
 import { MetadataError, UnsupportedFormatError } from "../errors.ts";
+import { isValidMp4PairValue } from "./mp4-pair-intent.ts";
+
+/** Atom names whose value is the exact pair component grammar (§A4). */
+const PAIR_ATOMS: Record<string, true> = { trkn: true, disk: true };
 
 /** Throw unless the format is MP4/M4A. */
 function assertMp4(handle: WasmFileHandle, format: FileType): void {
@@ -64,6 +68,20 @@ export function getMP4ItemFromHandle(
   // The advisory byte is read natively, never from a property/freeform slot
   // (ADR-010 decision 11). It is not in the standard atom table either.
   if (key === "rtng") return emptyToUndefined(handle.getMP4Item(key));
+  // The pair atom renders the EFFECTIVE resolved value, including pending
+  // component edits (plan §B1) — never the unfurled property overlay. On a
+  // freshly reopened file the exact value lives in the property slot (the
+  // `_mp4Items` map only carries a pending/read entry when one exists).
+  if (PAIR_ATOMS[key] === true) {
+    if (handle.hasMP4Item !== undefined && !handle.hasMP4Item(key)) {
+      return undefined;
+    }
+    const exact = handle.getMP4Item(key);
+    if (exact !== "") return exact;
+    return emptyToUndefined(
+      handle.getProperty(key === "trkn" ? "TRACKNUMBER" : "DISCNUMBER"),
+    );
+  }
 
   // A `----:` key is an exact atom: the effective freeform list answers it,
   // never a property slot (ADR-010 decision 8).
@@ -104,6 +122,14 @@ export function setMP4ItemOnHandle(
     if (value === "") handle.removeMP4Item(key);
     else handle.setMP4Item(key, value);
     return;
+  }
+  if (PAIR_ATOMS[key] === true && value !== "" && !isValidMp4PairValue(value)) {
+    throw new MetadataError(
+      "write",
+      `"${key}" must be "n" or "n/t" with both components in 0..32767: got "${value}"`,
+      key,
+      { code: "INVALID_INPUT" },
+    );
   }
   // A bare key that is neither a mapped atom nor a 4-character 4CC has no
   // storage form: reject instead of silently writing elsewhere (taglib-5y0s).

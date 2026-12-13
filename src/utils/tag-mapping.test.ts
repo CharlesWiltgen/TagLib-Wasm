@@ -125,7 +125,9 @@ describe(normalizeTagInput.name, () => {
   it("should map year and track as string arrays", () => {
     const result = normalizeTagInput({ year: 2025, track: 3 });
     expect(result.date).toStrictEqual(["2025"]);
-    expect(result.trackNumber).toStrictEqual(["3"]);
+    // The typed numerator keeps its provenance under the synthetic `track`
+    // key (rev 3 §F1), not the raw TRACKNUMBER spelling.
+    expect(result.track).toStrictEqual(["3"]);
   });
 
   it("should map a full date string to the date PropertyMap key", () => {

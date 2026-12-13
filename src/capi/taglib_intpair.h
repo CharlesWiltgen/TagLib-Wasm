@@ -27,12 +27,6 @@
 
 namespace taglib_wasm {
 
-/** Formats whose track/disc number and total share one on-disk field. */
-static inline bool uses_intpair_format(TagLib::File* file) {
-    return dynamic_cast<TagLib::MP4::File*>(file) ||
-           dynamic_cast<TagLib::MPEG::File*>(file);
-}
-
 /*!
  * Normalize a separate TRACKTOTAL/DISCTOTAL into the number field, ONCE.
  *

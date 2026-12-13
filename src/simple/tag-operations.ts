@@ -194,7 +194,11 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
       comment: [],
       genre: [],
       date: [],
+      // Both numeric families are family clears (plan §A3): a numerator clear
+      // carries its implicit sibling total clear, and disc is not in
+      // properties() on a file that never had one.
       trackNumber: [],
+      discNumber: [],
     };
     for (const key of Object.keys(audioFile.properties())) cleared[key] = [];
     audioFile.setProperties(cleared);

@@ -72,6 +72,8 @@ function throwForErrorCode(
       throw new MetadataError(
         "write",
         `Ambiguous track/disc pair edit: a total would have to choose between several numbers (AMBIGUOUS_VALUE)${where}`,
+        undefined,
+        { code: "AMBIGUOUS_VALUE" },
       );
     default:
       throw new WasmMemoryError(

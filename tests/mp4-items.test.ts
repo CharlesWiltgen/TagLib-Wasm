@@ -4323,13 +4323,16 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { trkn: "0/12" },
     },
     {
+      // Rev 3: an exact item replacement is an independently retained
+      // baseline; a later total clear writes the effective numerator with a
+      // zero denominator (5,0) — the deliberate change from 5/10.
       name: "a pair item write then a total clear",
       seed: () => seededAlac([], { trkn: "1/9" }),
       edit: (file) => {
         file.setMP4Item("trkn", "5/10");
         file.setProperties({ totalTracks: [] });
       },
-      delta: { trkn: "5/10" },
+      delta: { trkn: "5/0" },
     },
     {
       name: "a disc removal then a total write",
@@ -4341,13 +4344,14 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { disk: "0/6" },
     },
     {
+      // Deliberate change (plan §D row 7): (4,0), not 4/5.
       name: "a disc item write then a total clear",
       seed: () => seededAlac([], { disk: "2/3" }),
       edit: (file) => {
         file.setMP4Item("disk", "4/5");
         file.setProperties({ totalDiscs: [] });
       },
-      delta: { disk: "4/5" },
+      delta: { disk: "4/0" },
     },
     {
       name: "an item removal",
@@ -4722,6 +4726,26 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       freeformAtomsOnDisk(bytes).filter((line) =>
         NAMED_LABELS.has(line.slice(0, line.indexOf("="))),
       );
+    /** The property map without the numeric pair components (§B2 split). */
+    const withoutPairComponents = (
+      props: Record<string, string[] | undefined>,
+    ): Record<string, string[]> => {
+      const next: Record<string, string[]> = {};
+      for (const [key, values] of Object.entries(props)) {
+        if (values === undefined) continue;
+        if (
+          key === "trackNumber" ||
+          key === "discNumber" ||
+          key === "totalTracks" ||
+          key === "totalDiscs"
+        ) {
+          continue;
+        }
+        next[key] = values;
+      }
+      return next;
+    };
+
     /** The whole editable read: items, PropertyMap and typed tag fields. */
     const readState = (file: AudioFile) => {
       const tag = file.tag();
@@ -4737,7 +4761,11 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
           .sort((a, b) =>
             `${a.mean}:${a.name}`.localeCompare(`${b.mean}:${b.name}`),
           ),
-        properties: file.properties() as Record<string, string[]>,
+        // The pair components are the one documented staged-vs-saved
+        // difference (plan §B2): the live property overlay projects the
+        // slots, while a reopened file projects the resolved atom. The exact
+        // atom read (`itemsByName` below) must still agree.
+        properties: withoutPairComponents(file.properties()),
         tag: {
           title: tag.title,
           artist: tag.artist,

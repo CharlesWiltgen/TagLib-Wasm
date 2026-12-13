@@ -15,6 +15,7 @@ import type { RawMP4FreeformItem } from "../../types/tags.ts";
 import { splitFreeformAtom } from "../../taglib/mp4-atom-fields.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import { RATING_ATOM } from "../../taglib/mp4-atom-writes.ts";
+import type { PairFamily, PairIntentState } from "../../utils/pair-intent.ts";
 import { isMP4 } from "./audio-properties.ts";
 import {
   getRatings as channelRatings,
@@ -29,6 +30,10 @@ export interface AtomEditState {
   /** The value each property write carried (null = cleared), by field. */
   writtenFields: Map<string, readonly string[] | null>;
   dirty: Set<string>;
+  /** The staged numeric pair components (MP4 resolves them to atom edits). */
+  pairIntent: PairIntentState;
+  /** The exact-atom baseline pair components resolve against. */
+  mp4Baseline: Map<PairFamily, string | null>;
 }
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });

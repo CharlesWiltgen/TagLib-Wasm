@@ -140,6 +140,11 @@ function copyEditedState(
   // grouped-frame preflight must see the pending removal instead of rejecting
   // a typed TIPL/TMCL write against the frame the same save replaces.
   copyStagedRawFrames(target, source);
+  // The numeric pair state transfers DIRECTLY (plan §D row 11): slots, their
+  // sequences and MP4's exact baseline. Replaying it through setProperties
+  // would re-stage it as a fresh operation and lose raw/typed provenance.
+  const pairIntent = source.getPairIntent?.();
+  if (pairIntent !== undefined) target.setPairIntent?.(pairIntent);
   // Deferred targeted writes (DIIN's last representable value) BEFORE the
   // written record, so the final excluded value cannot erase the chunk on the
   // rebuild while the editing handle kept it.

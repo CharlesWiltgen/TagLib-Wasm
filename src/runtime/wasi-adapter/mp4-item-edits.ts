@@ -38,7 +38,16 @@ import {
   syncRatingsFromAtom,
   type AtomEditState,
 } from "./mp4-effective-state.ts";
-import { applyPropertyWrite } from "./mp4-property-writes.ts";
+import {
+  applyExactMp4Pair,
+  applyPropertyWrite,
+  stageMp4PairUpdate,
+  withoutPairEntries,
+} from "./mp4-property-writes.ts";
+import {
+  isPairComponentKey,
+  pairUpdateFromEntries,
+} from "../../utils/pair-intent.ts";
 
 export * from "./mp4-edit-reads.ts";
 export { getRatings, setRatings } from "./mp4-effective-state.ts";
@@ -88,6 +97,18 @@ export function setMP4Item(
     writeAdvisory(state, value);
     return;
   }
+  if (key === "trkn" || key === "disk") {
+    const exact = applyExactMp4Pair(
+      state.pairIntent,
+      state.mp4Baseline,
+      state.atomEdits,
+      key === "trkn" ? "track" : "disc",
+      value === "" ? null : value,
+    );
+    state.pairIntent = exact.pairIntent;
+    state.atomEdits = exact.log;
+    return;
+  }
   const values = value === "" ? [] : [encodeText(value)];
   state.atomEdits = withAtomEdit(state.atomEdits, { key, type: 1, values });
   pruneItemNames(state);
@@ -111,6 +132,18 @@ export function setMP4Item(
 export function removeMP4Item(state: AtomEditState, key: string): void {
   if (key === "rtng") {
     writeAdvisory(state, "");
+    return;
+  }
+  if (key === "trkn" || key === "disk") {
+    const exact = applyExactMp4Pair(
+      state.pairIntent,
+      state.mp4Baseline,
+      state.atomEdits,
+      key === "trkn" ? "track" : "disc",
+      null,
+    );
+    state.pairIntent = exact.pairIntent;
+    state.atomEdits = exact.log;
     return;
   }
   state.atomEdits = withAtomEdit(state.atomEdits, {
@@ -196,11 +229,13 @@ export function applyProperties(
   state: AtomEditState,
   properties: Record<string, string[]>,
 ): void {
-  applyPropertyWrite(
-    state,
-    { kind: "propertyMap", entries: properties },
-    (base) => props.setProperties(base, properties),
-  );
+  const rest = withoutPairEntries(properties);
+  if (Object.keys(rest).length > 0) {
+    applyPropertyWrite(state, { kind: "propertyMap", entries: rest }, (base) =>
+      props.setProperties(base, rest),
+    );
+  }
+  stageMp4PairUpdate(state, pairUpdateFromEntries(properties));
 }
 
 export function applyProperty(
@@ -209,11 +244,14 @@ export function applyProperty(
   value: string,
 ): void {
   const values = value === "" ? [] : [value];
-  applyPropertyWrite(
-    state,
-    { kind: "propertyMap", entries: { [key]: values } },
-    (base) => props.setProperty(base, key, value),
-  );
+  if (!isPairComponentKey(key)) {
+    applyPropertyWrite(
+      state,
+      { kind: "propertyMap", entries: { [key]: values } },
+      (base) => props.setProperty(base, key, value),
+    );
+  }
+  stageMp4PairUpdate(state, pairUpdateFromEntries({ [key]: values }));
 }
 
 /** `setLyrics` is a property write to the LYRICS (`©lyr`) atom. */

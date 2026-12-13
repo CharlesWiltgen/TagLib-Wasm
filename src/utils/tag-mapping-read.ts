@@ -120,7 +120,12 @@ function applyDerivedPairTotals(
     ["trackNumber", "totalTracks"],
     ["discNumber", "totalDiscs"],
   ] as const) {
-    if (tag[totalField] !== undefined) continue;
+    // An explicit total field suppresses the slash fallback even when it is
+    // not numerically parseable (plan §B2). properties() remaps aliases, so
+    // the canonical camel key covers TRACKTOTAL/TOTALTRACKS.
+    if (tag[totalField] !== undefined || props[totalField] !== undefined) {
+      continue;
+    }
     const raw = props[propKey]?.[0];
     const slash = raw?.indexOf("/") ?? -1;
     if (raw === undefined || slash === -1) continue;

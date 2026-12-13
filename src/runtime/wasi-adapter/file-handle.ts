@@ -22,9 +22,23 @@ import {
   recordDiinIntent,
 } from "../../utils/diin-intent.ts";
 import {
-  storesCombinedPair,
-  type NumericPairOptions,
-} from "../../utils/numeric-pair-intent.ts";
+  applyPairOverlay,
+  isPairComponentKey,
+  pairIntentFromWire,
+  pairIntentWire,
+  pairUpdateFromEntries,
+  pairValidationKind,
+  stagePairOperation,
+  type PairIntentTransfer,
+  type PairValidationKind,
+  type PairWriteUpdate,
+} from "../../utils/pair-intent.ts";
+import {
+  loadMp4PairTransfer,
+  mp4PairTransfer,
+  stageMp4PairOperation,
+  withMp4PairChanges,
+} from "../../taglib/mp4-pair-intent.ts";
 import {
   createHandleState,
   destroy,
@@ -58,21 +72,66 @@ export class WasiFileHandle implements FileHandle {
     }
   }
 
-  /**
-   * What the shared numeric-pair reducer reads at a write boundary: the same
-   * merged projection `properties()` shows, the raw ID3v2 edits the same save
-   * replays, and whether this format stores the pair in one value.
-   */
-  private numericPairOptions(): NumericPairOptions {
-    const tagData = this.state.tagData;
-    const staged = fields.getStagedId3v2Frames(tagData);
-    return {
-      read: (field) => props.readPropertyValues(tagData, field),
-      isRawPending: (frameId) => staged?.[frameId] !== undefined,
-      foldsTotal:
-        !audio.isMP4(tagData, this.state.fileData) &&
-        storesCombinedPair(audio.getFormat(tagData, this.state.fileData)),
-    };
+  private get isMp4(): boolean {
+    return audio.isMP4(this.state.tagData, this.state.fileData);
+  }
+
+  private pairKind(): PairValidationKind {
+    return pairValidationKind(
+      audio.getFormat(this.state.tagData, this.state.fileData),
+    );
+  }
+
+  /** Stage one operation's pair components; MP4 resolves its atom last. */
+  stagePairWrite(update: PairWriteUpdate): void {
+    this.checkNotDestroyed();
+    if (this.isMp4) {
+      const staged = stageMp4PairOperation(
+        this.state.pairIntent,
+        this.state.mp4Baseline,
+        update,
+        (atom) => mp4.getMP4Item(this.state, atom),
+      );
+      this.state.pairIntent = staged.intent;
+      this.state.atomEdits = withMp4PairChanges(
+        this.state.atomEdits,
+        staged.changes,
+      );
+      return;
+    }
+    this.state.pairIntent = stagePairOperation(
+      this.state.pairIntent,
+      update,
+      this.pairKind(),
+    );
+    this.state.tagData = applyPairOverlay(
+      this.state.tagData ?? {},
+      this.state.pairIntent,
+    );
+  }
+
+  getPairIntent(): PairIntentTransfer {
+    this.checkNotDestroyed();
+    if (this.isMp4) {
+      return mp4PairTransfer(this.state.pairIntent, this.state.mp4Baseline);
+    }
+    return { entries: pairIntentWire(this.state.pairIntent) };
+  }
+
+  setPairIntent(transfer: PairIntentTransfer): void {
+    this.checkNotDestroyed();
+    if (this.isMp4) {
+      this.state.pairIntent = loadMp4PairTransfer(
+        this.state.mp4Baseline,
+        transfer,
+      );
+      return;
+    }
+    this.state.pairIntent = pairIntentFromWire(transfer.entries);
+    this.state.tagData = applyPairOverlay(
+      this.state.tagData ?? {},
+      this.state.pairIntent,
+    );
   }
 
   /** Whether this file has a DIIN owner (DSDIFF); only it records DIIN intent. */
@@ -116,24 +175,28 @@ export class WasiFileHandle implements FileHandle {
 
   setTagData(data: Partial<BasicTagData>): void {
     this.checkNotDestroyed();
-    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
+    if (this.isMp4) {
       mp4.applyBasicWrite(this.state, data);
       return;
     }
-    const { entries } = basicTagWriteEntries(data);
-    const record = recordWrittenValues(
+    const rest: Partial<BasicTagData> = { ...data };
+    delete rest.track;
+    if (data.track !== undefined) {
+      this.stagePairWrite(
+        data.track <= 0
+          ? { track: { familyClear: true } }
+          : { track: { number: [String(data.track)] } },
+      );
+    }
+    const { entries } = basicTagWriteEntries(rest);
+    commitWrittenValues(
       this.state.writtenFields,
-      entries,
-      this.numericPairOptions(),
+      recordWrittenValues(this.state.writtenFields, entries),
     );
-    commitWrittenValues(this.state.writtenFields, record);
     if (this.recordsDiinIntent()) {
       recordDiinIntent(this.state.diinIntent, entries);
     }
-    this.state.tagData = props.stageNumericPairIntent(
-      props.setBasicTagData(this.state.tagData, data),
-      record.pairDelta,
-    );
+    this.state.tagData = props.setBasicTagData(this.state.tagData, rest);
   }
 
   /** Whether a tracked channel changed; undefined for an untracked field. */
@@ -164,22 +227,31 @@ export class WasiFileHandle implements FileHandle {
 
   setProperties(properties: Record<string, string[]>): void {
     this.checkNotDestroyed();
-    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
+    if (this.isMp4) {
       mp4.applyProperties(this.state, properties);
       return;
     }
-    const record = recordWrittenValues(
-      this.state.writtenFields,
-      properties,
-      this.numericPairOptions(),
+    const update = pairUpdateFromEntries(properties);
+    const candidate = stagePairOperation(
+      this.state.pairIntent,
+      update,
+      this.pairKind(),
     );
-    commitWrittenValues(this.state.writtenFields, record);
-    if (this.recordsDiinIntent()) {
-      recordDiinIntent(this.state.diinIntent, properties);
+    const rest: Record<string, string[]> = {};
+    for (const [key, values] of Object.entries(properties)) {
+      if (!isPairComponentKey(key)) rest[key] = values;
     }
-    this.state.tagData = props.stageNumericPairIntent(
-      props.setProperties(this.state.tagData, properties),
-      record.pairDelta,
+    commitWrittenValues(
+      this.state.writtenFields,
+      recordWrittenValues(this.state.writtenFields, rest),
+    );
+    if (this.recordsDiinIntent()) {
+      recordDiinIntent(this.state.diinIntent, rest);
+    }
+    this.state.pairIntent = candidate;
+    this.state.tagData = applyPairOverlay(
+      props.setProperties(this.state.tagData, rest),
+      candidate,
     );
   }
 
@@ -190,23 +262,36 @@ export class WasiFileHandle implements FileHandle {
 
   setProperty(key: string, value: string): void {
     this.checkNotDestroyed();
-    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
+    if (this.isMp4) {
       mp4.applyProperty(this.state, key, value);
       return;
     }
     const entries = { [key]: value === "" ? [] : [value] };
-    const record = recordWrittenValues(
-      this.state.writtenFields,
-      entries,
-      this.numericPairOptions(),
+    const update = pairUpdateFromEntries(entries);
+    const candidate = stagePairOperation(
+      this.state.pairIntent,
+      update,
+      this.pairKind(),
     );
-    commitWrittenValues(this.state.writtenFields, record);
-    if (this.recordsDiinIntent()) {
+    const pairKey = isPairComponentKey(key);
+    if (this.recordsDiinIntent() && !pairKey) {
       recordDiinIntent(this.state.diinIntent, entries);
     }
-    this.state.tagData = props.stageNumericPairIntent(
+    this.state.pairIntent = candidate;
+    if (pairKey) {
+      this.state.tagData = applyPairOverlay(
+        this.state.tagData ?? {},
+        candidate,
+      );
+      return;
+    }
+    commitWrittenValues(
+      this.state.writtenFields,
+      recordWrittenValues(this.state.writtenFields, entries),
+    );
+    this.state.tagData = applyPairOverlay(
       props.setProperty(this.state.tagData, key, value),
-      record.pairDelta,
+      candidate,
     );
   }
 
@@ -409,14 +494,12 @@ export class WasiFileHandle implements FileHandle {
       mp4.applyLyrics(this.state, lyrics);
       return;
     }
-    const record = recordWrittenValues(
+    commitWrittenValues(
       this.state.writtenFields,
-      {
+      recordWrittenValues(this.state.writtenFields, {
         LYRICS: lyrics.map((lyric) => lyric.text).filter((text) => text !== ""),
-      },
-      this.numericPairOptions(),
+      }),
     );
-    commitWrittenValues(this.state.writtenFields, record);
     this.state.tagData = fields.setLyrics(this.state.tagData, lyrics);
   }
 
