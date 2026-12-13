@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import { decode, encode } from "@msgpack/msgpack";
+import { readFile } from "node:fs/promises";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
 import { readTagsFromWasm } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { fromTagLibKey } from "../src/constants/properties.ts";
+import { TagLib } from "../src/taglib.ts";
+import { TEST_PICTURES } from "./test-utils.ts";
 
 describe("WasiToTagLibAdapter", () => {
   it("should create adapter from mock WASI module", () => {
@@ -317,11 +320,9 @@ describe("WasiFileHandle", () => {
     fh.addPicture(pic);
     expect(fh.getPictures()).toStrictEqual([pic]);
 
-    // A save must keep the channel: the write reached the live file, and the
-    // projection after the save still reports it.
-    expect(fh.save()).toStrictEqual(true);
-    expect(fh.getPictures()).toStrictEqual([pic]);
-
+    // Persistence is asserted against the real backend below: this fake's
+    // tl_live_save never serializes or reparses, so a save assertion here
+    // could not detect the channel being lost by a real save.
     fh.removePictures();
     expect(fh.getPictures()).toStrictEqual([]);
   });
@@ -341,9 +342,8 @@ describe("WasiFileHandle", () => {
     expect(ratings[0].email).toStrictEqual("test@test.com");
     expect(ratings[0].counter).toStrictEqual(0);
 
-    // A save must keep the channel, as on the Emscripten handle.
-    expect(fh.save()).toStrictEqual(true);
-    expect(fh.getRatings()).toStrictEqual(ratings);
+    // Persistence is asserted against the real backend below (the fake's
+    // tl_live_save never serializes or reparses).
   });
 
   it("should throw when the live buffer extraction fails", () => {
@@ -674,6 +674,53 @@ describe("readTagsFromWasm", () => {
       WasmMemoryError,
       "error code 42",
     );
+  });
+});
+
+describe("WasiFileHandle real save round trip", () => {
+  // The mock-based tests above cover the adapter projection, but their fake
+  // never saves anything. These drive the real WASI backend and reopen the
+  // saved bytes, so a picture/rating channel lost by the native save fails.
+  const MP3 = "tests/test-files/mp3/kiss-snippet.mp3";
+
+  it("pictures survive a real save and reopen", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+    const file = await taglib.open(new Uint8Array(await readFile(MP3)));
+    let saved: Uint8Array;
+    try {
+      file.addPicture(TEST_PICTURES.frontCover);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      expect(reopened.getPictures()).toStrictEqual([TEST_PICTURES.frontCover]);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  it("ratings survive a real save and reopen", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+    const file = await taglib.open(new Uint8Array(await readFile(MP3)));
+    let saved: Uint8Array;
+    try {
+      file.setRatings([{ rating: 0.8, email: "test@test.com", counter: 7 }]);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      expect(reopened.getRatings()).toStrictEqual([
+        { rating: 0.8, email: "test@test.com", counter: 7 },
+      ]);
+    } finally {
+      reopened.dispose();
+    }
   });
 });
 

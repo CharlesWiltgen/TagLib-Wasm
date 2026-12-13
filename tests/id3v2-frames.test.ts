@@ -37,6 +37,11 @@ function trailingId3v1(bytes: Uint8Array): Uint8Array | undefined {
     : undefined;
 }
 
+/** A raw ID3v2 text-frame body: UTF-8 encoding byte + text. */
+function utf8TextFrame(text: string): Uint8Array {
+  return new Uint8Array([0x03, ...new TextEncoder().encode(text)]);
+}
+
 /** One fixed-width field of an ID3v1 block (Latin-1, NUL-terminated). */
 function id3v1Text(
   block: Uint8Array | undefined,
@@ -405,32 +410,72 @@ for (const backend of BACKENDS) {
   });
 
   it(`[${backend}] unrelated raw write does not disable ID3v1 title sync`, async () => {
-    const { file } = await openMp3(backend);
-    let out: Uint8Array;
+    const { taglib, file } = await openMp3(backend);
+    let seeded: Uint8Array;
     try {
-      file.tag().setTitle("Sync Check");
-      file.setId3v2Frames("PRIV", [new Uint8Array([1, 2, 3])]);
+      // Seed the sync value through the raw ID3v2 API, never a typed setter:
+      // MPEG::File::read() always creates ID3v1 in the tag union
+      // (mpegfile.cpp:509-512), so a typed write populates the ID3v1 object
+      // directly and the trailing block can appear even when Duplicate never
+      // ran. The raw mapped write suppresses Duplicate, leaving the value
+      // only in ID3v2.
+      file.setId3v2Frames("TIT2", [utf8TextFrame("Sync Check")]);
       expect(file.save()).toStrictEqual(true);
-      out = file.getFileBuffer();
+      seeded = file.getFileBuffer();
     } finally {
       file.dispose();
     }
+    expect(
+      trailingId3v1(seeded),
+      "precondition: the seed exists only in ID3v2 (no ID3v1 block yet)",
+    ).toBeUndefined();
+
+    const reopened = await taglib.open(seeded);
+    let out: Uint8Array;
+    try {
+      expect(reopened.tag().title).toStrictEqual("Sync Check");
+      reopened.setId3v2Frames("PRIV", [new Uint8Array([1, 2, 3])]);
+      expect(reopened.save()).toStrictEqual(true);
+      out = reopened.getFileBuffer();
+    } finally {
+      reopened.dispose();
+    }
+    // No typed title write touched the ID3v1 tag object on this handle, so
+    // the title can reach the trailing block only through the Duplicate pass.
     const v1 = trailingId3v1(out);
     expect(v1, "the Duplicate pass created the ID3v1 block").toBeDefined();
     expect(id3v1Text(v1, 3, 30)).toStrictEqual("Sync Check");
   });
 
   it(`[${backend}] removing all raw mapped frames restores ID3v1 sync`, async () => {
-    const { file } = await openMp3(backend);
-    let out: Uint8Array;
+    const { taglib, file } = await openMp3(backend);
+    let seeded: Uint8Array;
     try {
-      file.setId3v2Frames("TIT2", [new Uint8Array([0x03, 0x58])]);
-      file.removeId3v2Frames("TIT2");
-      file.tag().setTitle("Restored Sync");
+      // Seed the value in ID3v2 only (see the previous test): the raw write
+      // suppresses Duplicate, so the save cannot have created ID3v1.
+      file.setId3v2Frames("TIT2", [utf8TextFrame("Restored Sync")]);
       expect(file.save()).toStrictEqual(true);
-      out = file.getFileBuffer();
+      seeded = file.getFileBuffer();
     } finally {
       file.dispose();
+    }
+    expect(
+      trailingId3v1(seeded),
+      "precondition: the seed exists only in ID3v2 (no ID3v1 block yet)",
+    ).toBeUndefined();
+
+    const reopened = await taglib.open(seeded);
+    let out: Uint8Array;
+    try {
+      // Stage then remove a DIFFERENT mapped ID. If the removal fails to
+      // retire the raw-frame suppression, this save skips Duplicate and the
+      // seeded title never reaches ID3v1.
+      reopened.setId3v2Frames("TPE1", [utf8TextFrame("Raw Artist")]);
+      reopened.removeId3v2Frames("TPE1");
+      expect(reopened.save()).toStrictEqual(true);
+      out = reopened.getFileBuffer();
+    } finally {
+      reopened.dispose();
     }
     const v1 = trailingId3v1(out);
     expect(
