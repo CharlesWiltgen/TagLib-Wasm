@@ -45,7 +45,7 @@ export {
   pairFamilyTouched,
   pairIntentHasContent,
 } from "./pair-intent-types.ts";
-export { validatePairIntent } from "./pair-intent-validation.ts";
+export { validatePairIntent };
 export { applyPairOverlay };
 
 const ABSENT: PairSlot = { state: "absent" };

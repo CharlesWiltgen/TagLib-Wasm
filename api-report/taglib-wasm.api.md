@@ -1056,7 +1056,6 @@ export interface TagInput {
     // (undocumented)
     readonly copyright?: string | string[];
     readonly date?: string | string[];
-    // (undocumented)
     readonly discNumber?: number;
     // (undocumented)
     readonly encodedBy?: string | string[];
@@ -1104,9 +1103,7 @@ export interface TagInput {
     readonly title?: string | string[];
     // (undocumented)
     readonly titleSort?: string | string[];
-    // (undocumented)
     readonly totalDiscs?: number;
-    // (undocumented)
     readonly totalTracks?: number;
     readonly track?: number;
     readonly trackNumber?: string | string[];
