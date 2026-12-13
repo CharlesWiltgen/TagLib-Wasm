@@ -46,14 +46,21 @@ export interface AudioFile {
    * Merge a partial PropertyMap into the file: named keys are replaced, keys
    * the map omits are left unchanged, and an empty array removes a key.
    *
-   * A track/disc pair edit that would have to guess — a total written while
-   * the number states several values (a staged multi-value numerator or an
-   * on-disk owner with several numbers), or a multi-value total — is rejected
-   * at this call with `MetadataError` (`AMBIGUOUS_VALUE`) on both backends;
-   * nothing is staged and `save()` is not the failure point. Removing the
-   * conflicting raw ID3v2 frame (`removeId3v2Frames("TRCK")` / `"TPOS")`
-   * first makes the total edit unambiguous. See the API guide for the bounded
-   * total-replacement rule (`docs/api/index.md`, setProperties).
+   * Track/disc values are written as components: a raw `TRACKNUMBER`/
+   * `DISCNUMBER` value is literal, a total is independent or folded depending
+   * on the format, and no component is derived from a read surface. A number
+   * clear also clears its sibling total unless this update supplies one; a
+   * one-shot literal `""` is a value, not a clear.
+   *
+   * Checks that can be decided from the staged components without consulting
+   * the tags reject at this call with `MetadataError` and `details.code` set:
+   * MP4 pair grammar/multiplicity (`INVALID_INPUT`/`AMBIGUOUS_VALUE`) and, on
+   * a folded ID3v2 tag, a multi-value total or a total combined with a
+   * multi-value number (`AMBIGUOUS_VALUE`). Ambiguity that depends on the tags
+   * already on the file is a `save()` rejection with
+   * `details.code === "AMBIGUOUS_VALUE"`; the file is unchanged and the
+   * accepted write stays staged for a corrected retry. See the API guide,
+   * "Track and disc numbers".
    */
   setProperties(properties: PropertyMap): void;
 
@@ -73,7 +80,9 @@ export interface AudioFile {
    *
    * Returns ALL values for the key — tag reads are arrays (taglib-sip2); the
    * scalar convenience lives in the typed accessors (`tag().title`). `undefined`
-   * means the key is absent. Use `?.[0]` for the first value.
+   * means the key is absent. Use `?.[0]` for the first value. A literal empty
+   * value is dropped here (`[""]` reads as absent) while `properties()`
+   * echoes it.
    */
   getProperty(key: string): string[] | undefined;
 
@@ -86,11 +95,11 @@ export interface AudioFile {
   /**
    * Set a single property value (string version).
    *
-   * Track/disc pair rules and the ambiguous-pair rejection are identical to
-   * `setProperties()`: a `TRACKTOTAL`/`DISCTOTAL` write replaces a stated
-   * denominator only where the pair is one stored value (ID3/MP4), and an
-   * edit that would have to choose between several numbers throws
-   * `MetadataError` (`AMBIGUOUS_VALUE`) at the call on both backends.
+   * A `TRACKNUMBER`/`DISCNUMBER` value is a numerator and a
+   * `TRACKTOTAL`/`DISCTOTAL` value is a total. Component storage, literal
+   * values, and both rejection phases (call-time `details.code` checks;
+   * tag-dependent `AMBIGUOUS_VALUE` at `save()`) are the same as
+   * `setProperties()`.
    */
   setProperty(key: string, value: string): void;
 
@@ -99,7 +108,9 @@ export interface AudioFile {
    *
    * Equivalent to `setProperty(key, "")` — the empty-string clearing contract,
    * made explicit (taglib-qyw2). On both backends an empty write removes the
-   * property from the file on save.
+   * property from the file on save. For `TRACKNUMBER`/`DISCNUMBER` this also
+   * clears the sibling total unless the same update supplies one; for
+   * `TRACKTOTAL`/`DISCTOTAL` it clears the total component only.
    */
   removeProperty(key: string): void;
 
@@ -139,6 +150,16 @@ export interface AudioFile {
 
   /**
    * Save all changes to the in-memory buffer.
+   *
+   * A track/disc write that is ambiguous only against the file's existing
+   * tags is rejected here with `MetadataError` and
+   * `details.code === "AMBIGUOUS_VALUE"` before anything is written; the
+   * write stays staged for a corrected retry. Checks that can be decided from
+   * the staged components reject at the write instead.
+   *
+   * A successful save to the source settles every staged write; a failed save
+   * retains it.
+   *
    * @param options - MP3/ID3 save controls; ignored for other formats.
    */
   save(options?: SaveOptions): boolean;
@@ -169,6 +190,19 @@ export interface AudioFile {
 
   /**
    * Save all changes to a file on disk.
+   *
+   * A destination that resolves to the source file (an omitted path for a
+   * path-opened handle, the same path, an equivalent spelling, or a symlink)
+   * is in-place and settles the staged writes only after the destination
+   * write commits. A different-file destination never settles the editing
+   * handle, which keeps its staged writes and latest committed source for a
+   * later save.
+   *
+   * A rejection before the write leaves the destination untouched. A general
+   * I/O failure can leave a partial destination; the staged writes remain for
+   * a corrected retry. A post-commit reload failure is reported and does not
+   * replay the committed edits.
+   *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.
    */

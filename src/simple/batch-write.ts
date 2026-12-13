@@ -27,10 +27,15 @@ export interface WriteTagUpdate {
    * TagInput surface (barcode, unmodeled TXXX fields) ride here, and an
    * EMPTY ARRAY removes the key (the qyw2/nc5 clearing contract; no
    * empty-string carrier). Applied in the same single save as `tags`;
-   * entries here take precedence over `tags` for the same normalized key.
-   * Writes are verbatim: unlike the typed `tags` channel (which clears the
-   * legacy YEAR field when DATE is set), a raw `properties` write does not
-   * reconcile related keys — exactly like the Full API's `setProperties`.
+   * entries here take precedence over `tags` for the same normalized key,
+   * including one track/disc component supplied under a different spelling.
+   * Track/disc components follow the same staging and rejection contract as
+   * the Full API: `0`/`""` are literal values, an empty list clears, and a
+   * tag-dependent ambiguity rejects the save with `MetadataError`
+   * (`details.code === "AMBIGUOUS_VALUE"`). Writes are verbatim: unlike the
+   * typed `tags` channel (which clears the legacy YEAR field when DATE is
+   * set), a raw `properties` write does not reconcile related keys — exactly
+   * like the Full API's `setProperties`.
    */
   properties?: Record<string, string[]>;
 }

@@ -113,6 +113,11 @@ Apply metadata tags to an audio file and return the modified buffer. The input
 file is not modified — a path is read, not written; use
 [`applyTagsToFile()`](#applytagstofile) to update a file in place.
 
+Track/disc fields follow the component contract described under
+[TagInput](#taginput): `0` and `""` are literal values, an empty list clears,
+and a tag-dependent ambiguity surfaces as `MetadataError` with
+`details.code === "AMBIGUOUS_VALUE"`.
+
 ```typescript
 function applyTags(
   input: AudioFileInput,
@@ -158,6 +163,11 @@ const modifiedBufferFromFile = await applyTags(file, {
 ### applyTagsToFile()
 
 Update metadata tags in an audio file and save changes to disk.
+
+Track/disc fields follow the same component contract as `applyTags()`: `0`
+and `""` are literal values, an empty list clears, and a tag-dependent
+ambiguity rejects the save with `MetadataError` and
+`details.code === "AMBIGUOUS_VALUE"`.
 
 ```typescript
 function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
@@ -789,6 +799,12 @@ function writeTagsBatch(
 ): Promise<BatchResult<void>>;
 ```
 
+An entry's `properties` values override its `tags` values for the same
+normalized key — including a track/disc component supplied under a different
+spelling — and both channels are applied in one save. A track/disc component
+follows the same component contract as the Full API; see
+[Track and disc numbers](#track-and-disc-numbers).
+
 #### Example
 
 ```typescript
@@ -1347,7 +1363,7 @@ interface MutableTag {
   setGenre(value: string): MutableTag;
   setYear(value: number): MutableTag;
   setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears both date and year.
-  setTrack(value: number, total?: number): MutableTag; // Explicit total writes "n/total"; omitted keeps a stated pair; non-positive total clears the denominator.
+  setTrack(value: number, total?: number): MutableTag; // Component write: value > 0 sets the number; a positive total sets the total; a non-positive value clears number and total; a non-positive total clears only the total.
 }
 ```
 
@@ -1366,6 +1382,10 @@ Writing the scalar read back is a no-op while the field holds more than one
 value, so a read-modify-write loop never drops hidden values; to collapse it
 deliberately, write a one-element list through `setProperties()`.
 
+`tag().track` is the leading integer of the first number value, or `0` when
+the number is absent, cleared, or not numeric — it never joins a total. The
+Simple API's optional `track` field stays absent when no number can be derived.
+
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
@@ -1375,7 +1395,10 @@ an unowned freeform twin such as `----:com.apple.iTunes:TITLE` in place. The
 comment setter is the exception: `setComment("")` writes the full PropertyMap,
 so it applies the freeform twin-clear as well. `setTrack(n)` keeps a stated
 pair's denominator; a `setProperties({ trackNumber })` write replaces the raw
-pair.
+pair. After an exact `setMP4Item("trkn"|"disk", …)`, `setTrack(n)` inherits
+that exact denominator. There is no typed disc setter: write
+`DISCNUMBER`/`DISCTOTAL` through the property map, or set `TagInput.discNumber`
+in the Simple API.
 
 #### Property Map Methods
 
@@ -1396,6 +1419,182 @@ type PropertyMap =
   { [K in PropertyKey]?: string[] } & { [key: string]: string[] | undefined };
 ```
 
+##### Track and disc numbers
+
+`TRACKNUMBER`/`DISCNUMBER` and their `TRACKTOTAL`/`DISCTOTAL` totals (with the
+`TRACKNUM`, `TRACK`, `TOTALTRACKS` and `TOTALDISCS` alias spellings) are
+written as **components**. Nothing is derived from a read surface: a typed
+number without a total may inherit a denominator the same tag already states,
+and otherwise a component is written as supplied or left out when the tag
+cannot represent it. A raw value is stored literally where the format can hold
+it — duplicates, leading zeroes, `""`, and a complete `"n/total"` pair.
+
+Writes are staged until `save()`. Before the save, `properties()` and
+`getProperty()` show exactly what was supplied: a typed number appears under
+its canonical key without a folded `"/total"`, an explicit total appears under
+its own key, and a clear removes that key and every alias spelling of the
+component. The staged view never applies the tag's own number/total precedence
+and never synthesizes `"n/total"`; a read after the save shows the resolved
+tag. On a folded tag, a staged total that a raw complete pair will supersede
+is still displayed before the save; the saved value is the pair.
+`getProperty()` additionally drops empty strings, so a literal-empty component
+reads as absent there while `properties()` echoes it.
+
+A typed setter (`tag().setTrack`) writes a numerator component. A raw
+`setProperties({ trackNumber })` write is a raw numerator replacement — the
+literal text, including a slash, is preserved. `setProperty(key, value)` is
+the single-value raw write, and `removeProperty(key)` its clear.
+
+**Clearing.** `[]`, `setProperty(key, "")` and `removeProperty(key)` remove a
+component. A number clear also clears the sibling total unless the same update
+supplies a total. A total clear removes the total: on a separate-field tag
+that is the total property only; on a folded pair it strips a single agreed
+denominator (or rejects at save when a primary tag's numerators disagree). On
+the one-shot `TagInput` surface an empty string is a literal value, and
+`{ track: 0 }`, `{ discNumber: 0 }`, `{ totalTracks: 0 }`,
+`{ totalDiscs: 0 }` write `"0"`, not a clear. The clear paths are the typed
+`setTrack(0)` (number and total) and an explicit empty list.
+
+**Where the components are stored.**
+
+- **Folded pair** — ID3v2 on MP3/AAC, TrueAudio, DSF and DSDIFF, and MP4's
+  `trkn`/`disk`: number and total share one value. A total write replaces a
+  stated denominator and preserves the numerator (`"5/11"` → `"5/12"`); a
+  total with no number writes `0/<total>` on ID3v2 (MP4 stores `(0,total)`).
+- **Separate fields** — Vorbis comments (FLAC/Ogg), APE, ASF, Matroska, and
+  the WAV/AIFF `TXXX:TRACKTOTAL`/`DISCTOTAL` totals: number and total are
+  independent. A total write or clear leaves the number alone, and a number
+  write leaves a separate total alone (a number clear still clears its sibling
+  total; see Clearing). A pair and a total supplied in the same update are
+  both stored — a raw pair does not clear a stale separate total.
+  - On WAV/AIFF, `tag().setTrack(n)` writes only `TRCK` and preserves its own
+    slash (`"3/12"` → `"5/12"`); `setTrack(n, t)` writes `TRCK=n` plus
+    `TXXX:TRACKTOTAL=t`; a total-only write or clear never rewrites `TRCK`.
+  - On MP3, an APE tag that already exists keeps its own numerator: a total
+    goes to its independent `TRACKTOTAL`/`DISCTOTAL` item, no number is
+    invented, and an absent APE tag is not created.
+  - On Xiph and APE, writing or clearing a component removes all of its alias
+    spellings, not only the canonical key.
+  - On ASF, the track number is `WM/TrackNumber` (a number write also removes
+    the legacy `WM/Track` scalar) and the disc number is `WM/PartOfSet`.
+    Totals are independent `TRACKTOTAL`/`DISCTOTAL` Unicode attributes — never
+    folded into the number attributes. A total replaces the same-name
+    attributes that have no stream or language selector and a Unicode (or,
+    for a number, DWord) type, including case variants and the
+    `TOTALTRACKS`/`TOTALDISCS` aliases, in caller order; a replaced number may
+    have been stored as a DWord and becomes a canonical Unicode attribute. A
+    qualified or differently typed same-name attribute is preserved. Number
+    reads keep TagLib's selector-insensitive, deduplicating projection; totals
+    collect the eligible Unicode attributes individually, canonical name
+    first, retaining duplicate values. A preserved qualified attribute can
+    therefore remain visible in `properties()` after a targeted clear.
+  - On Matroska, only StringType records whose four UIDs are zero are matched:
+    translated `PART_NUMBER`/`TOTAL_PARTS` at `Track` or `None` (track family)
+    or `Album` (disc family), plus literal property-name records at
+    `Track`/`None`. Matched records keep their language and default flag;
+    surplus values are created at the canonical target with its defaults, so a
+    matched `None` record is rewritten there. Caller order is preserved.
+  - On FLAC with no Vorbis-comment block, the written track/total values (and
+    an intended absence) survive the save on both backends.
+- **ID3v1 track byte** — written only when the resolved number is a single
+  ASCII integer in `0..255` (a literal `0` included). A total-only write, a
+  multi-value or non-numeric number, or an excluded component leaves the
+  existing byte untouched and preserves a 30-byte ID3v1.0 comment region
+  (no v1.0→v1.1 layout change).
+- **MP4 pair atoms** — `trkn` and `disk` hold one integer per component in
+  `0..32767` (optional leading zeroes). A raw value may be a bare integer or
+  exactly one `n/t` pair with both components in range; `"03/012"` is accepted
+  and reads back `"3/12"`. A malformed or out-of-range value throws
+  `MetadataError` with `details.code === "INVALID_INPUT"`; more than one value
+  throws `AMBIGUOUS_VALUE`. Both happen at the call, before anything is
+  staged.
+
+**Later write wins** (folded and MP4 pairs):
+
+- A raw complete pair wins over a total supplied earlier or in the same
+  update: its denominator is kept.
+- A total supplied strictly later replaces that denominator and preserves the
+  numerator text (`"3/12"` then `"15"` saves `"3/15"`); a later total clear
+  strips it (`"3"`).
+- A later bare raw number combines with a still-staged total. Without one it
+  writes the number bare, replaces the pair, and removes obsolete totals — a
+  raw numerator never inherits a stated denominator. A later typed numerator
+  replaces the raw numerator; a staged total continues to apply, and with no
+  total it inherits a single agreed denominator (or is rejected at save when
+  they disagree).
+- On a separate-field tag the components are independent: a later typed
+  number writes only the number, and an explicit total governs the total read
+  while it exists — even when the total is not numeric. Clearing the total
+  reveals the raw `"3/12"` suffix again.
+- On a secondary folded tag (for example the ID3v2 tag a FLAC file may also
+  carry), a multi-value supplied numerator list is stored verbatim even after
+  a later total-value write; only a strictly later total **clear** strips its
+  supplied denominators. Disagreement there never fails the save: a total
+  clear removes the separately addressable totals and leaves disagreeing
+  joined values unchanged, and a multi-value total leaves the supplied
+  numerator bare.
+
+**Spellings and precedence.** Pair spellings are normalized
+case-insensitively. Within one update the canonical spelling (`TRACKNUMBER`,
+`TRACKTOTAL`, `DISCNUMBER`, `DISCTOTAL`) outranks an alias (`TRACKNUM`,
+`TRACK`, `TOTALTRACKS`, `TOTALDISCS`) regardless of key order; among
+equal-rank spellings the last supplied entry wins. A batched `properties` entry
+overrides `tags` for the same component before that rank is applied. One
+update is one operation: a numerator assignment and its implicit sibling total
+clear are applied before an explicit total supplied by the same update.
+
+**Partial writes and ambiguity.** A typed number without a total, or a total
+without a number, consults the tag's existing state:
+
+- For a number write the candidates are each existing number value's stated
+  slash suffix (the text after the first `/`) and each eligible separate total
+  value, compared as exact text including leading zeroes; on WAV/AIFF only the
+  number frame's own suffix participates. For a total write they are each
+  existing numerator.
+- Zero candidates → the component is written bare (a total-only write on
+  ID3v2 writes `0/<total>`); one distinct candidate → it is inherited or
+  folded; more than one → `save()` throws `MetadataError` with
+  `details.code === "AMBIGUOUS_VALUE"`, the file is unchanged, and the write
+  stays staged for a corrected retry.
+- Agreement is evaluated across the strings of one value (`"3/4,3/5"` agrees
+  on the numerator for a total write but disagrees on the denominator for a
+  number-only write) and across multiple values.
+- A conflicting numerator needs an explicit numerator replacement or clear; a
+  conflicting denominator needs an explicit total replacement or clear, or a
+  raw numerator replacement. Repeating the same partial write does not resolve
+  it, and a total-only replacement never resolves conflicting numerators.
+
+**Rejection phases.** Only checks that can be decided from the operation's
+components — including components staged by earlier writes — reject at the
+call, with nothing staged: the MP4 pair grammar and multiplicity above, and —
+on a folded ID3v2 primary — a multi-value total or a total combined with a
+multi-value number. Both use `MetadataError` with `details.code` set.
+Ambiguity that depends on the tags already on the file is a `save()` rejection
+(`AMBIGUOUS_VALUE`). A rejected save leaves the file bytes (or the in-memory
+buffer) unchanged; a general I/O failure may leave a partial destination (see
+`saveToFile()`).
+
+**Empty values and NULs.** An empty string in a component list is a literal
+value, not a clear. ASF and Matroska store it (including list elements); APE
+stores leading and interior empty elements when the final element is
+nonempty, and excludes a trailing empty element; ID3v2 and Xiph exclude any
+component containing an empty element; WAV INFO skips a multi-value number and
+excludes a single empty one; MP4 rejects it (`INVALID_INPUT`). An embedded NUL
+excludes the component on every text tag and is rejected by MP4. An exclusion
+is not an error: the existing representation is left untouched and the other
+components in the same write still apply. On a folded text tag an excluded
+number or total excludes the whole joined value rather than writing part of
+it.
+
+**Settlement.** A successful save that commits to the source (a buffer save,
+or a path save to the source) settles every staged write — a second save with
+no edits writes nothing. A failed save retains them. A save to a different
+file does not settle the editing handle: it keeps its staged writes and its
+latest committed source, so a later save to the source still writes them.
+Pair-only edits produce byte-identical files on both Wasm backends; an edit
+history that also changes unrelated fields is not promised full-byte equality
+(their non-pair order is a separate contract).
+
 ##### setProperties()
 
 Merge a partial PropertyMap into the file: keys in the map are replaced, keys it
@@ -1403,26 +1602,22 @@ omits are left unchanged, and an empty array removes a key. Both backends behave
 the same way; `setProperties({ albumArtist: ["VA"] })` changes only
 `albumArtist`.
 
-A total-only write (`{ TRACKTOTAL: ["12"] }` or `{ DISCTOTAL: … }`) replaces the
-denominator the number field already states on the formats that store the pair
-as ONE value — ID3 (MP3) and MP4 — while preserving each owning tag's own
-number (`"5/11"` → `"5/12"`); on MP3 every tag that states a number keeps its
-own numerator. Formats that store the total as its own field (Vorbis on
-FLAC/OGG, APE, and the ID3v2 property map on WAV/AIFF) receive the total
-property itself and the number field is left unchanged. A pair supplied in the
-same map is folded once on ID3/MP4 and stays two properties elsewhere. On
-ID3/MP4 a total with no number encodes as `0/<total>` (`"0/12"`).
+`TRACKNUMBER`/`DISCNUMBER` and their totals are component writes; see
+[Track and disc numbers](#track-and-disc-numbers) for the storage rules,
+later-write precedence, literal values and both rejection phases.
 
-A track/disc pair edit that would have to guess is rejected **at the call** with
-`MetadataError` (`AMBIGUOUS_VALUE`), on both backends, before anything is
-staged: a total written while the number states several values (a staged
-multi-value numerator, or an on-disk owner with several numbers), or a
-multi-value total. `save()` is never the failure point for these edits. A
-pending raw removal/replacement of the pair's ID3v2 frame
-(`removeId3v2Frames("TRCK")` / `"TPOS"`) is the save's final word for those
-frames, so removing them first makes the total edit unambiguous. A multi-value
-total on a format with a separate total field is an ordinary property write,
-not an ambiguity.
+A total-only write on a folded pair replaces the denominator the number
+already states (`"5/11"` → `"5/12"`) and preserves the numerator; on a
+separate-field tag it writes the total property and leaves the number alone.
+A pair and a total in the same map are one component write. A check that can
+be decided from the staged components without consulting the tags rejects the
+call with `MetadataError` and `details.code` set (MP4 grammar and multiplicity;
+a folded ID3v2 multi-value total, or a total combined with a multi-value
+number). An ambiguity that depends on the tags already on the file is rejected
+by `save()` with `details.code === "AMBIGUOUS_VALUE"`, leaving the file
+unchanged and the write staged. A pending raw replacement or removal of a
+pair's ID3v2 frame is final for that frame ID and is excluded from the typed
+resolution, so it can resolve a save-time ambiguity.
 
 On DSDIFF, the legacy DIIN chunk carries exactly one Latin-1 title and artist.
 A title/artist value DIIN cannot represent — a non-Latin-1 character or a
@@ -1443,7 +1638,9 @@ setProperties(properties: PropertyMap): void
 
 Get all values for a property key. Tag reads are arrays (taglib-sip2) —
 `undefined` means the key is absent; use `?.[0]` for the first value. The scalar
-convenience lives in the typed accessors (`tag().title`).
+convenience lives in the typed accessors (`tag().title`). A literal empty
+value is dropped here (`[""]` reads as `undefined`), while `properties()`
+echoes it.
 
 ```typescript
 getProperty(key: string): string[] | undefined
@@ -1453,13 +1650,10 @@ getProperty(key: string): string[] | undefined
 
 Set a single property value.
 
-A `TRACKTOTAL`/`DISCTOTAL` write follows the same rule as `setProperties`: it
-replaces a denominator the number field already states only where the pair is
-one stored value — ID3 (MP3) and MP4. On formats with a separate total field
-(Vorbis on FLAC/OGG, APE, WAV/AIFF) it writes the total property itself and
-leaves the number field unchanged. The ambiguous-pair rejection described under
-`setProperties()` applies here too, with the same
-`MetadataError`/`AMBIGUOUS_VALUE` at the call.
+A `TRACKNUMBER`/`DISCNUMBER` value is a numerator and a `TRACKTOTAL`/
+`DISCTOTAL` value is a total. The component rules, literal values, and both
+rejection phases are the same as `setProperties()`; see
+[Track and disc numbers](#track-and-disc-numbers).
 
 ```typescript
 setProperty(key: string, value: string): void
@@ -1469,8 +1663,10 @@ setProperty(key: string, value: string): void
 
 Remove a single property by key. Equivalent to `setProperty(key, "")` — the
 empty-string clearing contract, made explicit (taglib-qyw2): an empty write
-removes the property from the file on save on both backends. Empty-string values
-are never stored.
+removes the property from the file on save on both backends. Empty-string
+values are never stored as a clear. For `TRACKNUMBER`/`DISCNUMBER` this also
+clears the sibling total unless the same update supplies one; for
+`TRACKTOTAL`/`DISCTOTAL` it clears the total component only.
 
 ```typescript
 removeProperty(key: string): void
@@ -1856,13 +2052,19 @@ plus pending raw writes — not pending typed edits (backend-dependent). A typed
 write to the same ID as a pending raw write is ignored until the file is saved:
 the typed change is applied first and the raw frame is replayed on top, so a
 pending raw REMOVAL stays authoritative even if a later typed write names the
-same ID — only a successful save settles it. Frames with
+same ID — only a successful save settles it. A pending raw `TRCK`/`TPOS` is
+likewise final for that frame ID and is excluded from typed track/disc
+resolution. A pending raw `TXXX` operation owns the whole `TXXX` frame ID:
+removal removes every `TXXX` frame and replacement keeps exactly the supplied
+bodies, so an unrelated description survives a typed track/disc write only
+when no raw `TXXX` write is pending. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
 populate it today — TagLib always blanks header flags when re-rendering a frame.
 On both backends, a raw write to an ID3v1-mapped frame ID (`TIT2`, `TPE1`,
 `TALB`, `COMM`, `TCON`, `TDRC`, `TRCK`) suspends the usual ID3v1↔ID3v2
-duplicate-sync on `save()` until that raw frame is removed.
+duplicate-sync for the save that replays it; a successful save settles the raw
+write.
 
 ```typescript
 const file = await taglib.open("song.mp3");
@@ -1896,7 +2098,10 @@ that exact atom is on the file — a `----:com.apple.iTunes:TRACKNUMBER`
 freeform twin does not answer `trkn`. Pending writes are visible before save:
 an item value reads back as written, a standard atom's value is rendered like
 a fresh read (`trkn` `"07/09"` reads `"7/9"`, `disk` `"5/0"` reads `"5"`,
-`cpil` `"true"` reads `"0"`), and a removal reads `undefined`.
+`cpil` `"true"` reads `"0"`), and a removal reads `undefined`. For `trkn` and
+`disk` the rendered value is the resolved pair, including pending number/total
+component writes and removals, independent of the staged property overlay; a
+zero total renders bare (`"7/0"` reads `"7"`).
 
 ##### Parameters
 
@@ -1934,12 +2139,30 @@ setMP4Item(key: string, value: string): void
   under its own key, or by a property write TagLib stores on that exact atom
   (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin survives).
 
+For `trkn` and `disk`, `value` is the pair `"n"` or `"n/t"`: each component is
+an ASCII decimal integer in `0..32767` with optional leading zeroes, so
+`"03/012"` is accepted and reads back `"3/12"`. An empty string removes the
+atom; a malformed or out-of-range value throws `MetadataError` with
+`details.code === "INVALID_INPUT"`.
+
+An exact pair replacement supersedes earlier number/total component writes and
+is retained as an independent baseline: a later `tag().setTrack(n)` inherits
+that exact denominator, a later raw `TRACKNUMBER` replacement replaces the
+pair, and a later total write or clear adjusts the denominator (`"5/10"` then a
+total clear saves `(5,0)`, which reads back `"5"`). An exact removal leaves no
+number, so a later total writes `0/<total>`. A total clear with no atom
+creates nothing. The property overlay starts from the ordinary projection of
+the original atoms with pending exact edits applied, so an exact `"5/10"`
+alone makes `tag().track === 5` with no component write staged.
+
 ##### Throws
 
 - Error if not an MP4 file, or if the key is neither a 4-character atom name
   nor a `----:mean:name` freeform key
 - `MetadataError` for `covr`, `stem` or `chpl`, or for an `rtng` value that is
   not an integer 0–255
+- `MetadataError` with `details.code === "INVALID_INPUT"` for a malformed or
+  out-of-range `trkn`/`disk` value
 
 ##### removeMP4Item()
 
@@ -1951,7 +2174,8 @@ removeMP4Item(key: string): void
 
 Removes exactly the atom named. An unowned freeform twin of the same field, a
 typed atom, and every other atom are left alone. `covr`, `stem` and `chpl` are
-rejected; `rtng` clears the advisory byte.
+rejected; `rtng` clears the advisory byte. Removing `trkn`/`disk` also clears
+any pending number/total component writes for that family.
 
 ##### Parameters
 
@@ -2152,11 +2376,21 @@ Returns `true` if successful. A failed write throws `FileOperationError` — in
 particular when the handle is partially loaded (open with `{ partial: false }`
 or use `saveToFile()`), and when a WASI path-mode write fails.
 
-A pair edit the write-intent planner refuses (an ambiguity only the native
-planner could see, e.g. a hidden secondary tag) throws `MetadataError` with
-`AMBIGUOUS_VALUE` — never `InvalidFormatError`, and never a silent `false`.
-The shared JS validation catches every ambiguity visible in `properties()` or
-in the handle's written values at the write itself, so this backstop is rare.
+A track/disc write that becomes ambiguous only against the tags already on the
+file (for example several numbers that state different denominators) is
+rejected here, before anything is written, with `MetadataError` and
+`details.code === "AMBIGUOUS_VALUE"` — never `InvalidFormatError` and never a
+silent `false`. The file bytes (or the in-memory buffer) are unchanged and the
+accepted write stays staged, so a corrected write can save on the same handle.
+Checks that can be decided from the staged components without consulting the
+tags (MP4 pair grammar and multiplicity, a folded ID3v2 multi-value total)
+reject at the write instead; see
+[Track and disc numbers](#track-and-disc-numbers).
+
+A successful save to the source settles every staged write: a second `save()`
+with no edits writes nothing. A failed save keeps them for a corrected retry.
+Saving to a different file with `saveToFile()` does not settle the handle you
+are editing.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2192,6 +2426,23 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 loading enabled, `saveToFile()` automatically loads the complete file before
 saving, ensuring all audio data is preserved while applying your metadata
 changes.
+
+The destination decides settlement. An omitted `path` for a handle opened from
+a path, the source path, an equivalent relative/absolute spelling, or a
+symlink to the source is an in-place save: it settles the staged writes only
+after the destination write commits, and a partial handle rebuilds next time
+from the committed source. A different-file destination is a copy: the
+editing handle keeps its staged writes and its latest committed source, so a
+later save to the source still writes them. A successful in-memory `save()`
+also advances that committed source, so a later save-as does not reload an
+older path.
+
+A rejection before the write leaves the destination and the source untouched
+and keeps the editing handle's staged writes. A general I/O failure can leave
+a partial destination (the write is not transactional); the staged writes and
+the last committed source remain for a corrected retry. If the destination
+write commits but the handle then fails to reload, the error is reported and
+the committed edits are not replayed by a later save.
 
 ##### Example
 
@@ -2327,9 +2578,10 @@ interface TagInput {
   readonly genre?: string | string[];
   readonly year?: number;
   readonly date?: string | string[]; // wins over `year` when both set
-  readonly track?: number;
+  readonly track?: number; // literal 0 is a value; an explicit empty list clears
   // Raw track field ("03", "3/12"); wins over `track` when both set, because it
-  // preserves padding and the "/total" suffix a number cannot represent
+  // preserves padding and the "/total" suffix a number cannot represent. ""
+  // is a literal value; [] clears the number (and its sibling total)
   readonly trackNumber?: string | string[];
 
   // Extended string fields (abbreviated)
@@ -2344,24 +2596,33 @@ interface TagInput {
   // ...plus sort fields and further MusicBrainz/AcoustID/ReplayGain IDs
 
   // Extended numeric / boolean fields
-  readonly discNumber?: number;
-  readonly totalTracks?: number;
+  readonly discNumber?: number; // literal 0 is a value, not a clear
+  readonly totalTracks?: number; // literal 0 is a value; [] clears
   readonly totalDiscs?: number;
   readonly bpm?: number;
   readonly compilation?: boolean;
 }
 ```
 
-Writing `totalTracks`/`totalDiscs` follows the same rule as the raw
-`TRACKTOTAL`/`DISCTOTAL` keys. On ID3 (MP3) and MP4, where the pair is one
-stored value, it replaces the denominator the number field already states and
-preserves each owning tag's own numerator: `applyTags({ totalTracks: 11 })` on
-a file reading `"3/12"` writes `"3/11"`. Formats that store the total as its
-own field (Vorbis on FLAC/OGG, APE, and the ID3v2 property map on WAV/AIFF)
-write that total property and leave the number property alone. On one open
-handle the later of a pair and a total wins; a pair supplied in the same update
-still clears a stale separate total. On ID3/MP4 a total with no number encodes
-as `0/<total>` (`"0/12"`).
+Writing the number/total components follows the raw `TRACKNUMBER`/
+`DISCNUMBER` and `TRACKTOTAL`/`DISCTOTAL` rules; see
+[Track and disc numbers](#track-and-disc-numbers). On a folded tag (ID3v2 on
+MP3/AAC/TrueAudio/DSF/DSDIFF, and MP4) a total replaces a stated denominator
+and preserves the numerator: `applyTags({ totalTracks: 11 })` on a file
+reading `"3/12"` writes `"3/11"`. On a separate-field tag (Vorbis on FLAC/Ogg,
+APE, ASF, Matroska, and the WAV/AIFF TXXX total) it is an independent property
+and the number is left alone. A pair and a total supplied together are one
+component write: a complete raw pair keeps its own denominator, while a bare
+number combines with the total. `track`, `discNumber`, `totalTracks` and
+`totalDiscs` of `0` are literal values; `""` is a literal string; an explicit
+empty list clears. `trackNumber` wins over the numeric `track` when both are
+supplied.
+
+An ambiguity that depends on the tags already on the file — several existing
+numbers disagreeing on a denominator, for example — surfaces when the
+operation saves, as `MetadataError` with
+`details.code === "AMBIGUOUS_VALUE"`; the input is never silently
+reinterpreted.
 
 #### PictureType
 

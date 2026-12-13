@@ -42,6 +42,13 @@ export async function readTags(
  * so the file on disk is left untouched. Use {@link applyTagsToFile} for an
  * in-place update.
  *
+ * Track/disc fields are component writes: `trackNumber` is raw text, `track`
+ * and `discNumber` are numerators, and `totalTracks`/`totalDiscs` are totals.
+ * `0` and `""` are literal values, an empty list clears, and an ambiguity that
+ * depends on the file's existing tags surfaces when the operation saves, as
+ * `MetadataError` with `details.code === "AMBIGUOUS_VALUE"`. See the API
+ * guide, "Track and disc numbers".
+ *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param tags - Partial tag fields to merge with existing metadata
  * @returns Modified audio file contents with updated tags
@@ -60,6 +67,11 @@ export async function applyTags(
 
 /**
  * Writes metadata tag changes directly to an audio file on disk.
+ *
+ * Track/disc fields follow the same component contract as {@link applyTags}:
+ * `0`/`""` are literal values, an empty list clears, and a tag-dependent
+ * ambiguity rejects the save with `MetadataError` and
+ * `details.code === "AMBIGUOUS_VALUE"`.
  *
  * @param file - File path string; the file is updated in place
  * @param tags - Partial tag fields to merge with existing metadata

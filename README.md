@@ -36,9 +36,10 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
 - **Rich metadata** – Cover art, ratings, chapters (MP3 `CHAP`, MP4
   QuickTime/Nero), and broadcast metadata (BWF `bext`/iXML for WAV/FLAC)
 - **Value fidelity** – Tag values round-trip verbatim: a `"3/12"` track or a
-  zero-padded `"03"` survives in text-based formats, MP4's binary `trkn`
-  normalizes it to `"3"` as TagLib requires, and MP4 freeform atoms keep their
-  exact casing and vendor `mean`, so other tools still recognise them
+  zero-padded `"03"` survives in text-based formats, MP4's binary `trkn` keeps
+  the pair's two integers (padding does not survive) as TagLib requires, and
+  MP4 freeform atoms keep their exact casing and vendor `mean`, so other tools
+  still recognise them
 - **Self-contained Wasm** – TagLib ships compiled in the package; no native
   modules, system libraries, or post-install download
 - **Cross-backend parity** – The same scenario runs on the WASI and Emscripten
@@ -442,13 +443,17 @@ plus pending raw writes — not pending typed edits (backend-dependent). A typed
 write to the same ID as a pending raw write is ignored until the file is saved:
 the typed change is applied first and the raw frame is replayed on top, so a
 pending raw REMOVAL stays authoritative even if a later typed write names the
-same ID — only a successful save settles it. Frames with
+same ID — only a successful save settles it. A pending raw `TRCK`/`TPOS` is
+final for that frame ID, and a pending raw `TXXX` operation owns every `TXXX`
+frame (removal removes them all; replacement keeps exactly the supplied
+bodies). Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `flags` exists on the returned frames for forward compatibility, but
 reads never populate it today — TagLib always blanks header flags when
 re-rendering a frame. On both backends, a raw write to an ID3v1-mapped frame ID
 (`TIT2`, `TPE1`, `TALB`, `COMM`, `TCON`, `TDRC`, `TRCK`) suspends the usual
-ID3v1↔ID3v2 duplicate-sync on `save()` until that raw frame is removed.
+ID3v1↔ID3v2 duplicate-sync for the save that replays it; a successful save
+settles the raw write.
 
 ### Container Format and Codec Detection
 

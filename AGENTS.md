@@ -172,8 +172,13 @@ interface Tag {
 //   appleSoundCheck (iTunNORM), appleGaplessInfo (iTunSMPB): string[]
 //   trackNumber: string | string[]  — RAW track field ("03", "3/12"); wins over
 //     the numeric `track` on write, and is what makes readTags -> applyTags
-//     round-trip without destroying a "/total" suffix
-//   discNumber, totalTracks, totalDiscs, bpm: number
+//     round-trip without destroying a "/total" suffix. "" is a literal value;
+//     [] clears the number and its sibling total.
+//   discNumber, totalTracks, totalDiscs, bpm: number — the pair components:
+//     0 is a literal value, not a clear (clear with trackNumber: [] or the
+//     typed setTrack(0)). A tag-dependent ambiguity is MetadataError/
+//     AMBIGUOUS_VALUE at save; MP4 grammar/multiplicity and a folded ID3v2
+//     multi-value total reject at the write with details.code.
 //   compilation: boolean
 //   pictures: Picture[]; ratings, lyrics, chapters: array types
 ```
@@ -195,15 +200,15 @@ tag.artist;
 tag.album;
 tag.year;
 tag.date; // Full release date (e.g. "1975-10-31"), the lossless companion to `year`. Same underlying tag at higher precision.
-tag.track;
+tag.track; // leading integer of the first number value, or 0 when absent/cleared/not numeric; never joins a total
 tag.genre;
 
 // Write tags (setter methods, not property assignment; they chain)
 tag.setTitle("New").setArtist("New").setAlbum("New");
 tag.setYear(2024);
 tag.setDate("1975-10-31"); // `year` resyncs to the leading year. `setDate("")` clears both date and year.
-tag.setTrack(5);
-tag.setTrack(5, 11); // Explicit "5/11" pair; omit the total to keep one the file states.
+tag.setTrack(5); // Typed numerator; inherits a single stated denominator (a conflicting one rejects at save)
+tag.setTrack(5, 11); // Number + total; total <= 0 clears the total; setTrack(0) clears both
 
 // Audio properties (can be undefined — guard before dereferencing)
 const props = audioFile.audioProperties();
@@ -224,6 +229,9 @@ props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains
 
 // Save
 audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile())
+// and MetadataError/AMBIGUOUS_VALUE when a track/disc write is ambiguous against
+// the existing tags (nothing is written; the edit stays staged). A successful
+// save settles staged writes; saveToFile(differentPath) does not settle the handle.
 audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2.4 + ID3v1 sync
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
 
@@ -256,12 +264,21 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // unchanged and an empty array removes. A values array is written verbatim:
 // [""] is stored where the container can represent an empty value (MP3, MP4,
 // WAV) and dropped where it cannot (FLAC, Ogg).
+// Track/disc components are stricter: a number clear also clears the sibling
+// total unless the same update supplies one; a raw complete "n/total" keeps
+// its denominator over an earlier/same-update total, while a strictly later
+// total replaces it (and a later clear strips it). MP4 trkn/disk components
+// are 0..32767; malformed/out-of-range values reject with
+// MetadataError/INVALID_INPUT, multiple values with AMBIGUOUS_VALUE.
+// See docs/api/index.md § "Track and disc numbers".
 
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all
 // return string[] (undefined = absent). Scalars exist only in the typed
 // accessors (tag().title) and the write side (setProperty takes a single
 // value; use setProperties for multi). First-value idiom: getProperty(k)?.[0].
+// Exception: getProperty() drops empty strings ([""] reads as absent) while
+// properties() echoes them.
 
 // Ratings (normalized 0.0-1.0)
 audioFile.getRating(); // number | undefined
@@ -311,11 +328,16 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 // a property write wins for its atom. getMP4Item answers only the exact atom
 // (a `----:...:TRACKNUMBER` twin does not answer "trkn"), and a pending write
 // is visible before save, normalized like a fresh read (trkn "07/09" reads
-// "7/9", cpil "true" reads "0"). A typed freeform atom (type ≠ utf8) is
-// never removed by a property clear; it is replaced by a non-empty item/list
-// write under its own key, or by a property write TagLib stores on that exact
-// atom (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin
-// survives it).
+// "7/9", cpil "true" reads "0"). For trkn/disk, an exact setMP4Item value is
+// 0..32767 per component (a raw "n/t" pair is accepted; "03/012" reads back
+// "3/12"); a later typed setTrack inherits the exact denominator, a later raw
+// TRACKNUMBER replaces the pair, and an exact 5/10 followed by a total clear
+// saves (5,0), which reads "5". A total clear with no atom creates nothing.
+// getMP4Item renders the resolved pair, including pending component edits. A
+// typed freeform atom (type ≠ utf8) is never removed by a property clear; it
+// is replaced by a non-empty item/list write under its own key, or by a
+// property write TagLib stores on that exact atom (a `title` write lands on
+// `©nam`, so a typed `----:…:TITLE` twin survives it).
 audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 audioFile.setMP4Item("----:com.apple.iTunes:MOOD", "Happy");
 audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
@@ -360,13 +382,17 @@ audioFile.removeId3v2Frames("NCON"); // = setId3v2Frames("NCON", [])
 // frames TagLib doesn't model. For modeled IDs (TIT2, APIC, ...): a typed
 // getter sees a raw write only after save() (the save re-reads the handle
 // from the bytes it wrote), and the bytes may be normalized by that or a
-// later save. A typed write to the same ID as an existing raw write is
-// silently ignored until that raw frame is removed or the file is saved
-// (raw always wins within a save). flags is reserved for
+// later save. A typed write to the same ID as a pending raw write is ignored
+// until the file is saved: the typed change is applied first and the raw
+// frame is replayed on top, so a pending raw removal stays authoritative;
+// only a successful save settles it. A pending raw TRCK/TPOS is final for that
+// frame ID (excluded from typed pair resolution), and a raw TXXX operation
+// owns the whole TXXX frame ID (removal removes every TXXX frame; replacement
+// keeps exactly the supplied bodies). flags is reserved for
 // forward compat and is never populated on read (TagLib blanks header flags
 // at render). On both backends, a raw write to an ID3v1-mapped ID
 // (TIT2/TPE1/TALB/COMM/TCON/TDRC/TRCK) suspends ID3v1<->ID3v2 duplicate-sync
-// on save() until that frame is removed.
+// for the save that replays it; a successful save settles the raw write.
 ```
 
 ### RatingUtils
@@ -853,14 +879,18 @@ The two backends do not merely differ in packaging — they use **different stat
 models**, and that difference is the single largest source of subtle bugs in
 this project. Every parity bug found so far is an instance of it.
 
-**Emscripten is imperative.** JavaScript holds a live handle to a C++ object.
-A write crosses into C++ immediately, and a subsequent read reflects it:
+**Emscripten is imperative.** JavaScript holds a live handle to a C++ object,
+but the adapter stages the caller's writes in JS and applies them in one
+`setDelta` commit at `save()`; MP4 exact atom edits go through the atom
+primitive immediately, after the other fields of the same write. A read before
+the save answers from the staged view, not the live object:
 
 ```ts
-// src/taglib/embind-adapter.ts — setTagData
-setTagData(data) {
-  const delta = ...;        // the caller's changed keys only
-  raw.setDelta(delta);      // applied now to the owning C++ tags
+// src/taglib/embind-adapter.ts — save()
+save(options) {
+  const delta = buildNativeDelta();          // written values only
+  raw.setDelta(delta, pairEntries, preEntries); // one native commit at save
+  raw.save();
 }
 ```
 
@@ -880,9 +910,11 @@ writeTagsToWasm(this.wasi, this.state.fileData, writtenState);
 ```
 
 **The consequence.** "Write, then ask" can legitimately give different answers
-per backend. Emscripten reports the live object; WASI reports whatever the
-cache or the file says. Neither is wrong — they are different models — but code
-written against one silently misbehaves on the other.
+per backend. Both adapters stage, but their staged views and read surfaces are
+maintained separately (WASI over a MessagePack snapshot, Emscripten over the
+live object plus its written-value record). Neither is wrong — they are
+different models — but code written against one silently misbehaves on the
+other. Assert on the saved and reopened file.
 
 #### Where the abstraction leaks
 
@@ -894,15 +926,15 @@ written against one silently misbehaves on the other.
   `setBext()` and `save()` now answers differently.
 - **Asymmetric write paths.** A property write is a **delta** on both
   backends: only the keys the caller changed (with explicit empties) cross the
-  boundary. WASI assembles `_delta` — one `{key, values, remove}` entry per
-  written key — in `src/runtime/wasi-adapter/write-delta.ts` and
-  `apply_delta` (`src/capi/taglib_delta_dispatch.cpp`) routes each entry to
-  every tag that physically owns the key. Embind calls
-  `FileHandle.setDelta` with the same delta and applies it immediately.
-  Neither path replays the merged read projection through
-  `file->setProperties(map)`, so a title-only edit cannot rewrite a secondary
-  tag's artist (write-intent, 2026-12-12). The old `apply_propmap` double-write
-  through `file->tag()` is gone.
+  boundary, at save. WASI assembles `_delta` — one `{key, values, remove}`
+  entry per written key, plus the typed pair entries — in
+  `src/runtime/wasi-adapter/write-delta.ts` and `apply_delta`
+  (`src/capi/taglib_delta_dispatch.cpp`) routes each entry to every tag that
+  physically owns the key. Embind accumulates the same written values and
+  passes them to `setDelta` at save. Neither path replays the merged read
+  projection through `file->setProperties(map)`, so a title-only edit cannot
+  rewrite a secondary tag's artist (write-intent, 2026-12-12). The old
+  `apply_propmap` double-write through `file->tag()` is gone.
 - **Write-time directives riding the tag snapshot.** WASI has no side channel,
   so control flags travel as `_`-prefixed pseudo-tags. `_delta` is the
   write-intent property delta, assembled at save time (never readable state:
@@ -918,9 +950,12 @@ written against one silently misbehaves on the other.
 - **Optimistic cache updates.** Because WASI cannot ask C++ mid-session, some
   writes update the cache to predict what C++ will do. When the prediction is
   wrong, the backends diverge until save/reopen.
-- **Staging to imitate the other model.** It runs both directions — the
-  Embind adapter keeps a `stagedId3v2Frames` mirror so the imperative side can
-  present deferred-style semantics.
+- **Staging to imitate the other model.** Both adapters stage writes until
+  save. Embind additionally keeps mirrors (`stagedId3v2Frames`,
+  `stagedId3Strip`, the written-value record) so the imperative side presents
+  deferred-style semantics. Numeric track/disc components are staged on both
+  backends and resolved by the native tags at save; the staged read overlay
+  echoes them without folding.
 
 #### Rules when adding or changing an `AudioFile` method
 

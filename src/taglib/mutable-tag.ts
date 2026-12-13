@@ -39,7 +39,12 @@ export interface MutableTag {
   readonly year: number | undefined;
   /** Full release date, e.g. "1975-10-31" or "1975". Lossless companion to {@link year}. */
   readonly date: string | undefined;
-  /** Track number (undefined when absent) */
+  /**
+   * Track number: the leading integer of the first number value, or `0` when
+   * the number is absent, cleared, or not numeric. It never joins a total;
+   * use `AudioFile.getProperty()` for the raw text (including a `"/total"`
+   * suffix).
+   */
   readonly track: number | undefined;
   /** Set the track title */
   setTitle(value: string): MutableTag;
@@ -59,10 +64,16 @@ export interface MutableTag {
    */
   setDate(value: string): MutableTag;
   /**
-   * Set the track number. Pass `total` to write an explicit `"n/total"` pair;
-   * omit it to keep a total the file already states. A non-positive `total`
-   * writes the bare number, clearing any stated denominator. A non-positive
-   * `value` clears the field.
+   * Set the track number as a component. `value > 0` sets the number; `total`
+   * supplied as a positive number sets the total, and a non-positive `total`
+   * clears it (keeping the number). Omitting `total` keeps a denominator the
+   * tag already states where the format folds the pair or stores it on the
+   * number frame; a conflicting denominator is rejected by `save()` with
+   * `MetadataError` (`details.code === "AMBIGUOUS_VALUE"`). A non-positive
+   * `value` clears the number **and** the total.
+   *
+   * There is no typed disc setter: write `DISCNUMBER`/`DISCTOTAL` through
+   * `setProperties()`, or set `TagInput.discNumber` in the Simple API.
    */
   setTrack(value: number, total?: number): MutableTag;
 }

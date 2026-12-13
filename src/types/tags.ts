@@ -29,7 +29,11 @@ export interface Tag {
   readonly genre?: string[];
   /** Year */
   readonly year?: number;
-  /** Track number */
+  /**
+   * Numeric track number: the leading integer of the first track value. Absent
+   * when no numeric value can be derived; {@link ExtendedTag.trackNumber}
+   * carries the exact text (including a `"/total"` suffix).
+   */
   readonly track?: number;
 }
 
@@ -79,12 +83,18 @@ export interface TagInput {
    * as {@link year}; when both are provided, `date` wins (more precise).
    */
   readonly date?: string | string[];
-  /** Track number */
+  /**
+   * Numeric track number, written as a component. `0` is a literal value, not
+   * a clear; clear with the raw field's empty list (`trackNumber: []`) or the
+   * Full API's `setTrack(0)`.
+   */
   readonly track?: number;
   /**
    * Raw track field (e.g. "03" or "3/12"). Maps to the same TRACKNUMBER tag as
    * {@link track}; when both are provided, `trackNumber` wins (it preserves
-   * zero-padding and the "/total" suffix that a number cannot).
+   * zero-padding and the "/total" suffix that a number cannot). An empty
+   * string is a literal value; an empty list clears the number and its sibling
+   * total.
    */
   readonly trackNumber?: string | string[];
 
@@ -141,8 +151,11 @@ export interface TagInput {
   readonly r128AlbumGain?: number | string[];
 
   // Extended numeric fields
+  /** Disc number component. `0` is a literal value, not a clear. */
   readonly discNumber?: number;
+  /** Total-track component. `0` is a literal value, not a clear. */
   readonly totalTracks?: number;
+  /** Total-disc component. `0` is a literal value, not a clear. */
   readonly totalDiscs?: number;
   /** Integer BPM. The typed surface is integer by convention — the read
    * side narrows any wire value to its leading integer, so a fractional
