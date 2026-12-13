@@ -1147,7 +1147,17 @@ public:
         }
 
         taglib_wasm::Delta parsed;
-        auto appendEntry = [&parsed](const std::string& key, const val& values) {
+        // An absent `tagSet` means a property-map write (File::setProperties
+        // ownership); the field is only sent by the scalar `tag()` setters,
+        // which TagUnion::set* broadcasts to every union tag.
+        auto optionalBool = [](const val& object, const char* name) {
+            const val field = object[name];
+            return !field.isUndefined() && !field.isNull() &&
+                   field.as<bool>();
+        };
+        auto appendEntry = [&parsed, &optionalBool](
+                               const std::string& key, const val& values,
+                               const val& source) {
             TagLib::StringList list;
             const int count = values["length"].as<int>();
             for (int j = 0; j < count; j++) {
@@ -1159,13 +1169,15 @@ public:
             entry.key = TagLib::String(key, TagLib::String::UTF8).upper();
             entry.values = list;
             entry.remove = list.isEmpty();
+            entry.tagSet = optionalBool(source, "tagSet");
             parsed.entries.push_back(entry);
         };
         if (preEntries.isArray()) {
             const int count = preEntries["length"].as<int>();
             for (int i = 0; i < count; i++) {
                 const val entry = preEntries[i];
-                appendEntry(entry["key"].as<std::string>(), entry["values"]);
+                appendEntry(entry["key"].as<std::string>(), entry["values"],
+                            entry);
             }
         }
         val keys = val::global("Object").call<val>("keys", delta);
@@ -1179,9 +1191,13 @@ public:
                 (key.size() >= 2 && key[0] == '_' && key[1] >= 'a' &&
                  key[1] <= 'z'))
                 continue;
-            val values = delta[key];
+            // `{values, tagSet}` carries the entry's scope with the entry;
+            // a bare array is a property-map write.
+            const val wrapper = delta[key];
+            const val values =
+                wrapper.isArray() ? wrapper : wrapper["values"];
             if (!values.isArray()) continue;
-            appendEntry(key, values);
+            appendEntry(key, values, wrapper);
         }
         if (pairEntries.isArray()) {
             const int count = pairEntries["length"].as<int>();
@@ -1215,6 +1231,7 @@ public:
                                    ? taglib_wasm::PairSlotKind::Clear
                                    : taglib_wasm::PairSlotKind::Values;
                 target->seq = entry["seq"].as<int>();
+                target->tagSet = optionalBool(entry, "tagSet");
                 if (target->seq > intent.next_seq) intent.next_seq = target->seq;
             }
         }
