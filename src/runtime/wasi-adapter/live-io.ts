@@ -84,19 +84,6 @@ export function readLiveState(
   return copyOut(wasi, ptr, outSize.readUint32());
 }
 
-export function readLiveScalar(
-  wasi: WasiModule,
-  handle: number,
-  field: string,
-): string | undefined {
-  using arena = new WasmArena(wasi);
-  const fieldAlloc = arena.allocString(field);
-  const ptr = wasi.tl_live_get_scalar(handle, fieldAlloc.ptr);
-  if (ptr === 0) return undefined;
-  const value = readCString(wasi, ptr) ?? "";
-  wasi.free(ptr);
-  return value;
-}
 
 export function writeLiveScalar(
   wasi: WasiModule,
@@ -117,24 +104,6 @@ export function writeLiveScalar(
   );
 }
 
-export function writeLiveProperty(
-  wasi: WasiModule,
-  handle: number,
-  key: string,
-  value: string,
-): boolean {
-  using arena = new WasmArena(wasi);
-  const keyAlloc = arena.allocString(key);
-  const valueAlloc = arena.allocString(value);
-  return (
-    wasi.tl_live_set_property(
-      handle,
-      keyAlloc.ptr,
-      valueAlloc.ptr,
-      valueAlloc.size - 1,
-    ) === 0
-  );
-}
 
 /**
  * Apply one write map to the live handle. The map carries the operation's

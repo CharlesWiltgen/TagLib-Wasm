@@ -181,7 +181,7 @@ export function loadPath(state: HandleState, path: string): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = path;
-  state.sourceBytes = undefined;
+  delete state.sourceBytes;
   state.live = openLivePath(state.wasi, path);
   state.stale = true;
   refresh(state);

@@ -209,20 +209,3 @@ export function getFormat(
   return detectByContainer(tagData) ?? detectByMagic(fileData);
 }
 
-/** MP4 detection: containerFormat (path mode) or ftyp box (buffer mode). */
-export function isMP4(
-  tagData: Record<string, unknown> | null,
-  fileData: Uint8Array | null,
-): boolean {
-  if (!fileData) {
-    return (tagData?.containerFormat as string | undefined) === "MP4";
-  }
-  if (fileData.length < 8) return false;
-  const magic = fileData.slice(4, 8);
-  return (
-    magic[0] === 0x66 &&
-    magic[1] === 0x74 &&
-    magic[2] === 0x79 &&
-    magic[3] === 0x70
-  );
-}

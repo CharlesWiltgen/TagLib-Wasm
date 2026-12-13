@@ -35,19 +35,3 @@ export interface SaveOptions {
   readonly id3v1?: Id3v1SaveMode;
 }
 
-/**
- * Write-time pseudo-tags for the WASI snapshot. Only fields the caller set are
- * emitted, so an empty options object behaves exactly like no options.
- */
-export function id3SaveDirectives(
-  options: SaveOptions,
-): Record<string, number> {
-  const directives: Record<string, number> = {};
-  if (options.id3v2Version !== undefined) {
-    directives._id3v2Version = options.id3v2Version === 3 ? 3 : 4;
-  }
-  if (options.id3v1 !== undefined) {
-    directives._id3v1Mode = ID3V1_SAVE_MODES[options.id3v1];
-  }
-  return directives;
-}
