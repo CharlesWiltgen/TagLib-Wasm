@@ -30,6 +30,7 @@ import {
 } from "../src/simple/index.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { isMetadataError } from "../src/errors.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -2578,31 +2579,31 @@ describe("second review round: total-only writes and pair components", () => {
     });
 
     // #2 (third half): an owner with several TRACKNUMBER values cannot name
-    // "its own numerator"; guessing collapsed all but the first.
-    it(`[${backend}] an ambiguous multi-number total edit is rejected before mutation`, async () => {
+    // "its own numerator"; guessing collapsed all but the first. Third review
+    // round: the shared JS layer now rejects the edit at the public write on
+    // BOTH backends with MetadataError/AMBIGUOUS_VALUE (the old contract let
+    // WASI's save return false, and a path save misclassified it as a format
+    // error).
+    it(`[${backend}] an ambiguous multi-number total edit is rejected at the write`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TRCK", "1/12"), textFrame("TRCK", "2/11")],
       });
       const file = await taglibs[backend].open(seed.slice());
       let bytes: Uint8Array;
       try {
-        let threw = false;
+        let error: unknown;
         try {
           file.setProperties({ totalTracks: ["15"] });
-        } catch {
-          threw = true;
+        } catch (caught) {
+          error = caught;
         }
-        const saved = file.save();
-        if (backend === "emscripten") {
-          expect(threw, "the ambiguous delta is rejected at the write").toBe(
-            true,
-          );
-          expect(saved).toStrictEqual(true);
-          bytes = file.getFileBuffer().slice();
-        } else {
-          expect(saved, "the ambiguous delta fails the save").toBe(false);
-          bytes = seed.slice();
-        }
+        expect(
+          isMetadataError(error),
+          `expected MetadataError, got ${String(error)}`,
+        ).toBe(true);
+        expect((error as Error).message).toMatch(/AMBIGUOUS_VALUE/);
+        // The failed handle is unmutated: inspect ITS buffer, not the seed.
+        bytes = file.getFileBuffer().slice();
       } finally {
         file.dispose();
       }
@@ -2686,6 +2687,11 @@ describe("second review round: total-only writes and pair components", () => {
       const file = await taglibs[backend].open(seedBytes.slice());
       try {
         file.setProperty("discNumber", "");
+        // The staged read is the written-value record on BOTH backends: a
+        // numerator clear owns the pair, so the sibling total is gone before
+        // the save (third review round: the WASI snapshot used to keep it).
+        expect(file.properties().discNumber).toBeUndefined();
+        expect(file.properties().totalDiscs).toBeUndefined();
         expect(file.save()).toStrictEqual(true);
         expect(file.properties().discNumber).toBeUndefined();
         expect(file.properties().totalDiscs).toBeUndefined();
@@ -2967,5 +2973,344 @@ describe("second review round: Simple API total-only writes", () => {
       id3v1TrackAtEnd(saved),
       "the ID3v1 track is untouched",
     ).toStrictEqual(9);
+  });
+});
+
+/** Assert one rejected pair edit is the shared MetadataError contract. */
+function expectAmbiguousEdit(run: () => void): void {
+  let error: unknown;
+  try {
+    run();
+  } catch (caught) {
+    error = caught;
+  }
+  expect(
+    isMetadataError(error),
+    `expected MetadataError, got ${String(error)}`,
+  ).toBe(true);
+  expect((error as Error).message).toMatch(/AMBIGUOUS_VALUE/);
+}
+
+/**
+ * Third adversarial-review round (2026-12-12): one numeric-intent pipeline and
+ * one ambiguity-rejection contract.
+ *
+ * The same seed plus the same writes must save the same bytes on both
+ * backends. The scenarios: a staged multi-numerator followed by a total (the
+ * reducer used to collapse the list before native validation), an imperative
+ * total then a bare number (WASI composed the stale denominator from its
+ * snapshot), successive map writes over a stale literal TXXX total, a total
+ * after a pending raw TRCK removal (the removal is the final word), and a
+ * multi-value total. Pair ambiguity is rejected at the public write boundary
+ * with MetadataError/AMBIGUOUS_VALUE on BOTH backends.
+ */
+describe("third review round: numeric intent and the ambiguity contract", () => {
+  /** Run one scenario on both backends; return the saved bytes per backend. */
+  async function savedOnBoth(
+    run: (backend: Backend) => Promise<Uint8Array>,
+  ): Promise<Record<Backend, Uint8Array>> {
+    const saved = {} as Record<Backend, Uint8Array>;
+    for (const backend of BACKENDS) saved[backend] = await run(backend);
+    return saved;
+  }
+
+  it("a staged multi-numerator then a total is rejected, not collapsed", async () => {
+    const saved = await savedOnBoth(async (backend) => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TRCK", "9/9")] }),
+      );
+      try {
+        file.setProperties({ trackNumber: ["1/12", "2/11"] });
+        expectAmbiguousEdit(() => file.setProperties({ totalTracks: ["15"] }));
+        expect(file.save()).toStrictEqual(true);
+        return file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+    });
+    expect(
+      saved.wasi,
+      "the rejected total must not change the saved bytes",
+    ).toStrictEqual(saved.emscripten);
+    for (const backend of BACKENDS) {
+      const reopened = await taglibs[backend].open(saved[backend]);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend} dropped a staged numerator`,
+        ).toStrictEqual(["1/12", "2/11"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("an imperative total then a bare number saves the same pair", async () => {
+    const saved = await savedOnBoth(async (backend) => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TRCK", "3/12")] }),
+      );
+      try {
+        file.setProperty("totalTracks", "15");
+        file.setProperty("trackNumber", "5");
+        expect(file.save()).toStrictEqual(true);
+        return file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+    });
+    expect(
+      saved.wasi,
+      "both backends must construct 5/15 from the same staged intent",
+    ).toStrictEqual(saved.emscripten);
+    for (const backend of BACKENDS) {
+      const reopened = await taglibs[backend].open(saved[backend]);
+      try {
+        expect(textFrameValue(reopened.getId3v2Frames(), "TRCK")).toStrictEqual(
+          "5/15",
+        );
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("successive map writes remove the stale literal total", async () => {
+    const saved = await savedOnBoth(async (backend) => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TRCK", "3/12"), txxxFrame("TRACKTOTAL", "12")],
+        }),
+      );
+      try {
+        file.setProperties({ totalTracks: ["15"] });
+        file.setProperties({ trackNumber: ["5"] });
+        expect(file.save()).toStrictEqual(true);
+        return file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+    });
+    expect(
+      saved.wasi,
+      "the consumed literal total must not survive on either backend",
+    ).toStrictEqual(saved.emscripten);
+    for (const backend of BACKENDS) {
+      const reopened = await taglibs[backend].open(saved[backend]);
+      try {
+        expect(
+          reopened.getId3v2Frames("TXXX"),
+          `${backend} kept the stale TXXX:TRACKTOTAL`,
+        ).toStrictEqual([]);
+        expect(textFrameValue(reopened.getId3v2Frames(), "TRCK")).toStrictEqual(
+          "5/15",
+        );
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("a pending raw TRCK removal makes a total edit unambiguous", async () => {
+    const saved = await savedOnBoth(async (backend) => {
+      const file = await taglibs[backend].open(
+        await mp3With({
+          id3v2: [textFrame("TRCK", "1/12"), textFrame("TRCK", "2/11")],
+        }),
+      );
+      try {
+        file.removeId3v2Frames("TRCK");
+        file.setProperties({ totalTracks: ["15"] });
+        expect(file.save()).toStrictEqual(true);
+        return file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+    });
+    expect(
+      saved.wasi,
+      "a raw-removed pair frame must not make the save fail",
+    ).toStrictEqual(saved.emscripten);
+    for (const backend of BACKENDS) {
+      const reopened = await taglibs[backend].open(saved[backend]);
+      try {
+        expect(
+          reopened.getId3v2Frames("TRCK"),
+          "the pending raw removal is the final word",
+        ).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a multi-value total is rejected at the write`, async () => {
+      const file = await taglibs[backend].open(
+        await mp3With({ id3v2: [textFrame("TRCK", "3/12")] }),
+      );
+      try {
+        expectAmbiguousEdit(() =>
+          file.setProperties({ totalTracks: ["15", "16"] }),
+        );
+        expect(
+          file.properties().trackNumber,
+          "the rejected edit must not mutate the pair",
+        ).toStrictEqual(["3/12"]);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
+  it("[wasi] a path-open ambiguous edit throws at the write, not the save", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-review-ambiguous-"));
+    const path = join(dir, "seed.mp3");
+    const seed = await mp3With({
+      id3v2: [textFrame("TRCK", "1/12"), textFrame("TRCK", "2/11")],
+    });
+    try {
+      await writeFile(path, seed);
+      const file = await taglibs.wasi.open(path);
+      try {
+        expectAmbiguousEdit(() => file.setProperties({ totalTracks: ["15"] }));
+      } finally {
+        file.dispose();
+      }
+      // The rejected edit never reached a save, so the file is untouched.
+      expect(new Uint8Array(await readFile(path))).toStrictEqual(seed);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #4 (third review): the fresh handle a partial-load saveToFile() rebuilds
+  // on must replay the pending raw frame edits BEFORE the typed property
+  // writes, or its grouped-frame preflight rejects PRODUCER against the
+  // original unsupported TIPL before the removal can be delivered. WASI
+  // collects the raw IDs at save time; Embind applies eagerly, so only the
+  // ordering inside copyEditedState makes both agree.
+  it("a partial-load reconstruct honours a pending raw TIPL removal", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-review-tipl-"));
+    const seed = await mp3With({
+      id3v2: [
+        tiplFrame([
+          ["PRODUCER", "Old"],
+          ["UNKNOWNROLE", "X"],
+        ]),
+        textFrame("TIT2", "Title"),
+      ],
+    });
+    try {
+      const saved = {} as Record<Backend, Uint8Array>;
+      for (const backend of BACKENDS) {
+        const file = await taglibs[backend].open(
+          new File([seed.slice()], "seed.mp3"),
+          { partial: true, maxHeaderSize: 1024, maxFooterSize: 256 },
+        );
+        try {
+          expect(
+            () => file.getFileBuffer(),
+            "precondition: the seed must be a partial load",
+          ).toThrow();
+          file.removeId3v2Frames("TIPL");
+          file.setProperty("PRODUCER", "New");
+          const out = join(dir, `${backend}.mp3`);
+          await file.saveToFile(out);
+          saved[backend] = new Uint8Array(await readFile(out));
+        } finally {
+          file.dispose();
+        }
+      }
+      expect(
+        saved.wasi,
+        "the reconstruct must succeed and agree on both backends",
+      ).toStrictEqual(saved.emscripten);
+      for (const backend of BACKENDS) {
+        const reopened = await taglibs[backend].open(saved[backend]);
+        try {
+          expect(
+            reopened.getId3v2Frames("TIPL"),
+            `${backend} kept the raw-removed TIPL`,
+          ).toStrictEqual([]);
+          expect(
+            textFrameValue(reopened.getId3v2Frames(), "TIT2"),
+            `${backend} lost the untouched title`,
+          ).toStrictEqual("Title");
+        } finally {
+          reopened.dispose();
+        }
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // DIIN carries one Latin-1 string per field, so an unrepresentable value is
+  // deliberately excluded. Successive writes must not leave the DIIN copy on
+  // one backend and a different one on the other: the last REPRESENTABLE write
+  // wins, and a clear still reaches DIIN.
+  it("a later unrepresentable DIIN title keeps the last representable value", async () => {
+    const seed = dsdiffWithDiin("Original", "Diin Artist");
+    const dir = await mkdtemp(join(tmpdir(), "taglib-review-diin-"));
+    try {
+      const files = {} as Record<Backend, string>;
+      const saved = {} as Record<Backend, Uint8Array>;
+      for (const backend of BACKENDS) {
+        files[backend] = join(dir, `${backend}.dsdiff`);
+        await writeFile(files[backend], seed);
+        const file = await taglibs[backend].open(files[backend]);
+        try {
+          file.setProperty("title", "Intermediate");
+          file.setProperty("title", "ĀB");
+          // The WASI path-mode save-as rebuilds through saveViaFreshHandle,
+          // so this exercises the deferred-intent replay too.
+          await file.saveToFile(join(dir, `${backend}-out.dsdiff`));
+        } finally {
+          file.dispose();
+        }
+        saved[backend] = new Uint8Array(
+          await readFile(join(dir, `${backend}-out.dsdiff`)),
+        );
+      }
+      expect(
+        saved.wasi,
+        "the saved bytes must agree after successive DIIN writes",
+      ).toStrictEqual(saved.emscripten);
+      const expected = new Uint8Array(4 + "Intermediate".length);
+      new DataView(expected.buffer).setUint32(0, "Intermediate".length);
+      expected.set(enc.encode("Intermediate"), 4);
+      expect(
+        dsdiffChunk(saved.wasi, "DITI"),
+        "the last representable DIIN value survives",
+      ).toStrictEqual(expected);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a clear then an unrepresentable DIIN title clears DIIN on both", async () => {
+    const seed = dsdiffWithDiin("Original", "Diin Artist");
+    const saved = await savedOnBoth(async (backend) => {
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("title", "");
+        file.setProperty("title", "ĀB");
+        expect(file.save()).toStrictEqual(true);
+        return file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+    });
+    expect(
+      saved.wasi,
+      "the clear must reach DIIN on both backends",
+    ).toStrictEqual(saved.emscripten);
+    for (const backend of BACKENDS) {
+      expect(
+        dsdiffChunk(saved[backend], "DITI"),
+        `${backend} resurrected a cleared DIIN title`,
+      ).toBeUndefined();
+    }
   });
 });
