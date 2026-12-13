@@ -1,233 +1,24 @@
 /**
  * @fileoverview Raw ID3v2 frame API tests (taglib-b67).
  *
- * Layered: wasm-io boundary tests (WASI), msgpack write-contract tests
- * (WASI), then public-API parity scenarios on both backends.
+ * Public-API parity scenarios on both backends.
  */
 
 import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import { encode } from "@msgpack/msgpack";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expectDefined, expectThrows } from "./_assert-helpers.ts";
-import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
-import {
-  readId3v2FramesFromWasm,
-  writeTagsToWasm,
-} from "../src/runtime/wasi-adapter/wasm-io.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import {
   MetadataError,
   UnsupportedFormatError,
 } from "../src/errors/classes.ts";
-import type { ExtendedTag } from "../src/types/tags.ts";
-import type { RawId3v2Frame } from "../src/wasm.ts";
-import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
-import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { Id3v2Frame } from "../src/index.ts";
 
 const MP3_FIXTURE = "tests/test-files/mp3/kiss-snippet.mp3";
 const FLAC_FIXTURE = "tests/test-files/flac/kiss-snippet.flac";
-
-describe("readId3v2FramesFromWasm (wasm-io boundary)", () => {
-  it("returns a TIT2 frame after a title write", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const tagged = writeTagsToWasm(wasi, buffer, {
-      title: "Frame Test",
-    } as unknown as ExtendedTag);
-    expectDefined(tagged, "seeding title via writeTagsToWasm failed");
-    const frames = readId3v2FramesFromWasm(wasi, tagged);
-    const tit2 = frames.filter((f: RawId3v2Frame) => f.id === "TIT2");
-    expect(tit2.length).toStrictEqual(1);
-    expect(tit2[0].data.length > 0, "TIT2 body must be non-empty").toBeTruthy();
-    expect(tit2[0].data).toBeInstanceOf(Uint8Array);
-  });
-
-  it("id filter returns only matching frames", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const tagged = writeTagsToWasm(wasi, buffer, {
-      title: "T",
-      artist: "A",
-    } as unknown as ExtendedTag);
-    expectDefined(tagged);
-    const frames = readId3v2FramesFromWasm(wasi, tagged, "TPE1");
-    expect(frames.length >= 1).toBeTruthy();
-    expect(frames.every((f: RawId3v2Frame) => f.id === "TPE1")).toBeTruthy();
-  });
-
-  it("MP3 without an ID3v2 tag yields an empty array (not an error)", async () => {
-    using wasi = await loadWasiHost({});
-    // bitrate-mode fixtures are tagless LAME frames
-    const bare = new Uint8Array(
-      await readFile("tests/test-files/mp3/bitrate-mode/no-xing.mp3"),
-    );
-    expect(readId3v2FramesFromWasm(wasi, bare)).toStrictEqual([]);
-  });
-
-  it("non-MP3 buffer throws UnsupportedFormatError", async () => {
-    using wasi = await loadWasiHost({});
-    const flac = new Uint8Array(await readFile(FLAC_FIXTURE));
-    expectThrows(
-      () => readId3v2FramesFromWasm(wasi, flac),
-      UnsupportedFormatError,
-    );
-  });
-
-  it("a filter shorter than 4 chars matches nothing (no over-read)", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const tagged = writeTagsToWasm(wasi, buffer, {
-      title: "T",
-    } as unknown as ExtendedTag);
-    expectDefined(tagged);
-    expect(readId3v2FramesFromWasm(wasi, tagged, "TP")).toStrictEqual([]);
-  });
-});
-
-/** tl_write_tags with hand-encoded msgpack (bypasses encodeTagData). */
-function writeRawTagBytes(
-  wasi: WasiModule,
-  fileData: Uint8Array,
-  tagBytes: Uint8Array,
-): Uint8Array | null {
-  using arena = new WasmArena(wasi);
-  const inputBuf = arena.allocBuffer(fileData);
-  const tagBuf = arena.allocBuffer(tagBytes);
-  const outBufPtr = arena.allocUint32();
-  const outSizePtr = arena.allocUint32();
-  const result = wasi.tl_write_tags(
-    0,
-    inputBuf.ptr,
-    inputBuf.size,
-    tagBuf.ptr,
-    tagBuf.size,
-    outBufPtr.ptr,
-    outSizePtr.ptr,
-  );
-  if (result !== 0) return null;
-  const ptr = outBufPtr.readUint32();
-  const size = outSizePtr.readUint32();
-  if (!ptr || !size) return null;
-  const u8 = new Uint8Array(wasi.memory.buffer);
-  const out = new Uint8Array(u8.slice(ptr, ptr + size));
-  wasi.free(ptr);
-  return out;
-}
-
-describe("WASI MessagePack boundary hardening", () => {
-  it("rejects an over-deep skipped value instead of exhausting the stack", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-
-    // {"track": [[[...nil]]]}: `track` is skipped by the property decoder, so
-    // the whole value goes through discard_value. Before the depth cap this
-    // recursed until the Wasm stack trapped.
-    const depth = 100_000;
-    const key = new TextEncoder().encode("track");
-    const tagBytes = new Uint8Array(2 + key.length + depth + 1);
-    tagBytes[0] = 0x81; // fixmap with one entry
-    tagBytes[1] = 0xa5; // fixstr length 5
-    tagBytes.set(key, 2);
-    tagBytes.fill(0x91, 2 + key.length, 2 + key.length + depth); // nested array
-    tagBytes[tagBytes.length - 1] = 0xc0; // nil leaf
-
-    expect(writeRawTagBytes(wasi, buffer, tagBytes)).toStrictEqual(null);
-  });
-
-  it("does not trap on non-finite rating doubles", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const tagBytes = encode({
-      ratings: [{ rating: Number.NaN }, { rating: Number.POSITIVE_INFINITY }],
-    });
-
-    expectDefined(writeRawTagBytes(wasi, buffer, tagBytes));
-  });
-});
-
-describe("apply_id3v2_frames_from_msgpack (write contract)", () => {
-  it("writes two TXXX frames byte-identically via per-ID replace", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const body1 = new Uint8Array([0x03, 0x41, 0x00, 0x42]); // enc, "A", 0, "B"
-    const body2 = new Uint8Array([0x03, 0x58, 0x00, 0x59, 0x5a]);
-    const out = writeRawTagBytes(
-      wasi,
-      buffer,
-      encode({ id3v2Frames: { TXXX: [body1, body2] } }),
-    );
-    expectDefined(out, "raw write failed");
-    const frames = readId3v2FramesFromWasm(wasi, out, "TXXX");
-    expect(frames.length).toStrictEqual(2);
-    expect([...frames[0].data]).toStrictEqual([...body1]);
-    expect([...frames[1].data]).toStrictEqual([...body2]);
-  });
-
-  it("an unmodeled vendor frame (RGAD) round-trips byte-identically", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const body = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01]);
-    const out = writeRawTagBytes(
-      wasi,
-      buffer,
-      encode({ id3v2Frames: { RGAD: [body] } }),
-    );
-    expectDefined(out);
-    const frames = readId3v2FramesFromWasm(wasi, out, "RGAD");
-    expect(frames.length).toStrictEqual(1);
-    expect([...frames[0].data]).toStrictEqual([...body]);
-  });
-
-  it("empty list removes all frames with that ID and preserves others", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const seeded = writeRawTagBytes(
-      wasi,
-      buffer,
-      encode({
-        id3v2Frames: {
-          RGAD: [new Uint8Array([1, 2])],
-          NCON: [new Uint8Array([3, 4])],
-        },
-      }),
-    );
-    expectDefined(seeded);
-    const removed = writeRawTagBytes(
-      wasi,
-      seeded,
-      encode({ id3v2Frames: { RGAD: [] } }),
-    );
-    expectDefined(removed);
-    expect(readId3v2FramesFromWasm(wasi, removed, "RGAD")).toStrictEqual([]);
-    // Content, not count: a count-only guard stays green while the payload
-    // is destroyed (AGENTS.md observed-failing doctrine).
-    expect([
-      ...readId3v2FramesFromWasm(wasi, removed, "NCON")[0].data,
-    ]).toStrictEqual([3, 4]);
-  });
-
-  it("unrelated typed writes preserve existing raw frames", async () => {
-    using wasi = await loadWasiHost({});
-    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
-    const seeded = writeRawTagBytes(
-      wasi,
-      buffer,
-      encode({ id3v2Frames: { NCON: [new Uint8Array([9, 9, 9])] } }),
-    );
-    expectDefined(seeded);
-    const titled = writeTagsToWasm(wasi, seeded, {
-      title: "New Title",
-    } as unknown as ExtendedTag);
-    expectDefined(titled);
-    const ncon = readId3v2FramesFromWasm(wasi, titled, "NCON");
-    expect(ncon.length).toStrictEqual(1);
-    expect([...ncon[0].data]).toStrictEqual([9, 9, 9]);
-  });
-});
 
 // Both backends: the parity matrix for the raw ID3v2 frame API.
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -257,6 +48,75 @@ for (const backend of BACKENDS) {
       const frames: Id3v2Frame[] = reopened.getId3v2Frames("RGAD");
       expect(frames.length).toStrictEqual(1);
       expect([...frames[0].data]).toStrictEqual([...body]);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  it(`[${backend}] a tagless MP3 yields no ID3v2 frames`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    // bitrate-mode fixtures are tagless LAME frames
+    const file = await taglib.open(
+      new Uint8Array(
+        await readFile("tests/test-files/mp3/bitrate-mode/no-xing.mp3"),
+      ),
+    );
+    try {
+      expect(file.getId3v2Frames()).toStrictEqual([]);
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it(`[${backend}] removing one ID preserves another ID's frame bytes`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("RGAD", [new Uint8Array([1, 2])]);
+      file.setId3v2Frames("NCON", [new Uint8Array([3, 4])]);
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    let removed: Uint8Array;
+    try {
+      reopened.removeId3v2Frames("RGAD");
+      reopened.save();
+      removed = reopened.getFileBuffer();
+    } finally {
+      reopened.dispose();
+    }
+    const final = await taglib.open(removed);
+    try {
+      expect(final.getId3v2Frames("RGAD")).toStrictEqual([]);
+      // Content, not count: a count-only guard stays green while the payload
+      // is destroyed (AGENTS.md observed-failing doctrine).
+      expect(
+        final.getId3v2Frames("NCON").map((f) => [...f.data]),
+      ).toStrictEqual([[3, 4]]);
+    } finally {
+      final.dispose();
+    }
+  });
+
+  it(`[${backend}] an unrelated typed write preserves an existing raw frame`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("NCON", [new Uint8Array([9, 9, 9])]);
+      file.tag().setTitle("New Title");
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      const ncon = reopened.getId3v2Frames("NCON");
+      expect(ncon.length).toStrictEqual(1);
+      expect([...ncon[0].data]).toStrictEqual([9, 9, 9]);
     } finally {
       reopened.dispose();
     }

@@ -29,8 +29,8 @@ export async function withAudioFileSave(
 ): Promise<Uint8Array> {
   // A path is an input here, never a write target (taglib-chrs): these writers
   // promise the modified buffer and nothing else, while a path-mode handle
-  // makes save() reach writeTagsToWasmPath and rewrite the caller's file. The
-  // disk surfaces are applyTagsToFile and the batch writers.
+  // saves in place and rewrites the caller's file. The disk surfaces are
+  // applyTagsToFile and the batch writers.
   const input = typeof file === "string" ? await readFileData(file) : file;
   return withAudioFile(
     input,

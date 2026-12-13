@@ -29,13 +29,6 @@ export const AUDIO_KEYS = new Set([
   "sampleRate",
 ]);
 
-/** One exact-name MP4 item in the read snapshot (taglib-5y0s). */
-export type RawMP4ItemEntry = {
-  value: string;
-  /** PropertyMap key TagLib maps the atom to, when there is one. */
-  property?: string;
-};
-
 /** Structured fields and write-time directives, never properties. */
 export const INTERNAL_KEYS = new Set([
   "pictures",

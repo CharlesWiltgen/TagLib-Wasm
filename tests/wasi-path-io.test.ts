@@ -7,92 +7,17 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { copyFile, rm } from "node:fs/promises";
-import { expectDefined } from "./_assert-helpers.ts";
+import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { resolve } from "node:path";
 import { TagLib } from "../src/index.ts";
+import { FileOperationError } from "../src/errors/classes.ts";
 import { applyTagsToFile, readTags } from "../src/simple.ts";
-import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
-import {
-  readTagsFromWasmPath,
-  writeTagsToWasmPath,
-} from "../src/runtime/wasi-adapter/wasm-io.ts";
 import { supportsExnref } from "../src/runtime/detector.ts";
-import type { ExtendedTag } from "../src/types.ts";
 
 const TEST_FILES_DIR = resolve("tests/test-files");
-const WASM_PATH = resolve("build/taglib-wasi.wasm");
 const WASI_AVAILABLE = supportsExnref();
 
 describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
-  describe("readTagsFromWasmPath", () => {
-    it("reads tags from MP3 via path", async () => {
-      using wasi = await loadWasiHost({
-        wasmPath: WASM_PATH,
-        preopens: { "/test": TEST_FILES_DIR },
-      });
-      const result = readTagsFromWasmPath(wasi, "/test/mp3/kiss-snippet.mp3");
-      expectDefined(result);
-      expect(result.length > 0).toStrictEqual(true);
-    });
-
-    it("reads tags from M4A via path", async () => {
-      using wasi = await loadWasiHost({
-        wasmPath: WASM_PATH,
-        preopens: { "/test": TEST_FILES_DIR },
-      });
-      const result = readTagsFromWasmPath(wasi, "/test/mp4/kiss-snippet.m4a");
-      expectDefined(result);
-    });
-
-    it("throws on nonexistent file", async () => {
-      using wasi = await loadWasiHost({
-        wasmPath: WASM_PATH,
-        preopens: { "/test": TEST_FILES_DIR },
-      });
-      let threw = false;
-      try {
-        readTagsFromWasmPath(wasi, "/test/nonexistent.mp3");
-      } catch (e) {
-        threw = true;
-        expect(
-          (e as Error).message.includes("/test/nonexistent.mp3"),
-        ).toStrictEqual(true);
-      }
-      expect(threw).toStrictEqual(true);
-    });
-  });
-
-  describe("writeTagsToWasmPath", () => {
-    it("writes tags and re-reads via path", async () => {
-      const tmpPath = resolve(TEST_FILES_DIR, "../path-write-test.mp3");
-      try {
-        await copyFile(
-          resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3"),
-          tmpPath,
-        );
-        using wasi = await loadWasiHost({
-          wasmPath: WASM_PATH,
-          preopens: { "/tmp": resolve(TEST_FILES_DIR, "..") },
-        });
-
-        const tags: ExtendedTag = {
-          title: ["Written Via Path"],
-          artist: ["WASI Test"],
-        };
-        writeTagsToWasmPath(wasi, "/tmp/path-write-test.mp3", tags);
-
-        const result = readTagsFromWasmPath(wasi, "/tmp/path-write-test.mp3");
-        expectDefined(result);
-      } finally {
-        try {
-          await rm(tmpPath);
-        } catch {
-          /* cleanup */
-        }
-      }
-    });
-  });
-
   describe("TagLib.open path mode", () => {
     it("opens file by path and reads tags", async () => {
       const taglib = await TagLib.initialize();
@@ -108,6 +33,24 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       const relPath = absPath.slice(process.cwd().length + 1);
       using file = await taglib.open(relPath);
       expect(file.tag().title).toStrictEqual("Kiss");
+    });
+
+    it("opens an M4A file by path", async () => {
+      const taglib = await TagLib.initialize();
+      using file = await taglib.open(
+        resolve(TEST_FILES_DIR, "mp4/kiss-snippet.m4a"),
+      );
+      expect(file.tag().title).toStrictEqual("Kiss");
+    });
+
+    it("rejects a nonexistent path with the path in the message", async () => {
+      const taglib = await TagLib.initialize();
+      const missing = resolve(TEST_FILES_DIR, "mp3/does-not-exist.mp3");
+      await expectRejects(
+        () => taglib.open(missing),
+        FileOperationError,
+        missing,
+      );
     });
 
     it("returns correct audio properties", async () => {

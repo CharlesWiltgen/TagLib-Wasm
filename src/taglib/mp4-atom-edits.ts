@@ -4,11 +4,7 @@
  *
  * An edit is `{key, type, values}`; no values removes the exact atom, and the
  * log holds one entry per atom (last write wins), never a history. Everything
- * here is pure over a snapshot-shaped record so both backends and the unit
- * tests share it; Task 3 wires the WASI handle to these functions.
- *
- * The read overlays live in `mp4-atom-overlays.ts`/`mp4-atom-reads.ts` and are
- * re-exported here so consumers have one import.
+ * here is pure and shared by the two live backends.
  */
 
 import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
@@ -21,9 +17,6 @@ import {
   MP4_FREEFORM_PREFIX,
   splitFreeformAtom,
 } from "./mp4-atom-fields.ts";
-
-export { getLyrics, overlayBasicTagData } from "./mp4-atom-reads.ts";
-export { overlayPropertySurface } from "./mp4-atom-overlays.ts";
 
 /** One exact-atom edit: no values removes the atom (ADR-010 decision 3). */
 export interface AtomEdit {
@@ -52,8 +45,6 @@ export function withAtomEdit(log: AtomEditLog, edit: AtomEdit): AtomEditLog {
 /** The canonical field a wire or camel key names (aliases resolved). */
 export const canonicalField = (field: string): string =>
   fromTagLibKey(toTagLibKey(field));
-
-export { materializeFields } from "./mp4-pair-writes.ts";
 
 /** The outgoing property map by canonical field, ignoring absent keys. */
 function outgoingValues(

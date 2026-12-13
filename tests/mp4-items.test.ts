@@ -2939,6 +2939,64 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
+    it(`[${backend}] exact-atom contract: a pending item edit reads through the property surface`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4Item("tmpo", "120");
+        expect(
+          file.getProperty("BPM"),
+          `${backend}: a newly created atom's property`,
+        ).toStrictEqual(["120"]);
+        file.setMP4Item("©day", "2021-05");
+        expect(
+          file.getProperty("DATE"),
+          `${backend}: a pending date edit`,
+        ).toStrictEqual(["2021-05"]);
+        expect(file.tag().year, `${backend}: the year mirror`).toStrictEqual(
+          2021,
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // The WASI read projection resolves pending alias spellings through the
+    // same READ_ALIASES table the snapshot overlay used. Emscripten's public
+    // property read does not resolve the pending alias spelling (measured),
+    // so its user-facing alias coverage lives in tests/read-aliases.test.ts
+    // and tests/mp4-atom-property-map.test.ts.
+    it("[wasi] exact-atom contract: a pending alias atom edit reads through its field", async () => {
+      const seed = await seeded([["UPC", "111"]]);
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item(atom("UPC"), "I");
+        expect(file.getProperty("BARCODE"), "the alias spelling").toStrictEqual(
+          ["I"],
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it("[wasi] exact-atom contract: a pending alias edit does not beat the canonical spelling", async () => {
+      const seed = await seeded([
+        ["BARCODE", "111"],
+        ["UPC", "222"],
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item(atom("UPC"), "I");
+        expect(
+          file.properties()["barcode"],
+          "the canonical spelling lost the slot",
+        ).toStrictEqual(["111"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
     it(`[${backend}] exact-atom contract: a property write deletes text twins but not typed atoms`, async () => {
       const seed = await seeded([
         ["TITLE", "tw"],

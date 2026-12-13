@@ -2,8 +2,8 @@
  * @fileoverview Simple-API write contract (taglib-chrs): the byte-returning
  * writers take a PATH as an input, never as a write target — `applyTagsToFile`
  * and the batch writers are the disk surfaces. The WASI path-mode branch broke
- * that: the handle kept the path, so `save()` reached `writeTagsToWasmPath` and
- * rewrote the caller's file while the call promised only "the modified buffer".
+ * that: the handle kept the path, so `save()` wrote the caller's file in place
+ * while the call promised only "the modified buffer".
  *
  * All four writers (`applyTags`, `clearTags`, and the picture writers) share
  * one helper, `withAudioFileSave`, so the contract is pinned here through two

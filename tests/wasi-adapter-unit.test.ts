@@ -2,17 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { decode, encode } from "@msgpack/msgpack";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
-import {
-  readTagsFromWasm,
-  writeTagsToWasm,
-} from "../src/runtime/wasi-adapter/wasm-io.ts";
+import { readTagsFromWasm } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
-import type { ExtendedTag } from "../src/types.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
-import {
-  setProperties as stageProperties,
-  setProperty as stageProperty,
-} from "../src/runtime/wasi-adapter/property-surface.ts";
+import { fromTagLibKey } from "../src/constants/properties.ts";
 
 describe("WasiToTagLibAdapter", () => {
   it("should create adapter from mock WASI module", () => {
@@ -669,70 +662,43 @@ describe("readTagsFromWasm", () => {
   });
 });
 
-describe("writeTagsToWasm", () => {
-  it("should return modified buffer on success", () => {
-    const mock = createMockWasiModule();
-    const OUTPUT_PTR = 8192;
-    const outputData = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0xaa]);
-
-    mock.tl_write_tags = (
-      _fd: number,
-      _inputPtr: number,
-      _inputSize: number,
-      _tagPtr: number,
-      _tagSize: number,
-      outBufPtr: number,
-      outSizePtr: number,
-    ) => {
-      const view = new DataView(mock.memory.buffer);
-      const heap = new Uint8Array(mock.memory.buffer);
-      heap.set(outputData, OUTPUT_PTR);
-      view.setUint32(outBufPtr, OUTPUT_PTR, true);
-      view.setUint32(outSizePtr, outputData.length, true);
-      return 0; // success
-    };
-
-    const fileData = new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0]);
-    const tagData: ExtendedTag = { title: ["Test"] };
-    const result = writeTagsToWasm(mock, fileData, tagData);
-    expectDefined(result);
-    expect(result.length).toStrictEqual(outputData.length);
-  });
-
-  it("should return null when tl_write_tags returns non-zero", () => {
-    const mock = createMockWasiModule();
-    mock.tl_write_tags = () => 1; // failure
-
-    const fileData = new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0]);
-    const tagData: ExtendedTag = { title: ["Test"] };
-    const result = writeTagsToWasm(mock, fileData, tagData);
-    expect(result).toStrictEqual(null);
-  });
-
-  it("should return null when output buffer pointer is 0", () => {
-    const mock = createMockWasiModule();
-    mock.tl_write_tags = (
-      _fd: number,
-      _inputPtr: number,
-      _inputSize: number,
-      _tagPtr: number,
-      _tagSize: number,
-      outBufPtr: number,
-      outSizePtr: number,
-    ) => {
-      const view = new DataView(mock.memory.buffer);
-      view.setUint32(outBufPtr, 0, true); // null pointer
-      view.setUint32(outSizePtr, 0, true);
-      return 0;
-    };
-
-    const fileData = new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0]);
-    const tagData: ExtendedTag = { title: ["Test"] };
-    expect(writeTagsToWasm(mock, fileData, tagData)).toStrictEqual(null);
-  });
-});
-
 // --- Test helpers ---
+
+/**
+ * Emulate the C++ PropertyMap merge in the fake live handle: a raw pair's
+ * string wins and re-derives its mirror, an empty list removes the field.
+ */
+function stageSnapshotProperties(
+  snapshot: Record<string, unknown>,
+  props: Record<string, string[]>,
+): Record<string, unknown> {
+  const next = { ...snapshot };
+  for (const [key, values] of Object.entries(props)) {
+    const camelKey = fromTagLibKey(key);
+    const numeric =
+      camelKey === "date"
+        ? "year"
+        : camelKey === "trackNumber"
+          ? "track"
+          : undefined;
+    if (numeric === undefined) {
+      if (values.length === 0) delete next[camelKey];
+      else next[camelKey] = values;
+      continue;
+    }
+    const first = values[0] ?? "";
+    if (values.length === 0 || first === "") {
+      delete next[camelKey];
+      delete next[numeric];
+      continue;
+    }
+    next[camelKey] = values;
+    const parsed = Number.parseInt(first, 10);
+    if (Number.isNaN(parsed)) delete next[numeric];
+    else next[numeric] = parsed;
+  }
+  return next;
+}
 
 /**
  * A minimal first Ogg page (BOS flag, one segment) whose payload starts with
@@ -861,7 +827,7 @@ function applyWriteMap(
       const strings = value.filter(
         (entry): entry is string => typeof entry === "string",
       );
-      next = stageProperties(next, { [key]: strings });
+      next = stageSnapshotProperties(next, { [key]: strings });
     }
   }
   for (const key of Object.keys(snapshot)) {
@@ -958,23 +924,6 @@ function createMockWasiModule(): WasiModule {
       }
       return 0;
     },
-    tl_live_set_property: (
-      handle: number,
-      keyPtr: number,
-      valuePtr: number,
-      valueLen: number,
-    ) => {
-      const entry = handles.get(handle);
-      if (entry === undefined) return -1;
-      entry.snapshot = stageProperty(
-        entry.snapshot,
-        readCString(memory, keyPtr),
-        new TextDecoder().decode(
-          new Uint8Array(memory.buffer).slice(valuePtr, valuePtr + valueLen),
-        ),
-      );
-      return 0;
-    },
     tl_live_get_state: (handle: number, outSizePtr: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return 0;
@@ -1002,7 +951,7 @@ function createMockWasiModule(): WasiModule {
       if (Object.keys(data).length === 0) {
         entry.snapshot = {};
       } else {
-        entry.snapshot = stageProperties(entry.snapshot, data);
+        entry.snapshot = stageSnapshotProperties(entry.snapshot, data);
       }
       return 0;
     },

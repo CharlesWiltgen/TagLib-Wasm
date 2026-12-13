@@ -52,11 +52,6 @@ export function parseLeadingInt(raw: string): number | undefined {
 export const DATE_MIRROR: MirrorField = MIRROR_FIELDS[0];
 export const TRACK_MIRROR: MirrorField = MIRROR_FIELDS[1];
 
-/** The pair whose raw key is `key`, if any. */
-export function mirrorForRawKey(key: string): MirrorField | undefined {
-  return MIRROR_FIELDS.find((f) => f.raw === key);
-}
-
 /** The pair whose numeric key is `key`, if any. */
 export function mirrorForNumericKey(key: string): MirrorField | undefined {
   return MIRROR_FIELDS.find((f) => f.numeric === key);
@@ -103,49 +98,6 @@ export function isShadowedNumericMirror(
 ): boolean {
   const field = mirrorForNumericKey(key);
   return field !== undefined && hasValue(data[field.raw]);
-}
-
-/**
- * Stage a RAW write: store the string and re-derive the mirror. An empty value
- * list clears the field, which is what lets `clearTags()` remove it under WASI's
- * merge model; an unparseable value drops the mirror rather than leaving a stale
- * number behind. Mutates `target`.
- */
-export function stageRawWrite(
-  target: Record<string, unknown>,
-  field: MirrorField,
-  values: readonly string[],
-): void {
-  const first = values[0] ?? "";
-  if (values.length === 0 || first === "") {
-    delete target[field.raw];
-    delete target[field.numeric];
-    return;
-  }
-  target[field.raw] = [...values];
-  const narrowed = parseLeadingInt(first);
-  if (narrowed === undefined) delete target[field.numeric];
-  else target[field.numeric] = narrowed;
-}
-
-/**
- * Stage a NUMERIC write from the typed `tag()` surface: the number is
- * authoritative, so the raw mirror is replaced rather than merged — a stale
- * "3/12" must not shadow a newly set 7. A non-positive value is a clear, not a
- * renumbering. Mutates `target`.
- */
-export function stageNumericWrite(
-  target: Record<string, unknown>,
-  field: MirrorField,
-  value: number,
-): void {
-  if (value > 0) {
-    target[field.numeric] = value;
-    target[field.raw] = [String(value)];
-  } else {
-    delete target[field.numeric];
-    delete target[field.raw];
-  }
 }
 
 /**
