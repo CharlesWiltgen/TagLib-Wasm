@@ -90,41 +90,41 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
     it.skipIf(process.platform === "win32")(
       "save() aborts without writing when the ID3v1 footer cannot be read",
       async () => {
-      // The v1.0 comment restore used to read the whole file after the save
-      // and write it back with fopen("wb"): a failed read became an empty
-      // write. Now the footer is captured with a bounded read BEFORE the
-      // save, so an unreadable footer must abort with the file untouched.
-      const tmpPath = resolve(TEST_FILES_DIR, "../path-save-unreadable.mp3");
-      const taglib = await TagLib.initialize();
-      try {
-        const seed = withId3v1Comment30(
-          new Uint8Array(
-            await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
-          ),
-        );
-        await writeFile(tmpPath, seed);
-        const file = await taglib.open(tmpPath);
+        // The v1.0 comment restore used to read the whole file after the save
+        // and write it back with fopen("wb"): a failed read became an empty
+        // write. Now the footer is captured with a bounded read BEFORE the
+        // save, so an unreadable footer must abort with the file untouched.
+        const tmpPath = resolve(TEST_FILES_DIR, "../path-save-unreadable.mp3");
+        const taglib = await TagLib.initialize();
         try {
-          file.tag().setTitle("Must Not Persist");
-          // Writable but not readable: TagLib's already-open read/write fd can
-          // still save, while any fresh footer read fails.
-          await chmod(tmpPath, 0o200);
+          const seed = withId3v1Comment30(
+            new Uint8Array(
+              await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+            ),
+          );
+          await writeFile(tmpPath, seed);
+          const file = await taglib.open(tmpPath);
+          try {
+            file.tag().setTitle("Must Not Persist");
+            // Writable but not readable: TagLib's already-open read/write fd can
+            // still save, while any fresh footer read fails.
+            await chmod(tmpPath, 0o200);
+            expect(
+              () => file.save(),
+              "the unreadable footer aborts the save",
+            ).toThrow();
+          } finally {
+            file.dispose();
+          }
+          await chmod(tmpPath, 0o600);
           expect(
-            () => file.save(),
-            "the unreadable footer aborts the save",
-          ).toThrow();
+            new Uint8Array(await readFile(tmpPath)),
+            "no byte of the file may change",
+          ).toStrictEqual(seed);
         } finally {
-          file.dispose();
+          await chmod(tmpPath, 0o600).catch(() => undefined);
+          await rm(tmpPath, { force: true });
         }
-        await chmod(tmpPath, 0o600);
-        expect(
-          new Uint8Array(await readFile(tmpPath)),
-          "no byte of the file may change",
-        ).toStrictEqual(seed);
-      } finally {
-        await chmod(tmpPath, 0o600).catch(() => undefined);
-        await rm(tmpPath, { force: true });
-      }
       },
     );
 
