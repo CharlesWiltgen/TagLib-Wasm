@@ -81,6 +81,10 @@ export function createNodeIO(): PlatformIO {
       const s = await fs.stat(path);
       return { size: s.size };
     },
+    identity: async (path) => {
+      const fs = await getFs();
+      return fs.realpath(path);
+    },
     async *readDir(path) {
       const fs = await getFs();
       const entries = await fs.readdir(path, { withFileTypes: true });

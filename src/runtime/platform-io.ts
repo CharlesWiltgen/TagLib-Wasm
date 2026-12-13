@@ -8,6 +8,13 @@ export type PlatformIO = {
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
   stat(path: string): Promise<{ size: number }>;
+  /**
+   * A canonical identity for an EXISTING path (symlinks and relative spellings
+   * resolved). `saveToFile` uses it to decide whether a destination resolves
+   * to the editing handle's source, so equivalent spellings settle in place
+   * rather than routing through save-as.
+   */
+  identity?(path: string): Promise<string>;
   readDir(
     path: string,
   ): AsyncGenerator<{ name: string; isDirectory: boolean; isFile: boolean }>;

@@ -116,6 +116,22 @@ function clearPendingWrites(state: HandleState): void {
   state.diinIntent.clear();
   state.pairIntent = createPairIntentState();
   state.mp4Baseline.clear();
+  // Write directives live on the snapshot, not the dirty set; a committed
+  // save that reloads must not leave them available to a later `writtenState`
+  // replay if the reload itself fails (§B3.7, review Important D6).
+  if (state.tagData) {
+    const next: Record<string, unknown> = { ...state.tagData };
+    delete next.id3v2Frames;
+    delete next._stripId3;
+    delete next._mp4ItemNames;
+    delete next._mp4ItemRemovals;
+    state.tagData = next as HandleState["tagData"];
+  }
+}
+
+/** Drop every pending write record after an external commit (§B3.7-8). */
+export function settlePendingState(state: HandleState): void {
+  clearPendingWrites(state);
 }
 
 function readSnapshot(state: HandleState): Uint8Array {

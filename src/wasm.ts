@@ -161,6 +161,11 @@ export interface FileHandle extends MP4AtomEditAccessors {
   isFieldDirty?(field: string): boolean | undefined;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
+  /**
+   * Drop every pending write record after an EXTERNAL commit (a save-to-file
+   * reconstruction of this handle's own source). Never reloads the snapshot.
+   */
+  settlePendingState?(): void;
   getPictures(): RawPicture[];
   setPictures(pictures: RawPicture[]): void;
   addPicture(picture: RawPicture): void;

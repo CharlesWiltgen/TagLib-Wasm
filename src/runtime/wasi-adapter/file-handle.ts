@@ -27,7 +27,6 @@ import {
   pairIntentFromWire,
   pairIntentWire,
   pairUpdateFromEntries,
-  pairValidationKind,
   stagePairOperation,
   type PairIntentTransfer,
   type PairValidationKind,
@@ -49,6 +48,7 @@ import {
   loadPath,
   markDirty,
   save,
+  settlePendingState,
 } from "./handle-state.ts";
 import { commitWrittenValues, recordWrittenValues } from "./write-delta.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
@@ -57,6 +57,7 @@ import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
 import * as mp4 from "./mp4-items.ts";
 import * as fields from "./structured-fields.ts";
+import * as wasmIo from "./wasm-io.ts";
 
 export class WasiFileHandle implements FileHandle {
   private readonly state: HandleState;
@@ -77,9 +78,11 @@ export class WasiFileHandle implements FileHandle {
   }
 
   private pairKind(): PairValidationKind {
-    return pairValidationKind(
-      audio.getFormat(this.state.tagData, this.state.fileData),
-    );
+    if (this.isMp4) return "mp4";
+    const source = this.state.filePath ?? this.state.fileData;
+    return source === null || source === undefined
+      ? "separate"
+      : wasmIo.pairValidationKind(this.state.wasi, source);
   }
 
   /** Stage one operation's pair components; MP4 resolves its atom last. */
@@ -161,6 +164,12 @@ export class WasiFileHandle implements FileHandle {
   save(options?: SaveOptions): boolean {
     this.checkNotDestroyed();
     return save(this.state, options);
+  }
+
+  /** Drop every pending write record after an external in-place commit. */
+  settlePendingState(): void {
+    this.checkNotDestroyed();
+    settlePendingState(this.state);
   }
 
   getBuffer(): Uint8Array {

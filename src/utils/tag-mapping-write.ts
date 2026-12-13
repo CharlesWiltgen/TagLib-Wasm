@@ -76,6 +76,13 @@ function applyDateAndTrack(
   if (input.track !== undefined) {
     props.track = [String(input.track)];
   }
+  // A one-shot typed disc number keeps its NUMERATOR provenance under the
+  // synthetic `disc` key; the raw property spelling DISCNUMBER would otherwise
+  // replace the pair instead of inheriting an existing denominator (review
+  // Important A3/F1).
+  if (input.discNumber !== undefined) {
+    props.disc = [String(input.discNumber)];
+  }
   // The raw string ("03", "3/12") wins over the typed number and keeps its
   // raw provenance.
   if (input.trackNumber !== undefined) {
@@ -105,7 +112,7 @@ function applyExtendedField(
     // wire surface is untouched (taglib-ory8).
     props[field] = [String(Math.trunc(val as number))];
   } else if (Object.hasOwn(NUMERIC_FIELDS, field)) {
-    props[field] = [String(val)];
+    if (field !== "discNumber") props[field] = [String(val)];
   } else if (field === "r128TrackGain" || field === "r128AlbumGain") {
     // A number is decibels -> Q7.8; a string[] is the raw wire integer.
     props[field] = Array.isArray(val)

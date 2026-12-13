@@ -48,6 +48,7 @@ import {
   type PairFamily,
   type PairWriteUpdate,
 } from "../../utils/pair-intent.ts";
+import type { Mp4PairChange } from "../../taglib/mp4-pair-intent.ts";
 
 /** A property map with the pair components removed (they stage as slots). */
 export function withoutPairEntries(
@@ -61,6 +62,34 @@ export function withoutPairEntries(
   return rest;
 }
 
+/** One validated pair operation, not yet committed to the state. */
+export interface StagedMp4Pair {
+  readonly intent: AtomEditState["pairIntent"];
+  readonly changes: readonly Mp4PairChange[];
+}
+
+/** Validate one pair operation BEFORE any other state changes (§A4). */
+export function computeMp4PairUpdate(
+  state: AtomEditState,
+  update: PairWriteUpdate,
+): StagedMp4Pair {
+  return stageMp4PairOperation(
+    state.pairIntent,
+    state.mp4Baseline,
+    update,
+    (atom) => getMP4Item(state, atom),
+  );
+}
+
+/** Commit a validated pair operation: slots and atom log together. */
+export function commitMp4PairUpdate(
+  state: AtomEditState,
+  staged: StagedMp4Pair,
+): void {
+  state.pairIntent = staged.intent;
+  state.atomEdits = withMp4PairChanges(state.atomEdits, staged.changes);
+}
+
 /** Stage one pair operation and write its resolved exact-atom edits LAST. */
 export function stageMp4PairUpdate(
   state: AtomEditState,
@@ -70,14 +99,7 @@ export function stageMp4PairUpdate(
     (family: PairFamily) => update[family] !== undefined,
   );
   if (families.length === 0) return;
-  const staged = stageMp4PairOperation(
-    state.pairIntent,
-    state.mp4Baseline,
-    update,
-    (atom) => getMP4Item(state, atom),
-  );
-  state.pairIntent = staged.intent;
-  state.atomEdits = withMp4PairChanges(state.atomEdits, staged.changes);
+  commitMp4PairUpdate(state, computeMp4PairUpdate(state, update));
 }
 
 /** Stage the pair components of a property map, atom edits last. */
@@ -173,20 +195,25 @@ export function applyBasicWrite(
 ): void {
   const rest: Partial<BasicTagData> = { ...data };
   delete rest.track;
-  if (data.track !== undefined) {
-    stageMp4PairUpdate(
-      state,
-      data.track <= 0
-        ? { track: { familyClear: true } }
-        : { track: { number: [String(data.track)] } },
+  // Validate the whole candidate (including MP4 multiplicity/grammar) before
+  // any field, slot or atom-log entry commits (plan §A4, review Critical A4).
+  const staged =
+    data.track === undefined
+      ? undefined
+      : computeMp4PairUpdate(
+          state,
+          data.track <= 0
+            ? { track: { familyClear: true } }
+            : { track: { number: [String(data.track)] } },
+        );
+  const { entries } = basicTagWriteEntries(rest);
+  if (Object.keys(entries).length > 0) {
+    const keys = Object.keys(entries);
+    const kind: PropertyWriteKind =
+      keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
+    applyPropertyWrite(state, { kind, entries }, (base) =>
+      basicSurface.setBasicTagData(base, rest),
     );
   }
-  const { entries } = basicTagWriteEntries(rest);
-  if (Object.keys(entries).length === 0) return;
-  const keys = Object.keys(entries);
-  const kind: PropertyWriteKind =
-    keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
-  applyPropertyWrite(state, { kind, entries }, (base) =>
-    basicSurface.setBasicTagData(base, rest),
-  );
+  if (staged !== undefined) commitMp4PairUpdate(state, staged);
 }

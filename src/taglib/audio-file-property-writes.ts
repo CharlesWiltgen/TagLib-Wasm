@@ -17,6 +17,7 @@ import {
 } from "../constants/properties.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
 import { rejectControlKeys } from "../utils/control-keys.ts";
+import { isPairComponentKey } from "../utils/pair-intent.ts";
 
 /** The synthetic key that carries a TYPED numerator (not a raw pairing). */
 export const TYPED_TRACK_KEY = "track";
@@ -34,10 +35,22 @@ export function setPropertiesOnHandle(
       translated[TYPED_TRACK_KEY] = values;
       continue;
     }
-    // Alias wire keys ("ALBUM ARTIST", "TOTALTRACKS", ...) normalize to the
-    // canonical wire key on write, matching the read-side resolution
-    // (taglib-7ru2). Pair components keep their list verbatim: [] is a clear,
-    // [""] is a literal value (plan §A2a).
+    // A WIRE-spelled pair component (TRACKTOTAL / TOTALTRACKS / TRACKNUM ...)
+    // keeps its supplied spelling so the reducer can rank a canonical key
+    // above an alias regardless of insertion order (review Important A3/F1).
+    // Camel keys normalize like every other property; the synthetic typed
+    // keys `track` / `disc` keep their provenance marker. Lists are verbatim:
+    // [] is a clear, [""] is a literal value (plan §A2a).
+    if (isPairComponentKey(key)) {
+      const synthetic = key === TYPED_TRACK_KEY || key === "disc";
+      const wireSpelling = /^[A-Z0-9_]+$/.test(key);
+      translated[
+        synthetic || wireSpelling ? key : toTagLibKey(fromTagLibKey(key))
+      ] = values;
+      continue;
+    }
+    // Alias wire keys ("ALBUM ARTIST", ...) normalize to the canonical wire
+    // key on write, matching the read-side resolution (taglib-7ru2).
     translated[toTagLibKey(fromTagLibKey(key))] = values;
   }
   appendMp4AtomNames(translated);

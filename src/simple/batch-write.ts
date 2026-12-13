@@ -8,6 +8,7 @@ import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { mergeTagUpdatesInto } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
+import { pairComponentIdentity } from "../utils/pair-intent.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
 
@@ -118,13 +119,27 @@ export async function writeTagsBatch(
       const update = byPath.get(path)!;
       const merged =
         update.tags !== undefined ? mergeTagUpdatesInto(update.tags) : {};
+      // Only TAG-derived keys are overridden by a `properties` entry for the
+      // same component: two spellings supplied inside `properties` both
+      // survive to the reducer, which applies canonical-over-alias rank
+      // (review Important A3/F1).
+      const tagKeys = new Set(Object.keys(merged));
       // Raw wire-key entries fold into the same map so one setProperties call
       // carries every change (taglib-pmhp review). The empty-array removal
       // (qyw2/nc5) is the map's own rule: `{ COMPILATION: [] }` removes the
       // key with no empty-string carrier (setProperty(key, "") leaves one).
       if (update.properties !== undefined) {
         for (const [key, values] of Object.entries(update.properties)) {
-          merged[fromTagLibKey(key)] = values;
+          const identity = pairComponentIdentity(key);
+          if (identity !== undefined) {
+            for (const existing of tagKeys) {
+              if (pairComponentIdentity(existing) === identity) {
+                delete merged[existing];
+                tagKeys.delete(existing);
+              }
+            }
+          }
+          merged[key] = values;
         }
       }
       audioFile.setProperties(merged);

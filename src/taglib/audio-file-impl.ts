@@ -6,7 +6,6 @@
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
 import type { OpenOptions } from "../types.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
-import { writeFileData } from "../utils/write.ts";
 import { getNodeFsSync } from "../utils/node-fs.ts";
 import { isDeno } from "../runtime/detector.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
@@ -40,6 +39,13 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
+  /**
+   * The file the editing handle's pending state is layered on: the original
+   * source until a destination write commits, then that committed source. A
+   * partial handle rebuilds from it; a full buffer handle rebuilds from its
+   * live buffer, which in-memory saves advance.
+   */
+  private committedSource: string | Uint8Array | ArrayBuffer | File | undefined;
 
   constructor(
     module: TagLibModule,
@@ -57,6 +63,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       isPartiallyLoaded,
       partialLoadOptions,
     );
+    this.committedSource = originalSource;
   }
 
   save(options?: SaveOptions): boolean {
@@ -136,6 +143,51 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
+  /**
+   * Whether the destination resolves to the editing handle's source file.
+   * Identity, not string equality: equivalent relative/absolute spellings and
+   * symlinks settle in place (plan §B3.7-8).
+   */
+  private async isSameSource(targetPath: string): Promise<boolean> {
+    if (this.sourcePath === undefined) return false;
+    if (targetPath === this.sourcePath) return true;
+    const io = getPlatformIO();
+    if (io.identity === undefined) return false;
+    try {
+      const [target, source] = await Promise.all([
+        io.identity(targetPath),
+        io.identity(this.sourcePath),
+      ]);
+      return target === source;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The committed source a reconstruction layers this handle's pending state
+   * on. NEVER the older original once a destination write committed, and for
+   * an in-memory handle the live buffer (which in-memory saves advance), not
+   * an older path.
+   */
+  private reconstructionSource(): string | Uint8Array | ArrayBuffer | File {
+    if (this.isPartiallyLoaded) {
+      const source = this.committedSource ?? this.originalSource;
+      if (source !== undefined) return source;
+    }
+    const buffer = this.handle.getBuffer();
+    if (buffer.length > 0) return buffer;
+    if (this.sourcePath !== undefined) return this.sourcePath;
+    const source = this.committedSource ?? this.originalSource;
+    if (source === undefined) {
+      throw new FileOperationError(
+        "save",
+        "No source data available to reconstruct the destination from",
+      );
+    }
+    return source;
+  }
+
   async saveToFile(path?: string, options?: SaveOptions): Promise<void> {
     const targetPath = path ?? this.sourcePath;
     if (!targetPath) {
@@ -145,84 +197,47 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
 
-    const source = this.originalSource;
-    if (this.isPartiallyLoaded && source) {
-      await this.savePartialSource(targetPath, source, options);
-    } else if (
-      this.module.isWasi &&
-      this.sourcePath &&
-      targetPath !== this.sourcePath
-    ) {
-      await this.saveWasiAs(this.sourcePath, targetPath, options);
-    } else {
-      await this.saveInMemory(targetPath, options);
-    }
-    // taglib-a6c: the saveViaFreshHandle branches may have rewritten the
-    // source on disk; a pre-save snapshot must not survive any save path
-    this.pathModeBuffer = null;
-  }
-
-  /** Partial source: preserve the unread middle, then clear the partial flag. */
-  private async savePartialSource(
-    targetPath: string,
-    source: string | Uint8Array | ArrayBuffer | File,
-    options?: SaveOptions,
-  ): Promise<void> {
-    // The editing handle read only header+footer, so an empty extra field may
-    // just be unread — do not let it wipe the original.
-    await saveViaFreshHandle(
+    // Always write a reconstructed copy: a different-destination save-as must
+    // not settle (or otherwise mutate) the editing handle, and an in-place
+    // save settles only AFTER the destination write commits (plan §B3.7-8).
+    const inPlace = await this.isSameSource(targetPath);
+    const source = this.reconstructionSource();
+    const saved = await saveViaFreshHandle(
       this.module,
       this.handle,
       source,
       targetPath,
-      false,
+      !this.isPartiallyLoaded,
       options,
     );
-    // The handle still holds only the spliced windows, so the file stays
-    // partially loaded and every later saveToFile() rebuilds from the original
-    // source plus this handle's accumulated edits. Rebuilding from the target
-    // instead would pull in whatever audio that path holds by then.
-  }
+    this.cachedAudioProperties = null;
+    // taglib-a6c: a pre-save snapshot must not survive any save path.
+    this.pathModeBuffer = null;
 
-  /** WASI path-mode "save as" (taglib-cd0): rebuild from the source bytes. */
-  private async saveWasiAs(
-    sourcePath: string,
-    targetPath: string,
-    options?: SaveOptions,
-  ): Promise<void> {
-    // this.save() writes in-place to the source path and getBuffer() is empty
-    // in path mode, so the in-memory branch would mutate the source and never
-    // produce targetPath. The editing handle is a full load, so explicit clears
-    // must propagate. Exact-string compare (no @std/path resolve — that JSR
-    // import doesn't bundle for browser/npm): any difference safely routes
-    // here, and a same-file-via-different-string just reconstructs in place,
-    // still correct.
-    await saveViaFreshHandle(
-      this.module,
-      this.handle,
-      sourcePath,
-      targetPath,
-      true,
-      options,
-    );
-  }
-
-  /** Save the in-memory handle, writing the resulting bytes to targetPath. */
-  private async saveInMemory(
-    targetPath: string,
-    options?: SaveOptions,
-  ): Promise<void> {
-    if (!this.save(options)) {
-      throw new FileOperationError(
-        "save",
-        "Failed to save changes to in-memory buffer",
-      );
-    }
-    // Path-mode WASI: save() wrote directly to disk via filesystem syscalls —
-    // getFileBuffer() will be empty. Skip writeFileData.
-    const buffer = this.handle.getBuffer();
-    if (buffer.length > 0) {
-      await writeFileData(targetPath, buffer);
+    if (inPlace) {
+      if (this.isPartiallyLoaded) {
+        // A partial handle stays partial but its pending channels settle, and
+        // its next rebuild starts from the source just committed.
+        this.handle.settlePendingState?.();
+        this.committedSource = typeof source === "string" ? source : saved;
+      } else if (
+        this.module.isWasi &&
+        this.sourcePath !== undefined &&
+        this.handle.getBuffer().length === 0
+      ) {
+        // WASI path mode: adopt the committed file and stay path mode.
+        this.handle.loadFromPath?.(this.sourcePath);
+        this.committedSource = this.sourcePath;
+      } else {
+        // Adopting the saved bytes clears every pending record and advances
+        // the working baseline past an older path (never reload it).
+        this.handle.loadFromBuffer(saved);
+        this.committedSource = saved;
+      }
+    } else if (this.sourcePath === undefined) {
+      // Different-destination save-as of a pathless buffer: intent stays
+      // pending, but the latest saved buffer is the committed source baseline.
+      this.committedSource = saved;
     }
   }
 }

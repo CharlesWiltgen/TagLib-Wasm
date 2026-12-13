@@ -41,7 +41,8 @@ import {
 import {
   applyExactMp4Pair,
   applyPropertyWrite,
-  stageMp4PairUpdate,
+  commitMp4PairUpdate,
+  computeMp4PairUpdate,
   withoutPairEntries,
 } from "./mp4-property-writes.ts";
 import {
@@ -229,13 +230,16 @@ export function applyProperties(
   state: AtomEditState,
   properties: Record<string, string[]>,
 ): void {
+  // Validate the whole candidate (pair multiplicity/grammar included) BEFORE
+  // any field or atom-log entry commits (plan §A4; review Critical A4).
+  const staged = computeMp4PairUpdate(state, pairUpdateFromEntries(properties));
   const rest = withoutPairEntries(properties);
   if (Object.keys(rest).length > 0) {
     applyPropertyWrite(state, { kind: "propertyMap", entries: rest }, (base) =>
       props.setProperties(base, rest),
     );
   }
-  stageMp4PairUpdate(state, pairUpdateFromEntries(properties));
+  commitMp4PairUpdate(state, staged);
 }
 
 export function applyProperty(
@@ -244,6 +248,10 @@ export function applyProperty(
   value: string,
 ): void {
   const values = value === "" ? [] : [value];
+  const staged = computeMp4PairUpdate(
+    state,
+    pairUpdateFromEntries({ [key]: values }),
+  );
   if (!isPairComponentKey(key)) {
     applyPropertyWrite(
       state,
@@ -251,7 +259,7 @@ export function applyProperty(
       (base) => props.setProperty(base, key, value),
     );
   }
-  stageMp4PairUpdate(state, pairUpdateFromEntries({ [key]: values }));
+  commitMp4PairUpdate(state, staged);
 }
 
 /** `setLyrics` is a property write to the LYRICS (`©lyr`) atom. */

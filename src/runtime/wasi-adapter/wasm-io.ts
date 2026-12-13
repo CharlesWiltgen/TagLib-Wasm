@@ -7,6 +7,7 @@
 
 import type { WasiModule } from "./types.ts";
 import { WasmArena, WasmMemoryError } from "../wasi-memory.ts";
+import type { PairValidationKind } from "../../utils/pair-intent-types.ts";
 import {
   FileOperationError,
   InvalidFormatError,
@@ -26,6 +27,7 @@ const TL_ERROR_IO_READ = -4;
 const TL_ERROR_IO_WRITE = -5;
 const TL_ERROR_PARSE_FAILED = -6;
 const TL_ERROR_AMBIGUOUS_VALUE = -8;
+const TL_ERROR_BINARY_COLLISION = -9;
 
 /**
  * The one code→class rule for a failing `tl_*` call, so a consumer's
@@ -75,6 +77,13 @@ function throwForErrorCode(
         undefined,
         { code: "AMBIGUOUS_VALUE" },
       );
+    case TL_ERROR_BINARY_COLLISION:
+      throw new MetadataError(
+        "write",
+        `Binary collision: a pair write would overwrite a binary item (BINARY_COLLISION)${where}`,
+        undefined,
+        { code: "BINARY_COLLISION" },
+      );
     default:
       throw new WasmMemoryError(
         `error code ${errorCode}${where}`,
@@ -114,6 +123,29 @@ export function readTagsFromWasm(
   const result = new Uint8Array(u8.slice(resultPtr, resultPtr + outSize));
   wasi.free(resultPtr);
   return result;
+}
+
+/**
+ * The native owner's intrinsic pair-validation capability. The boundary's own
+ * detector answers it (0 separate, 1 MP4, 2 folding); a path source is read
+ * natively, a buffer source only needs its header block.
+ */
+export function pairValidationKind(
+  wasi: WasiModule,
+  source: Uint8Array | string,
+): PairValidationKind {
+  using arena = new WasmArena(wasi);
+  let kind: number;
+  if (typeof source === "string") {
+    const pathAlloc = arena.allocString(source);
+    kind = wasi.tl_pair_validation_kind(pathAlloc.ptr, 0, 0);
+  } else {
+    const header = arena.allocBuffer(source.subarray(0, 4096));
+    kind = wasi.tl_pair_validation_kind(0, header.ptr, header.size);
+  }
+  if (kind === 1) return "mp4";
+  if (kind === 2) return "folding";
+  return "separate";
 }
 
 export function readTagsFromWasmPath(
@@ -258,9 +290,13 @@ export function writeTagsToWasm(
   // A rejected ambiguous pair is a metadata error, not a failed save: both
   // backends surface the same class and code (the JS layer catches every
   // visible case before this; this is the native backstop).
-  if (wasi.tl_get_last_error_code() === TL_ERROR_AMBIGUOUS_VALUE) {
+  const errorCode = wasi.tl_get_last_error_code();
+  if (
+    errorCode === TL_ERROR_AMBIGUOUS_VALUE ||
+    errorCode === TL_ERROR_BINARY_COLLISION
+  ) {
     throwForErrorCode(
-      TL_ERROR_AMBIGUOUS_VALUE,
+      errorCode,
       "write tags",
       `. Buffer size: ${fileData.length} bytes`,
     );

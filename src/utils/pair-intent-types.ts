@@ -105,14 +105,16 @@ export function createPairIntentState(): PairIntentState {
   };
 }
 
+/** Whether one family has a non-absent slot. */
+export function pairFamilyTouched(intent: PairIntent): boolean {
+  return (
+    intent.raw.state !== "absent" ||
+    intent.number.state !== "absent" ||
+    intent.total.state !== "absent"
+  );
+}
+
 /** Whether any family has a non-absent slot. */
 export function pairIntentHasContent(state: PairIntentState): boolean {
-  return PAIR_FAMILIES.some((family) => {
-    const intent = state[family];
-    return (
-      intent.raw.state !== "absent" ||
-      intent.number.state !== "absent" ||
-      intent.total.state !== "absent"
-    );
-  });
+  return PAIR_FAMILIES.some((family) => pairFamilyTouched(state[family]));
 }

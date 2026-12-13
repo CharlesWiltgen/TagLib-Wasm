@@ -14,7 +14,6 @@ import {
   PAIR_FAMILIES,
   pairIntentFromWire,
   pairIntentWire,
-  pairValidationKind,
   stagePairOperation,
   type PairFamily,
   type PairIntentState,
@@ -38,8 +37,11 @@ export type Mp4Baseline = Map<PairFamily, string | null>;
 export interface Mp4PairChange {
   readonly family: PairFamily;
   readonly atom: string;
-  /** Atom text, or null to remove the atom. */
-  readonly value: string | null;
+  /**
+   * Atom text, null to remove the atom, or undefined when the final intent
+   * needs no atom at all (the superseded resolved edit must be dropped).
+   */
+  readonly value: string | null | undefined;
 }
 
 function pairParts(value: string): { number: string; total: number } {
@@ -144,8 +146,9 @@ export function resolveMp4PairChanges(
   const changes: Mp4PairChange[] = [];
   for (const family of PAIR_FAMILIES) {
     if (!families.includes(family)) continue;
+    // Every touched family yields a change: `undefined` supersedes an earlier
+    // resolved edit when the final intent needs no atom (no-atom total clear).
     const value = resolveFamily(intent[family], baseline.get(family));
-    if (value === undefined) continue;
     changes.push({ family, atom: PAIR_ATOMS[family], value });
   }
   return changes;
@@ -161,10 +164,13 @@ export function stageMp4PairOperation(
   const families = PAIR_FAMILIES.filter(
     (family) => update[family] !== undefined,
   );
+  // Validate the whole candidate BEFORE touching the baseline (plan §A4):
+  // a rejected operation must leave every slot, baseline and atom-log entry
+  // exactly as it was (review Critical A4).
+  const next = stagePairOperation(intent, update, "mp4");
   for (const family of families) {
     ensureMp4Baseline(baseline, family, readAtom);
   }
-  const next = stagePairOperation(intent, update, "mp4");
   return {
     intent: next,
     changes: resolveMp4PairChanges(next, baseline, families),
@@ -233,6 +239,13 @@ export function withMp4PairChanges(
 ): AtomEditLog {
   let next = log;
   for (const change of changes) {
+    if (change.value === undefined) {
+      // The final intent needs no atom. Only a previously resolved edit needs
+      // superseding; with no earlier edit nothing was ever applied.
+      if (!next.has(change.atom)) continue;
+      next = withAtomEdit(next, { key: change.atom, type: 1, values: [] });
+      continue;
+    }
     next = withAtomEdit(next, {
       key: change.atom,
       type: 1,

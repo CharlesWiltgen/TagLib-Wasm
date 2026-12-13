@@ -33,14 +33,15 @@ import {
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
 import { isControlKey } from "../utils/control-keys.ts";
 import {
+  PAIR_FAMILIES,
   applyPairOverlay,
   createPairIntentState,
   isPairComponentKey,
+  pairFamilyTouched,
   pairIntentFromWire,
   pairIntentHasContent,
   pairIntentWire,
   pairUpdateFromEntries,
-  pairValidationKind,
   stagePairOperation,
   type PairFamily,
   type PairIntentState,
@@ -49,6 +50,7 @@ import {
   type PairWireEntry,
   type PairWriteUpdate,
 } from "../utils/pair-intent.ts";
+import { PAIR_SPECS } from "../utils/pair-intent-types.ts";
 import {
   applyExactMp4Pair,
   createMp4Baseline,
@@ -132,7 +134,12 @@ interface EmbindAudioPropertiesWrapper {
 /** @internal The raw Embind FileHandle before adaptation. */
 export interface EmbindFileHandle {
   save(): boolean;
+  loadFromBuffer(data: Uint8Array): boolean;
+  /** Native pending-state reset after an external commit. */
+  clearPendingWriteState?(): void;
   getFormat(): string;
+  /** Intrinsic pair-validation capability: 0 separate, 1 MP4, 2 folding. */
+  getPairValidationKind(): number;
   saveWithId3Options?(version: number, mode: number): boolean;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
@@ -155,9 +162,15 @@ export interface EmbindFileHandle {
    * Native write-intent delta: the caller's changed keys only, with an empty
    * list as the explicit clear. Never a reconstructed map.
    */
-  setDelta(delta: Record<string, string[]>): EmbindDeltaOutcome;
-  /** Complete staged numeric pair intent, sent immediately before save. */
-  setPairIntent?(entries: readonly PairWireEntry[]): EmbindDeltaOutcome;
+  /**
+   * Commit one save's collected pending state: the non-pair delta plus the
+   * complete staged pair intent, preflighted and applied together.
+   */
+  setDelta(
+    delta: Record<string, string[]>,
+    pairEntries: readonly PairWireEntry[],
+    preEntries: readonly { key: string; values: string[] }[],
+  ): EmbindDeltaOutcome;
   hasMP4Item?(key: string): boolean;
   [key: string]: unknown;
 }
@@ -221,6 +234,24 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const diinIntent = new Map<string, readonly string[] | null>();
   const encoder = new TextEncoder();
 
+  /**
+   * Drop every staged record after a commit. The pair intent, the non-pair
+   * written fields, the atom log, the raw ownership mirror and the channel
+   * dirtiness all settle together (§B3.7); a post-commit reload failure must
+   * never leave one of them replayable.
+   */
+  const clearStagedState = (): void => {
+    atomEdits = new Map();
+    writtenFields.clear();
+    diinIntent.clear();
+    stagedId3Strip = undefined;
+    pairIntent = createPairIntentState();
+    mp4Baseline.clear();
+    for (const id of Object.keys(stagedId3v2Frames))
+      delete stagedId3v2Frames[id];
+    dirtyChannels.clear();
+  };
+
   /** Atom types from the live freeform list plus pending exact writes. */
   const atomTypes = (): Map<string, number> => {
     const types = new Map<string, number>();
@@ -265,8 +296,71 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     }
   };
 
-  const pairKind = (): PairValidationKind =>
-    pairValidationKind(raw.getFormat());
+  const pairKind = (): PairValidationKind => {
+    switch (raw.getPairValidationKind()) {
+      case 1:
+        return "mp4";
+      case 2:
+        return "folding";
+      default:
+        return "separate";
+    }
+  };
+
+  /**
+   * The staged non-pair property writes as a read overlay over the live map.
+   * Nothing is applied at write time (plan §B3 step 1): every collected entry
+   * — pair and non-pair alike — commits at the save against one preflight, so
+   * a native rejection leaves this handle and the destination untouched and
+   * the complete accepted operation staged for retry (review Critical B3.3-4).
+   */
+  const overlayWrittenFields = (
+    base: Record<string, string[]>,
+  ): Record<string, string[]> => {
+    if (writtenFields.size === 0) return base;
+    const next: Record<string, string[]> = { ...base };
+    for (const [field, values] of writtenFields) {
+      const wire = toTagLibKey(field);
+      for (const key of Object.keys(next)) {
+        if (toTagLibKey(fromTagLibKey(key)) === wire) delete next[key];
+      }
+      if (values !== null) next[wire] = [...values];
+    }
+    return next;
+  };
+
+  /**
+   * MP4's staged property projection starts from the ORIGINAL atom set with
+   * pending exact replacements applied (the retained baseline), never from the
+   * resolved pair edit this wrapper already wrote to the live atom (plan §B2).
+   * The component-slot overlay then applies on top.
+   */
+  /** The staged read surface: collected non-pair writes plus pair slots. */
+  const readProperties = (): Record<string, string[]> => {
+    const base = raw.isMP4()
+      ? projectMp4PairBaseline(raw.getProperties())
+      : overlayWrittenFields(raw.getProperties());
+    return applyPairOverlay(base, pairIntent, true);
+  };
+
+  const projectMp4PairBaseline = (
+    props: Record<string, string[]>,
+  ): Record<string, string[]> => {
+    const next = { ...props };
+    for (const family of PAIR_FAMILIES) {
+      if (!pairFamilyTouched(pairIntent[family])) continue;
+      const key = PAIR_SPECS[family].numberWire;
+      delete next[key];
+      const baseline = mp4Baseline.get(family);
+      if (baseline === undefined || baseline === null) continue;
+      const slash = baseline.indexOf("/");
+      const numberText = slash === -1 ? baseline : baseline.slice(0, slash);
+      const totalText = slash === -1 ? "" : baseline.slice(slash + 1);
+      const total = Number.parseInt(totalText, 10);
+      next[key] = [total ? `${numberText}/${totalText}` : numberText];
+    }
+    return next;
+  };
 
   /** Stage a pair-only operation. Embind applies it at save, not here. */
   const stagePairWrite = (update: PairWriteUpdate): void => {
@@ -303,6 +397,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     kind: PropertyWriteKind,
   ): void => {
     const { rest, update } = splitPairEntries(entries);
+    // Validate the whole candidate BEFORE committing any field, baseline,
+    // slot or atom-log entry (plan §A4). A rejected pair component must leave
+    // the prior title, the pending edits and the saved bytes untouched
+    // (review Critical A4).
+    const staged = stageMp4PairOperation(
+      pairIntent,
+      mp4Baseline,
+      update,
+      (atom) => raw.getMP4Item(atom),
+    );
     let plan: PlannedPropertyWrite | undefined;
     if (Object.keys(rest).length > 0) {
       plan = planPropertyWrite(
@@ -330,12 +434,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }
       recordNonPair(rest, kind);
     }
-    const staged = stageMp4PairOperation(
-      pairIntent,
-      mp4Baseline,
-      update,
-      (atom) => raw.getMP4Item(atom),
-    );
     pairIntent = staged.intent;
     atomEdits = withMp4PairChanges(plan?.log ?? atomEdits, staged.changes);
     for (const change of staged.changes) {
@@ -343,7 +441,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         raw.applyMP4AtomEdit(
           change.atom,
           1,
-          change.value === null ? [] : [encoder.encode(change.value)],
+          change.value === undefined || change.value === null
+            ? []
+            : [encoder.encode(change.value)],
         ),
         change.atom,
       );
@@ -351,19 +451,18 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   };
 
   /**
-   * Send the caller's NON-pair changed keys to the native dispatcher.
+   * Build the native write-intent delta from the staged written fields.
    *
-   * Only these entries cross the boundary — never the remaining property map —
-   * so the native side applies exactly what the caller wrote. Alias spellings
-   * of the edited fields are cleared too (decision taglib-ry0r).
+   * Only the changed keys cross the boundary — never the remaining property
+   * map — so the native side applies exactly what the caller wrote during this
+   * save. Alias spellings of the edited fields are cleared too, computed from
+   * the live map at commit time (decision taglib-ry0r).
    */
-  const applyDelta = (
-    entries: Readonly<Record<string, readonly string[]>>,
-  ): void => {
+  const buildNativeDelta = (): Record<string, string[]> => {
     const logical = new Map<string, string[]>();
-    for (const [key, values] of Object.entries(entries)) {
-      if (isControlKey(key)) continue;
-      logical.set(toTagLibKey(fromTagLibKey(key)), [...values]);
+    for (const [field, values] of writtenFields) {
+      const canonical = toTagLibKey(field);
+      logical.set(canonical, values === null ? [] : [...values]);
     }
     const spellings = new Map<string, string[]>();
     for (const key of Object.keys(raw.getProperties())) {
@@ -381,19 +480,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         }
       }
     }
-    if (Object.keys(delta).length === 0) return;
-    const outcome = raw.setDelta(delta);
-    if (!outcome.ok) {
-      throw new MetadataError(
-        "write",
-        `Cannot apply ${outcome.tag} property "${outcome.key}": ${outcome.code}`,
-      );
-    }
+    return delta;
   };
 
   /**
-   * Apply a non-MP4 operation: intrinsic pair validation first, then the
-   * non-pair delta, and only a clean apply commits the pair slots.
+   * Stage a non-MP4 operation: intrinsic pair validation first, then record
+   * the non-pair write. NOTHING reaches the native handle before the save, so
+   * one mixed operation has one failure boundary on both backends (plan §B3;
+   * review Critical B3.3-4).
    */
   const applyNonMp4Write = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
@@ -401,16 +495,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   ): void => {
     const { rest, update } = splitPairEntries(entries);
     const candidate = stagePairOperation(pairIntent, update, pairKind());
-    const previousWritten = new Map(writtenFields);
-    try {
-      applyDelta(rest);
-    } catch (error) {
-      writtenFields.clear();
-      for (const [field, values] of previousWritten) {
-        writtenFields.set(field, values);
-      }
-      throw error;
-    }
     recordNonPair(rest, kind);
     if (raw.getFormat() === "DSDIFF") recordDiinIntent(diinIntent, rest);
     pairIntent = candidate;
@@ -518,24 +602,36 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;
     },
     save(options?: SaveOptions): boolean {
-      // The pair intent is sent immediately before the save (plan §B1): the
-      // native planner resolves it against each owner's own representations.
+      // One native commit for the whole collected operation (plan §B3): the
+      // non-pair delta and the pair intent are preflighted and applied
+      // together, so a native rejection leaves the handle and the destination
+      // untouched and the complete accepted operation staged for retry.
       // MP4 already resolved its atom edits in TS.
-      if (!raw.isMP4() && pairIntentHasContent(pairIntent)) {
-        if (raw.setPairIntent === undefined) {
-          throw new MetadataError(
-            "write",
-            "This binary cannot apply numeric pair intent: rebuild taglib-web.wasm",
-          );
-        }
-        const outcome = raw.setPairIntent(pairIntentWire(pairIntent));
-        if (!outcome.ok) {
-          throw new MetadataError(
-            "write",
-            `Cannot apply ${outcome.tag} pair "${outcome.key}": ${outcome.code}`,
-            undefined,
-            { code: outcome.code },
-          );
+      if (!raw.isMP4()) {
+        const delta = buildNativeDelta();
+        const pairEntries = pairIntentHasContent(pairIntent)
+          ? pairIntentWire(pairIntent)
+          : [];
+        // DIIN's last representable value replays BEFORE the final written
+        // value (which may be excluded from DIIN), exactly as WASI's
+        // writtenState() orders it.
+        const preEntries = deferredDiinWrites(diinIntent, writtenFields).map(
+          ({ key, values }) => ({ key, values }),
+        );
+        if (
+          Object.keys(delta).length > 0 ||
+          pairEntries.length > 0 ||
+          preEntries.length > 0
+        ) {
+          const outcome = raw.setDelta(delta, pairEntries, preEntries);
+          if (!outcome.ok) {
+            throw new MetadataError(
+              "write",
+              `Cannot apply ${outcome.tag} property "${outcome.key}": ${outcome.code}`,
+              undefined,
+              { code: outcome.code },
+            );
+          }
         }
       }
       // No options (or an empty object) keeps the historical save path.
@@ -557,18 +653,28 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }
       // ADR-010 decision 9: a successful save settles the pending state; a
       // failed one keeps it so a retry can replay the same edits.
-      if (ok) {
-        atomEdits = new Map();
-        writtenFields.clear();
-        diinIntent.clear();
-        stagedId3Strip = undefined;
-        pairIntent = createPairIntentState();
-        mp4Baseline.clear();
-      }
+      if (ok) clearStagedState();
       return ok;
     },
+    loadFromBuffer(data: Uint8Array): boolean {
+      // Adopting committed bytes is a settlement: the native load resets its
+      // pending records, and the staged ones must not outlive them.
+      const loaded = raw.loadFromBuffer(data);
+      clearStagedState();
+      return loaded;
+    },
+    settlePendingState(): void {
+      clearStagedState();
+      raw.clearPendingWriteState?.();
+    },
     getProperties(): Record<string, string[]> {
-      return applyPairOverlay(raw.getProperties(), pairIntent, true);
+      return readProperties();
+    },
+    getProperty(key: string): string {
+      // The scalar read must see the staged write too (day/month, typed
+      // `year`, and the MP4 standard-atom fallback all call this).
+      const wire = toTagLibKey(fromTagLibKey(key));
+      return readProperties()[wire]?.[0] ?? "";
     },
     getMP4Item(key: string): string {
       if (key === "trkn" || key === "disk") {
@@ -606,14 +712,19 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       // (taglib-6ubi.14). Pair components use the SAME component overlay, so
       // `track` is the leading integer of the first number value (never a
       // synthesized "n/t").
-      const properties = applyPairOverlay(
-        raw.getProperties(),
-        pairIntent,
-        true,
-      );
+      const properties = readProperties();
+      // The staged DATE write (or its clear) owns the scalar year until the
+      // save commits; reading the live tag would surface the pre-write year
+      // (review Critical B3.3 staged reads).
+      let year = tw.year();
+      if (writtenFields.has("date")) {
+        const staged = writtenFields.get("date");
+        const text = staged?.[0] ?? "";
+        year = staged === null ? 0 : Number.parseInt(text.slice(0, 4), 10) || 0;
+      }
       return {
         ...basicTagStrings((field) => properties[BASIC_WIRE_KEYS[field]]),
-        year: tw.year(),
+        year,
         track: parseLeadingInt(properties.TRACKNUMBER?.[0] ?? "") ?? 0,
       };
     },
@@ -665,11 +776,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     // dedicated Embind binding), so bridge get/setLyrics to get/setProperties.
     // Text only — language/description are not surfaced by the PropertyMap.
     getLyrics(): RawLyrics[] {
-      const props = (
-        raw as unknown as {
-          getProperties(): Record<string, string[]>;
-        }
-      ).getProperties();
+      const props = overlayWrittenFields(raw.getProperties());
       return (props["LYRICS"] ?? []).map((text) => ({
         text,
         description: "",

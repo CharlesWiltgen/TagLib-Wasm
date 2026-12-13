@@ -76,6 +76,7 @@ declare global {
     open(path: string | URL, options?: Deno.OpenOptions): Promise<Deno.FsFile>;
     openSync(path: string | URL, options?: Deno.OpenOptions): Deno.FsFile;
     cwd(): string;
+    realPath(path: string | URL): Promise<string>;
     build: { os: string; arch: string };
     mainModule: string;
     SeekMode: { readonly Start: 0; readonly Current: 1; readonly End: 2 };

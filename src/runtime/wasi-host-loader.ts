@@ -212,7 +212,11 @@ function createMetadataOps(
 
 type IoOps = Pick<
   WasiModule,
-  "tl_read_tags" | "tl_read_id3v2_frames" | "tl_write_tags" | "tl_detect_format"
+  | "tl_read_tags"
+  | "tl_read_id3v2_frames"
+  | "tl_write_tags"
+  | "tl_detect_format"
+  | "tl_pair_validation_kind"
 >;
 
 function createIoOps(exports: WebAssembly.Exports): IoOps {
@@ -253,6 +257,14 @@ function createIoOps(exports: WebAssembly.Exports): IoOps {
         bufPtr,
         len,
       ),
+    tl_pair_validation_kind: (pathPtr, bufPtr, len) =>
+      (
+        exports.tl_pair_validation_kind as (
+          p: number,
+          b: number,
+          l: number,
+        ) => number
+      )(pathPtr, bufPtr, len),
   };
 }
 

@@ -42,12 +42,10 @@ export type {
 export {
   PAIR_FAMILIES,
   createPairIntentState,
+  pairFamilyTouched,
   pairIntentHasContent,
 } from "./pair-intent-types.ts";
-export {
-  pairValidationKind,
-  validatePairIntent,
-} from "./pair-intent-validation.ts";
+export { validatePairIntent } from "./pair-intent-validation.ts";
 export { applyPairOverlay };
 
 const ABSENT: PairSlot = { state: "absent" };
@@ -188,7 +186,12 @@ function componentKey(key: string): ComponentKey | undefined {
   const track =
     wire === "TRACKNUMBER" || wire === "TRACKNUM" || wire === "TRACK";
   const disc = wire === "DISCNUMBER";
+  // Synthetic typed keys: `track` (tag().setTrack / TagInput.track) and `disc`
+  // (TagInput.discNumber). They carry numerator provenance without colliding
+  // with the raw property spelling the caller may also write (review Important
+  // A3/F1).
   if (key === "track") return { family: "track", total: false, typed: true };
+  if (key === "disc") return { family: "disc", total: false, typed: true };
   if (track) return { family: "track", total: false, typed: false };
   if (disc) return { family: "disc", total: false, typed: false };
   if (wire === "TRACKTOTAL" || wire === "TOTALTRACKS") {
@@ -203,6 +206,18 @@ function componentKey(key: string): ComponentKey | undefined {
 /** Whether `key` names one of the pair components the slots own. */
 export function isPairComponentKey(key: string): boolean {
   return componentKey(key) !== undefined;
+}
+
+/**
+ * A stable identity for one pair component ("track:number", "disc:total", ...).
+ * Batch ingestion uses it to let a `properties` entry override a `tags` entry
+ * for the same component before the spelling rank is applied (review
+ * Important A3/F1).
+ */
+export function pairComponentIdentity(key: string): string | undefined {
+  const component = componentKey(key);
+  if (component === undefined) return undefined;
+  return `${component.family}:${component.total ? "total" : "number"}`;
 }
 
 /**

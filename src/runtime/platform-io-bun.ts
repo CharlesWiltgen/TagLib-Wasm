@@ -66,6 +66,10 @@ export function createBunIO(): PlatformIO {
     stat: async (path) => {
       return { size: B.file(path).size };
     },
+    identity: async (path) => {
+      const fs = await import("node:fs/promises");
+      return fs.realpath(path);
+    },
     async *readDir(path) {
       // Dynamic on purpose: node:fs must not enter the browser bundle graph.
       const fs = await import("node:fs/promises");

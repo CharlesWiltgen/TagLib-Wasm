@@ -21,7 +21,12 @@ import {
 import { renderItemValue } from "../../taglib/mp4-item-render.ts";
 import { standardAtomExists } from "../../taglib/mp4-atom-snapshot.ts";
 import { RATING_ATOM } from "../../taglib/mp4-atom-writes.ts";
-import { applyPairOverlay } from "../../utils/pair-intent.ts";
+import {
+  PAIR_FAMILIES,
+  applyPairOverlay,
+  pairFamilyTouched,
+} from "../../utils/pair-intent.ts";
+import { PAIR_SPECS } from "../../utils/pair-intent-types.ts";
 import * as props from "./property-surface.ts";
 import { getLyrics as channelLyrics } from "./structured-fields.ts";
 import {
@@ -36,6 +41,33 @@ function itemMap(state: AtomEditState): Record<string, RawMP4ItemEntry> {
   return typeof items === "object" && items !== null
     ? (items as Record<string, RawMP4ItemEntry>)
     : {};
+}
+
+/**
+ * The staged MP4 property projection starts from the ORIGINAL atom set with
+ * pending exact replacements/removals applied (the retained baseline), never
+ * from the resolved pair edit already in the log (plan §B2). The component
+ * slots then overlay on top.
+ */
+function projectMp4PairBaseline<T extends Record<string, unknown>>(
+  state: AtomEditState,
+  props: T,
+): T {
+  const next: Record<string, unknown> = { ...props };
+  for (const family of PAIR_FAMILIES) {
+    if (!pairFamilyTouched(state.pairIntent[family])) continue;
+    const key = PAIR_SPECS[family].numberWire;
+    delete next[key];
+    const baseline = state.mp4Baseline.get(family);
+    if (baseline === undefined || baseline === null) continue;
+    const slash = baseline.indexOf("/");
+    const numberText = slash === -1 ? baseline : baseline.slice(0, slash);
+    const totalText = slash === -1 ? "" : baseline.slice(slash + 1);
+    const total = Number.parseInt(totalText, 10);
+    next[key] = [total ? `${numberText}/${totalText}` : numberText];
+  }
+  // The projection is shape-preserving: only the pair keys are rewritten.
+  return next as T;
 }
 
 function exactFreeformItem(
@@ -60,19 +92,10 @@ export function getMP4Item(state: AtomEditState, key: string): string {
     return item?.type === 1 ? decodeText(item.value) : "";
   }
   const entry = itemMap(state)[key];
-  const entryValue =
-    entry === undefined ? undefined : String(entry.value ?? "");
-  if (entryValue !== undefined && entryValue !== "") return entryValue;
-  // A pair atom's `_mp4Items` entry is an existence marker: the exact value
-  // lives in the item's property projection (twin-aware existence decides).
-  if (key === "trkn" || key === "disk") {
-    if (!hasMP4Item(state, key)) return "";
-    return props.getProperty(
-      state.tagData,
-      key === "trkn" ? "TRACKNUMBER" : "DISCNUMBER",
-    );
-  }
-  return entryValue ?? "";
+  // The snapshot carries the exact value for every raw item, pairs included
+  // (IntPair renders "n/t"). No pair read may fall back to the property
+  // projection: that surface is the staged overlay, not the atom (plan §B1).
+  return entry === undefined ? "" : String(entry.value ?? "");
 }
 
 /** Exact-atom existence (the facade's standard-atom read gate). */
@@ -113,7 +136,10 @@ function stagedRating(state: AtomEditState): string | undefined {
 export function getProperties(state: AtomEditState): Record<string, string[]> {
   const result = props.getProperties(
     applyPairOverlay(
-      overlayPropertySurface(state.tagData, state.atomEdits),
+      projectMp4PairBaseline(
+        state,
+        overlayPropertySurface(state.tagData, state.atomEdits),
+      ),
       state.pairIntent,
     ),
   );
@@ -137,7 +163,10 @@ export function getProperty(state: AtomEditState, key: string): string {
   }
   return props.getProperty(
     applyPairOverlay(
-      overlayPropertySurface(state.tagData, state.atomEdits),
+      projectMp4PairBaseline(
+        state,
+        overlayPropertySurface(state.tagData, state.atomEdits),
+      ),
       state.pairIntent,
     ),
     key,

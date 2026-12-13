@@ -18,25 +18,6 @@ import {
   type PairValidationKind,
 } from "./pair-intent-types.ts";
 
-/**
- * The intrinsic validation kind for a format. Only MP4 (its atom grammar) and
- * the ID3v2 folding primary owners (MP3/AAC/TTA/DSF/DSDIFF) reject at the
- * operation; every separate-field owner accepts ordinary lists.
- */
-export function pairValidationKind(format: string): PairValidationKind {
-  if (format === "MP4" || format === "M4A") return "mp4";
-  if (
-    format === "MP3" ||
-    format === "AAC" ||
-    format === "TTA" ||
-    format === "DSF" ||
-    format === "DSDIFF"
-  ) {
-    return "folding";
-  }
-  return "separate";
-}
-
 function invalid(
   family: PairFamily,
   detail: string,
@@ -108,11 +89,30 @@ export function validatePairIntent(
   state: PairIntentState,
   kind: PairValidationKind,
 ): void {
-  for (const family of PAIR_FAMILIES) {
-    const intent = state[family];
-    for (const slot of PAIR_SLOTS) {
-      if (kind === "mp4") validateMp4Slot(family, slot, intent[slot]);
+  // Multiplicity across the COMPLETE candidate first, then the per-slot
+  // grammar: a malformed single value must not mask an AMBIGUOUS_VALUE the
+  // same operation also carries (plan §A4 rejection order).
+  if (kind === "mp4") {
+    for (const family of PAIR_FAMILIES) {
+      const intent = state[family];
+      for (const slot of PAIR_SLOTS) {
+        const value = intent[slot];
+        if (value.state === "values" && value.values.length > 1) {
+          throw invalid(
+            family,
+            `${slot} has several values`,
+            "AMBIGUOUS_VALUE",
+          );
+        }
+      }
     }
-    if (kind === "folding") checkFolding(family, intent);
+    for (const family of PAIR_FAMILIES) {
+      const intent = state[family];
+      for (const slot of PAIR_SLOTS)
+        validateMp4Slot(family, slot, intent[slot]);
+    }
+  }
+  if (kind === "folding") {
+    for (const family of PAIR_FAMILIES) checkFolding(family, state[family]);
   }
 }

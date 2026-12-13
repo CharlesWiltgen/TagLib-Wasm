@@ -69,18 +69,14 @@ export function getMP4ItemFromHandle(
   // (ADR-010 decision 11). It is not in the standard atom table either.
   if (key === "rtng") return emptyToUndefined(handle.getMP4Item(key));
   // The pair atom renders the EFFECTIVE resolved value, including pending
-  // component edits (plan §B1) — never the unfurled property overlay. On a
-  // freshly reopened file the exact value lives in the property slot (the
-  // `_mp4Items` map only carries a pending/read entry when one exists).
+  // component edits (plan §B1) — never the unfurled property overlay. The
+  // exact atom read now carries the IntPair rendering on both backends, so
+  // there is no property-projection fallback (review Important A1/B1).
   if (PAIR_ATOMS[key] === true) {
     if (handle.hasMP4Item !== undefined && !handle.hasMP4Item(key)) {
       return undefined;
     }
-    const exact = handle.getMP4Item(key);
-    if (exact !== "") return exact;
-    return emptyToUndefined(
-      handle.getProperty(key === "trkn" ? "TRACKNUMBER" : "DISCNUMBER"),
-    );
+    return emptyToUndefined(handle.getMP4Item(key));
   }
 
   // A `----:` key is an exact atom: the effective freeform list answers it,

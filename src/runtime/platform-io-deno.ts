@@ -52,6 +52,7 @@ export function createDenoIO(): PlatformIO {
       const s = await D.stat(path);
       return { size: s.size };
     },
+    identity: (path) => D.realPath(path),
     async *readDir(path) {
       for await (const entry of D.readDir(path)) {
         yield {

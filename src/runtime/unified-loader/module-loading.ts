@@ -155,7 +155,9 @@ async function loadEmscriptenModule(
       typeof prototype === "object" &&
       prototype !== null &&
       "setDelta" in prototype &&
-      typeof prototype.setDelta === "function";
+      typeof prototype.setDelta === "function" &&
+      "getPairValidationKind" in prototype &&
+      typeof prototype.getPairValidationKind === "function";
     if (!hasDelta) {
       throw new ModuleLoadError(
         "The Emscripten binary predates the delta write protocol (no " +

@@ -161,7 +161,8 @@ function copyEditedState(
 
 /**
  * Reload the full file from `source` into a fresh handle, apply the editing
- * handle's state, save, and write the result to `targetPath`.
+ * handle's state, save, and write the result to `targetPath`. Returns the
+ * committed bytes so an in-place caller can adopt them as its new baseline.
  */
 export async function saveViaFreshHandle(
   module: TagLibModule,
@@ -170,7 +171,7 @@ export async function saveViaFreshHandle(
   targetPath: string,
   sourceComplete: boolean,
   options?: SaveOptions,
-): Promise<void> {
+): Promise<Uint8Array> {
   const rawFullHandle = module.createFileHandle();
   const fullFileHandle: WasmFileHandle = module.isWasi
     ? (rawFullHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
@@ -193,7 +194,9 @@ export async function saveViaFreshHandle(
         "Failed to save changes to full file",
       );
     }
-    await writeFileData(targetPath, fullFileHandle.getBuffer());
+    const saved = fullFileHandle.getBuffer().slice();
+    await writeFileData(targetPath, saved);
+    return saved;
   } finally {
     fullFileHandle.destroy();
   }
