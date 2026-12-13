@@ -1413,11 +1413,35 @@ inline bool matroska_record_targeted(
 }
 
 /**
+ * Whether two Matroska records are the same PHYSICAL record: name, text, type
+ * and every UID qualifier. The target level is deliberately NOT part of the
+ * identity: setProperties() recreates a captured None-target record at Track,
+ * and that recreation must be removed and replaced by the original (§E).
+ */
+inline bool matroska_same_record(const TagLib::Matroska::SimpleTag& candidate,
+                                 const TagLib::Matroska::SimpleTag& record)
+{
+    return candidate.type() == record.type() &&
+           candidate.name() == record.name() &&
+           candidate.toString() == record.toString() &&
+           candidate.trackUid() == record.trackUid() &&
+           candidate.editionUid() == record.editionUid() &&
+           candidate.chapterUid() == record.chapterUid() &&
+           candidate.attachmentUid() == record.attachmentUid();
+}
+
+/**
  * Restore captured Matroska records after a replace-style setProperties().
  * Pair-owned records are always restored verbatim; an unrelated record is
  * restored unless the delta explicitly targeted its projected property (so a
  * requested nonbasic write still lands), preserving language and default
  * flags and physical cardinality (§E; review Critical C/E).
+ *
+ * The unrelated-record scan must never touch a record the replace did not
+ * create: a UID-qualified record (out of capture scope, untouched by
+ * setProperties) is skipped by the UID qualifiers, and the target level is
+ * ignored so the recreated None->Track record is replaced rather than
+ * duplicated.
  */
 inline void restore_matroska_records(
     TagLib::Matroska::Tag& tag,
@@ -1443,9 +1467,7 @@ inline void restore_matroska_records(
         for(unsigned int i = 0; i < tags.size(); ++i) {
             if(matroska_pair_owned(tags[i]))
                 continue;
-            if(tags[i].name() == record.name() &&
-               tags[i].targetTypeValue() == record.targetTypeValue() &&
-               tags[i].toString() == record.toString()) {
+            if(matroska_same_record(tags[i], record)) {
                 tag.removeSimpleTag(i);
                 break;
             }

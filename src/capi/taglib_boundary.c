@@ -162,40 +162,6 @@ int tl_write_tags(const char* path, const uint8_t* buf, size_t len,
 // Forward declaration for recursive call after ID3 skip
 static tl_format detect_format_at(const uint8_t* buf, size_t len);
 
-// Pair validation capability, answered by the SAME native detector the open
-// path uses: 0 = separate-field owner (no intrinsic pair rejection), 1 = MP4
-// (atom grammar/multiplicity), 2 = a folding primary ID3v2 owner. The JS
-// adapters query this instead of classifying formats by string (plan §C:
-// "do not add another format classifier in TypeScript").
-#define TAGLIB_PAIR_VALIDATION_SEPARATE 0
-#define TAGLIB_PAIR_VALIDATION_MP4 1
-#define TAGLIB_PAIR_VALIDATION_FOLDING 2
-
-int tl_pair_validation_kind(const char* path, const uint8_t* buf, size_t len) {
-    uint8_t header[4096];
-    const uint8_t* data = buf;
-    size_t size = len;
-    if ((!data || size == 0) && path && path[0] != '\0') {
-        FILE* file = fopen(path, "rb");
-        if (!file) return -1;
-        size = fread(header, 1, sizeof header, file);
-        fclose(file);
-        data = header;
-    }
-    if (!data) return -1;
-    switch (tl_detect_format(data, size)) {
-    case TL_FORMAT_M4A:
-        return TAGLIB_PAIR_VALIDATION_MP4;
-    case TL_FORMAT_MP3:
-    case TL_FORMAT_TTA:
-    case TL_FORMAT_DSF:
-    case TL_FORMAT_DSDIFF:
-        return TAGLIB_PAIR_VALIDATION_FOLDING;
-    default:
-        return TAGLIB_PAIR_VALIDATION_SEPARATE;
-    }
-}
-
 // Format detection
 tl_format tl_detect_format(const uint8_t* buf, size_t len) {
     if (len < 12) return TL_FORMAT_AUTO;

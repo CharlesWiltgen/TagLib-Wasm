@@ -103,9 +103,6 @@ bool tl_has_capability(const char* capability);
 // Format detection from buffer magic bytes
 tl_format tl_detect_format(const uint8_t* buf, size_t len);
 
-// Intrinsic pair-validation capability (0 separate, 1 MP4, 2 folding ID3v2).
-int tl_pair_validation_kind(const char* path, const uint8_t* buf, size_t len);
-
 #ifdef __cplusplus
 }
 #endif

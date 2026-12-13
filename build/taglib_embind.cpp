@@ -763,7 +763,6 @@ private:
     // Aggregate write-intent dirty flags for the save masks (Task 10 consumes
     // them). Retained on failure, reset on a successful save or a fresh load.
     bool apeDirty = false;
-    bool id3v1Dirty = false;
     // Write-intent Task 10: ID3v1-mapped frame IDs the typed delta touched
     // (write or clear). The Duplicate pass must not fill those from ID3v1, so
     // an empty explicit value cannot be overwritten or deleted. Cleared on a
@@ -820,7 +819,6 @@ public:
             flacNoXiphActive = false;
             suppressId3v1TrackFill = false;
             apeDirty = false;
-            id3v1Dirty = false;
             unsigned int length = jsBuffer["length"].as<unsigned int>();
             if (length == 0) return false;
 
@@ -837,70 +835,74 @@ public:
             // a fixed 12-byte header is not enough to see them.
             const std::string format = detectFormat(buf.data(), buf.size());
 
-            stream = std::make_unique<VectorStream>(std::move(buf));
-            stream->seek(0, TagLib::IOStream::Beginning);
-            
-            // Try to create FileRef first
-            fileRef = std::make_unique<TagLib::FileRef>(stream.get());
+            // Parse into LOCALS and swap only on success: a failed adoption
+            // (the post-commit reload path) must leave the live file object
+            // and the stream it reads intact, not dangling.
+            auto freshStream =
+                std::make_unique<VectorStream>(std::move(buf));
+            freshStream->seek(0, TagLib::IOStream::Beginning);
+            std::unique_ptr<TagLib::FileRef> freshRef =
+                std::make_unique<TagLib::FileRef>(freshStream.get());
 
-            if (!fileRef->isNull() && fileRef->file() && fileRef->file()->isValid()) {
+            if (!freshRef->isNull() && freshRef->file() &&
+                freshRef->file()->isValid()) {
                 // MP4 genre precedence: the string ©gen beats a preceding gnre
                 // (taglib-lna2). The in-memory tag is this backend's write
                 // model, so resolving it at load fixes tag().genre,
                 // properties(), getMP4Item("©gen") and save() at once.
-                taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-                recordFlacNoXiphState();
-                return true;
-            }
-            
-            // If FileRef failed, try specific file types based on format detection.
-            // Owned locally only until FileRef takes over below — see the
-            // taglib-f5hp note on the member declarations.
-            //
-            // The tracker modules are reachable ONLY here: this stream has no
-            // name, so FileRef's extension route cannot fire, and upstream
-            // FileRef::detectByContent has no TAGLIB_WITH_MOD branch (nor does
-            // Mod/S3M/IT/XM expose isSupported()), so content detection can
-            // never resolve them (taglib-uat8). Twin of the WASI shim, which
-            // sniffs and constructs them in src/capi/taglib_boundary.c and
-            // src/capi/taglib_shim_common.cpp.
-            stream->seek(0, TagLib::IOStream::Beginning);
-            std::unique_ptr<TagLib::File> detected;
-
-            if (format == "mp3") {
-                detected.reset(new TagLib::MPEG::File(stream.get()));
-            } else if (format == "flac") {
-                detected.reset(new TagLib::FLAC::File(stream.get()));
-            } else if (format == "ogg") {
-                detected.reset(new TagLib::Ogg::Vorbis::File(stream.get()));
-            } else if (format == "mp4") {
-                detected.reset(new TagLib::MP4::File(stream.get()));
-            } else if (format == "wav") {
-                detected.reset(new TagLib::RIFF::WAV::File(stream.get()));
-            } else if (format == "aiff") {
-                detected.reset(new TagLib::RIFF::AIFF::File(stream.get()));
-            } else if (format == "matroska") {
-                detected.reset(new TagLib::Matroska::File(stream.get()));
-            } else if (format == "mod") {
-                detected.reset(new TagLib::Mod::File(stream.get()));
-            } else if (format == "s3m") {
-                detected.reset(new TagLib::S3M::File(stream.get()));
-            } else if (format == "it") {
-                detected.reset(new TagLib::IT::File(stream.get()));
-            } else if (format == "xm") {
-                detected.reset(new TagLib::XM::File(stream.get()));
-            }
-
-            if (detected && detected->isValid()) {
+                taglib_wasm::resolve_mp4_genre_precedence(freshRef->file());
+            } else {
+                // If FileRef failed, try specific file types based on format
+                // detection. The tracker modules are reachable ONLY here: this
+                // stream has no name, so FileRef's extension route cannot fire,
+                // and upstream FileRef::detectByContent has no TAGLIB_WITH_MOD
+                // branch (nor does Mod/S3M/IT/XM expose isSupported()), so
+                // content detection can never resolve them (taglib-uat8).
+                freshStream->seek(0, TagLib::IOStream::Beginning);
+                std::unique_ptr<TagLib::File> detected;
+                if (format == "mp3") {
+                    detected.reset(new TagLib::MPEG::File(freshStream.get()));
+                } else if (format == "flac") {
+                    detected.reset(new TagLib::FLAC::File(freshStream.get()));
+                } else if (format == "ogg") {
+                    detected.reset(
+                        new TagLib::Ogg::Vorbis::File(freshStream.get()));
+                } else if (format == "mp4") {
+                    detected.reset(new TagLib::MP4::File(freshStream.get()));
+                } else if (format == "wav") {
+                    detected.reset(
+                        new TagLib::RIFF::WAV::File(freshStream.get()));
+                } else if (format == "aiff") {
+                    detected.reset(
+                        new TagLib::RIFF::AIFF::File(freshStream.get()));
+                } else if (format == "matroska") {
+                    detected.reset(
+                        new TagLib::Matroska::File(freshStream.get()));
+                } else if (format == "mod") {
+                    detected.reset(new TagLib::Mod::File(freshStream.get()));
+                } else if (format == "s3m") {
+                    detected.reset(new TagLib::S3M::File(freshStream.get()));
+                } else if (format == "it") {
+                    detected.reset(new TagLib::IT::File(freshStream.get()));
+                } else if (format == "xm") {
+                    detected.reset(new TagLib::XM::File(freshStream.get()));
+                }
+                if (!detected || !detected->isValid()) return false;
                 // release(), not get(): FileRef deletes what it is handed, so
                 // letting `detected` keep ownership too would free it twice.
-                fileRef = std::make_unique<TagLib::FileRef>(detected.release());
-                taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-                if (!fileRef->isNull()) recordFlacNoXiphState();
-                return !fileRef->isNull();
+                freshRef =
+                    std::make_unique<TagLib::FileRef>(detected.release());
+                if (freshRef->isNull()) return false;
+                taglib_wasm::resolve_mp4_genre_precedence(freshRef->file());
             }
 
-            return false;
+            // Commit: destroy the old FileRef first (it does not own the old
+            // stream), then replace that stream. No live File outlives its
+            // stream on either path.
+            fileRef = std::move(freshRef);
+            stream = std::move(freshStream);
+            recordFlacNoXiphState();
+            return true;
         } catch (...) {
             return false;
         }
@@ -1116,7 +1118,6 @@ public:
             flacNoXiphActive = false;
             suppressId3v1TrackFill = false;
             apeDirty = false;
-            id3v1Dirty = false;
             // A post-commit reload failure is reported, but the committed
             // edits are never replayed: the pending records were cleared first.
             saved = reloadAfterSave();
@@ -1421,12 +1422,19 @@ public:
         suppressId3v1TrackFill =
             taglib_wasm::id3v1_track_fill_suppressed(parsed);
         apeDirty = apeDirty || result.applied.apeDirty;
-        id3v1Dirty = id3v1Dirty || result.applied.id3v1Dirty;
-        // Only a physical PAIR track mutation owns ID3v1's comment/track
-        // region; a title/artist write makes the tag dirty but must leave the
-        // v1.0 comment restore enabled (§B6, review Task 10 tests).
-        if (result.applied.id3v1Dirty && touched(track))
-            id3v1RegionTouched = true;
+        // §B6: derive the comment-region protection from the final PHYSICAL
+        // ID3v1 track/comment mutation, never from a logical track-family
+        // intent. A total-only edit, a skipped/unrepresentable number and an
+        // unrelated ID3v1-dirty field (a title) must not authorize the
+        // v1.0 -> v1.1 layout change that truncates a 30-byte comment.
+        if (result.applied.id3v1Dirty) {
+            for (const auto& mutation : parsed.pair_mutations) {
+                if (mutation.owner == taglib_wasm::PairOwner::Id3v1) {
+                    id3v1RegionTouched = true;
+                    break;
+                }
+            }
+        }
         return outcome;
     }
 
@@ -1854,8 +1862,12 @@ public:
         TagLib::File* f = fileRef->file();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) return chapters;
+            // The tag OBJECT, not the on-disk location: read() always creates
+            // the ID3v2 object, and a chapter set before the first save must
+            // read back (the location guard hid a freshly created tag and made
+            // a reconstruction copy an empty list).
             TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
+            if (!tag) return chapters;
             for (const auto& frame : tag->frameList("CHAP")) {
                 auto* chap = dynamic_cast<TagLib::ID3v2::ChapterFrame*>(frame);
                 if (!chap) continue;
@@ -2095,15 +2107,17 @@ public:
         if (!fileRef || !fileRef->file()) return val::undefined();
         TagLib::File* f = fileRef->file();
         TagLib::ByteVector bv;
+        // BEXTData() is the in-memory chunk; hasBEXTData() is the on-disk
+        // presence flag, which stays false until the first save and so hid a
+        // freshly set chunk from a reconstruction copy.
         if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f)) {
-            if (!wav->hasBEXTData()) return val::undefined();
             bv = wav->BEXTData();
         } else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (!flac->hasBEXTData()) return val::undefined();
             bv = flac->BEXTData();
         } else {
             return val::undefined();
         }
+        if (bv.isEmpty()) return val::undefined();
         return byteVectorToUint8Array(bv);
     }
 
@@ -2119,12 +2133,13 @@ public:
     val getIxml() const {
         if (!fileRef || !fileRef->file()) return val::undefined();
         TagLib::File* f = fileRef->file();
+        // iXMLData() is the in-memory chunk (see getBextData).
         if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f)) {
-            if (!wav->hasiXMLData()) return val::undefined();
+            if (wav->iXMLData().isEmpty()) return val::undefined();
             return val(std::string(wav->iXMLData().toCString(true)));
         }
         if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (!flac->hasiXMLData()) return val::undefined();
+            if (flac->iXMLData().isEmpty()) return val::undefined();
             return val(std::string(flac->iXMLData().toCString(true)));
         }
         return val::undefined();
@@ -2445,7 +2460,11 @@ public:
         val frames = val::array();
         if (!fileRef || !fileRef->file()) return frames;
         auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpegFile || !mpegFile->hasID3v2Tag()) return frames;
+        if (!mpegFile) return frames;
+        // The in-memory tag object (created by read() and by raw frame
+        // writes), never the on-disk location: a pending raw write must read
+        // back before the first save.
+        if (!mpegFile->ID3v2Tag()) return frames;
         if (!idFilter.empty() && idFilter.size() != 4) return frames;
 
         for (const auto& frame : mpegFile->ID3v2Tag()->frameList()) {
@@ -2533,7 +2552,6 @@ public:
         flacNoXiphActive = false;
         suppressId3v1TrackFill = false;
         apeDirty = false;
-        id3v1Dirty = false;
     }
 
     // Explicitly destroy all resources

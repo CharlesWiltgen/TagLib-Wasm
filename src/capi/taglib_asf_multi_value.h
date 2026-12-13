@@ -110,6 +110,20 @@ inline bool asf_render_rotates_multi_values(TagLib::File* file)
  * backends. If a TagLib bump ever fixes the render, those tests go red and
  * this guard must be DELETED, not adjusted (taglib-ilrg).
  */
+/**
+ * Whether TagLib's renderer can place this value in the Extended Content
+ * Description Object: the first non-Guid, <=64 KiB, selector-free attribute of
+ * a list goes there and the rest to the Metadata Library Object
+ * (pinned asffile.cpp:657-681).
+ */
+inline bool asf_extended_content_eligible(
+    const TagLib::ASF::Attribute& attribute)
+{
+    return attribute.type() != TagLib::ASF::Attribute::GuidType &&
+           attribute.dataSize() <= 65535 && attribute.language() == 0 &&
+           attribute.stream() == 0;
+}
+
 class ASFMultiValueRotationGuard {
 public:
     explicit ASFMultiValueRotationGuard(TagLib::File* file) : m_file(file)
@@ -124,12 +138,30 @@ public:
         auto& map = tag->attributeListMap();
         for (auto& [name, attrs] : map) {
             if (attrs.size() < 2) continue;
+            // The renderer puts the FIRST eligible value in the extended
+            // content object; the parse order therefore needs that value to
+            // be the list's LAST element. Move the last ELIGIBLE value, never
+            // the last value: an oversize (>64 KiB encoded) or qualified tail
+            // cannot occupy the extended-content slot, so moving it corrupted
+            // the other values' order (review Important: [A,B,large] must
+            // reopen [A,large,B] on a header-extension-first file, not
+            // [large,B,A]).
+            unsigned int eligible = attrs.size();
+            for (unsigned int i = attrs.size(); i-- > 0;) {
+                if (asf_extended_content_eligible(attrs[i])) {
+                    eligible = i;
+                    break;
+                }
+            }
+            if (eligible == attrs.size() || eligible == 0)
+                continue;  // Nothing eligible, or the rotation is identity.
             m_saved[name] = attrs;
-            TagLib::ASF::Attribute last = attrs.back();
+            TagLib::ASF::Attribute last = attrs[eligible];
             TagLib::ASF::AttributeList rotated;
             rotated.append(last);
-            for (unsigned int i = 0; i + 1 < attrs.size(); i++)
-                rotated.append(attrs[i]);
+            for (unsigned int i = 0; i < attrs.size(); ++i) {
+                if (i != eligible) rotated.append(attrs[i]);
+            }
             attrs = rotated;
         }
     }

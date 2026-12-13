@@ -31,8 +31,11 @@
 
 #include <array>
 #include <exception>
-
+#include <dsffile.h>
+#include <dsdifffile.h>
 #include <fileref.h>
+#include <mpegfile.h>
+#include <trueaudiofile.h>
 #include <tag.h>
 #include <tpropertymap.h>
 #include <tbytevector.h>
@@ -138,10 +141,26 @@ void build_numeric_mirrors(const TagLib::PropertyMap& props,
     }
 }
 
+/**
+ * The LOADED owner class's intrinsic pair-validation capability (plan §C).
+ * Emitted in the snapshot so the WASI adapter answers from the file it opened,
+ * never from a fixed-window byte re-classification.
+ */
+const char* pair_validation_name(TagLib::File* file) {
+    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) return "mp4";
+    if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
+        dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
+        dynamic_cast<TagLib::DSF::File*>(file) != nullptr ||
+        dynamic_cast<TagLib::DSDIFF::File*>(file) != nullptr)
+        return "folding";
+    return "separate";
+}
+
 PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props,
                             TagLib::AudioProperties* audio) {
     PayloadData payload;
     payload.count = count_properties(props);
+    payload.count += 1;  // _pairValidation
     if (audio) payload.count += 5;
 
     payload.foreign_items = collect_mp4_foreign_items(file);
@@ -309,6 +328,8 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_start_map(&writer, payload.count);
 
     write_properties(&writer, props);
+    mpack_write_cstr(&writer, "_pairValidation");
+    write_mpack_string(&writer, TagLib::String(pair_validation_name(file)));
     write_foreign_items(&writer, payload.foreign_items);
     write_mp4_items(&writer, payload.item_values);
     write_freeform(&writer, payload.freeform_entries);

@@ -13,6 +13,7 @@
 //
 // Build and run: bash tests/run-write-delta.sh
 
+#include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_delta_dispatch.h"
 #include "taglib_id3_duplicate.h"
@@ -43,10 +44,13 @@
 #include <wavfile.h>
 #include <xiphcomment.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
 #include <string>
+#include <utility>
+#include <vector>
 
 using taglib_wasm::ApplyResult;
 using taglib_wasm::Delta;
@@ -213,54 +217,98 @@ void setAsfMultiValue(TagLib::ASF::Tag *tag, const char *name,
   tag->setAttribute(name, list);
 }
 
-TagLib::ByteVector asfWithEcdoFirst(const char *name,
-                                    std::initializer_list<const char *> values)
+
+struct AsfObjectBlock {
+  TagLib::ByteVector guid;
+  TagLib::ByteVector block;
+};
+
+/** Split an ASF header into its top-level objects (header prefix excluded). */
+std::vector<AsfObjectBlock> splitAsfObjects(const TagLib::ByteVector &bytes)
 {
-  // A hand-built ASF header with the Extended Content Description Object
-  // BEFORE the Header Extension Object, so a fresh parse reads ECDO first and
-  // render+parse must be identity (no rotation).
-  const TagLib::ByteVector headerGuid(
-    "\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C", 16);
-  const TagLib::ByteVector filePropertiesGuid(
-    "\xA1\xDC\xAB\x8C\x47\xA9\xCF\x11\x8E\xE4\x00\xC0\x0C\x20\x53\x65", 16);
-  const TagLib::ByteVector streamPropertiesGuid(
-    "\x91\x07\xDC\xB7\xB7\xA9\xCF\x11\x8E\xE6\x00\xC0\x0C\x20\x53\x65", 16);
-  const TagLib::ByteVector ecdoGuid(
-    "\x40\xA4\xD0\xD2\x07\xE3\xD2\x11\x97\xF0\x00\xA0\xC9\x5E\xA8\x50", 16);
-
-  TagLib::ByteVector payload =
-    TagLib::ByteVector::fromShort(static_cast<short>(values.size()), false);
-  for(const char *value : values) {
-    const TagLib::ByteVector nameBytes = TagLib::String(name).data(
-      TagLib::String::UTF16LE);
-    const TagLib::ByteVector valueBytes = TagLib::String(value).data(
-      TagLib::String::UTF16LE);
-    payload.append(TagLib::ByteVector::fromShort(
-      static_cast<short>(nameBytes.size()), false));
-    payload.append(nameBytes);
-    payload.append(TagLib::ByteVector::fromShort(0, false));  // UnicodeType
-    payload.append(TagLib::ByteVector::fromShort(
-      static_cast<short>(valueBytes.size()), false));
-    payload.append(valueBytes);
+  std::vector<AsfObjectBlock> objects;
+  if(bytes.size() < 30)
+    return objects;
+  const unsigned int count = bytes.mid(24, 4).toUInt(false);
+  long long pos = 30;
+  for(unsigned int i = 0; i < count; ++i) {
+    if(pos + 24 > static_cast<long long>(bytes.size()))
+      break;
+    const TagLib::ByteVector guid = bytes.mid(pos, 16);
+    const long long size = bytes.mid(pos + 16, 8).toLongLong(false);
+    if(size < 24 || pos + size > static_cast<long long>(bytes.size()))
+      break;
+    objects.push_back({guid, bytes.mid(pos, size)});
+    pos += size;
   }
+  return objects;
+}
 
-  TagLib::ByteVector objects;
-  objects.append(filePropertiesGuid);
-  objects.append(TagLib::ByteVector::fromLongLong(88, false));
-  objects.append(TagLib::ByteVector(64, '\0'));
-  objects.append(streamPropertiesGuid);
-  objects.append(TagLib::ByteVector::fromLongLong(94, false));
-  objects.append(TagLib::ByteVector(70, '\0'));
-  objects.append(ecdoGuid);
-  objects.append(TagLib::ByteVector::fromLongLong(payload.size() + 24, false));
-  objects.append(payload);
+/** Rebuild the header with the same prefix (count and total size unchanged). */
+TagLib::ByteVector joinAsfObjects(
+  const TagLib::ByteVector &written, std::vector<AsfObjectBlock> objects)
+{
+  TagLib::ByteVector out = written.mid(0, 30);
+  for(const AsfObjectBlock &object : objects)
+    out.append(object.block);
+  return out;
+}
 
-  TagLib::ByteVector data(headerGuid);
-  data.append(TagLib::ByteVector::fromLongLong(30 + objects.size(), false));
-  data.append(TagLib::ByteVector::fromUInt(3, false));
-  data.append(TagLib::ByteVector("\x01\x02", 2));
-  data.append(objects);
-  return data;
+const TagLib::ByteVector &asfEcdoGuid()
+{
+  static const TagLib::ByteVector guid(
+    "\x40\xA4\xD0\xD2\x07\xE3\xD2\x11\x97\xF0\x00\xA0\xC9\x5E\xA8\x50", 16);
+  return guid;
+}
+
+const TagLib::ByteVector &asfHeaderExtensionGuid()
+{
+  static const TagLib::ByteVector guid(
+    "\xb5\x03\xbf_.\xa9\xcf\x11\x8e\xe3\x00\xc0\x0c Se", 16);
+  return guid;
+}
+
+/**
+ * A TagLib-written multi-value file in the requested top-level object order.
+ * TagLib renders the ECDO before the header extension; `ecdoFirst == false`
+ * swaps the two blocks so a fresh parse reads the metadata library first.
+ */
+TagLib::ByteVector asfWithObjectOrder(
+  const char *name, std::initializer_list<const char *> values,
+  bool ecdoFirst)
+{
+  TagLib::ByteVectorStream stream(asfAudio());
+  {
+    TagLib::ASF::File file(&stream, false);
+    setAsfMultiValue(file.tag(), name, values);
+    check(file.save(), "the ASF order fixture saves");
+  }
+  TagLib::ByteVector written = *stream.data();
+  if(ecdoFirst)
+    return written;
+  std::vector<AsfObjectBlock> objects = splitAsfObjects(written);
+  size_t ecdo = objects.size();
+  size_t extension = objects.size();
+  for(size_t i = 0; i < objects.size(); ++i) {
+    if(objects[i].guid == asfEcdoGuid())
+      ecdo = i;
+    else if(objects[i].guid == asfHeaderExtensionGuid())
+      extension = i;
+  }
+  check(ecdo < objects.size() && extension < objects.size(),
+        "the fixture carries both the ECDO and the header extension");
+  if(ecdo < objects.size() && extension < objects.size())
+    std::swap(objects[ecdo], objects[extension]);
+  return joinAsfObjects(written, objects);
+}
+
+/** The rendered text values of one attribute, in parsed order. */
+TagLib::StringList asfTexts(const TagLib::ASF::AttributeList &attributes)
+{
+  TagLib::StringList texts;
+  for(const auto &attribute : attributes)
+    texts.append(attribute.toString());
+  return texts;
 }
 
 TagLib::ByteVector makeFlacWithBothTags(
@@ -1068,6 +1116,22 @@ void testMatroskaNonbasicEditKeepsPairRecords()
     tag->addSimpleTag(SimpleTag(TagLib::String("ARTIST"),
                                 TagLib::String("Alice"), SimpleTag::Track,
                                 TagLib::String("fra"), false));
+    // Review Critical: a UID-qualified twin of the same name/text is NOT a
+    // pair-owned or replaceable record. The restore's match must include the
+    // four UIDs or it can delete this record and duplicate the global one.
+    tag->addSimpleTag(SimpleTag(TagLib::String("ARTIST"),
+                                TagLib::String("Alice"), SimpleTag::Track,
+                                TagLib::String("jpn"), false, 42ULL));
+    // Review Critical: an unrelated None-target record is recreated at Track
+    // by setProperties; the restore must replace that record, not append a
+    // duplicate.
+    tag->addSimpleTag(SimpleTag(TagLib::String("ARTIST"),
+                                TagLib::String("Bob"), SimpleTag::None,
+                                TagLib::String("eng"), false));
+    // A UID-qualified record whose NAME is pair-owned is still out of scope.
+    tag->addSimpleTag(SimpleTag(TagLib::String("PART_NUMBER"),
+                                TagLib::String("9"), SimpleTag::Track,
+                                TagLib::String("spa"), false, 7ULL));
     check(file.save(), "the Matroska pair fixture saves");
   }
 
@@ -1080,40 +1144,84 @@ void testMatroskaNonbasicEditKeepsPairRecords()
         "the nonbasic Matroska delta is clean");
   check(result.applied.any, "the nonbasic Matroska delta applied");
 
+  auto inspect = [](const TagLib::Matroska::Tag &tag, const char *phase) {
+    int partNumber = 0;
+    int totalParts = 0;
+    int literalNumber = 0;
+    bool artistQualified = false;
+    bool uidArtist = false;
+    bool uidPart = false;
+    int bobNone = 0;
+    int bobTrack = 0;
+    for(const SimpleTag &simple : tag.simpleTagsList()) {
+      if(simple.name() == "PART_NUMBER" && simple.toString() == "3") {
+        ++partNumber;
+        check(simple.language() == "fra",
+              std::string(phase) + ": PART_NUMBER keeps language");
+        check(!simple.defaultLanguageFlag(),
+              std::string(phase) + ": PART_NUMBER keeps FALSE default");
+      }
+      if(simple.name() == "TOTAL_PARTS" && simple.toString() == "12") {
+        ++totalParts;
+        check(simple.language() == "deu",
+              std::string(phase) + ": the Track total keeps language");
+      }
+      if(simple.name() == "TOTAL_PARTS" && simple.toString() == "13") {
+        ++totalParts;
+        check(simple.language() == "ita",
+              std::string(phase) + ": the None total keeps language");
+      }
+      if(simple.name() == "TRACKNUMBER" && simple.toString() == "7") {
+        ++literalNumber;
+        check(simple.targetTypeValue() == SimpleTag::None,
+              std::string(phase) + ": the literal record keeps its None target");
+      }
+      if(simple.name() == "ARTIST" && simple.toString() == "Alice" &&
+         simple.trackUid() == 0)
+        artistQualified = simple.language() == "fra";
+      if(simple.name() == "ARTIST" && simple.toString() == "Alice" &&
+         simple.trackUid() == 42ULL)
+        uidArtist = simple.language() == "jpn";
+      if(simple.name() == "PART_NUMBER" && simple.toString() == "9")
+        uidPart = simple.trackUid() == 7ULL;
+      if(simple.name() == "ARTIST" && simple.toString() == "Bob") {
+        if(simple.targetTypeValue() == SimpleTag::None)
+          ++bobNone;
+        else if(simple.targetTypeValue() == SimpleTag::Track)
+          ++bobTrack;
+      }
+    }
+    check(partNumber == 1,
+          std::string(phase) + ": the translated number record survives");
+    check(totalParts == 2,
+          std::string(phase) + ": both translated total records survive");
+    check(literalNumber == 1,
+          std::string(phase) + ": the literal property-name record survives");
+    check(artistQualified,
+          std::string(phase) + ": the unrelated artist keeps its language");
+    check(uidArtist,
+          std::string(phase) + ": the UID-qualified ARTIST twin survives");
+    check(uidPart,
+          std::string(phase) + ": the UID-qualified PART_NUMBER is untouched");
+    check(bobNone == 1 && bobTrack == 0,
+          std::string(phase) +
+            ": the None-target ARTIST is restored without a Track duplicate");
+  };
   auto *pairTag =
     dynamic_cast<TagLib::Matroska::Tag *>(file.tag());
   check(pairTag != nullptr, "the parsed Matroska tag is typed");
   if(!pairTag) return;
-  int partNumber = 0;
-  int totalParts = 0;
-  int literalNumber = 0;
-  bool artistQualified = false;
-  for(const SimpleTag &simple : pairTag->simpleTagsList()) {
-    if(simple.name() == "PART_NUMBER" && simple.toString() == "3") {
-      ++partNumber;
-      check(simple.language() == "fra", "PART_NUMBER keeps language");
-      check(!simple.defaultLanguageFlag(), "PART_NUMBER keeps FALSE default");
-    }
-    if(simple.name() == "TOTAL_PARTS" && simple.toString() == "12") {
-      ++totalParts;
-      check(simple.language() == "deu", "the Track total keeps language");
-    }
-    if(simple.name() == "TOTAL_PARTS" && simple.toString() == "13") {
-      ++totalParts;
-      check(simple.language() == "ita", "the None total keeps language");
-    }
-    if(simple.name() == "TRACKNUMBER" && simple.toString() == "7") {
-      ++literalNumber;
-      check(simple.targetTypeValue() == SimpleTag::None,
-            "the literal record keeps its None target");
-    }
-    if(simple.name() == "ARTIST" && simple.toString() == "Alice")
-      artistQualified = simple.language() == "fra";
-  }
-  check(partNumber == 1, "the translated number record survives");
-  check(totalParts == 2, "both translated total records survive");
-  check(literalNumber == 1, "the literal property-name record survives");
-  check(artistQualified, "the unrelated artist keeps its language");
+  inspect(*pairTag, "applied");
+
+  // The replace-style restore must survive the render+reparse too.
+  check(file.save(), "the nonbasic Matroska edit saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::Matroska::File reopened(&reparsed, false);
+  auto *reopenedTag =
+    dynamic_cast<TagLib::Matroska::Tag *>(reopened.tag());
+  check(reopenedTag != nullptr, "the reopened Matroska tag is typed");
+  if(reopenedTag)
+    inspect(*reopenedTag, "reopened");
 }
 
 // Critical C: an ASF pair replacement keeps the canonical list's preserved
@@ -1516,27 +1624,93 @@ void testAiffAndDsfPairOwners()
           "the DSF total-only write folds the existing numerator");
 }
 
-// Important C: the ASF multi-value compensation is order-aware. An
-// extended-content-first file must round-trip its caller order unchanged.
+// Important C: the ASF multi-value compensation is order-aware AND derives
+// its rotation target from the renderer's extended-content eligibility (pinned
+// asffile.cpp:657-681: the first non-Guid, <=64 KiB, selector-free Unicode
+// value is the ECDO slot; every other value is written to the MLO in list
+// order). The test constructs the production guard, or deleting the detector
+// could not fail it.
 void testAsfMultiValueOrderAwareness()
 {
-  const TagLib::ByteVector ecdoFirst =
-    asfWithEcdoFirst("TRACKTOTAL", {"1", "2", "3"});
-  TagLib::ByteVectorStream stream(ecdoFirst);
-  {
+  for(const bool ecdoFirst : {true, false}) {
+    const char *layout = ecdoFirst ? "ECDO-first" : "header-extension-first";
+    TagLib::ByteVectorStream stream(
+      asfWithObjectOrder("TRACKTOTAL", {"1", "2", "3"}, ecdoFirst));
     TagLib::ASF::File file(&stream, false);
-    check(file.isValid(), "the extended-content-first fixture parses");
-    check(file.save(), "the extended-content-first file saves");
+    check(file.isValid(), std::string(layout) + ": the fixture parses");
+    check(asfTexts(file.tag()->attribute("TRACKTOTAL")).size() == 3,
+          std::string(layout) + ": the fixture holds three values");
+    // Set the CALLER order in memory, then save through the production guard.
+    setAsfMultiValue(file.tag(), "TRACKTOTAL", {"A", "B", "C"});
+    {
+      taglib_wasm::ASFMultiValueRotationGuard guard(&file);
+      check(file.save(), std::string(layout) + ": the guarded save succeeds");
+    }
+    TagLib::ByteVectorStream reparsed(*stream.data());
+    TagLib::ASF::File reopened(&reparsed, false);
+    check(equals(asfTexts(reopened.tag()->attribute("TRACKTOTAL")),
+                 {"A", "B", "C"}),
+          std::string(layout) + ": caller order round-trips");
   }
-  TagLib::ByteVectorStream reparsed(*stream.data());
-  TagLib::ASF::File reopened(&reparsed, false);
-  const TagLib::ASF::AttributeList totals =
-    reopened.tag()->attribute("TRACKTOTAL");
-  check(totals.size() == 3, "all three values survive");
-  if(totals.size() == 3) {
-    check(totals[0].toString() == "1" && totals[1].toString() == "2" &&
-            totals[2].toString() == "3",
-          "the caller order round-trips without rotation");
+
+  // An ineligible (>64 KiB encoded) value cannot occupy the ECDO slot (pinned
+  // asffile.cpp:657-681). Exact caller order is therefore physically possible
+  // only when the layout's extended-content position lands on an eligible
+  // value: the ECDO value parses first on an ECDO-first file, and last on a
+  // header-extension-first file. The guard must move the LAST ELIGIBLE value
+  // (not the last value) on the latter, and must leave the former alone.
+  const std::string large(40000, 'x');
+  struct LargeCase {
+    bool ecdoFirst;
+    std::vector<const char *> supplied;
+    std::vector<const char *> expected;
+    const char *why;
+  };
+  const LargeCase largeCases[] = {
+    {true, {"A", "B", large.c_str()}, {"A", "B", large.c_str()},
+     "ECDO-first: an eligible head occupies the ECDO and order is exact"},
+    {true, {large.c_str(), "A", "B"}, {"A", large.c_str(), "B"},
+     "ECDO-first: the first eligible value parses first"},
+    {false, {"A", "B", large.c_str()}, {"A", large.c_str(), "B"},
+     "header-extension-first: the last eligible value moves past the tail"},
+    {false, {large.c_str(), "A", "B"}, {large.c_str(), "A", "B"},
+     "header-extension-first: an eligible tail makes order exact"},
+  };
+  auto asList = [](const std::vector<const char *> &values) {
+    TagLib::StringList list;
+    for(const char *value : values)
+      list.append(TagLib::String(value));
+    return list;
+  };
+  auto setValues = [](TagLib::ASF::Tag *tag, const char *name,
+                      const std::vector<const char *> &values) {
+    TagLib::ASF::AttributeList list;
+    for(const char *value : values)
+      list.append(TagLib::ASF::Attribute(TagLib::String(value)));
+    tag->setAttribute(name, list);
+  };
+  for(const LargeCase &test : largeCases) {
+    const char *layout = test.ecdoFirst ? "ECDO-first"
+                                        : "header-extension-first";
+    TagLib::ByteVectorStream stream(
+      asfWithObjectOrder("TRACKTOTAL", {"1", "2", "3"}, test.ecdoFirst));
+    TagLib::ASF::File file(&stream, false);
+    check(file.isValid(), std::string(layout) + ": the large fixture parses");
+    setValues(file.tag(), "TRACKTOTAL", test.supplied);
+    {
+      taglib_wasm::ASFMultiValueRotationGuard guard(&file);
+      check(file.save(),
+            std::string(layout) + ": the large-value save succeeds");
+    }
+    TagLib::ByteVectorStream reparsed(*stream.data());
+    TagLib::ASF::File reopened(&reparsed, false);
+    const TagLib::StringList texts =
+      asfTexts(reopened.tag()->attribute("TRACKTOTAL"));
+    check(texts.size() == 3,
+          std::string(layout) + ": all three large-list values survive");
+    if(texts.size() == 3)
+      check(texts == asList(test.expected),
+            std::string(layout) + ": " + test.why);
   }
 }
 
