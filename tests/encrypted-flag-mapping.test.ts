@@ -12,6 +12,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
+import { encode } from "@msgpack/msgpack";
 import { getAudioProperties } from "../src/runtime/wasi-adapter/audio-properties.ts";
 import {
   type EmbindFileHandle,
@@ -37,32 +38,37 @@ function wasiMapping(
   });
 }
 
+/**
+ * The Embind handle projects audio properties from the same decoded snapshot
+ * the WASI adapter consumes, so the fake native handle only has to hand back
+ * that snapshot's bytes. Anything the wrapped handle reads beyond `readShim`
+ * is reachable here as a stub.
+ */
 function embindMapping(
   containerFormat: string,
   encrypted: boolean,
 ): AudioProperties | null {
-  const pw = {
-    containerFormat: () => containerFormat,
-    codec: () => "MP3",
-    codecId: () => "",
-    mpegVersion: () => 0,
-    formatVersion: () => 0,
-    bitrateMode: () => "",
-    mpeg: () => undefined,
-    lengthInSeconds: () => 1,
-    lengthInMilliseconds: () => 1000,
-    bitrate: () => 128,
-    sampleRate: () => 44100,
-    channels: () => 2,
-    bitsPerSample: () => 16,
-    isLossless: () => false,
-    isEncrypted: () => encrypted,
-    outputGainDb: () => 0,
+  const snapshot = {
+    length: 1,
+    lengthMs: 1000,
+    bitrate: 128,
+    sampleRate: 44100,
+    channels: 2,
+    bitsPerSample: 16,
+    codec: "MP3",
+    containerFormat,
+    isLossless: false,
+    ...(encrypted !== undefined ? { isEncrypted: encrypted } : {}),
   };
   const fake = {
-    getAudioProperties: () => pw,
+    loadFromBuffer: () => true,
+    readShim: () => encode(snapshot),
+    isPathMode: () => false,
+    destroy: () => undefined,
   } as unknown as EmbindFileHandle;
-  return wrapEmbindHandle(fake).getAudioProperties();
+  const handle = wrapEmbindHandle(fake);
+  handle.loadFromBuffer(new Uint8Array(1));
+  return handle.getAudioProperties();
 }
 
 /** The field as a consumer sees it: `undefined` when the key is absent. */
