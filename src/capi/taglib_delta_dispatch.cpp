@@ -705,10 +705,65 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
     return result;
 }
 
+namespace {
+
+/**
+ * The physical Xiph fields and aliases each pair family owns (plan §C). The
+ * pair planner writes the canonical key and removes its aliases, so the
+ * captured intent covers both spellings.
+ */
+constexpr const char *kXiphTrackPairKeys[] = {
+    "TRACKNUMBER", "TRACKNUM", "TRACKTOTAL", "TOTALTRACKS",
+};
+constexpr const char *kXiphDiscPairKeys[] = {
+    "DISCNUMBER", "DISCTOTAL", "TOTALDISCS",
+};
+
+void capture_pair_family(TagLib::PropertyMap &out,
+                         const TagLib::Ogg::XiphComment *xiph,
+                         const char *const *keys, size_t count)
+{
+    for(size_t i = 0; i < count; ++i) {
+        const TagLib::String key(keys[i]);
+        const TagLib::StringList values =
+            xiph ? xiph->fieldListMap().value(key) : TagLib::StringList();
+        if(!values.isEmpty())
+            out.insert(key, values);
+    }
+}
+
+/**
+ * Set one family's captured pair state exactly. A key absent from the
+ * captured map is intended absence. Returns whether anything changed.
+ */
+bool restore_pair_family(TagLib::Ogg::XiphComment &xiph,
+                         const FlacNoXiphState &state,
+                         const char *const *keys, size_t count)
+{
+    bool changed = false;
+    for(size_t i = 0; i < count; ++i) {
+        const TagLib::String key(keys[i]);
+        const TagLib::StringList intended = state.intended_pairs.value(key);
+        if(pair_plan_detail::same_values(xiph.fieldListMap().value(key),
+                                         intended))
+            continue;
+        KeyDelta delta{TagKind::Xiph, key, intended, intended.isEmpty()};
+        if(apply_xiph_delta(xiph, delta).kind == DeltaError::None)
+            changed = true;
+    }
+    return changed;
+}
+
+} // namespace
+
 void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
 {
     if(state.hadXiph)
         return;
+    state.trackPairs =
+        state.trackPairs || pair_plan_detail::touched(delta.pair_intent.track);
+    state.discPairs =
+        state.discPairs || pair_plan_detail::touched(delta.pair_intent.disc);
     for(const KeyDelta &entry : delta.entries) {
         const TagLib::String key = entry.key.upper();
         if(!delta_detail::is_basic_field(key))
@@ -718,6 +773,23 @@ void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
         else
             state.intended_basics.insert(key, entry.values);
     }
+}
+
+void capture_flac_no_xiph_pairs(FlacNoXiphState &state,
+                                TagLib::FLAC::File *file)
+{
+    if(state.hadXiph || (!state.trackPairs && !state.discPairs) || !file)
+        return;
+    const TagLib::Ogg::XiphComment *xiph = file->xiphComment(false);
+    state.intended_pairs.clear();
+    if(state.trackPairs)
+        capture_pair_family(state.intended_pairs, xiph, kXiphTrackPairKeys,
+                            sizeof(kXiphTrackPairKeys) /
+                                sizeof(kXiphTrackPairKeys[0]));
+    if(state.discPairs)
+        capture_pair_family(state.intended_pairs, xiph, kXiphDiscPairKeys,
+                            sizeof(kXiphDiscPairKeys) /
+                                sizeof(kXiphDiscPairKeys[0]));
 }
 
 FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
@@ -747,6 +819,7 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
     if(!xiph)
         return false;
 
+    bool changed = false;
     // properties() returns a copy, so removal during the decision is safe.
     TagLib::StringList leaked;
     for(const auto &[key, values] : xiph->properties()) {
@@ -755,12 +828,29 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
            !state.intended_basics.contains(key))
             leaked.append(key);
     }
-    if(leaked.isEmpty())
-        return true;
-    for(const TagLib::String &key : leaked)
+    for(const TagLib::String &key : leaked) {
         xiph->removeFields(key);
+        changed = true;
+    }
+    // Plan §B7: the duplicate pass also ran Xiph's SCALAR track setter, which
+    // deletes a written number that parses to 0 and invents a numerator for a
+    // total-only write. Restore the captured physical pair fields exactly --
+    // including intended absence -- for every family the delta touched. This
+    // runs after the basic removal because TRACKNUMBER is also a basic field.
+    if(state.trackPairs)
+        changed = restore_pair_family(*xiph, state, kXiphTrackPairKeys,
+                                      sizeof(kXiphTrackPairKeys) /
+                                          sizeof(kXiphTrackPairKeys[0])) ||
+                  changed;
+    if(state.discPairs)
+        changed = restore_pair_family(*xiph, state, kXiphDiscPairKeys,
+                                      sizeof(kXiphDiscPairKeys) /
+                                          sizeof(kXiphDiscPairKeys[0])) ||
+                  changed;
+    if(!changed)
+        return true;
     // The second save sees an on-disk Xiph block, so Tag::duplicate does not
-    // run and the removals stick.
+    // run and the restoration sticks.
     return file->save();
 }
 

@@ -50,6 +50,7 @@ using taglib_wasm::Delta;
 using taglib_wasm::DeltaError;
 using taglib_wasm::FlacNoXiphState;
 using taglib_wasm::KeyDelta;
+using taglib_wasm::PairSlotKind;
 using taglib_wasm::TagKind;
 
 namespace {
@@ -585,6 +586,86 @@ void testFlacNoXiphReconciliation()
   }
 }
 
+// Plan §D row 2/8: a total-only pair write is owner-local. Each owner keeps
+// its own numerator, APE keeps BOTH distinct physical keys (TRACK and a
+// literal TRACKNUMBER item), and ID3v1 -- which has no total representation --
+// is not touched at all (its 128-byte block stays byte-identical).
+void testTotalOnlyPairWritePreservesOwners()
+{
+  const TagLib::ByteVector fixture =
+    makeMpegAllTags([](TagLib::MPEG::File *file) {
+      file->ID3v2Tag(true)->addFrame(textFrame("TRCK", {"3/12"}));
+      TagLib::APE::Tag *ape = file->APETag(true);
+      ape->setItem("TRACK",
+                   TagLib::APE::Item("TRACK", TagLib::StringList{"7"}));
+      ape->setItem(
+        "TRACKNUMBER",
+        TagLib::APE::Item("TRACKNUMBER", TagLib::StringList{"4"}));
+      file->ID3v1Tag(true)->setTrack(9);
+    });
+  check(fixture.size() > 128, "the fixture has a trailing ID3v1 block");
+  const TagLib::ByteVector id3v1Before =
+    fixture.mid(fixture.size() - 128, 128);
+
+  taglib_wasm::Delta delta;
+  delta.pair_intent.track.total.kind = PairSlotKind::Values;
+  delta.pair_intent.track.total.values = TagLib::StringList("15");
+  delta.pair_intent.track.total.seq = 1;
+
+  TagLib::ByteVectorStream stream(fixture);
+  ApplyResult result;
+  {
+    TagLib::MPEG::File file(&stream, false);
+    const DeltaError planned = taglib_wasm::plan_pairs(&file, delta);
+    check(planned.kind == DeltaError::None,
+          "the total-only pair plan is clean");
+    result = taglib_wasm::apply_delta(&file, delta);
+    check(result.error.kind == DeltaError::None,
+          "the total-only pair delta is clean");
+    check(result.applied.any, "the pair total applied");
+    check(result.applied.apeDirty, "the APE total is marked dirty");
+    check(!result.applied.id3v1Dirty,
+          "a total-only write never mutates ID3v1");
+    check(file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone,
+                    TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate),
+          "the total-only save succeeds");
+  }
+
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::MPEG::File file(&reparsed, false);
+  TagLib::ID3v2::Tag *v2 = file.ID3v2Tag(false);
+  TagLib::APE::Tag *ape = file.APETag(false);
+  TagLib::ID3v1::Tag *v1 = file.ID3v1Tag(false);
+  check(v2 != nullptr, "result has an ID3v2 tag");
+  if(v2) {
+    TagLib::ID3v2::Frame *trck = v2->frameList("TRCK").isEmpty()
+                                   ? nullptr
+                                   : v2->frameList("TRCK").front();
+    auto *text =
+      dynamic_cast<TagLib::ID3v2::TextIdentificationFrame *>(trck);
+    check(text != nullptr, "the result has a TRCK text frame");
+    if(text) {
+      check(text->toString() == "3/15",
+            "ID3v2 keeps its own numerator and takes the new total");
+    }
+  }
+  check(ape != nullptr, "result has an APE tag");
+  if(ape) {
+    check(equals(ape->itemListMap().value("TRACK").values(), {"7"}),
+          "APE TRACK keeps its own numerator under its physical key");
+    check(equals(ape->itemListMap().value("TRACKNUMBER").values(), {"4"}),
+          "the literal TRACKNUMBER item is a distinct physical key");
+    check(equals(ape->itemListMap().value("TRACKTOTAL").values(), {"15"}),
+          "the independent APE total is written");
+  }
+  check(v1 != nullptr, "result has an ID3v1 tag");
+  if(v1)
+    check(v1->track() == 9, "the ID3v1 track byte is untouched");
+  check(reparsed.data()->mid(reparsed.data()->size() - 128, 128) ==
+          id3v1Before,
+        "the trailing ID3v1 block is byte-identical");
+}
+
 // write-intent review #8 (second review round): a basic-field delta on ASF
 // must mutate exactly that field through the PRODUCTION dispatcher. The old
 // guard used WM/ArtistName, which is not in the pinned translation table, so a
@@ -689,6 +770,8 @@ int main()
      testExcludedFormatsReturnNoWritableOwner},
     {"FLAC no-Xiph reconciliation keeps duplicated basics and drops leaked keys",
      testFlacNoXiphReconciliation},
+    {"a total-only pair write preserves each owner's number and ID3v1 bytes",
+     testTotalOnlyPairWritePreservesOwners},
     {"ASF basic delta keeps unrelated attribute qualifiers",
      testAsfBasicDeltaKeepsAttributeQualifiers},
     {"Matroska basic delta keeps unrelated simple-tag qualifiers",

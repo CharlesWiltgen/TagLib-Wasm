@@ -1351,6 +1351,76 @@ describe("public cutover: saved bytes", () => {
       }
     });
 
+    // §B7: on a FLAC with no on-disk Xiph block, TagLib's save-time duplicate
+    // pass copies the merged SCALARS into the new comment. A raw number that
+    // parses to 0 ("A1") makes the pass call Xiph setTrack(0), deleting the
+    // pair value the delta just wrote, and a total-only write makes it invent
+    // a TRACKNUMBER from the secondary ID3v2. The intended pair state must be
+    // captured before the first save and restored after the duplicate, on both
+    // backends, without letting the described COMM leak into a plain COMMENT.
+    it(`[${backend}] a FLAC without a Xiph block restores the intended pair state`, async () => {
+      const seed = await flacWithoutXiph([
+        textFrame("TRCK", "7/12"),
+        describedCommFrame("iTunNORM", "00000NORM"),
+      ]);
+
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKNUMBER: ["A1"], TRACKTOTAL: ["15"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        hasBytes(saved, "TRACKNUMBER=A1"),
+        "the written nonnumeric number survives the duplicate pass",
+      ).toBe(true);
+      expect(
+        hasBytes(saved, "TRACKTOTAL=15"),
+        "the independent total survives the duplicate pass",
+      ).toBe(true);
+      expect(hasBytes(saved, "COMMENT="), "no leaked Xiph comment").toBe(false);
+      expect(hasBytes(saved, "00000NORM"), "described COMM survives").toBe(
+        true,
+      );
+
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().trackNumber).toStrictEqual(["A1"]);
+        expect(reopened.properties().totalTracks).toStrictEqual(["15"]);
+        expect(reopened.properties().comment).toBeUndefined();
+      } finally {
+        reopened.dispose();
+      }
+
+      // Intended absence: a total-only write writes the total and must not
+      // fabricate a Xiph numerator from the embedded ID3v2 TRCK.
+      const totalOnly = await taglibs[backend].open(seed);
+      let totalSaved: Uint8Array;
+      try {
+        totalOnly.setProperties({ totalTracks: ["15"] });
+        expect(totalOnly.save()).toStrictEqual(true);
+        totalSaved = totalOnly.getFileBuffer();
+      } finally {
+        totalOnly.dispose();
+      }
+      expect(
+        hasBytes(totalSaved, "TRACKNUMBER="),
+        "a total-only write never duplicates a numerator into Xiph",
+      ).toBe(false);
+      expect(hasBytes(totalSaved, "TRACKTOTAL=15")).toBe(true);
+
+      const totalReopened = await taglibs[backend].open(totalSaved);
+      try {
+        expect(totalReopened.properties().totalTracks).toStrictEqual(["15"]);
+        expect(totalReopened.properties().comment).toBeUndefined();
+      } finally {
+        totalReopened.dispose();
+      }
+    });
+
     // Baseline at both backends: Matroska's own setProperties keeps
     // UID-targeted titles; a delta must not degrade to a scalar setter.
     it(`[${backend}] a Matroska TITLE write keeps a UID-targeted title`, async () => {

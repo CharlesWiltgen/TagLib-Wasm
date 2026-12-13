@@ -35,6 +35,15 @@
  * existed as described/nonbasic frames) is removed from Xiph, then the file is
  * saved again. The second save sees an on-disk Xiph block, so no duplicate
  * runs. This is bounded compensation, not a pattern for other formats.
+ *
+ * Plan §B7 adds the numeric-pair half: the duplicate pass also runs the
+ * SCALAR track setter (Tag::duplicate -> Xiph setTrack), so a written raw
+ * number that parses to 0 ("A1", "0") is deleted, and a total-only write lets
+ * the pass invent a numerator from the secondary ID3v2. The pair planner
+ * writes the intended physical Xiph pair fields before the save; that state
+ * is captured (values AND intended absence) per touched family and restored
+ * exactly after the duplicate pass, before the bounded second save. The pair
+ * fields are never reconstructed from the merged basic snapshot.
  */
 
 #include "taglib_write_delta.h"
@@ -50,11 +59,20 @@ namespace taglib_wasm {
  * plus the secondary-tag fallbacks the read path applies) restricted to the
  * seven basic fields, captured before any mutation. intended_basics is that
  * snapshot with the delta applied.
+ *
+ * trackPairs/discPairs record that the delta's pair intent touched that
+ * family; intended_pairs then carries, for every pair field and Xiph alias of
+ * a touched family, the exact values the pair planner wrote (a key absent
+ * from the map means intended absence). Both are captured immediately before
+ * the first save (see capture_flac_no_xiph_pairs).
  */
 struct FlacNoXiphState {
     bool hadXiph = false;
     TagLib::PropertyMap pre_save_basics;
     TagLib::PropertyMap intended_basics;
+    bool trackPairs = false;
+    bool discPairs = false;
+    TagLib::PropertyMap intended_pairs;
 };
 
 /**
@@ -65,18 +83,30 @@ FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
                                     const Delta &delta);
 
 /**
- * Fold one more delta into a recorded state's intended snapshot. Embind applies
- * writes immediately, so it records the state once at load and updates the
- * intent per successful setDelta; WASI records immediately before the save.
+ * Fold one more delta into a recorded state's intended snapshot and record
+ * which pair families its intent touched. Embind applies writes immediately,
+ * so it records the state once at load and updates the intent per successful
+ * setDelta/setPairIntent; WASI records immediately before the save.
  */
 void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta);
 
 /**
- * Remove basic Xiph keys absent from the post-delta intended snapshot and save
- * again. Call on a freshly reparsed FLAC file after its first save; the state's
- * hadXiph decides whether anything runs. Returns true when no reconciliation
- * was needed or the second save succeeded, false when the first save did not
- * materialize a Xiph block or the second save failed.
+ * Capture the intended physical Xiph pair state (values and absence) for every
+ * pair family the delta touched. Call after all in-memory mutations and
+ * immediately before the first save: the pair planner has written the intended
+ * physical fields by then. The state's hadXiph and touched-family flags decide
+ * whether anything is captured.
+ */
+void capture_flac_no_xiph_pairs(FlacNoXiphState &state,
+                                TagLib::FLAC::File *file);
+
+/**
+ * Remove basic Xiph keys absent from the post-delta intended snapshot, restore
+ * the captured pair fields exactly (including intended absence), and save
+ * again when anything changed. Call on a freshly reparsed FLAC file after its
+ * first save; the state's hadXiph decides whether anything runs. Returns true
+ * when no reconciliation was needed or the second save succeeded, false when
+ * the first save did not materialize a Xiph block or the second save failed.
  */
 bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
                             const FlacNoXiphState &state);

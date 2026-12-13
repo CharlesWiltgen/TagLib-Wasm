@@ -1026,6 +1026,13 @@ public:
         }
         const std::vector<std::string> suppressedFills(suppressedSet.begin(),
                                                        suppressedSet.end());
+        if (flacNoXiphActive) {
+            // Plan §B7: the pair planner already wrote the intended physical
+            // Xiph pair fields; capture them (and intended absence) right
+            // before the save whose duplicate pass may rewrite them.
+            if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file()))
+                taglib_wasm::capture_flac_no_xiph_pairs(flacNoXiph, flac);
+        }
         bool saved = false;
         {
             // ASF multi-value attributes are rotated by TagLib's render+parse

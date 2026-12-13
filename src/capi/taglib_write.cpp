@@ -1331,6 +1331,13 @@ static tl_error_code write_to_path(const char* path,
             if (!taglib_wasm::replay_mp4_atom_edits(ref.file(), atom_edits)) {
                 return TL_ERROR_INVALID_INPUT;
             }
+            // Plan §B7: capture the pair planner's physical Xiph fields (and
+            // their intended absence) immediately before the first save; the
+            // duplicate pass runs inside save() and may rewrite them.
+            if (reconcile_flac) {
+                if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(ref.file()))
+                    taglib_wasm::capture_flac_no_xiph_pairs(flac_state, flac);
+            }
 
             if (!save_preserving_id3(ref.file(), needs_no_duplicate,
                                      id3_options, ape_dirty,
@@ -1459,6 +1466,12 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         // structured channel.
         if (!taglib_wasm::replay_mp4_atom_edits(f, atom_edits)) {
             return TL_ERROR_INVALID_INPUT;
+        }
+        // Plan §B7: capture the pair planner's physical Xiph fields (and
+        // their intended absence) immediately before the first save.
+        if (reconcile_flac) {
+            if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f))
+                taglib_wasm::capture_flac_no_xiph_pairs(flac_state, flac);
         }
 
         if (!save_preserving_id3(f, needs_no_duplicate, id3_options,
