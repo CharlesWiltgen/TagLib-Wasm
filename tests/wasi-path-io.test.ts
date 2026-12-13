@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
-import { copyFile, rm } from "node:fs/promises";
+import { chmod, copyFile, readFile, rm, writeFile } from "node:fs/promises";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { resolve } from "node:path";
 import { TagLib } from "../src/index.ts";
@@ -16,6 +16,25 @@ import { supportsExnref } from "../src/runtime/detector.ts";
 
 const TEST_FILES_DIR = resolve("tests/test-files");
 const WASI_AVAILABLE = supportsExnref();
+const latin1 = new TextDecoder("latin1");
+
+/** Append a v1.0 ID3v1 block (30-byte comment, no track byte). */
+function withId3v1Comment30(bytes: Uint8Array): Uint8Array {
+  let body = bytes;
+  if (
+    body.length >= 128 &&
+    latin1.decode(body.subarray(body.length - 128, body.length - 125)) === "TAG"
+  ) {
+    body = body.subarray(0, body.length - 128);
+  }
+  const tag = new Uint8Array(128);
+  tag.set(new TextEncoder().encode("TAG"), 0);
+  tag.set(new TextEncoder().encode("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"), 97);
+  const out = new Uint8Array(body.length + tag.length);
+  out.set(body);
+  out.set(tag, body.length);
+  return out;
+}
 
 describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
   describe("TagLib.open path mode", () => {
@@ -62,6 +81,44 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       expectDefined(props.duration);
       expectDefined(props.bitrate);
       expectDefined(props.sampleRate);
+    });
+
+    it("save() aborts without writing when the ID3v1 footer cannot be read", async () => {
+      // The v1.0 comment restore used to read the whole file after the save
+      // and write it back with fopen("wb"): a failed read became an empty
+      // write. Now the footer is captured with a bounded read BEFORE the
+      // save, so an unreadable footer must abort with the file untouched.
+      const tmpPath = resolve(TEST_FILES_DIR, "../path-save-unreadable.mp3");
+      const taglib = await TagLib.initialize();
+      try {
+        const seed = withId3v1Comment30(
+          new Uint8Array(
+            await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+          ),
+        );
+        await writeFile(tmpPath, seed);
+        const file = await taglib.open(tmpPath);
+        try {
+          file.tag().setTitle("Must Not Persist");
+          // Writable but not readable: TagLib's already-open read/write fd can
+          // still save, while any fresh footer read fails.
+          await chmod(tmpPath, 0o200);
+          expect(
+            () => file.save(),
+            "the unreadable footer aborts the save",
+          ).toThrow();
+        } finally {
+          file.dispose();
+        }
+        await chmod(tmpPath, 0o600);
+        expect(
+          new Uint8Array(await readFile(tmpPath)),
+          "no byte of the file may change",
+        ).toStrictEqual(seed);
+      } finally {
+        await chmod(tmpPath, 0o600).catch(() => undefined);
+        await rm(tmpPath, { force: true });
+      }
     });
 
     it("save() writes in-place for path-opened files", async () => {

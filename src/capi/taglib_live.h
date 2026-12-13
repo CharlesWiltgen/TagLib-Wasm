@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -138,6 +139,13 @@ private:
     bool adopt(TagLib::File* file);
     bool reparseBuffer();
     bool reparsePath();
+    /**
+     * Settlement for a failed save. TagLib may have written part of the file
+     * before returning false (MP4 saves tag data before chapters), so the
+     * parsed object is never provably current: drop it and the stream, which
+     * makes every later verb fail instead of replaying a stale tree.
+     */
+    void invalidate();
     bool applyWriteMapUnchecked(const uint8_t* data, size_t len);
     void noteTagMutation();
     void resetId3Tracking();
@@ -151,8 +159,14 @@ private:
     bool mp4_ = false;
     /** False once a write may legitimately re-render the ID3v1 comment/track. */
     bool id3v1CommentEditable_ = true;
-    /** A raw ID3v2 write must skip TagLib's destructive Duplicate pass. */
-    bool rawFramesWritten_ = false;
+    /**
+     * ID3V1-mapped frame IDs currently holding a raw-written value on this
+     * handle (Embind's rawMappedFrameIds twin). Non-empty => save() must skip
+     * MPEG::File's destructive Duplicate pass. An ID enters on a non-empty raw
+     * write and leaves on a raw removal, so an unrelated raw write or a
+     * removed frame no longer disables the normal ID3v1/ID3v2 sync.
+     */
+    std::set<std::string> rawMappedFrameIds_;
     std::string path_;
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
     std::unique_ptr<TagLib::FileRef> ref_;

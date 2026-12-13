@@ -62,16 +62,16 @@ constexpr ScalarEntry kScalars[] = {
 
 std::string toUtf8(const TagLib::String& s) { return s.to8Bit(true); }
 
-constexpr size_t kId3v1CommentOffset = taglib_wasm::kId3v1CommentOffset;
 constexpr size_t kId3v1CommentSize = taglib_wasm::kId3v1CommentSize;
-constexpr size_t kId3v1BlockSize = taglib_wasm::kId3v1BlockSize;
 
 bool writePathBytes(const char* path, const std::vector<char>& bytes) {
+    // A zero-byte write is never success: the destination would be truncated.
+    if (bytes.empty()) return false;
     std::FILE* file = std::fopen(path, "wb");
     if (file == nullptr) return false;
-    const size_t wrote =
-        bytes.empty() ? 0 : std::fwrite(bytes.data(), 1, bytes.size(), file);
-    return std::fclose(file) == 0 && wrote == bytes.size();
+    const size_t wrote = std::fwrite(bytes.data(), 1, bytes.size(), file);
+    const bool flushed = std::fflush(file) == 0;
+    return std::fclose(file) == 0 && flushed && wrote == bytes.size();
 }
 
 /** Read the whole file into memory; empty vector on failure. */
@@ -155,6 +155,15 @@ LiveFile::~LiveFile() = default;
 bool LiveFile::isValid() const {
     return ref_ != nullptr && !ref_->isNull() && ref_->file() != nullptr &&
            ref_->file()->isValid();
+}
+
+void LiveFile::invalidate() {
+    ref_.reset();
+    stream_.reset();
+    rawMappedFrameIds_.clear();
+    id3v1CommentEditable_ = true;
+    id3v2Comment_.clear();
+    id3v2Track_ = 0;
 }
 
 bool LiveFile::adopt(TagLib::File* file) {
@@ -384,10 +393,13 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
 
 tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
-    bool rawFramesWritten = false;
-    const tl_error_code rc = taglib_wasm::apply_live_write_map(
-        ref_->file(), msgpack, &rawFramesWritten);
-    if (rawFramesWritten) rawFramesWritten_ = true;
+    std::set<std::string> written;
+    std::set<std::string> removed;
+    const tl_error_code rc =
+        taglib_wasm::apply_live_write_map(ref_->file(), msgpack, &written,
+                                          &removed);
+    for (const auto& id : removed) rawMappedFrameIds_.erase(id);
+    for (const auto& id : written) rawMappedFrameIds_.insert(id);
     noteTagMutation();
     return rc;
 }
@@ -449,15 +461,26 @@ bool LiveFile::save(const SaveOptions& options) {
     // byte-preserving on its own; they are the same rules the snapshot model
     // carried, not additions the live model makes unnecessary.
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(ref_->file());
+    // Never capture for an explicit removal: no TAG block may survive to
+    // restore into, and writing the captured bytes would land in audio.
+    const bool removingId3v1 = options.explicitAny() && options.id3v1Mode == 2;
     std::optional<std::array<char, kId3v1CommentSize>> comment30;
-    if (mpeg != nullptr && id3v1CommentEditable_) {
+    if (mpeg != nullptr && id3v1CommentEditable_ && !removingId3v1) {
+        bool captured = true;
         if (fromPath_) {
-            const std::vector<char> before = readPathBytes(path_.c_str());
-            comment30 = taglib_wasm::capture_id3v1_comment(
-                std::span<const char>(before.data(), before.size()));
+            captured = taglib_wasm::capture_id3v1_comment_path(path_.c_str(),
+                                                               comment30);
         } else if (stream_ != nullptr) {
             comment30 = taglib_wasm::capture_id3v1_comment(
                 std::span<const char>(stream_->bufData(), stream_->bufSize()));
+        }
+        if (!captured) {
+            // An unreadable footer is never a reason to save blind: the
+            // v1.0 comment would be silently truncated by the render, and a
+            // failed read must never become write input. Nothing has been
+            // written yet, so the parsed object is still current: keep it and
+            // let a retry work once the footer is readable.
+            return false;
         }
     }
 
@@ -486,7 +509,7 @@ bool LiveFile::save(const SaveOptions& options) {
             break;
         case 0:
         default:  // write: sync ID3v1 from ID3v2
-            if (rawFramesWritten_) {
+            if (!rawMappedFrameIds_.empty()) {
                 saved = mpeg->save(TagLib::MPEG::File::AllTags,
                                    TagLib::File::StripOthers, version,
                                    TagLib::File::DoNotDuplicate);
@@ -509,8 +532,9 @@ bool LiveFile::save(const SaveOptions& options) {
         //    the typed getters, so ANY sync would clobber it;
         //  - taglib-9m0w: a hidden numeric value is deleted by the pass, so run
         //    the sync losslessly instead.
-        if (rawFramesWritten_ || taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-            if (!rawFramesWritten_)
+        if (!rawMappedFrameIds_.empty() ||
+            taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+            if (rawMappedFrameIds_.empty())
                 taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
             saved = mpeg->save(TagLib::MPEG::File::AllTags,
                                TagLib::File::StripOthers, TagLib::ID3v2::v4,
@@ -520,7 +544,12 @@ bool LiveFile::save(const SaveOptions& options) {
         }
     }
     asfGuard.reset();
-    if (!saved) return false;
+    if (!saved) {
+        // TagLib may have written part of the file before failing; the parsed
+        // object is not provably current, so it must never be reused.
+        invalidate();
+        return false;
+    }
 
     // TagLib's writes are stdio-buffered: the bytes reach the disk when the
     // file object closes. Close it before anything reads the path back, or
@@ -533,15 +562,19 @@ bool LiveFile::save(const SaveOptions& options) {
 
     if (comment30.has_value()) {
         if (fromPath_) {
-            std::vector<char> after = readPathBytes(path_.c_str());
-            taglib_wasm::patch_id3v1_comment(after, *comment30);
-            if (!writePathBytes(path_.c_str(), after)) return false;
-        } else if (stream_ != nullptr && stream_->bufSize() >= kId3v1BlockSize) {
-            const size_t offset = stream_->bufSize() - kId3v1BlockSize +
-                                  kId3v1CommentOffset;
-            stream_->insert(
-                TagLib::ByteVector(comment30->data(), kId3v1CommentSize),
-                static_cast<TagLib::offset_t>(offset), kId3v1CommentSize);
+            // Bounded in-place patch through a checked read/write stream; a
+            // failed read never becomes write input and the file is never
+            // re-opened for truncation.
+            if (!taglib_wasm::restore_id3v1_comment_path(path_.c_str(),
+                                                        *comment30)) {
+                invalidate();
+                return false;
+            }
+        } else if (stream_ != nullptr) {
+            // Checked shared primitive: the TAG block must still be there.
+            taglib_wasm::restore_id3v1_comment(
+                std::span<char>(stream_->mutableBufData(), stream_->bufSize()),
+                *comment30);
         }
     }
 
@@ -550,8 +583,12 @@ bool LiveFile::save(const SaveOptions& options) {
     // after every save also gives the handle the state a reopen would: TagLib
     // may normalize a written value, and path mode must see the disk.
     const bool reparsed = fromPath_ ? reparsePath() : reparseBuffer();
-    if (!reparsed) return false;
-    rawFramesWritten_ = false;
+    if (!reparsed) {
+        // A save whose replacement handle cannot be built is not a success.
+        invalidate();
+        return false;
+    }
+    rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     resetId3Tracking();
     return true;
@@ -566,6 +603,7 @@ bool LiveFile::saveAs(const char* path, const SaveOptions& options) {
 }
 
 std::vector<char> LiveFile::buffer() const {
+    if (!isValid()) return {};
     if (fromPath_) return readPathBytes(path_.c_str());
     if (stream_ == nullptr) return {};
     return std::vector<char>(stream_->bufData(),

@@ -44,9 +44,21 @@ taglib_live::LiveFile* liveHandle(int handle) {
     return g_liveHandles[static_cast<size_t>(handle) - 1].get();
 }
 
+/** Action verbs: 0 is success, the negative tl_error_code is the failure. */
 int fail(tl_error_code code, const char* message) {
     tl_set_error(code, message);
     return static_cast<int>(code);
+}
+
+/**
+ * Opens return a handle ID, so their one failure convention is 0: a negative
+ * error code would be a positive-looking slot to a caller that only rejects 0,
+ * and the original (path/buffer) error would be overwritten by a later
+ * `bad handle`. The error code itself is still published for the caller.
+ */
+int failOpen(tl_error_code code, const std::string& message) {
+    tl_set_error(code, message.c_str());
+    return 0;
 }
 
 taglib_live::SaveOptions saveOptions(int version, int id3v1Mode,
@@ -88,26 +100,31 @@ extern "C" {
 
 int tl_live_open_buffer(const uint8_t* buf, size_t len) {
     if (buf == nullptr || len == 0)
-        return fail(TL_ERROR_INVALID_INPUT, "live open: empty buffer");
+        return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty buffer");
     try {
         auto file = taglib_live::LiveFile::openBuffer(
             std::span<const char>(reinterpret_cast<const char*>(buf), len));
         if (file == nullptr)
-            return fail(TL_ERROR_PARSE_FAILED, "live open: unsupported audio");
+            return failOpen(TL_ERROR_PARSE_FAILED,
+                            "live open: unsupported audio");
         return storeHandle(std::move(file));
     } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live open: parse threw");
+        return failOpen(TL_ERROR_PARSE_FAILED, "live open: parse threw");
     }
 }
 
 int tl_live_open_path(const char* path) {
+    if (path == nullptr || path[0] == '\0')
+        return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty path");
     try {
         auto file = taglib_live::LiveFile::openPath(path);
         if (file == nullptr)
-            return fail(TL_ERROR_IO_READ, "live open: cannot read path");
+            return failOpen(TL_ERROR_IO_READ,
+                            std::string("live open: cannot read path: ") + path);
         return storeHandle(std::move(file));
     } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live open: parse threw");
+        return failOpen(TL_ERROR_PARSE_FAILED,
+                        std::string("live open: parse threw for ") + path);
     }
 }
 
@@ -189,8 +206,17 @@ uint8_t* tl_live_get_state(int handle, size_t* outSize) {
         return nullptr;
     }
     uint8_t* out = nullptr;
-    if (file->encodeState(&out, outSize) != TL_SUCCESS)
+    const tl_error_code rc = file->encodeState(&out, outSize);
+    if (rc != TL_SUCCESS) {
+        // A failed encoding must publish its own error code: otherwise a stale
+        // earlier failure decides the caller's exception.
+        tl_set_error(rc, "live state: encode failed");
         return nullptr;
+    }
+    if (out == nullptr) {
+        tl_set_error(TL_ERROR_SERIALIZE_FAILED, "live state: empty encoding");
+        return nullptr;
+    }
     return out;
 }
 

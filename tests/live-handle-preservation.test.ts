@@ -17,6 +17,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
+import { InvalidFormatError } from "../src/errors.ts";
+import { supportsExnref } from "../src/runtime/detector.ts";
+import { expectRejects } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const enc = new TextEncoder();
@@ -132,6 +135,46 @@ function id3v1Field(
   const raw = block.subarray(offset, offset + width);
   const nul = raw.indexOf(0);
   return decLatin1.decode(nul === -1 ? raw : raw.subarray(0, nul));
+}
+
+/** The audio bytes alone: no leading ID3v2 tag and no trailing ID3v1 block. */
+function audioOnly(bytes: Uint8Array): Uint8Array {
+  let out = bytes;
+  if (out.length >= 10 && decLatin1.decode(out.subarray(0, 3)) === "ID3") {
+    const size = (out[6] << 21) | (out[7] << 14) | (out[8] << 7) | out[9];
+    out = out.subarray(10 + size);
+  }
+  if (id3v1AtEnd(out) !== undefined) out = out.subarray(0, out.length - 128);
+  return out;
+}
+
+/** The offset of an atom's 4-byte type within MP4 bytes, or -1. */
+function findAtomType(bytes: Uint8Array, type: string): number {
+  const needle = enc.encode(type);
+  for (let i = 4; i + 8 <= bytes.length; i++) {
+    if (needle.every((byte, j) => bytes[i + j] === byte)) return i;
+  }
+  return -1;
+}
+
+/**
+ * Zero `mvhd`'s movie duration. The file still parses, but MP4's QuickTime
+ * chapter writer refuses ("Could not determine file duration") AFTER the tag
+ * data has already been written — the failed-save state a stale handle must
+ * never be reused in.
+ */
+function zeroMovieDuration(bytes: Uint8Array): Uint8Array {
+  const out = bytes.slice();
+  const at = findAtomType(out, "mvhd");
+  if (at < 0) throw new Error("fixture has no mvhd atom");
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  if (out[at + 4] === 1) {
+    view.setUint32(at + 28, 0);
+    view.setUint32(at + 32, 0);
+  } else {
+    view.setUint32(at + 20, 0);
+  }
+  return out;
 }
 
 // --- fixtures ---------------------------------------------------------------
@@ -419,6 +462,56 @@ for (const backend of BACKENDS) {
       ).toBe(true);
     });
 
+    // An explicit removal strips the trailing TAG block, so the v1.0 comment
+    // capture that protects a title edit must not be written back into the
+    // audio where the block used to be.
+    it("MPEG: an explicit ID3v1 removal leaves the audio byte-identical", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle")],
+        id3v1: { comment30: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123", genre: 17 },
+      });
+      const audio = audioOnly(seed);
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle("NewTitle");
+        expect(file.save({ id3v1: "remove" })).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(id3v1AtEnd(saved), "the ID3v1 block is removed").toBeUndefined();
+      expect(
+        audioOnly(saved),
+        "no captured comment bytes may land in the audio",
+      ).toStrictEqual(audio);
+    });
+
+    it("MP4: a failed save settles the handle instead of exposing mutated bytes", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = zeroMovieDuration(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      const file = await taglibs[backend].open(seed);
+      try {
+        file.tag().setTitle("Edited");
+        file.setChapters([{ startTimeMs: 0, title: "Chapter" }]);
+        expect(
+          file.save(),
+          "the QuickTime chapter write fails on a zero-duration movie",
+        ).toStrictEqual(false);
+        // The failed save already wrote tag data into the stream. That
+        // half-written, stale-ilst state must never be served or reused.
+        expect(
+          () => file.getFileBuffer(),
+          "no bytes from a failed save",
+        ).toThrow();
+      } finally {
+        file.dispose();
+      }
+    });
+
     // The v1.0 comment restore must stand down when the caller changes the
     // comment (v1.1's 28+NUL+track layout is the correct output then). Pinned
     // separately from the title-edit case: a restore that always fires would
@@ -448,3 +541,19 @@ for (const backend of BACKENDS) {
     });
   });
 }
+
+describe.skipIf(!supportsExnref())("live handle open errors [wasi]", () => {
+  it("keeps the native open failure instead of overwriting it with a bad handle", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+    const garbage = new Uint8Array(2048);
+    for (let i = 0; i < garbage.length; i++) garbage[i] = (i * 17 + 123) % 256;
+    const error = await expectRejects(
+      async () => await taglib.open(garbage),
+      InvalidFormatError,
+    );
+    // The open's own error reaches the caller, with the input context the open
+    // call attached — not a later `bad handle` from state encoding.
+    expect(error.message).toContain(`Buffer size: ${garbage.length} bytes`);
+    expect(error.message).not.toContain("live handle");
+  });
+});

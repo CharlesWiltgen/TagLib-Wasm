@@ -111,6 +111,8 @@ public:
     }
 
     const char* bufData() const { return buf_.data(); }
+    /** Mutable view for a verified in-place patch of the saved bytes. */
+    char* mutableBufData() { return buf_.data(); }
     size_t bufSize() const { return buf_.size(); }
 
 private:

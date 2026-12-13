@@ -832,14 +832,16 @@ public:
     // Re-parsing the written bytes gives the same state a fresh open gets — the
     // per-save snapshot model the WASI backend follows. Other formats save
     // cleanly more than once (measured over every fixture) and have no raw
-    // APIC path, so they are not reparsed.
-    void reloadAfterSave() {
-        if (!fileRef || !fileRef->file() || !stream) return;
+    // APIC path, so they are not reparsed. Returns false when the replacement
+    // handle cannot be built: the save must then fail rather than report
+    // success over a stale object.
+    bool reloadAfterSave() {
+        if (!fileRef || !fileRef->file() || !stream) return false;
         const bool isMp4 =
             dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
         if (!isMp4 &&
             dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) == nullptr) {
-            return;
+            return true;
         }
         // Parse a fresh stream over exactly the bytes just saved. The direct
         // constructor (not FileRef) is the path that parses: FileRef's content
@@ -856,15 +858,31 @@ public:
                         new TagLib::MP4::File(fresh.get()))
                   : static_cast<TagLib::File*>(
                         new TagLib::MPEG::File(fresh.get())));
-        if (!reparsed->isValid() || !reparsed->tag()) return;
+        if (!reparsed->isValid() || !reparsed->tag()) return false;
         auto rebuilt = std::make_unique<TagLib::FileRef>(reparsed.release());
-        if (rebuilt->isNull()) return;
+        if (rebuilt->isNull()) return false;
         // Replace the file first (the old stream is still alive for its
         // destructor), then the stream it referenced.
         fileRef = std::move(rebuilt);
         stream = std::move(fresh);
         taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
         resetId3Tracking();
+        return true;
+    }
+
+    /**
+     * Settlement for a failed save. TagLib may have written part of the file
+     * before returning false — MP4 stores tag data before chapters, so a
+     * failed chapter write leaves a mutated file behind a stale ilst tree.
+     * The parsed object is therefore never provably current: drop it and the
+     * stream, making every later verb fail instead of replaying stale state.
+     */
+    void invalidate() {
+        fileRef.reset();
+        stream.reset();
+        rawMappedFrameIds.clear();
+        id3v2Comment_.clear();
+        id3v2Track_ = 0;
     }
 
     bool save() { return save_with_id3_options(4, 0, false); }
@@ -879,8 +897,11 @@ public:
         // touches the tag, so capture it first and patch it back afterwards.
         // Only when the comment and track are unchanged since the last save:
         // changing either legitimately produces the v1.1 layout.
+        // Never capture for an explicit removal: no TAG block may survive to
+        // restore into, and writing the captured bytes would land in audio.
+        const bool removingId3v1 = explicitOptions && id3v1Mode == 2;
         std::optional<std::array<char, taglib_wasm::kId3v1CommentSize>> comment30;
-        if (stream != nullptr &&
+        if (stream != nullptr && !removingId3v1 &&
             dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) != nullptr) {
             const taglib_wasm::Id3CommentTrack pair =
                 taglib_wasm::read_id3v2_comment_track(fileRef->file());
@@ -963,18 +984,22 @@ public:
                             : fileRef->save();
             }
         }
-        if (saved && comment30.has_value() && stream != nullptr &&
-            stream->bufSize() >= taglib_wasm::kId3v1BlockSize) {
-            const size_t offset = stream->bufSize() -
-                                  taglib_wasm::kId3v1BlockSize +
-                                  taglib_wasm::kId3v1CommentOffset;
-            stream->insert(TagLib::ByteVector(comment30->data(),
-                                              taglib_wasm::kId3v1CommentSize),
-                           static_cast<TagLib::offset_t>(offset),
-                           taglib_wasm::kId3v1CommentSize);
+        if (saved && comment30.has_value() && stream != nullptr) {
+            // Checked shared primitive: the saved file must still end with a
+            // TAG block, or the captured comment bytes would overwrite audio.
+            taglib_wasm::restore_id3v1_comment(
+                std::span<char>(stream->mutableBufData(), stream->bufSize()),
+                *comment30);
         }
-        if (saved) reloadAfterSave();
-        return saved;
+        if (!saved) {
+            invalidate();
+            return false;
+        }
+        if (!reloadAfterSave()) {
+            invalidate();
+            return false;
+        }
+        return true;
     }
     
     TagWrapper getTag() {
