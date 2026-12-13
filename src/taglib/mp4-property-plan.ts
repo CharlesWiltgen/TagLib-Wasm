@@ -162,5 +162,19 @@ export function planPropertyWrite(
     values: valuesByField(spec.entries),
   });
   for (const edit of effects.edits.values()) log = withAtomEdit(log, edit);
+  // A pending exact-atom REMOVAL survives a property write that does not
+  // re-assert that exact atom. The live handle applied the removal eagerly, so
+  // only the log carries it into a reconstruction; dropping it there kept the
+  // file's original atom and duplicated its property twin (remove "Mood" then
+  // write mood -> MOOD plus a stale Mood).
+  for (const [atom, edit] of atomEdits) {
+    if (
+      edit.values.length === 0 &&
+      !log.has(atom) &&
+      !effects.edits.has(atom)
+    ) {
+      log = withAtomEdit(log, edit);
+    }
+  }
   return { log, folded, cleared, effects };
 }

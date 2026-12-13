@@ -779,10 +779,11 @@ it("[emscripten] staged raw frames survive a partial-load save-as reconstruct (C
   }
 });
 
-// Read freshness for a modeled ID: the rev-3 single staging model (design
-// §B3 step 1: collect, never eagerly apply, on BOTH adapters) supersedes the
-// old backend divergence. Raw frame reads show the persisted frame until the
-// save; the staged overlay applies to typed properties, not raw frames.
+// Read freshness for a modeled ID: both adapters now collect a typed write
+// until the save (§B3 step 1), so a raw frame read shows the persisted frame.
+// That raw-read freshness is an implementation consequence of collection, not
+// a separately promised design behavior; the staged overlay applies to typed
+// properties, not raw frames.
 // Decode a TIT2 body's text portion (skip the 1-byte text-encoding marker).
 // The fixture's persisted title and the pending edit below are both plain
 // ASCII, so a Latin1/UTF-8 decode is unambiguous either way.

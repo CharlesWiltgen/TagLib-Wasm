@@ -57,7 +57,6 @@ import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
 import * as mp4 from "./mp4-items.ts";
 import * as fields from "./structured-fields.ts";
-import * as wasmIo from "./wasm-io.ts";
 
 export class WasiFileHandle implements FileHandle {
   private readonly state: HandleState;
@@ -78,11 +77,11 @@ export class WasiFileHandle implements FileHandle {
   }
 
   private pairKind(): PairValidationKind {
-    if (this.isMp4) return "mp4";
-    const source = this.state.filePath ?? this.state.fileData;
-    return source === null || source === undefined
-      ? "separate"
-      : wasmIo.pairValidationKind(this.state.wasi, source);
+    // The capability is the LOADED owner's class, emitted by the read
+    // snapshot (plan §C); a byte-based detector misclassifies e.g. a FLAC
+    // behind an ID3v2 tag larger than a fixed header window.
+    const kind = this.state.tagData?._pairValidation;
+    return kind === "mp4" || kind === "folding" ? kind : "separate";
   }
 
   /** Stage one operation's pair components; MP4 resolves its atom last. */
@@ -152,6 +151,15 @@ export class WasiFileHandle implements FileHandle {
 
   loadFromPath(path: string): boolean {
     this.checkNotDestroyed();
+    loadPath(this.state, path);
+    return true;
+  }
+
+  /** Reload from the committed WASI path after an external in-place commit. */
+  reloadFromCommitted(): boolean {
+    this.checkNotDestroyed();
+    const path = this.state.filePath;
+    if (path === null) return false;
     loadPath(this.state, path);
     return true;
   }
@@ -347,6 +355,12 @@ export class WasiFileHandle implements FileHandle {
   getMP4FreeformItems(): RawMP4FreeformItem[] {
     this.checkNotDestroyed();
     return mp4.getFreeformItems(this.state);
+  }
+
+  getMp4ItemNames(): string[] | undefined {
+    this.checkNotDestroyed();
+    const names = this.state.tagData?._mp4ItemNames;
+    return Array.isArray(names) ? names.map((name) => String(name)) : undefined;
   }
 
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {

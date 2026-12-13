@@ -177,15 +177,15 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     }
     const buffer = this.handle.getBuffer();
     if (buffer.length > 0) return buffer;
+    // A preserved pre-attempt baseline (an in-place I/O failure), the WASI
+    // path-mode source, or a committed destination. A path that may have been
+    // partially overwritten is never preferred over preserved bytes.
+    if (this.committedSource !== undefined) return this.committedSource;
     if (this.sourcePath !== undefined) return this.sourcePath;
-    const source = this.committedSource ?? this.originalSource;
-    if (source === undefined) {
-      throw new FileOperationError(
-        "save",
-        "No source data available to reconstruct the destination from",
-      );
-    }
-    return source;
+    throw new FileOperationError(
+      "save",
+      "No source data available to reconstruct the destination from",
+    );
   }
 
   async saveToFile(path?: string, options?: SaveOptions): Promise<void> {
@@ -202,42 +202,82 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // save settles only AFTER the destination write commits (plan §B3.7-8).
     const inPlace = await this.isSameSource(targetPath);
     const source = this.reconstructionSource();
-    const saved = await saveViaFreshHandle(
-      this.module,
-      this.handle,
-      source,
-      targetPath,
-      !this.isPartiallyLoaded,
-      options,
-    );
+    // An in-place write may fail after the destination was truncated. The
+    // exact pre-attempt bytes are the independently recoverable baseline a
+    // damaged path is not (§B3.7, review Critical C4).
+    let baseline: Uint8Array | undefined;
+    let saved: Uint8Array;
+    try {
+      saved = await saveViaFreshHandle(
+        this.module,
+        this.handle,
+        source,
+        targetPath,
+        !this.isPartiallyLoaded,
+        options,
+        inPlace ? (bytes) => (baseline = bytes) : undefined,
+      );
+    } catch (error) {
+      if (baseline !== undefined) this.committedSource = baseline;
+      throw error;
+    }
     this.cachedAudioProperties = null;
     // taglib-a6c: a pre-save snapshot must not survive any save path.
     this.pathModeBuffer = null;
 
-    if (inPlace) {
-      if (this.isPartiallyLoaded) {
-        // A partial handle stays partial but its pending channels settle, and
-        // its next rebuild starts from the source just committed.
-        this.handle.settlePendingState?.();
-        this.committedSource = typeof source === "string" ? source : saved;
-      } else if (
-        this.module.isWasi &&
-        this.sourcePath !== undefined &&
-        this.handle.getBuffer().length === 0
-      ) {
-        // WASI path mode: adopt the committed file and stay path mode.
-        this.handle.loadFromPath?.(this.sourcePath);
-        this.committedSource = this.sourcePath;
-      } else {
-        // Adopting the saved bytes clears every pending record and advances
-        // the working baseline past an older path (never reload it).
-        this.handle.loadFromBuffer(saved);
-        this.committedSource = saved;
-      }
-    } else if (this.sourcePath === undefined) {
-      // Different-destination save-as of a pathless buffer: intent stays
-      // pending, but the latest saved buffer is the committed source baseline.
-      this.committedSource = saved;
+    if (!inPlace) return;
+
+    if (this.isPartiallyLoaded) {
+      // A partial handle stays partial but its pending channels settle, and
+      // its next rebuild starts from the source just committed.
+      this.handle.settlePendingState?.();
+      this.committedSource = typeof source === "string" ? source : saved;
+      return;
+    }
+    if (
+      this.module.isWasi &&
+      this.sourcePath !== undefined &&
+      this.handle.getBuffer().length === 0
+    ) {
+      // WASI path mode: stay path mode and reload the WASI-spelled path the
+      // handle was opened with (the host spelling is a different namespace).
+      // The commit already happened, so a reload failure reports without
+      // replaying the settled edits.
+      this.committedSource = this.sourcePath;
+      this.reloadCommittedSource(targetPath);
+      return;
+    }
+    // Adopting the saved bytes clears every pending record and advances the
+    // working baseline past an older path (never reload it).
+    this.committedSource = saved;
+    if (!this.handle.loadFromBuffer(saved)) {
+      throw new FileOperationError(
+        "save",
+        "The file was saved, but reloading the committed bytes failed: the committed edits are not replayed. Reopen the file to continue",
+        targetPath,
+      );
+    }
+  }
+
+  /** Reload the handle from the file an in-place save just committed. */
+  private reloadCommittedSource(targetPath: string): void {
+    let ok = false;
+    try {
+      ok = this.handle.reloadFromCommitted?.() ?? false;
+    } catch (error) {
+      throw new FileOperationError(
+        "save",
+        `The file was saved, but reloading it failed: ${errorMessage(error)}. The committed edits are not replayed; reopen the file to continue`,
+        targetPath,
+        { cause: error },
+      );
+    }
+    if (!ok) {
+      throw new FileOperationError(
+        "save",
+        "The file was saved, but the handle could not reload it: the committed edits are not replayed. Reopen the file to continue",
+        targetPath,
+      );
     }
   }
 }

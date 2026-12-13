@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { join, resolve } from "node:path";
 import {
+  assertWriteProtocol,
   loadWasiHost,
+  REQUIRED_WRITE_PROTOCOL,
   WasiHostLoadError,
 } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
@@ -1200,6 +1202,23 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
 // Independent of the real binary: the check runs on whatever module is loaded.
 describe("WASI write protocol capability", () => {
+  // Review Important: the loader gate must match the native protocol. A
+  // protocol-2 binary lacks the exports a protocol-3 adapter calls, so it must
+  // be refused at load, not at the first ordinary non-MP4 property write.
+  it("requires the current native write protocol", () => {
+    expect(REQUIRED_WRITE_PROTOCOL).toStrictEqual(3);
+    expect(() =>
+      assertWriteProtocol({
+        tl_write_protocol: () => 2,
+      }),
+    ).toThrow(WasiHostLoadError);
+    expect(() =>
+      assertWriteProtocol({
+        tl_write_protocol: () => 3,
+      }),
+    ).not.toThrow();
+  });
+
   it("fails fast on a binary without the delta write protocol", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "taglib-old-"));
     const oldPath = join(tempDir, "old.wasm");

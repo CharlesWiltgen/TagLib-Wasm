@@ -34,6 +34,41 @@ describe("WasiToTagLibAdapter", () => {
     expect(resolved).toStrictEqual(adapter);
   });
 
+  it("reloads from the WASI path the handle stored", () => {
+    const mock = createMockWasiModule();
+    // Bump allocator: the fixed-pointer stub would overwrite the path when
+    // the arena allocates the out-size word right after it.
+    let next = 2048;
+    mock.malloc = (size: number) => {
+      const ptr = next;
+      next += size + 16;
+      return ptr;
+    };
+    const paths: string[] = [];
+    mock.tl_read_tags = (
+      pathPtr: number,
+      _bufPtr: number,
+      _len: number,
+      outSizePtr: number,
+    ) => {
+      const heap = new Uint8Array(mock.memory.buffer);
+      const view = new DataView(mock.memory.buffer);
+      let end = pathPtr;
+      while (heap[end] !== 0) end++;
+      paths.push(new TextDecoder().decode(heap.slice(pathPtr, end)));
+      heap[4096] = 0x80; // empty msgpack map
+      view.setUint32(outSizePtr, 1, true);
+      return 4096;
+    };
+    const handle = new WasiToTagLibAdapter(mock).createFileHandle();
+    expect(handle.loadFromPath?.("/C/Music/song.mp3")).toStrictEqual(true);
+    // An in-place commit reloads the handle's own WASI-namespace spelling,
+    // never the host path (review Important: `C:\Music\song.mp3` has no
+    // meaning in the guest namespace).
+    expect(handle.reloadFromCommitted?.()).toStrictEqual(true);
+    expect(paths).toStrictEqual(["/C/Music/song.mp3", "/C/Music/song.mp3"]);
+  });
+
   it("should delegate malloc to WASI module", () => {
     const calls: number[] = [];
     const mock = createMockWasiModule();
@@ -742,9 +777,6 @@ function createMockWasiModule(): WasiModule {
     tl_version: () => "2.1.0",
     tl_read_tags: () => 0,
     tl_write_tags: () => 0,
-    // The handle validates the whole pair candidate against the native
-    // owner's capability before staging (plan §A4); the unit stub is an MP3.
-    tl_pair_validation_kind: () => 2,
     tl_get_last_error_code: () => 0,
   } as unknown as WasiModule;
 }

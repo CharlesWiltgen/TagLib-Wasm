@@ -30,6 +30,8 @@ interface MockWasi {
   failWrites(count: number): void;
   /** Fail reads once the (n+1)-th read is requested. */
   failReadsAfterFirstWrite(): void;
+  /** Fail the next N reads (then succeed). */
+  failNextReads(count: number): void;
 }
 
 const MP3_HEADER = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0]);
@@ -53,6 +55,7 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
   const writes: Outgoing[] = [];
   let failingWrites = 0;
   let failNextReads = 0;
+  let failReads = 0;
   let sawWrite = false;
 
   const wasi = {
@@ -68,6 +71,10 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
       _len: number,
       outSizePtr: number,
     ) => {
+      if (failReads > 0) {
+        failReads--;
+        return 0;
+      }
       if (sawWrite && failNextReads > 0) {
         failNextReads--;
         return 0;
@@ -104,7 +111,6 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
     tl_get_last_error_code: () => 0,
     tl_clear_error: () => {},
     tl_detect_format: () => 0,
-    tl_pair_validation_kind: () => 2,
     hostPathFor: () => undefined,
   } as unknown as WasiModule;
 
@@ -116,6 +122,9 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
     },
     failReadsAfterFirstWrite: () => {
       failNextReads = 1;
+    },
+    failNextReads: (count) => {
+      failReads = count;
     },
   };
 }
@@ -243,6 +252,26 @@ describe("the pending delta lifecycle", () => {
 
     expect(handle.save()).toStrictEqual(true);
     expect("_delta" in mock.writes[0]).toStrictEqual(false);
+  });
+
+  // Review Critical: the EXTERNAL commit path (save-to-file in place) adopts
+  // the destination with loadFromBuffer/loadFromPath. A decode failure after
+  // the destination committed must settle the pending state, not leave it
+  // replayable.
+  it("settles the pending delta when an external load fails to decode", () => {
+    const mock = mockWasi(snapshotOf({ title: "Read Title" }));
+    const handle = handleOf(mock);
+    handle.setProperty("title", "Committed");
+
+    mock.failNextReads(1);
+    expect(() => handle.loadFromBuffer(MP3_HEADER.slice())).toThrow();
+
+    expect(handle.save()).toStrictEqual(true);
+    expect(mock.writes).toHaveLength(1);
+    expect(
+      "_delta" in mock.writes[0],
+      "the committed edit is not replayed",
+    ).toStrictEqual(false);
   });
 
   it("is committed, not replayed, when the post-write reload fails", () => {

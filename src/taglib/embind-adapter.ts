@@ -75,7 +75,8 @@ import type {
   ContainerFormat,
   MpegAudioProperties,
 } from "../types.ts";
-import { MetadataError } from "../errors.ts";
+import { FileOperationError, MetadataError } from "../errors.ts";
+import { copyEditedState } from "./save-copy.ts";
 
 /** An atom edit C++ could not represent as a string item; never silent. */
 function assertAtomEdit(edited: boolean, key: string): void {
@@ -137,6 +138,10 @@ export interface EmbindFileHandle {
   loadFromBuffer(data: Uint8Array): boolean;
   /** Native pending-state reset after an external commit. */
   clearPendingWriteState?(): void;
+  /** The current file bytes (the pre-attempt baseline for a save). */
+  getBuffer(): Uint8Array;
+  /** Release the native handle. */
+  destroy(): void;
   getFormat(): string;
   /** Intrinsic pair-validation capability: 0 separate, 1 MP4, 2 folding. */
   getPairValidationKind(): number;
@@ -202,8 +207,30 @@ const CHANNEL_SETTERS: Readonly<Record<string, string>> = {
 };
 const TRACKED_CHANNELS = new Set(Object.values(CHANNEL_SETTERS));
 
+/** @internal Options of {@link wrapEmbindHandle}. */
+export interface EmbindWrapOptions {
+  /**
+   * A factory for a fresh native handle. When present, `save()` commits the
+   * collected delta on a working copy derived from the pre-attempt baseline
+   * and adopts the result only after it commits (plan §B3.4). Omitted for the
+   * reconstruction targets, which are themselves working copies and commit in
+   * place.
+   */
+  readonly createRaw?: () => EmbindFileHandle;
+}
+
+/** @internal The wrapper's in-place commit, used by its own working copy. */
+export interface WrappedEmbindHandle extends WasmFileHandle {
+  /** Commit the collected state on this handle (no further copy). */
+  commitInPlace(options?: SaveOptions): boolean;
+}
+
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
-export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
+export function wrapEmbindHandle(
+  raw: EmbindFileHandle,
+  options: EmbindWrapOptions = {},
+): WrappedEmbindHandle {
+  const createRaw = options.createRaw;
   // taglib-b67 (C2): Embind applies raw frame writes immediately (no staging
   // buffer of its own), so getStagedId3v2Frames was undefined here — the
   // shared "id3v2Frames" extra-state-registry entry (which copies staged
@@ -226,6 +253,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // this state is only the reconstruct's record (the fresh target replays it),
   // and a successful save settles it exactly as the WASI handle does.
   let atomEdits: AtomEditLog = new Map();
+  /** Exact freeform atom names the live writes applied (write-time directive). */
+  const mp4ItemNames = new Set<string>();
   const writtenFields = new Map<string, readonly string[] | null>();
   let pairIntent: PairIntentState = createPairIntentState();
   const mp4Baseline: Mp4Baseline = createMp4Baseline();
@@ -242,6 +271,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
    */
   const clearStagedState = (): void => {
     atomEdits = new Map();
+    mp4ItemNames.clear();
     writtenFields.clear();
     diinIntent.clear();
     stagedId3Strip = undefined;
@@ -424,7 +454,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         ...(entries[MP4_ITEM_NAMES_KEY] ?? []),
         ...(plan.effects.names ?? []),
       ]);
-      if (names.size > 0) fields[MP4_ITEM_NAMES_KEY] = [...names];
+      if (names.size > 0) {
+        fields[MP4_ITEM_NAMES_KEY] = [...names];
+        for (const name of names) mp4ItemNames.add(name);
+      }
       raw.applyMP4PropertyFields(fields);
       for (const edit of plan.effects.edits.values()) {
         assertAtomEdit(
@@ -509,7 +542,69 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     applyNonMp4Write(update, "propertyMap");
   };
 
+  /**
+   * Commit the collected state on THIS handle. This is the working-copy
+   * commit, not the public save: the caller already derived this handle from a
+   * baseline, and no further copy is made.
+   */
+  const commitInPlace = (options?: SaveOptions): boolean => {
+    // One native commit for the whole collected operation (plan §B3): the
+    // non-pair delta and the pair intent are preflighted and applied together,
+    // so a native rejection leaves the handle and the destination untouched
+    // and the complete accepted operation staged for retry. MP4 already
+    // resolved its atom edits in TS.
+    if (!raw.isMP4()) {
+      const delta = buildNativeDelta();
+      const pairEntries = pairIntentHasContent(pairIntent)
+        ? pairIntentWire(pairIntent)
+        : [];
+      // DIIN's last representable value replays BEFORE the final written
+      // value (which may be excluded from DIIN), exactly as WASI's
+      // writtenState() orders it.
+      const preEntries = deferredDiinWrites(diinIntent, writtenFields).map(
+        ({ key, values }) => ({ key, values }),
+      );
+      if (
+        Object.keys(delta).length > 0 ||
+        pairEntries.length > 0 ||
+        preEntries.length > 0
+      ) {
+        const outcome = raw.setDelta(delta, pairEntries, preEntries);
+        if (!outcome.ok) {
+          throw new MetadataError(
+            "write",
+            `Cannot apply ${outcome.tag} property "${outcome.key}": ${outcome.code}`,
+            undefined,
+            { code: outcome.code },
+          );
+        }
+      }
+    }
+    // No options (or an empty object) keeps the historical save path.
+    let ok: boolean;
+    if (
+      options === undefined ||
+      (options.id3v2Version === undefined && options.id3v1 === undefined)
+    ) {
+      ok = raw.save();
+    } else if (raw.saveWithId3Options === undefined) {
+      ok = raw.save();
+    } else {
+      ok = raw.saveWithId3Options(
+        options.id3v2Version === 3 ? 3 : 4,
+        options.id3v1 === undefined
+          ? ID3V1_SAVE_MODES.write
+          : ID3V1_SAVE_MODES[options.id3v1],
+      );
+    }
+    // ADR-010 decision 9: a successful save settles the pending state; a
+    // failed one keeps it so a retry can replay the same edits.
+    if (ok) clearStagedState();
+    return ok;
+  };
+
   const overrides: Record<string, unknown> = {
+    commitInPlace,
     setProperties(update: Record<string, string[]>): void {
       if (raw.isMP4()) {
         applyMp4Write(update, "propertyMap");
@@ -602,59 +697,39 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;
     },
     save(options?: SaveOptions): boolean {
-      // One native commit for the whole collected operation (plan §B3): the
-      // non-pair delta and the pair intent are preflighted and applied
-      // together, so a native rejection leaves the handle and the destination
-      // untouched and the complete accepted operation staged for retry.
-      // MP4 already resolved its atom edits in TS.
-      if (!raw.isMP4()) {
-        const delta = buildNativeDelta();
-        const pairEntries = pairIntentHasContent(pairIntent)
-          ? pairIntentWire(pairIntent)
-          : [];
-        // DIIN's last representable value replays BEFORE the final written
-        // value (which may be excluded from DIIN), exactly as WASI's
-        // writtenState() orders it.
-        const preEntries = deferredDiinWrites(diinIntent, writtenFields).map(
-          ({ key, values }) => ({ key, values }),
-        );
-        if (
-          Object.keys(delta).length > 0 ||
-          pairEntries.length > 0 ||
-          preEntries.length > 0
-        ) {
-          const outcome = raw.setDelta(delta, pairEntries, preEntries);
-          if (!outcome.ok) {
-            throw new MetadataError(
-              "write",
-              `Cannot apply ${outcome.tag} property "${outcome.key}": ${outcome.code}`,
-              undefined,
-              { code: outcome.code },
-            );
-          }
+      // Never apply a delta to the editing handle's live file (§B3.4): derive
+      // a working copy from the pre-attempt bytes, replay the pending state on
+      // it, and adopt its output only after it commits. A native failure
+      // discards the working copy, so the handle, its bytes and its staged
+      // reads stay exactly as they were.
+      if (createRaw === undefined) return commitInPlace(options);
+      const baseline = raw.getBuffer();
+      if (baseline.length === 0) return commitInPlace(options);
+      const working = wrapEmbindHandle(createRaw());
+      try {
+        if (!working.loadFromBuffer(baseline)) {
+          throw new FileOperationError(
+            "save",
+            "Failed to load the pre-attempt file bytes for saving",
+          );
         }
+        copyEditedState(working, wrapped, true);
+        if (!working.commitInPlace(options)) return false;
+        const saved = working.getBuffer().slice();
+        // A post-commit adoption failure reports without replaying: the
+        // pending records settle first (review Critical C-d).
+        const adopted = raw.loadFromBuffer(saved);
+        clearStagedState();
+        if (!adopted) {
+          throw new FileOperationError(
+            "save",
+            "The file was saved, but reloading the committed bytes failed: the committed edits are not replayed. Reopen the file to continue",
+          );
+        }
+        return true;
+      } finally {
+        working.destroy();
       }
-      // No options (or an empty object) keeps the historical save path.
-      let ok: boolean;
-      if (
-        options === undefined ||
-        (options.id3v2Version === undefined && options.id3v1 === undefined)
-      ) {
-        ok = raw.save();
-      } else if (raw.saveWithId3Options === undefined) {
-        ok = raw.save();
-      } else {
-        ok = raw.saveWithId3Options(
-          options.id3v2Version === 3 ? 3 : 4,
-          options.id3v1 === undefined
-            ? ID3V1_SAVE_MODES.write
-            : ID3V1_SAVE_MODES[options.id3v1],
-        );
-      }
-      // ADR-010 decision 9: a successful save settles the pending state; a
-      // failed one keeps it so a retry can replay the same edits.
-      if (ok) clearStagedState();
-      return ok;
     },
     loadFromBuffer(data: Uint8Array): boolean {
       // Adopting committed bytes is a settlement: the native load resets its
@@ -884,6 +959,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     getMP4FreeformItems(): RawMP4FreeformItem[] {
       return raw.getMP4FreeformItems();
     },
+    getMp4ItemNames(): string[] | undefined {
+      return mp4ItemNames.size > 0 ? [...mp4ItemNames] : undefined;
+    },
     getMp4AtomEdits(): MP4AtomEditWire[] {
       return [...atomEdits.values()].map((edit): MP4AtomEditWire => [
         edit.key,
@@ -972,7 +1050,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   // The brand is asserted exactly here: this is the single boundary where a
   // raw Embind handle becomes a library-owned WasmFileHandle (taglib-0te).
-  return new Proxy(raw as unknown as FileHandle, {
+  const wrapped = new Proxy(raw as unknown as FileHandle, {
     get(target, prop, receiver) {
       const resolved: unknown =
         prop in overrides
@@ -995,5 +1073,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return result;
       };
     },
-  }) as unknown as WasmFileHandle;
+  }) as unknown as WrappedEmbindHandle;
+  return wrapped;
 }

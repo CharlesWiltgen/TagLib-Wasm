@@ -116,6 +116,12 @@ export interface EmscriptenModule {
 export interface FileHandle extends MP4AtomEditAccessors {
   loadFromBuffer(data: Uint8Array): boolean;
   loadFromPath?(path: string): boolean;
+  /**
+   * Reload the handle from the file an in-place save just committed, using
+   * the source path the handle was opened with (the WASI namespace spelling,
+   * not the host path). Returns false when the handle holds no path.
+   */
+  reloadFromCommitted?(): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
   getFormat(): string;
@@ -140,6 +146,8 @@ export interface FileHandle extends MP4AtomEditAccessors {
   /** @internal Test-only: TagLib's full atom -> property map as JSON. */
   getMP4AtomPropertyMap?(): string;
   getMP4FreeformItems?(): RawMP4FreeformItem[];
+  /** Exact freeform atom names a write created (a write-time directive). */
+  getMp4ItemNames?(): string[] | undefined;
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
   getTagData(): BasicTagData;
   setTagData(data: Partial<BasicTagData>): void;

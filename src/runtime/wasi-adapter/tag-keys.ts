@@ -60,6 +60,8 @@ export const INTERNAL_KEYS = new Set([
   "_mp4Freeform",
   // The ordered MP4 atom-edit log replayed by C++ as the last save mutation.
   "_mp4AtomEdits",
+  // The loaded owner's intrinsic pair-validation capability (plan §C).
+  "_pairValidation",
 ]);
 
 /**

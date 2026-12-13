@@ -160,7 +160,11 @@ function settleAfterSave(state: HandleState): void {
 /** Read + decode + normalize a buffer source into the snapshot. */
 export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   state.fileData = buffer;
+  // Settle BEFORE decoding: this is the external-commit adoption path, and a
+  // read/decode failure after the destination write must never leave the
+  // committed edits replayable (§B3.7, review Critical C-d).
   state.dirty.clear();
+  clearPendingWrites(state);
   loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, buffer));
 }
 
@@ -168,6 +172,7 @@ export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
 export function loadPath(state: HandleState, path: string): void {
   state.filePath = path;
   state.dirty.clear();
+  clearPendingWrites(state);
   loadSnapshot(state, wasmIo.readTagsFromWasmPath(state.wasi, path));
 }
 

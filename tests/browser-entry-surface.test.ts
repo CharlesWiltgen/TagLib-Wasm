@@ -240,17 +240,24 @@ function resolveRelative(from: string, specifier: string): string {
  * erased at compile time, so they carry no runtime edge and must not be walked;
  * dynamic `import("…")` always counts.
  */
-function runtimeSpecifiers(source: string): string[] {
+export function runtimeSpecifiers(source: string): string[] {
   const text = stripComments(source);
   const out: string[] = [];
-  for (const match of text.matchAll(
-    /(?:^|\n)[ \t]*(import|export)\b([\s\S]*?)from\s*["']([^"']+)["']/g,
-  )) {
+  const statement =
+    /(?:^|\n)[ \t]*(import|export)\b([\s\S]*?)from\s*["']([^"']+)["']/g;
+  let match: RegExpExecArray | null;
+  while ((match = statement.exec(text)) !== null) {
     const body = match[2];
     // An import/export clause never contains `;` or `=`; a span with one has
     // crossed into another statement (e.g. a string ending in the word
-    // `from`), which is not a module edge.
-    if (/[;=]/.test(body)) continue;
+    // `from`), which is not a module edge. The scan must resume at that
+    // boundary, not after the swallowed `from`: a legitimate import that
+    // follows `export const x = 1;` must still be walked.
+    const boundary = body.search(/[;=]/);
+    if (boundary !== -1) {
+      statement.lastIndex = match.index + match[0].indexOf(body) + boundary + 1;
+      continue;
+    }
     const braced = /\{[\s\S]*\}/.test(body);
     const items = braced
       ? body
@@ -327,6 +334,17 @@ async function runtimeGraph(entry: string): Promise<RuntimeGraph> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+// The graph walk must not lose an edge to the cross-statement filter: a
+// following import after `export const x = 1;` is a legitimate module edge.
+it("runtimeSpecifiers resumes after a cross-statement match", () => {
+  const source = [
+    "export const x = 1;",
+    'import { y } from "./node-only";',
+    'export { z } from "./other";',
+  ].join("\n");
+  expect(runtimeSpecifiers(source)).toStrictEqual(["./node-only", "./other"]);
+});
 
 it("browser barrel exports every browser-capable Node export, and nothing else", async () => {
   const node = Object.keys(nodeEntry).sort();

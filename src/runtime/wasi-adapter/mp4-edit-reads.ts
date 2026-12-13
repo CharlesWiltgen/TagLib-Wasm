@@ -56,7 +56,10 @@ function projectMp4PairBaseline<T extends Record<string, unknown>>(
   const next: Record<string, unknown> = { ...props };
   for (const family of PAIR_FAMILIES) {
     if (!pairFamilyTouched(state.pairIntent[family])) continue;
-    const key = PAIR_SPECS[family].numberWire;
+    // The WASI snapshot's property surface is camelCase ("trackNumber"); a
+    // wire-spelled key here deletes nothing and leaves the resolved edit's
+    // manufactured numerator visible (review Important).
+    const key = PAIR_SPECS[family].rawField;
     delete next[key];
     const baseline = state.mp4Baseline.get(family);
     if (baseline === undefined || baseline === null) continue;

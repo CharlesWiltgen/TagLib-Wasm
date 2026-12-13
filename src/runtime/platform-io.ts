@@ -9,10 +9,11 @@ export type PlatformIO = {
   writeFile(path: string, data: Uint8Array): Promise<void>;
   stat(path: string): Promise<{ size: number }>;
   /**
-   * A canonical identity for an EXISTING path (symlinks and relative spellings
-   * resolved). `saveToFile` uses it to decide whether a destination resolves
-   * to the editing handle's source, so equivalent spellings settle in place
-   * rather than routing through save-as.
+   * A canonical identity for an EXISTING path. Implementations use the
+   * device+inode pair, so symlinks, equivalent relative/absolute spellings AND
+   * hard links resolve to the same file. `saveToFile` uses it to decide
+   * whether a destination is the editing handle's source, so those spellings
+   * settle in place rather than routing through save-as.
    */
   identity?(path: string): Promise<string>;
   readDir(

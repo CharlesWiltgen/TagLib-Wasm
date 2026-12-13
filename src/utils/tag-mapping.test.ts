@@ -3,6 +3,7 @@ import {
   mapPropertiesToExtendedTag,
   normalizeTagInput,
 } from "./tag-mapping.ts";
+import { pairUpdateFromEntries } from "./pair-intent.ts";
 
 describe(mapPropertiesToExtendedTag.name, () => {
   it("should map basic fields", () => {
@@ -160,9 +161,16 @@ describe(normalizeTagInput.name, () => {
       totalDiscs: 3,
       bpm: 128,
     });
-    // A one-shot typed disc keeps NUMERATOR provenance under the synthetic
-    // `disc` key (design §A3/§F1); DISCNUMBER would be a raw replacement.
-    expect(result.disc).toStrictEqual(["2"]);
+    // §A3/F1 requires NUMERATOR provenance for a one-shot typed disc, not a
+    // particular internal spelling: assert the component the pair reducer
+    // observes (a typed number slot) and that no raw DISCNUMBER replacement
+    // was produced. The public inheritance behavior is covered end to end in
+    // tests/write-intent.test.ts.
+    expect(pairUpdateFromEntries(result).disc).toStrictEqual({
+      number: ["2"],
+      total: ["3"],
+    });
+    expect(result.DISCNUMBER).toBeUndefined();
     expect(result.totalTracks).toStrictEqual(["12"]);
     expect(result.totalDiscs).toStrictEqual(["3"]);
     expect(result.bpm).toStrictEqual(["128"]);
@@ -171,7 +179,9 @@ describe(normalizeTagInput.name, () => {
   it("should handle numeric 0 values", () => {
     const result = normalizeTagInput({ bpm: 0, discNumber: 0 });
     expect(result.bpm).toStrictEqual(["0"]);
-    expect(result.disc).toStrictEqual(["0"]);
+    expect(pairUpdateFromEntries(result).disc).toStrictEqual({
+      number: ["0"],
+    });
   });
 
   it("should truncate fractional bpm to an integer (taglib-ory8)", () => {

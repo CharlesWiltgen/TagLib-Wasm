@@ -68,7 +68,9 @@ export function createBunIO(): PlatformIO {
     },
     identity: async (path) => {
       const fs = await import("node:fs/promises");
-      return fs.realpath(path);
+      // Device+inode: hard links and symlinks to one file share it.
+      const s = await fs.stat(path);
+      return `${s.dev}:${s.ino}`;
     },
     async *readDir(path) {
       // Dynamic on purpose: node:fs must not enter the browser bundle graph.

@@ -52,7 +52,11 @@ export function createDenoIO(): PlatformIO {
       const s = await D.stat(path);
       return { size: s.size };
     },
-    identity: (path) => D.realPath(path),
+    identity: async (path) => {
+      // Device+inode: hard links and symlinks to one file share it.
+      const s = await D.stat(path);
+      return `${s.dev}:${s.ino}`;
+    },
     async *readDir(path) {
       for await (const entry of D.readDir(path)) {
         yield {

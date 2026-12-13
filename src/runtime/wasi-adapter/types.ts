@@ -70,12 +70,6 @@ export interface WasiModule {
   tl_detect_format(bufPtr: number, len: number): number;
 
   /**
-   * Intrinsic pair-validation capability of the native owner: 0 separate,
-   * 1 MP4, 2 folding ID3v2. Answered by the boundary's own detector.
-   */
-  tl_pair_validation_kind(pathPtr: number, bufPtr: number, len: number): number;
-
-  /**
    * The host path behind a WASI path, resolved through the preopens this host
    * was created with, or undefined when no preopen covers it. Host-side code
    * cannot otherwise read a file the guest reads (`utils/path.ts` carries the

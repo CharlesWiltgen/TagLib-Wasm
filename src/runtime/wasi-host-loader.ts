@@ -76,8 +76,14 @@ function createImportObject(
   };
 }
 
-/** The delta write protocol this library requires from taglib-wasi.wasm. */
-export const REQUIRED_WRITE_PROTOCOL = 2;
+/**
+ * The delta write protocol this library requires from taglib-wasi.wasm.
+ * Protocol 3 adds the typed pair entries and the snapshot's owner-capability
+ * field (`_pairValidation`); a protocol-2 binary lacks the capability the
+ * adapters rely on, so it must be refused at load, not at the first ordinary
+ * non-MP4 property write (plan §B1).
+ */
+export const REQUIRED_WRITE_PROTOCOL = 3;
 
 /**
  * Refuse a WASI binary that predates the delta write protocol.
@@ -212,11 +218,7 @@ function createMetadataOps(
 
 type IoOps = Pick<
   WasiModule,
-  | "tl_read_tags"
-  | "tl_read_id3v2_frames"
-  | "tl_write_tags"
-  | "tl_detect_format"
-  | "tl_pair_validation_kind"
+  "tl_read_tags" | "tl_read_id3v2_frames" | "tl_write_tags" | "tl_detect_format"
 >;
 
 function createIoOps(exports: WebAssembly.Exports): IoOps {
@@ -257,14 +259,6 @@ function createIoOps(exports: WebAssembly.Exports): IoOps {
         bufPtr,
         len,
       ),
-    tl_pair_validation_kind: (pathPtr, bufPtr, len) =>
-      (
-        exports.tl_pair_validation_kind as (
-          p: number,
-          b: number,
-          l: number,
-        ) => number
-      )(pathPtr, bufPtr, len),
   };
 }
 

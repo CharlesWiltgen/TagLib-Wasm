@@ -7,7 +7,7 @@
 
 import type { WasiModule } from "./types.ts";
 import { WasmArena, WasmMemoryError } from "../wasi-memory.ts";
-import type { PairValidationKind } from "../../utils/pair-intent-types.ts";
+
 import {
   FileOperationError,
   InvalidFormatError,
@@ -123,29 +123,6 @@ export function readTagsFromWasm(
   const result = new Uint8Array(u8.slice(resultPtr, resultPtr + outSize));
   wasi.free(resultPtr);
   return result;
-}
-
-/**
- * The native owner's intrinsic pair-validation capability. The boundary's own
- * detector answers it (0 separate, 1 MP4, 2 folding); a path source is read
- * natively, a buffer source only needs its header block.
- */
-export function pairValidationKind(
-  wasi: WasiModule,
-  source: Uint8Array | string,
-): PairValidationKind {
-  using arena = new WasmArena(wasi);
-  let kind: number;
-  if (typeof source === "string") {
-    const pathAlloc = arena.allocString(source);
-    kind = wasi.tl_pair_validation_kind(pathAlloc.ptr, 0, 0);
-  } else {
-    const header = arena.allocBuffer(source.subarray(0, 4096));
-    kind = wasi.tl_pair_validation_kind(0, header.ptr, header.size);
-  }
-  if (kind === 1) return "mp4";
-  if (kind === 2) return "folding";
-  return "separate";
 }
 
 export function readTagsFromWasmPath(

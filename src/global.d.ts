@@ -57,12 +57,16 @@ declare global {
     makeTempDir(options?: { dir?: string; prefix?: string }): Promise<string>;
     stat(path: string | URL): Promise<{
       size: number;
+      dev: number;
+      ino: number;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;
     }>;
     statSync(path: string | URL): {
       size: number;
+      dev: number;
+      ino: number;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;
