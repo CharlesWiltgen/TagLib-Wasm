@@ -65,7 +65,11 @@ export function openLivePath(wasi: WasiModule, path: string): number {
   return handle;
 }
 
-export function readLiveState(wasi: WasiModule, handle: number): Uint8Array {
+export function readLiveState(
+  wasi: WasiModule,
+  handle: number,
+  bufferSize?: number,
+): Uint8Array {
   using arena = new WasmArena(wasi);
   const outSize = arena.allocUint32();
   const ptr = wasi.tl_live_get_state(handle, outSize.ptr);
@@ -74,6 +78,7 @@ export function readLiveState(wasi: WasiModule, handle: number): Uint8Array {
       wasi.tl_get_last_error_code(),
       "read tags",
       " (live handle)",
+      bufferSize,
     );
   }
   return copyOut(wasi, ptr, outSize.readUint32());

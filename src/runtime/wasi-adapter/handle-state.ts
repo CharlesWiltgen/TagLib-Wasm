@@ -40,6 +40,11 @@ export interface HandleState {
    * alias spelling (ORGANIZATION, UPC, "ALBUM ARTIST") round-trips as written.
    */
   rawProperties: Record<string, string[]> | null;
+  /**
+   * Byte length of a buffer-opened source, so a load failure reports the size
+   * the caller passed (InvalidFormatError.bufferSize). Undefined in path mode.
+   */
+  sourceBytes?: number;
   /** The project cache predates the live object; refresh before the next read. */
   stale: boolean;
   /** Structured channels changed since load or the last successful save. */
@@ -100,7 +105,7 @@ function refresh(state: HandleState): void {
     return;
   }
   const raw = decodeMessagePack<Record<string, unknown>>(
-    readLiveState(state.wasi, state.live),
+    readLiveState(state.wasi, state.live, state.sourceBytes),
   );
   state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
   const pendingStrip = state.stripId3;
@@ -165,6 +170,7 @@ export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = null;
+  state.sourceBytes = buffer.length;
   state.live = openLiveBuffer(state.wasi, buffer);
   state.stale = true;
   refresh(state);
@@ -175,6 +181,7 @@ export function loadPath(state: HandleState, path: string): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = path;
+  state.sourceBytes = undefined;
   state.live = openLivePath(state.wasi, path);
   state.stale = true;
   refresh(state);
