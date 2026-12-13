@@ -20,6 +20,7 @@ import {
   readTags,
   setBufferMode,
 } from "../src/simple/index.ts";
+import { isInvalidFormatError } from "../src/errors.ts";
 import { EXPECTED_FORMATS, TEST_FILES } from "./test-utils.ts";
 
 // Force Emscripten backend for Simple API calls
@@ -336,9 +337,9 @@ describe("Error Handling", () => {
         throw new Error("Should throw Error for invalid data");
       }
       expect(
-        error.message.includes("Failed to load"),
-        "Error should indicate load failure",
-      ).toBeTruthy();
+        isInvalidFormatError(error),
+        "Error should be an InvalidFormatError for undecodable data",
+      ).toBe(true);
     }
   });
 
@@ -357,9 +358,9 @@ describe("Error Handling", () => {
         throw new Error("Should throw Error for empty buffer");
       }
       expect(
-        error.message.includes("Failed to load"),
-        "Error should indicate load failure",
-      ).toBeTruthy();
+        isInvalidFormatError(error),
+        "Error should be an InvalidFormatError for an empty buffer",
+      ).toBe(true);
     }
   });
 });

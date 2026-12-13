@@ -36,6 +36,16 @@ fi
 BUILD_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(dirname "$BUILD_DIR")"
 TAGLIB_DIR="$PROJECT_ROOT/lib/taglib"
+
+# TagLib version string, reported by `tl_version()`. The WASI build has always
+# passed this define; the Emscripten build did not, so `getVersion()` answered
+# "unknown" from the wrapper while WASI answered correctly. Same source of
+# truth as build-wasi.sh: the pinned submodule's header.
+TAGLIB_HEADER="$TAGLIB_DIR/taglib/toolkit/taglib.h"
+TAGLIB_MAJOR=$(grep '#define TAGLIB_MAJOR_VERSION' "$TAGLIB_HEADER" | awk '{print $3}')
+TAGLIB_MINOR=$(grep '#define TAGLIB_MINOR_VERSION' "$TAGLIB_HEADER" | awk '{print $3}')
+TAGLIB_PATCH=$(grep '#define TAGLIB_PATCH_VERSION' "$TAGLIB_HEADER" | awk '{print $3}')
+TAGLIB_VER="${TAGLIB_MAJOR}.${TAGLIB_MINOR}.${TAGLIB_PATCH}"
 OUTPUT_DIR="$BUILD_DIR"
 
 # Create CMake build directory (clean rebuild to ensure flag changes take effect)
@@ -138,6 +148,7 @@ emcc "$BUILD_DIR/taglib_wasm.cpp" \
   -I"$PROJECT_ROOT/lib/taglib/taglib" \
   -I"$PROJECT_ROOT/lib/taglib/taglib/toolkit" \
   -I"$BUILD_DIR/taglib" \
+  -DTAGLIB_VERSION=\"${TAGLIB_VER}\" \
   "$CMAKE_BUILD_DIR/install/lib/libtag.a" \
   "$CMAKE_BUILD_DIR/install/lib/libtag_c.a" \
   -o "$OUTPUT_DIR/taglib-wrapper.js" \
