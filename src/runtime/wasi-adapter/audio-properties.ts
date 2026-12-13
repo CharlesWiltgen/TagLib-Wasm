@@ -224,15 +224,18 @@ export function isMP4(
   tagData: Record<string, unknown> | null,
   fileData: Uint8Array | null,
 ): boolean {
-  if (!fileData) {
-    return (tagData?.containerFormat as string | undefined) === "MP4";
+  // Sniff ftyp when there are bytes to sniff (buffer mode). A path-mode handle
+  // owns no bytes — its transport buffer is an empty array — so the parsed
+  // container is the only authority there; treating that empty buffer as a
+  // failed sniff made every MP4 item API throw UnsupportedFormatError.
+  if (fileData && fileData.length >= 8) {
+    const magic = fileData.slice(4, 8);
+    return (
+      magic[0] === 0x66 &&
+      magic[1] === 0x74 &&
+      magic[2] === 0x79 &&
+      magic[3] === 0x70
+    );
   }
-  if (fileData.length < 8) return false;
-  const magic = fileData.slice(4, 8);
-  return (
-    magic[0] === 0x66 &&
-    magic[1] === 0x74 &&
-    magic[2] === 0x79 &&
-    magic[3] === 0x70
-  );
+  return (tagData?.containerFormat as string | undefined) === "MP4";
 }

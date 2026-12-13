@@ -210,3 +210,4 @@ junit.xml
 
 # Deno is not a build dependency; its test runner writes a local lockfile
 deno.lock
+build/taglib_wasm.cpp
