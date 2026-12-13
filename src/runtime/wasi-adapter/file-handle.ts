@@ -17,15 +17,11 @@ import type {
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
-import {
-  deferredDiinWrites,
-  recordDiinIntent,
-} from "../../utils/diin-intent.ts";
+import { recordDiinIntent } from "../../utils/diin-intent.ts";
 import {
   applyPairOverlay,
   isPairComponentKey,
   pairIntentFromWire,
-  pairIntentWire,
   pairUpdateFromEntries,
   stagePairOperation,
   type PairIntentTransfer,
@@ -34,7 +30,6 @@ import {
 } from "../../utils/pair-intent.ts";
 import {
   loadMp4PairTransfer,
-  mp4PairTransfer,
   stageMp4PairOperation,
   withMp4PairChanges,
 } from "../../taglib/mp4-pair-intent.ts";
@@ -46,10 +41,25 @@ import {
   isValid,
   loadBuffer,
   loadPath,
-  markDirty,
   save,
   settlePendingState,
 } from "./handle-state.ts";
+import {
+  recordBextData,
+  recordChapters,
+  recordEventTimingCodes,
+  recordId3Strip,
+  recordId3v2Frames,
+  recordIxml,
+  recordLyrics,
+  recordMp4ItemRemovals,
+  recordMp4ItemValues,
+  recordPictureWrite,
+  recordRatings,
+  recordSynchronizedLyrics,
+  structuredChannelTouched,
+  type WriteRecord,
+} from "../../taglib/write-record/index.ts";
 import { commitWrittenValues, recordWrittenValues } from "./write-delta.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import { isStructuredChannel } from "./tag-keys.ts";
@@ -110,14 +120,6 @@ export class WasiFileHandle implements FileHandle {
       this.state.tagData ?? {},
       this.state.pairIntent,
     );
-  }
-
-  getPairIntent(): PairIntentTransfer {
-    this.checkNotDestroyed();
-    if (this.isMp4) {
-      return mp4PairTransfer(this.state.pairIntent, this.state.mp4Baseline);
-    }
-    return { entries: pairIntentWire(this.state.pairIntent) };
   }
 
   setPairIntent(transfer: PairIntentTransfer): void {
@@ -219,7 +221,15 @@ export class WasiFileHandle implements FileHandle {
   /** Whether a tracked channel changed; undefined for an untracked field. */
   isFieldDirty(field: string): boolean | undefined {
     this.checkNotDestroyed();
-    return isStructuredChannel(field) ? this.state.dirty.has(field) : undefined;
+    return isStructuredChannel(field)
+      ? structuredChannelTouched(this.state.structured, field)
+      : undefined;
+  }
+
+  /** The complete pending-write record a reconstruct replays. */
+  getWriteRecord(): WriteRecord {
+    this.checkNotDestroyed();
+    return this.state;
   }
 
   getAudioProperties(): AudioProperties | null {
@@ -327,23 +337,15 @@ export class WasiFileHandle implements FileHandle {
     return mp4.hasMP4Item(this.state, key);
   }
 
-  getMp4ItemRemovals(): string[] | undefined {
-    this.checkNotDestroyed();
-    return mp4.getMp4ItemRemovals(this.state.tagData);
-  }
-
   setMp4ItemRemovals(removals: string[]): void {
     this.checkNotDestroyed();
+    recordMp4ItemRemovals(this.state, removals);
     this.state.tagData = mp4.setMp4ItemRemovals(this.state.tagData, removals);
-  }
-
-  getMp4ItemValues(): Record<string, string> | undefined {
-    this.checkNotDestroyed();
-    return mp4.getMp4ItemValues(this.state.tagData);
   }
 
   setMp4ItemValues(values: Record<string, string>): void {
     this.checkNotDestroyed();
+    recordMp4ItemValues(this.state, values);
     this.state.tagData = mp4.setMp4ItemValues(this.state.tagData, values);
   }
 
@@ -355,12 +357,6 @@ export class WasiFileHandle implements FileHandle {
   getMP4FreeformItems(): RawMP4FreeformItem[] {
     this.checkNotDestroyed();
     return mp4.getFreeformItems(this.state);
-  }
-
-  getMp4ItemNames(): string[] | undefined {
-    this.checkNotDestroyed();
-    const names = this.state.tagData?._mp4ItemNames;
-    return Array.isArray(names) ? names.map((name) => String(name)) : undefined;
   }
 
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
@@ -390,20 +386,20 @@ export class WasiFileHandle implements FileHandle {
 
   setPictures(pictures: RawPicture[]): void {
     this.checkNotDestroyed();
+    recordPictureWrite(this.state, { kind: "set", pictures });
     this.state.tagData = fields.setPictures(this.state.tagData, pictures);
-    markDirty(this.state, "pictures");
   }
 
   addPicture(picture: RawPicture): void {
     this.checkNotDestroyed();
+    recordPictureWrite(this.state, { kind: "add", picture });
     this.state.tagData = fields.addPicture(this.state.tagData, picture);
-    markDirty(this.state, "pictures");
   }
 
   removePictures(): void {
     this.checkNotDestroyed();
+    recordPictureWrite(this.state, { kind: "remove" });
     this.state.tagData = fields.removePictures(this.state.tagData);
-    markDirty(this.state, "pictures");
   }
 
   getChapters(): RawChapter[] {
@@ -413,12 +409,12 @@ export class WasiFileHandle implements FileHandle {
 
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void {
     this.checkNotDestroyed();
+    recordChapters(this.state, chapters, mp4ChapterStyle);
     this.state.tagData = fields.setChapters(
       this.state.tagData,
       chapters,
       mp4ChapterStyle,
     );
-    markDirty(this.state, "chapters");
   }
 
   getSynchronizedLyrics(): RawSynchronizedLyrics[] {
@@ -428,11 +424,11 @@ export class WasiFileHandle implements FileHandle {
 
   setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): void {
     this.checkNotDestroyed();
+    recordSynchronizedLyrics(this.state, entries);
     this.state.tagData = fields.setSynchronizedLyrics(
       this.state.tagData,
       entries,
     );
-    markDirty(this.state, "synchronizedLyrics");
   }
 
   getEventTimingCodes(): RawEventTimingCodes | undefined {
@@ -442,8 +438,8 @@ export class WasiFileHandle implements FileHandle {
 
   setEventTimingCodes(codes: RawEventTimingCodes | null): void {
     this.checkNotDestroyed();
+    recordEventTimingCodes(this.state, codes);
     this.state.tagData = fields.setEventTimingCodes(this.state.tagData, codes);
-    markDirty(this.state, "eventTimingCodes");
   }
 
   getBextData(): Uint8Array | undefined {
@@ -453,8 +449,8 @@ export class WasiFileHandle implements FileHandle {
 
   setBextData(data: Uint8Array | null): void {
     this.checkNotDestroyed();
+    recordBextData(this.state, data);
     this.state.tagData = fields.setBextData(this.state.tagData, data);
-    markDirty(this.state, "bextData");
   }
 
   getIxml(): string | undefined {
@@ -464,8 +460,8 @@ export class WasiFileHandle implements FileHandle {
 
   setIxml(data: string | null): void {
     this.checkNotDestroyed();
+    recordIxml(this.state, data);
     this.state.tagData = fields.setIxml(this.state.tagData, data);
-    markDirty(this.state, "ixml");
   }
 
   hasId3Tags(): { v1: boolean; v2: boolean } {
@@ -475,21 +471,13 @@ export class WasiFileHandle implements FileHandle {
 
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void {
     this.checkNotDestroyed();
+    recordId3Strip(this.state, opts);
     this.state.tagData = fields.stripId3Tags(this.state.tagData, opts);
-  }
-
-  getStagedId3Strip(): { v1: boolean; v2: boolean } | undefined {
-    this.checkNotDestroyed();
-    const staged = this.state.tagData?._stripId3 as
-      | { v1?: boolean; v2?: boolean }
-      | undefined;
-    return staged === undefined
-      ? undefined
-      : { v1: staged.v1 === true, v2: staged.v2 === true };
   }
 
   setStagedId3Strip(opts: { v1: boolean; v2: boolean }): void {
     this.checkNotDestroyed();
+    recordId3Strip(this.state, opts);
     this.state.tagData = fields.stripId3Tags(this.state.tagData, opts);
   }
 
@@ -503,7 +491,7 @@ export class WasiFileHandle implements FileHandle {
   ): void {
     this.checkNotDestroyed();
     mp4.setRatings(this.state, ratings);
-    markDirty(this.state, "ratings");
+    recordRatings(this.state, ratings);
   }
 
   getLyrics(): RawLyrics[] {
@@ -513,6 +501,7 @@ export class WasiFileHandle implements FileHandle {
 
   setLyrics(lyrics: RawLyrics[]): void {
     this.checkNotDestroyed();
+    recordLyrics(this.state, lyrics);
     if (audio.isMP4(this.state.tagData, this.state.fileData)) {
       mp4.applyLyrics(this.state, lyrics);
       return;
@@ -533,24 +522,23 @@ export class WasiFileHandle implements FileHandle {
 
   setId3v2Frames(id: string, data: Uint8Array[]): void {
     this.checkNotDestroyed();
+    recordId3v2Frames(this.state, id, data);
     this.state.tagData = fields.setId3v2Frames(this.state.tagData, id, data);
   }
 
   removeId3v2Frames(id: string): void {
     this.checkNotDestroyed();
+    recordId3v2Frames(this.state, id, []);
     this.state.tagData = fields.removeId3v2Frames(this.state.tagData, id);
   }
 
   getStagedId3v2Frames(): Record<string, Uint8Array[]> | undefined {
-    return fields.getStagedId3v2Frames(this.state.tagData);
-  }
-
-  getDeferredTagWrites(): { key: string; values: string[] }[] | undefined {
-    const deferred = deferredDiinWrites(
-      this.state.diinIntent,
-      this.state.writtenFields,
-    );
-    return deferred.length > 0 ? deferred : undefined;
+    if (this.state.stagedId3v2Frames.size === 0) return undefined;
+    const staged: Record<string, Uint8Array[]> = {};
+    for (const [id, bodies] of this.state.stagedId3v2Frames) {
+      staged[id] = bodies.map((body) => new Uint8Array(body));
+    }
+    return staged;
   }
 
   destroy(): void {

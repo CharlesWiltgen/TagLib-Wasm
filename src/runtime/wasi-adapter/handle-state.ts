@@ -22,66 +22,39 @@ import {
 } from "../../utils/diin-intent.ts";
 import { type AliasRecord, collectAliasSpellings } from "./alias-spellings.ts";
 import { isMP4 } from "./audio-properties.ts";
-import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
-import {
-  createPairIntentState,
-  type PairIntentState,
-} from "../../utils/pair-intent.ts";
-import {
-  createMp4Baseline,
-  type Mp4Baseline,
-} from "../../taglib/mp4-pair-intent.ts";
 import {
   CHANNEL_KEYS,
   preserveEmptyValues,
   type StructuredChannel,
 } from "./tag-keys.ts";
+import {
+  clearWriteRecord,
+  createWriteRecord,
+  type WriteRecord,
+} from "../../taglib/write-record/index.ts";
+import type { AtomEditState } from "./mp4-effective-state.ts";
 import { buildWriteDelta } from "./write-delta.ts";
 import * as wasmIo from "./wasm-io.ts";
 
-/** The mutable handle state: source bytes/path + the tag-data snapshot. */
-export interface HandleState {
+/**
+ * The mutable handle state: source bytes/path + the tag-data snapshot, plus
+ * the shared pending-write record every setter captures into.
+ */
+export interface HandleState extends AtomEditState, WriteRecord {
   wasi: WasiModule;
-  fileData: Uint8Array | null;
   filePath: string | null;
-  tagData: Record<string, unknown> | null;
-  /** Structured channels changed since load or the last successful save. */
-  dirty: Set<StructuredChannel>;
   /** Fields the file holds under alias spellings, as read (taglib-ry0r). */
   aliases: Map<string, AliasRecord>;
-  /** Pending MP4 atom edits, replayed by C++ as the last save mutation. */
-  atomEdits: AtomEditLog;
-  /**
-   * The written property value per field (null = cleared), for rebuilds and
-   * for the non-MP4 `_delta` wire. Cleared only by a fresh load or after a
-   * successful write commits it.
-   */
-  writtenFields: Map<string, readonly string[] | null>;
-  /** Staged numeric pair components (plan §A2/B1); settled by a save. */
-  pairIntent: PairIntentState;
-  /** MP4's independently retained exact-atom baseline (null = no atom). */
-  mp4Baseline: Mp4Baseline;
-  /**
-   * The last DIIN-representable title/artist write (null = clear). DIIN cannot
-   * carry a non-Latin-1 value or a list, so an excluded final write must still
-   * replay the last representable one or the chunk diverges across backends.
-   */
-  diinIntent: DiinIntent;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
   return {
+    ...createWriteRecord(),
     wasi,
     fileData: null,
     filePath: null,
     tagData: null,
-    dirty: new Set(),
     aliases: new Map(),
-    atomEdits: new Map(),
-    writtenFields: new Map(),
-    diinIntent: new Map(),
-    pairIntent: createPairIntentState(),
-    mp4Baseline: createMp4Baseline(),
   };
 }
 
@@ -90,18 +63,7 @@ function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
   const raw = decodeMessagePack<Record<string, unknown>>(bytes);
   state.aliases = collectAliasSpellings(raw);
   state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
-  state.atomEdits = new Map();
-  state.writtenFields.clear();
-  state.diinIntent.clear();
-  state.pairIntent = createPairIntentState();
-  state.mp4Baseline.clear();
-}
-
-export function markDirty(
-  state: HandleState,
-  channel: StructuredChannel,
-): void {
-  state.dirty.add(channel);
+  clearWriteRecord(state);
 }
 
 /**
@@ -110,12 +72,7 @@ export function markDirty(
  * keeps a reload failure atomic — committed mutations are never replayed.
  */
 function clearPendingWrites(state: HandleState): void {
-  state.dirty.clear();
-  state.atomEdits = new Map();
-  state.writtenFields.clear();
-  state.diinIntent.clear();
-  state.pairIntent = createPairIntentState();
-  state.mp4Baseline.clear();
+  clearWriteRecord(state);
   // Write directives live on the snapshot, not the dirty set; a committed
   // save that reloads must not leave them available to a later `writtenState`
   // replay if the reload itself fails (§B3.7, review Important D6).
@@ -163,7 +120,6 @@ export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   // Settle BEFORE decoding: this is the external-commit adoption path, and a
   // read/decode failure after the destination write must never leave the
   // committed edits replayable (§B3.7, review Critical C-d).
-  state.dirty.clear();
   clearPendingWrites(state);
   loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, buffer));
 }
@@ -171,7 +127,6 @@ export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
 /** Read + decode + normalize a path source into the snapshot. */
 export function loadPath(state: HandleState, path: string): void {
   state.filePath = path;
-  state.dirty.clear();
   clearPendingWrites(state);
   loadSnapshot(state, wasmIo.readTagsFromWasmPath(state.wasi, path));
 }
@@ -243,10 +198,26 @@ function writtenState(state: HandleState): Record<string, unknown> {
   return outgoing;
 }
 
-/** The wire keys of the dirty channels that the snapshot carries. */
+/** The structured channels the record captured, in its fixed wire order. */
+function touchedChannels(state: HandleState): StructuredChannel[] {
+  const channels: StructuredChannel[] = [];
+  const write = state.structured;
+  if (write.pictureOps.length > 0) channels.push("pictures");
+  if (write.ratings !== undefined) channels.push("ratings");
+  if (write.chapters !== undefined) channels.push("chapters");
+  if (write.synchronizedLyrics !== undefined) {
+    channels.push("synchronizedLyrics");
+  }
+  if (write.eventTimingCodes !== undefined) channels.push("eventTimingCodes");
+  if (write.bextData !== undefined) channels.push("bextData");
+  if (write.ixml !== undefined) channels.push("ixml");
+  return channels;
+}
+
+/** The wire keys of the channels the record captured. */
 function channelKeys(state: HandleState): string[][] {
   const entries: string[][] = [];
-  for (const channel of state.dirty) {
+  for (const channel of touchedChannels(state)) {
     entries.push(
       CHANNEL_KEYS[channel].filter((key) => state.tagData?.[key] !== undefined),
     );

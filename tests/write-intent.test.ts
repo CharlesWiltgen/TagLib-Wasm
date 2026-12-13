@@ -3302,7 +3302,7 @@ describe("third review round: numeric intent and the ambiguity contract", () => 
   // writes, or its grouped-frame preflight rejects PRODUCER against the
   // original unsupported TIPL before the removal can be delivered. WASI
   // collects the raw IDs at save time; Embind applies eagerly, so only the
-  // ordering inside copyEditedState makes both agree.
+  // replay order (`replayWriteRecord`) makes both agree.
   it("a partial-load reconstruct honours a pending raw TIPL removal", async () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-review-tipl-"));
     const seed = await mp3With({

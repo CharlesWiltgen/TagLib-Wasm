@@ -158,8 +158,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     const sorted = sortChapters(chapters);
     const trackEndMs = this.audioProperties()?.durationMs;
     const style = options?.mp4ChapterStyle ?? "quicktime";
-    // Stamp the target container so a later save-as reconstruct recovers the
-    // style from RawChapter.source (the registry derives it from there).
+    // Stamp the target container for the public source readback; the handle's
+    // setter separately captures the style exactly as expressed, which is what
+    // a save-as reconstruct replays.
     const source = fmt === "MP4" ? style : "id3";
     const raw: RawChapter[] = sorted.map((c, i) => ({
       ...(c.id !== undefined ? { id: c.id } : {}),

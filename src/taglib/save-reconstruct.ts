@@ -9,7 +9,7 @@ import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { readFileData } from "../utils/file.ts";
 import { writeFileData } from "../utils/write.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
-import { copyEditedState } from "./save-copy.ts";
+import { replayWriteRecord } from "./write-record/index.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 
 /**
@@ -27,7 +27,6 @@ export async function saveViaFreshHandle(
   editing: FileHandle,
   source: string | Uint8Array | ArrayBuffer | File,
   targetPath: string,
-  sourceComplete: boolean,
   options?: SaveOptions,
   onBaseline?: (bytes: Uint8Array) => void,
 ): Promise<Uint8Array> {
@@ -47,7 +46,10 @@ export async function saveViaFreshHandle(
         );
       }
     }
-    copyEditedState(fullFileHandle, editing, sourceComplete);
+    // Replay the pending-write record the setters captured. Nothing here may
+    // read a value back from the editing handle: a getter cannot represent a
+    // write the read API never exposed (structure captured at the setter).
+    replayWriteRecord(fullFileHandle, editing.getWriteRecord());
     if (!fullFileHandle.save(options)) {
       throw new FileOperationError(
         "save",

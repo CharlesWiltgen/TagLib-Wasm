@@ -6,7 +6,15 @@
  * overriding only getTagData, setTagData, and getAudioProperties.
  */
 
-import type { FileHandle, RawLyrics, WasmFileHandle } from "../wasm.ts";
+import type {
+  FileHandle,
+  RawChapter,
+  RawEventTimingCodes,
+  RawLyrics,
+  RawPicture,
+  RawSynchronizedLyrics,
+  WasmFileHandle,
+} from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import type {
   EditedFieldValues,
@@ -35,7 +43,6 @@ import { isControlKey } from "../utils/control-keys.ts";
 import {
   PAIR_FAMILIES,
   applyPairOverlay,
-  createPairIntentState,
   isPairComponentKey,
   pairFamilyTouched,
   pairIntentFromWire,
@@ -43,8 +50,6 @@ import {
   pairIntentWire,
   pairUpdateFromEntries,
   stagePairOperation,
-  type PairFamily,
-  type PairIntentState,
   type PairIntentTransfer,
   type PairValidationKind,
   type PairWireEntry,
@@ -53,13 +58,10 @@ import {
 import { PAIR_SPECS } from "../utils/pair-intent-types.ts";
 import {
   applyExactMp4Pair,
-  createMp4Baseline,
   loadMp4PairTransfer,
-  mp4PairTransfer,
   PAIR_ATOMS,
   stageMp4PairOperation,
   withMp4PairChanges,
-  type Mp4Baseline,
 } from "./mp4-pair-intent.ts";
 import { renderItemValue } from "./mp4-item-render.ts";
 import { parseLeadingInt } from "../utils/mirror-fields.ts";
@@ -76,7 +78,24 @@ import type {
   MpegAudioProperties,
 } from "../types.ts";
 import { FileOperationError, MetadataError } from "../errors.ts";
-import { copyEditedState } from "./save-copy.ts";
+import {
+  clearWriteRecord,
+  createWriteRecord,
+  recordBextData,
+  recordChapters,
+  recordEventTimingCodes,
+  recordId3Strip,
+  recordId3v2Frames,
+  recordIxml,
+  recordLyrics,
+  recordMp4ItemRemovals,
+  recordPictureWrite,
+  recordRatings,
+  recordSynchronizedLyrics,
+  replayWriteRecord,
+  structuredChannelTouched,
+  type WriteRecord,
+} from "./write-record/index.ts";
 
 /** An atom edit C++ could not represent as a string item; never silent. */
 function assertAtomEdit(edited: boolean, key: string): void {
@@ -188,25 +207,6 @@ export interface EmbindDeltaOutcome {
   key: string;
 }
 
-/**
- * Setters of the extra-state channels a reconstruct copies. Embind applies each
- * write immediately; the dirty mark only tells a partial-load reconstruct which
- * channels the caller changed, so it does not re-apply the rest from the
- * partial handle's lossy copy.
- */
-const CHANNEL_SETTERS: Readonly<Record<string, string>> = {
-  setPictures: "pictures",
-  addPicture: "pictures",
-  removePictures: "pictures",
-  setRatings: "ratings",
-  setChapters: "chapters",
-  setSynchronizedLyrics: "synchronizedLyrics",
-  setEventTimingCodes: "eventTimingCodes",
-  setBextData: "bextData",
-  setIxml: "ixml",
-};
-const TRACKED_CHANNELS = new Set(Object.values(CHANNEL_SETTERS));
-
 /** @internal Options of {@link wrapEmbindHandle}. */
 export interface EmbindWrapOptions {
   /**
@@ -231,55 +231,22 @@ export function wrapEmbindHandle(
   options: EmbindWrapOptions = {},
 ): WrappedEmbindHandle {
   const createRaw = options.createRaw;
-  // taglib-b67 (C2): Embind applies raw frame writes immediately (no staging
-  // buffer of its own), so getStagedId3v2Frames was undefined here — the
-  // shared "id3v2Frames" extra-state-registry entry (which copies staged
-  // writes across a save-as reconstruct) silently no-op'd on this backend.
-  // Track writes in this closure so the registry entry works identically on
-  // both backends; the underlying Embind handle still applies each write
-  // immediately, this just mirrors that write into `stagedId3v2Frames`.
-  const stagedId3v2Frames: Record<string, Uint8Array[]> = {};
-  // The pending FLAC ID3-strip request. Embind applies the strip immediately;
-  // this record lets a partial-load reconstruct replay it on the fresh handle
-  // (write-intent Task 9).
-  let stagedId3Strip: { v1: boolean; v2: boolean } | undefined;
+  // The shared pending-write record: every setter captures the caller's
+  // arguments here (structured channels, raw directives, properties, pair
+  // state and atom ownership). A save reconstruction replays it verbatim; it
+  // never reads a value back from this handle's getters.
+  const record = createWriteRecord();
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
-  const dirtyChannels = new Set<string>();
-
-  // ADR-010 decision 10 (Task 4): the pending exact-atom log and the WRITTEN
-  // property values a rebuild copies. Embind applies every write immediately;
-  // this state is only the reconstruct's record (the fresh target replays it),
-  // and a successful save settles it exactly as the WASI handle does.
-  let atomEdits: AtomEditLog = new Map();
-  /** Exact freeform atom names the live writes applied (write-time directive). */
-  const mp4ItemNames = new Set<string>();
-  const writtenFields = new Map<string, readonly string[] | null>();
-  let pairIntent: PairIntentState = createPairIntentState();
-  const mp4Baseline: Mp4Baseline = createMp4Baseline();
-  // DIIN's last representable title/artist write (null = clear), replayed by a
-  // reconstruct before the final written value. See src/utils/diin-intent.ts.
-  const diinIntent = new Map<string, readonly string[] | null>();
   const encoder = new TextEncoder();
 
   /**
-   * Drop every staged record after a commit. The pair intent, the non-pair
-   * written fields, the atom log, the raw ownership mirror and the channel
-   * dirtiness all settle together (§B3.7); a post-commit reload failure must
-   * never leave one of them replayable.
+   * Drop every pending record after a commit (§B3.7); a post-commit reload
+   * failure must never leave one of them replayable.
    */
   const clearStagedState = (): void => {
-    atomEdits = new Map();
-    mp4ItemNames.clear();
-    writtenFields.clear();
-    diinIntent.clear();
-    stagedId3Strip = undefined;
-    pairIntent = createPairIntentState();
-    mp4Baseline.clear();
-    for (const id of Object.keys(stagedId3v2Frames))
-      delete stagedId3v2Frames[id];
-    dirtyChannels.clear();
+    clearWriteRecord(record);
   };
 
   /** Atom types from the live freeform list plus pending exact writes. */
@@ -288,7 +255,7 @@ export function wrapEmbindHandle(
     for (const item of raw.getMP4FreeformItems()) {
       types.set(`----:${item.mean}:${item.name}`, item.type);
     }
-    for (const [key, edit] of atomEdits) {
+    for (const [key, edit] of record.atomEdits) {
       // A removal records the type the atom had when it was removed; the live
       // list no longer has it, so its own entry is the only type source.
       if (edit.values.length > 0 || !types.has(key)) types.set(key, edit.type);
@@ -322,7 +289,7 @@ export function wrapEmbindHandle(
       const field = canonicalField(key);
       if (isPairComponentKey(field)) continue;
       const empty = cleared.has(field) || values === undefined;
-      writtenFields.set(field, empty ? null : [...values]);
+      record.writtenFields.set(field, empty ? null : [...values]);
     }
   };
 
@@ -347,9 +314,9 @@ export function wrapEmbindHandle(
   const overlayWrittenFields = (
     base: Record<string, string[]>,
   ): Record<string, string[]> => {
-    if (writtenFields.size === 0) return base;
+    if (record.writtenFields.size === 0) return base;
     const next: Record<string, string[]> = { ...base };
-    for (const [field, values] of writtenFields) {
+    for (const [field, values] of record.writtenFields) {
       const wire = toTagLibKey(field);
       for (const key of Object.keys(next)) {
         if (toTagLibKey(fromTagLibKey(key)) === wire) delete next[key];
@@ -370,7 +337,7 @@ export function wrapEmbindHandle(
     const base = raw.isMP4()
       ? projectMp4PairBaseline(raw.getProperties())
       : overlayWrittenFields(raw.getProperties());
-    return applyPairOverlay(base, pairIntent, true);
+    return applyPairOverlay(base, record.pairIntent, true);
   };
 
   const projectMp4PairBaseline = (
@@ -378,10 +345,10 @@ export function wrapEmbindHandle(
   ): Record<string, string[]> => {
     const next = { ...props };
     for (const family of PAIR_FAMILIES) {
-      if (!pairFamilyTouched(pairIntent[family])) continue;
+      if (!pairFamilyTouched(record.pairIntent[family])) continue;
       const key = PAIR_SPECS[family].numberWire;
       delete next[key];
-      const baseline = mp4Baseline.get(family);
+      const baseline = record.mp4Baseline.get(family);
       if (baseline === undefined || baseline === null) continue;
       const slash = baseline.indexOf("/");
       const numberText = slash === -1 ? baseline : baseline.slice(0, slash);
@@ -396,13 +363,13 @@ export function wrapEmbindHandle(
   const stagePairWrite = (update: PairWriteUpdate): void => {
     if (raw.isMP4()) {
       const staged = stageMp4PairOperation(
-        pairIntent,
-        mp4Baseline,
+        record.pairIntent,
+        record.mp4Baseline,
         update,
         (atom) => raw.getMP4Item(atom),
       );
-      pairIntent = staged.intent;
-      atomEdits = withMp4PairChanges(atomEdits, staged.changes);
+      record.pairIntent = staged.intent;
+      record.atomEdits = withMp4PairChanges(record.atomEdits, staged.changes);
       for (const change of staged.changes) {
         assertAtomEdit(
           raw.applyMP4AtomEdit(
@@ -415,7 +382,11 @@ export function wrapEmbindHandle(
       }
       return;
     }
-    pairIntent = stagePairOperation(pairIntent, update, pairKind());
+    record.pairIntent = stagePairOperation(
+      record.pairIntent,
+      update,
+      pairKind(),
+    );
   };
 
   /**
@@ -432,8 +403,8 @@ export function wrapEmbindHandle(
     // the prior title, the pending edits and the saved bytes untouched
     // (review Critical A4).
     const staged = stageMp4PairOperation(
-      pairIntent,
-      mp4Baseline,
+      record.pairIntent,
+      record.mp4Baseline,
       update,
       (atom) => raw.getMP4Item(atom),
     );
@@ -441,7 +412,7 @@ export function wrapEmbindHandle(
     if (Object.keys(rest).length > 0) {
       plan = planPropertyWrite(
         { _mp4Freeform: raw.getMP4FreeformItems() },
-        atomEdits,
+        record.atomEdits,
         { kind, entries: rest },
       );
       const fields: Record<string, string[]> = {};
@@ -456,7 +427,7 @@ export function wrapEmbindHandle(
       ]);
       if (names.size > 0) {
         fields[MP4_ITEM_NAMES_KEY] = [...names];
-        for (const name of names) mp4ItemNames.add(name);
+        for (const name of names) record.mp4ItemNames.add(name);
       }
       raw.applyMP4PropertyFields(fields);
       for (const edit of plan.effects.edits.values()) {
@@ -467,8 +438,11 @@ export function wrapEmbindHandle(
       }
       recordNonPair(rest, kind);
     }
-    pairIntent = staged.intent;
-    atomEdits = withMp4PairChanges(plan?.log ?? atomEdits, staged.changes);
+    record.pairIntent = staged.intent;
+    record.atomEdits = withMp4PairChanges(
+      plan?.log ?? record.atomEdits,
+      staged.changes,
+    );
     for (const change of staged.changes) {
       assertAtomEdit(
         raw.applyMP4AtomEdit(
@@ -493,7 +467,7 @@ export function wrapEmbindHandle(
    */
   const buildNativeDelta = (): Record<string, string[]> => {
     const logical = new Map<string, string[]>();
-    for (const [field, values] of writtenFields) {
+    for (const [field, values] of record.writtenFields) {
       const canonical = toTagLibKey(field);
       logical.set(canonical, values === null ? [] : [...values]);
     }
@@ -527,10 +501,10 @@ export function wrapEmbindHandle(
     kind: PropertyWriteKind,
   ): void => {
     const { rest, update } = splitPairEntries(entries);
-    const candidate = stagePairOperation(pairIntent, update, pairKind());
+    const candidate = stagePairOperation(record.pairIntent, update, pairKind());
     recordNonPair(rest, kind);
-    if (raw.getFormat() === "DSDIFF") recordDiinIntent(diinIntent, rest);
-    pairIntent = candidate;
+    if (raw.getFormat() === "DSDIFF") recordDiinIntent(record.diinIntent, rest);
+    record.pairIntent = candidate;
   };
 
   const writeProperty = (key: string, value: string): void => {
@@ -555,15 +529,16 @@ export function wrapEmbindHandle(
     // resolved its atom edits in TS.
     if (!raw.isMP4()) {
       const delta = buildNativeDelta();
-      const pairEntries = pairIntentHasContent(pairIntent)
-        ? pairIntentWire(pairIntent)
+      const pairEntries = pairIntentHasContent(record.pairIntent)
+        ? pairIntentWire(record.pairIntent)
         : [];
       // DIIN's last representable value replays BEFORE the final written
       // value (which may be excluded from DIIN), exactly as WASI's
       // writtenState() orders it.
-      const preEntries = deferredDiinWrites(diinIntent, writtenFields).map(
-        ({ key, values }) => ({ key, values }),
-      );
+      const preEntries = deferredDiinWrites(
+        record.diinIntent,
+        record.writtenFields,
+      ).map(({ key, values }) => ({ key, values }));
       if (
         Object.keys(delta).length > 0 ||
         pairEntries.length > 0 ||
@@ -624,19 +599,19 @@ export function wrapEmbindHandle(
       }
       if (key === "trkn" || key === "disk") {
         const exact = applyExactMp4Pair(
-          pairIntent,
-          mp4Baseline,
-          atomEdits,
+          record.pairIntent,
+          record.mp4Baseline,
+          record.atomEdits,
           key === "trkn" ? "track" : "disc",
           value === "" ? null : value,
         );
-        pairIntent = exact.pairIntent;
-        atomEdits = exact.log;
+        record.pairIntent = exact.pairIntent;
+        record.atomEdits = exact.log;
         assertAtomEdit(raw.setMP4Item(key, value), key);
         return;
       }
       assertAtomEdit(raw.setMP4Item(key, value), key);
-      atomEdits = withAtomEdit(atomEdits, {
+      record.atomEdits = withAtomEdit(record.atomEdits, {
         key,
         type: 1,
         values: value === "" ? [] : [encoder.encode(value)],
@@ -649,14 +624,14 @@ export function wrapEmbindHandle(
       }
       if (key === "trkn" || key === "disk") {
         const exact = applyExactMp4Pair(
-          pairIntent,
-          mp4Baseline,
-          atomEdits,
+          record.pairIntent,
+          record.mp4Baseline,
+          record.atomEdits,
           key === "trkn" ? "track" : "disc",
           null,
         );
-        pairIntent = exact.pairIntent;
-        atomEdits = exact.log;
+        record.pairIntent = exact.pairIntent;
+        record.atomEdits = exact.log;
         assertAtomEdit(raw.removeMP4Item(key), key);
         return;
       }
@@ -668,9 +643,9 @@ export function wrapEmbindHandle(
         .getMP4FreeformItems()
         .find((item) => `----:${item.mean}:${item.name}` === key);
       assertAtomEdit(raw.removeMP4Item(key), key);
-      atomEdits = withAtomEdit(atomEdits, {
+      record.atomEdits = withAtomEdit(record.atomEdits, {
         key,
-        type: removed?.type ?? atomEdits.get(key)?.type ?? 1,
+        type: removed?.type ?? record.atomEdits.get(key)?.type ?? 1,
         values: [],
       });
     },
@@ -681,7 +656,7 @@ export function wrapEmbindHandle(
       // they are never named here and the save cannot delete them.
       const previous = groupByAtom(raw.getMP4FreeformItems());
       const next = groupByAtom(items);
-      let log = atomEdits;
+      let log = record.atomEdits;
       for (const atom of new Set([...previous.keys(), ...next.keys()])) {
         const was = previous.get(atom) ?? [];
         const now = next.get(atom) ?? [];
@@ -691,10 +666,10 @@ export function wrapEmbindHandle(
         log = withAtomEdit(log, { key: atom, type, values });
         assertAtomEdit(raw.applyMP4AtomEdit(atom, type, values), atom);
       }
-      atomEdits = log;
+      record.atomEdits = log;
     },
     isFieldDirty(field: string): boolean | undefined {
-      return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;
+      return structuredChannelTouched(record.structured, field);
     },
     save(options?: SaveOptions): boolean {
       // Never apply a delta to the editing handle's live file (§B3.4): derive
@@ -713,7 +688,7 @@ export function wrapEmbindHandle(
             "Failed to load the pre-attempt file bytes for saving",
           );
         }
-        copyEditedState(working, wrapped, true);
+        replayWriteRecord(working, record);
         if (!working.commitInPlace(options)) return false;
         const saved = working.getBuffer().slice();
         // A post-commit adoption failure reports without replaying: the
@@ -753,7 +728,7 @@ export function wrapEmbindHandle(
     },
     getMP4Item(key: string): string {
       if (key === "trkn" || key === "disk") {
-        const edit = atomEdits.get(key);
+        const edit = record.atomEdits.get(key);
         if (edit !== undefined) {
           return edit.values.length === 0 ? "" : renderItemValue(key, edit);
         }
@@ -762,21 +737,16 @@ export function wrapEmbindHandle(
     },
     hasMP4Item(key: string): boolean {
       if (key === "trkn" || key === "disk") {
-        const edit = atomEdits.get(key);
+        const edit = record.atomEdits.get(key);
         if (edit !== undefined) return edit.values.length > 0;
       }
       return raw.hasMP4Item ? raw.hasMP4Item(key) : raw.getMP4Item(key) !== "";
     },
-    getPairIntent(): PairIntentTransfer {
-      return raw.isMP4()
-        ? mp4PairTransfer(pairIntent, mp4Baseline)
-        : { entries: pairIntentWire(pairIntent) };
-    },
     setPairIntent(transfer: PairIntentTransfer): void {
       if (raw.isMP4()) {
-        pairIntent = loadMp4PairTransfer(mp4Baseline, transfer);
+        record.pairIntent = loadMp4PairTransfer(record.mp4Baseline, transfer);
       } else {
-        pairIntent = pairIntentFromWire(transfer.entries);
+        record.pairIntent = pairIntentFromWire(transfer.entries);
       }
     },
     stagePairWrite,
@@ -792,8 +762,8 @@ export function wrapEmbindHandle(
       // save commits; reading the live tag would surface the pre-write year
       // (review Critical B3.3 staged reads).
       let year = tw.year();
-      if (writtenFields.has("date")) {
-        const staged = writtenFields.get("date");
+      if (record.writtenFields.has("date")) {
+        const staged = record.writtenFields.get("date");
         const text = staged?.[0] ?? "";
         year = staged === null ? 0 : Number.parseInt(text.slice(0, 4), 10) || 0;
       }
@@ -827,6 +797,13 @@ export function wrapEmbindHandle(
       applyNonMp4Write(entries, kind);
     },
     getBextData(): Uint8Array | undefined {
+      // The staged record owns the value once the caller wrote it: the native
+      // getter cannot see a channel a fresh tag has not committed yet.
+      const captured = record.structured.bextData;
+      if (captured !== undefined) {
+        if (captured === null || captured.length === 0) return undefined;
+        return new Uint8Array(captured);
+      }
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();
       if (v === undefined || v === null) return undefined;
       const u8 =
@@ -834,15 +811,23 @@ export function wrapEmbindHandle(
       return u8.length > 0 ? u8 : undefined;
     },
     setBextData(data: Uint8Array | null) {
+      recordBextData(record, data ?? null);
       (
         raw as unknown as { setBextData(d: Uint8Array | null): void }
       ).setBextData(data ?? null);
     },
     getIxml(): string | undefined {
+      const captured = record.structured.ixml;
+      if (captured !== undefined) {
+        return captured === null || captured.length === 0
+          ? undefined
+          : captured;
+      }
       const v = (raw as unknown as { getIxml(): unknown }).getIxml();
       return typeof v === "string" && v.length > 0 ? v : undefined;
     },
     setIxml(data: string | null) {
+      recordIxml(record, data ?? null);
       (raw as unknown as { setIxml(d: string | null): void }).setIxml(
         data ?? null,
       );
@@ -859,6 +844,7 @@ export function wrapEmbindHandle(
       }));
     },
     setLyrics(lyrics: RawLyrics[]) {
+      recordLyrics(record, lyrics);
       // MP4's LYRICS/©lyr channel treats an empty text as no lyric (the WASI
       // MP4 path filters it); other formats keep the entries verbatim, as they
       // always did (see tests/audio-file-save.test.ts).
@@ -874,15 +860,111 @@ export function wrapEmbindHandle(
       // (ID3v2 USLT / Xiph LYRICS) and leaves the basic fields untouched.
       applyNonMp4Write({ LYRICS: texts }, "propertyMap");
     },
+    getPictures(): RawPicture[] {
+      return (raw as unknown as { getPictures(): RawPicture[] }).getPictures();
+    },
+    setPictures(pictures: RawPicture[]) {
+      recordPictureWrite(record, { kind: "set", pictures });
+      (raw as unknown as { setPictures(p: RawPicture[]): void }).setPictures(
+        pictures,
+      );
+    },
+    addPicture(picture: RawPicture) {
+      recordPictureWrite(record, { kind: "add", picture });
+      (raw as unknown as { addPicture(p: RawPicture): void }).addPicture(
+        picture,
+      );
+    },
+    removePictures() {
+      recordPictureWrite(record, { kind: "remove" });
+      (raw as unknown as { removePictures(): void }).removePictures();
+    },
+    setChapters(chapters: RawChapter[], mp4ChapterStyle: string) {
+      // The style is captured exactly as the caller expressed it: the getter
+      // reports one representation and cannot reconstruct "both".
+      recordChapters(record, chapters, mp4ChapterStyle);
+      (
+        raw as unknown as {
+          setChapters(c: RawChapter[], style: string): void;
+        }
+      ).setChapters(chapters, mp4ChapterStyle);
+    },
+    setSynchronizedLyrics(entries: RawSynchronizedLyrics[]) {
+      recordSynchronizedLyrics(record, entries);
+      (
+        raw as unknown as {
+          setSynchronizedLyrics(v: RawSynchronizedLyrics[]): void;
+        }
+      ).setSynchronizedLyrics(entries);
+    },
+    getSynchronizedLyrics(): RawSynchronizedLyrics[] {
+      const captured = record.structured.synchronizedLyrics;
+      if (captured === undefined) {
+        return (
+          raw as unknown as {
+            getSynchronizedLyrics(): RawSynchronizedLyrics[];
+          }
+        ).getSynchronizedLyrics();
+      }
+      return captured.map((entry) => ({
+        ...entry,
+        lines: entry.lines.map((line) => ({ ...line })),
+      }));
+    },
+    setEventTimingCodes(codes: RawEventTimingCodes | null) {
+      recordEventTimingCodes(record, codes);
+      (
+        raw as unknown as {
+          setEventTimingCodes(v: RawEventTimingCodes | null): void;
+        }
+      ).setEventTimingCodes(codes);
+    },
+    getEventTimingCodes(): RawEventTimingCodes | undefined {
+      const captured = record.structured.eventTimingCodes;
+      if (captured !== undefined) {
+        return captured === null
+          ? undefined
+          : {
+              ...captured,
+              events: captured.events.map((event) => ({ ...event })),
+            };
+      }
+      return (
+        raw as unknown as {
+          getEventTimingCodes(): RawEventTimingCodes | undefined;
+        }
+      ).getEventTimingCodes();
+    },
+    getRatings(): { rating: number; email: string; counter: number }[] {
+      // MP4's rating IS the freeform RATING atom (a `%.6g` string), and the
+      // eager write plus any later exact item edit are that atom's authority;
+      // the native read already reports the atom the save will write. The
+      // captured channel answers the other formats, where a fresh ID3v2 tag
+      // is invisible to the native getter until the file is saved.
+      const captured = record.structured.ratings;
+      if (captured !== undefined && !raw.isMP4()) {
+        return captured.map((entry) => ({
+          rating: entry.rating,
+          email: entry.email ?? "",
+          counter: entry.counter ?? 0,
+        }));
+      }
+      return (
+        raw as unknown as {
+          getRatings(): { rating: number; email: string; counter: number }[];
+        }
+      ).getRatings();
+    },
     // The ratings channel is authoritative over a pending RATING item edit,
     // exactly as WASI's setRatings makes it (the write mirrors the atom).
     setRatings(
       ratings: { rating: number; email?: string; counter?: number }[],
     ) {
-      if (atomEdits.has(RATING_ATOM)) {
-        const next = new Map(atomEdits);
+      recordRatings(record, ratings);
+      if (record.atomEdits.has(RATING_ATOM)) {
+        const next = new Map(record.atomEdits);
         next.delete(RATING_ATOM);
-        atomEdits = next;
+        record.atomEdits = next;
       }
       // The raw Embind class declares setRatings on its C++ prototype only.
       const ratingsHandle = raw as unknown as {
@@ -891,7 +973,7 @@ export function wrapEmbindHandle(
       ratingsHandle.setRatings(ratings);
     },
     setId3v2Frames(id: string, data: Uint8Array[]) {
-      stagedId3v2Frames[id] = data.map((d) => new Uint8Array(d));
+      recordId3v2Frames(record, id, data);
       (
         raw as unknown as {
           setId3v2Frames(id: string, data: Uint8Array[]): void;
@@ -899,15 +981,18 @@ export function wrapEmbindHandle(
       ).setId3v2Frames(id, data);
     },
     removeId3v2Frames(id: string) {
-      stagedId3v2Frames[id] = [];
+      recordId3v2Frames(record, id, []);
       (
         raw as unknown as { removeId3v2Frames(id: string): void }
       ).removeId3v2Frames(id);
     },
     getStagedId3v2Frames(): Record<string, Uint8Array[]> | undefined {
-      return Object.keys(stagedId3v2Frames).length > 0
-        ? { ...stagedId3v2Frames }
-        : undefined;
+      if (record.stagedId3v2Frames.size === 0) return undefined;
+      const staged: Record<string, Uint8Array[]> = {};
+      for (const [id, bodies] of record.stagedId3v2Frames) {
+        staged[id] = bodies.map((body) => new Uint8Array(body));
+      }
+      return staged;
     },
     hasId3Tags(): { v1: boolean; v2: boolean } {
       const v = (raw as unknown as { hasId3Tags(): unknown }).hasId3Tags();
@@ -916,29 +1001,20 @@ export function wrapEmbindHandle(
       return { v1: o.v1 === true, v2: o.v2 === true };
     },
     stripId3Tags(opts: { v1: boolean; v2: boolean }) {
+      recordId3Strip(record, opts);
       (
         raw as unknown as {
           stripId3Tags(o: { v1: boolean; v2: boolean }): void;
         }
       ).stripId3Tags(opts);
-      stagedId3Strip = {
-        v1: (stagedId3Strip?.v1 ?? false) || opts.v1,
-        v2: (stagedId3Strip?.v2 ?? false) || opts.v2,
-      };
-    },
-    getStagedId3Strip(): { v1: boolean; v2: boolean } | undefined {
-      return stagedId3Strip === undefined ? undefined : { ...stagedId3Strip };
     },
     setStagedId3Strip(opts: { v1: boolean; v2: boolean }): void {
+      recordId3Strip(record, opts);
       (
         raw as unknown as {
           stripId3Tags(o: { v1: boolean; v2: boolean }): void;
         }
       ).stripId3Tags(opts);
-      stagedId3Strip = {
-        v1: (stagedId3Strip?.v1 ?? false) || opts.v1,
-        v2: (stagedId3Strip?.v2 ?? false) || opts.v2,
-      };
     },
     destroy(): void {
       if (destroyed) return;
@@ -953,17 +1029,18 @@ export function wrapEmbindHandle(
     // atom (taglib-bnhl), so clears queue the exact name here; the imperative
     // Embind model applies removeItem immediately, before setProperties.
     setMp4ItemRemovals(removals: string[]): void {
+      recordMp4ItemRemovals(record, removals);
       const handle = raw as unknown as { removeMP4Item(name: string): void };
       for (const name of removals) handle.removeMP4Item(name);
     },
     getMP4FreeformItems(): RawMP4FreeformItem[] {
       return raw.getMP4FreeformItems();
     },
-    getMp4ItemNames(): string[] | undefined {
-      return mp4ItemNames.size > 0 ? [...mp4ItemNames] : undefined;
+    getWriteRecord(): WriteRecord {
+      return record;
     },
     getMp4AtomEdits(): MP4AtomEditWire[] {
-      return [...atomEdits.values()].map((edit): MP4AtomEditWire => [
+      return [...record.atomEdits.values()].map((edit): MP4AtomEditWire => [
         edit.key,
         edit.type,
         edit.values.map((value) => new Uint8Array(value)),
@@ -980,7 +1057,7 @@ export function wrapEmbindHandle(
           values: values.map((value) => new Uint8Array(value)),
         });
       }
-      atomEdits = log;
+      record.atomEdits = log;
       for (const edit of log.values()) {
         if (!raw.applyMP4AtomEdit(edit.key, edit.type, [...edit.values])) {
           throw new MetadataError(
@@ -992,15 +1069,11 @@ export function wrapEmbindHandle(
     },
     getEditedFields(): EditedFieldValues {
       return Object.fromEntries(
-        [...writtenFields].map(([field, values]) => [
+        [...record.writtenFields].map(([field, values]) => [
           field,
           values === null ? null : [...values],
         ]),
       );
-    },
-    getDeferredTagWrites(): { key: string; values: string[] }[] | undefined {
-      const deferred = deferredDiinWrites(diinIntent, writtenFields);
-      return deferred.length > 0 ? deferred : undefined;
     },
     getAudioProperties(): AudioProperties | null {
       const pw = raw.getAudioProperties();
@@ -1056,22 +1129,9 @@ export function wrapEmbindHandle(
         prop in overrides
           ? overrides[prop as string]
           : Reflect.get(target, prop, receiver);
-      const callable =
-        typeof resolved === "function" && !(prop in overrides)
-          ? (resolved as (...args: unknown[]) => unknown).bind(target)
-          : resolved;
-      const channel =
-        typeof prop === "string" && Object.hasOwn(CHANNEL_SETTERS, prop)
-          ? CHANNEL_SETTERS[prop]
-          : undefined;
-      if (channel === undefined || typeof callable !== "function") {
-        return callable;
-      }
-      return (...args: unknown[]) => {
-        const result = (callable as (...a: unknown[]) => unknown)(...args);
-        dirtyChannels.add(channel);
-        return result;
-      };
+      return typeof resolved === "function" && !(prop in overrides)
+        ? (resolved as (...args: unknown[]) => unknown).bind(target)
+        : resolved;
     },
   }) as unknown as WrappedEmbindHandle;
   return wrapped;

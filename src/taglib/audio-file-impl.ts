@@ -213,7 +213,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         this.handle,
         source,
         targetPath,
-        !this.isPartiallyLoaded,
         options,
         inPlace ? (bytes) => (baseline = bytes) : undefined,
       );

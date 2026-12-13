@@ -712,11 +712,10 @@ for (const backend of BACKENDS) {
   });
 }
 
-// Registry survival (behavioral): staged raw frames must ride the
-// save-as reconstruct (saveViaFreshHandle → copyExtraState → the
-// "id3v2Frames" EXTRA_FIELDS entry). Mirrors the taglib-cd0 save-as
-// scenario in tests/audio-file-save.test.ts:115.
-it("[wasi] staged raw frames survive save-as reconstruct (extra-state registry)", async () => {
+// Record survival (behavioral): staged raw frames must ride the
+// save-as reconstruct (saveViaFreshHandle → replayWriteRecord). Mirrors the
+// taglib-cd0 save-as scenario in tests/audio-file-save.test.ts:115.
+it("[wasi] staged raw frames survive save-as reconstruct (write record)", async () => {
   const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
   const dir = await mkdtemp(join(tmpdir(), "taglib-id3v2-"));
   try {
@@ -744,11 +743,9 @@ it("[wasi] staged raw frames survive save-as reconstruct (extra-state registry)"
   }
 });
 
-// C2: same registry survival scenario as above, but on Emscripten with an
-// explicitly partial-loaded source. Before the fix, wrapEmbindHandle had no
-// getStagedId3v2Frames, so the "id3v2Frames" EXTRA_FIELDS entry silently
-// no-op'd on saveViaFreshHandle's partial-load reconstruct path, dropping
-// the raw write.
+// C2: same record survival scenario as above, but on Emscripten with an
+// explicitly partial-loaded source. Before the fix, wrapEmbindHandle kept no
+// raw-frame record, so a partial-load reconstruct dropped the raw write.
 it("[emscripten] staged raw frames survive a partial-load save-as reconstruct (C2)", async () => {
   const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
   const dir = await mkdtemp(join(tmpdir(), "taglib-id3v2-"));

@@ -13,9 +13,8 @@
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
 import { splitFreeformAtom } from "../../taglib/mp4-atom-fields.ts";
-import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import { RATING_ATOM } from "../../taglib/mp4-atom-writes.ts";
-import type { PairFamily, PairIntentState } from "../../utils/pair-intent.ts";
+import type { WriteRecord } from "../../taglib/write-record/types.ts";
 import { isMP4 } from "./audio-properties.ts";
 import {
   getRatings as channelRatings,
@@ -23,17 +22,17 @@ import {
 } from "./structured-fields.ts";
 
 /** What the rating/freeform helpers need from the handle state. */
-export interface AtomEditState {
+export interface AtomEditState extends Pick<
+  WriteRecord,
+  | "atomEdits"
+  | "writtenFields"
+  | "pairIntent"
+  | "mp4Baseline"
+  | "mp4ItemNames"
+  | "structured"
+> {
   tagData: Record<string, unknown> | null;
   fileData: Uint8Array | null;
-  atomEdits: AtomEditLog;
-  /** The value each property write carried (null = cleared), by field. */
-  writtenFields: Map<string, readonly string[] | null>;
-  dirty: Set<string>;
-  /** The staged numeric pair components (MP4 resolves them to atom edits). */
-  pairIntent: PairIntentState;
-  /** The exact-atom baseline pair components resolve against. */
-  mp4Baseline: Map<PairFamily, string | null>;
 }
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -110,7 +109,10 @@ export function effectiveFreeform(state: AtomEditState): RawMP4FreeformItem[] {
   }
   // The RATING atom has no property slot: while the ratings channel is the
   // dirty one, the structured write is authoritative and the atom mirrors it.
-  if (!state.atomEdits.has(RATING_ATOM) && state.dirty.has("ratings")) {
+  if (
+    !state.atomEdits.has(RATING_ATOM) &&
+    state.structured.ratings !== undefined
+  ) {
     const kept = items.filter(
       (item) => !sameMeanName(item, "com.apple.iTunes", "RATING"),
     );
@@ -188,7 +190,10 @@ export function setRatings(
  */
 export function pruneItemNames(state: AtomEditState): void {
   const names = state.tagData?._mp4ItemNames;
-  if (!Array.isArray(names)) return;
+  if (!Array.isArray(names)) {
+    state.mp4ItemNames.clear();
+    return;
+  }
   const live = new Set(
     effectiveFreeform(state).map((item) => `----:${item.mean}:${item.name}`),
   );
@@ -197,6 +202,10 @@ export function pruneItemNames(state: AtomEditState): void {
   if (kept.length > 0) tagData._mp4ItemNames = kept;
   else delete tagData._mp4ItemNames;
   state.tagData = tagData;
+  // Mirror into the pending-write record: a save-as reconstruct replays the
+  // exact names, and it must never read them back from the handle.
+  state.mp4ItemNames.clear();
+  for (const name of kept) state.mp4ItemNames.add(name);
 }
 
 /** Deep-copy the raw list for an accessor (bytes included). */

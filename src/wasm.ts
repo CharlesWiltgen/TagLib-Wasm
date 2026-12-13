@@ -9,6 +9,7 @@ import type {
   PairIntentTransfer,
   PairWriteUpdate,
 } from "./utils/pair-intent.ts";
+import type { WriteRecord } from "./taglib/write-record/types.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -146,8 +147,6 @@ export interface FileHandle extends MP4AtomEditAccessors {
   /** @internal Test-only: TagLib's full atom -> property map as JSON. */
   getMP4AtomPropertyMap?(): string;
   getMP4FreeformItems?(): RawMP4FreeformItem[];
-  /** Exact freeform atom names a write created (a write-time directive). */
-  getMp4ItemNames?(): string[] | undefined;
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
   getTagData(): BasicTagData;
   setTagData(data: Partial<BasicTagData>): void;
@@ -157,16 +156,18 @@ export interface FileHandle extends MP4AtomEditAccessors {
    * for them. Both keep the slots until the save.
    */
   stagePairWrite?(update: PairWriteUpdate): void;
-  /** The complete staged pair state, for a save-as/reconstruct transfer. */
-  getPairIntent?(): PairIntentTransfer;
   /** Restore a transferred pair state (sequence relationships included). */
-  setPairIntent?(transfer: PairIntentTransfer): void;
+  setPairIntent(transfer: PairIntentTransfer): void;
   /**
-   * Whether an extra-state field changed since load or the last save:
-   * undefined for a field the handle does not track. A reconstruct skips an
-   * unchanged field and copies a changed one, even when it is empty.
+   * Whether a structured channel changed since load or the last save:
+   * undefined for a field the handle does not track.
    */
   isFieldDirty?(field: string): boolean | undefined;
+  /**
+   * The complete pending-write record captured at the setters. A save
+   * reconstruction replays THIS; it never reads the editing handle back.
+   */
+  getWriteRecord(): WriteRecord;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
   /**
@@ -203,35 +204,20 @@ export interface FileHandle extends MP4AtomEditAccessors {
   /** Remove all frames with this ID. */
   removeId3v2Frames(id: string): void;
   /**
-   * WASI only: staged (unsaved) per-ID raw-frame replacements, for
-   * save-reconstruct copying. Absent on Embind (writes apply immediately).
+   * Staged (unsaved) per-ID raw-frame replacements, projected from the write
+   * record for tests and diagnostics.
    */
   getStagedId3v2Frames?(): Record<string, Uint8Array[]> | undefined;
-  /**
-   * The pending FLAC ID3-strip directive, for save-reconstruct copying. WASI
-   * holds it until the save consumes it; Embind applies the strip immediately
-   * and mirrors the request here.
-   */
-  getStagedId3Strip?(): { v1: boolean; v2: boolean } | undefined;
   /** Replay a pending strip on a reconstruct target; OR-merged with any. */
   setStagedId3Strip?(opts: { v1: boolean; v2: boolean }): void;
-  /**
-   * Targeted writes a save/reconstruct must replay BEFORE the written-value
-   * record: DSDIFF's DIIN copy keeps the last Latin-1-representable
-   * title/artist when the final written value is excluded from it. `values`
-   * empty is a clear. Both library handles implement it.
-   */
-  getDeferredTagWrites?(): { key: string; values: string[] }[] | undefined;
   hasId3Tags(): { v1: boolean; v2: boolean };
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
   /**
-   * Pending foreign-mean MP4 freeform atom removals (taglib-65nm), for
-   * save-reconstruct copying. WASI carries the list in tagData; Embind applies
-   * removals immediately, so its getter is undefined (nothing to copy).
+   * MP4 item write directives the C++ save consumes from the snapshot
+   * (`_mp4ItemRemovals` is WASI-carried). A reconstruct target receives them
+   * from the pending-write record.
    */
-  getMp4ItemRemovals?(): string[] | undefined;
   setMp4ItemRemovals?(removals: string[]): void;
-  getMp4ItemValues?(): Record<string, string> | undefined;
   setMp4ItemValues?(values: Record<string, string>): void;
   destroy(): void;
 }
