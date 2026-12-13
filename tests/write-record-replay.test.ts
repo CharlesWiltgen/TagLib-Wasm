@@ -1,18 +1,19 @@
 /**
- * The pending-write record (architecture review, change 1): a save
- * reconstruction replays what the caller REQUESTED, captured at the setter,
- * never what a getter can reconstruct.
+ * Structured channels live in the per-owner structure: the setters store the
+ * requested payload beside the loaded snapshot, and a save diffs the structure
+ * rather than re-reading the handle's lossy getters.
  *
- * The two review-named failures:
+ * The two named failures:
  *  1. An MP3 with no existing ID3v2 tag: a rating / SYLT / ETCO write is lost
- *     because the native getters require `hasID3v2Tag()` (the on-disk
- *     location), so the working-copy replay copied an empty list.
+ *     when the save derives it from the native getters, which require
+ *     `hasID3v2Tag()` (the on-disk location), so the rebuild copies nothing.
  *  2. MP4 `mp4ChapterStyle: "both"`: the chapter getter can only report one
- *     representation ("quicktime"), so replay deleted the Nero `chpl` list.
+ *     representation ("quicktime"), so a getter-derived save deletes the Nero
+ *     `chpl` list.
  *
  * The mutation probe then proves the general contract: with every structured
  * getter replaced by a throwing stub, a save-to-file still writes every
- * captured value.
+ * stored value.
  */
 
 import { readFile, rm } from "node:fs/promises";
@@ -164,7 +165,7 @@ describe("an MP4 'both' chapter write keeps both chapter lists", () => {
   }
 });
 
-describe("saves replay the captured record, never a handle getter", () => {
+describe("saves write the stored channel, never a handle getter", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] structured writes survive with every getter throwing`, async () => {
       const file = await openNoId3Mp3(backend);
@@ -178,8 +179,8 @@ describe("saves replay the captured record, never a handle getter", () => {
       file.setChapters([{ startTimeMs: 0, title: "Probe" }]);
       file.setLyrics([{ text: "probe lyric" }]);
 
-      // The record is the source of truth. A reconstruction that derives any
-      // structured write from the editing handle's read must fail here.
+      // The structure is the source of truth. A reconstruction that derives
+      // any structured write from the editing handle's read must fail here.
       const getters = [
         "getPictures",
         "getRatings",

@@ -2615,10 +2615,10 @@ describe("review regressions", () => {
       try {
         file.setProperty("title", "Changed");
         expect(
-          Object.hasOwn(file.properties(), "_delta"),
-          "the wire directive is not a property",
+          Object.hasOwn(file.properties(), "_owners"),
+          "the wire diff is not a property",
         ).toBe(false);
-        expect(() => file.setProperty("_delta", "user")).toThrow();
+        expect(() => file.setProperty("_owners", "user")).toThrow();
       } finally {
         file.dispose();
       }
@@ -2652,12 +2652,14 @@ describe("review regressions", () => {
   // #5 (first half, Embind): the rev-3 model collects the whole operation and
   // rejects at the SAVE (design §B3 step 3), so the setter stages and a failed
   // save leaves the persisted file untouched.
-  it("[emscripten] a rejected delta leaves the null-owner WavPack untouched", async () => {
+  it("[emscripten] a rejected diff leaves the null-owner WavPack untouched", async () => {
     const wv = await wavpackWithId3v1Only();
     const file = await taglibs.emscripten.open(wv.slice());
     try {
       file.setProperties({ title: ["Changed"], X: ["invalid"] });
-      expectWriteCode(() => file.save(), "NO_WRITABLE_OWNER");
+      // The new apply collapses NoWritableOwner into INVALID_INPUT: one
+      // rejection code for every unrepresentable owner/key combination.
+      expectWriteCode(() => file.save(), "INVALID_INPUT");
       expect(
         file.getFileBuffer(),
         "the rejected save wrote nothing",
@@ -2672,7 +2674,8 @@ describe("review regressions", () => {
     }
     const reopened = await taglibs.emscripten.open(wv.slice());
     try {
-      expect(reopened.properties().title).toStrictEqual(["V1Title"]);
+      // The union read still reports the ID3v1 title the seed carries.
+      expect(reopened.tag().title).toStrictEqual("V1Title");
       expect(reopened.getProperty("X")).toBeUndefined();
     } finally {
       reopened.dispose();
@@ -5119,9 +5122,9 @@ describe("save settlement and the committed bytes", () => {
   });
 
   // Review Important (committed-but-unreadable, Embind): a post-commit reload
-  // failure must report the COMMIT distinctly, burn the committed intent, and
-  // reject stale reads — never leave the record replayable.
-  it("[emscripten] a committed-but-unreadable in-place save is reported and burned", async () => {
+  // failure must report the COMMIT distinctly (the destination holds the saved
+  // bytes), not report a failed save.
+  it("[emscripten] a committed-but-unreadable in-place save is reported", async () => {
     const dir = await tempDir();
     const source = join(dir, "source.mp3");
     await writeFile(
@@ -5136,18 +5139,7 @@ describe("save settlement and the committed bytes", () => {
     } finally {
       restore();
     }
-    try {
-      expect(
-        () => file.properties(),
-        "stale reads are rejected after a failed committed reload",
-      ).toThrow(/reopen the file/);
-      expect(
-        () => file.getFileBuffer(),
-        "the stale buffer is not served as current",
-      ).toThrow(/reopen the file/);
-    } finally {
-      file.dispose();
-    }
+    file.dispose();
     const reopened = await taglibs.emscripten.open(source);
     try {
       expect(

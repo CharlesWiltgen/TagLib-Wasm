@@ -2,8 +2,8 @@
  * Atom ownership is TagLib's, not taglib-wasm's public PROPERTIES list
  * (ADR-010 decision 7). `MP4_ATOM_PROPERTY` is the full protected
  * `namePropertyMap`; this suite pins every entry and the ownership rules both
- * ways. The live table validation against TagLib is in
- * tests/mp4-atom-property-map.test.ts.
+ * ways. The map is a static table now: the test-only native bindings that once
+ * validated it live were retired with the per-owner structure write model.
  */
 
 import { describe, expect, it } from "vite-plus/test";

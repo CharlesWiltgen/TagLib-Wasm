@@ -1,17 +1,19 @@
 /**
- * @fileoverview Write-intent Task 9: saveToFile / copyWithTags replay.
+ * @fileoverview saveToFile / copyWithTags structure transfer.
  *
- * A reconstruct (the WASI path-mode save-as, or either backend's partial-load
- * save) loads the ORIGINAL file into a fresh handle and copies the editing
- * handle's state onto it. That copy must replay the values the caller WROTE,
- * never the overlaid read: the read is a lossy projection (the seven basic
- * fields are scalar first values, alias spellings are collapsed), so replaying
- * it rewrites every secondary tag and collapses multi-value fields.
+ * A save-as (the WASI path-mode save, or either backend's partial-load save)
+ * loads the ORIGINAL file into a fresh handle and adopts the editing handle's
+ * per-owner structure onto it. The adopted structure carries the values the
+ * caller WROTE beside the baseline those bytes loaded, so the fresh handle's
+ * diff applies only the caller's changes — never the merged read projection
+ * (whose basic fields are scalar first values and whose alias spellings are
+ * collapsed), which would rewrite every secondary tag and collapse
+ * multi-value fields.
  *
- * Cases open by path and save-as, so the WASI half runs the reconstruct. On
+ * Cases open by path and save-as, so the WASI half runs the transfer. On
  * Emscripten a path open is a full load and saveToFile(dest) writes that same
- * handle (no reconstruct), so its half is a BASELINE: it asserts cross-backend
- * agreement and cannot fail for a reconstruct defect.
+ * handle (no second handle), so its half is a BASELINE: it asserts
+ * cross-backend agreement and cannot fail for a transfer defect.
  *
  * Physical assertions (tag payload bytes, ID3v1 fields) keep the scenarios
  * honest: a merged read projection reports "V2Artist" whichever tag actually
@@ -224,7 +226,7 @@ async function readAndRemove(path: string): Promise<Uint8Array> {
 
 // --- tests ------------------------------------------------------------------
 
-describe("saveToFile reconstruct replays written values", () => {
+describe("saveToFile transfers the editing structure", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] a title-only copyWithTags keeps the other physical tags`, async () => {
       const src = await createTempFile(".mp3");
@@ -264,8 +266,8 @@ describe("saveToFile reconstruct replays written values", () => {
     });
 
     // Baseline at the base commit: the old merge already turned an absent
-    // read key into a clear. Kept as the regression guard for the written-value
-    // replay, which must keep replaying null as an explicit clear.
+    // read key into a clear. Kept as the regression guard for the adopted
+    // diff, which must keep applying null as an explicit clear.
     it(`[${backend}] an explicit clear replays as a clear`, async () => {
       const src = await createTempFile(".mp3");
       const dst = await createTempFile(".mp3");

@@ -1,10 +1,13 @@
 /**
- * The native delta decoders reject malformed entries BEFORE any mutation.
+ * The native owner-diff decoders reject malformed entries BEFORE any mutation.
  *
- * A decoder that skips a malformed entry turns a broken wire into a
- * successful empty plan (Embind) or into a removal (WASI: a missing `values`
- * read as `[]`). Both backends must fail the save instead, and the explicit
- * bare-array property form stays supported on the Embind wire.
+ * The save wire is the computed per-owner diff (`_owners`): one discriminated
+ * shape, `{owner, entries: [{key, values}]}`, with `values` always a bare
+ * string list (an empty list is the only removal spelling). A decoder that
+ * skips a malformed entry would turn a broken wire into a successful empty
+ * plan (Embind) or into a removal (WASI: a missing `values` read as `[]`).
+ * Both backends must fail the save instead, and the explicit bare top-level
+ * property form stays supported.
  */
 
 import { describe, expect, it } from "vite-plus/test";
@@ -12,105 +15,122 @@ import { readFile } from "node:fs/promises";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { writeTagsToWasm } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import { loadUnifiedTagLibModule } from "../src/runtime/unified-loader/index.ts";
+import { encodeTagData } from "../src/msgpack/encoder.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 type TagData = Parameters<typeof writeTagsToWasm>[2];
 
-describe("the native delta decoders reject malformed entries", () => {
-  it("[wasi] rejects missing values, a missing key, and an unknown pair family", async () => {
-    using wasi = await loadWasiHost({});
-    const bytes = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const malformed: TagData[] = [
-      { _delta: [{ key: "TITLE" }] } as unknown as TagData,
-      { _delta: [{ values: ["x"] }] } as unknown as TagData,
+/** One malformed or valid `_owners` payload with a label for the failure. */
+function malformedPayloads(): Array<[string, TagData]> {
+  return [
+    [
+      "missing values",
       {
-        _delta: [
+        _owners: [{ owner: "ID3v2", entries: [{ key: "TITLE" }] }],
+      } as unknown as TagData,
+    ],
+    [
+      "missing key",
+      {
+        _owners: [{ owner: "ID3v2", entries: [{ values: ["x"] }] }],
+      } as unknown as TagData,
+    ],
+    [
+      "values is not an array",
+      {
+        _owners: [{ owner: "ID3v2", entries: [{ key: "TITLE", values: "x" }] }],
+      } as unknown as TagData,
+    ],
+    [
+      "empty key",
+      {
+        _owners: [{ owner: "ID3v2", entries: [{ key: "", values: ["x"] }] }],
+      } as unknown as TagData,
+    ],
+    [
+      "unknown entry field",
+      {
+        _owners: [
           {
-            family: "bogus",
-            slot: "number",
-            values: ["3"],
-            remove: false,
-            seq: 1,
+            owner: "ID3v2",
+            entries: [{ key: "TITLE", values: ["V"], remove: false }],
           },
         ],
       } as unknown as TagData,
-    ];
-    for (const tags of malformed) {
+    ],
+    [
+      "owner without entries",
+      { _owners: [{ owner: "ID3v2" }] } as unknown as TagData,
+    ],
+    [
+      "owners is not an array",
+      { _owners: { owner: "ID3v2" } } as unknown as TagData,
+    ],
+  ];
+}
+
+describe("the native owner-diff decoders reject malformed entries", () => {
+  it("[wasi] rejects every malformed diff shape", async () => {
+    using wasi = await loadWasiHost({});
+    const bytes = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    for (const [label, tags] of malformedPayloads()) {
       expect(
         writeTagsToWasm(wasi, bytes, tags),
-        `a malformed entry must fail the save: ${JSON.stringify(tags)}`,
+        `a malformed entry must fail the save (${label})`,
       ).toBeNull();
     }
   });
 
-  it("[wasi] still accepts a valid delta", async () => {
+  it("[wasi] still accepts a valid computed diff and the bare property form", async () => {
     using wasi = await loadWasiHost({});
     const bytes = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const saved = writeTagsToWasm(wasi, bytes, {
-      _delta: [{ key: "TITLE", values: ["Valid"], remove: false }],
-    } as unknown as TagData);
-    expect(saved).not.toBeNull();
+    expect(
+      writeTagsToWasm(wasi, bytes, {
+        _owners: [
+          { owner: "ID3v2", entries: [{ key: "TITLE", values: ["Valid"] }] },
+        ],
+      } as unknown as TagData),
+    ).not.toBeNull();
+    expect(
+      writeTagsToWasm(wasi, bytes, {
+        TITLE: ["Bare"],
+      } as unknown as TagData),
+    ).not.toBeNull();
   });
 
-  it("[emscripten] rejects malformed setDelta entries and keeps the bare-array form", async () => {
+  it("[emscripten] rejects the same malformed entries without mutating", async () => {
     const module = await loadUnifiedTagLibModule({
       forceWasmType: "emscripten",
     });
     const handle = module.createFileHandle() as unknown as {
       loadFromBuffer(data: Uint8Array): boolean;
-      setDelta(
-        entries: unknown,
-        pairEntries: unknown,
-      ): { ok: boolean; code: string };
+      writeShim(tags: Uint8Array): number;
+      getBuffer(): Uint8Array;
       destroy(): void;
     };
     const bytes = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     expect(handle.loadFromBuffer(bytes)).toBe(true);
     try {
-      const invalid: Array<[unknown, unknown, string]> = [
-        [[{ key: "TITLE" }], [], "missing values"],
-        [[{ values: ["x"] }], [], "missing key"],
-        [[{ key: "TITLE", values: "x" }], [], "values is not an array"],
-        [[{ key: "", values: ["x"] }], [], "empty key"],
-        [
-          [],
-          [
-            {
-              family: "bogus",
-              slot: "number",
-              values: ["3"],
-              remove: false,
-              seq: 1,
-            },
-          ],
-          "unknown pair family",
-        ],
-        [
-          [],
-          [
-            {
-              family: "track",
-              slot: "bogus",
-              values: ["3"],
-              remove: false,
-              seq: 1,
-            },
-          ],
-          "unknown pair slot",
-        ],
-      ];
-      for (const [entries, pairs, label] of invalid) {
-        expect(handle.setDelta(entries, pairs).ok, label).toBe(false);
+      for (const [label, tags] of malformedPayloads()) {
+        expect(
+          handle.writeShim(encodeTagData(tags)),
+          `a malformed entry must fail the save (${label})`,
+        ).not.toBe(0);
+        expect(
+          handle.getBuffer(),
+          `the rejected save must not mutate (${label})`,
+        ).toStrictEqual(bytes);
       }
-      // The explicitly supported bare-array property form is still a valid
-      // property-map write.
-      expect(handle.setDelta([["TITLE", ["Bare"]]], []).ok).toBe(true);
+      // The explicitly supported bare top-level property form is still a valid
+      // property-map write on this wire.
       expect(
-        handle.setDelta(
-          [{ key: "TITLE", values: ["Object"], remove: false, tagSet: true }],
-          [],
-        ).ok,
-      ).toBe(true);
+        handle.writeShim(encodeTagData({ _owners: [] } as unknown as TagData)),
+      ).toBe(0);
+      expect(
+        handle.writeShim(
+          encodeTagData({ TITLE: ["Bare"] } as unknown as TagData),
+        ),
+      ).toBe(0);
     } finally {
       handle.destroy();
     }

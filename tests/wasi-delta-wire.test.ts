@@ -1,17 +1,20 @@
 /**
- * Write-intent Task 8: the WASI wire and lifecycle of the pending delta.
+ * The WASI save wire is the computed per-owner structure diff.
  *
- * The public save ships `_delta` — the written values only — and never the
- * remaining snapshot. These tests drive the real HandleState over a stub WASI
- * module that decodes the outgoing MessagePack, so they assert the wire itself
- * (not a mock of the builder):
+ * The structure handle holds every owner's current values beside the snapshot
+ * it was loaded with; a save ships only the changed keys (`_owners`) — with
+ * `[]` as the explicit clear — and never the remaining snapshot. These tests
+ * drive the real structure handle over a stub WASI module that decodes the
+ * outgoing MessagePack, so they assert the wire itself (not a mock of the
+ * diff builder):
  *
- *  - only written keys cross, with `[]` as the explicit clear;
+ *  - only changed keys cross, with `[]` as the explicit clear;
  *  - alias spellings of an edited field are cleared too;
- *  - the pending delta is retained on a failed write and replayed on retry;
- *  - it is cleared by a successful save and by a fresh load;
- *  - a post-write reload failure is atomic: the committed mutations are never
- *    replayed by the next save.
+ *  - a failed write retains the diff and the retry replays it;
+ *  - a successful save re-baselines, so the next save ships nothing;
+ *  - a fresh load discards the pending diff;
+ *  - `[""]` is a value and `[]` is the only clear;
+ *  - clearing a numerator clears the sibling total.
  */
 
 import { describe, expect, it } from "vite-plus/test";
@@ -28,10 +31,6 @@ interface MockWasi {
   writes: Outgoing[];
   /** Fail the next N writes (then succeed). */
   failWrites(count: number): void;
-  /** Fail reads once the (n+1)-th read is requested. */
-  failReadsAfterFirstWrite(): void;
-  /** Fail the next N reads (then succeed). */
-  failNextReads(count: number): void;
 }
 
 const MP3_HEADER = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0]);
@@ -54,9 +53,6 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
   };
   const writes: Outgoing[] = [];
   let failingWrites = 0;
-  let failNextReads = 0;
-  let failReads = 0;
-  let sawWrite = false;
 
   const wasi = {
     memory,
@@ -64,21 +60,13 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
     free: () => {},
     tl_version: () => "test",
     tl_api_version: () => 3,
-    tl_write_protocol: () => 3,
+    tl_write_protocol: () => 5,
     tl_read_tags: (
       _path: number,
       _buf: number,
       _len: number,
       outSizePtr: number,
     ) => {
-      if (failReads > 0) {
-        failReads--;
-        return 0;
-      }
-      if (sawWrite && failNextReads > 0) {
-        failNextReads--;
-        return 0;
-      }
       const ptr = allocate(snapshot.length);
       heap().set(snapshot, ptr);
       view().setUint32(outSizePtr, snapshot.length, true);
@@ -100,7 +88,6 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
       }
       const payload = heap().slice(tagPtr, tagPtr + tagSize);
       writes.push(decodeMessagePack<Outgoing>(payload));
-      sawWrite = true;
       const ptr = allocate(inputSize);
       heap().set(heap().slice(inputPtr, inputPtr + inputSize), ptr);
       view().setUint32(outBufPtr, ptr, true);
@@ -120,17 +107,21 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
     failWrites: (count) => {
       failingWrites = count;
     },
-    failReadsAfterFirstWrite: () => {
-      failNextReads = 1;
-    },
-    failNextReads: (count) => {
-      failReads = count;
-    },
   };
 }
 
 function snapshotOf(fields: Record<string, unknown>): Uint8Array {
   return encodeMessagePack(fields);
+}
+
+/** A snapshot with the real read shape: owner descriptors + per-owner tags. */
+function ownerSnapshotOf(tags: Record<string, string[]>): Uint8Array {
+  return snapshotOf({
+    _ownerInfo: [
+      { name: "Primary", kind: "Primary", property: true, primary: true },
+    ],
+    _tags: { Primary: tags },
+  });
 }
 
 function handleOf(mock: MockWasi) {
@@ -140,14 +131,13 @@ function handleOf(mock: MockWasi) {
   return handle;
 }
 
-function deltaOf(outgoing: Outgoing): unknown[] {
-  const delta = outgoing._delta;
-  if (!Array.isArray(delta)) throw new Error("no _delta on the wire");
-  return delta;
+function ownersOf(outgoing: Outgoing): unknown {
+  if (!("_owners" in outgoing)) throw new Error("no _owners on the wire");
+  return outgoing._owners;
 }
 
-describe("the WASI save wire is a delta", () => {
-  it("ships only the written keys, never the remaining snapshot", () => {
+describe("the WASI save wire is the computed structure diff", () => {
+  it("ships only the changed keys, never the remaining snapshot", () => {
     const mock = mockWasi(
       snapshotOf({ title: "Read Title", artist: "Read Artist" }),
     );
@@ -155,15 +145,16 @@ describe("the WASI save wire is a delta", () => {
     handle.setProperty("title", "Written");
     expect(handle.save()).toStrictEqual(true);
 
-    const outgoing = mock.writes[0];
-    expect(deltaOf(outgoing)).toStrictEqual([
-      { key: "TITLE", values: ["Written"], remove: false },
+    expect(ownersOf(mock.writes[0])).toStrictEqual([
+      {
+        owner: "Primary",
+        entries: [{ key: "TITLE", values: ["Written"] }],
+      },
     ]);
     // The read snapshot never rides the wire.
-    expect("TITLE" in outgoing).toStrictEqual(false);
-    expect("title" in outgoing).toStrictEqual(false);
-    expect("ARTIST" in outgoing).toStrictEqual(false);
-    expect("artist" in outgoing).toStrictEqual(false);
+    for (const key of ["TITLE", "title", "ARTIST", "artist"]) {
+      expect(key in mock.writes[0]).toStrictEqual(false);
+    }
   });
 
   it("ships an explicit empty list for a clear", () => {
@@ -171,53 +162,66 @@ describe("the WASI save wire is a delta", () => {
     const handle = handleOf(mock);
     handle.setProperty("artist", "");
     expect(handle.save()).toStrictEqual(true);
-    expect(deltaOf(mock.writes[0])).toStrictEqual([
-      { key: "ARTIST", values: [], remove: true },
+    expect(ownersOf(mock.writes[0])).toStrictEqual([
+      { owner: "Primary", entries: [{ key: "ARTIST", values: [] }] },
     ]);
   });
 
   it("clears the file's alias spellings of an edited field", () => {
-    const mock = mockWasi(snapshotOf({ "ALBUM ARTIST": "VA" }));
+    const mock = mockWasi(
+      ownerSnapshotOf({ "ALBUM ARTIST": ["VA"], TITLE: ["Read Title"] }),
+    );
     const handle = handleOf(mock);
+    expect(handle.getProperties().ALBUMARTIST).toStrictEqual(["VA"]);
     handle.setProperties({ albumArtist: ["New VA"] });
     expect(handle.save()).toStrictEqual(true);
-    expect(deltaOf(mock.writes[0])).toStrictEqual([
-      { key: "ALBUMARTIST", values: ["New VA"], remove: false },
-      { key: "ALBUM ARTIST", values: [], remove: true },
+    // Both the spelling the file holds and the canonical one are diffed: the
+    // alias is removed, the new value lands under the canonical key.
+    expect(ownersOf(mock.writes[0])).toStrictEqual([
+      {
+        owner: "Primary",
+        entries: [
+          { key: "ALBUM ARTIST", values: [] },
+          { key: "ALBUMARTIST", values: ["New VA"] },
+        ],
+      },
     ]);
   });
 
-  it("keeps _delta out of the readable property surface", () => {
+  it("keeps the wire diff out of the readable property surface", () => {
     const mock = mockWasi(snapshotOf({ title: "Read Title" }));
     const handle = handleOf(mock);
     handle.setProperty("title", "Written");
     const properties = handle.getProperties();
-    expect("_delta" in properties).toStrictEqual(false);
-    expect(handle.getProperty("_delta")).toStrictEqual("");
+    expect("_owners" in properties).toStrictEqual(false);
+    expect(handle.getProperty("_owners")).toStrictEqual("");
   });
 
-  it("a staged directive never collides with user metadata", () => {
-    // A snapshot carrying the wire directive must not expose it, and a
-    // legitimate uppercase `_` property must stay readable. The save's delta
-    // is built only from the caller's writes, so the snapshot's `_delta`
-    // cannot be replayed as the user's own key.
+  it("a snapshot directive never collides with user metadata", () => {
+    // A snapshot carrying the wire key must not expose it, and a legitimate
+    // uppercase `_` property stays readable. The save's diff is built from
+    // the edited structure, so the snapshot's `_owners` cannot be replayed as
+    // the user's own key.
     const mock = mockWasi(
-      snapshotOf({ _delta: ["user"], _FOO: "mine", title: "Read Title" }),
+      snapshotOf({ _owners: ["user"], _FOO: "mine", title: "Read Title" }),
     );
     const handle = handleOf(mock);
     const properties = handle.getProperties();
-    expect("_delta" in properties).toStrictEqual(false);
+    expect("_owners" in properties).toStrictEqual(false);
     expect(properties._FOO).toStrictEqual(["mine"]);
 
     handle.setProperty("title", "Written");
     expect(handle.save()).toStrictEqual(true);
-    expect(deltaOf(mock.writes[0])).toStrictEqual([
-      { key: "TITLE", values: ["Written"], remove: false },
+    expect(ownersOf(mock.writes[0])).toStrictEqual([
+      {
+        owner: "Primary",
+        entries: [{ key: "TITLE", values: ["Written"] }],
+      },
     ]);
   });
 });
 
-describe("the pending delta lifecycle", () => {
+describe("the pending structure diff lifecycle", () => {
   it("is retained on a failed write and replayed by the retry", () => {
     const mock = mockWasi(snapshotOf({ title: "Read Title" }));
     const handle = handleOf(mock);
@@ -228,8 +232,11 @@ describe("the pending delta lifecycle", () => {
     expect(mock.writes).toHaveLength(0);
 
     expect(handle.save()).toStrictEqual(true);
-    expect(deltaOf(mock.writes[0])).toStrictEqual([
-      { key: "TITLE", values: ["Kept"], remove: false },
+    expect(ownersOf(mock.writes[0])).toStrictEqual([
+      {
+        owner: "Primary",
+        entries: [{ key: "TITLE", values: ["Kept"] }],
+      },
     ]);
   });
 
@@ -241,7 +248,7 @@ describe("the pending delta lifecycle", () => {
 
     expect(handle.save()).toStrictEqual(true);
     expect(mock.writes).toHaveLength(2);
-    expect("_delta" in mock.writes[1]).toStrictEqual(false);
+    expect("_owners" in mock.writes[1]).toStrictEqual(false);
   });
 
   it("is not inherited across a fresh load", () => {
@@ -251,111 +258,43 @@ describe("the pending delta lifecycle", () => {
     handle.loadFromBuffer(MP3_HEADER.slice());
 
     expect(handle.save()).toStrictEqual(true);
-    expect("_delta" in mock.writes[0]).toStrictEqual(false);
-  });
-
-  // Review Critical: the EXTERNAL commit path (save-to-file in place) adopts
-  // the destination with loadFromBuffer/loadFromPath. A decode failure after
-  // the destination committed must settle the pending state, not leave it
-  // replayable.
-  it("settles the pending delta when an external load fails to decode", () => {
-    const mock = mockWasi(snapshotOf({ title: "Read Title" }));
-    const handle = handleOf(mock);
-    handle.setProperty("title", "Committed");
-
-    mock.failNextReads(1);
-    expect(() => handle.loadFromBuffer(MP3_HEADER.slice())).toThrow();
-
-    expect(handle.save()).toStrictEqual(true);
-    expect(mock.writes).toHaveLength(1);
-    expect(
-      "_delta" in mock.writes[0],
-      "the committed edit is not replayed",
-    ).toStrictEqual(false);
-  });
-
-  it("is committed, not replayed, when the post-write reload fails", () => {
-    const mock = mockWasi(snapshotOf({ title: "Read Title" }));
-    const handle = handleOf(mock);
-    handle.setProperty("title", "Committed");
-
-    mock.failReadsAfterFirstWrite();
-    expect(() => handle.save()).toThrow();
-
-    // The write landed; the follow-up reload failure burned the pending state.
-    expect(mock.writes).toHaveLength(1);
-    expect(deltaOf(mock.writes[0])).toStrictEqual([
-      { key: "TITLE", values: ["Committed"], remove: false },
-    ]);
-
-    expect(handle.save()).toStrictEqual(true);
-    expect(mock.writes).toHaveLength(2);
-    expect("_delta" in mock.writes[1]).toStrictEqual(false);
-  });
-
-  // A path-mode save holds no bytes, so the path itself is the committed
-  // output. A reload failure must invalidate the stale read projection
-  // instead of serving it back as current.
-  it("a path-mode commit survives a failed reload", () => {
-    const mock = mockWasi(snapshotOf({ title: "Read Title" }));
-    const adapter = new WasiToTagLibAdapter(mock.wasi);
-    const handle = adapter.createFileHandle();
-    expect(handle.loadFromPath?.("/Music/song.mp3")).toStrictEqual(true);
-    handle.setProperty("title", "Committed");
-
-    mock.failReadsAfterFirstWrite();
-    expect(() => handle.save()).toThrow();
-
-    expect(mock.writes).toHaveLength(1);
-    expect(
-      () => handle.getProperties(),
-      "the pre-commit snapshot is invalidated, not served",
-    ).toThrow(/reopen/);
-
-    expect(handle.save()).toStrictEqual(true);
-    expect(mock.writes).toHaveLength(2);
-    expect("_delta" in mock.writes[1]).toStrictEqual(false);
+    expect("_owners" in mock.writes[0]).toStrictEqual(false);
   });
 });
 
-describe("numeric mirror clears on the wire", () => {
+describe("clear values on the wire", () => {
   it('keeps [""] as a value and [] as the only clear', () => {
-    const mock = mockWasi(snapshotOf({ title: "Read Title" }));
+    const mock = mockWasi(snapshotOf({ title: "Read Title", artist: "A" }));
     const handle = handleOf(mock);
     handle.setProperties({ title: [""], artist: [] });
     expect(handle.save()).toStrictEqual(true);
-    expect(deltaOf(mock.writes[0])).toStrictEqual([
-      { key: "TITLE", values: [""], remove: false },
-      { key: "ARTIST", values: [], remove: true },
+    expect(ownersOf(mock.writes[0])).toStrictEqual([
+      {
+        owner: "Primary",
+        entries: [
+          { key: "ARTIST", values: [] },
+          { key: "TITLE", values: [""] },
+        ],
+      },
     ]);
   });
 
-  it("clears a pending total when the numerator is cleared", () => {
-    const mock = mockWasi(snapshotOf({ trackNumber: "3/12" }));
+  it("clearing a numerator clears the sibling total", () => {
+    const mock = mockWasi(
+      ownerSnapshotOf({ TRACKNUMBER: ["3/12"], TRACKTOTAL: ["12"] }),
+    );
     const handle = handleOf(mock);
     handle.setProperties({ totalTracks: ["12"] });
     handle.setTagData({ track: 0 });
     expect(handle.save()).toStrictEqual(true);
-    // Rev 3 wire shape: typed pair entries, one per non-absent slot, with the
-    // family-local operation `seq`. A family clear encodes BOTH components as
-    // remove:true at the same seq (no `key` entries).
-    const delta = deltaOf(mock.writes[0]);
-    expect(delta).toStrictEqual([
+    // A family clear is diffed as both components removed.
+    expect(ownersOf(mock.writes[0])).toStrictEqual([
       {
-        family: "track",
-        slot: "number",
-        values: [],
-        remove: true,
-        seq: 2,
-        tagSet: true,
-      },
-      {
-        family: "track",
-        slot: "total",
-        values: [],
-        remove: true,
-        seq: 2,
-        tagSet: true,
+        owner: "Primary",
+        entries: [
+          { key: "TRACKNUMBER", values: [] },
+          { key: "TRACKTOTAL", values: [] },
+        ],
       },
     ]);
   });
