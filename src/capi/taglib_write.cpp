@@ -97,6 +97,42 @@ static bool is_channel_key(const char* key) {
     return key[0] == '_';
 }
 
+/** One bare-form scalar: text, a number, or a bool (the legacy C-API shape). */
+static bool read_bare_scalar(mpack_reader_t& reader, mpack_tag_t tag,
+                             TagLib::String& value) {
+    if (tag.type == mpack_type_str) {
+        const uint32_t vlen = mpack_expect_str(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) return false;
+        if (vlen > MAX_STRING_VALUE_LEN) {
+            mpack_skip_bytes(&reader, vlen);
+            mpack_done_str(&reader);
+            return false;
+        }
+        std::string text(vlen, '\0');
+        if (vlen > 0) mpack_read_bytes(&reader, text.data(), vlen);
+        mpack_done_str(&reader);
+        value = TagLib::String(text, TagLib::String::UTF8);
+        return true;
+    }
+    if (tag.type == mpack_type_uint) {
+        const uint64_t num = mpack_expect_u64(&reader);
+        if (num == 0 || num > INT32_MAX) return false;
+        value = TagLib::String::number(static_cast<int>(num));
+        return true;
+    }
+    if (tag.type == mpack_type_int) {
+        const int64_t num = mpack_expect_i64(&reader);
+        if (num == 0 || num < INT32_MIN || num > INT32_MAX) return false;
+        value = TagLib::String::number(static_cast<int>(num));
+        return true;
+    }
+    if (tag.type == mpack_type_bool) {
+        value = TagLib::String(mpack_expect_bool(&reader) ? "1" : "0");
+        return true;
+    }
+    return false;
+}
+
 /*!
  * Decode the bare property form. A direct C-API caller (the WASI host tests,
  * the legacy `writeTags` shape) sends `{title: "x"}`, not a computed diff;
@@ -153,20 +189,18 @@ static tl_error_code read_bare_properties(const uint8_t* data, size_t len,
             mpack_done_array(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) break;
             props.replace(propKey, list);
-        } else if (tag.type == mpack_type_str) {
-            const uint32_t vlen = mpack_expect_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) break;
-            if (vlen > MAX_STRING_VALUE_LEN) {
-                mpack_skip_bytes(&reader, vlen);
-                mpack_done_str(&reader);
+        } else if (tag.type == mpack_type_str ||
+                   tag.type == mpack_type_uint ||
+                   tag.type == mpack_type_int ||
+                   tag.type == mpack_type_bool) {
+            TagLib::String value;
+            if (!read_bare_scalar(reader, tag, value)) {
+                // A zero or out-of-range number is a "do not write" marker,
+                // exactly as the legacy bare form defined it.
+                if (mpack_reader_error(&reader) != mpack_ok) break;
                 continue;
             }
-            std::string value(vlen, '\0');
-            if (vlen > 0) mpack_read_bytes(&reader, value.data(), vlen);
-            mpack_done_str(&reader);
-            props.replace(propKey,
-                          TagLib::StringList(
-                              TagLib::String(value, TagLib::String::UTF8)));
+            props.replace(propKey, TagLib::StringList(value));
         } else {
             taglib_wasm::discard_value(&reader);
         }

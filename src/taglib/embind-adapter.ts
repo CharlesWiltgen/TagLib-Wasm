@@ -8,14 +8,18 @@
  * the module is only storage.
  */
 
-import type { FileHandle, WasmFileHandle } from "../wasm.ts";
+import type { FileHandle, RawId3v2Frame, WasmFileHandle } from "../wasm.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodeTagData } from "../msgpack/encoder.ts";
 import {
   StructureFileHandle,
   type StructureTransport,
 } from "./structure-handle.ts";
-import { FileOperationError, MetadataError } from "../errors.ts";
+import {
+  FileOperationError,
+  InvalidFormatError,
+  MetadataError,
+} from "../errors.ts";
 
 const TL_ERROR_INVALID_INPUT = -1;
 const TL_ERROR_AMBIGUOUS_VALUE = -8;
@@ -28,6 +32,8 @@ export interface EmbindFileHandle {
   readShim(): Uint8Array | null;
   /** Apply the tags MessagePack; returns a tl_error_code (0 = success). */
   writeShim(tags: Uint8Array): number;
+  /** Raw ID3v2 frames (MessagePack), or null when the file has none. */
+  readId3v2Frames(id: string): Uint8Array | null;
   getBuffer(): Uint8Array;
   getWriteProtocol(): number;
   isValid(): boolean;
@@ -45,6 +51,9 @@ class EmbindTransport implements StructureTransport {
   readSnapshot(): Record<string, unknown> {
     const bytes = this.raw.readShim();
     if (bytes === null) {
+      // The bytes are not a readable audio file: the load boundary turns this
+      // into InvalidFormatError, and a post-save swap reports the unreadable
+      // committed output as a file operation failure.
       throw new FileOperationError("read", "Failed to read the tag snapshot");
     }
     return decodeMessagePack<Record<string, unknown>>(bytes);
@@ -80,8 +89,9 @@ class EmbindTransport implements StructureTransport {
     return false;
   }
 
-  readId3v2Frames(_id: string): import("../wasm.ts").RawId3v2Frame[] {
-    return [];
+  readId3v2Frames(id: string): RawId3v2Frame[] {
+    const bytes = this.raw.readId3v2Frames(id);
+    return bytes === null ? [] : decodeMessagePack<RawId3v2Frame[]>(bytes);
   }
 
   destroy(): void {

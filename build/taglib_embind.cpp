@@ -20,6 +20,8 @@
 extern "C" {
 uint8_t* tl_read_tags(const char* path, const uint8_t* buf, size_t len,
                       size_t* out_size);
+uint8_t* tl_read_id3v2_frames(const char* path, const uint8_t* buf, size_t len,
+                              const char* id, size_t* out_size);
 int tl_write_tags(const char* path, const uint8_t* buf, size_t len,
                        const uint8_t* tags, size_t tags_size,
                        uint8_t** out_buf, size_t* out_size);
@@ -89,6 +91,20 @@ public:
         return TL_SUCCESS;
     }
 
+    /** Raw ID3v2 frames as MessagePack, for the storage-only transport. */
+    val readId3v2Frames(const std::string& id)
+    {
+        if (!valid_) return val::null();
+        size_t size = 0;
+        uint8_t* out = tl_read_id3v2_frames(
+            nullptr, bytes_.data(), bytes_.size(),
+            id.empty() ? nullptr : id.c_str(), &size);
+        if (out == nullptr) return val::null();
+        val copy = copyBytes(out, size);
+        std::free(out);
+        return copy;
+    }
+
     val getBuffer() const { return copyBytes(bytes_.data(), bytes_.size()); }
 
     int getWriteProtocol() const { return TAGLIB_WASM_WRITE_PROTOCOL; }
@@ -111,6 +127,7 @@ EMSCRIPTEN_BINDINGS(taglib_wasm) {
         .function("isValid", &FileHandle::isValid)
         .function("readShim", &FileHandle::readShim)
         .function("writeShim", &FileHandle::writeShim)
+        .function("readId3v2Frames", &FileHandle::readId3v2Frames)
         .function("getBuffer", &FileHandle::getBuffer)
         .function("getWriteProtocol", &FileHandle::getWriteProtocol)
         .function("destroy", &FileHandle::destroy);

@@ -379,6 +379,37 @@ const ALIASES = {
 } as const;
 const ATOM = { track: "trkn", disc: "disk" } as const;
 
+/** A denominator this handle staged — not one the loaded file stated. */
+function stagedSuffix(
+  tagData: Record<string, unknown>,
+  owner: string,
+  family: "track" | "disc",
+  current: readonly string[],
+): string | undefined {
+  const now = agreedSuffix(current);
+  if (now === undefined || now === "\u0000conflict") return undefined;
+  const base =
+    ((tagData[BASE_KEY] as Tags | undefined)?.[owner] ?? {})[NUM[family]] ?? [];
+  return agreedSuffix(base) === now ? undefined : now;
+}
+
+/** A staged separate total field, if this handle wrote one. */
+function stagedTotal(
+  tagData: Record<string, unknown>,
+  tags: Tags,
+  owner: string,
+  family: "track" | "disc",
+): string | undefined {
+  const keys = TOTALS[family];
+  const now = keys.flatMap((key) => ownerValues(tags, owner, key) ?? []);
+  if (now.length === 0) return undefined;
+  const base = (tagData[BASE_KEY] as Tags | undefined)?.[owner] ?? {};
+  const before = keys.flatMap((key) => base[key] ?? []);
+  if (now.length === before.length && now.every((v, i) => v === before[i]))
+    return undefined;
+  return now[0];
+}
+
 function isFolding(tagData: Record<string, unknown>, owner: OwnerDescriptor) {
   if (owner.kind !== "ID3v2") return false;
   const kind = pairKindOf(tagData);
@@ -405,13 +436,21 @@ function editFoldingOwner(
   );
   const rawValues = edit.raw;
   const typed = edit.number;
+  // A literal [""] total is an EXCLUDED component, not a clear. A folded pair
+  // cannot express it, so a numerator supplied with it is dropped whole.
+  const totalExcluded = edit.total?.length === 1 && edit.total[0] === "";
   if (edit.familyClear) {
     clearOwnerKeys(tags, owner, [numKey, ...totalKeys, ...ALIASES[family]]);
     return;
   }
+  if (totalExcluded && (rawValues !== undefined || typed !== undefined)) return;
   if (edit.numeratorClear) {
     clearOwnerKeys(tags, owner, [numKey, ...totalKeys, ...ALIASES[family]]);
-    if (edit.total !== undefined && edit.total.length > 0) {
+    if (
+      edit.total !== undefined &&
+      edit.total.length > 0 &&
+      edit.total[0] !== ""
+    ) {
       setOwnerValue(tags, owner, numKey, [`0/${edit.total[0]}`]);
     }
     return;
@@ -445,8 +484,12 @@ function editFoldingOwner(
       clearOwnerKeys(tags, owner, totalKeys);
       return;
     }
-    // A bare raw numerator replaces the pair and clears the old total.
-    setOwnerValue(tags, owner, numKey, values);
+    // A bare raw numerator replaces the file's stated pair; a denominator
+    // this handle staged above is its sibling and joins it.
+    const inherited = stagedSuffix(tagData, owner, family, existing);
+    const joined =
+      inherited === undefined ? values[0] : `${values[0]}/${inherited}`;
+    setOwnerValue(tags, owner, numKey, [joined]);
     clearOwnerKeys(tags, owner, totalKeys);
     return;
   }
@@ -475,6 +518,7 @@ function editFoldingOwner(
     return;
   }
   // Total-only operation.
+  if (totalExcluded) return;
   if (edit.totalClear === true) {
     const suffix = agreedSuffix(existing);
     if (suffix === "\u0000conflict") throw ambiguous(family);
@@ -509,12 +553,19 @@ function editSeparateOwner(
   const family = edit.family;
   const numKey = NUM[family];
   const totals = [...TOTALS[family]];
+  const totalExcluded = edit.total?.length === 1 && edit.total[0] === "";
   if (edit.familyClear) {
     clearOwnerKeys(tags, owner.name, [numKey, ...totals, ...ALIASES[family]]);
     return;
   }
   if (edit.numeratorClear) {
-    clearOwnerKeys(tags, owner.name, [numKey, ...totals, ...ALIASES[family]]);
+    clearOwnerKeys(tags, owner.name, [numKey, ...ALIASES[family]]);
+    if (!totalExcluded && edit.total !== undefined && edit.total.length > 0) {
+      setOwnerValue(tags, owner.name, TOTAL[family], edit.total);
+      clearOwnerKeys(tags, owner.name, TOTALS[family].slice(1));
+      return;
+    }
+    clearOwnerKeys(tags, owner.name, totals);
     return;
   }
   const supplied = edit.raw ?? edit.number;
@@ -539,17 +590,31 @@ function editSeparateOwner(
     setOwnerValue(tags, owner.name, numKey, supplied);
     clearOwnerKeys(tags, owner.name, ALIASES[family]);
     if (edit.raw !== undefined) {
-      // A raw numerator replaces the pair; a typed number leaves the total.
-      if (supplied.length === 1 && supplied[0].includes("/")) {
-        clearOwnerKeys(tags, owner.name, totals);
+      // A raw numerator is a complete replacement: a complete pair needs no
+      // sibling, and a bare one joins only a total this handle staged.
+      if (supplied.length === 1 && !supplied[0].includes("/")) {
+        const staged = stagedTotal(tagData, tags, owner.name, family);
+        if (staged !== undefined) {
+          setOwnerValue(tags, owner.name, numKey, [`${supplied[0]}/${staged}`]);
+        }
       }
+      clearOwnerKeys(tags, owner.name, totals);
+      return;
     }
+    // A typed numerator leaves the owner's own total as its sibling; an
+    // explicit total from the same operation replaces it.
     if (edit.totalClear === true) clearOwnerKeys(tags, owner.name, totals);
-    else if (edit.total !== undefined && edit.total.length > 0) {
+    else if (
+      !totalExcluded &&
+      edit.total !== undefined &&
+      edit.total.length > 0
+    ) {
       setOwnerValue(tags, owner.name, TOTAL[family], edit.total);
+      clearOwnerKeys(tags, owner.name, TOTALS[family].slice(1));
     }
     return;
   }
+  if (totalExcluded) return;
   if (edit.totalClear === true) {
     clearOwnerKeys(tags, owner.name, totals);
     return;
@@ -561,6 +626,18 @@ function editSeparateOwner(
   }
 }
 
+/** One MP4 item value as TagLib renders it: a zero total is omitted. */
+function renderPair(number: string, total: string): string {
+  return total === "0" ? number : `${number}/${total}`;
+}
+
+function splitPair(value: string): { number: string; total: string } {
+  const slash = value.indexOf("/");
+  return slash === -1
+    ? { number: value, total: "0" }
+    : { number: value.slice(0, slash), total: value.slice(slash + 1) };
+}
+
 function applyMp4Edit(
   tagData: Record<string, unknown>,
   edit: PairEdit,
@@ -570,10 +647,14 @@ function applyMp4Edit(
   const items = {
     ...((tagData._mp4Items ?? {}) as Record<string, RawMP4ItemEntry>),
   };
-  const current = items[atom]?.value ?? "";
-  const slash = current.indexOf("/");
-  const currentNumber = slash === -1 ? current : current.slice(0, slash);
-  const currentTotal = slash === -1 ? "0" : current.slice(slash + 1);
+  const current = splitPair(items[atom]?.value ?? "");
+  const baselineRaw =
+    typeof tagData._mp4BaselineJson === "string"
+      ? (JSON.parse(tagData._mp4BaselineJson) as {
+          items?: Record<string, RawMP4ItemEntry>;
+        })
+      : {};
+  const paired = splitPair(baselineRaw.items?.[atom]?.value ?? "");
   const validateInt = (value: string): void => {
     if (!/^[0-9]+$/.test(value) || Number.parseInt(value, 10) > 32767) {
       throw new MetadataError(
@@ -597,6 +678,20 @@ function applyMp4Edit(
     delete items[atom];
     return refreshDerived({ ...tagData, _mp4Items: items });
   };
+  const ambiguous = (): MetadataError =>
+    new MetadataError("write", `Ambiguous ${family} value`, undefined, {
+      code: "AMBIGUOUS_VALUE",
+    });
+  // A literal [""] total is an excluded component; an MP4 atom pair has no
+  // representation for it, so the write is rejected rather than guessed.
+  if (edit.total?.length === 1 && edit.total[0] === "") {
+    throw new MetadataError(
+      "write",
+      `Invalid MP4 ${family} total "" (INVALID_INPUT)`,
+      undefined,
+      { code: "INVALID_INPUT" },
+    );
+  }
   if (edit.familyClear || edit.numeratorClear) {
     if (edit.total !== undefined && edit.total.length === 1) {
       validateInt(edit.total[0]);
@@ -605,14 +700,7 @@ function applyMp4Edit(
     return remove();
   }
   if (edit.raw !== undefined) {
-    if (edit.raw.length !== 1) {
-      throw new MetadataError(
-        "write",
-        `Ambiguous ${family} value (AMBIGUOUS_VALUE)`,
-        undefined,
-        { code: "AMBIGUOUS_VALUE" },
-      );
-    }
+    if (edit.raw.length !== 1) throw ambiguous();
     const value = edit.raw[0];
     const parts = value.split("/");
     if (parts.length > 2) {
@@ -624,28 +712,42 @@ function applyMp4Edit(
       );
     }
     for (const part of parts) validateInt(part);
+    // A complete raw pair is the whole pair.
     if (parts.length === 2) return write(`${parts[0]}/${parts[1]}`);
-    return write(`${parts[0]}/0`);
+    const number = parts[0];
+    // A total from the same operation joins the bare numerator.
+    if (edit.total !== undefined && edit.total.length === 1) {
+      validateInt(edit.total[0]);
+      return write(`${number}/${edit.total[0]}`);
+    }
+    // A denominator this handle staged joins it; the loaded one does not.
+    const staged =
+      current.total !== "0" && current.total !== paired.total
+        ? current.total
+        : "0";
+    return write(renderPair(number, staged));
   }
   if (edit.totalClear === true) {
-    if (current === "") return tagData;
-    validateInt(currentNumber === "" ? "0" : currentNumber);
-    return write(`${currentNumber === "" ? "0" : currentNumber}/0`);
+    if (edit.number !== undefined) {
+      if (edit.number.length !== 1) throw ambiguous();
+      validateInt(edit.number[0]);
+      return write(edit.number[0]);
+    }
+    if (current.number === "") return remove();
+    validateInt(current.number);
+    return write(current.number);
   }
   if (edit.total !== undefined && edit.total.length === 1) {
     validateInt(edit.total[0]);
-    const number = edit.number?.[0] ?? edit.raw?.[0] ?? currentNumber;
-    validateInt(number === "" ? "0" : number);
-    return write(`${number === "" ? "0" : number}/${edit.total[0]}`);
+    const number =
+      edit.number?.[0] ?? (current.number === "" ? "0" : current.number);
+    validateInt(number);
+    return write(`${number}/${edit.total[0]}`);
   }
   if (edit.number !== undefined) {
-    if (edit.number.length !== 1) {
-      throw new MetadataError("write", `Ambiguous ${family} value`, undefined, {
-        code: "AMBIGUOUS_VALUE",
-      });
-    }
+    if (edit.number.length !== 1) throw ambiguous();
     validateInt(edit.number[0]);
-    return write(`${edit.number[0]}/${currentTotal}`);
+    return write(renderPair(edit.number[0], current.total));
   }
   return tagData;
 }
@@ -936,13 +1038,21 @@ export function refreshDerived(
   // remapKeysFromTagLib applies the alias precedence: a canonical spelling
   // wins over a legacy one regardless of map order, so ALBUMARTIST beats
   // ALBUM_ARTIST rather than whichever sorts last.
-  const view: Record<string, string[]> = remapKeysFromTagLib(
+  const remapped: Record<string, string[]> = remapKeysFromTagLib(
     Object.fromEntries(
       Object.entries(tags[primary] ?? {}).filter(
         ([, values]) => values.length > 0,
       ),
     ),
   );
+  // A property whose camelCase spelling collides with a structured channel
+  // (LYRICS -> `lyrics`) belongs to the channel, never to the flat view: the
+  // channel keeps its public shape and the owner value stays in `_tags`.
+  const view: Record<string, string[]> = {};
+  for (const [key, values] of Object.entries(remapped)) {
+    if (INTERNAL_KEYS.has(key)) continue;
+    view[key] = values;
+  }
   Object.assign(next, view);
   next[VIEW_KEY] = Object.keys(view);
 

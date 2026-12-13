@@ -68,6 +68,10 @@ export const INTERNAL_KEYS = new Set([
   // The multiplicity provenance of that projection: which scalar fields the
   // selected owner holds more than one value for. Read-only, like the surface.
   "_basicSurfaceMulti",
+  // FLAC's attached ID3v1/v2 presence (taglib-y91): a read facet the strip
+  // directive updates, never a property. It must survive attachStructure or
+  // hasId3Tags() cannot see what the file holds.
+  "id3Tags",
   // The union's numeric scalars (tag().year / tag().track). Separate from the
   // `year`/`track` property mirrors: a secondary tag's value must not read as
   // the primary map's DATE/TRACKNUMBER.

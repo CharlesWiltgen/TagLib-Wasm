@@ -55,7 +55,11 @@ import {
   type OwnerDelta,
   type PairEdit,
 } from "./structure-state.ts";
-import { MetadataError } from "../errors.ts";
+import {
+  FileOperationError,
+  InvalidFormatError,
+  MetadataError,
+} from "../errors.ts";
 
 /** Storage access only: the structure is shared, the bytes are not. */
 export interface StructureTransport {
@@ -75,7 +79,6 @@ const CHANNELS: readonly {
 }[] = [
   { name: "pictures", keys: ["pictures"] },
   { name: "ratings", keys: ["ratings"] },
-  { name: "lyrics", keys: ["lyrics"] },
   { name: "chapters", keys: ["chapters", "_mp4ChapterStyle"] },
   { name: "synchronizedLyrics", keys: ["synchronizedLyrics"] },
   { name: "eventTimingCodes", keys: ["eventTimingCodes"] },
@@ -104,34 +107,100 @@ function channelSnapshot(tagData: Record<string, unknown>): string {
   return JSON.stringify(state);
 }
 
+interface PairComponent {
+  family: "track" | "disc";
+  total: boolean;
+  /** The synthetic `track`/`disc` keys: a typed numerator, not raw text. */
+  typed: boolean;
+}
+
+/** The pair component one property key names, if any. */
+function componentKey(key: string): PairComponent | undefined {
+  if (key === "track") return { family: "track", total: false, typed: true };
+  if (key === "disc") return { family: "disc", total: false, typed: true };
+  const wire = toTagLibKey(fromTagLibKey(key)).toUpperCase();
+  if (wire === "TRACKNUMBER" || wire === "TRACKNUM" || wire === "TRACK")
+    return { family: "track", total: false, typed: false };
+  if (wire === "DISCNUMBER")
+    return { family: "disc", total: false, typed: false };
+  if (wire === "TRACKTOTAL" || wire === "TOTALTRACKS")
+    return { family: "track", total: true, typed: false };
+  if (wire === "DISCTOTAL" || wire === "TOTALDISCS")
+    return { family: "disc", total: true, typed: false };
+  return undefined;
+}
+
+/** Canonical spellings outrank aliases, which outrank a synthetic typed key. */
+function componentRank(key: string, component: PairComponent): number {
+  if (component.typed) return 0;
+  const upper = key.toUpperCase();
+  const canonical =
+    upper === "TRACKNUMBER" ||
+    upper === "TRACKTOTAL" ||
+    upper === "DISCNUMBER" ||
+    upper === "DISCTOTAL" ||
+    key === "trackNumber" ||
+    key === "discNumber" ||
+    key === "totalTracks" ||
+    key === "totalDiscs";
+  return canonical ? 2 : 1;
+}
+
+interface PairEntry {
+  family: "track" | "disc";
+  raw?: string[];
+  number?: string[];
+  total?: string[];
+}
+
 function pairEntries(
   entries: Readonly<Record<string, readonly string[] | undefined>>,
-): { family: "track" | "disc"; raw?: string[]; total?: string[] }[] {
-  const byFamily = new Map<
+): PairEntry[] {
+  const numerators = new Map<
     "track" | "disc",
-    { raw?: string[]; total?: string[] }
+    { rank: number; values: string[]; typed: boolean }
+  >();
+  const totals = new Map<
+    "track" | "disc",
+    { rank: number; values: string[] }
   >();
   for (const [key, values] of Object.entries(entries)) {
     if (values === undefined) continue;
-    const upper = key.toUpperCase();
-    const family: "track" | "disc" | undefined =
-      upper === "TRACKNUMBER" ||
-      upper === "TRACKTOTAL" ||
-      upper === "TOTALTRACKS"
-        ? "track"
-        : upper === "DISCNUMBER" ||
-            upper === "DISCTOTAL" ||
-            upper === "TOTALDISCS"
-          ? "disc"
-          : undefined;
-    if (family === undefined) continue;
-    const component = byFamily.get(family) ?? {};
-    if (upper === "TRACKNUMBER" || upper === "DISCNUMBER")
-      component.raw = [...values];
-    else component.total = [...values];
-    byFamily.set(family, component);
+    const component = componentKey(key);
+    if (component === undefined) continue;
+    const rank = componentRank(key, component);
+    if (component.total) {
+      const current = totals.get(component.family);
+      // Higher rank wins; equal ranks keep the later supplied spelling.
+      if (current === undefined || rank >= current.rank) {
+        totals.set(component.family, { rank, values: [...values] });
+      }
+      continue;
+    }
+    const current = numerators.get(component.family);
+    if (current !== undefined && current.rank > rank) continue;
+    numerators.set(component.family, {
+      rank,
+      values: [...values],
+      typed: component.typed,
+    });
   }
-  return [...byFamily].map(([family, value]) => ({ family, ...value }));
+  const out: PairEntry[] = [];
+  for (const family of ["track", "disc"] as const) {
+    const numerator = numerators.get(family);
+    const total = totals.get(family)?.values;
+    if (numerator === undefined && total === undefined) continue;
+    out.push({
+      family,
+      ...(numerator === undefined
+        ? {}
+        : numerator.typed
+          ? { number: numerator.values }
+          : { raw: numerator.values }),
+      ...(total === undefined ? {} : { total }),
+    });
+  }
+  return out;
 }
 
 function groupDelta(
@@ -182,7 +251,21 @@ export class StructureFileHandle implements FileHandle {
   loadFromBuffer(data: Uint8Array): boolean {
     this.check();
     this.loadedBytes = data;
-    this.readSnapshot();
+    try {
+      this.readSnapshot();
+    } catch (error) {
+      // Buffer input the native reader cannot decode is not a readable audio
+      // file, whatever the transport's failure detail. Path input keeps its
+      // I/O distinction (a missing path is not a format error).
+      if (error instanceof FileOperationError) {
+        throw new InvalidFormatError(
+          "File may be corrupted or in an unsupported format",
+          data.length,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     return true;
   }
 
@@ -273,7 +356,7 @@ export class StructureFileHandle implements FileHandle {
     const rest: Record<string, readonly string[]> = {};
     for (const [key, values] of Object.entries(properties)) {
       if (values === undefined) continue;
-      if (!isPairKey(key)) rest[key] = values;
+      if (componentKey(key) === undefined) rest[key] = values;
     }
     let next = this.data;
     for (const [key, values] of Object.entries(rest)) {
@@ -291,7 +374,7 @@ export class StructureFileHandle implements FileHandle {
       }
     }
     for (const pair of pairs) {
-      next = editPair(next, pairEdit(pair, "property", properties));
+      next = editPair(next, pairEdit(pair, "property"));
     }
     this.refresh(next);
   }
@@ -305,20 +388,23 @@ export class StructureFileHandle implements FileHandle {
 
   setProperty(key: string, value: string): void {
     this.check();
-    if (isPairKey(key)) {
-      const family =
-        key.toUpperCase().startsWith("DISC") ||
-        key.toUpperCase().startsWith("TOTALDISC")
-          ? "disc"
-          : "track";
+    const component = componentKey(key);
+    if (component !== undefined) {
+      const clear = value === "";
+      const supplied = clear ? [] : [value];
       const edit: PairEdit = {
-        family,
+        family: component.family,
         scope: "property",
-        ...(key.toUpperCase() === "TRACKNUMBER" ||
-        key.toUpperCase() === "DISCNUMBER"
-          ? { raw: value === "" ? [] : [value] }
-          : { total: value === "" ? [] : [value] }),
-        totalClear: value === "" && key.toUpperCase().endsWith("TOTAL"),
+        ...(component.total
+          ? { total: supplied }
+          : component.typed
+            ? { number: supplied }
+            : { raw: supplied }),
+        ...(clear
+          ? component.total
+            ? { totalClear: true }
+            : { numeratorClear: true }
+          : {}),
       };
       this.refresh(editPair(this.data, edit));
       return;
@@ -653,16 +739,25 @@ export class StructureFileHandle implements FileHandle {
   }
 
   getLyrics(): RawLyrics[] {
-    return (
-      this.channel<RawLyrics[]>("lyrics") ?? fields.getLyrics(this.tagData)
-    );
+    // A fresh read carries LYRICS as the owner's text property; setLyrics
+    // stages the public RawLyrics shape so description/language survive until
+    // the save. fields.getLyrics normalizes both.
+    return fields.getLyrics(this.tagData);
   }
 
   setLyrics(lyrics: RawLyrics[]): void {
-    this.refresh({
-      ...this.data,
-      lyrics: lyrics.map((entry) => ({ ...entry })),
-    });
+    const staged = lyrics.map((entry) => ({ ...entry }));
+    const texts = staged
+      .map((entry) => entry.text)
+      .filter((text) => text !== "");
+    let next = writeToOwners(
+      this.data,
+      propertyTargets(this.data),
+      "LYRICS",
+      texts.length === 0 ? null : texts,
+    );
+    next = { ...next, lyrics: staged };
+    this.refresh(next);
   }
 
   getId3v2Frames(id: string): RawId3v2Frame[] {
@@ -714,7 +809,10 @@ export class StructureFileHandle implements FileHandle {
   }
 
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void {
-    this.refresh({ ...this.data, _stripId3: { ...opts } });
+    // The structure owns FLAC's ID3 presence (`id3Tags`), not only the
+    // directive C++ applies at save: hasId3Tags() on this handle must show the
+    // post-strip state, and two partial strips must accumulate.
+    this.refresh(fields.stripId3Tags(this.data, opts) ?? this.data);
   }
 
   setMp4ItemRemovals(_removals: string[]): void {}
@@ -773,41 +871,26 @@ export class StructureFileHandle implements FileHandle {
   }
 }
 
-function isPairKey(key: string): boolean {
-  const upper = key.toUpperCase();
-  return (
-    upper === "TRACKNUMBER" ||
-    upper === "TRACKTOTAL" ||
-    upper === "TOTALTRACKS" ||
-    upper === "DISCNUMBER" ||
-    upper === "DISCTOTAL" ||
-    upper === "TOTALDISCS"
-  );
-}
-
-function pairEdit(
-  pair: { family: "track" | "disc"; raw?: string[]; total?: string[] },
-  scope: "typed" | "property",
-  operation: Readonly<Record<string, readonly string[] | undefined>>,
-): PairEdit {
-  const hasRaw = pair.raw !== undefined;
+function pairEdit(pair: PairEntry, scope: "typed" | "property"): PairEdit {
+  const numerator = pair.raw ?? pair.number;
   return {
     family: pair.family,
     scope,
     ...(pair.raw !== undefined ? { raw: pair.raw } : {}),
+    ...(pair.number !== undefined ? { number: pair.number } : {}),
     ...(pair.total !== undefined ? { total: pair.total } : {}),
-    totalSameOperation: hasRaw && pair.total !== undefined,
+    totalSameOperation: numerator !== undefined && pair.total !== undefined,
     rawCompletePair:
-      hasRaw &&
       pair.raw !== undefined &&
       pair.raw.length === 1 &&
       pair.raw[0].includes("/"),
-    totalClear:
-      pair.total !== undefined && pair.total.length === 0 ? true : undefined,
-    ...(pair.raw !== undefined && pair.raw.length === 0
+    ...(pair.total !== undefined && pair.total.length === 0
+      ? { totalClear: true }
+      : {}),
+    ...(numerator !== undefined && numerator.length === 0
       ? { numeratorClear: true }
       : {}),
-  } as PairEdit;
+  };
 }
 
 const textDecoder = new TextDecoder();

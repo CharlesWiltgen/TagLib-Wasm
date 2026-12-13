@@ -9,9 +9,17 @@
 import type {
   AudioCodec,
   AudioProperties,
+  BitrateMode,
   ContainerFormat,
   MpegAudioProperties,
 } from "../../types.ts";
+
+/** A reported MPEG bitrate mode; anything else is not a mode. */
+function bitrateMode(value: unknown): BitrateMode | undefined {
+  return value === "CBR" || value === "VBR" || value === "ABR"
+    ? value
+    : undefined;
+}
 
 /**
  * Container string (from the C++ snapshot) to declared `FileType`. Every
@@ -78,6 +86,7 @@ export function getAudioProperties(
     "unknown") as ContainerFormat;
   const mpegVersion = (d.mpegVersion as number) ?? 0;
   const formatVersion = (d.formatVersion as number) ?? 0;
+  const mode = bitrateMode(d.bitrateMode);
   return {
     duration: (d.length as number) ?? 0,
     durationMs: (d.lengthMs as number) ?? 0,
@@ -94,6 +103,7 @@ export function getAudioProperties(
     ...(mpegVersion > 0
       ? { mpegVersion, mpegLayer: (d.mpegLayer as number) ?? 0 }
       : {}),
+    ...(mode !== undefined ? { bitrateMode: mode } : {}),
     // isEncrypted: include it only when the parse reports true, or default it
     // for the two formats whose contract carries the flag; an explicit false
     // from any other format stays absent — the exact evaluation the
