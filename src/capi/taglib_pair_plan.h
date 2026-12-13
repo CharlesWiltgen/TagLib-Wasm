@@ -773,6 +773,11 @@ inline std::vector<OwnerRef> pair_owners(TagLib::File* file, bool& waveAiff)
 DeltaError plan_pairs(TagLib::File* file, Delta& delta)
 {
     using namespace pair_plan_detail;
+    // Idempotent: build_physical_plan() may replan a delta a caller already
+    // planned (the native contract tests inspect delta.pair_mutations before
+    // applying it).
+    delta.pair_mutations.clear();
+    delta.pair_planned = false;
     if(!file)
         return DeltaError{};
     bool waveAiff = false;
@@ -998,17 +1003,22 @@ inline void asf_replace(TagLib::ASF::Tag& tag,
     tag.setAttribute(canonicalName, added);
 }
 
+/** The canonical physical ASF attribute name of a pair component key. */
+inline const char* asf_pair_canonical_name(const TagLib::String& key)
+{
+    return key == "TRACKNUMBER"   ? "WM/TrackNumber"
+           : key == "DISCNUMBER"  ? "WM/PartOfSet"
+           : key == "TRACKTOTAL"  ? "TRACKTOTAL"
+           : key == "DISCTOTAL"   ? "DISCTOTAL"
+           : key == "TOTALTRACKS" ? "TRACKTOTAL"
+                                  : "DISCTOTAL";
+}
+
 inline void apply_asf_pair(TagLib::ASF::Tag& tag, const PairMutation& entry)
 {
     const TagLib::String key = entry.key.upper();
     const bool isNumber = key == "TRACKNUMBER" || key == "DISCNUMBER";
-    const char* canonical =
-        key == "TRACKNUMBER"   ? "WM/TrackNumber"
-        : key == "DISCNUMBER"  ? "WM/PartOfSet"
-        : key == "TRACKTOTAL"  ? "TRACKTOTAL"
-        : key == "DISCTOTAL"   ? "DISCTOTAL"
-        : key == "TOTALTRACKS" ? "TRACKTOTAL"
-                                : "DISCTOTAL";
+    const char* canonical = asf_pair_canonical_name(key);
     std::vector<TagLib::String> names;
     names.push_back(canonical);
     if(key == "TRACKTOTAL" || key == "TOTALTRACKS") {
@@ -1258,221 +1268,3 @@ ApplyResult apply_pair_mutations(TagLib::File* file, const Delta& delta)
     }
     return result;
 }
-
-/* ---- replace-style isolation of pair records (§E, review Critical C) ---- */
-
-/** ASF physical attribute names a pair component owns. */
-inline bool asf_pair_name(const TagLib::String& name)
-{
-    const TagLib::String upper = name.upper();
-    return upper == "WM/TRACKNUMBER" || upper == "WM/TRACK" ||
-           upper == "WM/PARTOFSET" || upper == "TRACKTOTAL" ||
-           upper == "TOTALTRACKS" || upper == "DISCTOTAL" ||
-           upper == "TOTALDISCS";
-}
-
-struct AsfPairRecord {
-    TagLib::String name;
-    TagLib::ASF::AttributeList attributes;
-};
-
-/** Capture every ASF attribute exactly (name, list, selectors). */
-inline std::vector<AsfPairRecord>
-capture_asf_records(const TagLib::ASF::Tag& tag)
-{
-    std::vector<AsfPairRecord> records;
-    for(const auto& [name, attributes] : tag.attributeListMap())
-        records.push_back(AsfPairRecord{name, attributes});
-    return records;
-}
-
-/** Whether the entry's logical key owns this physical ASF attribute. */
-inline bool asf_record_targeted(const AsfPairRecord& record,
-                                const std::vector<TagLib::String>& targeted)
-{
-    for(const TagLib::String& key : targeted) {
-        if(record.name.upper() == key)
-            return true;
-    }
-    TagLib::ASF::Tag scratch;
-    scratch.setAttribute(record.name, record.attributes);
-    for(const auto& [key, values] : scratch.properties()) {
-        (void)values;
-        for(const TagLib::String& wanted : targeted) {
-            if(!key.isEmpty() && key.upper() == wanted)
-                return true;
-        }
-    }
-    return false;
-}
-
-/**
- * Restore captured ASF records after a replace-style setProperties().
- *
- * Pair-owned records are always restored verbatim (values, types, selectors,
- * duplicates). Every OTHER captured record is restored verbatim too unless
- * the delta explicitly targeted its logical property — the replace would
- * otherwise recreate an untouched qualified attribute with default selectors
- * (§E; review Critical C/E).
- */
-inline void restore_asf_records(
-    TagLib::ASF::Tag& tag, const std::vector<AsfPairRecord>& records,
-    const std::vector<TagLib::String>& targeted)
-{
-    std::vector<TagLib::String> pairNames;
-    for(const auto& [name, attributes] : tag.attributeListMap()) {
-        (void)attributes;
-        if(asf_pair_name(name))
-            pairNames.push_back(name);
-    }
-    for(const TagLib::String& name : pairNames)
-        tag.removeItem(name);
-    for(const AsfPairRecord& record : records) {
-        if(asf_pair_name(record.name))
-            tag.setAttribute(record.name, record.attributes);
-    }
-    for(const AsfPairRecord& record : records) {
-        if(asf_pair_name(record.name) || asf_record_targeted(record, targeted))
-            continue;
-        tag.removeItem(record.name);
-        tag.setAttribute(record.name, record.attributes);
-    }
-}
-
-/** Whether a Matroska simple tag is a pair-owned representation. */
-inline bool matroska_pair_owned(const TagLib::Matroska::SimpleTag& candidate)
-{
-    using SimpleTag = TagLib::Matroska::SimpleTag;
-    using Target = SimpleTag::TargetTypeValue;
-    if(candidate.type() != SimpleTag::StringType)
-        return false;
-    if(candidate.trackUid() != 0 || candidate.editionUid() != 0 ||
-       candidate.chapterUid() != 0 || candidate.attachmentUid() != 0)
-        return false;
-    const Target target = candidate.targetTypeValue();
-    const TagLib::String name = candidate.name();
-    if(name == "PART_NUMBER" || name == "TOTAL_PARTS") {
-        return target == Target::Track || target == Target::None ||
-               target == Target::Album;
-    }
-    if(target != Target::Track && target != Target::None)
-        return false;
-    return name == "TRACKNUMBER" || name == "TRACKTOTAL" ||
-           name == "TOTALTRACKS" || name == "DISCNUMBER" ||
-           name == "DISCTOTAL" || name == "TOTALDISCS";
-}
-
-/** Capture every zero-UID StringType Matroska simple tag in physical order. */
-inline std::vector<TagLib::Matroska::SimpleTag>
-capture_matroska_records(const TagLib::Matroska::Tag& tag)
-{
-    using SimpleTag = TagLib::Matroska::SimpleTag;
-    std::vector<TagLib::Matroska::SimpleTag> records;
-    for(const SimpleTag& candidate : tag.simpleTagsList()) {
-        if(candidate.type() != SimpleTag::StringType)
-            continue;
-        if(candidate.trackUid() != 0 || candidate.editionUid() != 0 ||
-           candidate.chapterUid() != 0 || candidate.attachmentUid() != 0)
-            continue;
-        records.push_back(candidate);
-    }
-    return records;
-}
-
-/** The property key TagLib's own translation projects for one record. */
-inline TagLib::String
-matroska_projected_property(const TagLib::Matroska::SimpleTag& record)
-{
-    TagLib::Matroska::Tag scratch;
-    scratch.addSimpleTag(record);
-    for(const auto& [key, values] : scratch.properties()) {
-        (void)values;
-        if(!key.isEmpty())
-            return key;
-    }
-    return TagLib::String();
-}
-
-/** Whether the entry's logical key owns this Matroska record. */
-inline bool matroska_record_targeted(
-    const TagLib::Matroska::SimpleTag& record,
-    const std::vector<TagLib::String>& targeted)
-{
-    for(const TagLib::String& key : targeted) {
-        if(record.name().upper() == key)
-            return true;
-    }
-    const TagLib::String projected = matroska_projected_property(record);
-    if(!projected.isEmpty()) {
-        for(const TagLib::String& key : targeted) {
-            if(projected.upper() == key)
-                return true;
-        }
-    }
-    return false;
-}
-
-/**
- * Whether two Matroska records are the same PHYSICAL record: name, text, type
- * and every UID qualifier. The target level is deliberately NOT part of the
- * identity: setProperties() recreates a captured None-target record at Track,
- * and that recreation must be removed and replaced by the original (§E).
- */
-inline bool matroska_same_record(const TagLib::Matroska::SimpleTag& candidate,
-                                 const TagLib::Matroska::SimpleTag& record)
-{
-    return candidate.type() == record.type() &&
-           candidate.name() == record.name() &&
-           candidate.toString() == record.toString() &&
-           candidate.trackUid() == record.trackUid() &&
-           candidate.editionUid() == record.editionUid() &&
-           candidate.chapterUid() == record.chapterUid() &&
-           candidate.attachmentUid() == record.attachmentUid();
-}
-
-/**
- * Restore captured Matroska records after a replace-style setProperties().
- * Pair-owned records are always restored verbatim; an unrelated record is
- * restored unless the delta explicitly targeted its projected property (so a
- * requested nonbasic write still lands), preserving language and default
- * flags and physical cardinality (§E; review Critical C/E).
- *
- * The unrelated-record scan must never touch a record the replace did not
- * create: a UID-qualified record (out of capture scope, untouched by
- * setProperties) is skipped by the UID qualifiers, and the target level is
- * ignored so the recreated None->Track record is replaced rather than
- * duplicated.
- */
-inline void restore_matroska_records(
-    TagLib::Matroska::Tag& tag,
-    const std::vector<TagLib::Matroska::SimpleTag>& records,
-    const std::vector<TagLib::String>& targeted)
-{
-    {
-        const auto& tags = tag.simpleTagsList();
-        for(unsigned int i = tags.size(); i-- > 0;) {
-            if(matroska_pair_owned(tags[i]))
-                tag.removeSimpleTag(i);
-        }
-    }
-    for(const TagLib::Matroska::SimpleTag& record : records) {
-        if(matroska_pair_owned(record))
-            tag.addSimpleTag(record);
-    }
-    for(const TagLib::Matroska::SimpleTag& record : records) {
-        if(matroska_pair_owned(record) ||
-           matroska_record_targeted(record, targeted))
-            continue;
-        const auto& tags = tag.simpleTagsList();
-        for(unsigned int i = 0; i < tags.size(); ++i) {
-            if(matroska_pair_owned(tags[i]))
-                continue;
-            if(matroska_same_record(tags[i], record)) {
-                tag.removeSimpleTag(i);
-                break;
-            }
-        }
-        tag.addSimpleTag(record);
-    }
-}
-

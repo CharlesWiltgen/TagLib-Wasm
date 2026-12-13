@@ -18,6 +18,7 @@
 #include "taglib_delta_dispatch.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_matroska_delta.h"
+#include "taglib_physical_plan.h"
 
 #include <aifffile.h>
 #include <apeitem.h>
@@ -48,6 +49,7 @@
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -902,7 +904,7 @@ void testMatroskaBasicDeltaKeepsSimpleTagQualifiers()
                              SimpleTag::Track));
 
   const Delta delta = deltaOf({writeEntry("TITLE", {"New Title"})});
-  check(taglib_wasm::apply_matroska_basic_delta(tag, delta.entries.front()),
+  check(taglib_wasm::apply_matroska_delta(tag, delta.entries.front()),
         "Matroska helper owns TITLE");
   check(tag.title() == "New Title", "Matroska title is written");
   check(tag.artist() == "Alice", "the unrelated artist survives");
@@ -1530,20 +1532,16 @@ void testId3v1ExclusionSurvivesReverseSync()
   delta.pair_intent.track.raw.values =
     TagLib::StringList({"4/12", "5/12"});
   delta.pair_intent.track.raw.seq = 1;
-  check(taglib_wasm::id3v1_track_fill_suppressed(delta),
-        "the excluded track suppresses the reverse fill");
-  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+  taglib_wasm::PhysicalPlan plan;
+  check(taglib_wasm::build_physical_plan(&file, delta, plan).kind ==
+          DeltaError::None,
         "the excluded-track plan is clean");
-  const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
-  check(result.error.kind == DeltaError::None, "the mixed edit applies");
-  bool pairMutatedV1 = false;
-  for(const auto &mutation : delta.pair_mutations) {
-    if(mutation.owner == taglib_wasm::PairOwner::Id3v1)
-      pairMutatedV1 = true;
-  }
-  check(!pairMutatedV1, "the pair plan skipped the ID3v1 track");
-  taglib_wasm::duplicate_id3_tags_losslessly(
-    &file, {"COMM", "TRCK"}, taglib_wasm::id3v1_track_fill_suppressed(delta));
+  const taglib_wasm::PhysicalEffects effects =
+    taglib_wasm::execute_physical_plan(&file, plan);
+  check(effects.error.kind == DeltaError::None, "the mixed edit applies");
+  check(effects.pairTouched && !effects.pairId3v1TrackMutated,
+        "the excluded track suppresses the reverse fill");
+  taglib_wasm::duplicate_id3_tags_losslessly(&file, {"COMM", "TRCK"}, true);
   check(file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone,
                   TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate),
         "the mixed edit saves");
@@ -1643,7 +1641,7 @@ void testAsfMultiValueOrderAwareness()
     // Set the CALLER order in memory, then save through the production guard.
     setAsfMultiValue(file.tag(), "TRACKTOTAL", {"A", "B", "C"});
     {
-      taglib_wasm::ASFMultiValueRotationGuard guard(&file);
+      taglib_wasm::ASFMultiValueRotationGuard guard(&file, {});
       check(file.save(), std::string(layout) + ": the guarded save succeeds");
     }
     TagLib::ByteVectorStream reparsed(*stream.data());
@@ -1698,7 +1696,7 @@ void testAsfMultiValueOrderAwareness()
     check(file.isValid(), std::string(layout) + ": the large fixture parses");
     setValues(file.tag(), "TRACKTOTAL", test.supplied);
     {
-      taglib_wasm::ASFMultiValueRotationGuard guard(&file);
+      taglib_wasm::ASFMultiValueRotationGuard guard(&file, {});
       check(file.save(),
             std::string(layout) + ": the large-value save succeeds");
     }
@@ -1712,6 +1710,241 @@ void testAsfMultiValueOrderAwareness()
       check(texts == asList(test.expected),
             std::string(layout) + ": " + test.why);
   }
+}
+
+// Critical: a nonbasic edit must not restore an unrelated pair record by
+// matching name/text/UIDs while ignoring the target level. A global Track
+// ARTIST is a different physical record from the Album ARTIST that an
+// ALBUMARTIST write creates (pinned matroskatag.cpp:390-400,519-545).
+void testMatroskaNonbasicKeepsOtherTargetLevels()
+{
+  using namespace TagLib::Matroska;
+  TagLib::ByteVectorStream built(matroskaAudio());
+  {
+    TagLib::Matroska::File file(&built, false);
+    TagLib::Matroska::Tag *tag =
+      dynamic_cast<TagLib::Matroska::Tag *>(file.tag());
+    check(tag != nullptr, "the Matroska fixture exposes a Tag");
+    if(!tag) return;
+    tag->addSimpleTag(SimpleTag(TagLib::String("ARTIST"),
+                                TagLib::String("Alice"), SimpleTag::Track,
+                                TagLib::String("eng"), false));
+    check(file.save(), "the Matroska artist fixture saves");
+  }
+
+  TagLib::ByteVectorStream stream(*built.data());
+  TagLib::Matroska::File file(&stream, false);
+  const Delta delta = deltaOf({writeEntry("ALBUMARTIST", {"Alice"})});
+  const ApplyResult result = taglib_wasm::apply_single_tag_delta(&file, delta);
+  check(result.error.kind == DeltaError::None,
+        "the ALBUMARTIST delta is clean");
+
+  auto inspect = [](const TagLib::Matroska::Tag &tag, const char *phase) {
+    int albumArtist = 0;
+    int trackArtist = 0;
+    for(const SimpleTag &simple : tag.simpleTagsList()) {
+      if(simple.name() != "ARTIST" || simple.toString() != "Alice")
+        continue;
+      if(simple.targetTypeValue() == SimpleTag::Album)
+        ++albumArtist;
+      else if(simple.targetTypeValue() == SimpleTag::Track)
+        ++trackArtist;
+    }
+    check(albumArtist == 1,
+          std::string(phase) + ": the requested Album artist survives");
+    check(trackArtist == 1,
+          std::string(phase) + ": the unrelated Track artist is untouched");
+  };
+  auto *applied = dynamic_cast<TagLib::Matroska::Tag *>(file.tag());
+  check(applied != nullptr, "the applied Matroska tag is typed");
+  if(applied) inspect(*applied, "applied");
+
+  check(file.save(), "the ALBUMARTIST edit saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::Matroska::File reopened(&reparsed, false);
+  auto *reopenedTag = dynamic_cast<TagLib::Matroska::Tag *>(reopened.tag());
+  check(reopenedTag != nullptr, "the reopened Matroska tag is typed");
+  if(reopenedTag) inspect(*reopenedTag, "reopened");
+}
+
+// Important: caller order is defined over the TARGETED Unicode values. A
+// preserved eligible attribute (here a small binary) can occupy the extended
+// content slot, so leaving it first lets the targeted values reopen exactly;
+// the compensation must not rotate them past the ineligible tail.
+void testAsfPreservedAttributeKeepsCallerOrder()
+{
+  const std::string large(40000, 'x');
+  TagLib::ByteVectorStream stream(
+    asfWithObjectOrder("TRACKTOTAL", {"1"}, false));
+  TagLib::ASF::File file(&stream, false);
+  check(file.isValid(), "the header-extension-first fixture parses");
+
+  TagLib::ASF::AttributeList totals = file.tag()->attribute("TRACKTOTAL");
+  totals.append(TagLib::ASF::Attribute(TagLib::ByteVector("\x01\x02", 2)));
+  file.tag()->setAttribute("TRACKTOTAL", totals);
+
+  Delta delta;
+  delta.pair_intent.track.total.kind = PairSlotKind::Values;
+  delta.pair_intent.track.total.values =
+    TagLib::StringList({"A", "B", large.c_str()});
+  delta.pair_intent.track.total.seq = 1;
+  taglib_wasm::PhysicalPlan plan;
+  check(taglib_wasm::build_physical_plan(&file, delta, plan).kind ==
+          DeltaError::None,
+        "the preserved-attribute plan is clean");
+  const taglib_wasm::PhysicalEffects effects =
+    taglib_wasm::execute_physical_plan(&file, plan);
+  check(effects.error.kind == DeltaError::None,
+        "the preserved-attribute total applies");
+  check(effects.asfWrites.size() == 1 &&
+          effects.asfWrites.front().targetedValues == 3,
+        "the executor reports the three caller-supplied values");
+
+  {
+    taglib_wasm::ASFMultiValueRotationGuard guard(&file, effects.asfWrites);
+    check(file.save(), "the preserved-attribute save succeeds");
+  }
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::ASF::File reopened(&reparsed, false);
+  const TagLib::ASF::AttributeList reread =
+    reopened.tag()->attribute("TRACKTOTAL");
+  TagLib::StringList unicode;
+  bool binarySurvived = false;
+  for(const auto &attribute : reread) {
+    if(attribute.type() == TagLib::ASF::Attribute::BytesType)
+      binarySurvived = true;
+    else if(attribute.type() == TagLib::ASF::Attribute::UnicodeType)
+      unicode.append(attribute.toString());
+  }
+  check(binarySurvived, "the preserved binary attribute survives");
+  check(equals(unicode, {"A", "B", large.c_str()}),
+        "the targeted Unicode values keep caller order");
+}
+
+// The owner taxonomy is ONE registration point. A fake row prepended to the
+// same table feeds the union dispatcher's owner list, the WASI read snapshot's
+// `_pairValidation` wire name and Embind's capability classifier, so adding a
+// format is exactly one row and no consumer can drift.
+void testOwnerTaxonomySingleRegistration()
+{
+  using namespace taglib_wasm;
+  struct Fixture {
+    const char *name;
+    TagLib::ByteVector bytes;
+    TagLib::File *(*open)(TagLib::IOStream *);
+    std::vector<TagKind> owners;
+    PairValidationKind kind;
+    const char *wire;
+  };
+  const std::vector<Fixture> fixtures = {
+    {"MPEG", mpegAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::MPEG::File(s, false);
+     },
+     {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1},
+     PairValidationKind::Folding, "folding"},
+    {"FLAC", flacAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::FLAC::File(s, false);
+     },
+     {TagKind::Xiph, TagKind::Id3v2, TagKind::Id3v1},
+     PairValidationKind::Separate, "separate"},
+    {"WAV", wavAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::RIFF::WAV::File(s, false);
+     },
+     {TagKind::Id3v2, TagKind::Info}, PairValidationKind::Separate,
+     "separate"},
+    {"AIFF", aiffAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::RIFF::AIFF::File(s, false);
+     },
+     {}, PairValidationKind::Separate, "separate"},
+    {"APE", placeholderAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::APE::File(s, false);
+     },
+     {TagKind::Ape, TagKind::Id3v1}, PairValidationKind::Separate,
+     "separate"},
+    {"MPC", placeholderAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::MPC::File(s, false);
+     },
+     {TagKind::Ape, TagKind::Id3v1}, PairValidationKind::Separate,
+     "separate"},
+    {"WavPack", placeholderAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::WavPack::File(s, false);
+     },
+     {TagKind::Ape, TagKind::Id3v1}, PairValidationKind::Separate,
+     "separate"},
+    {"TrueAudio", placeholderAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::TrueAudio::File(s, false);
+     },
+     {TagKind::Id3v2, TagKind::Id3v1}, PairValidationKind::Folding,
+     "folding"},
+    {"DSDIFF", placeholderAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::DSDIFF::File(s, false);
+     },
+     {TagKind::Id3v2, TagKind::Diin}, PairValidationKind::Folding,
+     "folding"},
+    {"DSF", dsfAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::DSF::File(s, false);
+     },
+     {}, PairValidationKind::Folding, "folding"},
+    {"MP4", placeholderAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::MP4::File(s, false);
+     },
+     {}, PairValidationKind::Mp4, "mp4"},
+    {"ASF", asfAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::ASF::File(s, false);
+     },
+     {}, PairValidationKind::Separate, "separate"},
+    {"Matroska", matroskaAudio(),
+     [](TagLib::IOStream *s) -> TagLib::File * {
+       return new TagLib::Matroska::File(s, false);
+     },
+     {}, PairValidationKind::Separate, "separate"},
+  };
+  for(const Fixture &fixture : fixtures) {
+    TagLib::ByteVectorStream stream(fixture.bytes);
+    std::unique_ptr<TagLib::File> file(fixture.open(&stream));
+    const FormatPolicy policy = format_policy(file.get());
+    check(policy.owners == fixture.owners,
+          std::string(fixture.name) + ": the taxonomy owns its tag list");
+    check(policy.pairValidation == fixture.kind,
+          std::string(fixture.name) + ": the taxonomy owns the pair kind");
+    check(owning_tags(file.get()) == fixture.owners,
+          std::string(fixture.name) + ": the dispatcher consumes it");
+    check(pair_validation_kind(file.get()) == fixture.kind,
+          std::string(fixture.name) + ": the pair classifier consumes it");
+    check(std::string(pair_validation_name(file.get())) == fixture.wire,
+          std::string(fixture.name) +
+              ": the wire name derives from the same taxonomy");
+  }
+
+  // Mutation probe: prepend a fake owner row and classify an MPEG file. The
+  // SAME function that feeds both consumers returns the fake policy.
+  std::vector<FormatRow> rows = {
+    {[](const TagLib::File *file) {
+       return dynamic_cast<const TagLib::MPEG::File *>(file) != nullptr;
+     },
+     {TagKind::Xiph, TagKind::Info}, PairValidationKind::Mp4}};
+  rows.insert(rows.end(), format_rows().begin(), format_rows().end());
+  TagLib::ByteVectorStream stream(mpegAudio());
+  TagLib::MPEG::File mpeg(&stream, false);
+  const FormatPolicy fake = classify_table(rows, &mpeg);
+  check(fake.owners == std::vector<TagKind>{TagKind::Xiph, TagKind::Info},
+        "a new row is the single owner registration");
+  check(fake.pairValidation == PairValidationKind::Mp4,
+        "the same row is the single pair-kind registration");
+  check(std::string(pair_validation_kind_name(fake.pairValidation)) == "mp4",
+        "the wire name derives from the injected row");
 }
 
 struct Test {
@@ -1768,6 +2001,12 @@ int main()
      testAiffAndDsfPairOwners},
     {"the ASF multi-value compensation is order-aware",
      testAsfMultiValueOrderAwareness},
+    {"a preserved ASF attribute lets caller order reopen exactly",
+     testAsfPreservedAttributeKeepsCallerOrder},
+    {"a Matroska nonbasic edit keeps other target levels",
+     testMatroskaNonbasicKeepsOtherTargetLevels},
+    {"the owner taxonomy has one registration point",
+     testOwnerTaxonomySingleRegistration},
   };
 
   for(const auto &test : tests) {

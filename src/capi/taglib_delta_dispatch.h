@@ -67,6 +67,8 @@ namespace taglib_wasm {
  * the first save (see capture_flac_no_xiph_pairs).
  */
 struct FlacNoXiphState {
+    /** Whether this state belongs to a FLAC file that can need reconciling. */
+    bool active = false;
     bool hadXiph = false;
     TagLib::PropertyMap pre_save_basics;
     TagLib::PropertyMap intended_basics;

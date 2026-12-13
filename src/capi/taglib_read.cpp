@@ -144,16 +144,12 @@ void build_numeric_mirrors(const TagLib::PropertyMap& props,
 /**
  * The LOADED owner class's intrinsic pair-validation capability (plan §C).
  * Emitted in the snapshot so the WASI adapter answers from the file it opened,
- * never from a fixed-window byte re-classification.
+ * never from a fixed-window byte re-classification. The classification itself
+ * lives in taglib_write_delta.h's single owner taxonomy, which the Embind
+ * capability classifier consumes too.
  */
 const char* pair_validation_name(TagLib::File* file) {
-    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) return "mp4";
-    if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
-        dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
-        dynamic_cast<TagLib::DSF::File*>(file) != nullptr ||
-        dynamic_cast<TagLib::DSDIFF::File*>(file) != nullptr)
-        return "folding";
-    return "separate";
+    return taglib_wasm::pair_validation_name(file);
 }
 
 PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props,

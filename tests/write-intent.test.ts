@@ -1485,6 +1485,167 @@ describe("public cutover: saved bytes", () => {
 });
 
 /**
+ * The FLAC no-Xiph reconciliation is ONE render pipeline shared by the three
+ * native save routes: WASI path (`write_to_path`), WASI buffer
+ * (`write_to_buffer`) and Embind (the in-memory save). Both the non-pair leak
+ * removal and the §B7 pair capture/restore must behave identically on all
+ * three, so a change to one route cannot silently diverge.
+ */
+describe("one FLAC no-Xiph render pipeline across the three save routes", () => {
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "taglib-routes-"));
+  });
+
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function routeBytes(
+    route: "wasi-path" | "wasi-buffer" | "embind",
+    seed: Uint8Array,
+    apply: (file: {
+      setProperties(values: Record<string, string[]>): void;
+    }) => void,
+    name: string,
+  ): Promise<Uint8Array> {
+    if (route === "wasi-path") {
+      const path = join(dir, name);
+      await writeFile(path, seed);
+      const file = await taglibs.wasi.open(path);
+      try {
+        apply(file);
+        expect(file.save()).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+      return new Uint8Array(await readFile(path));
+    }
+    const taglib = route === "embind" ? taglibs.emscripten : taglibs.wasi;
+    const file = await taglib.open(seed.slice());
+    try {
+      apply(file);
+      expect(file.save()).toStrictEqual(true);
+      return file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+  }
+
+  async function physicalView(bytes: Uint8Array) {
+    const reopened = await taglibs.wasi.open(bytes);
+    try {
+      const props = reopened.properties();
+      return {
+        trackNumber: props.trackNumber ?? [],
+        totalTracks: props.totalTracks ?? [],
+        comment: props.comment,
+        artist: props.artist ?? [],
+      };
+    } finally {
+      reopened.dispose();
+    }
+  }
+
+  const ROUTES = ["wasi-path", "wasi-buffer", "embind"] as const;
+
+  it("restores the intended pair state and drops the leak on every route", async () => {
+    const seed = await flacWithoutXiph([
+      textFrame("TRCK", "7/12"),
+      textFrame("TPE1", "Id3 Artist"),
+      describedCommFrame("iTunNORM", "00000NORM"),
+    ]);
+    const outputs: { route: string; bytes: Uint8Array }[] = [];
+    for (const route of ROUTES) {
+      const bytes = await routeBytes(
+        route,
+        seed,
+        (file) =>
+          file.setProperties({ TRACKNUMBER: ["A1"], TRACKTOTAL: ["15"] }),
+        `pair-${route}.flac`,
+      );
+      expect(hasBytes(bytes, "TRACKNUMBER=A1"), route).toBe(true);
+      expect(hasBytes(bytes, "TRACKTOTAL=15"), route).toBe(true);
+      expect(hasBytes(bytes, "COMMENT="), `${route}: no leaked comment`).toBe(
+        false,
+      );
+      expect(hasBytes(bytes, "00000NORM"), `${route}: COMM survives`).toBe(
+        true,
+      );
+      outputs.push({ route, bytes });
+    }
+    const expected = await physicalView(outputs[0].bytes);
+    expect(expected).toStrictEqual({
+      trackNumber: ["A1"],
+      totalTracks: ["15"],
+      comment: undefined,
+      artist: ["Id3 Artist"],
+    });
+    for (const output of outputs.slice(1)) {
+      expect(await physicalView(output.bytes), output.route).toStrictEqual(
+        expected,
+      );
+    }
+  });
+
+  it("preserves the v1.0 comment region identically on every route", async () => {
+    const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+    const seed = await mp3With({
+      id3v2: [textFrame("TIT2", "OldTitle")],
+      id3v1: { title: "OldTitle", comment30 },
+    });
+    const region = (bytes: Uint8Array): Uint8Array => {
+      const block = bytes.subarray(bytes.length - 128);
+      expect(dec.decode(block.subarray(0, 3)), "trailing ID3v1 tag").toBe(
+        "TAG",
+      );
+      return block.slice(97, 127);
+    };
+    const expected = region(seed);
+    for (const route of ROUTES) {
+      const bytes = await routeBytes(
+        route,
+        seed,
+        (file) =>
+          file.setProperties({ TITLE: ["NewTitle"], TRACKTOTAL: ["15"] }),
+        `id3v1-${route}.mp3`,
+      );
+      expect(region(bytes), route).toStrictEqual(expected);
+    }
+  });
+
+  it("restores intended pair absence identically on every route", async () => {
+    const seed = await flacWithoutXiph([
+      textFrame("TRCK", "7/12"),
+      describedCommFrame("iTunNORM", "00000NORM"),
+    ]);
+    for (const route of ROUTES) {
+      const bytes = await routeBytes(
+        route,
+        seed,
+        (file) => file.setProperties({ totalTracks: ["15"] }),
+        `total-${route}.flac`,
+      );
+      expect(
+        hasBytes(bytes, "TRACKNUMBER="),
+        `${route}: no invented numerator`,
+      ).toBe(false);
+      expect(hasBytes(bytes, "TRACKTOTAL=15"), route).toBe(true);
+      expect(hasBytes(bytes, "COMMENT="), `${route}: no leaked comment`).toBe(
+        false,
+      );
+      const view = await physicalView(bytes);
+      expect(view.totalTracks, route).toStrictEqual(["15"]);
+      // The new Xiph block shadows the embedded ID3v2 tag on read, so the
+      // intended Xiph absence is what the surface reports.
+      expect(view.trackNumber, route).toStrictEqual([]);
+      expect(view.comment, route).toBeUndefined();
+    }
+  });
+});
+
+/**
  * Task 10: the save masks consume the mutation-time dirty bits, and the
  * default Duplicate pass may fill missing fields but must not overwrite an
  * explicit delta or recreate a raw-removed frame. ID3v1's v1.1 renderer
@@ -1729,6 +1890,84 @@ describe("save masks and duplicate control (Task 10)", () => {
         );
         expect(block?.[125], "v1.1 marker").toStrictEqual(0);
         expect(block?.[126], "track byte").toStrictEqual(5);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // §B6/review Critical 6: comment protection follows the PHYSICAL ID3v1
+    // mutations. A total-only pair write is not a track mutation, so the
+    // untouched v1.0 comment region must come back byte-for-byte even though
+    // the title makes the tag dirty.
+    it(`[${backend}] a total-only pair write preserves the v1.0 comment region`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle")],
+        id3v1: { title: "OldTitle", comment30: COMMENT30 },
+      });
+      const before = trailingId3v1Block(seed);
+      expect(before?.[125], "seed is v1.0").not.toStrictEqual(0);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperties({ TITLE: ["NewTitle"], TRACKTOTAL: ["15"] });
+        expect(file.save()).toStrictEqual(true);
+        const block = trailingId3v1Block(file.getFileBuffer());
+        expect(
+          block?.slice(97, 127),
+          "the full comment region survives",
+        ).toStrictEqual(before?.slice(97, 127));
+        expect(block?.slice(3, 11)).toStrictEqual(enc.encode("NewTitle"));
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // A multi-value logical COMMENT is deliberately excluded from the ID3v1
+    // owner (one value per fixed field), so it is not a physical comment
+    // mutation and must not disable the restore either.
+    it(`[${backend}] an excluded multi-value comment preserves the v1.0 region`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle")],
+        id3v1: { title: "OldTitle", comment30: COMMENT30 },
+      });
+      const before = trailingId3v1Block(seed);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperties({
+          TITLE: ["NewTitle"],
+          COMMENT: ["A", "B"],
+          TRACKTOTAL: ["15"],
+        });
+        expect(file.save()).toStrictEqual(true);
+        const block = trailingId3v1Block(file.getFileBuffer());
+        expect(
+          block?.slice(97, 127),
+          "the full comment region survives",
+        ).toStrictEqual(before?.slice(97, 127));
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // A raw ID3v2 TRCK removal is not an ID3v1 track mutation (the raw frame
+    // channel never reaches ID3v1), so it must not disable the restore.
+    it(`[${backend}] a raw TRCK removal preserves the v1.0 region`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle"), textFrame("TRCK", "3/12")],
+        id3v1: { title: "OldTitle", comment30: COMMENT30 },
+      });
+      const before = trailingId3v1Block(seed);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.removeId3v2Frames("TRCK");
+        file.setProperty("title", "NewTitle");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(file.getId3v2Frames("TRCK")).toStrictEqual([]);
+        const block = trailingId3v1Block(saved);
+        expect(
+          block?.slice(97, 127),
+          "the full comment region survives",
+        ).toStrictEqual(before?.slice(97, 127));
       } finally {
         file.dispose();
       }

@@ -1,8 +1,11 @@
 #include "taglib_delta_dispatch.h"
 
 #include "taglib_ape_delta.h"
+#include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_physical_plan.h"
+#include "taglib_render_pipeline.h"
 #include "taglib_id3v2_delta.h"
 #include "taglib_info_delta.h"
 #include "taglib_matroska_delta.h"
@@ -527,221 +530,526 @@ std::vector<KeyDelta> physical_plan(const TagLib::File *file,
 
 #include "taglib_pair_plan.h"
 
-DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
+/**
+ * The physical ID3v2 frame ID that backs a basic PropertyMap key, if any.
+ * One table for the executor's fill suppression and the ID3v1 decisions.
+ */
+const char *basic_key_frame_id(const TagLib::String &upperKey)
 {
-    // The pair plan's concrete mutations are part of the same save: preflight
-    // them beside the ordinary entries, before any owner is mutated (§B3.3,
-    // review Critical C/D8).
-    if(delta.entries.empty()) {
-        if(delta.pair_mutations.empty())
-            return DeltaError{};
-        return preflight_pair_mutations(mutable_file(file), delta);
+    static constexpr const char *kMapped[][2] = {
+        {"TITLE", "TIT2"},  {"ARTIST", "TPE1"}, {"ALBUM", "TALB"},
+        {"COMMENT", "COMM"}, {"GENRE", "TCON"}, {"DATE", "TDRC"},
+        {"TRACKNUMBER", "TRCK"},
+    };
+    for(const auto &[key, id] : kMapped) {
+        if(upperKey == key)
+            return id;
     }
-    const std::vector<TagKind> owners = owning_tags(file);
-    if(owners.empty()) {
-        return make_error(DeltaError::NoWritableOwner, TagKind::Other,
-                          delta.entries.front().key);
-    }
-
-    const std::vector<KeyDelta> affected = physical_plan(file, delta);
-    // Two-phase: walk every affected physical entry before apply_delta()
-    // mutates anything, so a collision in the last tag cannot follow a write
-    // to the first.
-    for(size_t i = 0; i < affected.size(); ++i) {
-        const DeltaError error =
-            preflight_entry(file, affected[i], delta.raw_frame_ids);
-        if(error.kind != DeltaError::None)
-            return error;
-    }
-    return preflight_pair_mutations(mutable_file(file), delta);
+    return nullptr;
 }
 
-ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
-{
-    ApplyResult result;
-    result.error = preflight_delta(file, delta);
-    if(result.error.kind != DeltaError::None ||
-       (delta.entries.empty() && delta.pair_mutations.empty()))
-        return result;
+namespace {
 
-    const std::vector<TagKind> owners = owning_tags(file);
-    if(owners.empty()) {
-        if(delta.entries.empty()) {
-            const ApplyResult applied = apply_pair_mutations(file, delta);
-            result.applied = applied.applied;
-            result.error = applied.error;
-            return result;
-        }
-        result.error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
-                                  delta.entries.front().key);
-        return result;
+/** Record one applied physical entry's effects. */
+void record_entry_effect(const KeyDelta &entry, PhysicalEffects &effects)
+{
+    effects.any = true;
+    if(entry.kind == TagKind::Ape) {
+        effects.apeDirty = true;
+        return;
     }
-    const std::vector<KeyDelta> affected = physical_plan(file, delta);
-    for(const KeyDelta &entry : affected) {
-        // preflight_delta() established a clean plan; an error here is a
-        // dispatcher bug, but it must still surface rather than be swallowed.
-        const DeltaError error =
-            apply_physical_entry(file, entry, entry.kind == owners.front(),
-                                 delta.raw_frame_ids);
-        if(error.kind != DeltaError::None) {
-            result.error = error;
-            return result;
-        }
-        result.applied.any = true;
-        if(entry.kind == TagKind::Ape)
-            result.applied.apeDirty = true;
-        else if(entry.kind == TagKind::Id3v1)
-            result.applied.id3v1Dirty = true;
+    if(entry.kind == TagKind::Id3v2) {
+        if(const char *id = basic_key_frame_id(entry.key.upper()))
+            effects.suppressedId3v2Fills.push_back(id);
+        return;
     }
-    const ApplyResult pairApplied = apply_pair_mutations(file, delta);
-    result.applied.any = result.applied.any || pairApplied.applied.any;
-    result.applied.apeDirty =
-        result.applied.apeDirty || pairApplied.applied.apeDirty;
-    result.applied.id3v1Dirty =
-        result.applied.id3v1Dirty || pairApplied.applied.id3v1Dirty;
-    result.error = pairApplied.error;
-    return result;
+    if(entry.kind != TagKind::Id3v1)
+        return;
+    effects.id3v1Dirty = true;
+    const TagLib::String key = entry.key.upper();
+    if(key == "COMMENT" || key == "TRACKNUMBER")
+        effects.id3v1CommentOrTrack = true;
+    if(key == "TRACKNUMBER")
+        effects.id3v1TrackMutation = true;
 }
 
-ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
+/** Record one applied pair mutation's effects. */
+void record_pair_effect(const PairMutation &mutation, PhysicalEffects &effects)
 {
-    ApplyResult result;
-    if(!file || (delta.entries.empty() && delta.pair_mutations.empty()))
-        return result;
+    effects.any = true;
+    switch(mutation.owner) {
+    case PairOwner::Ape:
+        effects.apeDirty = true;
+        break;
+    case PairOwner::Id3v1:
+        effects.id3v1Dirty = true;
+        effects.id3v1CommentOrTrack = true;
+        effects.id3v1TrackMutation = true;
+        effects.pairId3v1TrackMutated = true;
+        break;
+    case PairOwner::Id3v2:
+        if(mutation.target == PairMutation::Target::Id3v2FrameId)
+            effects.suppressedId3v2Fills.push_back(
+                mutation.key.to8Bit(true));
+        break;
+    case PairOwner::Asf:
+        if(!(mutation.remove || mutation.values.isEmpty()))
+            effects.asfWrites.push_back(
+                {pair_apply_detail::asf_pair_canonical_name(
+                     mutation.key.upper()),
+                 mutation.values.size()});
+        break;
+    case PairOwner::None:
+    case PairOwner::Xiph:
+    case PairOwner::Info:
+    case PairOwner::Matroska:
+        break;
+    }
+}
+
+/** Preflight the single-tag entries (the union contract does not apply). */
+DeltaError preflight_single_tag_entries(const TagLib::File *file,
+                                        const std::vector<KeyDelta> &entries)
+{
+    if(entries.empty())
+        return DeltaError{};
     TagLib::Tag *tag = file->tag();
     if(!tag) {
-        result.error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
-                                  delta.entries.empty()
-                                      ? TagLib::String("TRACKNUMBER")
-                                      : delta.entries.front().key);
-        return result;
+        return make_error(DeltaError::NoWritableOwner, TagKind::Other,
+                          entries.front().key);
     }
-    auto finish = [&result, file, &delta]() {
-        const ApplyResult pairApplied = apply_pair_mutations(file, delta);
-        result.applied.any = result.applied.any || pairApplied.applied.any;
-        result.applied.apeDirty =
-            result.applied.apeDirty || pairApplied.applied.apeDirty;
-        result.applied.id3v1Dirty =
-            result.applied.id3v1Dirty || pairApplied.applied.id3v1Dirty;
-        result.error = pairApplied.error;
-    };
-
-    // Targeted tags: validate the whole plan before mutating (the two-phase
-    // rule apply_delta() follows for union formats).
     if(auto *id3v2 = dynamic_cast<TagLib::ID3v2::Tag *>(tag)) {
-        for(const KeyDelta &entry : delta.entries) {
-            result.error =
-                preflight_id3v2(*id3v2, entry, delta.raw_frame_ids);
-            if(result.error.kind != DeltaError::None)
-                return result;
+        for(const KeyDelta &entry : entries) {
+            const DeltaError error = preflight_id3v2(*id3v2, entry, {});
+            if(error.kind != DeltaError::None)
+                return error;
         }
-        for(const KeyDelta &entry : delta.entries) {
-            result.error =
-                apply_id3v2_delta(*id3v2, entry, delta.raw_frame_ids);
-            if(result.error.kind != DeltaError::None)
-                return result;
-            result.applied.any = true;
+        return DeltaError{};
+    }
+    if(dynamic_cast<TagLib::Ogg::XiphComment *>(tag)) {
+        for(const KeyDelta &entry : entries) {
+            const TagLib::String key = entry.key.upper();
+            if(key.isEmpty() || !TagLib::Ogg::XiphComment::checkKey(key))
+                return make_error(DeltaError::NoWritableOwner,
+                                  TagKind::Xiph, entry.key);
         }
-        finish();
-        return result;
+        return DeltaError{};
+    }
+    // ASF and Matroska address every nonempty key directly.
+    if(dynamic_cast<TagLib::ASF::Tag *>(tag) ||
+       dynamic_cast<TagLib::Matroska::Tag *>(tag)) {
+        for(const KeyDelta &entry : entries) {
+            if(entry.key.upper().isEmpty())
+                return make_error(DeltaError::NoWritableOwner,
+                                  TagKind::Other, entry.key);
+        }
+    }
+    return DeltaError{};
+}
+
+/** Apply one single-tag file's logical entries to its one tag object. */
+DeltaError apply_single_tag_entries(TagLib::File *file, TagLib::Tag *tag,
+                                    const std::vector<KeyDelta> &entries,
+                                    PhysicalEffects &effects)
+{
+    if(entries.empty())
+        return DeltaError{};
+    if(auto *id3v2 = dynamic_cast<TagLib::ID3v2::Tag *>(tag)) {
+        for(const KeyDelta &entry : entries) {
+            const DeltaError error = apply_id3v2_delta(*id3v2, entry, {});
+            if(error.kind != DeltaError::None)
+                return error;
+            effects.any = true;
+        }
+        return DeltaError{};
     }
     if(auto *xiph = dynamic_cast<TagLib::Ogg::XiphComment *>(tag)) {
-        for(const KeyDelta &entry : delta.entries) {
-            const TagLib::String key = entry.key.upper();
-            if(key.isEmpty() || !TagLib::Ogg::XiphComment::checkKey(key)) {
-                result.error = make_error(DeltaError::NoWritableOwner,
-                                          TagKind::Xiph, entry.key);
-                return result;
-            }
+        for(const KeyDelta &entry : entries) {
+            const DeltaError error = apply_xiph_delta(*xiph, entry);
+            if(error.kind != DeltaError::None)
+                return error;
+            effects.any = true;
         }
-        for(const KeyDelta &entry : delta.entries) {
-            result.error = apply_xiph_delta(*xiph, entry);
-            if(result.error.kind != DeltaError::None)
-                return result;
-            result.applied.any = true;
+        return DeltaError{};
+    }
+    if(auto *asf = dynamic_cast<TagLib::ASF::Tag *>(tag)) {
+        for(const KeyDelta &entry : entries) {
+            if(!apply_asf_delta(*asf, entry, effects.asfWrites))
+                return make_error(DeltaError::NoWritableOwner,
+                                  TagKind::Other, entry.key);
+            effects.any = true;
         }
-        finish();
-        return result;
+        return DeltaError{};
+    }
+    if(auto *matroska = dynamic_cast<TagLib::Matroska::Tag *>(tag)) {
+        for(const KeyDelta &entry : entries) {
+            if(!apply_matroska_delta(*matroska, entry))
+                return make_error(DeltaError::NoWritableOwner,
+                                  TagKind::Other, entry.key);
+            effects.any = true;
+        }
+        return DeltaError{};
     }
 
-    // ASF and Matroska are single-tag formats whose setProperties() is a
-    // REPLACE: it erases every translated record absent from the incoming map
-    // and reconstructs the included ones without their language/stream
-    // qualifiers. A BASIC-field delta is mutated field by field instead, so an
-    // unrelated translated tag keeps its physical record (review #8). A
-    // nonbasic key keeps the replace-style contract (its whole map is this one
-    // tag, so no merged projection can leak).
-    const bool allBasic = std::all_of(
-        delta.entries.begin(), delta.entries.end(),
-        [](const KeyDelta &entry) {
-            return delta_detail::is_basic_field(entry.key.upper());
-        });
-    if(allBasic) {
-        if(auto *asf = dynamic_cast<TagLib::ASF::Tag *>(tag)) {
-            for(const KeyDelta &entry : delta.entries) {
-                if(!apply_asf_basic_delta(*asf, entry)) {
-                    result.error = make_error(DeltaError::NoWritableOwner,
-                                              TagKind::Other, entry.key);
-                    return result;
-                }
-                result.applied.any = true;
-            }
-            finish();
-            return result;
-        }
-        if(auto *matroska = dynamic_cast<TagLib::Matroska::Tag *>(tag)) {
-            for(const KeyDelta &entry : delta.entries) {
-                if(!apply_matroska_basic_delta(*matroska, entry)) {
-                    result.error = make_error(DeltaError::NoWritableOwner,
-                                              TagKind::Other, entry.key);
-                    return result;
-                }
-                result.applied.any = true;
-            }
-            finish();
-            return result;
-        }
-    }
-
-    // A replace-style tag class whose property map IS this one tag: merge the
-    // delta into it. No multi-tag projection exists here, so entries the caller
-    // did not write are rewritten from the same tag's own state.
-    //
-    // A replace (asftag.cpp:384-500, matroskatag.cpp:521-545) erases and
-    // recreates records from the incoming map, dropping qualifiers and any
-    // duplicate pair representation. Capture every pair-owned physical record
-    // first and restore it verbatim afterwards, so a nonbasic edit can never
-    // rewrite, erase, requalify or reconstruct pair state (§E, review Critical
-    // C/E).
-    auto *asfTag = dynamic_cast<TagLib::ASF::Tag *>(tag);
-    auto *matroskaTag = dynamic_cast<TagLib::Matroska::Tag *>(tag);
-    std::vector<TagLib::String> targeted;
-    for(const KeyDelta &entry : delta.entries)
-        targeted.push_back(entry.key.upper());
-    const auto asfRecords =
-        asfTag ? capture_asf_records(*asfTag)
-               : std::vector<AsfPairRecord>{};
-    const auto matroskaRecords =
-        matroskaTag ? capture_matroska_records(*matroskaTag)
-                    : std::vector<TagLib::Matroska::SimpleTag>{};
+    // A generic replace-style tag class whose property map IS this one tag.
+    // There is no multi-tag projection to leak and no pair-owned record on
+    // these classes (ASF and Matroska never reach here), so the delta merges
+    // into the tag's own current map.
     TagLib::PropertyMap properties = file->properties();
-    merge_asf_unsupported_properties(file, properties);
-    for(const KeyDelta &entry : delta.entries) {
+    for(const KeyDelta &entry : entries) {
         const TagLib::String key = entry.key.upper();
         if(entry.remove || entry.values.isEmpty())
             properties.erase(key);
         else
             properties[key] = entry.values;
-        result.applied.any = true;
+        effects.any = true;
     }
-    const TagLib::PropertyMap ignored = file->setProperties(properties);
-    apply_asf_properties(file, properties, ignored);
-    if(asfTag)
-        restore_asf_records(*asfTag, asfRecords, targeted);
-    if(matroskaTag)
-        restore_matroska_records(*matroskaTag, matroskaRecords, targeted);
-    finish();
+    file->setProperties(properties);
+    return DeltaError{};
+}
+
+} // namespace
+
+DeltaError build_physical_plan(TagLib::File *file, Delta &delta,
+                               PhysicalPlan &plan)
+{
+    plan = PhysicalPlan{};
+    if(!file)
+        return DeltaError{};
+    plan.owners = owning_tags(file);
+    plan.rawFrameIds = delta.raw_frame_ids;
+    // The planner is idempotent: a caller may have planned already (the
+    // native contract tests inspect delta.pair_mutations before applying).
+    if(const DeltaError error = plan_pairs(file, delta);
+       error.kind != DeltaError::None)
+        return error;
+    plan.pairs = delta.pair_mutations;
+    plan.pairTouched = pair_plan_detail::touched(delta.pair_intent.track) ||
+                       pair_plan_detail::touched(delta.pair_intent.disc);
+
+    if(plan.owners.empty()) {
+        // A single-tag format's logical entries are applied to its one tag
+        // object; there is no owner expansion.
+        plan.entries = delta.entries;
+        if(const DeltaError error =
+               preflight_single_tag_entries(file, delta.entries);
+           error.kind != DeltaError::None)
+            return error;
+    }
+    else {
+        plan.entries = physical_plan(file, delta);
+        // Two-phase: walk every affected physical entry before any mutation,
+        // so a collision in the last tag cannot follow a write to the first.
+        for(const KeyDelta &entry : plan.entries) {
+            const DeltaError error =
+                preflight_entry(file, entry, delta.raw_frame_ids);
+            if(error.kind != DeltaError::None)
+                return error;
+        }
+    }
+    if(!plan.pairs.empty()) {
+        if(const DeltaError error = preflight_pair_mutations(file, delta);
+           error.kind != DeltaError::None)
+            return error;
+    }
+    return DeltaError{};
+}
+
+PhysicalEffects execute_physical_plan(TagLib::File *file,
+                                      const PhysicalPlan &plan)
+{
+    PhysicalEffects effects;
+    effects.pairTouched = plan.pairTouched;
+    if(!file) {
+        effects.error = make_error(DeltaError::NoWritableOwner,
+                                   TagKind::Other, TagLib::String());
+        return effects;
+    }
+
+    if(!plan.owners.empty()) {
+        for(const KeyDelta &entry : plan.entries) {
+            // build_physical_plan() preflighted the plan; an error here is a
+            // dispatcher bug, but it must still surface.
+            const DeltaError error = apply_physical_entry(
+                file, entry, entry.kind == plan.owners.front(),
+                plan.rawFrameIds);
+            if(error.kind != DeltaError::None) {
+                effects.error = error;
+                return effects;
+            }
+            record_entry_effect(entry, effects);
+        }
+    }
+    else if(!plan.entries.empty()) {
+        TagLib::Tag *tag = file->tag();
+        if(!tag) {
+            effects.error = make_error(DeltaError::NoWritableOwner,
+                                       TagKind::Other,
+                                       plan.entries.front().key);
+            return effects;
+        }
+        const DeltaError error =
+            apply_single_tag_entries(file, tag, plan.entries, effects);
+        if(error.kind != DeltaError::None) {
+            effects.error = error;
+            return effects;
+        }
+    }
+
+    if(!plan.pairs.empty() || plan.pairTouched) {
+        Delta pairDelta;
+        pairDelta.pair_mutations = plan.pairs;
+        pairDelta.pair_planned = true;
+        const ApplyResult applied = apply_pair_mutations(file, pairDelta);
+        if(applied.error.kind != DeltaError::None) {
+            effects.error = applied.error;
+            return effects;
+        }
+        for(const PairMutation &mutation : plan.pairs)
+            record_pair_effect(mutation, effects);
+    }
+    // A pending raw ID3v2 write/removal is this save's final word for that
+    // frame, so the duplicate fill must not recreate or overwrite it
+    // (taglib-b67 / Task 10).
+    effects.suppressedId3v2Fills.insert(effects.suppressedId3v2Fills.end(),
+                                        plan.rawFrameIds.begin(),
+                                        plan.rawFrameIds.end());
+    // The duplicate fill must not recreate a pair family the plan left
+    // deliberately absent/excluded on an owner (§B3.6).
+    if(plan.pairTouched) {
+        effects.suppressedId3v2Fills.push_back("TRCK");
+        effects.suppressedId3v2Fills.push_back("TPOS");
+    }
+    return effects;
+}
+
+void absorb_effects(PhysicalEffects &into, const PhysicalEffects &from)
+{
+    into.any = into.any || from.any;
+    into.apeDirty = into.apeDirty || from.apeDirty;
+    into.id3v1Dirty = into.id3v1Dirty || from.id3v1Dirty;
+    into.id3v1CommentOrTrack =
+        into.id3v1CommentOrTrack || from.id3v1CommentOrTrack;
+    into.id3v1TrackMutation =
+        into.id3v1TrackMutation || from.id3v1TrackMutation;
+    into.pairTouched = into.pairTouched || from.pairTouched;
+    into.pairId3v1TrackMutated =
+        into.pairId3v1TrackMutated || from.pairId3v1TrackMutated;
+    into.suppressedId3v2Fills.insert(into.suppressedId3v2Fills.end(),
+                                     from.suppressedId3v2Fills.begin(),
+                                     from.suppressedId3v2Fills.end());
+    into.asfWrites.insert(into.asfWrites.end(), from.asfWrites.begin(),
+                          from.asfWrites.end());
+    if(from.error.kind != DeltaError::None)
+        into.error = from.error;
+}
+
+namespace {
+
+ApplyResult result_from_effects(const PhysicalEffects &effects)
+{
+    ApplyResult result;
+    result.error = effects.error;
+    result.applied.any = effects.any;
+    result.applied.apeDirty = effects.apeDirty;
+    result.applied.id3v1Dirty = effects.id3v1Dirty;
     return result;
+}
+
+} // namespace
+
+DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
+{
+    if(!file)
+        return DeltaError{};
+    // The union dispatcher's contract: a single-tag format is applied by
+    // apply_single_tag_delta(), never here (the native table tests pin it).
+    if(owning_tags(file).empty() && !delta.entries.empty()) {
+        return make_error(DeltaError::NoWritableOwner, TagKind::Other,
+                          delta.entries.front().key);
+    }
+    Delta planned = delta;
+    PhysicalPlan plan;
+    return build_physical_plan(mutable_file(file), planned, plan);
+}
+
+ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
+{
+    ApplyResult result;
+    if(!file)
+        return result;
+    if(owning_tags(file).empty() && !delta.entries.empty()) {
+        result.error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
+                                  delta.entries.front().key);
+        return result;
+    }
+    Delta planned = delta;
+    PhysicalPlan plan;
+    result.error = build_physical_plan(file, planned, plan);
+    if(result.error.kind != DeltaError::None || plan.empty())
+        return result;
+    return result_from_effects(execute_physical_plan(file, plan));
+}
+
+ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
+{
+    ApplyResult result;
+    if(!file)
+        return result;
+    Delta planned = delta;
+    PhysicalPlan plan;
+    result.error = build_physical_plan(file, planned, plan);
+    if(result.error.kind != DeltaError::None || plan.empty())
+        return result;
+    return result_from_effects(execute_physical_plan(file, plan));
+}
+
+/* ---- one render pipeline, shared by all three native save routes ---- */
+
+namespace {
+
+/*!
+ * Save an MPEG file, choosing the Duplicate mode from the physical effects.
+ *
+ * Three distinct cases need DoNotDuplicate, and they are NOT interchangeable:
+ *
+ *  - taglib-b67 (`raw_frames_written`): a raw write to an ID3v1-mapped frame ID
+ *    must skip the sync ENTIRELY. An UnknownFrame is unreadable to Tag's typed
+ *    getters, so any sync — including the lossless one below — reads "" and
+ *    clobbers the raw bytes.
+ *  - taglib-9m0w: a TRCK/TDRC that merely narrows to 0 ("A1", "unknown") is
+ *    deleted by TagLib's pass, so an equivalent pass runs first and suppresses
+ *    TagLib's; the sync still has a job in both directions.
+ *  - Task 10: `suppressed_fills` names fields an explicit delta touched and
+ *    ID3v2 frame IDs a raw write/removal touched. TagLib's pass would fill an
+ *    empty target from ID3v1, recreating a raw-removed frame or overwriting a
+ *    delta-written empty value; the lossless variant skips only those v1 -> v2
+ *    fills and keeps the v2 -> v1 sync.
+ */
+bool save_mpeg_with_duplicate_control(
+    TagLib::MPEG::File *mpeg, TagLib::ID3v2::Version version,
+    bool raw_frames_written, const std::vector<std::string> &suppressed_fills,
+    bool suppress_id3v1_track)
+{
+    using MPEG = TagLib::MPEG::File;
+    if(raw_frames_written) {
+        return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
+                          TagLib::File::DoNotDuplicate);
+    }
+    if(!suppressed_fills.empty() || suppress_id3v1_track ||
+       id3_duplicate_would_destroy(mpeg)) {
+        duplicate_id3_tags_losslessly(mpeg, suppressed_fills,
+                                      suppress_id3v1_track);
+        return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
+                          TagLib::File::DoNotDuplicate);
+    }
+    return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
+                      TagLib::File::Duplicate);
+}
+
+/*!
+ * Save keeping MPEG's ID3v1<->ID3v2 sync from destroying tag data.
+ *
+ * The mask is ID3v2 plus APE when the effects report an APE mutation: without
+ * the APE bit the in-memory mutation would be silently discarded. "keep"
+ * leaves ID3v1 alone and "remove" strips it explicitly.
+ */
+bool save_file_preserving_id3(TagLib::File *file, bool raw_frames_written,
+                              const Id3SaveOptions &opts,
+                              const PhysicalEffects &effects,
+                              bool suppress_id3v1_track)
+{
+    auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file);
+    if(!mpeg)
+        return file->save();  // save options are MP3-only
+
+    const int masked_tags = TagLib::MPEG::File::ID3v2 |
+                            (effects.apeDirty ? TagLib::MPEG::File::APE : 0);
+    if(opts.explicit_any()) {
+        const auto version = opts.version == 3 ? TagLib::ID3v2::v3
+                                               : TagLib::ID3v2::v4;
+        switch(opts.id3v1_mode) {
+        case 2:  // remove: strip ID3v1, then write ID3v2 (+disk-dirty APE)
+            mpeg->strip(TagLib::MPEG::File::ID3v1);
+            return mpeg->save(masked_tags, TagLib::File::StripNone, version,
+                              TagLib::File::DoNotDuplicate);
+        case 1:  // keep: write ID3v2 (+disk-dirty APE), leave ID3v1 alone
+            return mpeg->save(masked_tags, TagLib::File::StripNone, version,
+                              TagLib::File::DoNotDuplicate);
+        case 0:
+        default:  // write: sync ID3v1 from ID3v2 (default behavior)
+            return save_mpeg_with_duplicate_control(
+                mpeg, version, raw_frames_written,
+                effects.suppressedId3v2Fills, suppress_id3v1_track);
+        }
+    }
+
+    // No explicit options: the historical AllTags save, with the Duplicate
+    // pass replaced or kept as the pending state requires.
+    return save_mpeg_with_duplicate_control(
+        mpeg, TagLib::ID3v2::v4, raw_frames_written,
+        effects.suppressedId3v2Fills, suppress_id3v1_track);
+}
+
+} // namespace
+
+bool render_save(RenderRequest &request)
+{
+    if(!request.file)
+        return false;
+    // §B7: the pair planner has written the intended physical Xiph pair
+    // fields; capture them (values AND intended absence) immediately before
+    // the first save, whose duplicate pass may rewrite them.
+    if(request.flac.active && !request.flac.hadXiph) {
+        auto *flac = dynamic_cast<TagLib::FLAC::File *>(request.file);
+        if(!flac)
+            return false;
+        capture_flac_no_xiph_pairs(request.flac, flac);
+    }
+
+    static const PhysicalEffects kNoEffects;
+    const PhysicalEffects &effects =
+        request.effects ? *request.effects : kNoEffects;
+    // A pair plan that left ID3v1's track byte alone (skipped/excluded) keeps
+    // its physical byte through the duplicate pass (§B3.6).
+    const bool suppress_id3v1_track =
+        effects.pairTouched && !effects.pairId3v1TrackMutated;
+
+    // ASF multi-value attributes are rotated by TagLib's render+parse
+    // (ECDO/MLO split); the guard compensates for the CALLER-supplied trailing
+    // values only (taglib-ilrg). Inert for every other format. Scoped so it
+    // destructs before the caller reparses the destination.
+    ASFMultiValueRotationGuard asf_guard(request.file, effects.asfWrites);
+    return save_file_preserving_id3(request.file, request.rawFramesWritten,
+                                    request.id3, effects,
+                                    suppress_id3v1_track);
+}
+
+bool render_settle(const RenderRequest &request, SavedOutput &output)
+{
+    bool id3v1_survived = output.id3v1Survived();
+    if(request.flac.active && !request.flac.hadXiph) {
+        TagLib::FLAC::File *flac = output.flacForReconcile();
+        if(!flac || !reconcile_flac_no_xiph(flac, request.flac))
+            return false;
+        id3v1_survived = has_physical_id3v1(flac);
+    }
+    static const PhysicalEffects kNoEffects;
+    const PhysicalEffects &effects =
+        request.effects ? *request.effects : kNoEffects;
+    // §B6: the restore follows the physical ID3v1 mutation record only. A
+    // logical comment the owner excluded (multi-value) or a raw ID3v2 TRCK
+    // edit is not a physical ID3v1 mutation and must not authorize the v1.1
+    // layout change.
+    if(request.restoreId3v1Region && !effects.id3v1CommentOrTrack &&
+       id3v1_survived)
+        (void)output.restoreId3v1Region(request.id3v1Region);
+    return true;
+}
+
+bool render_and_save(RenderRequest request, SavedOutput &output)
+{
+    return render_save(request) && render_settle(request, output);
 }
 
 namespace {
@@ -797,7 +1105,7 @@ bool restore_pair_family(TagLib::Ogg::XiphComment &xiph,
 
 void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
 {
-    if(state.hadXiph)
+    if(!state.active || state.hadXiph)
         return;
     state.trackPairs =
         state.trackPairs || pair_plan_detail::touched(delta.pair_intent.track);
@@ -817,7 +1125,8 @@ void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
 void capture_flac_no_xiph_pairs(FlacNoXiphState &state,
                                 TagLib::FLAC::File *file)
 {
-    if(state.hadXiph || (!state.trackPairs && !state.discPairs) || !file)
+    if(!state.active || state.hadXiph ||
+       (!state.trackPairs && !state.discPairs) || !file)
         return;
     const TagLib::Ogg::XiphComment *xiph = file->xiphComment(false);
     state.intended_pairs.clear();
@@ -837,6 +1146,7 @@ FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
     FlacNoXiphState state;
     if(!file)
         return state;
+    state.active = true;
     // An existing on-disk Xiph block means no duplicate pass, so the
     // reconciliation is inert and the property-map walk is pure cost.
     state.hadXiph = file->hasXiphComment();
@@ -852,7 +1162,7 @@ FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
 bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
                             const FlacNoXiphState &state)
 {
-    if(!file || state.hadXiph)
+    if(!file || !state.active || state.hadXiph)
         return true;
     TagLib::Ogg::XiphComment *xiph = file->xiphComment(false);
     if(!xiph)

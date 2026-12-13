@@ -1,19 +1,21 @@
 #pragma once
 
 /**
- * @fileoverview Targeted mutation of one basic field on a Matroska tag.
+ * @fileoverview Targeted mutation of ONE logical key on a Matroska tag.
  *
  * Matroska::Tag::setProperties() is replace-style: it erases EVERY translated
  * simple tag and reconstructs the named ones, so an unrelated global ARTIST
- * loses its language and default-language flag (matroskatag.cpp:519-545;
- * SimpleTag's qualifiers are immutable after construction). A basic-field
- * write is addressable individually: the physical name and target level of
- * each of the seven fields are fixed by the pinned translation table, and the
- * tag exposes simpleTagsList() plus removeSimpleTag()/addSimpleTag().
+ * loses its language and default-language flag and a pair-owned PART_NUMBER
+ * record is rewritten from the projection (matroskatag.cpp:519-545). The
+ * projection is not invertible, so capture-and-restore traded one loss for
+ * another.
  *
- * Only the seven basic keys are handled here. A nonbasic key still falls back
- * to the replace-style map write in apply_single_tag_delta(), which is the
- * contract for keys the typed surface does not own.
+ * A key is addressable physically instead. Translation is TagLib's own
+ * setProperties() run on a scratch tag, so the pinned table is never
+ * duplicated; removal matches the records whose OWN projection is the edited
+ * key (which keeps a UID-qualified twin, a literal record at an unrelated
+ * target and a different-target twin untouched). This is the physical owner
+ * preparing its own mutation — there is no property-map rebuild.
  */
 
 #include "taglib_write_delta.h"
@@ -26,97 +28,69 @@
 namespace taglib_wasm {
 namespace matroska_delta_detail {
 
-using TargetType = TagLib::Matroska::SimpleTag::TargetTypeValue;
-
-/** The physical identity of a basic field's global simple tag. */
-struct BasicSpec {
-    const char* name;
-    TargetType target;
-    /** Whether a SimpleTag with no target level also projects this field. */
-    bool acceptsNone;
-};
-
-/** Physical identity of \a key, or false when it is not one of the seven. */
-inline bool basic_spec(const TagLib::String& key, BasicSpec* spec)
+/** The property key TagLib's own translation projects for one record. */
+inline TagLib::String
+projected_property(const TagLib::Matroska::SimpleTag& record)
 {
-    // The table in matroskatag.cpp: TITLE/ARTIST/COMMENT/GENRE/DATE_RECORDED/
-    // PART_NUMBER map to the Track level and, because they are not "strict",
-    // a tag with no target level is accepted on read too. ALBUM is TITLE at
-    // the Album level and IS strict, so a None-target TITLE is never an album.
-    if(key == "TITLE") {
-        *spec = BasicSpec{"TITLE", TargetType::Track, true};
+    TagLib::Matroska::Tag scratch;
+    scratch.addSimpleTag(record);
+    for(const auto& [key, values] : scratch.properties()) {
+        (void)values;
+        if(!key.isEmpty())
+            return key;
     }
-    else if(key == "ARTIST") {
-        *spec = BasicSpec{"ARTIST", TargetType::Track, true};
-    }
-    else if(key == "COMMENT") {
-        *spec = BasicSpec{"COMMENT", TargetType::Track, true};
-    }
-    else if(key == "GENRE") {
-        *spec = BasicSpec{"GENRE", TargetType::Track, true};
-    }
-    else if(key == "ALBUM") {
-        *spec = BasicSpec{"TITLE", TargetType::Album, false};
-    }
-    else if(key == "DATE") {
-        *spec = BasicSpec{"DATE_RECORDED", TargetType::Track, true};
-    }
-    else if(key == "TRACKNUMBER") {
-        *spec = BasicSpec{"PART_NUMBER", TargetType::Track, true};
-    }
-    else {
-        return false;
-    }
-    return true;
-}
-
-/** Whether \a tag is a translated GLOBAL string tag projecting \a spec. */
-inline bool projects_global_field(const TagLib::Matroska::SimpleTag& tag,
-                                  const BasicSpec& spec)
-{
-    if(tag.type() != TagLib::Matroska::SimpleTag::StringType)
-        return false;
-    // A UID-targeted tag is not part of the global property map.
-    if(tag.trackUid() != 0 || tag.editionUid() != 0 ||
-       tag.chapterUid() != 0 || tag.attachmentUid() != 0)
-        return false;
-    if(tag.name() != spec.name)
-        return false;
-    return tag.targetTypeValue() == spec.target ||
-           (spec.acceptsNone &&
-            tag.targetTypeValue() == TargetType::None);
+    return TagLib::String();
 }
 
 } // namespace matroska_delta_detail
 
 /**
- * Apply one basic-field delta to a Matroska tag, leaving every other simple
- * tag (and its language/default flag) exactly as it was. Returns false for a
- * key the helper does not own.
+ * Apply one logical key delta to a Matroska tag, leaving every other simple
+ * tag (and its language/default flags, target level and UID qualifiers)
+ * exactly as it was.
+ *
+ * The replacement records are exactly those TagLib's translator creates for
+ * the key from the supplied values (canonical physical name and target; the
+ * SimpleTag constructor defaults for language/default). Returns false for a
+ * key this owner cannot address (an empty key).
  */
-inline bool apply_matroska_basic_delta(TagLib::Matroska::Tag& tag,
-                                       const KeyDelta& delta)
+inline bool apply_matroska_delta(TagLib::Matroska::Tag& tag,
+                                 const KeyDelta& delta)
 {
-    using namespace matroska_delta_detail;
-    BasicSpec spec{};
-    if(!basic_spec(delta.key.upper(), &spec))
+    const TagLib::String key = delta.key.upper();
+    if(key.isEmpty())
         return false;
+    const bool remove = delta.remove || delta.values.isEmpty();
 
+    // Remove the records this key owns: StringType, all four UIDs zero, and
+    // whose own translation projects to the key. A literal property-name
+    // record at Track/None projects through TagLib's fallback, so it is owned
+    // here too; a record at an unsupported target projects to nothing and is
+    // left untouched.
     const TagLib::Matroska::SimpleTagsList& tags = tag.simpleTagsList();
     std::vector<unsigned int> removeIndices;
     for(unsigned int i = 0; i < tags.size(); ++i) {
-        if(projects_global_field(tags[i], spec))
+        const TagLib::Matroska::SimpleTag& candidate = tags[i];
+        if(candidate.type() != TagLib::Matroska::SimpleTag::StringType)
+            continue;
+        if(candidate.trackUid() != 0 || candidate.editionUid() != 0 ||
+           candidate.chapterUid() != 0 || candidate.attachmentUid() != 0)
+            continue;
+        if(matroska_delta_detail::projected_property(candidate) == key)
             removeIndices.push_back(i);
     }
     for(auto it = removeIndices.rbegin(); it != removeIndices.rend(); ++it)
         tag.removeSimpleTag(*it);
 
-    if(delta.remove || delta.values.isEmpty())
+    if(remove)
         return true;
-    for(const TagLib::String& value : delta.values) {
-        tag.addSimpleTag(
-            TagLib::Matroska::SimpleTag(spec.name, value, spec.target));
-    }
+
+    TagLib::Matroska::Tag created;
+    TagLib::PropertyMap props;
+    props[key] = delta.values;
+    created.setProperties(props);
+    for(const auto& record : created.simpleTagsList())
+        tag.addSimpleTag(record);
     return true;
 }
 

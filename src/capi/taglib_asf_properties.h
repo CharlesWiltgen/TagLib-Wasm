@@ -107,83 +107,13 @@ inline void merge_asf_unsupported_properties(
     merge_asf_unsupported_properties_into(asf->tag(), props);
 }
 
-/*!
- * Apply untranslated property keys to an ASF file on write (taglib-984r).
- *
- * ASF::Tag::setProperties returns keys it cannot translate as ignoredProps
- * (asftag.cpp:394) — never written, so setProperty("replayGainTrackGain",
- * ...) on a WMA silently persisted nothing. TagLib's ignored return IS the
- * classification; write those keys directly through the tag's attribute API.
- *
- * The incoming map is the COMPLETE desired state, matching how the erase
- * loop treats translated keys (absent = remove, asftag.cpp:351-370): an
- * unknown attribute present in the file but absent-or-empty in the incoming
- * map is removed. This is what makes setProperties({ key: [] }) clear an
- * unknown attribute on WASI, whose decoder drops empty arrays before
- * setProperties ever sees them.
- *
- * Call AFTER file->setProperties(), on every backend's write path.
- */
-inline void apply_asf_properties(
-    TagLib::File* file,
-    const TagLib::PropertyMap& incoming,
-    const TagLib::PropertyMap& ignored)
-{
-    auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
-    if (!asf) return;
-    auto* tag = asf->tag();
-    if (!tag) return;
-
-    // Removals: unknown attributes in the file, absent or emptied in the
-    // incoming map. (Translated keys are handled by TagLib's own erase loop.)
-    TagLib::PropertyMap fileProps = file->properties();
-        
-    for (const auto& name : fileProps.unsupportedData()) {
-        if (!tag->contains(name)) continue;
-        if (!is_text_attribute(tag->attribute(name))) continue;
-        if (const auto it = incoming.find(name);
-            it != incoming.end() && !it->second.isEmpty())
-            continue;
-        
-        tag->removeItem(name);
-    }
-
-    // Writes: ignored (untranslated) incoming keys become real attributes.
-    for (const auto& [key, values] : ignored) {
-        // The PropertyMap normalizes incoming names to upper case, so a
-        // differently-cased original (Vorbis-case names written by other
-        // tools) would survive next to the canonical rewrite as a stale
-        // duplicate. Remove any case-variant first — contains() is
-        // case-sensitive, so scan the attribute map (taglib-984r review).
-        TagLib::StringList toRemove;
-        for (const auto& [existing, attrs] : tag->attributeListMap()) {
-            if (existing.upper() == key.upper() && existing != key &&
-                is_text_attribute(attrs)) {
-                toRemove.append(existing);
-            }
-        }
-        for (const auto& name : toRemove) {
-            tag->removeItem(name);
-        }
-        if (values.isEmpty()) {
-            tag->removeItem(key);
-            continue;
-        }
-        TagLib::ASF::AttributeList list;
-        for (const auto& value : values) {
-            list.append(TagLib::ASF::Attribute(value));
-        }
-        tag->setAttribute(key, list);
-    }
-}
-
 /**
  * Remove every case variant of a physical ASF attribute name.
  *
- * ASF attribute names are matched case-insensitively by TagLib's translator but
- * stored case-sensitively, and taggers disagree on casing. TagLib's own
- * setProperties() erases case-insensitively; a targeted write must too, or a
- * differently-cased twin survives beside the canonical value.
+ * ASF attribute names are matched case-insensitively by TagLib's translator
+ * but stored case-sensitively, and taggers disagree on casing. A targeted
+ * write must remove every spelling or a differently-cased twin survives
+ * beside the canonical value.
  */
 inline void remove_asf_attribute(TagLib::ASF::Tag& tag,
                                  const TagLib::String& name)
@@ -198,66 +128,108 @@ inline void remove_asf_attribute(TagLib::ASF::Tag& tag,
         tag.removeItem(existing);
 }
 
-/** Replace one physical attribute with \a values (empty removes it). */
-inline void set_asf_attributes(TagLib::ASF::Tag& tag, const char* name,
-                               const TagLib::StringList& values)
+/** Whether a physical attribute name projects to the logical \a key. */
+inline bool asf_name_projects_to(const TagLib::ASF::Tag& tag,
+                                 const TagLib::String& name,
+                                 const TagLib::String& key)
 {
-    remove_asf_attribute(tag, TagLib::String(name));
-    for(const auto& value : values)
-        tag.addAttribute(name, TagLib::ASF::Attribute(value));
+    TagLib::ASF::Tag scratch;
+    scratch.setAttribute(name, tag.attribute(name));
+    return scratch.properties().contains(key);
 }
 
 /**
- * Targeted mutation of ONE basic field on an ASF tag (write-intent review #8).
+ * Targeted mutation of ONE logical key on an ASF tag.
  *
- * ASF::Tag::setProperties() is replace-style: it erases every translated
- * attribute absent from the incoming map and recreates the included ones,
- * dropping each attribute's language/stream ownership. The seven basic fields
- * are addressable individually instead — the title/artist/comment are the
- * tag's own scalar members and the other four are exact physical attribute
- * names (verified against pinned TagLib 2.3.2 asftag.cpp) — so mutating one
- * leaves every unrelated attribute and its qualifiers byte-identical.
+ * This is the physical owner preparing its own mutation: only the attributes
+ * that represent \a key are rewritten. Translation is TagLib's own
+ * setProperties() run on a scratch tag, so the pinned translation table is
+ * never duplicated and an untranslated key keeps the taglib-984r direct
+ * attribute contract. Every unrelated attribute — including a pair-owned
+ * record, a qualified sibling and a binary twin — stays exactly as it was;
+ * there is no property-map rebuild and no capture/restore.
  *
- * Returns false for any key this helper cannot own (the caller falls back to
- * the replace-style path only for nonbasic keys).
+ * \a writes receives the physical attribute names and how many trailing
+ * values the caller supplied, for the multi-value render-order compensation.
+ * Returns false for a key this owner cannot address (an empty key).
  */
-inline bool apply_asf_basic_delta(TagLib::ASF::Tag& tag,
-                                  const taglib_wasm::KeyDelta& delta)
+inline bool apply_asf_delta(TagLib::ASF::Tag& tag,
+                            const taglib_wasm::KeyDelta& delta,
+                            std::vector<taglib_wasm::AsfAttributeWrite>& writes)
 {
     const TagLib::String key = delta.key.upper();
-    const bool remove = delta.remove || delta.values.isEmpty();
-    const TagLib::String value =
-        remove ? TagLib::String() : delta.values.front();
-    // The fixture class carries a raw attribute under the plain field name
-    // (e.g. "title") BESIDE the content-description scalar. That attribute
-    // projects to the same key and would survive an unrelated clear, so a
-    // targeted mutation removes the field's raw spelling first.
-    if(key == "TITLE") {
-        remove_asf_attribute(tag, TagLib::String("title"));
-        tag.setTitle(value);
-        return true;
-    }
-    if(key == "ARTIST") {
-        remove_asf_attribute(tag, TagLib::String("artist"));
-        tag.setArtist(value);
-        return true;
-    }
-    if(key == "COMMENT") {
-        remove_asf_attribute(tag, TagLib::String("comment"));
-        tag.setComment(value);
-        return true;
-    }
-    const char* name = nullptr;
-    if(key == "ALBUM") name = "WM/AlbumTitle";
-    else if(key == "GENRE") name = "WM/Genre";
-    else if(key == "DATE") name = "WM/Year";
-    else if(key == "TRACKNUMBER") name = "WM/TrackNumber";
-    if(!name)
+    if(key.isEmpty())
         return false;
+    const bool remove = delta.remove || delta.values.isEmpty();
+
+    // The content-description scalars. A raw attribute under the plain field
+    // name (the fixture shape) projects to the same key and would survive an
+    // unrelated write, so the targeted mutation removes it first.
+    if(key == "TITLE" || key == "ARTIST" || key == "COMMENT" ||
+       key == "COPYRIGHT") {
+        const char* raw = key == "TITLE"     ? "title"
+                          : key == "ARTIST"  ? "artist"
+                          : key == "COMMENT" ? "comment"
+                                             : "copyright";
+        remove_asf_attribute(tag, TagLib::String(raw));
+        const TagLib::String value =
+            remove ? TagLib::String() : delta.values.toString();
+        if(key == "TITLE")
+            tag.setTitle(value);
+        else if(key == "ARTIST")
+            tag.setArtist(value);
+        else if(key == "COMMENT")
+            tag.setComment(value);
+        else
+            tag.setCopyright(value);
+        return true;
+    }
+
+    TagLib::ASF::Tag created;
+    TagLib::PropertyMap props;
+    props[key] = remove ? TagLib::StringList() : delta.values;
+    const TagLib::PropertyMap ignored = created.setProperties(props);
+    if(ignored.contains(key)) {
+        // Untranslated key: write the attribute directly (taglib-984r). A
+        // differently-cased original would survive next to the canonical
+        // rewrite as a stale duplicate.
+        TagLib::StringList toRemove;
+        for(const auto& [existing, attrs] : tag.attributeListMap()) {
+            if(existing.upper() == key.upper() && existing != key &&
+               is_text_attribute(attrs))
+                toRemove.append(existing);
+        }
+        for(const auto& name : toRemove)
+            tag.removeItem(name);
+        if(remove) {
+            if(is_text_attribute(tag.attribute(key)))
+                tag.removeItem(key);
+            return true;
+        }
+        TagLib::ASF::AttributeList list;
+        for(const auto& value : delta.values)
+            list.append(TagLib::ASF::Attribute(value));
+        tag.setAttribute(key, list);
+        writes.push_back({key.to8Bit(true), delta.values.size()});
+        return true;
+    }
+
+    // Translated key: remove every physical name that projects to it, then
+    // install the attributes TagLib's own translator builds for the values.
+    TagLib::StringList toRemove;
+    for(const auto& [name, attrs] : tag.attributeListMap()) {
+        (void)attrs;
+        if(asf_name_projects_to(tag, name, key))
+            toRemove.append(name);
+    }
+    for(const auto& name : toRemove)
+        tag.removeItem(name);
     if(remove)
-        remove_asf_attribute(tag, TagLib::String(name));
-    else
-        set_asf_attributes(tag, name, delta.values);
+        return true;
+    for(const auto& [name, attrs] : created.attributeListMap()) {
+        tag.setAttribute(name, attrs);
+        writes.push_back({name.to8Bit(true), delta.values.size()});
+    }
     return true;
 }
 

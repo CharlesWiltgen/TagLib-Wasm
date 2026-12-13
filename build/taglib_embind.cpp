@@ -76,6 +76,8 @@
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
 #include "../src/capi/taglib_delta_dispatch.h"
+#include "../src/capi/taglib_physical_plan.h"
+#include "../src/capi/taglib_render_pipeline.h"
 #include "../src/capi/taglib_write_delta.h"
 #include "../src/capi/core/vector_stream.h"
 #include <id3v2frame.h>
@@ -643,33 +645,10 @@ static const char* tag_kind_name(taglib_wasm::TagKind kind) {
     case TagKind::Id3v1: return "ID3v1";
     case TagKind::Xiph: return "Xiph";
     case TagKind::Info: return "INFO";
+    case TagKind::Diin: return "DIIN";
     case TagKind::Other: break;
     }
     return "Other";
-}
-
-/**
- * The physical ID3v2 frame ID a PropertyMap key mutates, matching the frame
- * FrameFactory::createFrameForProperty() creates. Raw frame writes are
- * addressed by this 4-byte ID, so a pending raw TIT2 outranks a typed TITLE
- * while a raw COMM does not. Nonbasic keys use the special cases the factory
- * implements (UFID, USLT, WXXX, COMM descriptions, TIPL/TMCL members, TXXX).
- */
-static std::string id3v2_frame_id_for_key(const TagLib::String& key) {
-    if(TagLib::ByteVector id = TagLib::ID3v2::Frame::keyToFrameID(key);
-       !id.isEmpty()) {
-        return std::string(id.data(), id.size());
-    }
-    if(key == "MUSICBRAINZ_TRACKID") return "UFID";
-    if(key == "LYRICS" || key.startsWith(TagLib::ID3v2::Frame::lyricsPrefix))
-        return "USLT";
-    if(key == "URL" || key.startsWith(TagLib::ID3v2::Frame::urlPrefix))
-        return "WXXX";
-    if(key.startsWith(TagLib::ID3v2::Frame::commentPrefix)) return "COMM";
-    if(TagLib::ID3v2::TextIdentificationFrame::involvedPeopleMap().contains(key))
-        return "TIPL";
-    if(key.startsWith(TagLib::ID3v2::Frame::instrumentPrefix)) return "TMCL";
-    return "TXXX";
 }
 
 // Typed MP4 freeform values cross Embind as raw bytes (taglib-gja).
@@ -731,6 +710,31 @@ private:
 };
 
 // Helper class to manage stream lifetime
+/** Embind is already parsing the saved bytes: reconcile the live file. */
+class LiveSavedOutput : public taglib_wasm::SavedOutput {
+public:
+    LiveSavedOutput(TagLib::File* file, TagLib::IOStream* stream)
+        : m_file(file), m_stream(stream) {}
+
+    bool id3v1Survived() override {
+        return taglib_wasm::has_physical_id3v1(m_file);
+    }
+
+    TagLib::FLAC::File* flacForReconcile() override {
+        return dynamic_cast<TagLib::FLAC::File*>(m_file);
+    }
+
+    bool restoreId3v1Region(
+        const taglib_wasm::Id3v1CommentRegion& region) override {
+        return m_stream != nullptr &&
+               taglib_wasm::restore_id3v1_comment_region(*m_stream, region);
+    }
+
+private:
+    TagLib::File* m_file;
+    TagLib::IOStream* m_stream;
+};
+
 class FileHandle {
 private:
     std::unique_ptr<VectorStream> stream;
@@ -760,51 +764,16 @@ private:
         std::vector<TagLib::ByteVector> bodies;
     };
     std::map<std::string, RawFrameWrite> rawFrameWrites = {};
-    // Aggregate write-intent dirty flags for the save masks (Task 10 consumes
-    // them). Retained on failure, reset on a successful save or a fresh load.
-    bool apeDirty = false;
-    // Write-intent Task 10: ID3v1-mapped frame IDs the typed delta touched
-    // (write or clear). The Duplicate pass must not fill those from ID3v1, so
-    // an empty explicit value cannot be overwritten or deleted. Cleared on a
-    // successful save (the values are on disk) and on a fresh load.
-    std::set<std::string> deltaMappedFrameIds;
-    // Task 10: whether the CALLER's delta touched ID3v1's comment/track
-    // region. A targeted pair write (plan_pair_totals) never reaches ID3v1 and
-    // must not disable the v1.0 comment restore (review #1/#2).
-    bool id3v1RegionTouched = false;
+    // The PHYSICAL effects of every accepted staging operation since the last
+    // successful save, reported by the ONE plan executor. The save/render
+    // pipeline consumes this record for the duplicate fill suppression, the
+    // save mask, the FLAC reconciliation and the ID3v1 region protection; no
+    // other pending flag is derived from the logical delta.
+    taglib_wasm::PhysicalEffects pendingEffects;
     // Write-intent review #7: the no-Xiph-block duplicate state for a FLAC
     // loaded without a Vorbis comment. Recorded at load (before any write) and
     // its intent updated per successful delta; reconciled after the save.
     taglib_wasm::FlacNoXiphState flacNoXiph;
-    bool flacNoXiphActive = false;
-    // Write-intent §B3.6: the pair plan deliberately left ID3v1's track byte
-    // alone; the save's duplicate pass must not fill it from ID3v2.
-    bool suppressId3v1TrackFill = false;
-
-    // Task 10: choose the MPEG save's Duplicate mode from the pending state.
-    // Twin of save_mpeg_with_duplicate_control() in src/capi/taglib_write.cpp.
-    bool save_mpeg_with_duplicate_control(
-        TagLib::MPEG::File* mpeg, TagLib::ID3v2::Version version,
-        const std::vector<std::string>& suppressedFills) {
-        if (!rawMappedFrameIds.empty()) {  // taglib-b67
-            return mpeg->save(TagLib::MPEG::File::AllTags,
-                              TagLib::File::StripOthers, version,
-                              TagLib::File::DoNotDuplicate);
-        }
-        if (!suppressedFills.empty() || suppressId3v1TrackFill ||
-            taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-            // taglib-9m0w: run the sync losslessly, skipping only the fills an
-            // explicit delta or a raw write/removal owns (Task 10).
-            taglib_wasm::duplicate_id3_tags_losslessly(
-                mpeg, suppressedFills, suppressId3v1TrackFill);
-            return mpeg->save(TagLib::MPEG::File::AllTags,
-                              TagLib::File::StripOthers, version,
-                              TagLib::File::DoNotDuplicate);
-        }
-        return mpeg->save(TagLib::MPEG::File::AllTags,
-                          TagLib::File::StripOthers, version,
-                          TagLib::File::Duplicate);
-    }
 
 public:
     FileHandle() = default;
@@ -814,11 +783,8 @@ public:
             // A fresh load owns no pending write state (see rawFrameWrites).
             rawFrameWrites.clear();
             rawMappedFrameIds.clear();
-            deltaMappedFrameIds.clear();
-            id3v1RegionTouched = false;
-            flacNoXiphActive = false;
-            suppressId3v1TrackFill = false;
-            apeDirty = false;
+            pendingEffects = taglib_wasm::PhysicalEffects{};
+            flacNoXiph = taglib_wasm::FlacNoXiphState{};
             unsigned int length = jsBuffer["length"].as<unsigned int>();
             if (length == 0) return false;
 
@@ -966,13 +932,12 @@ public:
 
     /** Record the no-Xiph block state BEFORE the first write (review #7). */
     void recordFlacNoXiphState() {
-        flacNoXiphActive = false;
+        flacNoXiph = taglib_wasm::FlacNoXiphState{};
         if (!fileRef || !fileRef->file()) return;
         auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file());
         if (!flac || flac->hasXiphComment()) return;
         flacNoXiph = taglib_wasm::record_flac_no_xiph(flac,
                                                      taglib_wasm::Delta{});
-        flacNoXiphActive = true;
     }
 
     /** Replay every pending raw frame write after a typed delta (review #11). */
@@ -1026,98 +991,35 @@ public:
         if (!rawFrameWrites.empty()) {
             reapplyRawFrames(dynamic_cast<TagLib::MPEG::File*>(fileRef->file()));
         }
-        // The Duplicate pass may fill an empty ID3v2 field from ID3v1. A field
-        // the typed delta touched or a raw frame this handle wrote/removed must
-        // not be filled over (Task 10).
-        std::set<std::string> suppressedSet = deltaMappedFrameIds;
-        bool regionTouched = id3v1RegionTouched;
+        // A raw removal of an ID3v1-mapped frame must not be recreated from
+        // ID3v1 by the duplicate fill. This is raw-channel state, not a
+        // logical delta, so it joins the executor's effect record here.
+        taglib_wasm::PhysicalEffects effects = pendingEffects;
         for (const auto& [frameId, write] : rawFrameWrites) {
-            if (frameId == "COMM" || frameId == "TRCK")
-                regionTouched = true;
             if (write.removed && ID3V1_MAPPED_FRAME_IDS.count(frameId))
-                suppressedSet.insert(frameId);
+                effects.suppressedId3v2Fills.push_back(frameId);
         }
-        const std::vector<std::string> suppressedFills(suppressedSet.begin(),
-                                                       suppressedSet.end());
-        if (flacNoXiphActive) {
-            // Plan §B7: the pair planner already wrote the intended physical
-            // Xiph pair fields; capture them (and intended absence) right
-            // before the save whose duplicate pass may rewrite them.
-            if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file()))
-                taglib_wasm::capture_flac_no_xiph_pairs(flacNoXiph, flac);
-        }
-        bool saved = false;
-        {
-            // ASF multi-value attributes are rotated by TagLib's render+parse
-            // (ECDO/MLO split); right-rotate before render, restore after save
-            // (taglib-ilrg). Inert for every other format. Twin of
-            // save_preserving_id3() in src/capi/taglib_write.cpp.
-            // Scoped so the guard destructs BEFORE reloadAfterSave() frees the
-            // file it holds (taglib-acyi).
-            taglib_wasm::ASFMultiValueRotationGuard asfGuard(fileRef->file());
-            auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-            if (!mpegFile) {
-                // Save options are MP3-only; every other format keeps its path.
-                saved = fileRef->save();
-            } else {
-                // For keep/remove the mask is ID3v2 plus APE when the delta
-                // mutated the APE tag (Task 10); without the APE bit the
-                // in-memory mutation would be silently discarded.
-                const int maskedTags =
-                    TagLib::MPEG::File::ID3v2 |
-                    (apeDirty ? TagLib::MPEG::File::APE : 0);
-                if (!explicitOptions) {
-                    saved = save_mpeg_with_duplicate_control(
-                        mpegFile, TagLib::ID3v2::v4, suppressedFills);
-                } else {
-                    const auto id3Version = version == 3 ? TagLib::ID3v2::v3
-                                                         : TagLib::ID3v2::v4;
-                    switch (id3v1Mode) {
-                        case 2:  // remove: strip ID3v1, write ID3v2 (+APE)
-                            mpegFile->strip(TagLib::MPEG::File::ID3v1);
-                            saved = mpegFile->save(
-                                maskedTags, TagLib::File::StripNone,
-                                id3Version, TagLib::File::DoNotDuplicate);
-                            break;
-                        case 1:  // keep: write ID3v2 (+APE), leave ID3v1 alone
-                            saved = mpegFile->save(
-                                maskedTags, TagLib::File::StripNone,
-                                id3Version, TagLib::File::DoNotDuplicate);
-                            break;
-                        case 0:
-                        default:  // write: sync ID3v1 from ID3v2
-                            saved = save_mpeg_with_duplicate_control(
-                                mpegFile, id3Version, suppressedFills);
-                            break;
-                    }
-                }
-            }
-        }
-        if (saved && flacNoXiphActive && !flacNoXiph.hadXiph) {
-            // Embedded FLAC without a Xiph block: the duplicate pass just
-            // leaked a described COMM and possibly re-created cleared keys.
-            // Reconcile on the just-saved tag and save again (review #7).
-            auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file());
-            if (!flac ||
-                !taglib_wasm::reconcile_flac_no_xiph(flac, flacNoXiph)) {
-                saved = false;
-            }
-        }
+        taglib_wasm::RenderRequest request;
+        request.file = fileRef->file();
+        request.id3.version = version;
+        request.id3.id3v1_mode = id3v1Mode;
+        request.id3.explicit_version = explicitOptions;
+        request.id3.explicit_id3v1 = explicitOptions;
+        request.rawFramesWritten = !rawMappedFrameIds.empty();
+        request.effects = &effects;
+        request.flac = flacNoXiph;
+        request.restoreId3v1Region = restoreId3v1Region;
+        request.id3v1Region = id3v1Region;
+        LiveSavedOutput output(fileRef->file(), stream.get());
+        bool saved = taglib_wasm::render_and_save(request, output);
         if (saved) {
             // The raw frames are on disk and the delta reached its tags; a
             // later write starts from the settled file, so nothing stays
             // pending (and a failed save keeps the state for a retry).
-            if (!regionTouched && restoreId3v1Region &&
-                taglib_wasm::has_physical_id3v1(fileRef->file())) {
-                taglib_wasm::restore_id3v1_comment_region(*stream, id3v1Region);
-            }
             rawFrameWrites.clear();
             rawMappedFrameIds.clear();
-            deltaMappedFrameIds.clear();
-            id3v1RegionTouched = false;
-            flacNoXiphActive = false;
-            suppressId3v1TrackFill = false;
-            apeDirty = false;
+            pendingEffects = taglib_wasm::PhysicalEffects{};
+            flacNoXiph = taglib_wasm::FlacNoXiphState{};
             // A post-commit reload failure is reported, but the committed
             // edits are never replayed: the pending records were cleared first.
             saved = reloadAfterSave();
@@ -1319,14 +1221,13 @@ public:
             }
         }
 
-        const auto& track = parsed.pair_intent.track;
-        const auto& disc = parsed.pair_intent.disc;
         auto touched = [](const taglib_wasm::PairIntent& intent) {
             return intent.raw.kind != taglib_wasm::PairSlotKind::Absent ||
                    intent.number.kind != taglib_wasm::PairSlotKind::Absent ||
                    intent.total.kind != taglib_wasm::PairSlotKind::Absent;
         };
-        const bool pairTouched = touched(track) || touched(disc);
+        const bool pairTouched = touched(parsed.pair_intent.track) ||
+                                 touched(parsed.pair_intent.disc);
         if (parsed.entries.empty() && !pairTouched) return outcome;
 
         // A pending raw write/removal for an ID is this save's final word for
@@ -1355,37 +1256,25 @@ public:
             return outcome;
         };
 
-        // The ONLY pair planner: component slots resolve against each owner's
-        // own representations. An unresolved primary ambiguity rejects the
-        // whole save before anything is mutated.
-        if (const auto error = taglib_wasm::plan_pairs(file, parsed);
+        // The ONE physical plan: resolve the pair intent, expand the logical
+        // keys and preflight every mutation — ordinary entries AND concrete
+        // pair mutations — before the first owner changes.
+        taglib_wasm::PhysicalPlan plan;
+        if (const auto error =
+                taglib_wasm::build_physical_plan(file, parsed, plan);
             error.kind != taglib_wasm::DeltaError::None)
             return fail(error);
-        // Two-phase: the whole operation — ordinary entries AND the concrete
-        // pair mutations — is walked before the first owner changes.
-        // apply_single_tag_delta() owns the single-tag formats (ASF,
-        // Matroska, Ogg, ...); preflight_delta() is the union dispatcher's
-        // contract and reports them as NoWritableOwner. Only the concrete
-        // pair mutations are preflighted here for those formats.
-        if (taglib_wasm::owning_tags(file).empty()) {
-            if (const auto error =
-                    taglib_wasm::preflight_pair_mutations(file, parsed);
-                error.kind != taglib_wasm::DeltaError::None)
-                return fail(error);
-        } else if (const auto error =
-                       taglib_wasm::preflight_delta(file, parsed);
-                   error.kind != taglib_wasm::DeltaError::None) {
-            return fail(error);
-        }
 
-        taglib_wasm::ApplyResult result;
-        if (taglib_wasm::owning_tags(file).empty()) {
-            result = taglib_wasm::apply_single_tag_delta(file, parsed);
-        } else {
-            result = taglib_wasm::apply_delta(file, parsed);
+        if (!plan.empty() || plan.pairTouched) {
+            const taglib_wasm::PhysicalEffects effects =
+                taglib_wasm::execute_physical_plan(file, plan);
+            if (effects.error.kind != taglib_wasm::DeltaError::None)
+                return fail(effects.error);
+            // The effects are the ONLY pending physical record the save's
+            // shared render pipeline consumes (masks, duplicate fills, the
+            // ID3v1 region, and the FLAC/ASF compensation).
+            taglib_wasm::absorb_effects(pendingEffects, effects);
         }
-        if (result.error.kind != taglib_wasm::DeltaError::None)
-            return fail(result.error);
         // Raw precedence is per PHYSICAL frame and is enforced by replaying
         // the pending raw writes AFTER the typed delta: the typed clear removes
         // every representation of its key, then the raw frame is restored on
@@ -1393,48 +1282,10 @@ public:
         if (!rawFrameWrites.empty()) {
             reapplyRawFrames(dynamic_cast<TagLib::MPEG::File*>(file));
         }
-        if (flacNoXiphActive) {
-            taglib_wasm::update_flac_no_xiph_intent(flacNoXiph, parsed);
-        }
-        // Record the ID3v1-mapped fields this delta owns so the save's
-        // Duplicate pass cannot fill them over from ID3v1 (Task 10). Only the
-        // seven basic keys count: a nonbasic key that happens to share a frame
-        // (COMMENT:iTunNORM) does not own ID3v1's comment. A targeted pair
-        // entry suppresses the fill but does NOT own ID3v1's comment/track
-        // region (review #1/#2).
-        for (const auto& entry : parsed.entries) {
-            const TagLib::String upper = entry.key.upper();
-            if (!taglib_wasm::delta_detail::is_basic_field(upper))
-                continue;
-            const std::string frameId = id3v2_frame_id_for_key(upper);
-            if (ID3V1_MAPPED_FRAME_IDS.count(frameId) == 0)
-                continue;
-            deltaMappedFrameIds.insert(frameId);
-            if (entry.kind == taglib_wasm::TagKind::Other &&
-                (frameId == "COMM" || frameId == "TRCK")) {
-                id3v1RegionTouched = true;
-            }
-        }
-        if (touched(track)) deltaMappedFrameIds.insert("TRCK");
-        if (touched(disc)) deltaMappedFrameIds.insert("TPOS");
-        // A pair plan that left ID3v1 alone (skipped/excluded) keeps its
-        // physical byte through the duplicate pass (§B3.6).
-        suppressId3v1TrackFill =
-            taglib_wasm::id3v1_track_fill_suppressed(parsed);
-        apeDirty = apeDirty || result.applied.apeDirty;
-        // §B6: derive the comment-region protection from the final PHYSICAL
-        // ID3v1 track/comment mutation, never from a logical track-family
-        // intent. A total-only edit, a skipped/unrepresentable number and an
-        // unrelated ID3v1-dirty field (a title) must not authorize the
-        // v1.0 -> v1.1 layout change that truncates a 30-byte comment.
-        if (result.applied.id3v1Dirty) {
-            for (const auto& mutation : parsed.pair_mutations) {
-                if (mutation.owner == taglib_wasm::PairOwner::Id3v1) {
-                    id3v1RegionTouched = true;
-                    break;
-                }
-            }
-        }
+        // The no-Xiph FLAC state was recorded at load; each accepted operation
+        // folds its intent in. The physical pair capture itself runs in the
+        // render pipeline immediately before the save.
+        taglib_wasm::update_flac_no_xiph_intent(flacNoXiph, parsed);
         return outcome;
     }
 
@@ -1501,16 +1352,15 @@ public:
 
     // Intrinsic pair-validation capability of the loaded file's native owner
     // class (0 separate, 1 MP4, 2 folding ID3v2). The JS wrapper validates the
-    // whole candidate against this instead of classifying formats by string.
+    // whole candidate against this instead of classifying formats by string,
+    // and the read snapshot's `_pairValidation` field is the same taxonomy.
     int getPairValidationKind() const {
         TagLib::File* file = fileRef ? fileRef->file() : nullptr;
-        if (!file) return 0;
-        if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) return 1;
-        if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
-            dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
-            dynamic_cast<TagLib::DSF::File*>(file) != nullptr ||
-            dynamic_cast<TagLib::DSDIFF::File*>(file) != nullptr)
-            return 2;
+        switch (taglib_wasm::pair_validation_kind(file)) {
+            case taglib_wasm::PairValidationKind::Mp4: return 1;
+            case taglib_wasm::PairValidationKind::Folding: return 2;
+            case taglib_wasm::PairValidationKind::Separate: break;
+        }
         return 0;
     }
     
@@ -2547,11 +2397,8 @@ public:
     void clearPendingWriteState() {
         rawFrameWrites.clear();
         rawMappedFrameIds.clear();
-        deltaMappedFrameIds.clear();
-        id3v1RegionTouched = false;
-        flacNoXiphActive = false;
-        suppressId3v1TrackFill = false;
-        apeDirty = false;
+        pendingEffects = taglib_wasm::PhysicalEffects{};
+        flacNoXiph = taglib_wasm::FlacNoXiphState{};
     }
 
     // Explicitly destroy all resources

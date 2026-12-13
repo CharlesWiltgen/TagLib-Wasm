@@ -41,7 +41,9 @@
 
 #include <apefile.h>
 #include <dsdifffile.h>
+#include <dsffile.h>
 #include <flacfile.h>
+#include <mp4file.h>
 #include <mpegfile.h>
 #include <mpcfile.h>
 #include <trueaudiofile.h>
@@ -113,6 +115,16 @@ struct AppliedDelta {
     bool id3v1Dirty = false;
 };
 
+/**
+ * One targeted ASF attribute write, reported as a PHYSICAL effect so the save
+ * compensation knows which trailing list values the caller supplied (the
+ * preserved prefix is not part of the caller order contract).
+ */
+struct AsfAttributeWrite {
+    std::string name;
+    unsigned int targetedValues = 0;
+};
+
 struct Delta {
     std::vector<KeyDelta> entries;
     PairIntentState pair_intent;
@@ -154,30 +166,6 @@ struct ApplyResult {
     DeltaError error;
 };
 
-/**
- * Whether the pair plan deliberately left ID3v1's track byte alone. The
- * duplicate/sync pass must then not fill it from ID3v2 (§B3.6): the plan
- * produces an ID3v1 mutation only for a representable number or an explicit
- * clear, so a touched track family with no ID3v1 mutation was skipped or
- * excluded (256/non-numeric/multi-value/NUL) and its existing byte is
- * authoritative.
- */
-inline bool id3v1_track_fill_suppressed(const Delta &delta)
-{
-    const PairIntent &track = delta.pair_intent.track;
-    const bool touched =
-        track.raw.kind != PairSlotKind::Absent ||
-        track.number.kind != PairSlotKind::Absent ||
-        track.total.kind != PairSlotKind::Absent;
-    if(!touched)
-        return false;
-    for(const PairMutation &mutation : delta.pair_mutations) {
-        if(mutation.owner == PairOwner::Id3v1)
-            return false;
-    }
-    return true;
-}
-
 namespace delta_detail {
 
 /**
@@ -215,26 +203,144 @@ inline bool is_basic_field(const TagLib::String &key)
 
 } // namespace delta_detail
 
+/**
+ * Intrinsic numeric-pair capability of a loaded owner class (plan §C).
+ *
+ * This is the ONE owner taxonomy: the physical dispatcher (owning_tags), the
+ * WASI read snapshot's `_pairValidation` field and the Embind capability
+ * classifier all consume it. A new format registers exactly one row in
+ * format_policy(); no caller may classify formats by string or by a second
+ * dynamic_cast chain.
+ */
+enum class PairValidationKind { Separate, Mp4, Folding };
+
+inline const char *pair_validation_kind_name(PairValidationKind kind)
+{
+    switch(kind) {
+    case PairValidationKind::Mp4:
+        return "mp4";
+    case PairValidationKind::Folding:
+        return "folding";
+    case PairValidationKind::Separate:
+        break;
+    }
+    return "separate";
+}
+
+/**
+ * One format's owner policy: the physical union tags that own the seven basic
+ * fields (empty for a single-tag format) plus its intrinsic pair validation.
+ */
+struct FormatPolicy {
+    std::vector<TagKind> owners;
+    PairValidationKind pairValidation = PairValidationKind::Separate;
+};
+
+/** One row of the owner taxonomy: a format predicate and its policy. */
+struct FormatRow {
+    bool (*matches)(const TagLib::File *file);
+    std::vector<TagKind> owners;
+    PairValidationKind pairValidation;
+};
+
+/**
+ * THE owner taxonomy. A new format is one row here — nothing else classifies
+ * formats: `owning_tags()`, the WASI read snapshot's `_pairValidation` field
+ * and Embind's capability classifier all read the policy this table returns.
+ * Row order is the match precedence.
+ */
+inline const std::vector<FormatRow> &format_rows()
+{
+    static const std::vector<FormatRow> rows = {
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::MPEG::File *>(file) != nullptr;
+         },
+         {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1},
+         PairValidationKind::Folding},
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::FLAC::File *>(file) != nullptr;
+         },
+         {TagKind::Xiph, TagKind::Id3v2, TagKind::Id3v1},
+         PairValidationKind::Separate},
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::RIFF::WAV::File *>(file) !=
+                    nullptr;
+         },
+         {TagKind::Id3v2, TagKind::Info},
+         PairValidationKind::Separate},
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::APE::File *>(file) != nullptr ||
+                    dynamic_cast<const TagLib::MPC::File *>(file) != nullptr ||
+                    dynamic_cast<const TagLib::WavPack::File *>(file) !=
+                        nullptr;
+         },
+         {TagKind::Ape, TagKind::Id3v1},
+         PairValidationKind::Separate},
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::TrueAudio::File *>(file) !=
+                    nullptr;
+         },
+         {TagKind::Id3v2, TagKind::Id3v1},
+         PairValidationKind::Folding},
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::DSDIFF::File *>(file) != nullptr;
+         },
+         {TagKind::Id3v2, TagKind::Diin},
+         PairValidationKind::Folding},
+        // Single-tag formats: no union list, but the pair capability is still
+        // this table's decision.
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::MP4::File *>(file) != nullptr;
+         },
+         {},
+         PairValidationKind::Mp4},
+        {[](const TagLib::File *file) {
+             return dynamic_cast<const TagLib::DSF::File *>(file) != nullptr;
+         },
+         {},
+         PairValidationKind::Folding},
+    };
+    return rows;
+}
+
+/**
+ * Classify \a file against one row table. The production callers pass
+ * format_rows(); the native contract test prepends a fake row to prove that
+ * registering a format is exactly one row and that both consumers derive from
+ * the returned policy.
+ */
+inline FormatPolicy classify_table(const std::vector<FormatRow> &rows,
+                                   const TagLib::File *file)
+{
+    for(const FormatRow &row : rows) {
+        if(row.matches(file))
+            return {row.owners, row.pairValidation};
+    }
+    return {};
+}
+
+/*! The format's owner policy (see format_rows()). */
+inline FormatPolicy format_policy(const TagLib::File *file)
+{
+    return classify_table(format_rows(), file);
+}
+
 /** Physical tags that own the seven basic fields for this file's format. */
 inline std::vector<TagKind> owning_tags(const TagLib::File *file)
 {
-    if(!file)
-        return {};
-    if(dynamic_cast<const TagLib::MPEG::File *>(file))
-        return {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1};
-    if(dynamic_cast<const TagLib::FLAC::File *>(file))
-        return {TagKind::Xiph, TagKind::Id3v2, TagKind::Id3v1};
-    if(dynamic_cast<const TagLib::RIFF::WAV::File *>(file))
-        return {TagKind::Id3v2, TagKind::Info};
-    if(dynamic_cast<const TagLib::APE::File *>(file) ||
-       dynamic_cast<const TagLib::MPC::File *>(file) ||
-       dynamic_cast<const TagLib::WavPack::File *>(file))
-        return {TagKind::Ape, TagKind::Id3v1};
-    if(dynamic_cast<const TagLib::TrueAudio::File *>(file))
-        return {TagKind::Id3v2, TagKind::Id3v1};
-    if(dynamic_cast<const TagLib::DSDIFF::File *>(file))
-        return {TagKind::Id3v2, TagKind::Diin};
-    return {};
+    return format_policy(file).owners;
+}
+
+/*! The format's intrinsic pair-validation capability (plan §C). */
+inline PairValidationKind pair_validation_kind(const TagLib::File *file)
+{
+    return format_policy(file).pairValidation;
+}
+
+/*! The wire name of a format's intrinsic pair-validation capability. */
+inline const char *pair_validation_name(const TagLib::File *file)
+{
+    return pair_validation_kind_name(pair_validation_kind(file));
 }
 
 /**

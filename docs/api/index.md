@@ -1488,6 +1488,15 @@ the one-shot `TagInput` surface an empty string is a literal value, and
     collect the eligible Unicode attributes individually, canonical name
     first, retaining duplicate values. A preserved qualified attribute can
     therefore remain visible in `properties()` after a targeted clear.
+    Caller order is guaranteed for the targeted unqualified Unicode values.
+    The format renders the first extended-content-eligible value into the
+    Extended Content Description Object and the rest into the Metadata Library
+    Object; when the final value cannot occupy that slot (>64 KiB, a GUID or a
+    qualified value) and no preserved value can either, exact order is
+    physically impossible and the renderer moves the last eligible value to
+    the end — the minimal displacement the format allows (for example
+    `[A, B, large]` reads back `[A, large, B]` on a header-extension-first
+    file).
   - On Matroska, only StringType records whose four UIDs are zero are matched:
     translated `PART_NUMBER`/`TOTAL_PARTS` at `Track` or `None` (track family)
     or `Album` (disc family), plus literal property-name records at

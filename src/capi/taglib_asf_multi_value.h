@@ -5,6 +5,13 @@
 #include <asffile.h>
 #include <asftag.h>
 
+#include "taglib_write_delta.h"
+
+#include <algorithm>
+#include <map>
+#include <string>
+#include <vector>
+
 namespace taglib_wasm {
 
 /*!
@@ -126,7 +133,16 @@ inline bool asf_extended_content_eligible(
 
 class ASFMultiValueRotationGuard {
 public:
-    explicit ASFMultiValueRotationGuard(TagLib::File* file) : m_file(file)
+    /**
+     * \a writes is the executor's physical record of the attribute lists this
+     * save targeted, with how many trailing values the caller supplied. Only
+     * those values are subject to the caller-order contract; a preserved
+     * prefix value (a small binary sibling, a qualified attribute) may be
+     * placed anywhere by the compensation.
+     */
+    ASFMultiValueRotationGuard(TagLib::File* file,
+                               const std::vector<AsfAttributeWrite>& writes)
+        : m_file(file)
     {
         auto const* asf = dynamic_cast<TagLib::ASF::File*>(file);
         if (!asf) return;
@@ -135,32 +151,75 @@ public:
         // Order-aware: only the layouts whose fresh parse would rotate need
         // the compensation. Extended-content-first files must render exactly.
         if (!asf_render_rotates_multi_values(file)) return;
+
+        std::map<std::string, unsigned int> targeted;
+        for (const AsfAttributeWrite& write : writes)
+            targeted[write.name] = write.targetedValues;
+
         auto& map = tag->attributeListMap();
         for (auto& [name, attrs] : map) {
             if (attrs.size() < 2) continue;
-            // The renderer puts the FIRST eligible value in the extended
-            // content object; the parse order therefore needs that value to
-            // be the list's LAST element. Move the last ELIGIBLE value, never
-            // the last value: an oversize (>64 KiB encoded) or qualified tail
-            // cannot occupy the extended-content slot, so moving it corrupted
-            // the other values' order (review Important: [A,B,large] must
-            // reopen [A,large,B] on a header-extension-first file, not
-            // [large,B,A]).
-            unsigned int eligible = attrs.size();
-            for (unsigned int i = attrs.size(); i-- > 0;) {
-                if (asf_extended_content_eligible(attrs[i])) {
-                    eligible = i;
+            // A stream-qualified value renders into the Metadata Object,
+            // whose position in the header extension is a different order
+            // question; leave such lists exactly as prepared.
+            bool unmodeled = false;
+            for (const auto& attribute : attrs) {
+                if (attribute.stream() != 0) {
+                    unmodeled = true;
                     break;
                 }
             }
-            if (eligible == attrs.size() || eligible == 0)
-                continue;  // Nothing eligible, or the rotation is identity.
+            if (unmodeled) continue;
+
+            const auto found = targeted.find(name.to8Bit(true));
+            const unsigned int count =
+                found == targeted.end() ? 0 : found->second;
+            const unsigned int firstTargeted =
+                attrs.size() - std::min<unsigned int>(count, attrs.size());
+
+            // The renderer puts the FIRST eligible value in the extended
+            // content object and the rest in the MLO in list order; a fresh
+            // header-extension-first parse therefore reopens
+            // `list with its first eligible value moved to the end`.
+            //
+            // Choose the carrier x so the reopened list keeps the caller's
+            // targeted values in order:
+            //  1. an eligible LAST value is the identity (target list == L);
+            //  2. otherwise an eligible PRESERVED value may carry the ECDO
+            //     slot, leaving every targeted value in order (a preserved
+            //     small binary first reopens the targeted values exactly);
+            //  3. otherwise an eligible TARGETED value must move past the
+            //     ineligible tail — the documented minimal displacement
+            //     ([A,B,large] reopens [A,large,B]).
+            unsigned int carrier = attrs.size();
+            if (asf_extended_content_eligible(attrs.back())) {
+                carrier = attrs.size() - 1;
+            }
+            else {
+                for (unsigned int i = firstTargeted; i-- > 0;) {
+                    if (asf_extended_content_eligible(attrs[i])) {
+                        carrier = i;
+                        break;
+                    }
+                }
+                if (carrier == attrs.size()) {
+                    for (unsigned int i = attrs.size(); i-- > firstTargeted;) {
+                        if (asf_extended_content_eligible(attrs[i])) {
+                            carrier = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            // The identity pre-render list already reopens in that order.
+            if (carrier == attrs.size() || carrier == 0)
+                continue;
             m_saved[name] = attrs;
-            TagLib::ASF::Attribute last = attrs[eligible];
+            TagLib::ASF::Attribute moved = attrs[carrier];
             TagLib::ASF::AttributeList rotated;
-            rotated.append(last);
+            rotated.append(moved);
             for (unsigned int i = 0; i < attrs.size(); ++i) {
-                if (i != eligible) rotated.append(attrs[i]);
+                if (i != carrier) rotated.append(attrs[i]);
             }
             attrs = rotated;
         }
