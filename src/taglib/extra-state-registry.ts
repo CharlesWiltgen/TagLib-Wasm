@@ -62,7 +62,11 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
     name: "chapters",
     copy(target, source, complete) {
       const v = source.getChapters();
-      if (complete || v.length > 0) target.setChapters(v, chapterStyle(v));
+      // The requested style is write intent; the read cannot recover it
+      // ("both" projects back as the QuickTime track and an inferred
+      // "quicktime" clears the Nero atom). Prefer the recorded request.
+      const style = source.getMp4ChapterStyle?.() ?? chapterStyle(v);
+      if (complete || v.length > 0) target.setChapters(v, style);
     },
   },
   {
@@ -117,6 +121,15 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
       if (complete || (v !== undefined && v.length > 0)) {
         target.setMp4ItemRemovals?.(v ?? []);
       }
+    },
+  },
+  {
+    name: "_stripId3",
+    copy(target, source) {
+      // FLAC strip is a pointer removal on the live handle; only save drops
+      // the on-disk ID3 blocks. Rebuilds therefore must replay the request.
+      const strip = source.getStripId3Tags?.();
+      if (strip !== undefined) target.stripId3Tags(strip);
     },
   },
   {

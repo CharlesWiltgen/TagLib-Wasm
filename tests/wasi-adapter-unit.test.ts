@@ -346,6 +346,21 @@ describe("WasiFileHandle", () => {
     expect(fh.getRatings()).toStrictEqual(ratings);
   });
 
+  it("should throw when the live buffer extraction fails", () => {
+    const mock = createMockWasiModule();
+    mock.tl_read_tags = stubTlReadTags(mock);
+    mock.tl_get_last_error_code = () => -3; // TL_ERROR_MEMORY_ALLOCATION
+    mock.tl_live_get_buffer = () => 0;
+
+    const adapter = new WasiToTagLibAdapter(mock);
+    const fh = adapter.createFileHandle();
+    fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
+
+    // A null extraction is a native failure, not an empty file: returning []
+    // let a reconstruct write zero bytes over an existing destination.
+    expectThrows(() => fh.getBuffer(), WasmMemoryError, "error code -3");
+  });
+
   it("should throw after destroy", () => {
     const mock = createMockWasiModule();
     mock.tl_read_tags = stubTlReadTags(mock);

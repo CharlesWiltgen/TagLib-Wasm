@@ -5,10 +5,13 @@
  * file at the target without mutating the editing handle's source in place.
  */
 import type { FileHandle, TagLibModule, WasmFileHandle } from "../wasm.ts";
+import type { BasicTagData } from "../types/tags.ts";
 import type { EditedFieldValues } from "../types/mp4-atom-edits.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { readFileData } from "../utils/file.ts";
 import { writeFileData } from "../utils/write.ts";
+import { isDeno } from "../runtime/detector.ts";
+import { getNodeFsSync } from "../utils/node-fs.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
 import { copyExtraState } from "./extra-state-registry.ts";
 import { mp4FreeformAtomNames, toTagLibKey } from "../constants/properties.ts";
@@ -88,18 +91,80 @@ function copyMp4EditedState(
   }
 }
 
+/** The BasicTagData keys a typed `tag()` setter can have written. */
+const WRITTEN_BASIC_FIELDS: Readonly<Record<string, true>> = {
+  title: true,
+  artist: true,
+  album: true,
+  comment: true,
+  genre: true,
+  year: true,
+  track: true,
+};
+
+/** The edited-field key each typed basic write is recorded under. */
+const EDITED_FIELD_OF_BASIC: Readonly<Record<string, string>> = {
+  title: "title",
+  artist: "artist",
+  album: "album",
+  comment: "comment",
+  genre: "genre",
+  year: "date",
+  track: "trackNumber",
+};
+
+/**
+ * Replay a non-MP4 source's WRITTEN state onto the fresh target.
+ *
+ * The fresh handle already holds every untouched field from the full file, so
+ * the only input may be what the caller wrote: replaying the read projection
+ * (`source.getTagData()` + `source.getProperties()`) wrote every basic field
+ * through the tag union, and an edited title clobbered an untouched APEv2/ID3v1
+ * artist. Typed setters replay from getWrittenBasicFields(); property writes
+ * replay from getEditedFields() (a later property write of the same basic field
+ * supersedes the typed record on the handle). `deletedKeys` are the partial
+ * source's explicit deletions.
+ */
+function copyNonMp4EditedState(
+  target: FileHandle,
+  source: FileHandle,
+  edited: EditedFieldValues,
+  deletedKeys: ReadonlySet<string>,
+): void {
+  const basic = source.getWrittenBasicFields?.() ?? {};
+  const replay: Partial<BasicTagData> = {};
+  const owned = new Set<string>();
+  for (const key of Object.keys(basic)) {
+    if (WRITTEN_BASIC_FIELDS[key] !== true) continue;
+    const value = basic[key as keyof BasicTagData];
+    if (value === undefined) continue;
+    Object.assign(replay, { [key]: value });
+    owned.add(EDITED_FIELD_OF_BASIC[key] ?? key);
+  }
+  if (Object.keys(replay).length > 0) target.setTagData(replay);
+  const changes: Record<string, string[]> = {};
+  for (const [field, values] of Object.entries(edited)) {
+    if (owned.has(field)) continue;
+    changes[toTagLibKey(field)] = values === null ? [] : [...values];
+  }
+  for (const key of deletedKeys) {
+    if (owned.has(canonicalField(key))) continue;
+    changes[key] = [];
+  }
+  if (Object.keys(changes).length > 0) target.setProperties(changes);
+}
+
 /**
  * Copy editable in-memory state from one handle onto another (e.g. a freshly
  * reloaded full-file handle). All structured metadata goes through the single
  * {@link copyExtraState} registry so a field can't be silently forgotten.
  *
- * MP4 edits are copied from the WRITTEN values plus the exact-atom log
- * (ADR-010 decision 10): the fresh handle already holds every untouched atom
- * from the full file, and the overlaid read cannot represent an item edit
- * (it invents the field's canonical atom), an equal-valued write, or a typed
- * setter's twin-preserving clear. `sourceComplete` and `deletedKeys` still
- * matter for the non-MP4 property-map merge below, which every container
- * other than MP4 keeps using.
+ * Both formats are rebuilt from the WRITTEN state, never the read projection:
+ * MP4 from its written values plus the exact-atom log (ADR-010 decision 10),
+ * every other container from its written fields and explicit deletions. The
+ * overlaid read cannot represent an item edit, an equal-valued write, a typed
+ * setter's twin-preserving clear, or "unchanged" at all — and writing it back
+ * rewrites fields the caller never touched.
  */
 function copyEditedState(
   target: FileHandle,
@@ -107,45 +172,44 @@ function copyEditedState(
   sourceComplete: boolean,
   deletedKeys: ReadonlySet<string>,
 ): void {
-  const edited = source.getEditedFields?.();
-  if (target.isMP4() && edited !== undefined) {
+  const edited = source.getEditedFields?.() ?? {};
+  if (target.isMP4()) {
     copyMp4EditedState(target, source, edited, deletedKeys);
-    copyExtraState(target, source, sourceComplete);
-    return;
+  } else {
+    copyNonMp4EditedState(target, source, edited, deletedKeys);
   }
-
-  target.setTagData(source.getTagData());
-  const merged = sourceComplete
-    ? source.getProperties()
-    : { ...target.getProperties(), ...source.getProperties() };
-  // A partial source can't represent "deleted" as an absent key (absent may just
-  // mean unread), so the merge above re-adds it from the full reload. Subtract
-  // the keys the editing handle reports as explicitly deleted (taglib-d14).
-  for (const key of deletedKeys) delete merged[key];
-  // setProperties merges, so send only what differs from the target: an
-  // unchanged key re-sent would count as edited and lose its alias spellings
-  // (decision taglib-ry0r). Every key the target holds that the result drops is
-  // removed explicitly: deletions and, for a complete source, its absences.
-  const targetProps = target.getProperties();
-  const changes: Record<string, string[]> = {};
-  for (const [key, values] of Object.entries(merged)) {
-    if (JSON.stringify(values) !== JSON.stringify(targetProps[key])) {
-      changes[key] = values;
-    }
-  }
-  for (const key of Object.keys(targetProps)) {
-    if (!(key in merged)) changes[key] = [];
-  }
-  // Atom names are a write-time directive derived at each write site, not state
-  // carried on the handle, so neither getEditedFields() nor the log supplies
-  // them. Recompute here or the reconstruct writes MP4 freeform atoms under
-  // TagLib's upper-cased name — the casing fix would hold for save() and
-  // silently revert for saveToFile() (taglib-bnhl).
-  const atomNames = mp4FreeformAtomNames(Object.keys(changes));
-  if (atomNames.length > 0) changes[MP4_ITEM_NAMES_KEY] = atomNames;
-  target.setProperties(changes);
   copyExtraState(target, source, sourceComplete);
 }
+
+/**
+ * Whether two path strings name the same file on disk.
+ *
+ * A string compare is not identity: `"./x"`, a symlink alias, and a hard link
+ * all reach the same bytes. The device+inode pair identifies the file wherever
+ * the platform reports one (ino 0 means it does not, e.g. some Windows
+ * filesystems). Callers use this before deciding that a save-as "target" is a
+ * different file; treating the source itself as a target used to write new
+ * bytes over the source while the live handle kept its OLD parsed offsets.
+ */
+export function resolvesToSameFile(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const left = isDeno()
+      ? (Deno.statSync(a) as unknown as FileIdentity)
+      : (getNodeFsSync()?.statSync(a) as FileIdentity | undefined);
+    const right = isDeno()
+      ? (Deno.statSync(b) as unknown as FileIdentity)
+      : (getNodeFsSync()?.statSync(b) as FileIdentity | undefined);
+    if (left === undefined || right === undefined) return false;
+    const inode = left.ino;
+    if (typeof inode !== "number" || inode === 0) return false;
+    return inode === right.ino && (left.dev ?? 0) === (right.dev ?? 0);
+  } catch {
+    return false;
+  }
+}
+
+type FileIdentity = { dev?: number | null; ino?: number | null };
 
 /**
  * Reload the full file from `source` into a fresh handle, apply the editing

@@ -91,40 +91,55 @@ function atomTypes(host: LiveWriteHost, log: AtomEditLog): Map<string, number> {
   return types;
 }
 
-/** The field a property key names, whatever its spelling. */
-const fieldOf = (key: string): string => toTagLibKey(fromTagLibKey(key));
+/** The raw numerator each total field pairs with in the int-pair fold. */
+const PAIR_RAW_KEY: Readonly<Record<string, string>> = {
+  TRACKTOTAL: "TRACKNUMBER",
+  DISCTOTAL: "DISCNUMBER",
+};
 
 /**
- * Merge a partial map into the file's PropertyMap for NON-MP4 formats: named
- * keys change, omitted keys stay, an empty list removes. Untouched keys keep
- * the file's ORIGINAL spelling (taglib-ry0r), which is why the base map is the
- * raw read projection rather than the canonicalized public surface; an update
- * key removes every spelling of its field first.
+ * The BasicTagData field a canonical property key names, when it has one.
+ * `year`/`track` canonicalize to DATE/TRACKNUMBER, so a property write of those
+ * keys is the later operation over an earlier typed setter.
+ */
+const BASIC_FIELD_OF_PROPERTY: Readonly<Record<string, keyof BasicTagData>> = {
+  title: "title",
+  artist: "artist",
+  album: "album",
+  comment: "comment",
+  genre: "genre",
+  date: "year",
+  trackNumber: "track",
+};
+
+/**
+ * Apply one non-MP4 property delta: the named keys change, and every OTHER
+ * spelling of an updated field is removed first (taglib-ry0r/7ru2) so an alias
+ * cannot survive beside its canonical edit. Untouched fields never ride the
+ * message: the C++ side merges the delta into its physical owner
+ * (taglib_live_bridge.h), so re-sending the projection here is what let an
+ * untouched APEv2/ID3v1 field be overwritten and forced the caller to
+ * re-inject lyrics the replace-style map write would otherwise drop.
  */
 function mergeProperties(
   host: LiveWriteHost,
   update: Record<string, string[]>,
 ): void {
-  const next = { ...host.getRawProperties() };
-  const updatedFields = new Set(Object.keys(update).map(fieldOf));
-  for (const key of Object.keys(next)) {
-    if (updatedFields.has(fieldOf(key))) delete next[key];
+  const delta: Record<string, string[]> = { ...update };
+  const updatedFields = new Set(Object.keys(update).map(canonicalField));
+  // The keys this message already writes, as they will reach the C++ map.
+  // A projection spelling that encodes to one of them IS that entry (the
+  // projection uses wire keys, the update may use camel ones); emitting a
+  // second [] entry would collide and win.
+  const writtenKeys = new Set(
+    Object.keys(update).map((key) => toTagLibKey(key)),
+  );
+  for (const key of Object.keys(host.getRawProperties())) {
+    if (!updatedFields.has(canonicalField(key))) continue;
+    if (writtenKeys.has(toTagLibKey(key))) continue;
+    delta[key] = [];
   }
-  for (const [key, values] of Object.entries(update)) {
-    if (values.length > 0 || key === "ITUNESADVISORY") next[key] = values;
-  }
-  // Lyrics never ride the text property surface (taglib-eyp), but a
-  // replace-style map write would delete the LYRICS frame it omits. Unless the
-  // write names LYRICS, carry the current lyrics through — the same thing the
-  // snapshot save did when it shipped the read's `lyrics` key.
-  if (!("LYRICS" in update)) {
-    const texts = host
-      .getLyrics()
-      .map((lyric) => lyric.text)
-      .filter((text) => text !== "");
-    if (texts.length > 0) next.LYRICS = texts;
-  }
-  host.mergeProperties(next);
+  host.mergeProperties(delta);
 }
 
 function assertAtomEdit(edited: boolean, key: string): void {
@@ -222,7 +237,17 @@ export function createLiveWriteEngine(
 
   const writeProperty = (key: string, value: string): void => {
     const wireKey = toTagLibKey(fromTagLibKey(key));
-    const entries = { [wireKey]: value === "" ? [] : [value] };
+    const entries: Record<string, string[]> = {
+      [wireKey]: value === "" ? [] : [value],
+    };
+    // A total-only write must carry the numerator it pairs with: without it
+    // the int-pair fold has nothing to keep and writes "0/total" (the
+    // setProperties facade does the same before calling the handle).
+    const rawKey = PAIR_RAW_KEY[wireKey];
+    if (rawKey !== undefined && value !== "") {
+      const numerator = (host.getProperties()[rawKey]?.[0] ?? "").split("/")[0];
+      if (numerator !== "") entries[rawKey] = [numerator];
+    }
     if (host.isMP4()) {
       applyMp4Write(entries, "propertyMap");
       return;
@@ -238,13 +263,19 @@ export function createLiveWriteEngine(
       camel === "album" ||
       camel === "genre"
     ) {
+      state.writtenBasic[camel] = value;
       host.writeTyped({ [camel]: value });
       return;
     }
     if (wireKey === "COMMENT") {
+      state.writtenBasic.comment = value;
       host.writeComment(value);
       return;
     }
+    // A property write supersedes an earlier typed write of the same basic
+    // field: the reconstruct must replay the later operation.
+    const basic = BASIC_FIELD_OF_PROPERTY[camel];
+    if (basic !== undefined) delete state.writtenBasic[basic];
     mergeProperties(host, entries);
   };
 
@@ -258,6 +289,7 @@ export function createLiveWriteEngine(
       return;
     }
     recordWrite(entries, kind);
+    Object.assign(state.writtenBasic, data);
     host.writeTyped(data);
   };
 
@@ -268,6 +300,10 @@ export function createLiveWriteEngine(
       return;
     }
     recordWrite(update, "propertyMap");
+    for (const key of Object.keys(update)) {
+      const basic = BASIC_FIELD_OF_PROPERTY[canonicalField(key)];
+      if (basic !== undefined) delete state.writtenBasic[basic];
+    }
     mergeProperties(host, update);
   };
 
@@ -321,6 +357,7 @@ export function createLiveWriteEngine(
     reset(): void {
       state.atomEdits = new Map();
       state.writtenFields.clear();
+      state.writtenBasic = {};
     },
   };
 }

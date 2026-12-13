@@ -23,6 +23,34 @@ const FLAC_FIXTURE = "tests/test-files/flac/kiss-snippet.flac";
 // Both backends: the parity matrix for the raw ID3v2 frame API.
 const BACKENDS = ["wasi", "emscripten"] as const;
 
+/**
+ * The physical trailing ID3v1 block, or undefined. Inspecting the bytes is the
+ * only honest way to prove TagLib's Duplicate pass ran: the typed readers fall
+ * back to ID3v2, so a missing ID3v1 block is invisible through them (and
+ * stripId3Tags is a FLAC-only API, a no-op on MP3).
+ */
+function trailingId3v1(bytes: Uint8Array): Uint8Array | undefined {
+  if (bytes.length < 128) return undefined;
+  const block = bytes.subarray(bytes.length - 128);
+  return new TextDecoder("latin1").decode(block.subarray(0, 3)) === "TAG"
+    ? block
+    : undefined;
+}
+
+/** One fixed-width field of an ID3v1 block (Latin-1, NUL-terminated). */
+function id3v1Text(
+  block: Uint8Array | undefined,
+  offset: number,
+  width: number,
+): string {
+  if (block === undefined) return "";
+  const raw = block.subarray(offset, offset + width);
+  const nul = raw.indexOf(0);
+  return new TextDecoder("latin1").decode(
+    nul === -1 ? raw : raw.subarray(0, nul),
+  );
+}
+
 async function openMp3(backend: (typeof BACKENDS)[number]) {
   const taglib = await TagLib.initialize({ forceWasmType: backend });
   return {
@@ -377,59 +405,61 @@ for (const backend of BACKENDS) {
   });
 
   it(`[${backend}] unrelated raw write does not disable ID3v1 title sync`, async () => {
-    const { taglib, file } = await openMp3(backend);
+    const { file } = await openMp3(backend);
     let out: Uint8Array;
     try {
       file.tag().setTitle("Sync Check");
       file.setId3v2Frames("PRIV", [new Uint8Array([1, 2, 3])]);
-      file.save();
+      expect(file.save()).toStrictEqual(true);
       out = file.getFileBuffer();
     } finally {
       file.dispose();
     }
-    const reopened = await taglib.open(out);
-    let v1Only: Uint8Array;
-    try {
-      reopened.stripId3Tags({ v1: false, v2: true });
-      reopened.save();
-      v1Only = reopened.getFileBuffer();
-    } finally {
-      reopened.dispose();
-    }
-    const v1File = await taglib.open(v1Only);
-    try {
-      expect(v1File.tag().title).toStrictEqual("Sync Check");
-    } finally {
-      v1File.dispose();
-    }
+    const v1 = trailingId3v1(out);
+    expect(v1, "the Duplicate pass created the ID3v1 block").toBeDefined();
+    expect(id3v1Text(v1, 3, 30)).toStrictEqual("Sync Check");
   });
 
   it(`[${backend}] removing all raw mapped frames restores ID3v1 sync`, async () => {
-    const { taglib, file } = await openMp3(backend);
+    const { file } = await openMp3(backend);
     let out: Uint8Array;
     try {
       file.setId3v2Frames("TIT2", [new Uint8Array([0x03, 0x58])]);
       file.removeId3v2Frames("TIT2");
       file.tag().setTitle("Restored Sync");
-      file.save();
+      expect(file.save()).toStrictEqual(true);
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const v1 = trailingId3v1(out);
+    expect(
+      v1,
+      "a removal retires the raw-frame suppression; Duplicate must run",
+    ).toBeDefined();
+    expect(id3v1Text(v1, 3, 30)).toStrictEqual("Restored Sync");
+  });
+
+  it(`[${backend}] a typed title written after a raw removal survives a later raw write`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    let out: Uint8Array;
+    try {
+      file.removeId3v2Frames("TIT2");
+      file.tag().setTitle("Replacement");
+      // A later raw write must apply ONLY itself: replaying the staged TIT2
+      // removal here deleted the title the caller just wrote.
+      file.setId3v2Frames("NCON", [new Uint8Array([0x01])]);
+      expect(file.getId3v2Frames("TIT2").length).toStrictEqual(1);
+      expect(file.save()).toStrictEqual(true);
       out = file.getFileBuffer();
     } finally {
       file.dispose();
     }
     const reopened = await taglib.open(out);
-    let v1Only: Uint8Array;
     try {
-      reopened.stripId3Tags({ v1: false, v2: true });
-      reopened.save();
-      v1Only = reopened.getFileBuffer();
+      expect(reopened.tag().title).toStrictEqual("Replacement");
     } finally {
       reopened.dispose();
-    }
-    const v1File = await taglib.open(v1Only);
-    try {
-      expect(v1File.tag().title).toStrictEqual("Restored Sync");
-    } finally {
-      v1File.dispose();
     }
   });
 

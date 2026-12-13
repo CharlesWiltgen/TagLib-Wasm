@@ -40,7 +40,6 @@ import { groupByAtom, sameGroup } from "../../taglib/mp4-atom-writes.ts";
 import { withAtomEdit } from "../../taglib/mp4-atom-edits.ts";
 import {
   applyLiveWrite,
-  readLiveBuffer,
   readLiveId3v2Frames,
   setLiveProperties,
   stripLiveId3Tags,
@@ -187,10 +186,9 @@ export class WasiFileHandle implements FileHandle {
     const parsed = audio.getFormat(this.data, null);
     if (parsed !== "unknown") return parsed;
     // Container-derived detection failed; the head bytes are the fallback.
-    return audio.getFormat(
-      this.data,
-      readLiveBuffer(this.state.wasi, this.live),
-    );
+    // Path-backed handles hold no bytes (getBuffer's empty sentinel), and a
+    // failed buffer extraction throws rather than masquerading as empty.
+    return audio.getFormat(this.data, getBuffer(this.state));
   }
 
   isMP4(): boolean {
@@ -348,6 +346,10 @@ export class WasiFileHandle implements FileHandle {
 
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void {
     this.checkNotDestroyed();
+    // The requested style is write intent, not state the read can recover:
+    // "both" projects back as the QuickTime track, so a reconstruct must carry
+    // this value rather than infer one from getChapters().
+    this.state.chapterStyle = mp4ChapterStyle;
     this.applyStructured("chapters", {
       chapters,
       _mp4ChapterStyle: mp4ChapterStyle,
@@ -410,6 +412,23 @@ export class WasiFileHandle implements FileHandle {
     invalidate(this.state);
   }
 
+  getWrittenBasicFields(): Partial<BasicTagData> {
+    this.checkNotDestroyed();
+    return { ...this.state.writtenBasic };
+  }
+
+  getStripId3Tags(): { v1: boolean; v2: boolean } | undefined {
+    this.checkNotDestroyed();
+    return this.state.stripId3 === undefined
+      ? undefined
+      : { ...this.state.stripId3 };
+  }
+
+  getMp4ChapterStyle(): string | undefined {
+    this.checkNotDestroyed();
+    return this.state.chapterStyle;
+  }
+
   getRatings(): { rating: number; email: string; counter: number }[] {
     this.checkNotDestroyed();
     return fields.getRatings(this.data);
@@ -452,9 +471,17 @@ export class WasiFileHandle implements FileHandle {
 
   setId3v2Frames(id: string, data: Uint8Array[]): void {
     this.checkNotDestroyed();
+    const bodies = data.map((entry) => new Uint8Array(entry));
+    // Send ONLY this mutation. Replaying the staged map re-applies an earlier
+    // removal after a later typed write, deleting the new value (the Embind
+    // model applies just the current ID). The staged record still carries
+    // every pending ID for a save-reconstruct, which is the one place a full
+    // replay is correct — there it re-creates the same edits on a fresh file.
+    applyLiveWrite(this.state.wasi, this.live, {
+      id3v2Frames: { [id]: bodies },
+    });
     const staged = { ...this.state.stagedId3v2Frames };
-    staged[id] = data.map((entry) => new Uint8Array(entry));
-    applyLiveWrite(this.state.wasi, this.live, { id3v2Frames: staged });
+    staged[id] = bodies;
     this.state.stagedId3v2Frames = staged;
     invalidate(this.state);
   }

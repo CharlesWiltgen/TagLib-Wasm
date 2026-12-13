@@ -2,7 +2,7 @@
  * @fileoverview WebAssembly module interface types for Emscripten
  */
 
-import type { RawMP4FreeformItem } from "./types/tags.ts";
+import type { BasicTagData, RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
 import type { MP4AtomEditAccessors } from "./types/mp4-atom-edits.ts";
 
@@ -137,8 +137,8 @@ export interface FileHandle extends MP4AtomEditAccessors {
   getMP4AtomPropertyMap?(): string;
   getMP4FreeformItems?(): RawMP4FreeformItem[];
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
-  getTagData(): import("./types/tags.ts").BasicTagData;
-  setTagData(data: Partial<import("./types/tags.ts").BasicTagData>): void;
+  getTagData(): BasicTagData;
+  setTagData(data: Partial<BasicTagData>): void;
   /**
    * Whether an extra-state field changed since load or the last save:
    * undefined for a field the handle does not track. A reconstruct skips an
@@ -180,6 +180,28 @@ export interface FileHandle extends MP4AtomEditAccessors {
    * save-reconstruct copying. Absent on Embind (writes apply immediately).
    */
   getStagedId3v2Frames?(): Record<string, Uint8Array[]> | undefined;
+  /**
+   * Basic tag fields written through the typed setters since load or the last
+   * save, for save-reconstruct replay. The property record
+   * (`getEditedFields`) canonicalizes `year`/`track` to DATE/TRACKNUMBER and
+   * cannot tell a typed write from a property-map write of the same field;
+   * this record keeps the operation the caller used, so a rebuild does not
+   * truncate a raw `"1975-10-31"` DATE back to a year.
+   */
+  getWrittenBasicFields?(): Partial<BasicTagData>;
+  /**
+   * FLAC ID3 strip requests since load or the last save, for
+   * save-reconstruct replay. Strip intent is an operation, not a projection:
+   * a rebuilt file would otherwise keep the embedded ID3 blocks the caller
+   * stripped from the live handle.
+   */
+  getStripId3Tags?(): { v1: boolean; v2: boolean } | undefined;
+  /**
+   * The MP4 chapter style the caller requested for the pending chapter write.
+   * The read projection is lossy here (`"both"` reads back as the QuickTime
+   * track), so a reconstruct must not infer the write option from it.
+   */
+  getMp4ChapterStyle?(): string | undefined;
   hasId3Tags(): { v1: boolean; v2: boolean };
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
   /**

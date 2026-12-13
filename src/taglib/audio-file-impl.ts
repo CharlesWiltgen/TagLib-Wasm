@@ -18,7 +18,7 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { saveViaFreshHandle } from "./save-reconstruct.ts";
+import { resolvesToSameFile, saveViaFreshHandle } from "./save-reconstruct.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -153,7 +153,16 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       this.sourcePath &&
       targetPath !== this.sourcePath
     ) {
-      await this.saveWasiAs(this.sourcePath, targetPath, options);
+      if (resolvesToSameFile(this.sourcePath, targetPath)) {
+        // The target is the source through another spelling, a symlink, or a
+        // hard link. Reconstructing would write new bytes over the source
+        // while the live handle kept the OLD parsed offsets, so a later
+        // in-place save could truncate inside the audio. Saving in place is
+        // the same file's one correct destination.
+        await this.saveInMemory(targetPath, options);
+      } else {
+        await this.saveWasiAs(this.sourcePath, targetPath, options);
+      }
     } else {
       await this.saveInMemory(targetPath, options);
     }
@@ -201,10 +210,9 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // this.save() writes in-place to the source path and getBuffer() is empty
     // in path mode, so the in-memory branch would mutate the source and never
     // produce targetPath. The editing handle is a full load, so explicit clears
-    // must propagate. Exact-string compare (no @std/path resolve — that JSR
-    // import doesn't bundle for browser/npm): any difference safely routes
-    // here, and a same-file-via-different-string just reconstructs in place,
-    // still correct.
+    // must propagate. Only a genuinely different file reaches here: saveToFile
+    // resolves same-file spellings/links first, because replacing the source
+    // under a live path handle leaves its parsed offsets stale.
     await saveViaFreshHandle(
       this.module,
       this.handle,

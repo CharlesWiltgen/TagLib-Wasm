@@ -213,6 +213,17 @@ export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
   using arena = new WasmArena(wasi);
   const outSize = arena.allocUint32();
   const ptr = wasi.tl_live_get_buffer(handle, outSize.ptr);
-  if (ptr === 0) return new Uint8Array(0);
+  if (ptr === 0) {
+    // A buffer-backed handle's extraction cannot be empty on success: the C
+    // side reports a genuine failure (allocation, empty vector) here. Turning
+    // that into an empty array let saveViaFreshHandle write zero bytes and
+    // truncate an existing destination. Path-backed handles never reach this
+    // call — their empty sentinel is returned by handle-state's getBuffer.
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "read file bytes",
+      " (live handle)",
+    );
+  }
   return copyOut(wasi, ptr, outSize.readUint32());
 }

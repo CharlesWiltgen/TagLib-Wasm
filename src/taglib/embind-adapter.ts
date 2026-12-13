@@ -6,7 +6,12 @@
  * overriding only getTagData, setTagData, and getAudioProperties.
  */
 
-import type { FileHandle, RawLyrics, WasmFileHandle } from "../wasm.ts";
+import type {
+  FileHandle,
+  RawChapter,
+  RawLyrics,
+  WasmFileHandle,
+} from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import type {
   EditedFieldValues,
@@ -122,6 +127,7 @@ export interface EmbindFileHandle {
   applyMP4PropertyFields(properties: Record<string, string[]>): boolean;
   getMP4FreeformItems(): RawMP4FreeformItem[];
   isMP4(): boolean;
+  setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void;
   [key: string]: unknown;
 }
 
@@ -162,6 +168,21 @@ function mp4AtomReadKey(field: string): string | undefined {
 
 /** The field a property key names, whatever its spelling (ALBUM ARTIST -> ALBUMARTIST). */
 const fieldOf = (key: string): string => toTagLibKey(fromTagLibKey(key));
+
+/**
+ * The BasicTagData field a canonical property key names, when it has one.
+ * `year`/`track` canonicalize to DATE/TRACKNUMBER, so a property write of those
+ * keys is the later operation over an earlier typed setter.
+ */
+const BASIC_FIELD_OF_PROPERTY: Readonly<Record<string, keyof BasicTagData>> = {
+  title: "title",
+  artist: "artist",
+  album: "album",
+  comment: "comment",
+  genre: "genre",
+  date: "year",
+  trackNumber: "track",
+};
 
 /**
  * Merge a partial map into the file's PropertyMap for NON-MP4 formats: named
@@ -222,6 +243,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
   const dirtyChannels = new Set<string>();
+  // Reconstruct-only write intent, mirroring the WASI handle: typed basic
+  // setters (the property record canonicalizes year/track and cannot tell them
+  // apart from a raw DATE/TRACKNUMBER map write), FLAC strip requests, and the
+  // requested MP4 chapter style (the read projects "both" as QuickTime).
+  const writtenBasic: Partial<BasicTagData> = {};
+  let stripId3: { v1: boolean; v2: boolean } | undefined;
+  let requestedChapterStyle: string | undefined;
 
   // ADR-010 decision 10 (Task 4): the pending exact-atom log and the WRITTEN
   // property values a rebuild copies. Embind applies every write immediately;
@@ -367,6 +395,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       camel === "album" ||
       camel === "genre"
     ) {
+      writtenBasic[camel] = value;
       const tw = raw.getTag();
       if (camel === "title") tw.setTitle(value);
       else if (camel === "artist") tw.setArtist(value);
@@ -375,9 +404,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return;
     }
     if (wireKey === "COMMENT") {
+      writtenBasic.comment = value;
       (raw as unknown as { writeComment(v: string): void }).writeComment(value);
       return;
     }
+    const basicField = BASIC_FIELD_OF_PROPERTY[camel];
+    if (basicField !== undefined) delete writtenBasic[basicField];
     mergeProperties(raw as unknown as RawPropertyMapHandle, update);
   };
 
@@ -388,6 +420,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       recordWrite(update, "propertyMap");
+      for (const key of Object.keys(update)) {
+        const basicField = BASIC_FIELD_OF_PROPERTY[canonicalField(key)];
+        if (basicField !== undefined) delete writtenBasic[basicField];
+      }
       mergeProperties(raw as unknown as RawPropertyMapHandle, update);
     },
     // Through the merge too: Embind's C++ setProperty only adds the key, so an
@@ -471,6 +507,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       if (ok) {
         atomEdits = new Map();
         writtenFields.clear();
+        for (const key of Object.keys(writtenBasic)) {
+          delete writtenBasic[key as keyof BasicTagData];
+        }
+        stripId3 = undefined;
+        requestedChapterStyle = undefined;
       }
       return ok;
     },
@@ -503,6 +544,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       recordWrite(entries, kind);
+      Object.assign(writtenBasic, data);
 
       const tw = raw.getTag();
       if (data.title !== undefined) tw.setTitle(data.title);
@@ -620,11 +662,28 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return { v1: o.v1 === true, v2: o.v2 === true };
     },
     stripId3Tags(opts: { v1: boolean; v2: boolean }) {
+      stripId3 = {
+        v1: (stripId3?.v1 ?? false) || opts.v1,
+        v2: (stripId3?.v2 ?? false) || opts.v2,
+      };
       (
         raw as unknown as {
           stripId3Tags(o: { v1: boolean; v2: boolean }): void;
         }
       ).stripId3Tags(opts);
+    },
+    setChapters(chapters: RawChapter[], mp4ChapterStyle: string) {
+      requestedChapterStyle = mp4ChapterStyle;
+      raw.setChapters(chapters, mp4ChapterStyle);
+    },
+    getWrittenBasicFields(): Partial<BasicTagData> {
+      return { ...writtenBasic };
+    },
+    getStripId3Tags(): { v1: boolean; v2: boolean } | undefined {
+      return stripId3 ? { ...stripId3 } : undefined;
+    },
+    getMp4ChapterStyle(): string | undefined {
+      return requestedChapterStyle;
     },
     destroy(): void {
       if (destroyed) return;

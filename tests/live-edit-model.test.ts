@@ -1,0 +1,401 @@
+/**
+ * Live edit-model reconstruction: a save-as / partial rebuild replays what the
+ * caller WROTE, never the read projection. Replaying the projection rewrote
+ * fields nobody edited (a title edit overwrote APEv2's and ID3v1's artist) and
+ * dropped write intent the read cannot represent (a FLAC strip, an MP4
+ * `"both"` chapter style, and a same-file destination's identity).
+ */
+
+import { describe, expect, it } from "vite-plus/test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TagLib } from "../src/taglib.ts";
+import { FIXTURE_PATH } from "./shared-fixtures.ts";
+
+const enc = new TextEncoder();
+const decLatin1 = new TextDecoder("latin1");
+const BACKENDS = ["wasi", "emscripten"] as const;
+type Backend = (typeof BACKENDS)[number];
+type Via = "path-mode save-as" | "partial-load save";
+const VIAS: readonly Via[] = ["path-mode save-as", "partial-load save"];
+
+// --- byte helpers -----------------------------------------------------------
+
+function cat(...parts: Uint8Array[]): Uint8Array {
+  const size = parts.reduce((total, part) => total + part.length, 0);
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function synchsafe(value: number): Uint8Array {
+  return new Uint8Array([
+    (value >> 21) & 0x7f,
+    (value >> 14) & 0x7f,
+    (value >> 7) & 0x7f,
+    value & 0x7f,
+  ]);
+}
+
+function frame(id: string, body: Uint8Array): Uint8Array {
+  return cat(enc.encode(id), synchsafe(body.length), new Uint8Array(2), body);
+}
+
+function textFrame(id: string, value: string): Uint8Array {
+  return frame(id, cat(new Uint8Array([3]), enc.encode(value)));
+}
+
+function id3v2Tag(frames: Uint8Array[]): Uint8Array {
+  const body = cat(...frames);
+  return cat(
+    enc.encode("ID3"),
+    new Uint8Array([4, 0, 0]),
+    synchsafe(body.length),
+    body,
+  );
+}
+
+function apeText(key: string, value: string): Uint8Array {
+  const encoded = enc.encode(value);
+  const head = new Uint8Array(8);
+  new DataView(head.buffer).setUint32(0, encoded.length, true);
+  return cat(head, enc.encode(key), new Uint8Array([0]), encoded);
+}
+
+function apev2Tag(items: Uint8Array[]): Uint8Array {
+  const body = cat(...items);
+  const footer = new Uint8Array(32);
+  footer.set(enc.encode("APETAGEX"), 0);
+  const view = new DataView(footer.buffer);
+  view.setUint32(8, 2000, true);
+  view.setUint32(12, body.length + 32, true);
+  view.setUint32(16, items.length, true);
+  return cat(body, footer);
+}
+
+interface Id3v1Fields {
+  title?: string;
+  artist?: string;
+  album?: string;
+  comment?: string;
+  genre?: number;
+}
+
+function id3v1Tag(fields: Id3v1Fields): Uint8Array {
+  const tag = new Uint8Array(128);
+  tag.set(enc.encode("TAG"), 0);
+  const put = (offset: number, width: number, value: string | undefined) => {
+    if (value !== undefined)
+      tag.set(enc.encode(value).subarray(0, width), offset);
+  };
+  put(3, 30, fields.title);
+  put(33, 30, fields.artist);
+  put(63, 30, fields.album);
+  put(97, 28, fields.comment);
+  tag[127] = fields.genre ?? 255;
+  return tag;
+}
+
+function containsBytes(hay: Uint8Array, needle: Uint8Array): boolean {
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (hay[i + j] !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+function id3v1AtEnd(bytes: Uint8Array): Uint8Array | undefined {
+  if (bytes.length < 128) return undefined;
+  const tag = bytes.subarray(bytes.length - 128);
+  return decLatin1.decode(tag.subarray(0, 3)) === "TAG" ? tag : undefined;
+}
+
+function id3v1Field(
+  block: Uint8Array | undefined,
+  offset: number,
+  width: number,
+): string {
+  if (block === undefined) return "";
+  const raw = block.subarray(offset, offset + width);
+  const nul = raw.indexOf(0);
+  return decLatin1.decode(nul === -1 ? raw : raw.subarray(0, nul));
+}
+
+/** Everything between the leading ID3v2 tag and a trailing ID3v1 block. */
+function audioOnly(bytes: Uint8Array): Uint8Array {
+  let start = 0;
+  if (decLatin1.decode(bytes.subarray(0, 3)) === "ID3") {
+    const size =
+      (bytes[6] << 21) | (bytes[7] << 14) | (bytes[8] << 7) | bytes[9];
+    start = 10 + size;
+  }
+  const end =
+    id3v1AtEnd(bytes) === undefined ? bytes.length : bytes.length - 128;
+  return bytes.subarray(start, end);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
+// --- fixtures ---------------------------------------------------------------
+
+interface Mp3Seed {
+  readonly id3v2?: Uint8Array[];
+  readonly ape?: Uint8Array[];
+  readonly id3v1?: Id3v1Fields;
+}
+
+/** The MP3 fixture's audio alone, reseeded with the given tags. */
+async function mp3With(seed: Mp3Seed): Promise<Uint8Array> {
+  const plain = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+  const tagSize =
+    (plain[6] << 21) | (plain[7] << 14) | (plain[8] << 7) | plain[9];
+  let audio = plain.subarray(10 + tagSize);
+  if (
+    decLatin1.decode(audio.subarray(audio.length - 128, audio.length - 125)) ===
+    "TAG"
+  ) {
+    audio = audio.subarray(0, audio.length - 128);
+  }
+  return cat(
+    seed.id3v2 === undefined ? new Uint8Array(0) : id3v2Tag(seed.id3v2),
+    audio,
+    seed.ape === undefined ? new Uint8Array(0) : apev2Tag(seed.ape),
+    seed.id3v1 === undefined ? new Uint8Array(0) : id3v1Tag(seed.id3v1),
+  );
+}
+
+async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
+  const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+  return cat(id3v2Tag(frames), flac);
+}
+
+async function openVia(
+  backend: Backend,
+  via: Via,
+  sourcePath: string,
+  bytes: Uint8Array,
+  footerSize: number,
+) {
+  const taglib = await TagLib.initialize({ forceWasmType: backend });
+  if (via === "path-mode save-as") return taglib.open(sourcePath);
+  return taglib.open(new File([bytes.slice()], "seed"), {
+    partial: true,
+    maxHeaderSize: 4096,
+    maxFooterSize: footerSize,
+  });
+}
+
+// --- reproduction tests -----------------------------------------------------
+
+for (const via of VIAS) {
+  it(`${via}: an MPEG rebuild keeps APEv2's and ID3v1's artists beside an edited title on both backends`, async () => {
+    const seed = await mp3With({
+      id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+      ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
+      id3v1: {
+        title: "V1Title",
+        artist: "V1Artist",
+        album: "V1Album",
+        comment: "V1Comment",
+        genre: 17,
+      },
+    });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
+    try {
+      const src = join(dir, "seed.mp3");
+      await writeFile(src, seed);
+      for (const backend of BACKENDS) {
+        const file = await openVia(backend, via, src, seed, 1024);
+        const out = join(dir, `${backend}.mp3`);
+        try {
+          file.tag().setTitle("NewTitle");
+          await file.saveToFile(out);
+        } finally {
+          file.dispose();
+        }
+        const saved = new Uint8Array(await readFile(out));
+        expect(
+          containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+          `${backend}: APEv2 ARTIST is untouched`,
+        ).toBe(true);
+        expect(
+          id3v1Field(id3v1AtEnd(saved), 33, 30),
+          `${backend}: ID3v1 artist`,
+        ).toStrictEqual("V1Artist");
+        expect(
+          id3v1Field(id3v1AtEnd(saved), 63, 30),
+          `${backend}: ID3v1 album`,
+        ).toStrictEqual("V1Album");
+      }
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+}
+
+// The same defect on a DIRECT non-basic property write: re-sending the union
+// projection to the replace-style map write rewrote the secondary tags' basic
+// fields. Embind's map writer has no typed mirrors; on WASI they hit APEv2 too.
+it("[wasi] a non-basic property write leaves APEv2's and ID3v1's artists intact", async () => {
+  const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+  const seed = await mp3With({
+    id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+    ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
+    id3v1: {
+      title: "V1Title",
+      artist: "V1Artist",
+      album: "V1Album",
+      genre: 17,
+    },
+  });
+  const file = await taglib.open(seed);
+  let saved: Uint8Array;
+  try {
+    file.setProperties({ COMPOSER: ["Comp"] });
+    expect(file.save()).toStrictEqual(true);
+    saved = file.getFileBuffer();
+  } finally {
+    file.dispose();
+  }
+  expect(
+    containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+    "APEv2 ARTIST is untouched",
+  ).toBe(true);
+  expect(id3v1Field(id3v1AtEnd(saved), 33, 30), "ID3v1 artist").toStrictEqual(
+    "V1Artist",
+  );
+  const reopened = await taglib.open(saved);
+  try {
+    expect(reopened.getProperty("COMPOSER")).toStrictEqual(["Comp"]);
+  } finally {
+    reopened.dispose();
+  }
+});
+
+it("[wasi] save-as through another spelling of the source leaves the live offsets valid", async () => {
+  const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+  const seed = await mp3With({
+    id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+    id3v1: {
+      title: "V1Title",
+      artist: "V1Artist",
+      album: "V1Album",
+      genre: 17,
+    },
+  });
+  const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
+  try {
+    const src = join(dir, "seed.mp3");
+    await writeFile(src, seed);
+    // A spelling that names the same file but is not the same string.
+    const spelled = src.replace(/seed\.mp3$/, "./seed.mp3");
+    const file = await taglib.open(src);
+    try {
+      // Grow the ID3v2 tag so a stale ID3v1 offset lands inside the audio.
+      file.tag().setTitle("T".repeat(1500));
+      await file.saveToFile(spelled);
+      const afterSaveAs = new Uint8Array(await readFile(src));
+      const audio = audioOnly(afterSaveAs);
+      expect(
+        file.save({ id3v1: "remove" }),
+        "the in-place save after the save-as",
+      ).toStrictEqual(true);
+      const afterRemove = new Uint8Array(await readFile(src));
+      expect(
+        id3v1AtEnd(afterRemove),
+        "the ID3v1 block is removed",
+      ).toBeUndefined();
+      expect(
+        sameBytes(audioOnly(afterRemove), audio),
+        "the audio is byte-identical (no truncation at a stale offset)",
+      ).toBe(true);
+    } finally {
+      file.dispose();
+    }
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+for (const via of VIAS) {
+  it(`${via}: a stripped FLAC ID3 tag stays stripped through the rebuild on both backends`, async () => {
+    const seed = await flacWithPrependedId3([textFrame("TPE1", "Id3 Artist")]);
+    const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
+    try {
+      const src = join(dir, "seed.flac");
+      await writeFile(src, seed);
+      for (const backend of BACKENDS) {
+        const file = await openVia(backend, via, src, seed, 1024);
+        const out = join(dir, `${backend}.flac`);
+        try {
+          file.stripId3Tags({ v1: false, v2: true });
+          expect(
+            file.hasId3Tags().v2,
+            `${backend}: the live handle reports no ID3v2`,
+          ).toStrictEqual(false);
+          await file.saveToFile(out);
+        } finally {
+          file.dispose();
+        }
+        const saved = new Uint8Array(await readFile(out));
+        expect(
+          decLatin1.decode(saved.subarray(0, 3)),
+          `${backend}: the destination must not start with ID3`,
+        ).not.toStrictEqual("ID3");
+      }
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+}
+
+for (const via of VIAS) {
+  it(`${via}: an MP4 "both" chapter style survives the rebuild on both backends`, async () => {
+    const seed = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+    const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
+    try {
+      const src = join(dir, "seed.m4a");
+      await writeFile(src, seed);
+      for (const backend of BACKENDS) {
+        const file = await openVia(backend, via, src, seed, 4096);
+        const out = join(dir, `${backend}.m4a`);
+        try {
+          file.setChapters([{ startTimeMs: 0, title: "Intro" }], {
+            mp4ChapterStyle: "both",
+          });
+          await file.saveToFile(out);
+        } finally {
+          file.dispose();
+        }
+        const saved = new Uint8Array(await readFile(out));
+        expect(
+          containsBytes(saved, enc.encode("chpl")),
+          `${backend}: the Nero chpl atom must survive the rebuild`,
+        ).toBe(true);
+        const reopened = await (
+          await TagLib.initialize({ forceWasmType: "wasi" })
+        ).open(saved);
+        try {
+          const chapters = reopened.getChapters();
+          expect(chapters.length, `${backend}: chapters present`).toStrictEqual(
+            1,
+          );
+          expect(chapters[0].title).toStrictEqual("Intro");
+        } finally {
+          reopened.dispose();
+        }
+      }
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+}

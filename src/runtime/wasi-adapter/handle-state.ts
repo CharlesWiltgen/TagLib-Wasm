@@ -10,6 +10,7 @@
 
 import type { WasiModule } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
+import type { BasicTagData } from "../../types/tags.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import { remapKeysFromTagLib } from "../../constants/properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
@@ -63,6 +64,14 @@ export interface HandleState {
   stagedId3v2Frames: Record<string, Uint8Array[]> | undefined;
   /** FLAC ID3 strip flags requested since load, reflected in the read cache. */
   stripId3: { v1: boolean; v2: boolean } | undefined;
+  /**
+   * Basic tag fields written through the typed setters since load, for a
+   * save-reconstruct replay (the property record cannot distinguish a typed
+   * `year` write from a raw DATE property write).
+   */
+  writtenBasic: Partial<BasicTagData>;
+  /** The MP4 chapter style requested for the pending chapter write. */
+  chapterStyle: string | undefined;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -81,6 +90,8 @@ export function createHandleState(wasi: WasiModule): HandleState {
     itemRemovals: undefined,
     stagedId3v2Frames: undefined,
     stripId3: undefined,
+    writtenBasic: {},
+    chapterStyle: undefined,
   };
 }
 
@@ -94,6 +105,8 @@ function resetWriteState(state: HandleState): void {
   state.itemRemovals = undefined;
   state.stagedId3v2Frames = undefined;
   state.stripId3 = undefined;
+  state.writtenBasic = {};
+  state.chapterStyle = undefined;
 }
 
 /** Decode the live read projection into the cache shape the surface expects. */
