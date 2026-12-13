@@ -22,11 +22,11 @@
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_union_read.h"
+#include "taglib_owner_table.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
 #include "taglib_mp4_genre.h"
-#include "taglib_intpair.h"
 #include "core/taglib_core.h"
 
 #include <array>
@@ -191,6 +191,7 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     payload.count += 1;  // _basicSurface
     payload.count += 1;  // _basicSurfaceMulti
     payload.count += 1;  // _pairValidation
+    payload.count += 2;  // _ownerInfo, _tags
     if (audio) payload.count += 5;
 
     payload.foreign_items = collect_mp4_foreign_items(file);
@@ -291,6 +292,64 @@ void write_basic_surface(mpack_writer_t* writer,
         const FieldMapping* mapping = find_by_prop(prop_key.c_str());
         mpack_write_cstr(writer, mapping ? mapping->camel : prop_key.c_str());
         write_mpack_string(writer, values.front());
+    }
+    mpack_finish_map(writer);
+}
+
+/** The loaded file's physical owners: one entry per tag, union order. */
+void write_owner_info(mpack_writer_t* writer, TagLib::File* file) {
+    const std::vector<taglib_wasm::OwnerInfo> owners =
+        taglib_wasm::owner_infos(file);
+    mpack_write_cstr(writer, "_ownerInfo");
+    mpack_start_array(writer, static_cast<uint32_t>(owners.size()));
+    for (const auto& owner : owners) {
+        mpack_start_map(writer, 4);
+        mpack_write_cstr(writer, "name");
+        mpack_write_cstr(writer, owner.name);
+        mpack_write_cstr(writer, "kind");
+        mpack_write_cstr(writer, taglib_wasm::owner_name(owner.kind));
+        mpack_write_cstr(writer, "property");
+        mpack_write_bool(writer, owner.propertyOwner);
+        mpack_write_cstr(writer, "primary");
+        mpack_write_bool(writer, owner.primary);
+        mpack_finish_map(writer);
+    }
+    mpack_finish_array(writer);
+}
+
+/** One raw PropertyMap: exact wire keys, never the camel-case read surface. */
+void write_raw_properties(mpack_writer_t* writer,
+                          const TagLib::PropertyMap& props) {
+    uint32_t entries = 0;
+    for (const auto& entry : props) {
+        if (!entry.second.isEmpty()) entries++;
+    }
+    mpack_start_map(writer, entries);
+    for (const auto& [key, values] : props) {
+        if (values.isEmpty()) continue;
+        write_mpack_string(writer, key);
+        write_string_list(writer, values);
+    }
+    mpack_finish_map(writer);
+}
+
+/** Each owner's own PropertyMap, the faithful per-tag structure (§1). */
+void write_owner_tags(mpack_writer_t* writer, TagLib::File* file,
+                      const TagLib::PropertyMap& primaryProps) {
+    const std::vector<taglib_wasm::OwnerInfo> owners =
+        taglib_wasm::owner_infos(file);
+    uint32_t present = 0;
+    for (const auto& owner : owners) {
+        if (owner.present) present++;
+    }
+    mpack_write_cstr(writer, "_tags");
+    mpack_start_map(writer, present);
+    for (const auto& owner : owners) {
+        if (!owner.present) continue;
+        mpack_write_cstr(writer, owner.name);
+        const TagLib::PropertyMap props =
+            owner.primary ? primaryProps : owner.tag->properties();
+        write_raw_properties(writer, props);
     }
     mpack_finish_map(writer);
 }
@@ -396,6 +455,8 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_start_map(&writer, payload.count);
 
     write_properties(&writer, props);
+    write_owner_info(&writer, file);
+    write_owner_tags(&writer, file, props);
     write_basic_surface(&writer, scalars.values);
     write_basic_surface_multi(&writer, scalars.multiValueKeys);
     mpack_write_cstr(&writer, "_pairValidation");

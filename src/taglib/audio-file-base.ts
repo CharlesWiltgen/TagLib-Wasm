@@ -12,13 +12,10 @@ import {
   toTagLibKey,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
+import { rejectControlKeys } from "../utils/control-keys.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import type { TypedAudioFile } from "./audio-file-interface.ts";
 import { buildMutableTag } from "./mutable-tag-impl.ts";
-import {
-  setPropertiesOnHandle,
-  setPropertyOnHandle,
-} from "./audio-file-property-writes.ts";
 import {
   getMP4FreeformItemsFromHandle,
   getMP4ItemFromHandle,
@@ -108,7 +105,8 @@ export abstract class BaseAudioFileImpl {
   }
 
   setProperties(properties: PropertyMap): void {
-    setPropertiesOnHandle(this.handle, properties);
+    rejectControlKeys(Object.keys(properties));
+    this.handle.setProperties(properties as Record<string, string[]>);
   }
 
   getProperty(key: string): string[] | undefined {
@@ -141,7 +139,8 @@ export abstract class BaseAudioFileImpl {
   }
 
   setProperty(key: string, value: string): void {
-    setPropertyOnHandle(this.handle, key, value);
+    rejectControlKeys([key]);
+    this.handle.setProperty(key, value);
   }
 
   /**

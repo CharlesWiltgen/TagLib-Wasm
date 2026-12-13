@@ -89,58 +89,6 @@ struct KeyDelta {
 };
 
 /**
- * Numeric component intent (plan §A2/B). One family has one effective
- * numerator slot (`raw` or `number`, never both) and one total slot. `seq` is
- * the family-local public operation counter: assignments from one operation
- * share it, so the planner can tell "the total arrived later" from "same
- * operation".
- */
-enum class PairFamily { Track, Disc };
-enum class PairSlotKind { Absent, Clear, Values };
-enum class PairOwner { None, Id3v2, Ape, Id3v1, Xiph, Info, Asf, Matroska };
-
-struct PairSlot {
-    PairSlotKind kind = PairSlotKind::Absent;
-    TagLib::StringList values;
-    int seq = 0;
-    /** From a scalar `tag()` setter (a TagUnion write), not a property map. */
-    bool tagSet = false;
-};
-
-struct PairIntent {
-    PairSlot raw;
-    PairSlot number;
-    PairSlot total;
-    int next_seq = 0;
-};
-
-struct PairIntentState {
-    PairIntent track;
-    PairIntent disc;
-};
-
-/**
- * One concrete mutation the pair planner resolved for an owner. Kept apart
- * from KeyDelta because several owners need a target narrower than a property
- * key: an ID3v2 text frame ID, or one TXXX description.
- */
-struct PairMutation {
-    enum class Target { Property, Id3v2FrameId, Txxx };
-    TagKind kind = TagKind::Other;
-    PairOwner owner = PairOwner::None;
-    Target target = Target::Property;
-    TagLib::String key;
-    TagLib::StringList values;
-    bool remove = false;
-};
-
-struct AppliedDelta {
-    bool any = false;
-    bool apeDirty = false;
-    bool id3v1Dirty = false;
-};
-
-/**
  * One targeted ASF attribute write, reported as a PHYSICAL effect so the save
  * compensation knows which trailing list values the caller supplied (the
  * preserved prefix is not part of the caller order contract).
@@ -152,24 +100,13 @@ struct AsfAttributeWrite {
 
 struct Delta {
     std::vector<KeyDelta> entries;
-    PairIntentState pair_intent;
-    /** Produced by plan_pairs(); consumed by apply_pair_mutations(). */
-    std::vector<PairMutation> pair_mutations;
-    /**
-     * True when the pair plan had no primary-owner ambiguity and no rejected
-     * mutation; the planner is the authority, so preflight skips them.
-     */
-    bool pair_planned = false;
     /**
      * Pending raw ID3v2 frame IDs the SAME save replays after this delta.
      *
      * A raw replacement/removal is the operation's final word for that frame
      * ID, so the grouped-frame preflight must not reject a typed TIPL/TMCL
      * mutation because of a physical frame the same save definitively
-     * replaces: doing so made the identical call sequence pass on Embind
-     * (whose raw edits apply immediately) and fail on WASI (whose raw edits
-     * replay after the delta). Populated only when raw frames are actually
-     * applied (MPEG).
+     * replaces.
      */
     std::vector<std::string> raw_frame_ids;
 };
@@ -184,6 +121,12 @@ struct DeltaError {
     Kind kind = None;
     TagKind tag = TagKind::Other;
     TagLib::String key;
+};
+
+struct AppliedDelta {
+    bool any = false;
+    bool apeDirty = false;
+    bool id3v1Dirty = false;
 };
 
 struct ApplyResult {

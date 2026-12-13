@@ -93,13 +93,51 @@ echo "🔗 Compiling Wasm module with Embind..."
 # DYNAMIC_EXECUTION=0: Embind otherwise builds method invokers with
 # `new Function`, and workerd also rejects code generation from strings. The
 # fallback invoker in libembind.js keeps the same API without eval.
+# C sources are compiled separately: the final emcc link passes -std=c++20,
+# which C rejects. One archive carries mpack and the C boundary.
+CAPI_C_DIR="$BUILD_DIR/emscripten"
+rm -rf "$CAPI_C_DIR"
+mkdir -p "$CAPI_C_DIR"
+for csrc in \
+  "$PROJECT_ROOT/lib/mpack/src/mpack/mpack-common.c" \
+  "$PROJECT_ROOT/lib/mpack/src/mpack/mpack-expect.c" \
+  "$PROJECT_ROOT/lib/mpack/src/mpack/mpack-node.c" \
+  "$PROJECT_ROOT/lib/mpack/src/mpack/mpack-platform.c" \
+  "$PROJECT_ROOT/lib/mpack/src/mpack/mpack-reader.c" \
+  "$PROJECT_ROOT/lib/mpack/src/mpack/mpack-writer.c" \
+  "$PROJECT_ROOT/src/capi/taglib_boundary.c"; do
+  emcc -c "$csrc" -o "$CAPI_C_DIR/$(basename "$csrc" .c).o" \
+    -I"$PROJECT_ROOT/src/capi" -I"$PROJECT_ROOT/lib/mpack/src" \
+    -I"$CMAKE_BUILD_DIR/install/include" \
+    -fwasm-exceptions -O3
+done
+emar rcs "$CAPI_C_DIR/libcapi.a" "$CAPI_C_DIR"/*.o
+
 emcc "$BUILD_DIR/taglib_wasm.cpp" \
   "$PROJECT_ROOT/src/capi/formats/taglib_lame.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_shim_common.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_read.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_write.cpp" \
   "$PROJECT_ROOT/src/capi/taglib_delta_dispatch.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_pictures.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_ratings.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_chapters.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_synchronized.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_bwf.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_id3_strip.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_id3v2_frames.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_audio_props.cpp" \
+  "$PROJECT_ROOT/src/capi/core/taglib_error.cpp" \
+  "$BUILD_DIR/emscripten/libcapi.a" \
   -I"$PROJECT_ROOT/src/capi" \
   -I"$PROJECT_ROOT/src/capi/formats" \
   -I"$CMAKE_BUILD_DIR/install/include" \
   -I"$CMAKE_BUILD_DIR/install/include/taglib" \
+  -I"$PROJECT_ROOT/lib/mpack/src" \
+  -I"$PROJECT_ROOT/lib/taglib" \
+  -I"$PROJECT_ROOT/lib/taglib/taglib" \
+  -I"$PROJECT_ROOT/lib/taglib/taglib/toolkit" \
+  -I"$BUILD_DIR/taglib" \
   "$CMAKE_BUILD_DIR/install/lib/libtag.a" \
   "$CMAKE_BUILD_DIR/install/lib/libtag_c.a" \
   -o "$OUTPUT_DIR/taglib-wrapper.js" \

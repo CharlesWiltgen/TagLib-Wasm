@@ -76,16 +76,8 @@ function createImportObject(
   };
 }
 
-/**
- * The delta write protocol this library requires from taglib-wasi.wasm.
- * Protocol 4 is the Model A read/write model: `properties()` is the primary
- * tag's own map, the scalar surface is a per-tag projection (including its
- * multiplicity provenance), and writes expand over each format's physical
- * owners. Protocol 3 has the typed pair wire but the old primary-map scalar
- * reads, so a save on it can silently drop or misdirect writes; it must be
- * refused at load (plan §B1).
- */
-export const REQUIRED_WRITE_PROTOCOL = 4;
+import { REQUIRED_WRITE_PROTOCOL } from "./write-protocol.ts";
+export { REQUIRED_WRITE_PROTOCOL };
 
 /**
  * Refuse a WASI binary that predates the delta write protocol.

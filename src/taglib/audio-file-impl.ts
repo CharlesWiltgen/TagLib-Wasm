@@ -29,7 +29,6 @@ import {
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
-import { replayWriteRecord, type WriteRecord } from "./write-record/index.ts";
 
 /** The committed source a save-as renders from. */
 type CommittedSource = string | Uint8Array | ArrayBuffer | File;
@@ -50,7 +49,7 @@ function createRenderHandle(module: TagLibModule): WasmFileHandle {
 async function renderSaveBytes(
   module: TagLibModule,
   source: CommittedSource,
-  record: WriteRecord,
+  structure: Record<string, unknown>,
   options: SaveOptions | undefined,
   targetPath: string,
 ): Promise<Uint8Array> {
@@ -60,7 +59,9 @@ async function renderSaveBytes(
     if (!handle.loadFromBuffer(bytes)) {
       throw new InvalidFormatError("Failed to load full audio file for saving");
     }
-    replayWriteRecord(handle, record);
+    // The working handle adopts the edited structure; its save diffs it
+    // against the bytes just loaded, so only the caller's changes are written.
+    handle.adoptStructure(structure);
     if (!handle.save(options)) {
       throw new FileOperationError(
         "save",
@@ -130,7 +131,14 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // taglib-a6c: drop the path-mode cache — save() rewrites the file on
     // disk, so a pre-save snapshot would be served as stale post-save data
     this.pathModeBuffer = null;
-    return this.handle.save(options);
+    const saved = this.handle.save(options);
+    if (saved) {
+      // A successful direct save is the new committed source: any recovery
+      // bytes retained from an earlier failed in-place write are stale and
+      // must never seed a later saveAs.
+      this.inPlaceSourceBytes = null;
+    }
+    return saved;
   }
 
   getFileBuffer(): Uint8Array {
@@ -239,7 +247,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     const bytes = await renderSaveBytes(
       this.module,
       sourceBytes,
-      this.handle.getWriteRecord(),
+      this.handle.exportStructure(),
       options,
       targetPath,
     );

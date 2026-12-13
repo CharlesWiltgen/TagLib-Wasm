@@ -64,27 +64,15 @@ function buildGetters(state: TagState, handle: FileHandle): MutableTag {
 /**
  * Apply a track write as COMPONENTS (plan §A3): `setTrack(n)` is a typed
  * numerator, `setTrack(n, t)` adds a typed total, and a non-positive number is
- * a whole-family clear. No write path reads the file to compose "n/t".
+ * a whole-family clear. The structure edits its owners directly.
  */
 function stageTrackWrite(
   handle: FileHandle,
   value: number,
   total?: number,
 ): void {
-  if (handle.stagePairWrite) {
-    if (value <= 0) {
-      handle.stagePairWrite({ track: { familyClear: true } });
-    } else if (total === undefined) {
-      handle.stagePairWrite({ track: { number: [String(value)] } });
-    } else if (total > 0) {
-      handle.stagePairWrite({
-        track: { number: [String(value)], total: [String(total)] },
-      });
-    } else {
-      handle.stagePairWrite({
-        track: { number: [String(value)], totalClear: true },
-      });
-    }
+  if (handle.setTrackNumber) {
+    handle.setTrackNumber(value, total);
     return;
   }
   // Legacy fallback for non-library test doubles.

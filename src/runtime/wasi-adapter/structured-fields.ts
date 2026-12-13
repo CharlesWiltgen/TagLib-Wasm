@@ -13,8 +13,6 @@ import type {
   RawPicture,
   RawSynchronizedLyrics,
 } from "../../wasm.ts";
-import type { HandleState } from "./handle-state.ts";
-import { readId3v2FramesFromWasm } from "./wasm-io.ts";
 import { syncRawItemSlots } from "./property-surface.ts";
 
 export function getPictures(
@@ -250,29 +248,4 @@ export function removeId3v2Frames(
   id: string,
 ): Record<string, unknown> {
   return setId3v2Frames(tagData, id, []);
-}
-
-/** Raw ID3v2 frames: file state filtered by staged per-ID replacements. */
-export function getId3v2Frames(
-  state: HandleState,
-  id: string,
-): RawId3v2Frame[] {
-  const filter = id === "" ? undefined : id;
-  const source = state.filePath ?? state.fileData;
-  let frames: RawId3v2Frame[] = [];
-  if (source) {
-    frames = readId3v2FramesFromWasm(state.wasi, source, filter);
-  }
-  const staged = getStagedId3v2Frames(state.tagData);
-  if (!staged) return frames;
-  // Staged per-ID replacements win over (possibly stale) file state.
-  const stagedIds = new Set(Object.keys(staged));
-  frames = frames.filter((f) => !stagedIds.has(f.id));
-  for (const [sid, bodies] of Object.entries(staged)) {
-    if (filter && sid !== filter) continue;
-    // Copy: callers must not be able to mutate staged state by mutating
-    // the returned array (Embind's getId3v2Frames already returns copies).
-    for (const data of bodies) frames.push({ id: sid, data: data.slice() });
-  }
-  return frames;
 }

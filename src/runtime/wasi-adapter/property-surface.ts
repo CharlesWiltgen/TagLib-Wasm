@@ -6,7 +6,6 @@
  */
 
 import type { BasicTagData } from "../../types/tags.ts";
-import type { FieldWrite } from "../../taglib/write-record/types.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
 import { basicTagStrings } from "../../utils/basic-tag.ts";
 import {
@@ -47,23 +46,12 @@ function scalarSurface(data: Record<string, unknown>): Record<string, unknown> {
  */
 export function getBasicTagData(
   tagData: Record<string, unknown> | null,
-  written?: ReadonlyMap<string, FieldWrite>,
 ): BasicTagData {
   const d = tagData ?? {};
   const surface = scalarSurface(d);
-  const stagedDate = written?.get("date");
-  const year =
-    stagedDate !== undefined
-      ? stagedDate.values === null
-        ? 0
-        : (parseLeadingInt((stagedDate.values[0] ?? "").slice(0, 4)) ?? 0)
-      : readNumericMirror(d, DATE_MIRROR) || scalarNumber(d._scalarYear);
   return {
-    ...basicTagStrings((field) => {
-      const staged = written?.get(field)?.values;
-      return staged !== undefined ? staged : surface[field];
-    }),
-    year,
+    ...basicTagStrings((field) => surface[field]),
+    year: readNumericMirror(d, DATE_MIRROR) || scalarNumber(d._scalarYear),
     track: readNumericMirror(d, TRACK_MIRROR) || scalarNumber(d._scalarTrack),
   };
 }

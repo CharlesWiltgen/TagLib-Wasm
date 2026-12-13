@@ -12,7 +12,17 @@ import {
 } from "../utils/mp4-freeform.ts";
 import { MP4_ATOM_PROPERTY } from "./mp4-atom-fields.ts";
 import { MetadataError, UnsupportedFormatError } from "../errors.ts";
-import { isValidMp4PairValue } from "./mp4-pair-intent.ts";
+
+/** MP4 pair text: one or two decimal integers, each 0..32767. */
+function isValidMp4PairValue(value: string): boolean {
+  const parts = value.split("/");
+  const valid = (text: string): boolean =>
+    /^[0-9]+$/.test(text) && Number.parseInt(text, 10) <= 32767;
+  return (
+    (parts.length === 1 && valid(parts[0])) ||
+    (parts.length === 2 && valid(parts[0]) && valid(parts[1]))
+  );
+}
 
 /** Atom names whose value is the exact pair component grammar (§A4). */
 const PAIR_ATOMS: Record<string, true> = { trkn: true, disk: true };

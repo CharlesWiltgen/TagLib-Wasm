@@ -16,6 +16,7 @@ import {
 import { isDenoCompiled } from "./deno-detect.ts";
 import { checkNodeVersion } from "./detector.ts";
 import { configureEmscriptenModule } from "./instantiate-wasm.ts";
+import { assertModuleWriteProtocol } from "./write-protocol.ts";
 
 /** Validate backend/version preconditions before loading. */
 function validateLoadPreconditions(options?: LoadTagLibOptions): void {
@@ -204,6 +205,7 @@ async function loadBufferModeTagLibModule(
   );
 
   const module = await createTagLibModule(moduleConfig);
+  assertModuleWriteProtocol(module, "emscripten");
   return module as TagLibModule;
 }
 

@@ -8,7 +8,6 @@ import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { mergeTagUpdatesInto } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
-import { pairComponentIdentity } from "../utils/pair-intent.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
 
@@ -41,6 +40,21 @@ export interface WriteTagUpdate {
 }
 
 type WriteEntry = WriteTagUpdate | string;
+
+/** The track/disc component a pair spelling names (two spellings per part). */
+function componentIdentity(key: string): string | undefined {
+  const upper = key.toUpperCase();
+  const family =
+    upper.startsWith("TRACK") || upper === "TOTALTRACKS" || upper === "TRACKNUM"
+      ? "track"
+      : upper.startsWith("DISC") || upper === "TOTALDISCS"
+        ? "disc"
+        : undefined;
+  if (family === undefined) return undefined;
+  const total =
+    upper.includes("TOTAL") || upper === "TRACKTOTAL" || upper === "DISCTOTAL";
+  return `${family}:${total ? "total" : "number"}`;
+}
 
 function entryPath(entry: WriteEntry): string {
   return typeof entry === "string" ? entry : entry.path;
@@ -135,10 +149,10 @@ export async function writeTagsBatch(
       // key with no empty-string carrier (setProperty(key, "") leaves one).
       if (update.properties !== undefined) {
         for (const [key, values] of Object.entries(update.properties)) {
-          const identity = pairComponentIdentity(key);
+          const identity = componentIdentity(key);
           if (identity !== undefined) {
             for (const existing of tagKeys) {
-              if (pairComponentIdentity(existing) === identity) {
+              if (componentIdentity(existing) === identity) {
                 delete merged[existing];
                 tagKeys.delete(existing);
               }

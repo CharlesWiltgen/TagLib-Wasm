@@ -5,11 +5,6 @@
 import type { BasicTagData, RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
 import type { MP4AtomEditAccessors } from "./types/mp4-atom-edits.ts";
-import type {
-  PairIntentTransfer,
-  PairWriteUpdate,
-} from "./utils/pair-intent.ts";
-import type { WriteRecord } from "./taglib/write-record/types.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -145,29 +140,24 @@ export interface FileHandle extends MP4AtomEditAccessors {
   getTagData(): BasicTagData;
   setTagData(data: Partial<BasicTagData>): void;
   /**
+   * A typed track write: `tag().setTrack(n[, total])`. A non-positive number
+   * is the whole-family clear; the structure edits each owner directly.
+   */
+  setTrackNumber?(value: number, total?: number): void;
+  /**
    * Whether the scalar read of `field` comes from an entry holding more than
    * one value in its selected owner. Writing that read back would collapse
    * the list, so `tag()` treats it as an echo instead of a write.
    */
   isScalarMultiValue?(field: string): boolean;
   /**
-   * Stage one public operation's numeric pair components (plan §A3). Embind
-   * stops applying pair keys at write time; WASI never rewrites its snapshot
-   * for them. Both keep the slots until the save.
-   */
-  stagePairWrite?(update: PairWriteUpdate): void;
-  /** Restore a transferred pair state (sequence relationships included). */
-  setPairIntent(transfer: PairIntentTransfer): void;
-  /**
    * Whether a structured channel changed since load or the last save:
    * undefined for a field the handle does not track.
    */
   isFieldDirty?(field: string): boolean | undefined;
-  /**
-   * The complete pending-write record captured at the setters. A save
-   * reconstruction replays THIS; it never reads the editing handle back.
-   */
-  getWriteRecord(): WriteRecord;
+  /** The current structure, for a save-as working handle to adopt. */
+  exportStructure(): Record<string, unknown>;
+  adoptStructure(source: Record<string, unknown>): void;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
   /** Whether this handle's committed storage is a file path (WASI path mode). */
@@ -209,13 +199,6 @@ export interface FileHandle extends MP4AtomEditAccessors {
   setStagedId3Strip?(opts: { v1: boolean; v2: boolean }): void;
   hasId3Tags(): { v1: boolean; v2: boolean };
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
-  /**
-   * MP4 item write directives the C++ save consumes from the snapshot
-   * (`_mp4ItemRemovals` is WASI-carried). A reconstruct target receives them
-   * from the pending-write record.
-   */
-  setMp4ItemRemovals?(removals: string[]): void;
-  setMp4ItemValues?(values: Record<string, string>): void;
   destroy(): void;
 }
 

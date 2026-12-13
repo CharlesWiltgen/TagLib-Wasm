@@ -55,16 +55,11 @@ namespace taglib_wasm {
 /**
  * Pre-save FLAC state needed to undo the no-Xiph-block duplicate pass.
  *
- * pre_save_basics is the merged read projection (the union's first-tag map
- * plus the secondary-tag fallbacks the read path applies) restricted to the
- * seven basic fields, captured before any mutation. intended_basics is that
- * snapshot with the delta applied.
- *
- * trackPairs/discPairs record that the delta's pair intent touched that
- * family; intended_pairs then carries, for every pair field and Xiph alias of
- * a touched family, the exact values the pair planner wrote (a key absent
- * from the map means intended absence). Both are captured immediately before
- * the first save (see capture_flac_no_xiph_pairs).
+ * pre_save_basics is the merged read projection restricted to the seven basic
+ * fields, captured before any mutation. intended_basics is that snapshot with
+ * the concrete owner delta applied. intended_pairs carries, for every pair
+ * field and Xiph alias, the exact values present immediately before the first
+ * save (a key absent from the map means intended absence).
  */
 struct FlacNoXiphState {
     /** Whether this state belongs to a FLAC file that can need reconciling. */
@@ -72,8 +67,6 @@ struct FlacNoXiphState {
     bool hadXiph = false;
     TagLib::PropertyMap pre_save_basics;
     TagLib::PropertyMap intended_basics;
-    bool trackPairs = false;
-    bool discPairs = false;
     TagLib::PropertyMap intended_pairs;
 };
 
@@ -85,19 +78,8 @@ FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
                                     const Delta &delta);
 
 /**
- * Fold one more delta into a recorded state's intended snapshot and record
- * which pair families its intent touched. Embind applies writes immediately,
- * so it records the state once at load and updates the intent per successful
- * setDelta/setPairIntent; WASI records immediately before the save.
- */
-void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta);
-
-/**
- * Capture the intended physical Xiph pair state (values and absence) for every
- * pair family the delta touched. Call after all in-memory mutations and
- * immediately before the first save: the pair planner has written the intended
- * physical fields by then. The state's hadXiph and touched-family flags decide
- * whether anything is captured.
+ * Capture the intended physical Xiph pair state (values and absence). Call
+ * after all in-memory mutations and immediately before the first save.
  */
 void capture_flac_no_xiph_pairs(FlacNoXiphState &state,
                                 TagLib::FLAC::File *file);
@@ -119,30 +101,6 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
  * mutated (a helper error surfaced after mutation would be a dispatcher bug).
  */
 ApplyResult apply_delta(TagLib::File *file, const Delta &delta);
-
-/**
- * Resolve the staged pair intent into concrete per-owner mutations (plan §B3).
- * The ONLY pair planner: it reads each owner's own representations, applies
- * counterpart agreement (§B4), the ordered secondary rules (§B4a), raw/total
- * precedence (§B5) and the owner policy (§C), and appends PairMutations to
- * `delta`. Returns AmbiguousValue only for an unresolved PRIMARY owner
- * partial intent; a secondary owner is skipped instead. Call before
- * apply_delta()/apply_single_tag_delta(); nothing is mutated here.
- */
-DeltaError plan_pairs(TagLib::File *file, Delta &delta);
-
-/**
- * Preflight every concrete pair mutation (the APE BinaryCollision is the one
- * owner failure) before any mutation; used with plan_pairs() by the Embind
- * save-time commit for single-tag formats.
- */
-DeltaError preflight_pair_mutations(TagLib::File *file, const Delta &delta);
-
-/**
- * Apply the planned pair mutations after the ordinary typed delta. Returns
- * the owner's error instead of reporting a skipped mutation as success.
- */
-ApplyResult apply_pair_mutations(TagLib::File *file, const Delta &delta);
 
 /**
  * Apply a delta to a format whose PropertyMap surface is ONE tag object

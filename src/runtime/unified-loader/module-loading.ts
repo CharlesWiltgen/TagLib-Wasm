@@ -7,33 +7,17 @@ import { errorMessage } from "../../errors/classes.ts";
 import { fileUrlToPath } from "../../utils/path.ts";
 import { getNodeFsSync } from "../../utils/node-fs.ts";
 import { configureEmscriptenModule } from "../instantiate-wasm.ts";
+import { assertModuleWriteProtocol } from "../write-protocol.ts";
 
-/**
- * The Model A write protocol both binaries must implement. Protocol 4 is the
- * Model A read/write model; the pre-Model-A Emscripten decoder exposes the
- * same `setDelta`/`getPairValidationKind` methods the loader used to probe,
- * so those are not a capability. `getWriteProtocol` is.
- */
-export const REQUIRED_EMBIND_WRITE_PROTOCOL = 4;
+/** @deprecated Re-exported for tests; the constant lives in write-protocol.ts. */
+export { REQUIRED_WRITE_PROTOCOL } from "../write-protocol.ts";
 
-/**
- * Refuse an Emscripten binary that predates the Model A write protocol. A
- * custom `taglib-web.wasm` may be any build; without this gate a pre-Model-A
- * decoder loads and silently drops or misdirects writes.
- */
+/** Refuse an Emscripten binary that predates the snapshot write protocol. */
 export function assertEmscriptenWriteProtocol(module: unknown): void {
-  const probe = (module as { getWriteProtocol?: unknown } | null)
-    ?.getWriteProtocol;
-  const version =
-    typeof probe === "function" ? (probe as () => unknown)() : undefined;
-  if (typeof version !== "number" || version < REQUIRED_EMBIND_WRITE_PROTOCOL) {
-    throw new ModuleLoadError(
-      "The Emscripten binary predates the Model A write protocol " +
-        `(implements ${String(version)}; requires ` +
-        `${REQUIRED_EMBIND_WRITE_PROTOCOL}). Rebuild taglib-web.wasm or pass ` +
-        "a current binary",
-      "emscripten",
-    );
+  try {
+    assertModuleWriteProtocol(module, "emscripten");
+  } catch (error) {
+    throw new ModuleLoadError((error as Error).message, "emscripten", error);
   }
 }
 

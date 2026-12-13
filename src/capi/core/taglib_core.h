@@ -14,14 +14,12 @@ extern "C" {
 // API version
 #define TAGLIB_WASM_API_VERSION 3
 
-// Write protocol version. 1 = the write-intent delta; 2 adds the typed pair
-// entries (`family`/`slot`/`seq`) inside `_delta` and the component-write
-// planner; 3 adds the owner-capability snapshot; 4 is the Model A read/write
-// model (`properties()` is the primary tag's own map, `tag()` is a per-tag
-// scalar projection, and writes follow each format's physical owners). The JS
-// loader refuses an older binary so a custom build cannot silently drop or
-// misdirect writes.
-#define TAGLIB_WASM_WRITE_PROTOCOL 4
+// Write protocol version. 5 is the snapshot model: the read emits each
+// physical owner's own PropertyMap (`_tags`), the write consumes the computed
+// `_owners` diff, and no pending-intent record crosses the boundary. 4 was the
+// Model A intent/delta model. The JS loader refuses an older binary so a
+// custom build cannot silently drop or misdirect writes.
+#define TAGLIB_WASM_WRITE_PROTOCOL 5
 
 // Error codes
 typedef enum {

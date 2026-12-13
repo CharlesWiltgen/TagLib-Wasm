@@ -12,11 +12,10 @@
  * the MPEG duplicate mode, the save masks, the FLAC no-Xiph reconciliation
  * and the ID3v1 comment-region restore.
  *
- * Build the plan before any mutation: `build_physical_plan` resolves the pair
- * intent, expands the logical delta into physical entries, and preflights the
- * whole result. `apply_delta`/`apply_single_tag_delta` are thin
- * build-and-execute wrappers kept for the direct callers (tests and the
- * Embind commit), so there is exactly one planning path.
+ * Build the plan before any mutation: `build_physical_plan` expands the
+ * concrete per-owner delta into physical entries and preflights the whole
+ * result. `apply_delta`/`apply_single_tag_delta` are thin
+ * build-and-execute wrappers, so there is exactly one planning path.
  */
 
 #include "taglib_delta_dispatch.h"
@@ -45,34 +44,44 @@ struct PhysicalEffects {
     bool id3v1CommentOrTrack = false;
     /** A physical ID3v1 track-byte mutation. */
     bool id3v1TrackMutation = false;
-    /** A numeric pair family was staged (suppresses the v1 -> v2 fills). */
-    bool pairTouched = false;
-    /** The pair plan physically wrote ID3v1's track byte (or cleared it). */
-    bool pairId3v1TrackMutated = false;
     /** ID3v2 frame IDs the v1 -> v2 duplicate fill must not overwrite. */
     std::vector<std::string> suppressedId3v2Fills;
     /** ASF attribute writes, for the multi-value render-order compensation. */
     std::vector<AsfAttributeWrite> asfWrites;
 };
 
-/** One prepared write: preflighted physical entries plus pair mutations. */
+/** One prepared write: preflighted physical entries. */
 struct PhysicalPlan {
     std::vector<TagKind> owners;
     std::vector<KeyDelta> entries;
-    std::vector<PairMutation> pairs;
     std::vector<std::string> rawFrameIds;
-    bool pairTouched = false;
 
-    bool empty() const { return entries.empty() && pairs.empty(); }
+    bool empty() const { return entries.empty(); }
 };
 
 /**
- * Resolve the staged pair intent and expand the logical delta into physical
- * entries, then preflight every mutation. Never mutates the file. Populates
- * `delta.pair_mutations`/`pair_planned` as the historical planner did.
+ * Expand the logical delta into physical entries, then preflight every
+ * mutation. Never mutates the file.
  */
 DeltaError build_physical_plan(TagLib::File *file, Delta &delta,
                                PhysicalPlan &plan);
+
+/** One concrete per-owner mutation computed by the JS structure diff. */
+struct OwnerDelta {
+    std::string owner;
+    TagLib::String key;
+    TagLib::StringList values;
+};
+
+/**
+ * Apply a computed structure diff: for each named owner, exactly the changed
+ * keys. The primary owner is created when missing; a secondary owner must
+ * exist on disk. This is the write half of the snapshot model — the caller
+ * compares its loaded structure with the edited one and sends only changes.
+ */
+PhysicalEffects apply_owner_deltas(
+    TagLib::File *file, const std::vector<OwnerDelta> &deltas,
+    const std::vector<std::string> &mp4Names = {});
 
 /** Apply a preflighted plan and report its physical effects. */
 PhysicalEffects execute_physical_plan(TagLib::File *file,

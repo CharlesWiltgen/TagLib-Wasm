@@ -9,6 +9,8 @@
 #include "taglib_id3v2_delta.h"
 #include "taglib_info_delta.h"
 #include "taglib_matroska_delta.h"
+#include "taglib_mp4_properties.h"
+#include "taglib_owner_table.h"
 #include "taglib_union_read.h"
 
 #include <aifffile.h>
@@ -525,8 +527,6 @@ std::vector<KeyDelta> physical_plan(const TagLib::File *file,
 
 } // namespace
 
-#include "taglib_pair_plan.h"
-
 /**
  * The physical ID3v2 frame ID that backs a basic PropertyMap key, if any.
  * One table for the executor's fill suppression and the ID3v1 decisions.
@@ -568,40 +568,6 @@ void record_entry_effect(const KeyDelta &entry, PhysicalEffects &effects)
         effects.id3v1CommentOrTrack = true;
     if(key == "TRACKNUMBER")
         effects.id3v1TrackMutation = true;
-}
-
-/** Record one applied pair mutation's effects. */
-void record_pair_effect(const PairMutation &mutation, PhysicalEffects &effects)
-{
-    effects.any = true;
-    switch(mutation.owner) {
-    case PairOwner::Ape:
-        effects.apeDirty = true;
-        break;
-    case PairOwner::Id3v1:
-        effects.id3v1Dirty = true;
-        effects.id3v1CommentOrTrack = true;
-        effects.id3v1TrackMutation = true;
-        effects.pairId3v1TrackMutated = true;
-        break;
-    case PairOwner::Id3v2:
-        if(mutation.target == PairMutation::Target::Id3v2FrameId)
-            effects.suppressedId3v2Fills.push_back(
-                mutation.key.to8Bit(true));
-        break;
-    case PairOwner::Asf:
-        if(!(mutation.remove || mutation.values.isEmpty()))
-            effects.asfWrites.push_back(
-                {pair_apply_detail::asf_pair_canonical_name(
-                     mutation.key.upper()),
-                 mutation.values.size()});
-        break;
-    case PairOwner::None:
-    case PairOwner::Xiph:
-    case PairOwner::Info:
-    case PairOwner::Matroska:
-        break;
-    }
 }
 
 /** Preflight the single-tag entries (the union contract does not apply). */
@@ -715,14 +681,6 @@ DeltaError build_physical_plan(TagLib::File *file, Delta &delta,
         return DeltaError{};
     plan.owners = owning_tags(file);
     plan.rawFrameIds = delta.raw_frame_ids;
-    // The planner is idempotent: a caller may have planned already (the
-    // native contract tests inspect delta.pair_mutations before applying).
-    if(const DeltaError error = plan_pairs(file, delta);
-       error.kind != DeltaError::None)
-        return error;
-    plan.pairs = delta.pair_mutations;
-    plan.pairTouched = pair_plan_detail::touched(delta.pair_intent.track) ||
-                       pair_plan_detail::touched(delta.pair_intent.disc);
 
     if(plan.owners.empty()) {
         // A single-tag format's logical entries are applied to its one tag
@@ -744,11 +702,6 @@ DeltaError build_physical_plan(TagLib::File *file, Delta &delta,
                 return error;
         }
     }
-    if(!plan.pairs.empty()) {
-        if(const DeltaError error = preflight_pair_mutations(file, delta);
-           error.kind != DeltaError::None)
-            return error;
-    }
     return DeltaError{};
 }
 
@@ -756,7 +709,6 @@ PhysicalEffects execute_physical_plan(TagLib::File *file,
                                       const PhysicalPlan &plan)
 {
     PhysicalEffects effects;
-    effects.pairTouched = plan.pairTouched;
     if(!file) {
         effects.error = make_error(DeltaError::NoWritableOwner,
                                    TagKind::Other, TagLib::String());
@@ -793,30 +745,12 @@ PhysicalEffects execute_physical_plan(TagLib::File *file,
         }
     }
 
-    if(!plan.pairs.empty() || plan.pairTouched) {
-        Delta pairDelta;
-        pairDelta.pair_mutations = plan.pairs;
-        pairDelta.pair_planned = true;
-        const ApplyResult applied = apply_pair_mutations(file, pairDelta);
-        if(applied.error.kind != DeltaError::None) {
-            effects.error = applied.error;
-            return effects;
-        }
-        for(const PairMutation &mutation : plan.pairs)
-            record_pair_effect(mutation, effects);
-    }
     // A pending raw ID3v2 write/removal is this save's final word for that
     // frame, so the duplicate fill must not recreate or overwrite it
     // (taglib-b67 / Task 10).
     effects.suppressedId3v2Fills.insert(effects.suppressedId3v2Fills.end(),
                                         plan.rawFrameIds.begin(),
                                         plan.rawFrameIds.end());
-    // The duplicate fill must not recreate a pair family the plan left
-    // deliberately absent/excluded on an owner (§B3.6).
-    if(plan.pairTouched) {
-        effects.suppressedId3v2Fills.push_back("TRCK");
-        effects.suppressedId3v2Fills.push_back("TPOS");
-    }
     return effects;
 }
 
@@ -829,9 +763,6 @@ void absorb_effects(PhysicalEffects &into, const PhysicalEffects &from)
         into.id3v1CommentOrTrack || from.id3v1CommentOrTrack;
     into.id3v1TrackMutation =
         into.id3v1TrackMutation || from.id3v1TrackMutation;
-    into.pairTouched = into.pairTouched || from.pairTouched;
-    into.pairId3v1TrackMutated =
-        into.pairId3v1TrackMutated || from.pairId3v1TrackMutated;
     into.suppressedId3v2Fills.insert(into.suppressedId3v2Fills.end(),
                                      from.suppressedId3v2Fills.begin(),
                                      from.suppressedId3v2Fills.end());
@@ -868,6 +799,85 @@ DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
     Delta planned = delta;
     PhysicalPlan plan;
     return build_physical_plan(mutable_file(file), planned, plan);
+}
+
+PhysicalEffects apply_owner_deltas(
+    TagLib::File *file, const std::vector<OwnerDelta> &deltas,
+    const std::vector<std::string> &mp4Names)
+{
+    PhysicalEffects effects;
+    if(!file || deltas.empty())
+        return effects;
+    const std::vector<OwnerInfo> owners = owner_infos(file);
+    const std::vector<TagKind> unionOwners = owning_tags(file);
+    Delta unionDelta;
+    Delta singleDelta;
+    TagLib::PropertyMap mp4Props;
+    bool mp4 = false;
+    bool pairKeys = false;
+    for(const OwnerDelta &delta : deltas) {
+        const OwnerInfo *info = nullptr;
+        for(const OwnerInfo &candidate : owners) {
+            if(candidate.name == delta.owner) {
+                info = &candidate;
+                break;
+            }
+        }
+        if(info == nullptr) {
+            effects.error = make_error(DeltaError::NoWritableOwner,
+                                       TagKind::Other, delta.key);
+            return effects;
+        }
+        const bool remove = delta.values.isEmpty();
+        const TagLib::String upper = delta.key.upper();
+        if(upper == "TRACKNUMBER" || upper == "TRACKTOTAL" ||
+           upper == "DISCNUMBER" || upper == "DISCTOTAL" ||
+           upper == "TOTALTRACKS" || upper == "TOTALDISCS")
+            pairKeys = true;
+        if(std::string(info->name) == "MP4") {
+            mp4 = true;
+            if(remove)
+                mp4Props.erase(upper);
+            else
+                mp4Props.replace(upper, delta.values);
+            continue;
+        }
+        if(unionOwners.empty()) {
+            singleDelta.entries.push_back(
+                KeyDelta{TagKind::Other, upper, delta.values, remove, false});
+        }
+        else {
+            unionDelta.entries.push_back(
+                KeyDelta{info->kind, upper, delta.values, remove, false});
+        }
+    }
+    if(mp4) {
+        apply_mp4_written_properties(file, mp4Props, mp4Names);
+        effects.any = true;
+    }
+    Delta &planDelta =
+        unionDelta.entries.empty() ? singleDelta : unionDelta;
+    if(!planDelta.entries.empty()) {
+        PhysicalPlan plan;
+        effects.error = build_physical_plan(file, planDelta, plan);
+        if(effects.error.kind == DeltaError::None) {
+            const PhysicalEffects executed = execute_physical_plan(file, plan);
+            absorb_effects(effects, executed);
+            effects.error = executed.error;
+        }
+    }
+    // A changed pair component suppresses the v1 -> v2 duplicate fill for its
+    // frame; the diff, not an intent record, is the evidence.
+    if(pairKeys && dynamic_cast<TagLib::MPEG::File *>(file) != nullptr) {
+        const char *frames[] = {"TRCK", "TPOS"};
+        for(const char *frame : frames) {
+            if(std::find(effects.suppressedId3v2Fills.begin(),
+                         effects.suppressedId3v2Fills.end(),
+                         frame) == effects.suppressedId3v2Fills.end())
+                effects.suppressedId3v2Fills.emplace_back(frame);
+        }
+    }
+    return effects;
 }
 
 ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
@@ -994,9 +1004,9 @@ bool render_save(RenderRequest &request)
 {
     if(!request.file)
         return false;
-    // §B7: the pair planner has written the intended physical Xiph pair
-    // fields; capture them (values AND intended absence) immediately before
-    // the first save, whose duplicate pass may rewrite them.
+    // §B7: capture the intended physical Xiph pair fields (values AND
+    // intended absence) immediately before the first save, whose duplicate
+    // pass may rewrite them.
     if(request.flac.active && !request.flac.hadXiph) {
         auto *flac = dynamic_cast<TagLib::FLAC::File *>(request.file);
         if(!flac)
@@ -1007,10 +1017,9 @@ bool render_save(RenderRequest &request)
     static const PhysicalEffects kNoEffects;
     const PhysicalEffects &effects =
         request.effects ? *request.effects : kNoEffects;
-    // A pair plan that left ID3v1's track byte alone (skipped/excluded) keeps
-    // its physical byte through the duplicate pass (§B3.6).
-    const bool suppress_id3v1_track =
-        effects.pairTouched && !effects.pairId3v1TrackMutated;
+    // The structure diff names every owner it changed; an unchanged ID3v1
+    // track byte is not a fill target the duplicate pass may invent.
+    const bool suppress_id3v1_track = false;
 
     // ASF multi-value attributes are rotated by TagLib's render+parse
     // (ECDO/MLO split); the guard compensates for the CALLER-supplied trailing
@@ -1063,6 +1072,17 @@ constexpr const char *kXiphDiscPairKeys[] = {
     "DISCNUMBER", "DISCTOTAL", "TOTALDISCS",
 };
 
+bool same_values(const TagLib::StringList &a, const TagLib::StringList &b)
+{
+    if(a.size() != b.size())
+        return false;
+    for(unsigned int i = 0; i < a.size(); ++i) {
+        if(a[i] != b[i])
+            return false;
+    }
+    return true;
+}
+
 void capture_pair_family(TagLib::PropertyMap &out,
                          const TagLib::Ogg::XiphComment *xiph,
                          const char *const *keys, size_t count)
@@ -1088,7 +1108,7 @@ bool restore_pair_family(TagLib::Ogg::XiphComment &xiph,
     for(size_t i = 0; i < count; ++i) {
         const TagLib::String key(keys[i]);
         const TagLib::StringList intended = state.intended_pairs.value(key);
-        if(pair_plan_detail::same_values(xiph.fieldListMap().value(key),
+        if(same_values(xiph.fieldListMap().value(key),
                                          intended))
             continue;
         KeyDelta delta{TagKind::Xiph, key, intended, intended.isEmpty()};
@@ -1104,10 +1124,6 @@ void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
 {
     if(!state.active || state.hadXiph)
         return;
-    state.trackPairs =
-        state.trackPairs || pair_plan_detail::touched(delta.pair_intent.track);
-    state.discPairs =
-        state.discPairs || pair_plan_detail::touched(delta.pair_intent.disc);
     for(const KeyDelta &entry : delta.entries) {
         const TagLib::String key = entry.key.upper();
         if(!delta_detail::is_basic_field(key))
@@ -1124,19 +1140,16 @@ void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
 void capture_flac_no_xiph_pairs(FlacNoXiphState &state,
                                 TagLib::FLAC::File *file)
 {
-    if(!state.active || state.hadXiph ||
-       (!state.trackPairs && !state.discPairs) || !file)
+    if(!state.active || state.hadXiph || !file)
         return;
     const TagLib::Ogg::XiphComment *xiph = file->xiphComment(false);
     state.intended_pairs.clear();
-    if(state.trackPairs)
-        capture_pair_family(state.intended_pairs, xiph, kXiphTrackPairKeys,
-                            sizeof(kXiphTrackPairKeys) /
-                                sizeof(kXiphTrackPairKeys[0]));
-    if(state.discPairs)
-        capture_pair_family(state.intended_pairs, xiph, kXiphDiscPairKeys,
-                            sizeof(kXiphDiscPairKeys) /
-                                sizeof(kXiphDiscPairKeys[0]));
+    capture_pair_family(state.intended_pairs, xiph, kXiphTrackPairKeys,
+                        sizeof(kXiphTrackPairKeys) /
+                            sizeof(kXiphTrackPairKeys[0]));
+    capture_pair_family(state.intended_pairs, xiph, kXiphDiscPairKeys,
+                        sizeof(kXiphDiscPairKeys) /
+                            sizeof(kXiphDiscPairKeys[0]));
 }
 
 FlacNoXiphState record_flac_no_xiph(const TagLib::FLAC::File *file,
@@ -1190,7 +1203,7 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
     for(const auto &[key, values] : state.intended_basics) {
         if(key == trackKey)
             continue;
-        if(pair_plan_detail::same_values(xiph->fieldListMap().value(key),
+        if(same_values(xiph->fieldListMap().value(key),
                                          values))
             continue;
         KeyDelta restore{TagKind::Xiph, key, values, values.isEmpty()};
@@ -1202,16 +1215,14 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
     // total-only write. Restore the captured physical pair fields exactly --
     // including intended absence -- for every family the delta touched. This
     // runs after the basic removal because TRACKNUMBER is also a basic field.
-    if(state.trackPairs)
-        changed = restore_pair_family(*xiph, state, kXiphTrackPairKeys,
-                                      sizeof(kXiphTrackPairKeys) /
-                                          sizeof(kXiphTrackPairKeys[0])) ||
-                  changed;
-    if(state.discPairs)
-        changed = restore_pair_family(*xiph, state, kXiphDiscPairKeys,
-                                      sizeof(kXiphDiscPairKeys) /
-                                          sizeof(kXiphDiscPairKeys[0])) ||
-                  changed;
+    changed = restore_pair_family(*xiph, state, kXiphTrackPairKeys,
+                                  sizeof(kXiphTrackPairKeys) /
+                                      sizeof(kXiphTrackPairKeys[0])) ||
+              changed;
+    changed = restore_pair_family(*xiph, state, kXiphDiscPairKeys,
+                                  sizeof(kXiphDiscPairKeys) /
+                                      sizeof(kXiphDiscPairKeys[0])) ||
+              changed;
     if(!changed)
         return true;
     // The second save sees an on-disk Xiph block, so Tag::duplicate does not

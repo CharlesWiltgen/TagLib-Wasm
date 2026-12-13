@@ -26,8 +26,8 @@
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
 #include "taglib_mp4_genre.h"
-#include "taglib_intpair.h"
 #include "taglib_delta_dispatch.h"
+#include "taglib_owner_table.h"
 #include "taglib_physical_plan.h"
 #include "taglib_render_pipeline.h"
 #include "core/taglib_msgpack_safe.h"
@@ -75,45 +75,9 @@
 #include <string>
 #include <vector>
 
-// MUST stay sorted (byte-wise strcmp) — this array is binary-searched.
-// Audio/derived keys ride the same wire as tags (the WASI read merges them
-// into the snapshot) but are never properties: writing them through the
-// PropertyMap would materialize junk frames (e.g. TXXX:bitrateMode).
-static constexpr std::array<const char*, 29> SKIP_KEYS = {{
-    "bextData", "bitrate", "bitrateMode", "bitsPerSample", "channels",
-    "chapters", "codec", "codecId", "containerFormat", "duration",
-    "eventTimingCodes", "formatVersion",
-    "id3Tags", "id3v2Frames", "isEncrypted", "isLossless", "ixml", "length",
-    // "lyrics" stays skipped: the batch encoder ships the raw structured
-    // key and this list keeps it off the PropertyMap (taglib-0mx removed
-    // the dead complexProperties path, not this guard).
-    "lengthMs", "lyrics", "mpegLayer", "mpegVersion", "outputGainDb",
-    "pictures", "ratings", "sampleRate", "synchronizedLyrics", "track", "year",
-}};
+static const uint32_t MAX_STRING_VALUE_LEN = 1024 * 1024;  // 1 MB
 
-static bool should_skip(const char* key) {
-    // A full `----:mean:name` key is the foreign-atom read channel
-    // (taglib-5ibr). The atom already lives in the file's own bytes; pushing
-    // the key through the PropertyMap would re-file it in Apple's namespace
-    // under a mangled name. Never a property, whatever its case.
-    if (strncmp(key, "----:", 5) == 0) return true;
-    // Write-time directives ride `_`-prefixed pseudo-keys (_mp4ChapterStyle,
-    // _stripId3, _mp4ItemNames, ...); never properties. Narrow to the
-    // `_`+lowercase convention those keys use, so a legitimate user property
-    // like an all-uppercase "_FOO" still round-trips (taglib-984r review).
-    if (key[0] == '_' && key[1] >= 'a' && key[1] <= 'z') return true;
-    int left = 0;
-    int right = static_cast<int>(std::size(SKIP_KEYS)) - 1;
-    while (left <= right) {
-        const int mid = std::midpoint(left, right);
-        const int cmp = strcmp(key, SKIP_KEYS[static_cast<size_t>(mid)]);
-        if (cmp == 0) return true;
-        if (cmp < 0) right = mid - 1;
-        else left = mid + 1;
-    }
-    return false;
-}
-
+/*! The documented bare-property form: `{key: value | [values]}`. */
 static const char* map_camel_to_prop(const char* key) {
     for (size_t i = 0; i < FIELD_MAP_SIZE; i++) {
         if (strcmp(key, FIELD_MAP[i].camel) == 0) return FIELD_MAP[i].prop;
@@ -121,221 +85,106 @@ static const char* map_camel_to_prop(const char* key) {
     return nullptr;
 }
 
-static const uint32_t MAX_STRING_VALUE_LEN = 1024 * 1024;  // 1 MB
-
-/*! Read a msgpack string array into \a list, capped by the value limit. */
-static tl_error_code read_string_list(mpack_reader_t& reader,
-                                      TagLib::StringList& list) {
-    const uint32_t arr_count = mpack_expect_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-
-    for (uint32_t j = 0; j < arr_count; j++) {
-        const uint32_t slen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-        if (!taglib_wasm::msgpack_has_remaining(&reader, slen)) {
-            taglib_wasm::msgpack_flag_malformed(&reader);
-            return TL_ERROR_PARSE_FAILED;
-        }
-
-        if (slen < 4096) {
-            std::array<char, 4096> sbuf{};
-            mpack_read_bytes(&reader, sbuf.data(), slen);
-            mpack_done_str(&reader);
-            sbuf[slen] = '\0';
-            list.append(TagLib::String(std::string(sbuf.data(), slen),
-                                       TagLib::String::UTF8));
-        } else if (slen <= MAX_STRING_VALUE_LEN) {
-            auto* heap = static_cast<char*>(malloc(slen + 1));
-            if (!heap) return TL_ERROR_MEMORY_ALLOCATION;
-            mpack_read_bytes(&reader, heap, slen);
-            mpack_done_str(&reader);
-            heap[slen] = '\0';
-            list.append(TagLib::String(std::string(heap, slen),
-                                       TagLib::String::UTF8));
-            free(heap);
-        } else {
-            return TL_ERROR_PARSE_FAILED;
-        }
-        if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+static bool is_channel_key(const char* key) {
+    static constexpr const char* kKeys[] = {
+        "pictures", "ratings", "lyrics", "chapters", "id3v2Frames",
+        "synchronizedLyrics", "eventTimingCodes", "bextData", "ixml",
+        "id3Tags",
+    };
+    for (const char* candidate : kKeys) {
+        if (strcmp(key, candidate) == 0) return true;
     }
-
-    mpack_done_array(&reader);
-    return (mpack_reader_error(&reader) == mpack_ok)
-               ? TL_SUCCESS
-               : TL_ERROR_PARSE_FAILED;
+    return key[0] == '_';
 }
 
-/*! Read a msgpack string scalar into \a value. */
-static tl_error_code read_string_scalar(mpack_reader_t& reader,
-                                        TagLib::String& value,
-                                        bool& has_value) {
-    const uint32_t vlen = mpack_expect_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (!taglib_wasm::msgpack_has_remaining(&reader, vlen)) {
-        taglib_wasm::msgpack_flag_malformed(&reader);
-        return TL_ERROR_PARSE_FAILED;
-    }
-
-    if (vlen < 4096) {
-        std::array<char, 4096> vbuf{};
-        mpack_read_bytes(&reader, vbuf.data(), vlen);
-        mpack_done_str(&reader);
-        vbuf[vlen] = '\0';
-        if (vlen > 0) {
-            value = TagLib::String(std::string(vbuf.data(), vlen),
-                                   TagLib::String::UTF8);
-            has_value = true;
-        }
-    } else if (vlen <= MAX_STRING_VALUE_LEN) {
-        auto* heap = static_cast<char*>(malloc(vlen + 1));
-        if (!heap) return TL_ERROR_MEMORY_ALLOCATION;
-        mpack_read_bytes(&reader, heap, vlen);
-        mpack_done_str(&reader);
-        heap[vlen] = '\0';
-        value = TagLib::String(std::string(heap, vlen), TagLib::String::UTF8);
-        has_value = true;
-        free(heap);
-    } else {
-        return TL_ERROR_PARSE_FAILED;
-    }
-
-    return (mpack_reader_error(&reader) == mpack_ok)
-               ? TL_SUCCESS
-               : TL_ERROR_PARSE_FAILED;
-}
-
-/*! Read a string/number/bool scalar; \a has_value false means "do not write". */
-static tl_error_code read_scalar_value(mpack_reader_t& reader, mpack_tag_t tag,
-                                       TagLib::String& value, bool& has_value) {
-    has_value = false;
-    if (tag.type == mpack_type_str) {
-        return read_string_scalar(reader, value, has_value);
-    }
-    if (tag.type == mpack_type_uint) {
-        const uint64_t num = mpack_expect_u64(&reader);
-        if (num > 0 && num <= INT32_MAX) {
-            value = TagLib::String::number(static_cast<int>(num));
-            has_value = true;
-        }
-    } else if (tag.type == mpack_type_int) {
-        const int64_t num = mpack_expect_i64(&reader);
-        if (num != 0 && num >= INT32_MIN && num <= INT32_MAX) {
-            value = TagLib::String::number(static_cast<int>(num));
-            has_value = true;
-        }
-    } else if (tag.type == mpack_type_bool) {
-        value = TagLib::String(mpack_expect_bool(&reader) ? "1" : "0");
-        has_value = true;
-    }
-    return (mpack_reader_error(&reader) == mpack_ok)
-               ? TL_SUCCESS
-               : TL_ERROR_PARSE_FAILED;
-}
-
-/*! Decode one top-level `{key: value}` entry into the PropertyMap. */
-static tl_error_code decode_property_entry(mpack_reader_t& reader,
-                                           TagLib::PropertyMap& propMap) {
-    const uint32_t klen = mpack_expect_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-
-    std::array<char, 256> key{};
-    if (klen >= key.size()) return TL_ERROR_PARSE_FAILED;
-    mpack_read_bytes(&reader, key.data(), klen);
-    mpack_done_str(&reader);
-    key[klen] = '\0';
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-
-    if (should_skip(key.data())) {
-        taglib_wasm::discard_value(&reader);
-        return TL_SUCCESS;
-    }
-
-    const mpack_tag_t tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-
-    if (tag.type == mpack_type_array) {
-        TagLib::StringList list;
-        if (const tl_error_code rc = read_string_list(reader, list);
-            rc != TL_SUCCESS) {
-            return rc;
-        }
-        // An EMPTY list is the delta protocol's explicit clear (taglib-6ubi.22)
-        // and is stored: the C++ side applies only the fields it is handed, so
-        // a written field with no values must reach it to remove the atom.
-        const char* mapped = map_camel_to_prop(key.data());
-        if (mapped) {
-            propMap[mapped] = list;
-        } else {
-            // Any non-skipped key reaches the PropertyMap verbatim.
-            // Channel/pseudo keys are filtered by should_skip, so
-            // raw lowercase wire names (ASF attributes like
-            // "replaygain_track_gain", Xiph fields) survive the
-            // round-trip — the old uppercase gate dropped them,
-            // which made a no-op save DELETE the attribute
-            // (taglib-984r review).
-            propMap[key.data()] = list;
-        }
-        return TL_SUCCESS;
-    }
-
-    if (tag.type != mpack_type_str && tag.type != mpack_type_uint &&
-        tag.type != mpack_type_int && tag.type != mpack_type_bool) {
-        taglib_wasm::discard_value(&reader);
-        return TL_SUCCESS;
-    }
-
-    TagLib::String value;
-    bool has_value = false;
-    if (const tl_error_code rc =
-            read_scalar_value(reader, tag, value, has_value);
-        rc != TL_SUCCESS) {
-        return rc;
-    }
-    if (!has_value) return TL_SUCCESS;
-
-    if (const char* mapped = map_camel_to_prop(key.data()); mapped) {
-        propMap[mapped] = TagLib::StringList(value);
-    } else {
-        // Same verbatim rule as the array branch: should_skip filters
-        // channel/pseudo keys, everything else is a real wire name.
-        propMap[key.data()] = TagLib::StringList(value);
-    }
-    return TL_SUCCESS;
-}
-
-static tl_error_code decode_msgpack_to_propmap(
-    const uint8_t* data, size_t len, TagLib::PropertyMap& propMap)
-{
+/*!
+ * Decode the bare property form. A direct C-API caller (the WASI host tests,
+ * the legacy `writeTags` shape) sends `{title: "x"}`, not a computed diff;
+ * those keys are a write to the format's primary owner.
+ */
+static tl_error_code read_bare_properties(const uint8_t* data, size_t len,
+                                          TagLib::PropertyMap& props) {
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-
     const uint32_t count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
         return TL_ERROR_PARSE_FAILED;
     }
-
     for (uint32_t i = 0; i < count; i++) {
-        if (const tl_error_code rc = decode_property_entry(reader, propMap);
-            rc != TL_SUCCESS) {
-            mpack_reader_destroy(&reader);
-            return rc;
-        }
+        const uint32_t klen = mpack_expect_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (klen >= 256) {
+            mpack_skip_bytes(&reader, klen);
+            mpack_done_str(&reader);
+            taglib_wasm::discard_value(&reader);
+            continue;
+        }
+        std::array<char, 256> key{};
+        mpack_read_bytes(&reader, key.data(), klen);
+        mpack_done_str(&reader);
+        key[klen] = '\0';
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (is_channel_key(key.data())) {
+            taglib_wasm::discard_value(&reader);
+            continue;
+        }
+        const char* wire = map_camel_to_prop(key.data());
+        const TagLib::String propKey(wire ? wire : key.data(),
+                                     TagLib::String::UTF8);
+        const mpack_tag_t tag = mpack_peek_tag(&reader);
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (tag.type == mpack_type_array) {
+            const uint32_t values = mpack_expect_array(&reader);
+            TagLib::StringList list;
+            for (uint32_t j = 0; j < values; j++) {
+                const uint32_t vlen = mpack_expect_str(&reader);
+                if (mpack_reader_error(&reader) != mpack_ok) break;
+                if (vlen > MAX_STRING_VALUE_LEN) {
+                    mpack_skip_bytes(&reader, vlen);
+                    mpack_done_str(&reader);
+                    continue;
+                }
+                std::string value(vlen, '\0');
+                if (vlen > 0) mpack_read_bytes(&reader, value.data(), vlen);
+                mpack_done_str(&reader);
+                list.append(TagLib::String(value, TagLib::String::UTF8));
+            }
+            mpack_done_array(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) break;
+            props.replace(propKey, list);
+        } else if (tag.type == mpack_type_str) {
+            const uint32_t vlen = mpack_expect_str(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) break;
+            if (vlen > MAX_STRING_VALUE_LEN) {
+                mpack_skip_bytes(&reader, vlen);
+                mpack_done_str(&reader);
+                continue;
+            }
+            std::string value(vlen, '\0');
+            if (vlen > 0) mpack_read_bytes(&reader, value.data(), vlen);
+            mpack_done_str(&reader);
+            props.replace(propKey,
+                          TagLib::StringList(
+                              TagLib::String(value, TagLib::String::UTF8)));
+        } else {
+            taglib_wasm::discard_value(&reader);
+        }
     }
-
     mpack_done_map(&reader);
-    mpack_error_t error = mpack_reader_destroy(&reader);
+    const mpack_error_t error = mpack_reader_destroy(&reader);
     return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
 }
 
 /*!
- * The write-intent delta (`_delta`, write-intent Task 8): the ordered list of
- * property values the caller wrote, `[]` meaning an explicit clear. Only these
- * entries are applied — the read snapshot never is.
+ * The computed structure diff (`_owners`): for each physical owner, exactly
+ * the keys whose values changed between the loaded snapshot and the edited
+ * one. One discriminated shape — `{owner, entries: [{key, values}]}` — and an
+ * empty `values` list is the only removal spelling. Anything else is rejected:
+ * a malformed diff must never mutate (or silently succeed with an empty plan).
  */
-static tl_error_code read_delta_string(mpack_reader_t& reader,
-                                       TagLib::String& value) {
+static tl_error_code read_owner_delta_string(mpack_reader_t& reader,
+                                             TagLib::String& value) {
     const uint32_t len = mpack_expect_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     if (len > MAX_STRING_VALUE_LEN) return TL_ERROR_PARSE_FAILED;
@@ -351,17 +200,17 @@ static tl_error_code read_delta_string(mpack_reader_t& reader,
     return TL_SUCCESS;
 }
 
-/** The `values` array of one delta entry. */
-static tl_error_code read_delta_values(mpack_reader_t& reader,
+/** The `values` array of one entry: a bare string list, never an object. */
+static tl_error_code read_owner_values(mpack_reader_t& reader,
                                        TagLib::StringList& values) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
     const uint32_t count = mpack_expect_array(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    for (uint32_t j = 0; j < count; j++) {
+    for (uint32_t i = 0; i < count; i++) {
         TagLib::String value;
-        if (const tl_error_code rc = read_delta_string(reader, value);
+        if (const tl_error_code rc = read_owner_delta_string(reader, value);
             rc != TL_SUCCESS) {
             return rc;
         }
@@ -373,127 +222,53 @@ static tl_error_code read_delta_values(mpack_reader_t& reader,
                : TL_ERROR_PARSE_FAILED;
 }
 
-/** One `{key, values, remove}` map of the `_delta` array. */
-static tl_error_code read_delta_entry(mpack_reader_t& reader,
-                                      taglib_wasm::Delta& delta) {
+/** One `{key, values}` entry; an unknown field rejects the whole save. */
+static tl_error_code read_owner_entry(mpack_reader_t& reader,
+                                      const std::string& owner,
+                                      std::vector<taglib_wasm::OwnerDelta>& out) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     if (tag.type != mpack_type_map) return TL_ERROR_INVALID_INPUT;
     const uint32_t fields = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-
-    taglib_wasm::KeyDelta entry;
-    entry.kind = taglib_wasm::TagKind::Other;
-    bool remove = false;
-    bool tagSet = false;
-    // A missing `values` field is NOT a removal: the wire requires it, and a
-    // malformed entry must fail the save instead of mutating (or silently
-    // succeeding with an empty plan).
+    taglib_wasm::OwnerDelta entry;
+    entry.owner = owner;
+    bool keySeen = false;
     bool valuesSeen = false;
-    TagLib::String family;
-    TagLib::String slot;
-    int seq = 0;
     for (uint32_t i = 0; i < fields; i++) {
-        const uint32_t name_len = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) {
-            return TL_ERROR_PARSE_FAILED;
-        }
-        std::array<char, 16> name{};
-        if (name_len >= name.size()) {
-            mpack_skip_bytes(&reader, name_len);
-            mpack_done_str(&reader);
-            taglib_wasm::discard_value(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) {
-                return TL_ERROR_PARSE_FAILED;
-            }
-            continue;
-        }
-        mpack_read_bytes(&reader, name.data(), name_len);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) {
-            return TL_ERROR_PARSE_FAILED;
-        }
-        name[name_len] = '\0';
-
-        if (strcmp(name.data(), "key") == 0) {
-            TagLib::String key;
-            if (const tl_error_code rc = read_delta_string(reader, key);
-                rc != TL_SUCCESS) {
+        TagLib::String name;
+        if (const tl_error_code rc = read_owner_delta_string(reader, name);
+            rc != TL_SUCCESS)
+            return rc;
+        const std::string field = name.to8Bit(true);
+        if (field == "key" && !keySeen) {
+            if (const tl_error_code rc = read_owner_delta_string(reader, entry.key);
+                rc != TL_SUCCESS)
                 return rc;
-            }
-            entry.key = key.upper();
-        } else if (strcmp(name.data(), "values") == 0) {
-            if (const tl_error_code rc = read_delta_values(reader, entry.values);
-                rc != TL_SUCCESS) {
+            entry.key = entry.key.upper();
+            keySeen = true;
+        } else if (field == "values" && !valuesSeen) {
+            if (const tl_error_code rc =
+                    read_owner_values(reader, entry.values);
+                rc != TL_SUCCESS)
                 return rc;
-            }
             valuesSeen = true;
-        } else if (strcmp(name.data(), "remove") == 0) {
-            remove = mpack_expect_bool(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) {
-                return TL_ERROR_PARSE_FAILED;
-            }
-        } else if (strcmp(name.data(), "family") == 0) {
-            if (const tl_error_code rc = read_delta_string(reader, family);
-                rc != TL_SUCCESS) {
-                return rc;
-            }
-        } else if (strcmp(name.data(), "slot") == 0) {
-            if (const tl_error_code rc = read_delta_string(reader, slot);
-                rc != TL_SUCCESS) {
-                return rc;
-            }
-        } else if (strcmp(name.data(), "seq") == 0) {
-            seq = mpack_expect_int(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) {
-                return TL_ERROR_PARSE_FAILED;
-            }
-        } else if (strcmp(name.data(), "tagSet") == 0) {
-            tagSet = mpack_expect_bool(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) {
-                return TL_ERROR_PARSE_FAILED;
-            }
         } else {
-            taglib_wasm::discard_value(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) {
-                return TL_ERROR_PARSE_FAILED;
-            }
+            return TL_ERROR_INVALID_INPUT;
         }
     }
     mpack_done_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (!valuesSeen) return TL_ERROR_INVALID_INPUT;
-    if (!family.isEmpty()) {
-        // Typed pair entry: {family, slot, values, remove, seq}. No key.
-        if (family != "track" && family != "disc")
-            return TL_ERROR_INVALID_INPUT;
-        taglib_wasm::PairIntent &intent =
-            family == "disc" ? delta.pair_intent.disc
-                             : delta.pair_intent.track;
-        taglib_wasm::PairSlot *target = nullptr;
-        if (slot == "raw") target = &intent.raw;
-        else if (slot == "number") target = &intent.number;
-        else if (slot == "total") target = &intent.total;
-        if (!target) return TL_ERROR_INVALID_INPUT;
-        target->kind = (remove || entry.values.isEmpty())
-                           ? taglib_wasm::PairSlotKind::Clear
-                           : taglib_wasm::PairSlotKind::Values;
-        target->values = entry.values;
-        target->seq = seq;
-        target->tagSet = tagSet;
-        if (seq > intent.next_seq) intent.next_seq = seq;
-        return TL_SUCCESS;
-    }
-    if (entry.key.isEmpty()) return TL_ERROR_INVALID_INPUT;
-    entry.remove = remove || entry.values.isEmpty();
-    entry.tagSet = tagSet;
-    delta.entries.push_back(std::move(entry));
+    if (!keySeen || !valuesSeen || entry.key.isEmpty())
+        return TL_ERROR_INVALID_INPUT;
+    out.push_back(std::move(entry));
     return TL_SUCCESS;
 }
 
-/*! Read the reserved `_delta` directive; absent means no property writes. */
-static tl_error_code read_write_delta(const uint8_t* data, size_t len,
-                                      taglib_wasm::Delta& delta) {
+/*! Read the reserved `_owners` diff; absent means no property writes. */
+static tl_error_code read_owner_deltas(
+    const uint8_t* data, size_t len,
+    std::vector<taglib_wasm::OwnerDelta>& out) {
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
     const uint32_t count = mpack_expect_map(&reader);
@@ -503,12 +278,12 @@ static tl_error_code read_write_delta(const uint8_t* data, size_t len,
     }
     for (uint32_t i = 0; i < count; i++) {
         TagLib::String key;
-        if (const tl_error_code rc = read_delta_string(reader, key);
+        if (const tl_error_code rc = read_owner_delta_string(reader, key);
             rc != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return rc;
         }
-        if (key != "_delta") {
+        if (key != "_owners") {
             taglib_wasm::discard_value(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) {
                 mpack_reader_destroy(&reader);
@@ -525,16 +300,73 @@ static tl_error_code read_write_delta(const uint8_t* data, size_t len,
             mpack_reader_destroy(&reader);
             return TL_ERROR_INVALID_INPUT;
         }
-        const uint32_t entries = mpack_expect_array(&reader);
+        const uint32_t owners = mpack_expect_array(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
-        for (uint32_t j = 0; j < entries; j++) {
-            if (const tl_error_code rc = read_delta_entry(reader, delta);
-                rc != TL_SUCCESS) {
+        for (uint32_t j = 0; j < owners; j++) {
+            const mpack_tag_t ownerTag = mpack_peek_tag(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
                 mpack_reader_destroy(&reader);
-                return rc;
+                return TL_ERROR_PARSE_FAILED;
+            }
+            if (ownerTag.type != mpack_type_map) {
+                mpack_reader_destroy(&reader);
+                return TL_ERROR_INVALID_INPUT;
+            }
+            const uint32_t fields = mpack_expect_map(&reader);
+            std::string owner;
+            const uint32_t* entriesPtr = nullptr;
+            uint32_t entryCount = 0;
+            bool entriesSeen = false;
+            for (uint32_t k = 0; k < fields; k++) {
+                TagLib::String name;
+                if (const tl_error_code rc =
+                        read_owner_delta_string(reader, name);
+                    rc != TL_SUCCESS) {
+                    mpack_reader_destroy(&reader);
+                    return rc;
+                }
+                if (name == "owner" && owner.empty()) {
+                    TagLib::String value;
+                    if (const tl_error_code rc =
+                            read_owner_delta_string(reader, value);
+                        rc != TL_SUCCESS) {
+                        mpack_reader_destroy(&reader);
+                        return rc;
+                    }
+                    owner = value.to8Bit(true);
+                } else if (name == "entries" && !entriesSeen) {
+                    const mpack_tag_t entriesTag = mpack_peek_tag(&reader);
+                    if (mpack_reader_error(&reader) != mpack_ok) {
+                        mpack_reader_destroy(&reader);
+                        return TL_ERROR_PARSE_FAILED;
+                    }
+                    if (entriesTag.type != mpack_type_array) {
+                        mpack_reader_destroy(&reader);
+                        return TL_ERROR_INVALID_INPUT;
+                    }
+                    entryCount = mpack_expect_array(&reader);
+                    for (uint32_t e = 0; e < entryCount; e++) {
+                        if (const tl_error_code rc =
+                                read_owner_entry(reader, owner, out);
+                            rc != TL_SUCCESS) {
+                            mpack_reader_destroy(&reader);
+                            return rc;
+                        }
+                    }
+                    mpack_done_array(&reader);
+                    entriesSeen = true;
+                } else {
+                    mpack_reader_destroy(&reader);
+                    return TL_ERROR_INVALID_INPUT;
+                }
+            }
+            mpack_done_map(&reader);
+            if (!entriesSeen || owner.empty()) {
+                mpack_reader_destroy(&reader);
+                return TL_ERROR_INVALID_INPUT;
             }
         }
         mpack_done_array(&reader);
@@ -1021,37 +853,14 @@ static tl_error_code delta_error_code(const taglib_wasm::DeltaError& error) {
  * no route recomputes them from the logical delta.
  */
 static tl_error_code apply_tag_channels(
-    TagLib::File* file, const TagLib::PropertyMap& propMap,
-    taglib_wasm::Delta& delta, const uint8_t* tags_msgpack,
-    size_t tags_msgpack_len, taglib_wasm::PhysicalEffects& effects) {
-    // Foreign-mean atom deletions queued by removeMP4Item: the PropertyMap
-    // cannot express them, so delete them here (taglib-65nm).
-    apply_mp4_item_removals(
-        file, read_mp4_item_removals(tags_msgpack, tags_msgpack_len));
-    // Exact-name raw item writes are explicit atom writes; they must not seed
-    // the written-property delta (a read snapshot there used to rewrite an
-    // untouched genre atom). A later property write to the same field wins.
-    taglib_wasm::apply_mp4_item_values(
-        file, read_mp4_item_values(tags_msgpack, tags_msgpack_len), nullptr);
-
-    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
-        // The map is the written-fields delta; `_mp4ItemNames` carries the
-        // exact casing of atoms the caller is creating (taglib-bnhl). Freeform
-        // atom deltas ride `_mp4AtomEdits`, which replays last.
-        taglib_wasm::apply_mp4_written_properties(
-            file, propMap,
-            read_mp4_item_names(tags_msgpack, tags_msgpack_len));
-        return TL_SUCCESS;
-    }
-
-    if (!propMap.isEmpty()) return TL_ERROR_INVALID_INPUT;
-
+    TagLib::File* file, std::vector<taglib_wasm::OwnerDelta> owners,
+    const TagLib::PropertyMap& bareProps, taglib_wasm::Delta& delta,
+    const uint8_t* tags_msgpack, size_t tags_msgpack_len,
+    taglib_wasm::PhysicalEffects& effects) {
     // Pending raw ID3v2 edits are this save's final word for their frame IDs,
-    // so the shared grouped-frame preflight must not validate a TIPL/TMCL
-    // mutation against a frame the raw replay replaces, and the duplicate fill
-    // must not recreate one. Raw frames apply only to MPEG (the frame channel
-    // ignores every other format), and this must run even for a raw-only save
-    // with no typed entries or pair intent.
+    // so the grouped-frame preflight must not validate a TIPL/TMCL mutation
+    // against a frame the raw replay replaces, and the duplicate fill must
+    // not recreate one.
     if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr) {
         if (const tl_error_code rc = read_id3v2_frame_ids_from_msgpack(
                 tags_msgpack, tags_msgpack_len, &delta.raw_frame_ids);
@@ -1059,17 +868,32 @@ static tl_error_code apply_tag_channels(
             return rc;
         }
     }
-
-    taglib_wasm::PhysicalPlan plan;
-    if (const tl_error_code rc =
-            delta_error_code(
-                taglib_wasm::build_physical_plan(file, delta, plan));
-        rc != TL_SUCCESS) {
-        return rc;
+    // The bare property form writes to the format's primary owner (TagLib's
+    // File::setProperties surface); a computed `_owners` diff takes precedence.
+    if (!bareProps.isEmpty()) {
+        const std::vector<taglib_wasm::OwnerInfo> infos =
+            taglib_wasm::owner_infos(file);
+        if (!infos.empty()) {
+            std::vector<taglib_wasm::OwnerDelta> explicitOwners = owners;
+            const std::string primary = infos.front().name;
+            for (const auto& [key, values] : bareProps) {
+                bool already = false;
+                for (const auto& owner : owners) {
+                    if (owner.owner == primary && owner.key == key.upper())
+                        already = true;
+                }
+                if (!already)
+                    explicitOwners.push_back(
+                        {primary, key.upper(), values});
+            }
+            effects = taglib_wasm::apply_owner_deltas(
+                file, explicitOwners,
+                read_mp4_item_names(tags_msgpack, tags_msgpack_len));
+            return delta_error_code(effects.error);
+        }
     }
-    // Execute even an empty plan: the raw-frame suppression is part of the
-    // effect record a raw-only save needs.
-    effects = taglib_wasm::execute_physical_plan(file, plan);
+    effects = taglib_wasm::apply_owner_deltas(
+        file, owners, read_mp4_item_names(tags_msgpack, tags_msgpack_len));
     return delta_error_code(effects.error);
 }
 
@@ -1140,13 +964,17 @@ private:
 static tl_error_code write_to_path(const char* path,
                                    const uint8_t* tags_msgpack, size_t tags_msgpack_len) {
     try {
-        TagLib::PropertyMap propMap;
-        if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
-            rc != TL_SUCCESS) return rc;
-        // The write-intent delta is decoded (and structurally rejected) before
+        // The structure diff is decoded (and structurally rejected) before
         // any mutation, like the atom-edit log below.
         taglib_wasm::Delta delta;
-        if (tl_error_code rc = read_write_delta(tags_msgpack, tags_msgpack_len, delta);
+        std::vector<taglib_wasm::OwnerDelta> owners;
+        if (tl_error_code rc =
+                read_owner_deltas(tags_msgpack, tags_msgpack_len, owners);
+            rc != TL_SUCCESS) return rc;
+        TagLib::PropertyMap bareProps;
+        if (tl_error_code rc =
+                read_bare_properties(tags_msgpack, tags_msgpack_len,
+                                     bareProps);
             rc != TL_SUCCESS) return rc;
         // The MP4 atom-edit log is read (and structurally rejected) before any
         // mutation; it replays last, after every property/structured channel.
@@ -1197,7 +1025,7 @@ static tl_error_code write_to_path(const char* path,
                 flac_state = taglib_wasm::record_flac_no_xiph(flac, delta);
 
             if (const tl_error_code rc =
-                    apply_tag_channels(ref.file(), propMap, delta,
+                    apply_tag_channels(ref.file(), owners, bareProps, delta,
                                        tags_msgpack, tags_msgpack_len,
                                        effects);
                 rc != TL_SUCCESS) {
@@ -1257,11 +1085,15 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
                                      const uint8_t* tags_msgpack, size_t tags_msgpack_len,
                                      uint8_t** out_buf, size_t* out_size) {
     try {
-        TagLib::PropertyMap propMap;
-        if (tl_error_code rc = decode_msgpack_to_propmap(tags_msgpack, tags_msgpack_len, propMap);
-            rc != TL_SUCCESS) return rc;
         taglib_wasm::Delta delta;
-        if (tl_error_code rc = read_write_delta(tags_msgpack, tags_msgpack_len, delta);
+        std::vector<taglib_wasm::OwnerDelta> owners;
+        if (tl_error_code rc =
+                read_owner_deltas(tags_msgpack, tags_msgpack_len, owners);
+            rc != TL_SUCCESS) return rc;
+        TagLib::PropertyMap bareProps;
+        if (tl_error_code rc =
+                read_bare_properties(tags_msgpack, tags_msgpack_len,
+                                     bareProps);
             rc != TL_SUCCESS) return rc;
         std::vector<taglib_wasm::MP4AtomEdit> atom_edits;
         if (tl_error_code rc = read_mp4_atom_edits(tags_msgpack,
@@ -1310,7 +1142,7 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
 
         taglib_wasm::PhysicalEffects effects;
         if (const tl_error_code rc =
-                apply_tag_channels(f, propMap, delta, tags_msgpack,
+                apply_tag_channels(f, owners, bareProps, delta, tags_msgpack,
                                    tags_msgpack_len, effects);
             rc != TL_SUCCESS) {
             return rc;

@@ -166,12 +166,9 @@ export function writeTagsWasi(
 ): void {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(virtualPath);
-  // MP4 keeps its written-properties delta (the atom model); every other
-  // format takes the `_delta` control key (write-intent Task 8).
-  const isMp4 = /\.(m4a|mp4)$/i.test(virtualPath);
-  const tagBytes = encodeTagData(
-    isMp4 ? tags : ({ _delta: writeDeltaOf(tags) } as unknown as ExtendedTag),
-  );
+  // The documented bare-property form: `{title: "x", ...}` is a write to the
+  // format's primary owner (the snapshot model's direct-C-API shape).
+  const tagBytes = encodeTagData(tags);
   const tagBuf = arena.allocBuffer(tagBytes);
   const outSizePtr = arena.allocUint32();
 
