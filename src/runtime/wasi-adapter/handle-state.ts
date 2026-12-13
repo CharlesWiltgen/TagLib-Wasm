@@ -45,8 +45,6 @@ export interface HandleState extends AtomEditState, WriteRecord {
   filePath: string | null;
   /** Fields the file holds under alias spellings, as read (taglib-ry0r). */
   aliases: Map<string, AliasRecord>;
-  /** The path whose native write completed in the last save attempt. */
-  lastCommittedPath: string | null;
   /** A post-commit reload failed: reads must not serve the pre-commit state. */
   projectionInvalid: boolean;
 }
@@ -59,7 +57,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
     filePath: null,
     tagData: null,
     aliases: new Map(),
-    lastCommittedPath: null,
     projectionInvalid: false,
   };
 }
@@ -92,11 +89,6 @@ function clearPendingWrites(state: HandleState): void {
   }
 }
 
-/** Drop every pending write record after an external commit (§B3.7-8). */
-export function settlePendingState(state: HandleState): void {
-  clearPendingWrites(state);
-}
-
 /**
  * Invalidate the read projection after the destination committed but the
  * committed bytes could not be reloaded. Subsequent reads must not report the
@@ -105,21 +97,6 @@ export function settlePendingState(state: HandleState): void {
  */
 export function invalidateReadProjection(state: HandleState): void {
   state.projectionInvalid = true;
-}
-
-/**
- * Adopt a committed save into a buffer-mode handle. Never rolls the commit
- * back — a failed refresh leaves the handle invalidated for reads and returns
- * false. A path-mode handle reloads its committed path instead.
- */
-export function adoptCommitted(state: HandleState, bytes: Uint8Array): boolean {
-  try {
-    loadBuffer(state, bytes);
-    return true;
-  } catch {
-    invalidateReadProjection(state);
-    return false;
-  }
 }
 
 function readSnapshot(state: HandleState): Uint8Array {
@@ -268,10 +245,6 @@ function channelKeys(state: HandleState): string[][] {
 export function save(state: HandleState, options?: SaveOptions): boolean {
   if (!state.tagData) return false;
 
-  // One attempt at a time: a path write that lands before a reload failure is
-  // recorded for the commit coordinator's recovery baseline.
-  state.lastCommittedPath = null;
-
   // Save options are one-shot write directives: ride a copy so they cannot
   // leak into the next save. No set fields means the historical save path.
   const directives = options ? id3SaveDirectives(options) : {};
@@ -294,10 +267,7 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
 
   if (state.filePath) {
     const ok = wasmIo.writeTagsToWasmPath(state.wasi, state.filePath, tagData);
-    if (ok) {
-      state.lastCommittedPath = state.filePath;
-      settleAfterSave(state);
-    }
+    if (ok) settleAfterSave(state);
     return ok;
   }
 

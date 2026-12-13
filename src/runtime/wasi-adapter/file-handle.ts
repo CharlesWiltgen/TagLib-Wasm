@@ -35,17 +35,14 @@ import {
   withMp4PairChanges,
 } from "../../taglib/mp4-pair-intent.ts";
 import {
-  adoptCommitted,
   createHandleState,
   destroy,
   getBuffer,
   type HandleState,
-  invalidateReadProjection,
   isValid,
   loadBuffer,
   loadPath,
   save,
-  settlePendingState,
 } from "./handle-state.ts";
 import {
   recordBextData,
@@ -181,39 +178,6 @@ export class WasiFileHandle implements FileHandle {
     return this.state.filePath !== null;
   }
 
-  /** The path a native write completed on in the last save attempt. */
-  lastCommittedPath(): string | null {
-    this.checkNotDestroyed();
-    return this.state.lastCommittedPath;
-  }
-
-  /**
-   * Adopt a committed save: the captured edits are already dropped by the
-   * caller; refresh the read projection from the committed destination. A
-   * path-mode handle keeps its no-bytes model and reloads its stored path.
-   */
-  adoptCommitted(bytes: Uint8Array): boolean {
-    this.checkNotDestroyed();
-    if (this.state.filePath === null) {
-      return adoptCommitted(this.state, bytes);
-    }
-    try {
-      return this.reloadFromCommitted();
-    } catch {
-      invalidateReadProjection(this.state);
-      return false;
-    }
-  }
-
-  /** Reload from the committed WASI path after an external in-place commit. */
-  reloadFromCommitted(): boolean {
-    this.checkNotDestroyed();
-    const path = this.state.filePath;
-    if (path === null) return false;
-    loadPath(this.state, path);
-    return true;
-  }
-
   isValid(): boolean {
     this.checkNotDestroyed();
     return isValid(this.state);
@@ -222,12 +186,6 @@ export class WasiFileHandle implements FileHandle {
   save(options?: SaveOptions): boolean {
     this.checkNotDestroyed();
     return save(this.state, options);
-  }
-
-  /** Drop every pending write record after an external in-place commit. */
-  settlePendingState(): void {
-    this.checkNotDestroyed();
-    settlePendingState(this.state);
   }
 
   getBuffer(): Uint8Array {

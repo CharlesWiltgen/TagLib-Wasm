@@ -2,16 +2,22 @@
  * AudioFileImpl: save/state operations (taglib-saq6 split). The tag-surface
  * methods live in audio-file-surface.ts; both extend the same property base.
  *
- * Saving is delegated to ONE commit coordinator (save-commit.ts): both save
- * APIs share its committed baseline, render the captured pending-write record
- * independently, commit the destination, and settle only in place
- * (architecture change 2, taglib-kabx.2).
+ * `save()` commits on the editing handle. `saveToFile()` renders the captured
+ * write intent on a fresh handle when the destination is a different file, so
+ * a save-as never settles the editing handle; an in-place destination saves
+ * the handle and settles it.
  */
 
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
 import type { OpenOptions } from "../types.ts";
-import { errorMessage, FileOperationError } from "../errors.ts";
+import {
+  errorMessage,
+  FileOperationError,
+  InvalidFormatError,
+} from "../errors.ts";
 import { getNodeFsSync } from "../utils/node-fs.ts";
+import { readFileData } from "../utils/file.ts";
+import { writeFileData } from "../utils/write.ts";
 import { isDeno } from "../runtime/detector.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import type { SaveOptions } from "../types/save-options.ts";
@@ -22,7 +28,51 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { type CommittedSource, SaveCommitCoordinator } from "./save-commit.ts";
+import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
+import { replayWriteRecord, type WriteRecord } from "./write-record/index.ts";
+
+/** The committed source a save-as renders from. */
+type CommittedSource = string | Uint8Array | ArrayBuffer | File;
+
+/** A fresh handle for the backend, derived from the committed source. */
+function createRenderHandle(module: TagLibModule): WasmFileHandle {
+  const raw = module.createFileHandle();
+  return module.isWasi
+    ? (raw as unknown as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
+    : wrapEmbindHandle(raw as unknown as EmbindFileHandle);
+}
+
+/**
+ * Render the captured pending-write record on a fresh handle derived from
+ * `source`, then save there. The editing handle is never read or settled: a
+ * different-destination save-as leaves its staged writes intact.
+ */
+async function renderSaveBytes(
+  module: TagLibModule,
+  source: CommittedSource,
+  record: WriteRecord,
+  options: SaveOptions | undefined,
+  targetPath: string,
+): Promise<Uint8Array> {
+  const bytes = await readFileData(source);
+  const handle = createRenderHandle(module);
+  try {
+    if (!handle.loadFromBuffer(bytes)) {
+      throw new InvalidFormatError("Failed to load full audio file for saving");
+    }
+    replayWriteRecord(handle, record);
+    if (!handle.save(options)) {
+      throw new FileOperationError(
+        "save",
+        "Failed to save changes to full file",
+        targetPath,
+      );
+    }
+    return handle.getBuffer();
+  } finally {
+    handle.destroy();
+  }
+}
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -44,8 +94,6 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
-  /** THE committed baseline and THE commit transition for this handle. */
-  private readonly commit: SaveCommitCoordinator;
 
   constructor(
     module: TagLibModule,
@@ -63,12 +111,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       isPartiallyLoaded,
       partialLoadOptions,
     );
-    this.commit = new SaveCommitCoordinator(
-      module,
-      fileHandle,
-      originalSource,
-      sourcePath,
-    );
   }
 
   save(options?: SaveOptions): boolean {
@@ -82,7 +124,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // taglib-a6c: drop the path-mode cache — save() rewrites the file on
     // disk, so a pre-save snapshot would be served as stale post-save data
     this.pathModeBuffer = null;
-    return this.commit.save(options);
+    return this.handle.save(options);
   }
 
   getFileBuffer(): Uint8Array {
@@ -159,6 +201,88 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // in-place reload's failure (taglib-a6c, taglib-0sv).
     this.cachedAudioProperties = null;
     this.pathModeBuffer = null;
-    await this.commit.saveToFile(targetPath, options);
+
+    const inPlace = await this.#isSameSource(targetPath);
+
+    // A partial handle holds only header/footer windows: always render the
+    // full source on a fresh handle and write the destination. An in-place
+    // commit then settles this handle from the committed bytes.
+    if (this.isPartiallyLoaded) {
+      const bytes = await renderSaveBytes(
+        this.module,
+        this.originalSource ?? this.sourcePath ?? this.handle.getBuffer(),
+        this.handle.getWriteRecord(),
+        options,
+        targetPath,
+      );
+      await writeFileData(targetPath, bytes);
+      if (inPlace && !this.handle.loadFromBuffer(bytes)) {
+        throw new FileOperationError(
+          "save",
+          "The file was saved, but reloading the committed bytes failed: reopen the file to continue",
+          targetPath,
+        );
+      }
+      return;
+    }
+
+    if (!inPlace) {
+      const bytes = await renderSaveBytes(
+        this.module,
+        this.#sourceForRender(),
+        this.handle.getWriteRecord(),
+        options,
+        targetPath,
+      );
+      await writeFileData(targetPath, bytes);
+      return;
+    }
+
+    // In place: the handle commits and settles; path mode writes its stored
+    // path, every other handle yields the committed bytes to write back.
+    if (!this.save(options)) {
+      throw new FileOperationError(
+        "save",
+        "Failed to save changes to full file",
+        targetPath,
+      );
+    }
+    const buffer = this.handle.getBuffer();
+    if (buffer.length > 0) await writeFileData(targetPath, buffer);
+  }
+
+  /** The committed source a save-as renders from (never the staged view). */
+  #sourceForRender(): CommittedSource {
+    const held = this.handle.getBuffer();
+    if (held.length > 0) return held;
+    if (this.originalSource !== undefined) return this.originalSource;
+    if (this.sourcePath !== undefined) return this.sourcePath;
+    throw new FileOperationError(
+      "save",
+      "No source data available to save from",
+      this.sourcePath,
+    );
+  }
+
+  /**
+   * Whether the destination is the editing handle's own source file. Identity,
+   * not string equality: equivalent relative/absolute spellings, symlinks and
+   * hard links are in place.
+   */
+  async #isSameSource(targetPath: string): Promise<boolean> {
+    const source = this.sourcePath;
+    if (source === undefined) return false;
+    if (targetPath === source) return true;
+    const io = getPlatformIO();
+    if (io.identity === undefined) return false;
+    try {
+      const [target, current] = await Promise.all([
+        io.identity(targetPath),
+        io.identity(source),
+      ]);
+      return target === current;
+    } catch {
+      return false;
+    }
   }
 }

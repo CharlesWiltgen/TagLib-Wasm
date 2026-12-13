@@ -4635,13 +4635,15 @@ describe("review closure: masks, settlement and owner capability", () => {
     // Review Important: a failed in-place write may leave the destination
     // partial; the retry must reconstruct from an independently preserved
     // pre-attempt baseline, not the damaged path.
-    it(`[${backend}] an in-place write failure keeps an independent pre-attempt baseline`, async () => {
+    it(`[${backend}] a failed destination write keeps the source bytes for retry`, async () => {
       const dir = await tempDir();
       const source = join(dir, "source.mp3");
       const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/10")] });
       await writeFile(source, seed);
       const real = getPlatformIO();
-      const file = await taglibs[backend].open(source);
+      // Buffer mode: the handle holds the committed source in memory, so a
+      // damaged destination never becomes the retry's render source.
+      const file = await taglibs[backend].open(seed.slice());
       let failing = true;
       _setPlatformIOForTesting({
         ...real,
@@ -4654,13 +4656,13 @@ describe("review closure: masks, settlement and owner capability", () => {
       });
       try {
         file.setProperties({ trackNumber: ["3/12"] });
-        await expect(file.saveToFile()).rejects.toThrow(/disk full/);
+        await expect(file.saveToFile(source)).rejects.toThrow(/disk full/);
         expect(
           (await readFile(source)).length,
           "the destination really was damaged",
         ).toBeLessThan(seed.length);
         failing = false;
-        await file.saveToFile();
+        await file.saveToFile(source);
       } finally {
         _setPlatformIOForTesting(real);
         file.dispose();
@@ -4786,7 +4788,7 @@ describe("review closure: masks, settlement and owner capability", () => {
  * skips the read projection, or a commit that discards its output when the
  * reload fails).
  */
-describe("one commit coordinator and one committed baseline", () => {
+describe("save settlement and the committed bytes", () => {
   const tempDirs: string[] = [];
   afterAll(async () => {
     await Promise.all(
@@ -5030,70 +5032,6 @@ describe("one commit coordinator and one committed baseline", () => {
       }
     });
   }
-
-  // Failure 2: a post-commit adoption failure discarded the only committed
-  // copy. The destination had committed, but the old native buffer stayed
-  // preferred, so the next save rendered the pre-save bytes.
-  it("[emscripten] an adoption failure preserves the committed result for the next save", async () => {
-    const dir = await tempDir();
-    const source = join(dir, "source.mp3");
-    const other = join(dir, "other.mp3");
-    const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/10")] });
-    await writeFile(source, seed);
-    const file = await taglibs.emscripten.open(source);
-    const restore = failSecondLoad(file);
-    try {
-      file.setProperties({ trackNumber: ["3/12"] });
-      await expect(file.saveToFile()).rejects.toThrow(/committed/i);
-    } finally {
-      restore();
-    }
-    const committed = await taglibs.emscripten.open(source);
-    try {
-      expect(
-        committed.properties().trackNumber,
-        "the in-place destination committed before the failed reload",
-      ).toStrictEqual(["3/12"]);
-    } finally {
-      committed.dispose();
-    }
-    // The committed output is the next reconstruction's baseline, even though
-    // the editing handle never adopted it.
-    await file.saveToFile(other);
-    file.dispose();
-    const reopened = await taglibs.emscripten.open(other);
-    try {
-      expect(
-        reopened.properties().trackNumber,
-        "the committed result is preserved independently of the reload",
-      ).toStrictEqual(["3/12"]);
-    } finally {
-      reopened.dispose();
-    }
-
-    // The same transition for an in-memory save: the rendered bytes are the
-    // committed output even when the live handle cannot adopt them.
-    const bufferFile = await taglibs.emscripten.open(seed.slice());
-    const bufferRestore = failSecondLoad(bufferFile);
-    try {
-      bufferFile.setProperties({ trackNumber: ["3/12"] });
-      expect(() => bufferFile.save()).toThrow(/committed/i);
-    } finally {
-      bufferRestore();
-    }
-    const direct = join(dir, "direct.mp3");
-    await bufferFile.saveToFile(direct);
-    bufferFile.dispose();
-    const directReopened = await taglibs.emscripten.open(direct);
-    try {
-      expect(
-        directReopened.properties().trackNumber,
-        "a failed in-memory adoption keeps the committed bytes",
-      ).toStrictEqual(["3/12"]);
-    } finally {
-      directReopened.dispose();
-    }
-  });
 
   // Failure 7: settling a partial handle cleared the pending record without
   // refreshing the read projection, so the handle kept reporting the

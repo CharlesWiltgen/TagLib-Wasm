@@ -117,12 +117,6 @@ export interface EmscriptenModule {
 export interface FileHandle extends MP4AtomEditAccessors {
   loadFromBuffer(data: Uint8Array): boolean;
   loadFromPath?(path: string): boolean;
-  /**
-   * Reload the handle from the file an in-place save just committed, using
-   * the source path the handle was opened with (the WASI namespace spelling,
-   * not the host path). Returns false when the handle holds no path.
-   */
-  reloadFromCommitted?(): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
   getFormat(): string;
@@ -170,21 +164,8 @@ export interface FileHandle extends MP4AtomEditAccessors {
   getWriteRecord(): WriteRecord;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
-  /**
-   * Drop every pending write record after an EXTERNAL commit (a save-to-file
-   * reconstruction of this handle's own source). Never reloads the snapshot.
-   */
-  settlePendingState?(): void;
-  /**
-   * Adopt a committed save: refresh the read projection from the committed
-   * destination. Returns false when the reload failed; the handle then
-   * invalidates its stale reads instead of reporting the pre-commit state.
-   */
-  adoptCommitted?(bytes: Uint8Array): boolean;
   /** Whether this handle's committed storage is a file path (WASI path mode). */
   isPathMode?(): boolean;
-  /** The path whose native write completed in the last save attempt. */
-  lastCommittedPath?(): string | null;
   getPictures(): RawPicture[];
   setPictures(pictures: RawPicture[]): void;
   addPicture(picture: RawPicture): void;

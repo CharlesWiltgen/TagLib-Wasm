@@ -236,13 +236,8 @@ export interface EmbindDeltaOutcome {
   key: string;
 }
 
-/** @internal The wrapper's in-place commit, used by render targets. */
-export interface WrappedEmbindHandle extends WasmFileHandle {
-  /** Commit the collected state on this handle (no further copy). */
-  commitInPlace(options?: SaveOptions): boolean;
-  adoptCommitted(bytes: Uint8Array): boolean;
-  settlePendingState(): void;
-}
+/** @internal A wrapped Embind handle (the library-owned view). */
+export type WrappedEmbindHandle = WasmFileHandle;
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
@@ -690,10 +685,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       return structuredChannelTouched(record.structured, field);
     },
     save(options?: SaveOptions): boolean {
-      // This handle is a render target: the one commit coordinator already
-      // derived it from the committed baseline and replayed the record, so it
-      // commits exactly here. A native failure keeps the collected state for
-      // the caller's retry (plan §B3.4).
+      // The handle commits its own collected state. A native failure keeps
+      // the staged writes for the caller's retry.
       return commitInPlace(options);
     },
     loadFromBuffer(data: Uint8Array): boolean {
@@ -702,23 +695,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       const loaded = raw.loadFromBuffer(data);
       clearStagedState();
       if (loaded) invalidated = null;
-      return loaded;
-    },
-    settlePendingState(): void {
-      clearStagedState();
-      raw.clearPendingWriteState?.();
-    },
-    adoptCommitted(bytes: Uint8Array): boolean {
-      // Settlement already dropped the captured edits; this transition only
-      // refreshes the read projection. The commit is never rolled back: a
-      // failed reload invalidates the stale native reads instead.
-      const loaded = raw.loadFromBuffer(bytes);
-      clearStagedState();
-      if (loaded) invalidated = null;
-      else {
-        invalidated =
-          "The file was saved, but its committed bytes could not be reloaded: reopen the file to continue";
-      }
       return loaded;
     },
     getProperties(): Record<string, string[]> {
