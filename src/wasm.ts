@@ -175,6 +175,16 @@ export interface FileHandle extends MP4AtomEditAccessors {
    * reconstruction of this handle's own source). Never reloads the snapshot.
    */
   settlePendingState?(): void;
+  /**
+   * Adopt a committed save: refresh the read projection from the committed
+   * destination. Returns false when the reload failed; the handle then
+   * invalidates its stale reads instead of reporting the pre-commit state.
+   */
+  adoptCommitted?(bytes: Uint8Array): boolean;
+  /** Whether this handle's committed storage is a file path (WASI path mode). */
+  isPathMode?(): boolean;
+  /** The path whose native write completed in the last save attempt. */
+  lastCommittedPath?(): string | null;
   getPictures(): RawPicture[];
   setPictures(pictures: RawPicture[]): void;
   addPicture(picture: RawPicture): void;

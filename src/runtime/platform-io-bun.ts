@@ -68,8 +68,9 @@ export function createBunIO(): PlatformIO {
     },
     identity: async (path) => {
       const fs = await import("node:fs/promises");
-      // Device+inode: hard links and symlinks to one file share it.
-      const s = await fs.stat(path);
+      // Device+inode: hard links and symlinks to one file share it. Bigint
+      // stats keep 64-bit inode values exact (numeric Stats round them).
+      const s = await fs.stat(path, { bigint: true });
       return `${s.dev}:${s.ino}`;
     },
     async *readDir(path) {

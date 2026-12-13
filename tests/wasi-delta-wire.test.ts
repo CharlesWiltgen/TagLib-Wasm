@@ -292,6 +292,34 @@ describe("the pending delta lifecycle", () => {
     expect(mock.writes).toHaveLength(2);
     expect("_delta" in mock.writes[1]).toStrictEqual(false);
   });
+
+  // A path-mode save holds no bytes, so the path itself is the committed
+  // output. A reload failure must preserve it as the next save's baseline and
+  // invalidate the stale read projection instead of serving it.
+  it("a path-mode commit survives a failed reload as the committed path", () => {
+    const mock = mockWasi(snapshotOf({ title: "Read Title" }));
+    const adapter = new WasiToTagLibAdapter(mock.wasi);
+    const handle = adapter.createFileHandle();
+    expect(handle.loadFromPath?.("/Music/song.mp3")).toStrictEqual(true);
+    handle.setProperty("title", "Committed");
+
+    mock.failReadsAfterFirstWrite();
+    expect(() => handle.save()).toThrow();
+
+    expect(mock.writes).toHaveLength(1);
+    expect(
+      handle.lastCommittedPath?.(),
+      "the native write landed on the stored path",
+    ).toStrictEqual("/Music/song.mp3");
+    expect(
+      () => handle.getProperties(),
+      "the pre-commit snapshot is invalidated, not served",
+    ).toThrow(/reopen/);
+
+    expect(handle.save()).toStrictEqual(true);
+    expect(mock.writes).toHaveLength(2);
+    expect("_delta" in mock.writes[1]).toStrictEqual(false);
+  });
 });
 
 describe("numeric mirror clears on the wire", () => {

@@ -17,6 +17,7 @@ import type {
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
+import { FileOperationError } from "../../errors.ts";
 import { recordDiinIntent } from "../../utils/diin-intent.ts";
 import {
   applyPairOverlay,
@@ -34,10 +35,12 @@ import {
   withMp4PairChanges,
 } from "../../taglib/mp4-pair-intent.ts";
 import {
+  adoptCommitted,
   createHandleState,
   destroy,
   getBuffer,
   type HandleState,
+  invalidateReadProjection,
   isValid,
   loadBuffer,
   loadPath,
@@ -79,6 +82,21 @@ export class WasiFileHandle implements FileHandle {
   private checkNotDestroyed(): void {
     if (this.destroyed) {
       throw new WasiExecutionError("FileHandle has been destroyed");
+    }
+  }
+
+  /**
+   * A post-commit reload failure invalidates the read projection: tag reads
+   * must fail loudly instead of reporting the pre-commit state as current.
+   */
+  private checkProjection(): void {
+    this.checkNotDestroyed();
+    if (this.state.projectionInvalid) {
+      throw new FileOperationError(
+        "read",
+        "The file was saved, but its committed bytes could not be reloaded: reopen the file to continue",
+        this.state.filePath ?? undefined,
+      );
     }
   }
 
@@ -157,6 +175,36 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
+  /** Whether this handle's committed storage is its WASI-namespace path. */
+  isPathMode(): boolean {
+    this.checkNotDestroyed();
+    return this.state.filePath !== null;
+  }
+
+  /** The path a native write completed on in the last save attempt. */
+  lastCommittedPath(): string | null {
+    this.checkNotDestroyed();
+    return this.state.lastCommittedPath;
+  }
+
+  /**
+   * Adopt a committed save: the captured edits are already dropped by the
+   * caller; refresh the read projection from the committed destination. A
+   * path-mode handle keeps its no-bytes model and reloads its stored path.
+   */
+  adoptCommitted(bytes: Uint8Array): boolean {
+    this.checkNotDestroyed();
+    if (this.state.filePath === null) {
+      return adoptCommitted(this.state, bytes);
+    }
+    try {
+      return this.reloadFromCommitted();
+    } catch {
+      invalidateReadProjection(this.state);
+      return false;
+    }
+  }
+
   /** Reload from the committed WASI path after an external in-place commit. */
   reloadFromCommitted(): boolean {
     this.checkNotDestroyed();
@@ -183,12 +231,12 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getBuffer(): Uint8Array {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return getBuffer(this.state);
   }
 
   getTagData(): BasicTagData {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.getTagData(this.state);
   }
 
@@ -248,7 +296,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getProperties(): Record<string, string[]> {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.getProperties(this.state);
   }
 
@@ -283,7 +331,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getProperty(key: string): string {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.getProperty(this.state, key);
   }
 
@@ -323,7 +371,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getMP4Item(key: string): string {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.getMP4Item(this.state, key);
   }
 
@@ -333,7 +381,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   hasMP4Item(key: string): boolean {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.hasMP4Item(this.state, key);
   }
 
@@ -355,7 +403,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getMP4FreeformItems(): RawMP4FreeformItem[] {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.getFreeformItems(this.state);
   }
 
@@ -380,7 +428,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getPictures(): RawPicture[] {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.getPictures(this.state.tagData);
   }
 
@@ -403,7 +451,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getChapters(): RawChapter[] {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.getChapters(this.state.tagData);
   }
 
@@ -418,7 +466,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getSynchronizedLyrics(): RawSynchronizedLyrics[] {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.getSynchronizedLyrics(this.state.tagData);
   }
 
@@ -432,7 +480,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getEventTimingCodes(): RawEventTimingCodes | undefined {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.getEventTimingCodes(this.state.tagData);
   }
 
@@ -443,7 +491,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getBextData(): Uint8Array | undefined {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.getBextData(this.state.tagData);
   }
 
@@ -454,7 +502,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getIxml(): string | undefined {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.getIxml(this.state.tagData);
   }
 
@@ -465,7 +513,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   hasId3Tags(): { v1: boolean; v2: boolean } {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.hasId3Tags(this.state.tagData);
   }
 
@@ -482,7 +530,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getRatings(): { rating: number; email: string; counter: number }[] {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.getRatings(this.state);
   }
 
@@ -495,7 +543,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getLyrics(): RawLyrics[] {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return mp4.getLyrics(this.state);
   }
 
@@ -516,7 +564,7 @@ export class WasiFileHandle implements FileHandle {
   }
 
   getId3v2Frames(id: string): RawId3v2Frame[] {
-    this.checkNotDestroyed();
+    this.checkProjection();
     return fields.getId3v2Frames(this.state, id);
   }
 

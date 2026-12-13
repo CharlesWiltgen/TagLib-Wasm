@@ -34,6 +34,7 @@ import {
 } from "../src/simple/index.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { TEST_PICTURES } from "./test-utils.ts";
 import { isMetadataError, MetadataError } from "../src/errors.ts";
 import { mergeTagUpdates } from "../src/utils/tag-mapping-write.ts";
 
@@ -4525,4 +4526,367 @@ describe("review closure: masks, settlement and owner capability", () => {
       }
     });
   }
+});
+
+/**
+ * Architecture change 2 (taglib-kabx.2): one commit coordinator and one
+ * committed baseline. Every save selects the same baseline, renders the
+ * captured pending-write record independently, commits the destination, and
+ * only then settles the editing handle. These are the review-named failures:
+ * the seven scenarios below were chosen so each fails at 736e6eb for a distinct
+ * reason (a baseline that prefers preserved/stale bytes, a settlement that
+ * skips the read projection, or a commit that discards its output when the
+ * reload fails).
+ */
+describe("one commit coordinator and one committed baseline", () => {
+  const tempDirs: string[] = [];
+  afterAll(async () => {
+    await Promise.all(
+      tempDirs.map((dir) => rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  async function tempDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-commit-"));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  /** The ambiguous seed two owners cannot reconcile for a total-only write. */
+  async function ambiguousPairSeed(): Promise<Uint8Array> {
+    return mp3With({
+      id3v2: [textFrame("TRCK", "3/12"), textFrame("TRCK", "4/12")],
+    });
+  }
+
+  async function expectAmbiguousSave(run: () => Promise<void>): Promise<void> {
+    let error: unknown;
+    try {
+      await run();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(
+      isMetadataError(error),
+      `expected MetadataError, got ${String(error)}`,
+    ).toBe(true);
+    expect((error as MetadataError).details?.code).toStrictEqual(
+      "AMBIGUOUS_VALUE",
+    );
+  }
+
+  interface AdoptionSeam {
+    loadFromBuffer: (this: unknown, data: Uint8Array) => boolean;
+    destroy?: () => void;
+  }
+
+  /**
+   * Fail the second JS-side native buffer load in the next save: the first is
+   * the pre-attempt baseline render, the second is the post-commit adoption.
+   * The native prototype is shared by every Embind handle, so this reaches the
+   * editing handle's adoption without touching its JS wrapper.
+   */
+  function failSecondLoad(file: unknown): () => void {
+    const { module } = file as {
+      module: { createFileHandle(): AdoptionSeam };
+    };
+    const probe = module.createFileHandle();
+    const proto = Object.getPrototypeOf(probe) as AdoptionSeam;
+    const original = proto.loadFromBuffer;
+    let loads = 0;
+    proto.loadFromBuffer = function (this: unknown, data: Uint8Array): boolean {
+      loads += 1;
+      return loads === 1 ? original.call(this, data) : false;
+    };
+    return () => {
+      proto.loadFromBuffer = original;
+      probe.destroy?.();
+    };
+  }
+
+  // Failure 1: a failed in-place reconstruction used to preserve the
+  // pre-attempt bytes as the committed source. A later successful direct WASI
+  // save advanced the path, but the preserved bytes stayed preferred, so the
+  // next save-as resurrected the original (ambiguous) pair.
+  for (const backend of BACKENDS) {
+    // WASI path mode is the failing half; the Emscripten half is a BASELINE
+    // that asserts the backends agree on the committed pair.
+    it(`[${backend}] a failed in-place reconstruct then a direct save does not resurrect old bytes`, async () => {
+      const dir = await tempDir();
+      const source = join(dir, "source.mp3");
+      const other = join(dir, "other.mp3");
+      await writeFile(source, await ambiguousPairSeed());
+      const file = await taglibs[backend].open(source);
+      try {
+        file.setProperties({ totalTracks: ["15"] });
+        await expectAmbiguousSave(() => file.saveToFile());
+        expect(
+          new Uint8Array(await readFile(source)),
+          "a rejected preflight leaves the destination untouched",
+        ).toStrictEqual(await ambiguousPairSeed());
+        // The explicit numerator resolves the ambiguity and the direct save
+        // commits 5/15 to the handle's own storage.
+        file.setProperties({ trackNumber: ["5"] });
+        expect(file.save()).toStrictEqual(true);
+        await file.saveToFile(other);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(other);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          "the save-as renders from the committed source, not preserved bytes",
+        ).toStrictEqual(["5/15"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Failure 3: the same stale preserved bytes, observed on the in-place
+    // destination: a direct save committed 5/15 and the next in-place
+    // reconstruction wrote the pre-correction pair over it.
+    it(`[${backend}] preserved WASI bytes do not survive a successful direct save`, async () => {
+      const dir = await tempDir();
+      const source = join(dir, "source.mp3");
+      await writeFile(source, await ambiguousPairSeed());
+      const file = await taglibs[backend].open(source);
+      try {
+        file.setProperties({ totalTracks: ["15"] });
+        await expectAmbiguousSave(() => file.saveToFile());
+        file.setProperties({ trackNumber: ["5"] });
+        expect(file.save()).toStrictEqual(true);
+        await file.saveToFile();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(source);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          "the in-place baseline is the committed source, not preserved bytes",
+        ).toStrictEqual(["5/15"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Failure 4: a relative spelling of the source must be classified as
+    // in-place by device/inode, not string equality. The added picture is the
+    // discriminator: an unsettled save-as replays it onto the already
+    // committed destination and produces a duplicate.
+    it(`[${backend}] a relative spelling of the source counts as in-place`, async () => {
+      const dir = await tempDir();
+      const source = join(dir, "source.mp3");
+      const other = join(dir, "other.mp3");
+      await writeFile(
+        source,
+        await mp3With({ id3v2: [textFrame("TRCK", "3/10")] }),
+      );
+      const file = await taglibs[backend].open(resolve(source));
+      try {
+        file.addPicture(TEST_PICTURES.frontCover);
+        await file.saveToFile(relative(process.cwd(), source));
+        file.setProperty("artist", "After In-Place");
+        await file.saveToFile(other);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(other);
+      try {
+        expect(
+          reopened.getPictures().length,
+          "an in-place save settled the picture write (no replay duplicate)",
+        ).toStrictEqual(1);
+        expect(reopened.tag().artist).toStrictEqual("After In-Place");
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Failure 5: a hard link is the same inode, so it is in-place too.
+    it(`[${backend}] a hard link to the source counts as in-place`, async () => {
+      const dir = await tempDir();
+      const source = join(dir, "source.mp3");
+      const alias = join(dir, "alias.mp3");
+      const other = join(dir, "other.mp3");
+      await writeFile(
+        source,
+        await mp3With({ id3v2: [textFrame("TRCK", "3/10")] }),
+      );
+      await link(source, alias);
+      const file = await taglibs[backend].open(source);
+      try {
+        file.addPicture(TEST_PICTURES.frontCover);
+        await file.saveToFile(alias);
+        file.setProperty("artist", "After In-Place");
+        await file.saveToFile(other);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(other);
+      try {
+        expect(
+          reopened.getPictures().length,
+          "the hard-link save settled the picture write (no replay duplicate)",
+        ).toStrictEqual(1);
+        expect(reopened.tag().artist).toStrictEqual("After In-Place");
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // Failure 6: a different-destination save-as must never settle the
+    // editing handle. The picture stays staged and is replayed on the next
+    // save-as, which must layer on the ORIGINAL source baseline (3/10).
+    it(`[${backend}] a different-destination save-as leaves the handle unsettled`, async () => {
+      const dir = await tempDir();
+      const source = join(dir, "source.mp3");
+      const first = join(dir, "first.mp3");
+      const second = join(dir, "second.mp3");
+      const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/10")] });
+      await writeFile(source, seed);
+      const file = await taglibs[backend].open(source);
+      try {
+        file.addPicture(TEST_PICTURES.frontCover);
+        file.setProperties({ trackNumber: ["3/12"] });
+        await file.saveToFile(first);
+        expect(
+          new Uint8Array(await readFile(source)),
+          "a different-destination save-as never writes the source",
+        ).toStrictEqual(seed);
+        // The raw 3/12 stays staged; the typed numerator replaces it and
+        // inherits the ORIGINAL denominator 10.
+        file.tag().setTrack(5);
+        await file.saveToFile(second);
+      } finally {
+        file.dispose();
+      }
+      for (const [path, expectedTrack] of [
+        [first, ["3/12"]],
+        [second, ["5/10"]],
+      ] as const) {
+        const reopened = await taglibs[backend].open(path);
+        try {
+          expect(
+            reopened.properties().trackNumber,
+            `the editing baseline is not the save-as destination (${path})`,
+          ).toStrictEqual(expectedTrack);
+          expect(
+            reopened.getPictures().length,
+            "the staged picture survives the save-as (no settlement)",
+          ).toStrictEqual(1);
+        } finally {
+          reopened.dispose();
+        }
+      }
+    });
+  }
+
+  // Failure 2: a post-commit adoption failure discarded the only committed
+  // copy. The destination had committed, but the old native buffer stayed
+  // preferred, so the next save rendered the pre-save bytes.
+  it("[emscripten] an adoption failure preserves the committed result for the next save", async () => {
+    const dir = await tempDir();
+    const source = join(dir, "source.mp3");
+    const other = join(dir, "other.mp3");
+    const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/10")] });
+    await writeFile(source, seed);
+    const file = await taglibs.emscripten.open(source);
+    const restore = failSecondLoad(file);
+    try {
+      file.setProperties({ trackNumber: ["3/12"] });
+      await expect(file.saveToFile()).rejects.toThrow(/committed/i);
+    } finally {
+      restore();
+    }
+    const committed = await taglibs.emscripten.open(source);
+    try {
+      expect(
+        committed.properties().trackNumber,
+        "the in-place destination committed before the failed reload",
+      ).toStrictEqual(["3/12"]);
+    } finally {
+      committed.dispose();
+    }
+    // The committed output is the next reconstruction's baseline, even though
+    // the editing handle never adopted it.
+    await file.saveToFile(other);
+    file.dispose();
+    const reopened = await taglibs.emscripten.open(other);
+    try {
+      expect(
+        reopened.properties().trackNumber,
+        "the committed result is preserved independently of the reload",
+      ).toStrictEqual(["3/12"]);
+    } finally {
+      reopened.dispose();
+    }
+
+    // The same transition for an in-memory save: the rendered bytes are the
+    // committed output even when the live handle cannot adopt them.
+    const bufferFile = await taglibs.emscripten.open(seed.slice());
+    const bufferRestore = failSecondLoad(bufferFile);
+    try {
+      bufferFile.setProperties({ trackNumber: ["3/12"] });
+      expect(() => bufferFile.save()).toThrow(/committed/i);
+    } finally {
+      bufferRestore();
+    }
+    const direct = join(dir, "direct.mp3");
+    await bufferFile.saveToFile(direct);
+    bufferFile.dispose();
+    const directReopened = await taglibs.emscripten.open(direct);
+    try {
+      expect(
+        directReopened.properties().trackNumber,
+        "a failed in-memory adoption keeps the committed bytes",
+      ).toStrictEqual(["3/12"]);
+    } finally {
+      directReopened.dispose();
+    }
+  });
+
+  // Failure 7: settling a partial handle cleared the pending record without
+  // refreshing the read projection, so the handle kept reporting the
+  // pre-save denominator.
+  it("[emscripten] a partial in-place save refreshes the read projection", async () => {
+    const dir = await tempDir();
+    const source = join(dir, "partial.mp3");
+    await writeFile(
+      source,
+      await mp3With({ id3v2: [textFrame("TRCK", "3/12")] }),
+    );
+    const file = await taglibs.emscripten.open(source, {
+      partial: true,
+      maxHeaderSize: 8 * 1024,
+      maxFooterSize: 8 * 1024,
+    });
+    try {
+      expect(
+        () => file.getFileBuffer(),
+        "the loader took the partial branch",
+      ).toThrow(/partially loaded/);
+      file.setProperties({ totalTracks: ["15"] });
+      await file.saveToFile();
+      expect(
+        file.properties().trackNumber,
+        "the committed generation is the settled read projection",
+      ).toStrictEqual(["3/15"]);
+      // The refreshed projection is what the next edit inherits.
+      file.setProperties({ totalTracks: ["18"] });
+      await file.saveToFile();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglibs.emscripten.open(source);
+    try {
+      expect(
+        reopened.properties().trackNumber,
+        "the second in-place save layers on the committed numerator",
+      ).toStrictEqual(["3/18"]);
+    } finally {
+      reopened.dispose();
+    }
+  });
 });

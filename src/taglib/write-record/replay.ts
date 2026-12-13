@@ -12,6 +12,7 @@
  */
 
 import type { FileHandle } from "../../wasm.ts";
+import type { MP4AtomEditWire } from "../../types/mp4-atom-edits.ts";
 import { toTagLibKey } from "../../constants/properties.ts";
 import { deferredDiinWrites } from "../../utils/diin-intent.ts";
 import { pairIntentWire } from "../../utils/pair-intent.ts";
@@ -150,11 +151,18 @@ function replayAtomEdits(target: FileHandle, record: WriteRecord): void {
   // LAST: the exact-atom log overrides every property/structured effect, in
   // the order the live calls left it (ADR-010 decision 10).
   if (record.atomEdits.size === 0) return;
-  target.setMp4AtomEdits?.(
-    [...record.atomEdits.values()].map((edit) => [
+  const wire = [...record.atomEdits.values()].map((edit) => {
+    const values: unknown = edit.values;
+    return [
       edit.key,
       edit.type,
-      edit.values.map((value) => new Uint8Array(value)),
-    ]),
-  );
+      // A test-only handle may carry a deliberately malformed entry to prove
+      // the native reader rejects it; this replay must not become the
+      // validator for it.
+      Array.isArray(values)
+        ? values.map((value: Uint8Array) => new Uint8Array(value))
+        : values,
+    ];
+  });
+  target.setMp4AtomEdits?.(wire as unknown as MP4AtomEditWire[]);
 }

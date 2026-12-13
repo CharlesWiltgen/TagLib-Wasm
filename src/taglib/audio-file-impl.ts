@@ -1,6 +1,11 @@
 /**
  * AudioFileImpl: save/state operations (taglib-saq6 split). The tag-surface
  * methods live in audio-file-surface.ts; both extend the same property base.
+ *
+ * Saving is delegated to ONE commit coordinator (save-commit.ts): both save
+ * APIs share its committed baseline, render the captured pending-write record
+ * independently, commit the destination, and settle only in place
+ * (architecture change 2, taglib-kabx.2).
  */
 
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
@@ -17,7 +22,7 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { saveViaFreshHandle } from "./save-reconstruct.ts";
+import { type CommittedSource, SaveCommitCoordinator } from "./save-commit.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -39,19 +44,14 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
-  /**
-   * The file the editing handle's pending state is layered on: the original
-   * source until a destination write commits, then that committed source. A
-   * partial handle rebuilds from it; a full buffer handle rebuilds from its
-   * live buffer, which in-memory saves advance.
-   */
-  private committedSource: string | Uint8Array | ArrayBuffer | File | undefined;
+  /** THE committed baseline and THE commit transition for this handle. */
+  private readonly commit: SaveCommitCoordinator;
 
   constructor(
     module: TagLibModule,
     fileHandle: WasmFileHandle,
     sourcePath?: string,
-    originalSource?: string | Uint8Array | ArrayBuffer | File,
+    originalSource?: CommittedSource,
     isPartiallyLoaded: boolean = false,
     partialLoadOptions?: OpenOptions,
   ) {
@@ -63,7 +63,12 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       isPartiallyLoaded,
       partialLoadOptions,
     );
-    this.committedSource = originalSource;
+    this.commit = new SaveCommitCoordinator(
+      module,
+      fileHandle,
+      originalSource,
+      sourcePath,
+    );
   }
 
   save(options?: SaveOptions): boolean {
@@ -73,12 +78,11 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         "Cannot save partially loaded file directly. Use saveToFile() instead",
       );
     }
-
     this.cachedAudioProperties = null;
     // taglib-a6c: drop the path-mode cache — save() rewrites the file on
     // disk, so a pre-save snapshot would be served as stale post-save data
     this.pathModeBuffer = null;
-    return this.handle.save(options);
+    return this.commit.save(options);
   }
 
   getFileBuffer(): Uint8Array {
@@ -143,51 +147,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  /**
-   * Whether the destination resolves to the editing handle's source file.
-   * Identity, not string equality: equivalent relative/absolute spellings and
-   * symlinks settle in place (plan §B3.7-8).
-   */
-  private async isSameSource(targetPath: string): Promise<boolean> {
-    if (this.sourcePath === undefined) return false;
-    if (targetPath === this.sourcePath) return true;
-    const io = getPlatformIO();
-    if (io.identity === undefined) return false;
-    try {
-      const [target, source] = await Promise.all([
-        io.identity(targetPath),
-        io.identity(this.sourcePath),
-      ]);
-      return target === source;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * The committed source a reconstruction layers this handle's pending state
-   * on. NEVER the older original once a destination write committed, and for
-   * an in-memory handle the live buffer (which in-memory saves advance), not
-   * an older path.
-   */
-  private reconstructionSource(): string | Uint8Array | ArrayBuffer | File {
-    if (this.isPartiallyLoaded) {
-      const source = this.committedSource ?? this.originalSource;
-      if (source !== undefined) return source;
-    }
-    const buffer = this.handle.getBuffer();
-    if (buffer.length > 0) return buffer;
-    // A preserved pre-attempt baseline (an in-place I/O failure), the WASI
-    // path-mode source, or a committed destination. A path that may have been
-    // partially overwritten is never preferred over preserved bytes.
-    if (this.committedSource !== undefined) return this.committedSource;
-    if (this.sourcePath !== undefined) return this.sourcePath;
-    throw new FileOperationError(
-      "save",
-      "No source data available to reconstruct the destination from",
-    );
-  }
-
   async saveToFile(path?: string, options?: SaveOptions): Promise<void> {
     const targetPath = path ?? this.sourcePath;
     if (!targetPath) {
@@ -196,87 +155,10 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         "No file path available. Provide a path or open the file from a path",
       );
     }
-
-    // Always write a reconstructed copy: a different-destination save-as must
-    // not settle (or otherwise mutate) the editing handle, and an in-place
-    // save settles only AFTER the destination write commits (plan §B3.7-8).
-    const inPlace = await this.isSameSource(targetPath);
-    const source = this.reconstructionSource();
-    // An in-place write may fail after the destination was truncated. The
-    // exact pre-attempt bytes are the independently recoverable baseline a
-    // damaged path is not (§B3.7, review Critical C4).
-    let baseline: Uint8Array | undefined;
-    let saved: Uint8Array;
-    try {
-      saved = await saveViaFreshHandle(
-        this.module,
-        this.handle,
-        source,
-        targetPath,
-        options,
-        inPlace ? (bytes) => (baseline = bytes) : undefined,
-      );
-    } catch (error) {
-      if (baseline !== undefined) this.committedSource = baseline;
-      throw error;
-    }
+    // The pre-save snapshot must not survive any save path, including the
+    // in-place reload's failure (taglib-a6c, taglib-0sv).
     this.cachedAudioProperties = null;
-    // taglib-a6c: a pre-save snapshot must not survive any save path.
     this.pathModeBuffer = null;
-
-    if (!inPlace) return;
-
-    if (this.isPartiallyLoaded) {
-      // A partial handle stays partial but its pending channels settle, and
-      // its next rebuild starts from the source just committed.
-      this.handle.settlePendingState?.();
-      this.committedSource = typeof source === "string" ? source : saved;
-      return;
-    }
-    if (
-      this.module.isWasi &&
-      this.sourcePath !== undefined &&
-      this.handle.getBuffer().length === 0
-    ) {
-      // WASI path mode: stay path mode and reload the WASI-spelled path the
-      // handle was opened with (the host spelling is a different namespace).
-      // The commit already happened, so a reload failure reports without
-      // replaying the settled edits.
-      this.committedSource = this.sourcePath;
-      this.reloadCommittedSource(targetPath);
-      return;
-    }
-    // Adopting the saved bytes clears every pending record and advances the
-    // working baseline past an older path (never reload it).
-    this.committedSource = saved;
-    if (!this.handle.loadFromBuffer(saved)) {
-      throw new FileOperationError(
-        "save",
-        "The file was saved, but reloading the committed bytes failed: the committed edits are not replayed. Reopen the file to continue",
-        targetPath,
-      );
-    }
-  }
-
-  /** Reload the handle from the file an in-place save just committed. */
-  private reloadCommittedSource(targetPath: string): void {
-    let ok = false;
-    try {
-      ok = this.handle.reloadFromCommitted?.() ?? false;
-    } catch (error) {
-      throw new FileOperationError(
-        "save",
-        `The file was saved, but reloading it failed: ${errorMessage(error)}. The committed edits are not replayed; reopen the file to continue`,
-        targetPath,
-        { cause: error },
-      );
-    }
-    if (!ok) {
-      throw new FileOperationError(
-        "save",
-        "The file was saved, but the handle could not reload it: the committed edits are not replayed. Reopen the file to continue",
-        targetPath,
-      );
-    }
+    await this.commit.saveToFile(targetPath, options);
   }
 }

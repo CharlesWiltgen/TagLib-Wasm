@@ -84,8 +84,10 @@ export function createNodeIO(): PlatformIO {
     identity: async (path) => {
       const fs = await getFs();
       // Device+inode: hard links and symlinks to one file share it, while
-      // `realpath` only equates the spellings of one directory entry.
-      const s = await fs.stat(path);
+      // `realpath` only equates the spellings of one directory entry. Bigint
+      // stats keep 64-bit inode values exact; the default Stats rounds them
+      // through a double, so distinct files could compare equal.
+      const s = await fs.stat(path, { bigint: true });
       return `${s.dev}:${s.ino}`;
     },
     async *readDir(path) {

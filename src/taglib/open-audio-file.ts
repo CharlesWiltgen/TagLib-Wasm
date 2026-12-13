@@ -121,11 +121,7 @@ export async function openFromBuffer(
   const rawHandle = createFileHandle();
   const fileHandle: WasmFileHandle = module.isWasi
     ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
-    : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle, {
-        // The public save commits on a working copy derived from the
-        // pre-attempt baseline (plan §B3.4).
-        createRaw: () => createFileHandle() as unknown as EmbindFileHandle,
-      });
+    : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
   try {
     const success = fileHandle.loadFromBuffer(uint8Array);
     if (!success) {

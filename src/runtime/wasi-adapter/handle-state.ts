@@ -45,6 +45,10 @@ export interface HandleState extends AtomEditState, WriteRecord {
   filePath: string | null;
   /** Fields the file holds under alias spellings, as read (taglib-ry0r). */
   aliases: Map<string, AliasRecord>;
+  /** The path whose native write completed in the last save attempt. */
+  lastCommittedPath: string | null;
+  /** A post-commit reload failed: reads must not serve the pre-commit state. */
+  projectionInvalid: boolean;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -55,6 +59,8 @@ export function createHandleState(wasi: WasiModule): HandleState {
     filePath: null,
     tagData: null,
     aliases: new Map(),
+    lastCommittedPath: null,
+    projectionInvalid: false,
   };
 }
 
@@ -91,6 +97,31 @@ export function settlePendingState(state: HandleState): void {
   clearPendingWrites(state);
 }
 
+/**
+ * Invalidate the read projection after the destination committed but the
+ * committed bytes could not be reloaded. Subsequent reads must not report the
+ * pre-commit tag state as if it were current; the committed storage (the
+ * buffer or the path) is kept so a later save still has a destination.
+ */
+export function invalidateReadProjection(state: HandleState): void {
+  state.projectionInvalid = true;
+}
+
+/**
+ * Adopt a committed save into a buffer-mode handle. Never rolls the commit
+ * back — a failed refresh leaves the handle invalidated for reads and returns
+ * false. A path-mode handle reloads its committed path instead.
+ */
+export function adoptCommitted(state: HandleState, bytes: Uint8Array): boolean {
+  try {
+    loadBuffer(state, bytes);
+    return true;
+  } catch {
+    invalidateReadProjection(state);
+    return false;
+  }
+}
+
 function readSnapshot(state: HandleState): Uint8Array {
   return state.filePath !== null
     ? wasmIo.readTagsFromWasmPath(state.wasi, state.filePath)
@@ -111,12 +142,20 @@ function readSnapshot(state: HandleState): Uint8Array {
  */
 function settleAfterSave(state: HandleState): void {
   clearPendingWrites(state);
-  loadSnapshot(state, readSnapshot(state));
+  try {
+    loadSnapshot(state, readSnapshot(state));
+    state.projectionInvalid = false;
+  } catch (error) {
+    // The native write committed; only the read projection failed.
+    invalidateReadProjection(state);
+    throw error;
+  }
 }
 
 /** Read + decode + normalize a buffer source into the snapshot. */
 export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   state.fileData = buffer;
+  state.projectionInvalid = false;
   // Settle BEFORE decoding: this is the external-commit adoption path, and a
   // read/decode failure after the destination write must never leave the
   // committed edits replayable (§B3.7, review Critical C-d).
@@ -127,6 +166,7 @@ export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
 /** Read + decode + normalize a path source into the snapshot. */
 export function loadPath(state: HandleState, path: string): void {
   state.filePath = path;
+  state.projectionInvalid = false;
   clearPendingWrites(state);
   loadSnapshot(state, wasmIo.readTagsFromWasmPath(state.wasi, path));
 }
@@ -228,6 +268,10 @@ function channelKeys(state: HandleState): string[][] {
 export function save(state: HandleState, options?: SaveOptions): boolean {
   if (!state.tagData) return false;
 
+  // One attempt at a time: a path write that lands before a reload failure is
+  // recorded for the commit coordinator's recovery baseline.
+  state.lastCommittedPath = null;
+
   // Save options are one-shot write directives: ride a copy so they cannot
   // leak into the next save. No set fields means the historical save path.
   const directives = options ? id3SaveDirectives(options) : {};
@@ -250,7 +294,10 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
 
   if (state.filePath) {
     const ok = wasmIo.writeTagsToWasmPath(state.wasi, state.filePath, tagData);
-    if (ok) settleAfterSave(state);
+    if (ok) {
+      state.lastCommittedPath = state.filePath;
+      settleAfterSave(state);
+    }
     return ok;
   }
 

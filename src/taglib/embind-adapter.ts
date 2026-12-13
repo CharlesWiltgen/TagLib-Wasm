@@ -92,10 +92,36 @@ import {
   recordPictureWrite,
   recordRatings,
   recordSynchronizedLyrics,
-  replayWriteRecord,
   structuredChannelTouched,
   type WriteRecord,
 } from "./write-record/index.ts";
+
+/**
+ * Reads that answer from the native tag object. After a post-commit reload
+ * failure that object still describes the pre-commit file, so these must not
+ * report it as current (the committed output is preserved separately).
+ */
+const STALE_READ_METHODS: Readonly<Record<string, true>> = {
+  getProperties: true,
+  getProperty: true,
+  getTagData: true,
+  getTag: true,
+  getMP4Item: true,
+  hasMP4Item: true,
+  getMP4FreeformItems: true,
+  getMP4AtomPropertyMap: true,
+  getBuffer: true,
+  getPictures: true,
+  getChapters: true,
+  getSynchronizedLyrics: true,
+  getEventTimingCodes: true,
+  getBextData: true,
+  getIxml: true,
+  hasId3Tags: true,
+  getRatings: true,
+  getLyrics: true,
+  getId3v2Frames: true,
+};
 
 /** An atom edit C++ could not represent as a string item; never silent. */
 function assertAtomEdit(edited: boolean, key: string): void {
@@ -207,30 +233,16 @@ export interface EmbindDeltaOutcome {
   key: string;
 }
 
-/** @internal Options of {@link wrapEmbindHandle}. */
-export interface EmbindWrapOptions {
-  /**
-   * A factory for a fresh native handle. When present, `save()` commits the
-   * collected delta on a working copy derived from the pre-attempt baseline
-   * and adopts the result only after it commits (plan §B3.4). Omitted for the
-   * reconstruction targets, which are themselves working copies and commit in
-   * place.
-   */
-  readonly createRaw?: () => EmbindFileHandle;
-}
-
-/** @internal The wrapper's in-place commit, used by its own working copy. */
+/** @internal The wrapper's in-place commit, used by render targets. */
 export interface WrappedEmbindHandle extends WasmFileHandle {
   /** Commit the collected state on this handle (no further copy). */
   commitInPlace(options?: SaveOptions): boolean;
+  adoptCommitted(bytes: Uint8Array): boolean;
+  settlePendingState(): void;
 }
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
-export function wrapEmbindHandle(
-  raw: EmbindFileHandle,
-  options: EmbindWrapOptions = {},
-): WrappedEmbindHandle {
-  const createRaw = options.createRaw;
+export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
   // The shared pending-write record: every setter captures the caller's
   // arguments here (structured channels, raw directives, properties, pair
   // state and atom ownership). A save reconstruction replays it verbatim; it
@@ -239,6 +251,9 @@ export function wrapEmbindHandle(
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
+  // A post-commit reload failure: the native tag object still describes the
+  // pre-commit file, so reads must fail rather than report it as current.
+  let invalidated: string | null = null;
   const encoder = new TextEncoder();
 
   /**
@@ -672,50 +687,36 @@ export function wrapEmbindHandle(
       return structuredChannelTouched(record.structured, field);
     },
     save(options?: SaveOptions): boolean {
-      // Never apply a delta to the editing handle's live file (§B3.4): derive
-      // a working copy from the pre-attempt bytes, replay the pending state on
-      // it, and adopt its output only after it commits. A native failure
-      // discards the working copy, so the handle, its bytes and its staged
-      // reads stay exactly as they were.
-      if (createRaw === undefined) return commitInPlace(options);
-      const baseline = raw.getBuffer();
-      if (baseline.length === 0) return commitInPlace(options);
-      const working = wrapEmbindHandle(createRaw());
-      try {
-        if (!working.loadFromBuffer(baseline)) {
-          throw new FileOperationError(
-            "save",
-            "Failed to load the pre-attempt file bytes for saving",
-          );
-        }
-        replayWriteRecord(working, record);
-        if (!working.commitInPlace(options)) return false;
-        const saved = working.getBuffer().slice();
-        // A post-commit adoption failure reports without replaying: the
-        // pending records settle first (review Critical C-d).
-        const adopted = raw.loadFromBuffer(saved);
-        clearStagedState();
-        if (!adopted) {
-          throw new FileOperationError(
-            "save",
-            "The file was saved, but reloading the committed bytes failed: the committed edits are not replayed. Reopen the file to continue",
-          );
-        }
-        return true;
-      } finally {
-        working.destroy();
-      }
+      // This handle is a render target: the one commit coordinator already
+      // derived it from the committed baseline and replayed the record, so it
+      // commits exactly here. A native failure keeps the collected state for
+      // the caller's retry (plan §B3.4).
+      return commitInPlace(options);
     },
     loadFromBuffer(data: Uint8Array): boolean {
       // Adopting committed bytes is a settlement: the native load resets its
       // pending records, and the staged ones must not outlive them.
       const loaded = raw.loadFromBuffer(data);
       clearStagedState();
+      if (loaded) invalidated = null;
       return loaded;
     },
     settlePendingState(): void {
       clearStagedState();
       raw.clearPendingWriteState?.();
+    },
+    adoptCommitted(bytes: Uint8Array): boolean {
+      // Settlement already dropped the captured edits; this transition only
+      // refreshes the read projection. The commit is never rolled back: a
+      // failed reload invalidates the stale native reads instead.
+      const loaded = raw.loadFromBuffer(bytes);
+      clearStagedState();
+      if (loaded) invalidated = null;
+      else {
+        invalidated =
+          "The file was saved, but its committed bytes could not be reloaded: reopen the file to continue";
+      }
+      return loaded;
     },
     getProperties(): Record<string, string[]> {
       return readProperties();
@@ -1125,6 +1126,16 @@ export function wrapEmbindHandle(
   // raw Embind handle becomes a library-owned WasmFileHandle (taglib-0te).
   const wrapped = new Proxy(raw as unknown as FileHandle, {
     get(target, prop, receiver) {
+      if (
+        invalidated !== null &&
+        typeof prop === "string" &&
+        Object.hasOwn(STALE_READ_METHODS, prop)
+      ) {
+        const message = invalidated;
+        return () => {
+          throw new FileOperationError("read", message);
+        };
+      }
       const resolved: unknown =
         prop in overrides
           ? overrides[prop as string]

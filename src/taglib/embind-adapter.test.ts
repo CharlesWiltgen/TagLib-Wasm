@@ -1,12 +1,13 @@
 /**
- * The Embind save model (plan §B3.4): a collected delta is committed on a
- * fresh working handle derived from the pre-attempt baseline, never on the
- * editing handle's live file. A native failure leaves the live handle, its
- * bytes and its staged reads intact; a post-commit adoption failure reports
- * without leaving the committed edits replayable.
+ * The Embind commit boundary (architecture change 2, taglib-kabx.2): a wrapped
+ * handle is a RENDER TARGET. The one commit coordinator derives it from the
+ * committed baseline, replays the captured record, and calls `save()` exactly
+ * once; adoption into the editing handle happens afterwards, outside this
+ * wrapper. A post-commit adoption failure must leave the committed edits
+ * settled and must invalidate the stale native reads.
  *
- * These are unit tests over the wrapper boundary: the fakes record which handle
- * received the delta, so the apply target itself is the observable.
+ * These are unit tests over the wrapper boundary: the fakes record which
+ * handle received the delta, so the apply target itself is the observable.
  */
 
 import { describe, expect, it } from "vite-plus/test";
@@ -112,97 +113,85 @@ function fakeRaw(options: FakeOptions = {}): FakeRaw {
   return fake;
 }
 
-function setup(options?: { liveLoadResult?: boolean }) {
-  const live = fakeRaw({ loadResult: options?.liveLoadResult });
-  const workings: FakeRaw[] = [];
-  const handle = wrapEmbindHandle(live, {
-    createRaw: () => {
-      const working = fakeRaw();
-      workings.push(working);
-      return working;
-    },
-  });
-  return { live, workings, handle };
-}
-
-describe("the Embind save applies to a working baseline", () => {
-  it("commits the collected delta on a fresh handle, never the live one", () => {
-    const { live, workings, handle } = setup();
+describe("the Embind render target commits the collected state", () => {
+  it("applies the captured delta to THIS handle on save", () => {
+    const live = fakeRaw();
+    const handle = wrapEmbindHandle(live);
     handle.setProperty("title", "Changed");
-
     expect(
       live.setDeltaCalls,
       "the write is collected, not applied eagerly",
     ).toHaveLength(0);
-    expect(handle.save()).toStrictEqual(true);
 
-    expect(
-      live.setDeltaCalls,
-      "the live file never receives the delta",
-    ).toHaveLength(0);
-    expect(workings).toHaveLength(1);
-    expect(workings[0]?.setDeltaCalls).toStrictEqual([
+    expect(handle.save()).toStrictEqual(true);
+    expect(live.setDeltaCalls).toStrictEqual([
       { delta: { TITLE: ["Changed"] } },
     ]);
-    expect(live.loadCalls, "the committed bytes are adopted").toHaveLength(1);
-    expect([...live.buffer]).toStrictEqual([0x49, 0x44, 0x33, 1, 2, 3, 4]);
+    expect(live.saveCalls.count).toStrictEqual(1);
   });
 
-  it("a native failure leaves the handle, its bytes and its staged reads intact", () => {
-    const live = fakeRaw();
-    const workings: FakeRaw[] = [];
-    let failNext = true;
-    const handle = wrapEmbindHandle(live, {
-      createRaw: () => {
-        const working = fakeRaw({ saveResult: !failNext });
-        workings.push(working);
-        return working;
-      },
-    });
+  it("a native failure keeps the collected state for the retry", () => {
+    const live = fakeRaw({ saveResult: false });
+    const handle = wrapEmbindHandle(live);
     handle.setProperty("title", "Changed");
-    failNext = true;
 
     expect(handle.save()).toStrictEqual(false);
-    expect(live.setDeltaCalls).toHaveLength(0);
-    expect(live.saveCalls.count).toStrictEqual(0);
-    expect(live.loadCalls, "a failed commit adopts nothing").toHaveLength(0);
+    expect(live.saveCalls.count).toStrictEqual(1);
     expect(
       handle.getProperty("title"),
-      "the accepted operation is retained for a corrected retry",
+      "the accepted write stays staged for a corrected retry",
     ).toStrictEqual("Changed");
-
-    failNext = false;
-    expect(handle.save()).toStrictEqual(true);
-    expect(live.loadCalls).toHaveLength(1);
   });
+});
 
-  it("a post-commit adoption failure reports and settles the staged state", () => {
-    const adoption: FakeOptions = { loadResult: false };
-    const live = fakeRaw(adoption);
-    const workings: FakeRaw[] = [];
-    const handle = wrapEmbindHandle(live, {
-      createRaw: () => {
-        const working = fakeRaw();
-        workings.push(working);
-        return working;
-      },
-    });
+describe("committed adoption and invalidation", () => {
+  it("adopting committed bytes settles the record; a later save sends no delta", () => {
+    const live = fakeRaw();
+    const handle = wrapEmbindHandle(live);
     handle.setProperty("title", "Committed");
+    const saved = new Uint8Array([0x49, 0x44, 0x33, 9]);
 
-    expect(() => handle.save()).toThrow(/reload|committed/i);
-    expect(
-      workings[0]?.saveCalls.count,
-      "the destination committed",
-    ).toStrictEqual(1);
+    expect(handle.adoptCommitted(saved)).toStrictEqual(true);
+    expect(live.loadCalls).toStrictEqual([saved]);
+    expect([...live.buffer]).toStrictEqual([...saved]);
     expect(
       handle.getProperty("title"),
-      "the staged record settled after the commit",
+      "the adopted projection replaces the staged read",
     ).toStrictEqual("Original");
 
-    // A retry sends no delta: the committed edit is not replayed.
-    adoption.loadResult = true;
-    live.buffer = new Uint8Array([0x49, 0x44, 0x33, 9]);
     expect(handle.save()).toStrictEqual(true);
-    expect(workings[1]?.setDeltaCalls).toStrictEqual([]);
+    expect(
+      live.setDeltaCalls,
+      "the committed edit is not replayed",
+    ).toStrictEqual([]);
+  });
+
+  it("a failed adoption invalidates the stale native reads", () => {
+    const live = fakeRaw({ loadResult: false });
+    const handle = wrapEmbindHandle(live);
+    handle.setProperty("title", "Committed");
+
+    expect(handle.adoptCommitted(new Uint8Array([1, 2, 3]))).toStrictEqual(
+      false,
+    );
+    expect(
+      () => handle.getProperties(),
+      "the pre-commit native tag must not be served as current",
+    ).toThrow(/reopen/);
+    expect(
+      handle.save(),
+      "settlement still dropped the captured commits",
+    ).toStrictEqual(true);
+    expect(live.setDeltaCalls).toStrictEqual([]);
+  });
+
+  it("settlement drops exactly the captured record", () => {
+    const live = fakeRaw();
+    const handle = wrapEmbindHandle(live);
+    handle.setProperty("title", "Committed");
+
+    handle.settlePendingState();
+    expect(handle.save()).toStrictEqual(true);
+    expect(live.setDeltaCalls).toStrictEqual([]);
   });
 });

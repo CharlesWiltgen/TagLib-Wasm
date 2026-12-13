@@ -53,9 +53,14 @@ export function createDenoIO(): PlatformIO {
       return { size: s.size };
     },
     identity: async (path) => {
-      // Device+inode: hard links and symlinks to one file share it.
+      // Device+inode: hard links and symlinks to one file share it. Deno's
+      // `ino` is nullable, so fall back to the canonical spelling when the
+      // platform cannot supply one.
       const s = await D.stat(path);
-      return `${s.dev}:${s.ino}`;
+      if (s.ino !== null && s.ino !== undefined) {
+        return `${s.dev}:${s.ino}`;
+      }
+      return `path:${await D.realPath(path)}`;
     },
     async *readDir(path) {
       for await (const entry of D.readDir(path)) {
