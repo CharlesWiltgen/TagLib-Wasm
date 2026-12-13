@@ -237,22 +237,33 @@ themselves.
 
 ### Smart Save Behavior
 
-A partial handle holds only the windows, so it cannot save in place or hand back
-its bytes. `saveToFile()` rebuilds the complete file from its source; `save()`
-and `getFileBuffer()` throw `FileOperationError` until the handle is reopened
-with `{ partial: false }`.
+A partial handle is an editable head, an opaque gap and an editable tail. It
+saves **in place**: the file's metadata regions are rendered, the bytes in
+between are copied unchanged, and the result replaces the source through a
+verified temporary sibling. `save()` and `getFileBuffer()` still throw
+`FileOperationError`.
+
+A different destination is refused: reproducing the file elsewhere would need
+the audio bytes the handle deliberately never loaded. Open with
+`{ partial: false }` to save a copy.
 
 ```typescript
-// Node.js/Bun/Deno: a path open is seek-based, so edits save normally
-using file = await taglib.open("/music/large.flac");
+// In place: the middle of the file is preserved byte for byte
+using file = await taglib.open("/music/large.mp3", { partial: true });
 file.tag().setTitle("New Title");
-await file.saveToFile("/music/large-edited.flac");
+await file.saveToFile(); // same source only
 
-// Browser File: partial by default; reopen in full to edit and export
-using editable = await taglib.open(fileInput, { partial: false });
+// A copy needs the bytes in memory
+using editable = await taglib.open("/music/large.mp3", { partial: false });
 editable.tag().setTitle("New Title");
-const updated = editable.getFileBuffer();
+await editable.saveToFile("/music/large-edited.mp3");
 ```
+
+A full (non-partial) save-as always saves the same live object. On a WASI path
+open the untouched source is detached into private bytes first, so the source
+is never saved as a side effect. After any successful save the handle reports
+the representation it just wrote; an intentionally lossy export (for example
+`{ id3v2Version: 3 }`) therefore reads back normalized.
 
 ### Best Practices
 
@@ -260,24 +271,30 @@ const updated = editable.getFileBuffer();
    default; there is nothing to switch on.
 2. **Budget the window, not the file**: with the defaults the memory cost is
    about 1.1MB for any file size.
-3. **Reopen in full to edit**: `save()` and `getFileBuffer()` throw on a
-   partial handle, so use `{ partial: false }` when you need the bytes.
+3. **Reopen in full for a copy**: a partial handle saves in place, but
+   `save()` and `getFileBuffer()` throw and a different destination is
+   refused, so use `{ partial: false }` when you need the bytes.
 
 Files no larger than the windows load in full and never become partial.
 
 ### Limitations
 
-1. **No in-place save**: a partial handle must go through `saveToFile()` or a
-   full reopen.
+1. **In-place saves only**: a partial handle publishes over its own source; a
+   copy needs a full reopen. A source with extra hard links is refused rather
+   than split by the atomic replacement.
 2. **Not for streaming**: requires random access to the file.
-3. **Format dependent**: a format whose metadata sits outside the windows falls
-   back to a full read.
+3. **Format dependent**: partial saves are proven for MPEG audio (MP3/ADTS AAC)
+   and native FLAC. A format whose metadata sits outside the windows — or whose
+   writer can reach through the gap, such as MP4 or Ogg — falls back to a full
+   read.
 
 ### Error Handling
 
 Opening never throws because partial loading is unsupported — a file that does
-not fit the windows is read in full. The failures are on the handle: `save()`
-and `getFileBuffer()` throw `FileOperationError` for a partially loaded file.
+not fit the windows, or whose format cannot be saved partially, is read in full.
+The failures are on the handle: `save()` and `getFileBuffer()` throw
+`FileOperationError` for a partially loaded file, and `saveToFile()` throws when
+the destination is not the source or the source changed since it was opened.
 
 ```typescript
 import { FileOperationError } from "taglib-wasm";

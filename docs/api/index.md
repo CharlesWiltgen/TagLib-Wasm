@@ -994,7 +994,10 @@ interface OpenOptions {
 `partial` affects a `File` input and a path opened on the Emscripten backend; a
 WASI path open is seek-based and ignores it. A partially loaded handle cannot
 `save()` or `getFileBuffer()` (both throw `FileOperationError`): use
-`saveToFile()`, or open with `{ partial: false }` when you need the bytes.
+`saveToFile()` **in place**, or open with `{ partial: false }` when you need the
+bytes or a copy. A different destination is refused because the audio between
+the windows was never loaded. Partial saves are proven for MPEG audio and native
+FLAC; other formats load in full.
 
 ##### Returns
 
@@ -2117,7 +2120,7 @@ save(options?: SaveOptions): boolean
 
 Returns `true` if successful. A failed write throws `FileOperationError` — in
 particular when the handle is partially loaded (open with `{ partial: false }`
-or use `saveToFile()`), and when a WASI path-mode write fails.
+or use `saveToFile()` in place), and when a WASI path-mode write fails.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 

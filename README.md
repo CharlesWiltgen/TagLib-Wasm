@@ -615,9 +615,13 @@ const updated = editable.getFileBuffer();
 
 A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
 seeks through the file for its tags and ignores `partial` and the window sizes.
-`save()` rewrites that path in place; `saveToFile()` rebuilds the file and can
-write a different path. A partially loaded handle cannot do either: `save()` and
-`getFileBuffer()` throw `FileOperationError`.
+A full handle saves in place with `save()` and can write a different path with
+`saveToFile()`; on WASI a save-as detaches the untouched source into private
+bytes first. A partially loaded handle saves only **in place** with
+`saveToFile()`: a different destination would need the audio bytes it never
+loaded, so it is refused. `save()` and `getFileBuffer()` throw
+`FileOperationError` on a partial handle. Partial saves are proven for MPEG
+audio and native FLAC; other formats load in full.
 
 ### Runtime Optimization Tiers
 
@@ -791,10 +795,12 @@ under every bundler:
 
 - **Memory Usage (browsers)** – By default a `File` reads only the
   header/footer window through `File.slice()`, falling back to the whole file
-  when the metadata overruns that window. A partially loaded handle cannot hand
-  back its bytes or save in place: `getFileBuffer()` and `save()` throw
-  `FileOperationError`, so open with `{ partial: false }` when you need the
-  edited bytes in memory, or use `saveToFile()` on a runtime with a filesystem.
+  when the metadata overruns that window or the format cannot be saved
+  partially (MPEG and native FLAC can). A partially loaded handle saves in
+  place with `saveToFile()` but cannot hand back its bytes or write a different
+  destination: `getFileBuffer()` and `save()` throw `FileOperationError`, and a
+  different destination is refused, so open with `{ partial: false }` when you
+  need the edited bytes in memory or a copy.
   On Node.js/Deno, a WASI path open seeks through the file instead and ignores
   the window options. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
