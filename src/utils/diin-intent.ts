@@ -65,18 +65,23 @@ export function recordDiinIntent(
 
 /**
  * The DIIN replay a save/reconstruct must send BEFORE the final written
- * values. Needed only when the final written value is excluded from DIIN;
- * a representable final value (or a clear) already reaches DIIN through the
- * normal delta entry.
+ * values. Needed only when the final SCALAR write is excluded from DIIN (a
+ * property-map write never reaches DIIN); a representable scalar value (or a
+ * clear) already reaches DIIN through the normal delta entry.
  */
 export function deferredDiinWrites(
   intent: ReadonlyMap<string, readonly string[] | null>,
-  written: ReadonlyMap<string, readonly string[] | null>,
+  written: ReadonlyMap<
+    string,
+    { readonly scalar?: { readonly values: readonly string[] | null } }
+  >,
 ): DeferredWrite[] {
   const deferred: DeferredWrite[] = [];
   for (const [field, values] of intent) {
-    const final = written.get(field);
-    if (final === undefined || final === null || final.length === 0) continue;
+    const scalar = written.get(field)?.scalar;
+    if (scalar === undefined) continue;
+    const final = scalar.values;
+    if (final === null || final.length === 0) continue;
     if (isDiinRepresentable(final)) continue;
     deferred.push({ key: field, values: values === null ? [] : [...values] });
   }

@@ -12,6 +12,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { expectThrows } from "./_assert-helpers.ts";
+import { assertEmscriptenWriteProtocol } from "../src/runtime/unified-loader/module-loading.ts";
 
 // Mock WASI exports for testing
 const createMockWasiExports = (
@@ -31,6 +32,33 @@ const createMockWasiExports = (
 
 // Since the functions are not exported, we'll test through the public interface
 // and check behavior rather than testing internals directly
+
+describe("Model A write-protocol capability", () => {
+  it("refuses an Emscripten handle that predates the Model A protocol", () => {
+    const legacy = {
+      FileHandle: {
+        prototype: {
+          setDelta() {},
+          getPairValidationKind() {
+            return 0;
+          },
+        },
+      },
+    };
+    // The broken bcc0b50 decoder already exposes setDelta and
+    // getPairValidationKind on the handle prototype; they are not the Model A
+    // capability. The protocol version is.
+    expect(() => assertEmscriptenWriteProtocol(legacy)).toThrow(
+      /Model A write protocol/,
+    );
+    expect(() =>
+      assertEmscriptenWriteProtocol({ ...legacy, getWriteProtocol: () => 3 }),
+    ).toThrow(/Model A write protocol/);
+    expect(() =>
+      assertEmscriptenWriteProtocol({ ...legacy, getWriteProtocol: () => 4 }),
+    ).not.toThrow();
+  });
+});
 
 describe("UnifiedLoaderComponents", () => {
   it("loads the WASI backend in a Node environment", async () => {

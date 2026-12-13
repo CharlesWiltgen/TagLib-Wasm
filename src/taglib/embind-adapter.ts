@@ -24,8 +24,6 @@ import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
 import { BASIC_WIRE_KEYS, basicTagStrings } from "../utils/basic-tag.ts";
 import {
-  canonicalField,
-  clearedPropertyFields,
   propertyWriteDrops,
   withAtomEdit,
   type AtomEditLog,
@@ -39,7 +37,6 @@ import {
   sameGroup,
 } from "./mp4-atom-writes.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
-import { isControlKey } from "../utils/control-keys.ts";
 import {
   PAIR_FAMILIES,
   applyPairOverlay,
@@ -81,6 +78,8 @@ import { FileOperationError, MetadataError } from "../errors.ts";
 import {
   clearWriteRecord,
   createWriteRecord,
+  recordWrittenEntries,
+  scopedWriteEntries,
   recordBextData,
   recordChapters,
   recordEventTimingCodes,
@@ -186,6 +185,8 @@ export interface EmbindFileHandle {
   clearPendingWriteState?(): void;
   /** The current file bytes (the pre-attempt baseline for a save). */
   getBuffer(): Uint8Array;
+  /** True when the last native save wrote the file but its reload failed. */
+  wasLastSaveCommitted?(): boolean;
   /** Release the native handle. */
   destroy(): void;
   getFormat(): string;
@@ -211,26 +212,26 @@ export interface EmbindFileHandle {
   getProperties(): Record<string, string[]>;
   /** `tag()`'s five scalars, projected per tag (wire key -> one value). */
   getBasicSurface(): Record<string, string>;
-  /**
-   * Native write-intent delta: the caller's changed keys only, with an empty
-   * list as the explicit clear. Never a reconstructed map.
-   */
+  /** The wire keys whose selected owner holds more than one value. */
+  getBasicSurfaceMulti?(): string[];
   /**
    * Commit one save's collected pending state: the non-pair delta plus the
    * complete staged pair intent, preflighted and applied together.
    *
-   * Each delta value is `{values, tagSet?}`: `tagSet` marks a scalar `tag()`
-   * setter (a TagUnion broadcast); a property-map write omits it and follows
-   * the format's `File::setProperties` ownership.
+   * `entries` is the same ordered `_delta` list the WASI wire carries: one
+   * entry per scoped write, `tagSet` marking a scalar `tag()` setter (a
+   * TagUnion broadcast) and its absence a property-map write (the format's
+   * `File::setProperties` ownership). A field may appear twice; the native
+   * expansion applies them in this order.
    */
   setDelta(
-    delta: Record<string, { values: string[]; tagSet?: true }>,
-    pairEntries: readonly PairWireEntry[],
-    preEntries: readonly {
+    entries: readonly {
       key: string;
       values: string[];
+      remove?: boolean;
       tagSet?: true;
     }[],
+    pairEntries: readonly PairWireEntry[],
   ): EmbindDeltaOutcome;
   hasMP4Item?(key: string): boolean;
   [key: string]: unknown;
@@ -260,6 +261,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
   // A post-commit reload failure: the native tag object still describes the
   // pre-commit file, so reads must fail rather than report it as current.
   let invalidated: string | null = null;
+  const COMMITTED_UNREADABLE =
+    "The file was saved, but the committed bytes could not be reloaded: reopen the file to continue";
   const encoder = new TextEncoder();
 
   /**
@@ -304,19 +307,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
     entries: Readonly<Record<string, readonly string[]>>,
     kind: PropertyWriteKind,
   ): void => {
-    const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
     // A typed setter is TagLib's TagUnion::set* (broadcast); a property-map
     // write follows the format's File::setProperties subset.
-    const tagSet = kind !== "propertyMap";
-    for (const [key, values] of Object.entries(entries)) {
-      if (isControlKey(key)) continue;
-      const field = canonicalField(key);
-      if (isPairComponentKey(field)) continue;
-      const empty = cleared.has(field) || values === undefined;
-      record.writtenFields.set(field, empty ? null : [...values]);
-      if (tagSet) record.tagSetFields.add(field);
-      else record.tagSetFields.delete(field);
-    }
+    recordWrittenEntries(record, entries, kind);
   };
 
   const pairKind = (): PairValidationKind => {
@@ -342,12 +335,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
   ): Record<string, string[]> => {
     if (record.writtenFields.size === 0) return base;
     const next: Record<string, string[]> = { ...base };
-    for (const [field, values] of record.writtenFields) {
+    for (const [field, write] of record.writtenFields) {
       const wire = toTagLibKey(field);
       for (const key of Object.keys(next)) {
         if (toTagLibKey(fromTagLibKey(key)) === wire) delete next[key];
       }
-      if (values !== null) next[wire] = [...values];
+      if (write.values !== null) next[wire] = [...write.values];
     }
     return next;
   };
@@ -489,17 +482,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
    * save. Alias spellings of the edited fields are cleared too, computed from
    * the live map at commit time (decision taglib-ry0r).
    */
-  const buildNativeDelta = (): Record<
-    string,
-    { values: string[]; tagSet?: true }
-  > => {
-    const logical = new Map<string, string[]>();
-    const tagSetKeys = new Set<string>();
-    for (const [field, values] of record.writtenFields) {
-      const canonical = toTagLibKey(field);
-      logical.set(canonical, values === null ? [] : [...values]);
-      if (record.tagSetFields.has(field)) tagSetKeys.add(canonical);
-    }
+  const buildNativeDelta = (): {
+    key: string;
+    values: string[];
+    remove: boolean;
+    tagSet?: true;
+  }[] => {
     const spellings = new Map<string, string[]>();
     for (const key of Object.keys(raw.getProperties())) {
       const field = toTagLibKey(fromTagLibKey(key));
@@ -507,18 +495,29 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       if (keys === undefined) spellings.set(field, [key]);
       else keys.push(key);
     }
-    const delta: Record<string, { values: string[]; tagSet?: true }> = {};
-    for (const [canonical, values] of logical) {
-      delta[canonical] = {
+    const scoped = scopedWriteEntries(record.writtenFields);
+    const canonicalKeys = new Set(
+      scoped.map((entry) => toTagLibKey(entry.field)),
+    );
+    const delta: {
+      key: string;
+      values: string[];
+      remove: boolean;
+      tagSet?: true;
+    }[] = [];
+    for (const entry of scoped) {
+      const canonical = toTagLibKey(entry.field);
+      const values = entry.values === null ? [] : [...entry.values];
+      const scope = entry.tagSet ? { tagSet: true as const } : {};
+      delta.push({
+        key: canonical,
         values,
-        ...(tagSetKeys.has(canonical) ? { tagSet: true } : {}),
-      };
+        remove: values.length === 0,
+        ...scope,
+      });
       for (const existing of spellings.get(canonical) ?? []) {
-        if (existing !== canonical && !logical.has(existing)) {
-          delta[existing] = {
-            values: [],
-            ...(tagSetKeys.has(canonical) ? { tagSet: true } : {}),
-          };
+        if (existing !== canonical && !canonicalKeys.has(existing)) {
+          delta.push({ key: existing, values: [], remove: true, ...scope });
         }
       }
     }
@@ -536,7 +535,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
     kind: PropertyWriteKind,
   ): void => {
     const { rest, update } = splitPairEntries(entries);
-    const candidate = stagePairOperation(record.pairIntent, update, pairKind());
+    // The call's TagLib entry point is the pair components' scope too: a
+    // typed setter broadcasts, a property-map write follows the subset.
+    const candidate = stagePairOperation(
+      record.pairIntent,
+      update,
+      pairKind(),
+      kind !== "propertyMap",
+    );
     recordNonPair(rest, kind);
     // DIIN is written by the scalar tag() setters only (TagUnion::set*); a
     // property-map write follows DSDIFF's File::setProperties subset (ID3v2).
@@ -571,19 +577,21 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       const pairEntries = pairIntentHasContent(record.pairIntent)
         ? pairIntentWire(record.pairIntent)
         : [];
-      // DIIN's last representable value replays BEFORE the final written
-      // value (which may be excluded from DIIN), exactly as WASI's
+      // DIIN's last representable SCALAR value replays BEFORE the final
+      // written value (which may be excluded from DIIN), exactly as WASI's
       // writtenState() orders it.
-      const preEntries = deferredDiinWrites(
+      const deferred = deferredDiinWrites(
         record.diinIntent,
         record.writtenFields,
-      ).map(({ key, values }) => ({ key, values, tagSet: true as const }));
-      if (
-        Object.keys(delta).length > 0 ||
-        pairEntries.length > 0 ||
-        preEntries.length > 0
-      ) {
-        const outcome = raw.setDelta(delta, pairEntries, preEntries);
+      ).map(({ key, values }) => ({
+        key,
+        values,
+        remove: values.length === 0,
+        tagSet: true as const,
+      }));
+      const entries = [...deferred, ...delta];
+      if (entries.length > 0 || pairEntries.length > 0) {
+        const outcome = raw.setDelta(entries, pairEntries);
         if (!outcome.ok) {
           throw new MetadataError(
             "write",
@@ -612,9 +620,19 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       );
     }
     // ADR-010 decision 9: a successful save settles the pending state; a
-    // failed one keeps it so a retry can replay the same edits.
-    if (ok) clearStagedState();
-    return ok;
+    // failed one keeps it so a retry can replay the same edits — UNLESS the
+    // native commit itself succeeded and only the reload failed: that is a
+    // committed-but-unreadable outcome, not a retryable rejection.
+    if (ok) {
+      clearStagedState();
+      return true;
+    }
+    if (raw.wasLastSaveCommitted?.() === true) {
+      clearStagedState();
+      invalidated = COMMITTED_UNREADABLE;
+      throw new FileOperationError("save", COMMITTED_UNREADABLE);
+    }
+    return false;
   };
 
   const overrides: Record<string, unknown> = {
@@ -717,11 +735,19 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
     },
     loadFromBuffer(data: Uint8Array): boolean {
       // Adopting committed bytes is a settlement: the native load resets its
-      // pending records, and the staged ones must not outlive them.
-      const loaded = raw.loadFromBuffer(data);
-      clearStagedState();
-      if (loaded) invalidated = null;
-      return loaded;
+      // pending records, and the staged ones must not outlive them. A failed
+      // adoption after a destination commit is committed-but-unreadable: the
+      // committed intent is burned and reads must not report stale state.
+      try {
+        const loaded = raw.loadFromBuffer(data);
+        clearStagedState();
+        invalidated = loaded ? null : COMMITTED_UNREADABLE;
+        return loaded;
+      } catch (error) {
+        clearStagedState();
+        invalidated = COMMITTED_UNREADABLE;
+        throw error;
+      }
     },
     getProperties(): Record<string, string[]> {
       return readProperties();
@@ -756,6 +782,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       }
     },
     stagePairWrite,
+    isScalarMultiValue(field: string): boolean {
+      const marker = raw.getBasicSurfaceMulti?.() ?? [];
+      const wire = BASIC_WIRE_KEYS[field as keyof typeof BASIC_WIRE_KEYS];
+      if (wire === undefined) return false;
+      return Array.isArray(marker) && marker.includes(wire);
+    },
     getTagData(): BasicTagData {
       const tw = raw.getTag();
       // The five string fields are the union's per-tag projection (first tag
@@ -773,15 +805,24 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       // staged reads).
       const properties = readProperties();
       let year = tw.year();
-      if (record.writtenFields.has("date")) {
-        const staged = record.writtenFields.get("date");
-        const text = staged?.[0] ?? "";
-        year = staged === null ? 0 : Number.parseInt(text.slice(0, 4), 10) || 0;
+      const stagedDate = record.writtenFields.get("date");
+      if (stagedDate !== undefined) {
+        const text = stagedDate.values?.[0] ?? "";
+        year =
+          stagedDate.values === null
+            ? 0
+            : Number.parseInt(text.slice(0, 4), 10) || 0;
       }
+      // The union's numeric projection (TagUnion::track), not the primary
+      // property map: an ID3v1-only track beside a nonempty ID3v2 is real.
+      // A staged pair write owns the read until the save commits.
+      const track = pairFamilyTouched(record.pairIntent.track)
+        ? (parseLeadingInt(properties.TRACKNUMBER?.[0] ?? "") ?? 0)
+        : tw.track();
       return {
         ...basicTagStrings((field) => basics[BASIC_WIRE_KEYS[field]]),
         year,
-        track: parseLeadingInt(properties.TRACKNUMBER?.[0] ?? "") ?? 0,
+        track,
       };
     },
     setTagData(data: Partial<BasicTagData>) {
@@ -1080,9 +1121,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
     },
     getEditedFields(): EditedFieldValues {
       return Object.fromEntries(
-        [...record.writtenFields].map(([field, values]) => [
+        [...record.writtenFields].map(([field, write]) => [
           field,
-          values === null ? null : [...values],
+          write.values === null ? null : [...write.values],
         ]),
       );
     },

@@ -709,8 +709,11 @@ inline bool owner_available(TagLib::File* file, const OwnerRef& ref)
     case PairOwner::Ape: return secondary_tag_available(file, TagKind::Ape);
     case PairOwner::Id3v1: return secondary_tag_available(file, TagKind::Id3v1);
     case PairOwner::Info: {
-        auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file);
-        return wav != nullptr && wav->hasInfoTag();
+        // WAV::File::read() creates the Info object unconditionally
+        // (wavfile.cpp:289-293); hasInfoTag() only reports an on-disk LIST
+        // chunk. A track write must be able to create INFO, and save() writes
+        // the LIST once the tag is non-empty (wavfile.cpp:222-225).
+        return dynamic_cast<TagLib::RIFF::WAV::File*>(file) != nullptr;
     }
     default: return true;
     }

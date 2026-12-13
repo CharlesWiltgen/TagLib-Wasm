@@ -5,6 +5,7 @@
 
 import type { RawMP4ItemEntry } from "./tag-keys.ts";
 import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
+import { recordFieldWrite } from "../../taglib/write-record/index.ts";
 import {
   encodeText,
   syncRatingsFromAtom,
@@ -60,14 +61,9 @@ export function recordWrittenValues(
     // fields; the rebuild recomputes them from the changed keys.
     if (key.startsWith("_")) continue;
     const field = canonicalField(key);
-    if (cleared.has(field) || values === undefined || values.length === 0) {
-      state.writtenFields.set(field, null);
-    } else {
-      state.writtenFields.set(field, [...values]);
-    }
-    // This is a property-map write; a typed setter's earlier scope must not
-    // survive it (MP4 is single-tag, but a save-as rebuild replays through
-    // the scope).
-    state.tagSetFields.delete(field);
+    const empty =
+      cleared.has(field) || values === undefined || values.length === 0;
+    // MP4 is a single-tag owner; its property writes are File::setProperties.
+    recordFieldWrite(state, field, empty ? null : [...values], false);
   }
 }

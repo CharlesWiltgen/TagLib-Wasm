@@ -298,9 +298,11 @@ export function pairUpdateFromEntries(
       component[numerator.typed ? "number" : "raw"] = numerator.values;
     }
     if (total !== undefined) component.total = total.values;
-    // A synthetic `track`/`disc` numerator is the typed setter's provenance:
-    // TagInput.track and an explicit `track` key are TagUnion writes.
-    if (numerator?.typed === true) component.tagSet = true;
+    // The synthetic `track`/`disc` key is only the typed NUMERATOR's
+    // provenance (number slot, not raw). Write ownership is the call's TagLib
+    // entry point, passed to stagePairOperation separately: a
+    // setProperties({track}) follows File::setProperties like
+    // setProperty("track"), while tag().setTrack is the TagUnion broadcast.
     update[family] = component;
   }
   return update;

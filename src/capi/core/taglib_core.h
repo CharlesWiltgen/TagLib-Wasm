@@ -16,9 +16,12 @@ extern "C" {
 
 // Write protocol version. 1 = the write-intent delta; 2 adds the typed pair
 // entries (`family`/`slot`/`seq`) inside `_delta` and the component-write
-// planner. The JS loader refuses an older binary so a custom build cannot
-// silently drop pair writes.
-#define TAGLIB_WASM_WRITE_PROTOCOL 3
+// planner; 3 adds the owner-capability snapshot; 4 is the Model A read/write
+// model (`properties()` is the primary tag's own map, `tag()` is a per-tag
+// scalar projection, and writes follow each format's physical owners). The JS
+// loader refuses an older binary so a custom build cannot silently drop or
+// misdirect writes.
+#define TAGLIB_WASM_WRITE_PROTOCOL 4
 
 // Error codes
 typedef enum {

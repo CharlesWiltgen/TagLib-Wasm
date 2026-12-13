@@ -6,12 +6,14 @@
  */
 
 import type { BasicTagData } from "../../types/tags.ts";
+import type { FieldWrite } from "../../taglib/write-record/types.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
 import { basicTagStrings } from "../../utils/basic-tag.ts";
 import {
   DATE_MIRROR,
   isShadowedNumericMirror,
   mirrorForRawKey,
+  parseLeadingInt,
   readNumericMirror,
   stageNumericWrite,
   stageRawWrite,
@@ -45,18 +47,45 @@ function scalarSurface(data: Record<string, unknown>): Record<string, unknown> {
  */
 export function getBasicTagData(
   tagData: Record<string, unknown> | null,
-  written?: ReadonlyMap<string, readonly string[] | null>,
+  written?: ReadonlyMap<string, FieldWrite>,
 ): BasicTagData {
   const d = tagData ?? {};
   const surface = scalarSurface(d);
+  const stagedDate = written?.get("date");
+  const year =
+    stagedDate !== undefined
+      ? stagedDate.values === null
+        ? 0
+        : (parseLeadingInt((stagedDate.values[0] ?? "").slice(0, 4)) ?? 0)
+      : readNumericMirror(d, DATE_MIRROR) || scalarNumber(d._scalarYear);
   return {
     ...basicTagStrings((field) => {
-      const staged = written?.get(field);
+      const staged = written?.get(field)?.values;
       return staged !== undefined ? staged : surface[field];
     }),
-    year: readNumericMirror(d, DATE_MIRROR),
-    track: readNumericMirror(d, TRACK_MIRROR),
+    year,
+    track: readNumericMirror(d, TRACK_MIRROR) || scalarNumber(d._scalarTrack),
   };
+}
+
+/** A union numeric scalar; 0 means absent (the TagUnion convention). */
+function scalarNumber(value: unknown): number {
+  return typeof value === "number" && value > 0 ? value : 0;
+}
+
+/**
+ * The wire keys whose SELECTED owner entry holds more than one value — the
+ * scalar read's multiplicity provenance. A scalar setter writing back the
+ * first value would collapse that list, so `tag()` skips exactly that echo.
+ */
+export function scalarMultiValues(
+  tagData: Record<string, unknown> | null,
+): ReadonlySet<string> {
+  const marker = tagData?._basicSurfaceMulti;
+  if (!Array.isArray(marker)) return new Set();
+  return new Set(
+    marker.filter((key): key is string => typeof key === "string"),
+  );
 }
 
 /**

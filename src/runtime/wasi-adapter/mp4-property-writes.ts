@@ -34,6 +34,7 @@ import {
   applySpecialFields,
   recordWrittenValues,
 } from "./mp4-property-specials.ts";
+import { recordFieldWrite } from "../../taglib/write-record/index.ts";
 import * as basicSurface from "./property-surface.ts";
 import { getMP4Item } from "./mp4-edit-reads.ts";
 import {
@@ -173,8 +174,7 @@ export function applyPropertyWrite(
   applySpecialFields(state, spec.entries, plan.cleared);
   recordWrittenValues(state, spec.entries, plan.cleared);
   for (const [field, values] of plan.folded) {
-    state.writtenFields.set(field, values);
-    state.tagSetFields.delete(field);
+    recordFieldWrite(state, field, values, false);
   }
 }
 

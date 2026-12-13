@@ -57,10 +57,10 @@ import {
   recordPictureWrite,
   recordRatings,
   recordSynchronizedLyrics,
+  recordWrittenEntries,
   structuredChannelTouched,
   type WriteRecord,
 } from "../../taglib/write-record/index.ts";
-import { recordWrittenValues } from "./write-delta.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import { isStructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
@@ -199,6 +199,13 @@ export class WasiFileHandle implements FileHandle {
     return mp4.getTagData(this.state);
   }
 
+  isScalarMultiValue(field: string): boolean {
+    this.checkProjection();
+    // The snapshot's marker uses the same camel-case spelling as its scalar
+    // surface (`_basicSurface`).
+    return props.scalarMultiValues(this.state.tagData).has(field);
+  }
+
   setTagData(data: Partial<BasicTagData>): void {
     this.checkNotDestroyed();
     if (this.isMp4) {
@@ -216,12 +223,7 @@ export class WasiFileHandle implements FileHandle {
     }
     const { entries } = basicTagWriteEntries(rest);
     // A scalar tag() setter is TagLib's TagUnion::set*: it broadcasts.
-    recordWrittenValues(
-      this.state.writtenFields,
-      this.state.tagSetFields,
-      entries,
-      true,
-    );
+    recordWrittenEntries(this.state, entries, "typedSetter");
     if (this.recordsDiinIntent()) {
       recordDiinIntent(this.state.diinIntent, entries);
     }
@@ -281,12 +283,7 @@ export class WasiFileHandle implements FileHandle {
     // A property-map write follows File::setProperties ownership (the
     // format's documented subset), not the TagUnion broadcast. DIIN is
     // outside that subset, so it records no intent here either.
-    recordWrittenValues(
-      this.state.writtenFields,
-      this.state.tagSetFields,
-      rest,
-      false,
-    );
+    recordWrittenEntries(this.state, rest, "propertyMap");
     this.state.pairIntent = candidate;
     this.state.tagData = applyPairOverlay(
       props.setProperties(this.state.tagData, rest),
@@ -322,12 +319,7 @@ export class WasiFileHandle implements FileHandle {
       return;
     }
     // setProperty is a property-map write (File::setProperties ownership).
-    recordWrittenValues(
-      this.state.writtenFields,
-      this.state.tagSetFields,
-      entries,
-      false,
-    );
+    recordWrittenEntries(this.state, entries, "propertyMap");
     this.state.tagData = applyPairOverlay(
       props.setProperty(this.state.tagData, key, value),
       candidate,
@@ -520,13 +512,12 @@ export class WasiFileHandle implements FileHandle {
     }
     // LYRICS is a structured property write (no tag() setter exists), so it
     // follows the property-map subset like any other nonbasic key.
-    recordWrittenValues(
-      this.state.writtenFields,
-      this.state.tagSetFields,
+    recordWrittenEntries(
+      this.state,
       {
         LYRICS: lyrics.map((lyric) => lyric.text).filter((text) => text !== ""),
       },
-      false,
+      "propertyMap",
     );
     this.state.tagData = fields.setLyrics(this.state.tagData, lyrics);
   }

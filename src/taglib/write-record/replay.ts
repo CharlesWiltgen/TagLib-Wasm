@@ -24,6 +24,7 @@ import { pairIntentWire } from "../../utils/pair-intent.ts";
 import { MP4_ITEM_NAMES_KEY } from "../mp4-item-names.ts";
 import { mp4PairTransfer } from "../mp4-pair-intent.ts";
 import type { StructuredWriteRecord, WriteRecord } from "./types.ts";
+import { scopedWriteEntries } from "./record.ts";
 
 export function replayWriteRecord(
   target: FileHandle,
@@ -80,31 +81,42 @@ function replayWrittenProperties(
   target: FileHandle,
   record: WriteRecord,
 ): void {
-  const changes: Record<string, string[]> = {};
-  const typed: Partial<BasicTagData> = {};
-  for (const [field, values] of record.writtenFields) {
-    // Lyrics ride their captured structured channel; replaying both would
-    // write the USLT/©lyr twice.
-    if (field === "lyrics" && record.structured.lyrics !== undefined) continue;
-    if (record.tagSetFields.has(field)) {
-      // A scalar tag() setter rebuilds through the scalar channel, so it is
-      // still a TagUnion broadcast on the fresh handle.
-      const text = values?.[0] ?? "";
-      if (field === "year") typed.year = Number.parseInt(text, 10) || 0;
-      else if (isBasicTagField(field)) typed[field] = text;
-      else changes[toTagLibKey(field)] = values === null ? [] : [...values];
+  // Each scope is replayed through its own TagLib entry point, interleaved by
+  // seq: a field may carry BOTH a scalar broadcast and a later property-map
+  // write, and each one owns different physical tags.
+  for (const entry of scopedWriteEntries(record.writtenFields)) {
+    if (entry.field === "lyrics" && record.structured.lyrics !== undefined) {
+      // Lyrics ride their captured structured channel; replaying both would
+      // write the USLT/©lyr twice.
       continue;
     }
-    changes[toTagLibKey(field)] = values === null ? [] : [...values];
+    if (entry.tagSet) {
+      const text = entry.values?.[0] ?? "";
+      if (entry.field === "year") {
+        target.setTagData({ year: Number.parseInt(text, 10) || 0 });
+      } else if (isBasicTagField(entry.field)) {
+        target.setTagData({ [entry.field]: text });
+      } else {
+        target.setProperties({
+          [toTagLibKey(entry.field)]:
+            entry.values === null ? [] : [...entry.values],
+        });
+      }
+      continue;
+    }
+    target.setProperties({
+      [toTagLibKey(entry.field)]:
+        entry.values === null ? [] : [...entry.values],
+    });
   }
-  if (Object.keys(typed).length > 0) target.setTagData(typed);
   if (target.isMP4()) {
     const names = mp4FreeformAtomNames(
       [...record.writtenFields.keys()].map(toTagLibKey),
     );
-    if (names.length > 0) changes[MP4_ITEM_NAMES_KEY] = [...new Set(names)];
+    if (names.length > 0) {
+      target.setProperties({ [MP4_ITEM_NAMES_KEY]: [...new Set(names)] });
+    }
   }
-  if (Object.keys(changes).length > 0) target.setProperties(changes);
 }
 
 function replayStructured(

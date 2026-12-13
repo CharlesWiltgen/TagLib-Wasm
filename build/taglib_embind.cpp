@@ -80,6 +80,7 @@
 #include "../src/capi/taglib_render_pipeline.h"
 #include "../src/capi/taglib_write_delta.h"
 #include "../src/capi/core/vector_stream.h"
+#include "../src/capi/core/taglib_core.h"
 #include <id3v2frame.h>
 #include <map>
 #include <memory>
@@ -764,6 +765,10 @@ private:
         std::vector<TagLib::ByteVector> bodies;
     };
     std::map<std::string, RawFrameWrite> rawFrameWrites = {};
+    // The last save wrote the file but its post-commit reload failed. The JS
+    // wrapper must report that committed-but-unreadable outcome distinctly
+    // instead of keeping the (already committed) pending record replayable.
+    bool lastSaveCommitted_ = false;
     // The PHYSICAL effects of every accepted staging operation since the last
     // successful save, reported by the ONE plan executor. The save/render
     // pipeline consumes this record for the duplicate fill suppression, the
@@ -961,6 +966,8 @@ public:
         }
     }
 
+    bool wasLastSaveCommitted() const { return lastSaveCommitted_; }
+
     bool save() { return save_with_id3_options(4, 0, false); }
 
     bool saveWithId3Options(int version, int id3v1Mode) {
@@ -968,6 +975,7 @@ public:
     }
 
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
+        lastSaveCommitted_ = false;
         if (!fileRef) return false;
         // Task 10: ID3v1.0 comment preservation. The v1.1 renderer always
         // writes 28 comment bytes + NUL + track, truncating a valid 30-byte
@@ -1023,6 +1031,7 @@ public:
             // A post-commit reload failure is reported, but the committed
             // edits are never replayed: the pending records were cleared first.
             saved = reloadAfterSave();
+            lastSaveCommitted_ = true;
         }
         return saved;
     }
@@ -1126,8 +1135,7 @@ public:
      * DIIN last-representable replay). The pair entries are the same
      * `{family, slot, values, remove, seq}` shape the WASI wire carries.
      */
-    DeltaOutcome setDelta(const val& delta, const val& pairEntries,
-                         const val& preEntries) {
+    DeltaOutcome setDelta(const val& entries, const val& pairEntries) {
         DeltaOutcome outcome;
         if (!fileRef || !fileRef->file()) {
             outcome.ok = false;
@@ -1147,64 +1155,93 @@ public:
         }
 
         taglib_wasm::Delta parsed;
+        auto invalid = [&outcome]() -> DeltaOutcome& {
+            outcome.ok = false;
+            outcome.code = "INVALID_INPUT";
+            outcome.tag = "Other";
+            return outcome;
+        };
         // An absent `tagSet` means a property-map write (File::setProperties
         // ownership); the field is only sent by the scalar `tag()` setters,
-        // which TagUnion::set* broadcasts to every union tag.
+        // which TagUnion::set* broadcasts to every union tag. A malformed
+        // entry is REJECTED here: silently skipping it turned a broken wire
+        // into a successful empty plan.
         auto optionalBool = [](const val& object, const char* name) {
             const val field = object[name];
             return !field.isUndefined() && !field.isNull() &&
                    field.as<bool>();
         };
-        auto appendEntry = [&parsed, &optionalBool](
-                               const std::string& key, const val& values,
-                               const val& source) {
-            TagLib::StringList list;
+        auto readValues = [](const val& values,
+                             TagLib::StringList& list) -> bool {
+            if (!values.isArray()) return false;
             const int count = values["length"].as<int>();
             for (int j = 0; j < count; j++) {
-                list.append(TagLib::String(values[j].as<std::string>(),
+                const val item = values[j];
+                if (!item.isString()) return false;
+                list.append(TagLib::String(item.as<std::string>(),
                                            TagLib::String::UTF8));
             }
+            return true;
+        };
+        auto appendEntry = [&parsed, &readValues](const std::string& key,
+                                                  const val& values,
+                                                  bool tagSet) -> bool {
+            TagLib::StringList list;
+            if (key.empty() || !readValues(values, list)) return false;
             taglib_wasm::KeyDelta entry;
             entry.kind = taglib_wasm::TagKind::Other;
             entry.key = TagLib::String(key, TagLib::String::UTF8).upper();
             entry.values = list;
             entry.remove = list.isEmpty();
-            entry.tagSet = optionalBool(source, "tagSet");
+            entry.tagSet = tagSet;
             parsed.entries.push_back(entry);
+            return true;
         };
-        if (preEntries.isArray()) {
-            const int count = preEntries["length"].as<int>();
-            for (int i = 0; i < count; i++) {
-                const val entry = preEntries[i];
-                appendEntry(entry["key"].as<std::string>(), entry["values"],
-                            entry);
-            }
-        }
-        val keys = val::global("Object").call<val>("keys", delta);
-        const int length = keys["length"].as<int>();
+        // Retained wire form: an entry may be a bare `[key, values]` pair
+        // (a property-map write). The object form is
+        // `{key, values, remove?, tagSet?}`.
+        if (!entries.isArray()) return invalid();
+        const int length = entries["length"].as<int>();
         for (int i = 0; i < length; i++) {
-            const std::string key = keys[i].as<std::string>();
+            const val entry = entries[i];
+            std::string key;
+            val values;
+            bool tagSet = false;
+            if (entry.isArray()) {
+                if (entry["length"].as<int>() != 2 || !entry[0].isString())
+                    return invalid();
+                key = entry[0].as<std::string>();
+                values = entry[1];
+            } else {
+                const val keyField = entry["key"];
+                if (!keyField.isString()) return invalid();
+                key = keyField.as<std::string>();
+                values = entry["values"];
+                tagSet = optionalBool(entry, "tagSet");
+            }
             // `_`+lowercase keys are write-time directives, never
             // properties; `_FOO` (uppercase) is legitimate user metadata
             // (taglib-984r review).
-            if (key.empty() ||
-                (key.size() >= 2 && key[0] == '_' && key[1] >= 'a' &&
-                 key[1] <= 'z'))
+            if (key.size() >= 2 && key[0] == '_' && key[1] >= 'a' &&
+                key[1] <= 'z')
                 continue;
-            // `{values, tagSet}` carries the entry's scope with the entry;
-            // a bare array is a property-map write.
-            const val wrapper = delta[key];
-            const val values =
-                wrapper.isArray() ? wrapper : wrapper["values"];
-            if (!values.isArray()) continue;
-            appendEntry(key, values, wrapper);
+            if (!appendEntry(key, values, tagSet)) return invalid();
         }
+        if (!pairEntries.isUndefined() && !pairEntries.isArray())
+            return invalid();
         if (pairEntries.isArray()) {
             const int count = pairEntries["length"].as<int>();
             for (int i = 0; i < count; i++) {
                 const val entry = pairEntries[i];
-                const std::string family = entry["family"].as<std::string>();
-                const std::string slot = entry["slot"].as<std::string>();
+                const val familyField = entry["family"];
+                const val slotField = entry["slot"];
+                if (!familyField.isString() || !slotField.isString() ||
+                    !entry["values"].isArray() ||
+                    !entry["seq"].isNumber())
+                    return invalid();
+                const std::string family = familyField.as<std::string>();
+                if (family != "track" && family != "disc") return invalid();
+                const std::string slot = slotField.as<std::string>();
                 taglib_wasm::PairIntent& intent =
                     family == "disc" ? parsed.pair_intent.disc
                                      : parsed.pair_intent.track;
@@ -1213,20 +1250,17 @@ public:
                     : slot == "number" ? &intent.number
                     : slot == "total"  ? &intent.total
                                        : nullptr;
-                if (!target) {
-                    outcome.ok = false;
-                    outcome.code = "INVALID_INPUT";
-                    outcome.tag = "Other";
-                    return outcome;
-                }
+                if (!target) return invalid();
                 const val values = entry["values"];
                 const int valueCount = values["length"].as<int>();
                 for (int j = 0; j < valueCount; j++) {
+                    const val item = values[j];
+                    if (!item.isString()) return invalid();
                     target->values.append(
-                        TagLib::String(values[j].as<std::string>(),
+                        TagLib::String(item.as<std::string>(),
                                        TagLib::String::UTF8));
                 }
-                const bool remove = entry["remove"].as<bool>();
+                const bool remove = optionalBool(entry, "remove");
                 target->kind = (remove || target->values.isEmpty())
                                    ? taglib_wasm::PairSlotKind::Clear
                                    : taglib_wasm::PairSlotKind::Values;
@@ -1375,6 +1409,25 @@ public:
                     std::string(values.front().toCString(true)));
         }
         return obj;
+    }
+
+    /**
+     * The multiplicity provenance of `getBasicSurface`: the wire keys whose
+     * selected owner entry holds more than one value. A scalar `tag()` setter
+     * writing the first value back would collapse that list, so the wrapper
+     * treats exactly that echo as a no-op.
+     */
+    val getBasicSurfaceMulti() const {
+        val marker = val::array();
+        if (!fileRef || !fileRef->file()) return marker;
+        const taglib_wasm::UnionScalarSurface surface =
+            taglib_wasm::union_read_surface(
+                fileRef->file(), taglib_wasm::kScalarReadFields,
+                taglib_wasm::kScalarReadFieldCount);
+        for (const auto& key : surface.multiValueKeys) {
+            marker.call<void>("push", std::string(key.toCString(true)));
+        }
+        return marker;
     }
     
     // MP4-specific methods
@@ -2459,12 +2512,14 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
+        .function("wasLastSaveCommitted", &FileHandle::wasLastSaveCommitted)
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setDelta", &FileHandle::setDelta)
         .function("clearPendingWriteState", &FileHandle::clearPendingWriteState)
         .function("getProperty", &FileHandle::getProperty)
         .function("getBasicSurface", &FileHandle::getBasicSurface)
+        .function("getBasicSurfaceMulti", &FileHandle::getBasicSurfaceMulti)
         .function("isMP4", &FileHandle::isMP4)
         .function("getPairValidationKind", &FileHandle::getPairValidationKind)
         .function("getMP4Item", &FileHandle::getMP4Item)
@@ -2561,5 +2616,12 @@ EMSCRIPTEN_BINDINGS(taglib) {
         return std::to_string(TAGLIB_MAJOR_VERSION) + "." +
                std::to_string(TAGLIB_MINOR_VERSION) + "." +
                std::to_string(TAGLIB_PATCH_VERSION);
+    });
+
+    // The Model A write protocol this binary implements. The JS loader refuses
+    // a binary without this capability (or with an older protocol) so a custom
+    // build cannot silently drop or misdirect writes.
+    function("getWriteProtocol", +[]() -> int {
+        return TAGLIB_WASM_WRITE_PROTOCOL;
     });
 }

@@ -1431,6 +1431,44 @@ describe("public cutover: saved bytes", () => {
       }
     });
 
+    // A literal DATE that narrows to zero ("0") is deleted by TagLib's
+    // duplicate pass (Xiph::setYear(0) removes DATE), and a secondary year
+    // can replace it (Tag::duplicate copies the union year). The intended
+    // physical representation must survive both.
+    it(`[${backend}] a FLAC without a Xiph block keeps a literal DATE value`, async () => {
+      for (const [label, seed, literal] of [
+        ["zero", await flacWithoutXiph([]), "0"],
+        [
+          "unrepresentable",
+          await flacWithoutXiph([textFrame("TDRC", "1999")]),
+          "unknown",
+        ],
+      ] as const) {
+        const file = await taglibs[backend].open(seed);
+        let saved: Uint8Array;
+        try {
+          file.setProperty("DATE", literal);
+          expect(file.save(), `${label}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        expect(
+          hasBytes(saved, `DATE=${literal}`),
+          `${label}: the literal DATE is written verbatim`,
+        ).toBe(true);
+        const reopened = await taglibs[backend].open(saved);
+        try {
+          expect(
+            reopened.properties().date,
+            `${label}: the literal DATE survives the duplicate pass`,
+          ).toStrictEqual([literal]);
+        } finally {
+          reopened.dispose();
+        }
+      }
+    });
+
     // Baseline at both backends: Matroska's own setProperties keeps
     // UID-targeted titles; a delta must not degrade to a scalar setter.
     it(`[${backend}] a Matroska TITLE write keeps a UID-targeted title`, async () => {
@@ -4673,57 +4711,6 @@ describe("review closure: masks, settlement and owner capability", () => {
       }
     });
 
-    // Review Important: a failed in-place write may leave the destination
-    // partial; the retry must reconstruct from an independently preserved
-    // pre-attempt baseline, not the damaged path.
-    it(`[${backend}] a failed destination write keeps the source bytes for retry`, async () => {
-      const dir = await tempDir();
-      const source = join(dir, "source.mp3");
-      const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/10")] });
-      await writeFile(source, seed);
-      const real = getPlatformIO();
-      // Buffer mode: the handle holds the committed source in memory, so a
-      // damaged destination never becomes the retry's render source.
-      const file = await taglibs[backend].open(seed.slice());
-      let failing = true;
-      _setPlatformIOForTesting({
-        ...real,
-        writeFile: async (path, data) => {
-          if (!failing) return real.writeFile(path, data);
-          // Simulate a truncated write: the destination keeps only a prefix.
-          await real.writeFile(path, data.subarray(0, 256));
-          throw new Error("simulated disk full");
-        },
-      });
-      try {
-        file.setProperties({ trackNumber: ["3/12"] });
-        await expect(file.saveToFile(source)).rejects.toThrow(/disk full/);
-        expect(
-          (await readFile(source)).length,
-          "the destination really was damaged",
-        ).toBeLessThan(seed.length);
-        failing = false;
-        await file.saveToFile(source);
-      } finally {
-        _setPlatformIOForTesting(real);
-        file.dispose();
-      }
-      const recovered = await readFile(source);
-      expect(
-        recovered.length,
-        "the corrected retry restores the complete file, not the 256-byte prefix",
-      ).toBeGreaterThan(10_000);
-      const reopened = await taglibs[backend].open(recovered);
-      try {
-        expect(
-          reopened.properties().trackNumber,
-          "the corrected retry restores the complete destination",
-        ).toStrictEqual(["3/12"]);
-      } finally {
-        reopened.dispose();
-      }
-    });
-
     // Review Critical (c): a hard link is the same file (identity is the
     // device+inode, not the resolved spelling), so saving through it settles.
     it(`[${backend}] a hard link to the source is treated as in-place`, async () => {
@@ -4887,7 +4874,10 @@ describe("save settlement and the committed bytes", () => {
     let loads = 0;
     proto.loadFromBuffer = function (this: unknown, data: Uint8Array): boolean {
       loads += 1;
-      return loads === 1 ? original.call(this, data) : false;
+      // Corrupt bytes, not a thrown stub: the real load path runs (clears the
+      // committed record first) and then fails to decode them.
+      const input = loads > 1 ? new Uint8Array([1, 2, 3, 4]) : data;
+      return original.call(this, input);
     };
     return () => {
       proto.loadFromBuffer = original;
@@ -5074,6 +5064,101 @@ describe("save settlement and the committed bytes", () => {
     });
   }
 
+  // Review Important (Critical 3): a partial path handle renders its save
+  // from the source path and then overwrites that same path. The retry must
+  // not read the truncated destination as its source. Embind-only: a WASI
+  // path open is native path mode, whose commit IS the destination write.
+  it("[emscripten] a failed destination write keeps the source bytes for retry", async () => {
+    const dir = await tempDir();
+    const source = join(dir, "source.mp3");
+    const seed = await mp3With({ id3v2: [textFrame("TRCK", "3/10")] });
+    await writeFile(source, seed);
+    const real = getPlatformIO();
+    const file = await taglibs.emscripten.open(source, {
+      partial: true,
+      maxHeaderSize: 8 * 1024,
+      maxFooterSize: 8 * 1024,
+    });
+    let failing = true;
+    _setPlatformIOForTesting({
+      ...real,
+      writeFile: async (path, data) => {
+        if (!failing) return real.writeFile(path, data);
+        // Simulate a truncated write: the destination keeps only a prefix.
+        await real.writeFile(path, data.subarray(0, 256));
+        throw new Error("simulated disk full");
+      },
+    });
+    try {
+      file.setProperties({ trackNumber: ["3/12"] });
+      await expect(file.saveToFile(source)).rejects.toThrow(/disk full/);
+      expect(
+        (await readFile(source)).length,
+        "the destination really was damaged",
+      ).toBeLessThan(seed.length);
+      failing = false;
+      await file.saveToFile(source);
+    } finally {
+      _setPlatformIOForTesting(real);
+      file.dispose();
+    }
+    const recovered = await readFile(source);
+    expect(
+      recovered.length,
+      "the corrected retry restores the complete file, not the 256-byte prefix",
+    ).toBeGreaterThan(10_000);
+    const reopened = await taglibs.emscripten.open(recovered);
+    try {
+      expect(
+        reopened.properties().trackNumber,
+        "the corrected retry restores the complete destination",
+      ).toStrictEqual(["3/12"]);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  // Review Important (committed-but-unreadable, Embind): a post-commit reload
+  // failure must report the COMMIT distinctly, burn the committed intent, and
+  // reject stale reads — never leave the record replayable.
+  it("[emscripten] a committed-but-unreadable in-place save is reported and burned", async () => {
+    const dir = await tempDir();
+    const source = join(dir, "source.mp3");
+    await writeFile(
+      source,
+      await mp3With({ id3v2: [textFrame("TRCK", "3/10")] }),
+    );
+    const file = await taglibs.emscripten.open(source);
+    const restore = failSecondLoad(file);
+    try {
+      file.setProperty("title", "Committed");
+      await expect(file.saveToFile()).rejects.toThrow(/saved, but/);
+    } finally {
+      restore();
+    }
+    try {
+      expect(
+        () => file.properties(),
+        "stale reads are rejected after a failed committed reload",
+      ).toThrow(/reopen the file/);
+      expect(
+        () => file.getFileBuffer(),
+        "the stale buffer is not served as current",
+      ).toThrow(/reopen the file/);
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglibs.emscripten.open(source);
+    try {
+      expect(
+        reopened.properties().title,
+        "the destination holds the committed bytes",
+      ).toStrictEqual(["Committed"]);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
   // Failure 7: settling a partial handle cleared the pending record without
   // refreshing the read projection, so the handle kept reporting the
   // pre-save denominator.
@@ -5116,4 +5201,55 @@ describe("save settlement and the committed bytes", () => {
       reopened.dispose();
     }
   });
+});
+
+/**
+ * Review round 7 (Model A): the scalar read's MULTIPLICITY provenance is the
+ * selected owner's entry, never the primary-only property map. Writing a
+ * multi-value field back as the one string tag() showed is an echo, not a
+ * collapse request — even when the value lives in a secondary tag the primary
+ * map cannot see.
+ */
+describe("review round 7: secondary multi-value scalar echo", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a secondary multi-value artist echo keeps the list`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "PrimaryTitle")],
+        ape: [apeMulti("ARTIST", ["Alice", "Bob"])],
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        expect(
+          file.properties().artist,
+          "the primary (ID3v2) map has no artist",
+        ).toBeUndefined();
+        expect(
+          file.tag().artist,
+          "tag() projects the APE entry's first value",
+        ).toStrictEqual("Alice");
+        const read = file.tag().artist ?? "";
+        expect(read, "the scalar read is non-empty").toStrictEqual("Alice");
+        file.tag().setArtist(read);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        containsBytes(saved, enc.encode("Alice\0Bob")),
+        `${backend}: the echoed value did not collapse the APE list`,
+      ).toBe(true);
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames().filter((frame) => frame.id === "TPE1"),
+          `${backend}: the echo did not broadcast a new ID3v2 frame`,
+        ).toHaveLength(0);
+        expect(reopened.tag().artist).toStrictEqual("Alice");
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
 });

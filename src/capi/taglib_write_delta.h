@@ -66,6 +66,7 @@
 #include <wavfile.h>
 #include <wavpackfile.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -226,6 +227,38 @@ inline bool is_basic_field(const TagLib::String &key)
 }
 
 } // namespace delta_detail
+
+/**
+ * RIFF INFO's logical-key -> four-byte-ID table (pinned infotag.cpp:171-195,
+ * 219-245). The ONE copy: the INFO delta writes by ID and the nonbasic owner
+ * expansion asks whether INFO can hold a key at all.
+ */
+namespace info_ids {
+
+inline const char *info_id_for_key(const TagLib::String &key)
+{
+    static constexpr const char *kIds[][2] = {
+        {"ALBUM", "IPRD"},         {"ARRANGER", "IENG"},
+        {"ARTIST", "IART"},        {"ARTISTWEBPAGE", "IBSU"},
+        {"BPM", "IBPM"},           {"COMMENT", "ICMT"},
+        {"COMPOSER", "IMUS"},      {"COPYRIGHT", "ICOP"},
+        {"DATE", "ICRD"},          {"DISCSUBTITLE", "PRT1"},
+        {"ENCODEDBY", "ITCH"},     {"ENCODING", "ISFT"},
+        {"ENCODINGTIME", "IDIT"},  {"GENRE", "IGNR"},
+        {"ISRC", "ISRC"},          {"LABEL", "IPUB"},
+        {"LANGUAGE", "ILNG"},      {"LYRICIST", "IWRI"},
+        {"MEDIA", "IMED"},         {"PERFORMER", "ISTR"},
+        {"RELEASECOUNTRY", "ICNT"},{"REMIXER", "IEDT"},
+        {"TITLE", "INAM"},         {"TRACKNUMBER", "IPRT"},
+    };
+    for(const auto &entry : kIds) {
+        if(key == entry[0])
+            return entry[1];
+    }
+    return nullptr;
+}
+
+} // namespace info_ids
 
 /**
  * Intrinsic numeric-pair capability of a loaded owner class (plan §C).
@@ -476,9 +509,21 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
             }
         }
         else if(!owners.empty()) {
-            // A nonbasic key is owned by the primary tag.
+            // A nonbasic key is owned by the primary tag, and additionally by
+            // RIFF INFO when its table names the key: TagLib's
+            // File::setProperties passes the WHOLE map to every property owner
+            // (wavfile.cpp:159-163), and Info::Tag's own setProperties applies
+            // the keys its ID table maps (infotag.cpp:171-195). ID3v1 and the
+            // other secondaries ignore nonbasic keys, so they never expand.
             physical.push_back(KeyDelta{owners.front(), entry.key, entry.values,
                                         entry.remove, entry.tagSet});
+            if(std::find(owners.begin(), owners.end(), TagKind::Info) !=
+                   owners.end() &&
+               info_ids::info_id_for_key(entry.key.upper()) != nullptr) {
+                physical.push_back(KeyDelta{TagKind::Info, entry.key,
+                                            entry.values, entry.remove,
+                                            entry.tagSet});
+            }
         }
     }
     return physical;

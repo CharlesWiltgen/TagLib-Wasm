@@ -83,15 +83,23 @@ inline void collect_union_tag_sources(TagLib::File* file,
     }
 }
 
+/** The scalar projection plus the fields whose selected entry is multi-value. */
+struct UnionScalarSurface {
+    TagLib::PropertyMap values;
+    TagLib::StringList multiValueKeys;
+};
+
 /*!
  * The first value of the first tag (priority order) whose own map holds a
- * non-empty value for \a field. An entry whose values are all empty (a
+ * non-empty value for each field. An entry whose values are all empty (a
  * present-but-empty frame) is not a value; a multi-value entry contributes its
- * FIRST value only.
+ * FIRST value only, and its key is listed in `multiValueKeys` so the scalar
+ * echo guard can tell "read then write back" from "collapse the list".
  */
-inline TagLib::PropertyMap union_read_projection(
-    TagLib::File* file, const char* const* fields, std::size_t count) {
-    TagLib::PropertyMap result;
+inline UnionScalarSurface union_read_surface(TagLib::File* file,
+                                             const char* const* fields,
+                                             std::size_t count) {
+    UnionScalarSurface result;
     if (!file) return result;
     std::vector<const TagLib::Tag*> sources;
     collect_union_tag_sources(file, sources);
@@ -110,9 +118,44 @@ inline TagLib::PropertyMap union_read_projection(
                 it->second.begin(), it->second.end(),
                 [](const TagLib::String& value) { return !value.isEmpty(); });
             if (!anyValue) continue;
-            result[key] = TagLib::StringList(it->second.front());
+            result.values[key] = TagLib::StringList(it->second.front());
+            if (it->second.size() > 1) result.multiValueKeys.append(key);
             break;
         }
+    }
+    return result;
+}
+
+/*!
+ * The first value of the first tag (priority order) whose own map holds a
+ * non-empty value for \a field. An entry whose values are all empty (a
+ * present-but-empty frame) is not a value; a multi-value entry contributes its
+ * FIRST value only.
+ */
+inline TagLib::PropertyMap union_read_projection(
+    TagLib::File* file, const char* const* fields, std::size_t count) {
+    return union_read_surface(file, fields, count).values;
+}
+
+/**
+ * The union's numeric scalars (TagUnion::numberUnion semantics: the first tag
+ * in priority order whose year()/track() is non-zero). Never the primary
+ * tag's property map: an ID3v1-only year/track beside a nonempty ID3v2 is a
+ * real scalar value.
+ */
+struct UnionNumericSurface {
+    unsigned int year = 0;
+    unsigned int track = 0;
+};
+
+inline UnionNumericSurface union_numeric_projection(TagLib::File* file) {
+    UnionNumericSurface result;
+    if (!file) return result;
+    std::vector<const TagLib::Tag*> sources;
+    collect_union_tag_sources(file, sources);
+    for (const auto* source : sources) {
+        if (result.year == 0) result.year = source->year();
+        if (result.track == 0) result.track = source->track();
     }
     return result;
 }

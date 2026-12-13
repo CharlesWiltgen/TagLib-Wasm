@@ -26,7 +26,7 @@ export interface AtomEditState extends Pick<
   WriteRecord,
   | "atomEdits"
   | "writtenFields"
-  | "tagSetFields"
+  | "nextFieldSeq"
   | "pairIntent"
   | "mp4Baseline"
   | "structured"

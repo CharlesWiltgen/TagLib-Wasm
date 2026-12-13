@@ -386,6 +386,10 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
     entry.kind = taglib_wasm::TagKind::Other;
     bool remove = false;
     bool tagSet = false;
+    // A missing `values` field is NOT a removal: the wire requires it, and a
+    // malformed entry must fail the save instead of mutating (or silently
+    // succeeding with an empty plan).
+    bool valuesSeen = false;
     TagLib::String family;
     TagLib::String slot;
     int seq = 0;
@@ -423,6 +427,7 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
                 rc != TL_SUCCESS) {
                 return rc;
             }
+            valuesSeen = true;
         } else if (strcmp(name.data(), "remove") == 0) {
             remove = mpack_expect_bool(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) {
@@ -457,8 +462,11 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
     }
     mpack_done_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (!valuesSeen) return TL_ERROR_INVALID_INPUT;
     if (!family.isEmpty()) {
         // Typed pair entry: {family, slot, values, remove, seq}. No key.
+        if (family != "track" && family != "disc")
+            return TL_ERROR_INVALID_INPUT;
         taglib_wasm::PairIntent &intent =
             family == "disc" ? delta.pair_intent.disc
                              : delta.pair_intent.track;
@@ -476,7 +484,7 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
         if (seq > intent.next_seq) intent.next_seq = seq;
         return TL_SUCCESS;
     }
-    if (entry.key.isEmpty()) return TL_SUCCESS;
+    if (entry.key.isEmpty()) return TL_ERROR_INVALID_INPUT;
     entry.remove = remove || entry.values.isEmpty();
     entry.tagSet = tagSet;
     delta.entries.push_back(std::move(entry));

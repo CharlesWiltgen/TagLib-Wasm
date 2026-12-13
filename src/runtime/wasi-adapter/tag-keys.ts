@@ -65,6 +65,14 @@ export const INTERNAL_KEYS = new Set([
   // `tag()`'s per-tag scalar projection (taglib-kabx): a read facet, never a
   // property and never a write instruction.
   "_basicSurface",
+  // The multiplicity provenance of that projection: which scalar fields the
+  // selected owner holds more than one value for. Read-only, like the surface.
+  "_basicSurfaceMulti",
+  // The union's numeric scalars (tag().year / tag().track). Separate from the
+  // `year`/`track` property mirrors: a secondary tag's value must not read as
+  // the primary map's DATE/TRACKNUMBER.
+  "_scalarYear",
+  "_scalarTrack",
 ]);
 
 /**

@@ -103,9 +103,18 @@ struct NumericMirror {
 
 struct PayloadData {
     uint32_t count = 0;
+    // The property-surface mirrors: the primary map's DATE/TRACKNUMBER, which
+    // `getProperties()` reports as those keys.
     std::array<NumericMirror, 2> mirrors{{
         {"DATE", "year", 0, false},
         {"TRACKNUMBER", "track", 0, false},
+    }};
+    // The union's numeric SCALARS (`tag().year`/`tag().track`): internal keys,
+    // never properties. A value living in a secondary tag (ID3v1 under ID3v2)
+    // must not masquerade as the primary map's TRACKNUMBER.
+    std::array<NumericMirror, 2> scalar_mirrors{{
+        {"DATE", "_scalarYear", 0, false},
+        {"TRACKNUMBER", "_scalarTrack", 0, false},
     }};
     std::vector<std::pair<std::string, TagLib::StringList>> foreign_items;
     std::vector<taglib_wasm::MP4FreeformEntry> freeform_entries;
@@ -141,6 +150,29 @@ void build_numeric_mirrors(const TagLib::PropertyMap& props,
     }
 }
 
+/** The union's numeric scalars under their internal keys. */
+void build_scalar_mirrors(
+    const TagLib::PropertyMap& props,
+    const taglib_wasm::UnionNumericSurface& numeric,
+    std::array<NumericMirror, 2>& mirrors, uint32_t& count) {
+    for (auto& mirror : mirrors) {
+        // TagUnion::numberUnion semantics; the merged DATE fallback keeps an
+        // ASF lowercase "date" visible to `tag().year` (TagWrapper parity).
+        int narrowed = mirror.prop_key[0] == 'D'
+                           ? static_cast<int>(numeric.year)
+                           : static_cast<int>(numeric.track);
+        if (narrowed <= 0) {
+            auto it = props.find(mirror.prop_key);
+            if (it != props.end() && !it->second.isEmpty())
+                narrowed = it->second.front().toInt();
+        }
+        if (narrowed <= 0) continue;
+        mirror.value = narrowed;
+        mirror.emit = true;
+        count++;
+    }
+}
+
 /**
  * The LOADED owner class's intrinsic pair-validation capability (plan §C).
  * Emitted in the snapshot so the WASI adapter answers from the file it opened,
@@ -157,6 +189,7 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     PayloadData payload;
     payload.count = count_properties(props);
     payload.count += 1;  // _basicSurface
+    payload.count += 1;  // _basicSurfaceMulti
     payload.count += 1;  // _pairValidation
     if (audio) payload.count += 5;
 
@@ -184,6 +217,8 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     payload.count += payload.id3_strip_keys;
 
     build_numeric_mirrors(props, payload.mirrors, payload.count);
+    build_scalar_mirrors(props, taglib_wasm::union_numeric_projection(file),
+                         payload.scalar_mirrors, payload.count);
     if (audio) {
         payload.ext_info = get_extended_audio_info(file, audio);
         payload.count += count_extended_audio_fields(payload.ext_info);
@@ -225,9 +260,22 @@ void write_properties(mpack_writer_t* writer,
 }
 
 /**
- * The union's scalar read surface, as its own map. `tag()` reads this; the
- * property map above is the owning tag's and is never merged for it.
+ * The multiplicity provenance of the scalar surface: the wire keys whose
+ * selected owner entry holds more than one value, under the same camel-case
+ * mapping write_basic_surface uses.
  */
+void write_basic_surface_multi(mpack_writer_t* writer,
+                               const TagLib::StringList& multiValueKeys) {
+    mpack_write_cstr(writer, "_basicSurfaceMulti");
+    mpack_start_array(writer, static_cast<uint32_t>(multiValueKeys.size()));
+    for (const auto& key : multiValueKeys) {
+        const std::string prop_key = key.to8Bit(true);
+        const FieldMapping* mapping = find_by_prop(prop_key.c_str());
+        mpack_write_cstr(writer, mapping ? mapping->camel : prop_key.c_str());
+    }
+    mpack_finish_array(writer);
+}
+
 void write_basic_surface(mpack_writer_t* writer,
                          const TagLib::PropertyMap& scalars) {
     uint32_t entries = 0;
@@ -334,8 +382,9 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     TagLib::PropertyMap props = file->properties();
     taglib_wasm::merge_asf_unsupported_properties(file, props);
     taglib_wasm::merge_mp4_rtng_advisory(file, props);
-    const TagLib::PropertyMap scalars =
-        taglib_wasm::union_scalar_read_projection(file);
+    const taglib_wasm::UnionScalarSurface scalars =
+        taglib_wasm::union_read_surface(file, taglib_wasm::kScalarReadFields,
+                                        taglib_wasm::kScalarReadFieldCount);
     TagLib::AudioProperties* audio = file->audioProperties();
 
     PayloadData payload = collect_payload(file, props, audio);
@@ -347,13 +396,15 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_start_map(&writer, payload.count);
 
     write_properties(&writer, props);
-    write_basic_surface(&writer, scalars);
+    write_basic_surface(&writer, scalars.values);
+    write_basic_surface_multi(&writer, scalars.multiValueKeys);
     mpack_write_cstr(&writer, "_pairValidation");
     write_mpack_string(&writer, TagLib::String(pair_validation_name(file)));
     write_foreign_items(&writer, payload.foreign_items);
     write_mp4_items(&writer, payload.item_values);
     write_freeform(&writer, payload.freeform_entries);
     write_mirrors(&writer, payload.mirrors);
+    write_mirrors(&writer, payload.scalar_mirrors);
     if (audio) write_audio(&writer, audio, payload.ext_info);
     if (payload.pic_count > 0) encode_pictures(&writer, file);
     if (payload.rating_count > 0) encode_ratings(&writer, file);

@@ -11,7 +11,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
 
 interface SetDeltaCall {
-  readonly delta: Record<string, { values: string[]; tagSet?: true }>;
+  readonly entries: readonly {
+    key: string;
+    values: string[];
+    remove: boolean;
+    tagSet?: true;
+  }[];
 }
 
 interface FakeRaw extends EmbindFileHandle {
@@ -100,13 +105,20 @@ function fakeRaw(options: FakeOptions = {}): FakeRaw {
     getBuffer(): Uint8Array {
       return state.buffer.slice();
     },
-    setDelta(delta: Record<string, { values: string[]; tagSet?: true }>): {
+    setDelta(
+      entries: {
+        key: string;
+        values: string[];
+        remove: boolean;
+        tagSet?: true;
+      }[],
+    ): {
       ok: boolean;
       code: string;
       tag: string;
       key: string;
     } {
-      this.setDeltaCalls.push({ delta });
+      this.setDeltaCalls.push({ entries });
       return { ok: true, code: "", tag: "", key: "" };
     },
   };
@@ -125,7 +137,9 @@ describe("the Embind render target commits the collected state", () => {
 
     expect(handle.save()).toStrictEqual(true);
     expect(live.setDeltaCalls).toStrictEqual([
-      { delta: { TITLE: { values: ["Changed"] } } },
+      {
+        entries: [{ key: "TITLE", values: ["Changed"], remove: false }],
+      },
     ]);
     expect(live.saveCalls.count).toStrictEqual(1);
   });

@@ -2709,6 +2709,15 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©day": null },
     },
     {
+      name: "a property write after removeMP4Item replaces the removal",
+      standards: { "©nam": "Old" },
+      edit: (file) => {
+        file.removeMP4Item("©nam");
+        file.setProperties({ title: ["New"] });
+      },
+      delta: { "©nam": "New" },
+    },
+    {
       name: "a typed comment clear uses the full-map clear",
       freeform: [["COMMENT", "tw"]],
       edit: (file) => file.tag().setComment(""),
@@ -2801,6 +2810,34 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   ): Promise<AudioFile> {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     return tl.open(new Uint8Array(await readFile(FIXTURE_PATH.m4a)));
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: a reconstructed save honors a later property write`, async () => {
+      // removeMP4Item applied eagerly, then a property write to the same
+      // field. The save-as reconstruction replays the atom log LAST, so a
+      // reinstated removal would delete the replacement the caller just made.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await seeded([], { "©nam": "Old" });
+      const file = await tl.open(seed.bytes);
+      const destination = tempFile(".m4a");
+      try {
+        file.removeMP4Item("©nam");
+        file.setProperties({ title: ["New"] });
+        await file.saveToFile(destination);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const saved = new Uint8Array(await readFile(destination));
+        expect(
+          freeformAtomsOnDisk(saved),
+          `${backend}: the reconstructed save kept the replacement`,
+        ).toStrictEqual(withDelta(seed.atoms, { "©nam": "New" }));
+      } finally {
+        await rm(destination, { force: true });
+      }
+    });
   }
 
   for (const backend of BACKENDS) {

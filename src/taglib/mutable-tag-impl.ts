@@ -12,7 +12,7 @@ import type { BasicTagData } from "../types/tags.ts";
 import type { FileHandle } from "../wasm.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import { toTagLibKey } from "../constants/properties.ts";
-import { BASIC_WIRE_KEYS, isBasicTagField } from "../utils/basic-tag.ts";
+import { isBasicTagField } from "../utils/basic-tag.ts";
 
 /** Wire key for the raw track field, whose value may be "n" or "n/total". */
 const RAW_TRACK_WIRE_KEY = toTagLibKey("trackNumber"); // "TRACKNUMBER"
@@ -122,6 +122,11 @@ function stageDateWrite(handle: FileHandle, value: string): void {
  * collapse the field to it. Only that echo is skipped: a single-value write,
  * including one that only restates a value read from a secondary tag (ID3v1
  * under ID3v2), still goes through, so it lands in the primary tag.
+ *
+ * The provenance is the SELECTED owner's entry (the same tag the scalar read
+ * came from), never the primary-only property map: a value living in a
+ * secondary tag is invisible there, and consulting it broadcast the first
+ * value back over the owner's list.
  */
 function echoesMultiValue(
   handle: FileHandle,
@@ -129,10 +134,12 @@ function echoesMultiValue(
   value: unknown,
 ): boolean {
   if (!isBasicTagField(field) || typeof value !== "string") return false;
-  const values = handle.getProperties()[BASIC_WIRE_KEYS[field]];
+  const staged = handle.getEditedFields?.()[field];
+  if (staged !== undefined) {
+    return staged !== null && staged.length > 1 && value === staged[0];
+  }
   return (
-    values !== undefined &&
-    values.length > 1 &&
+    handle.isScalarMultiValue?.(field) === true &&
     value === handle.getTagData()[field]
   );
 }

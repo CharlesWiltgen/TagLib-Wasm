@@ -14,14 +14,16 @@
  */
 
 import { toTagLibKey } from "../../constants/properties.ts";
-import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
-import { isControlKey } from "../../utils/control-keys.ts";
 import {
   isPairComponentKey,
   pairIntentWire,
   type PairIntentState,
   type PairWireEntry,
 } from "../../utils/pair-intent.ts";
+import {
+  scopedWriteEntries,
+  type FieldWrite,
+} from "../../taglib/write-record/index.ts";
 import type { AliasRecord } from "./alias-spellings.ts";
 
 /** One `_delta` wire entry: the values a field now holds, or a clear. */
@@ -37,64 +39,33 @@ export interface WriteDeltaEntry {
 }
 
 /**
- * Merge the values one NON-PAIR property write staged into the record. Pair
- * components are staged separately as slots (`pair-intent.ts`) and never
- * enter this record. Mutates both maps; nothing here can fail.
- *
- * `tagSet` carries the write's TagLib entry point: a scalar `tag()` setter
- * records true (TagUnion::set*), anything else false (File::setProperties).
- * Each field's latest writer owns the scope.
+ * The `_delta` list: one entry per scoped write in seq order, the alias clears
+ * of each scope, then the pair entries. A field may contribute TWO entries
+ * (a scalar broadcast and a property-map write); the native side expands each
+ * over its own physical owners, in this order, so each owner ends on the
+ * latest write that reached it.
  */
-export function recordWrittenValues(
-  written: Map<string, readonly string[] | null>,
-  tagSetFields: Set<string>,
-  entries: Readonly<Record<string, readonly string[] | undefined>>,
-  tagSet: boolean,
-): void {
-  for (const [key, values] of Object.entries(entries)) {
-    // Reserved `_`+lowercase directives never cross as properties; `_FOO` is
-    // legitimate user metadata (taglib-984r review).
-    if (isControlKey(key)) continue;
-    const field = canonicalField(key);
-    if (isPairComponentKey(field)) continue;
-    const cleared = values === undefined || values.length === 0;
-    written.set(field, cleared ? null : [...values]);
-    if (tagSet) tagSetFields.add(field);
-    else tagSetFields.delete(field);
-  }
-}
-
-/** The `_delta` list: written values, alias clears, then pair entries. */
 export function buildWriteDelta(
-  written: ReadonlyMap<string, readonly string[] | null>,
+  written: ReadonlyMap<string, FieldWrite>,
   aliases: ReadonlyMap<string, AliasRecord>,
   pairIntent: PairIntentState,
-  tagSetFields: ReadonlySet<string>,
 ): (WriteDeltaEntry | PairWireEntry)[] {
-  const entries = new Map<string, string[]>();
-  for (const [field, values] of written) {
-    entries.set(toTagLibKey(field), values === null ? [] : [...values]);
-  }
-  const tagSetKeys = new Set(
-    [...tagSetFields].map((field) => toTagLibKey(field)),
+  const scoped = scopedWriteEntries(written);
+  const canonicalKeys = new Set(
+    scoped.map((entry) => toTagLibKey(entry.field)),
   );
-  for (const [field, record] of aliases) {
-    const canonical = toTagLibKey(field);
-    if (!entries.has(canonical)) continue;
-    for (const spelling of Object.keys(record.spellings)) {
-      if (spelling !== canonical && !entries.has(spelling)) {
-        entries.set(spelling, []);
-        if (tagSetKeys.has(canonical)) tagSetKeys.add(spelling);
-      }
+  const entries: WriteDeltaEntry[] = [];
+  for (const entry of scoped) {
+    const key = toTagLibKey(entry.field);
+    const values = entry.values === null ? [] : [...entry.values];
+    const scope = entry.tagSet ? { tagSet: true as const } : {};
+    entries.push({ key, values, remove: values.length === 0, ...scope });
+    const alias = aliases.get(entry.field);
+    if (alias === undefined) continue;
+    for (const spelling of Object.keys(alias.spellings)) {
+      if (spelling === key || canonicalKeys.has(spelling)) continue;
+      entries.push({ key: spelling, values: [], remove: true, ...scope });
     }
   }
-  return [
-    ...[...entries].map(([key, values]) => ({
-      key,
-      values,
-      remove: values.length === 0,
-      ...(tagSetKeys.has(key) ? { tagSet: true as const } : {}),
-    })),
-    ...pairIntentWire(pairIntent),
-  ];
+  return [...entries, ...pairIntentWire(pairIntent)];
 }

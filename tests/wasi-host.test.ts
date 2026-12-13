@@ -1202,19 +1202,21 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
 // Independent of the real binary: the check runs on whatever module is loaded.
 describe("WASI write protocol capability", () => {
-  // Review Important: the loader gate must match the native protocol. A
-  // protocol-2 binary lacks the exports a protocol-3 adapter calls, so it must
-  // be refused at load, not at the first ordinary non-MP4 property write.
+  // Review Critical: the loader gate must match the native protocol. Protocol
+  // 4 is the Model A read/write model; a protocol-3 binary (including the
+  // pre-ownership build) has the typed-pair wire but primary-map scalar reads,
+  // so loading it silently drops or misdirects writes. It must be refused at
+  // load, not at the first property write.
   it("requires the current native write protocol", () => {
-    expect(REQUIRED_WRITE_PROTOCOL).toStrictEqual(3);
+    expect(REQUIRED_WRITE_PROTOCOL).toStrictEqual(4);
     expect(() =>
       assertWriteProtocol({
-        tl_write_protocol: () => 2,
+        tl_write_protocol: () => 3,
       }),
     ).toThrow(WasiHostLoadError);
     expect(() =>
       assertWriteProtocol({
-        tl_write_protocol: () => 3,
+        tl_write_protocol: () => 4,
       }),
     ).not.toThrow();
   });

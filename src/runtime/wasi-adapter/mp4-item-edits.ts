@@ -214,9 +214,9 @@ export function setMp4AtomEdits(
 /** The written property value per field (null = cleared), for rebuilds. */
 export function getEditedFields(state: AtomEditState): EditedFieldValues {
   return Object.fromEntries(
-    [...state.writtenFields].map(([field, values]) => [
+    [...state.writtenFields].map(([field, write]) => [
       field,
-      values === null ? null : [...values],
+      write.values === null ? null : [...write.values],
     ]),
   );
 }

@@ -78,12 +78,14 @@ function createImportObject(
 
 /**
  * The delta write protocol this library requires from taglib-wasi.wasm.
- * Protocol 3 adds the typed pair entries and the snapshot's owner-capability
- * field (`_pairValidation`); a protocol-2 binary lacks the capability the
- * adapters rely on, so it must be refused at load, not at the first ordinary
- * non-MP4 property write (plan §B1).
+ * Protocol 4 is the Model A read/write model: `properties()` is the primary
+ * tag's own map, the scalar surface is a per-tag projection (including its
+ * multiplicity provenance), and writes expand over each format's physical
+ * owners. Protocol 3 has the typed pair wire but the old primary-map scalar
+ * reads, so a save on it can silently drop or misdirect writes; it must be
+ * refused at load (plan §B1).
  */
-export const REQUIRED_WRITE_PROTOCOL = 3;
+export const REQUIRED_WRITE_PROTOCOL = 4;
 
 /**
  * Refuse a WASI binary that predates the delta write protocol.

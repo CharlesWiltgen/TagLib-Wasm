@@ -6,7 +6,16 @@
  * never consults a read surface; a save reconstruction replays it verbatim.
  */
 
-import { createPairIntentState } from "../../utils/pair-intent.ts";
+import {
+  createPairIntentState,
+  isPairComponentKey,
+} from "../../utils/pair-intent.ts";
+import {
+  canonicalField,
+  clearedPropertyFields,
+  type PropertyWriteKind,
+} from "../mp4-atom-edits.ts";
+import { isControlKey } from "../../utils/control-keys.ts";
 import type {
   RawChapter,
   RawEventTimingCodes,
@@ -14,6 +23,7 @@ import type {
 } from "../../wasm.ts";
 import { createMp4Baseline } from "../mp4-pair-intent.ts";
 import type {
+  FieldWrite,
   PictureWrite,
   RawRating,
   StructuredWriteRecord,
@@ -47,7 +57,7 @@ export function createStructuredWriteRecord(): StructuredWriteRecord {
 export function createWriteRecord(): WriteRecord {
   return {
     writtenFields: new Map(),
-    tagSetFields: new Set(),
+    nextFieldSeq: 0,
     diinIntent: new Map(),
     pairIntent: createPairIntentState(),
     mp4Baseline: createMp4Baseline(),
@@ -60,10 +70,106 @@ export function createWriteRecord(): WriteRecord {
   };
 }
 
+/** The parts of a handle state the field-write reducer needs. */
+export interface FieldWriteState {
+  writtenFields: Map<string, FieldWrite>;
+  nextFieldSeq: number;
+}
+
+/**
+ * Record one scoped write of a canonical field. The other scope's pending
+ * write is preserved: each expands over its own physical owners at save.
+ */
+export function recordFieldWrite(
+  record: FieldWriteState,
+  field: string,
+  values: readonly string[] | null,
+  tagSet: boolean,
+): void {
+  const seq = ++record.nextFieldSeq;
+  const previous = record.writtenFields.get(field);
+  const scoped = { values, seq };
+  record.writtenFields.set(field, {
+    values,
+    ...(tagSet
+      ? {
+          scalar: scoped,
+          ...(previous?.property !== undefined
+            ? { property: previous.property }
+            : {}),
+        }
+      : {
+          ...(previous?.scalar !== undefined
+            ? { scalar: previous.scalar }
+            : {}),
+          property: scoped,
+        }),
+  });
+}
+
+/**
+ * Fold one public operation's non-pair entries into the scoped record. Pair
+ * components never enter this map (their slots carry their own scope), and a
+ * `_`+lowercase directive is never a property.
+ */
+export function recordWrittenEntries(
+  record: FieldWriteState,
+  entries: Readonly<Record<string, readonly string[] | undefined>>,
+  kind: PropertyWriteKind,
+): void {
+  const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
+  const tagSet = kind !== "propertyMap";
+  for (const [key, values] of Object.entries(entries)) {
+    if (isControlKey(key)) continue;
+    const field = canonicalField(key);
+    if (isPairComponentKey(field)) continue;
+    const empty = cleared.has(field) || values === undefined;
+    recordFieldWrite(record, field, empty ? null : [...values], tagSet);
+  }
+}
+
+/** One pending scoped entry, in the order a save must emit it. */
+export interface ScopedWriteEntry {
+  readonly field: string;
+  readonly values: readonly string[] | null;
+  readonly tagSet: boolean;
+  readonly seq: number;
+}
+
+/**
+ * The pending non-pair entries in write order. A field's scalar and property
+ * scopes are interleaved by `seq`, so the native per-owner expansion applies
+ * the later write of each owner last.
+ */
+export function scopedWriteEntries(
+  fields: ReadonlyMap<string, FieldWrite>,
+): ScopedWriteEntry[] {
+  const entries: ScopedWriteEntry[] = [];
+  for (const [field, write] of fields) {
+    if (write.scalar) {
+      entries.push({
+        field,
+        values: write.scalar.values,
+        tagSet: true,
+        seq: write.scalar.seq,
+      });
+    }
+    if (write.property) {
+      entries.push({
+        field,
+        values: write.property.values,
+        tagSet: false,
+        seq: write.property.seq,
+      });
+    }
+  }
+  return entries.sort((a, b) => a.seq - b.seq);
+}
+
 /** Drop every pending write after a commit or a fresh load (`§B3.7`). */
 export function clearWriteRecord(record: WriteRecord): void {
   record.writtenFields.clear();
-  record.tagSetFields.clear();
+  record.nextFieldSeq = 0;
   record.diinIntent.clear();
   record.pairIntent = createPairIntentState();
   record.mp4Baseline.clear();

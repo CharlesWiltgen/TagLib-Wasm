@@ -1123,7 +1123,7 @@ describe("ID3v1-only values read through tag() and clear through intent (taglib-
 
   /** An MP3 whose ID3v2 lacks `frameId` while ID3v1 carries `value`. */
   async function id3v1Only(
-    field: "title" | "track",
+    field: "title" | "track" | "year",
     value: string,
   ): Promise<string> {
     const path = await tempCopy("mp3");
@@ -1139,6 +1139,9 @@ describe("ID3v1-only values read through tag() and clear through intent (taglib-
     if (field === "title") {
       bytes.set(new Uint8Array(30), tag + 3);
       bytes.set(new TextEncoder().encode(value), tag + 3);
+    } else if (field === "year") {
+      bytes.set(new Uint8Array(4), tag + 93);
+      bytes.set(new TextEncoder().encode(value), tag + 93);
     } else {
       bytes[bytes.length - 3] = 0x00; // ID3v1.1 marker
       bytes[bytes.length - 2] = Number(value);
@@ -1148,6 +1151,27 @@ describe("ID3v1-only values read through tag() and clear through intent (taglib-
   }
 
   for (const backend of BACKENDS) {
+    it(`reads an ID3v1-only year through tag() [${backend}]`, async () => {
+      const path = await id3v1Only("year", "1999");
+      try {
+        const file = await taglibs[backend].open(path);
+        try {
+          expect(
+            file.properties().year,
+            `${backend}: properties() is the owning tag's map`,
+          ).toBeUndefined();
+          expect(
+            file.tag().year,
+            `${backend}: the union numeric projection reads ID3v1`,
+          ).toStrictEqual(1999);
+        } finally {
+          file.dispose();
+        }
+      } finally {
+        await rm(path).catch(() => {});
+      }
+    });
+
     it(`reads an ID3v1-only value through tag(), not properties() [${backend}]`, async () => {
       const path = await id3v1Only("title", "GhostTitle");
       try {
@@ -1197,6 +1221,12 @@ describe("ID3v1-only values read through tag() and clear through intent (taglib-
       try {
         const file = await taglibs[backend].open(path);
         try {
+          // The union scalar projection, asserted BEFORE the save: the save's
+          // default ID3v1 sync can create TRCK and conceal a broken read.
+          expect(
+            file.tag().track,
+            `${backend}: the ID3v1-only track reads through tag()`,
+          ).toStrictEqual(5);
           file.setProperty("title", "Unrelated edit");
           file.save();
           await writeFile(path, file.getFileBuffer());

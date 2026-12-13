@@ -60,20 +60,42 @@ export interface StructuredWriteRecord {
 }
 
 /**
+ * One scope's pending write of a field. `values === null` is a clear; `seq`
+ * orders the two scopes against each other.
+ */
+export interface ScopedFieldWrite {
+  readonly values: readonly string[] | null;
+  readonly seq: number;
+}
+
+/**
+ * One canonical field's pending writes, separated by TagLib entry point.
+ *
+ * A scalar `tag()` setter is `TagUnion::set*` and broadcasts to every tag in
+ * the format's union; a property-map write follows the format's
+ * `File::setProperties` subset. The two scopes write DIFFERENT physical tags,
+ * so a later write of one scope must not erase the earlier write of the other
+ * on the owners only the earlier one reached: both are kept until the save
+ * expands them per owner in `seq` order.
+ */
+export interface FieldWrite {
+  /** The latest write of either scope (the staged read). */
+  readonly values: readonly string[] | null;
+  /** The last scalar `tag()` setter, when the caller used one. */
+  readonly scalar?: ScopedFieldWrite;
+  /** The last property-map write, when the caller used one. */
+  readonly property?: ScopedFieldWrite;
+}
+
+/**
  * The complete pending state a save reconstructs from. Both adapters keep one;
  * `getWriteRecord()` hands it to the shared replay.
  */
 export interface WriteRecord {
-  /** Last written value per canonical field (`null` = cleared). */
-  writtenFields: Map<string, readonly string[] | null>;
-  /**
-   * Fields whose latest write came from a scalar `tag()` setter. Those are
-   * TagLib's `TagUnion::set*` writes and broadcast to every tag in the union;
-   * a field absent here is a property-map write and follows the format's
-   * `File::setProperties` subset. A later write of either kind replaces the
-   * earlier one, so the membership is always the latest writer's scope.
-   */
-  tagSetFields: Set<string>;
+  /** Pending writes per canonical field, split by TagLib entry point. */
+  writtenFields: Map<string, FieldWrite>;
+  /** Monotonic sequence for the two scopes' entries. */
+  nextFieldSeq: number;
   /** DIIN's last representable title/artist write (DSDIFF only). */
   diinIntent: DiinIntent;
   pairIntent: PairIntentState;

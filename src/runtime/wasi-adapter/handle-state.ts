@@ -136,9 +136,15 @@ export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   state.projectionInvalid = false;
   // Settle BEFORE decoding: this is the external-commit adoption path, and a
   // read/decode failure after the destination write must never leave the
-  // committed edits replayable (§B3.7, review Critical C-d).
+  // committed edits replayable (§B3.7, review Critical C-d). The failed
+  // projection is invalidated: reads must not serve the pre-commit snapshot.
   clearPendingWrites(state);
-  loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, buffer));
+  try {
+    loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, buffer));
+  } catch (error) {
+    invalidateReadProjection(state);
+    throw error;
+  }
 }
 
 /** Read + decode + normalize a path source into the snapshot. */
@@ -169,8 +175,9 @@ export function isValid(state: HandleState): boolean {
  */
 function mp4WrittenState(state: HandleState): Record<string, unknown> {
   const outgoing: Record<string, unknown> = {};
-  for (const [field, values] of state.writtenFields) {
-    outgoing[toTagLibKey(field)] = values === null ? [] : [...values];
+  for (const [field, write] of state.writtenFields) {
+    outgoing[toTagLibKey(field)] =
+      write.values === null ? [] : [...write.values];
   }
   for (const keys of channelKeys(state)) {
     for (const key of keys) outgoing[key] = state.tagData?.[key];
@@ -212,12 +219,7 @@ function writtenState(state: HandleState): Record<string, unknown> {
   }));
   const delta = [
     ...deferred,
-    ...buildWriteDelta(
-      state.writtenFields,
-      state.aliases,
-      state.pairIntent,
-      state.tagSetFields,
-    ),
+    ...buildWriteDelta(state.writtenFields, state.aliases, state.pairIntent),
   ];
   if (delta.length > 0) outgoing._delta = delta;
   for (const keys of channelKeys(state)) {

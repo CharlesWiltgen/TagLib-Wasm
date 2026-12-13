@@ -294,6 +294,45 @@ function infoFields(bytes: Uint8Array): Record<string, string> {
   return fields;
 }
 
+/** The text bodies of one ID3v2 frame id inside the WAV's `ID3 ` chunk. */
+function riffId3Texts(bytes: Uint8Array, frameId: string): string[] {
+  const chunk = riffChunks(bytes).find((entry) => entry.id === "ID3 ");
+  if (chunk === undefined) return [];
+  const data = chunk.payload;
+  const size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9];
+  const texts: string[] = [];
+  const end = Math.min(10 + size, data.length);
+  for (let at = 10; at + 10 <= end;) {
+    const id = decLatin1.decode(data.subarray(at, at + 4));
+    const frameSize =
+      (data[at + 4] << 21) |
+      (data[at + 5] << 14) |
+      (data[at + 6] << 7) |
+      data[at + 7];
+    const body = data.subarray(at + 10, at + 10 + frameSize);
+    if (id === frameId && body.length > 0) {
+      texts.push(
+        new TextDecoder().decode(body.subarray(1)).replace(/\0+$/, ""),
+      );
+    }
+    at += 10 + frameSize;
+  }
+  return texts;
+}
+
+/** The same WAV with its RIFF INFO LIST chunk removed. */
+function withoutInfo(bytes: Uint8Array): Uint8Array {
+  return buildRiff(
+    riffChunks(bytes).filter(
+      (chunk) =>
+        !(
+          chunk.id === "LIST" &&
+          decLatin1.decode(chunk.payload.subarray(0, 4)) === "INFO"
+        ),
+    ),
+  );
+}
+
 /** Replace one RIFF INFO field and rebuild the chunk sizes. */
 function patchInfoField(
   bytes: Uint8Array,
@@ -608,9 +647,161 @@ describe("property writes follow File::setProperties ownership", () => {
         `${backend}: an unrelated INFO field is untouched`,
       ).toStrictEqual(infoFields(wavSeed).INAM);
       expect(
-        containsBytes(saved, enc.encode("NewArtist")),
-        `${backend}: ID3v2 also received the write`,
+        riffId3Texts(saved, "TPE1"),
+        `${backend}: the actual ID3v2 TPE1 frame received the write`,
+      ).toStrictEqual(["NewArtist"]);
+    });
+
+    it(`[${backend}] WAV: nonbasic property writes use the documented INFO IDs`, async () => {
+      // infotag.cpp:171-195 maps COMPOSER/COPYRIGHT/BPM to IMUS/ICOP/IBPM;
+      // wavfile.cpp:159-163 passes the whole map to both tags.
+      const saved = await savedBy(backend, wavSeed, (file) =>
+        file.setProperties({
+          composer: ["NewComposer"],
+          copyright: ["NewCopyright"],
+          bpm: ["120"],
+        }),
+      );
+      const info = infoFields(saved);
+      expect(info.IMUS, `${backend}: COMPOSER -> IMUS`).toStrictEqual(
+        "NewComposer",
+      );
+      expect(info.ICOP, `${backend}: COPYRIGHT -> ICOP`).toStrictEqual(
+        "NewCopyright",
+      );
+      expect(info.IBPM, `${backend}: BPM -> IBPM`).toStrictEqual("120");
+      expect(
+        riffId3Texts(saved, "TCOM"),
+        `${backend}: ID3v2 TCOM`,
+      ).toStrictEqual(["NewComposer"]);
+      expect(
+        riffId3Texts(saved, "TCOP"),
+        `${backend}: ID3v2 TCOP`,
+      ).toStrictEqual(["NewCopyright"]);
+      expect(
+        riffId3Texts(saved, "TBPM"),
+        `${backend}: ID3v2 TBPM`,
+      ).toStrictEqual(["120"]);
+    });
+
+    it(`[${backend}] WAV: a track write creates the INFO tag when no LIST exists`, async () => {
+      // wavfile.cpp:289-293 always creates the Info object; save() writes the
+      // LIST chunk once it holds a value (wavfile.cpp:222-225).
+      const saved = await savedBy(backend, withoutInfo(wavSeed), (file) =>
+        file.setProperties({ trackNumber: ["5"] }),
+      );
+      expect(
+        infoFields(saved).IPRT,
+        `${backend}: the created INFO tag carries IPRT`,
+      ).toStrictEqual("5");
+      expect(
+        riffId3Texts(saved, "TRCK"),
+        `${backend}: ID3v2 TRCK also received the write`,
+      ).toStrictEqual(["5"]);
+    });
+
+    it(`[${backend}] MPEG: a later property write keeps the earlier typed broadcast`, async () => {
+      // TagUnion::setTitle("TypedTitle") broadcasts to ID3v2, APEv2 and
+      // ID3v1; File::setProperties({title:"PropertyTitle"}) writes ID3v2 and
+      // ID3v1 only (mpegfile.cpp:187-194). APEv2 must keep the typed value.
+      const saved = await savedBy(backend, await mp3With(mp3Seed()), (file) => {
+        file.tag().setTitle("TypedTitle");
+        file.setProperty("title", "PropertyTitle");
+      });
+      expect(
+        containsBytes(saved, enc.encode("TypedTitle")),
+        `${backend}: the APEv2 tag kept the earlier broadcast`,
       ).toBe(true);
+      expect(
+        containsBytes(saved, enc.encode("ApeTitle")),
+        `${backend}: the old APEv2 value was replaced`,
+      ).toBe(false);
+      expect(
+        id3v1Field(id3v1AtEnd(saved), 3, 30),
+        `${backend}: ID3v1 followed the property write`,
+      ).toStrictEqual("PropertyTitle");
+      const reopened = await reopen(backend, saved);
+      try {
+        expect(
+          reopened.properties().title,
+          `${backend}: ID3v2 followed the property write`,
+        ).toStrictEqual(["PropertyTitle"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] FLAC: a later property write keeps the embedded ID3v2 broadcast`, async () => {
+      // TagUnion::setTitle broadcasts to Xiph, embedded ID3v2 and ID3v1;
+      // File::setProperties writes the Xiph comment only (flacfile.cpp:158-160).
+      const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const seed = cat(
+        id3v2Tag([textFrame("TIT2", "Id3Title")]),
+        patchFlacComments(flac, [["TITLE", "XiphTitle"]], ["TITLE"]),
+      );
+      const saved = await savedBy(backend, seed, (file) => {
+        file.tag().setTitle("TypedTitle");
+        file.setProperty("title", "PropertyTitle");
+      });
+      expect(
+        containsBytes(saved, enc.encode("TITLE=PropertyTitle")),
+        `${backend}: Xiph took the property write`,
+      ).toBe(true);
+      expect(
+        containsBytes(saved, enc.encode("TypedTitle")),
+        `${backend}: the embedded ID3v2 kept the typed broadcast`,
+      ).toBe(true);
+      expect(
+        containsBytes(saved, enc.encode("Id3Title")),
+        `${backend}: the embedded ID3v2 value was replaced`,
+      ).toBe(false);
+    });
+
+    it(`[${backend}] DSDIFF: a later property write keeps the DIIN broadcast`, async () => {
+      // TagUnion::setTitle broadcasts to ID3v2 and DIIN; File::setProperties
+      // writes ID3v2 only (dsdifffile.cpp:203-206). DIIN keeps the typed value.
+      const saved = await savedBy(
+        backend,
+        buildDsdiff("DiinTitle", "DiinArtist"),
+        (file) => {
+          file.tag().setTitle("TypedTitle");
+          file.setProperty("title", "PropertyTitle");
+        },
+      );
+      expect(
+        diinText(saved, "DITI"),
+        `${backend}: DIIN kept the typed broadcast`,
+      ).toStrictEqual("TypedTitle");
+      const reopened = await reopen(backend, saved);
+      try {
+        expect(
+          reopened.properties().title,
+          `${backend}: ID3v2 took the property write`,
+        ).toStrictEqual(["PropertyTitle"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] MPEG: setProperties({track}) follows File::setProperties scope`, async () => {
+      // The synthetic typed numerator is provenance, not a broadcast: only
+      // tag().setTrack() is TagUnion::set*. APEv2 is never a property owner.
+      const saved = await savedBy(backend, await mp3With(mp3Seed()), (file) => {
+        file.setProperties({ track: ["7"], totalTracks: ["10"] });
+      });
+      expect(
+        containsBytes(saved, enc.encode("ApeTrack")),
+        `${backend}: the APEv2 track item is untouched`,
+      ).toBe(true);
+      const reopened = await reopen(backend, saved);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend}: ID3v2 TRCK folded the components`,
+        ).toStrictEqual(["7/10"]);
+      } finally {
+        reopened.dispose();
+      }
     });
   }
 

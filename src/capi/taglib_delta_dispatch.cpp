@@ -1115,7 +1115,9 @@ void update_flac_no_xiph_intent(FlacNoXiphState &state, const Delta &delta)
         if(entry.remove || entry.values.isEmpty())
             state.intended_basics.erase(key);
         else
-            state.intended_basics.insert(key, entry.values);
+            // REPLACE, not insert: PropertyMap::insert appends to an existing
+            // key, which would fuse the pre-save value and the delta's.
+            state.intended_basics.replace(key, entry.values);
     }
 }
 
@@ -1177,6 +1179,23 @@ bool reconcile_flac_no_xiph(TagLib::FLAC::File *file,
     for(const TagLib::String &key : leaked) {
         xiph->removeFields(key);
         changed = true;
+    }
+    // Tag::duplicate copies the union SCALARS through Xiph's scalar setters:
+    // setYear(0) DELETES a DATE that narrows to zero (xiphcomment.cpp:162-169)
+    // and a secondary year can replace a literal ["0"]/["unknown"]. Restore
+    // every intended basic's exact physical representation, not just its key
+    // presence. TRACKNUMBER stays with the pair restoration below (its aliases
+    // and number/total shape are that machinery's contract).
+    const TagLib::String trackKey("TRACKNUMBER");
+    for(const auto &[key, values] : state.intended_basics) {
+        if(key == trackKey)
+            continue;
+        if(pair_plan_detail::same_values(xiph->fieldListMap().value(key),
+                                         values))
+            continue;
+        KeyDelta restore{TagKind::Xiph, key, values, values.isEmpty()};
+        if(apply_xiph_delta(*xiph, restore).kind == DeltaError::None)
+            changed = true;
     }
     // Plan §B7: the duplicate pass also ran Xiph's SCALAR track setter, which
     // deletes a written number that parses to 0 and invents a numerator for a

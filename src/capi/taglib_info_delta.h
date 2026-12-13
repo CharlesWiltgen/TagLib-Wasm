@@ -15,14 +15,11 @@
  * tests/capi/README-write-semantics.md):
  *
  *  - Each logical PropertyMap key maps to the specific four-byte INFO ID the
- *    accessors and the propertyKeyForId table use:
- *        TITLE -> INAM    ARTIST -> IART    ALBUM -> IPRD
- *        COMMENT -> ICMT  GENRE -> IGNR     DATE -> ICRD
- *        TRACKNUMBER -> IPRT
+ *    accessors and the propertyKeyForId table use (infotag.cpp:171-195):
+ *    the seven basic fields plus COMPOSER -> IMUS, COPYRIGHT -> ICOP,
+ *    BPM -> IBPM and the rest of `info_ids` in taglib_write_delta.h.
  *
- *  - Only those seven basic fields are handled here. The delta dispatcher
- *    routes nonbasic keys to the format's primary property-map tag only, so
- *    a logical key without one of these IDs returns
+ *  - A logical key without one of those IDs returns
  *    DeltaError{NoWritableOwner, TagKind::Info, key} without mutating
  *    anything, never a silent no-op.
  *
@@ -58,22 +55,13 @@ namespace info_delta_detail {
 
 /**
  * The four-byte INFO ID for a logical KeyDelta key, or nullptr when the key
- * is not one of the seven basic fields INFO owns. The table mirrors the
- * accessors (title()/artist()/album()/comment()/genre()/year()/track()) and
- * the propertyKeyForId map in infotag.cpp.
+ * is not one INFO owns. The ONE table lives in taglib_write_delta.h
+ * (`info_ids`): it mirrors the propertyKeyForId map in infotag.cpp and the
+ * nonbasic owner expansion asks the same question.
  */
 inline const char *info_id_for_key(const TagLib::String &key)
 {
-    static constexpr const char *kIds[][2] = {
-        {"TITLE", "INAM"},   {"ARTIST", "IART"},  {"ALBUM", "IPRD"},
-        {"COMMENT", "ICMT"}, {"GENRE", "IGNR"},   {"DATE", "ICRD"},
-        {"TRACKNUMBER", "IPRT"},
-    };
-    for(const auto &entry : kIds) {
-        if(key == entry[0])
-            return entry[1];
-    }
-    return nullptr;
+    return info_ids::info_id_for_key(key);
 }
 
 inline DeltaError no_writable_owner(const TagLib::String &key)

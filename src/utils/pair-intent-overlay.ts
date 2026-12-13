@@ -59,6 +59,9 @@ function overlayNumber(
   const slot = effectiveNumber(intent);
   if (slot.state === "absent") return;
   maskComponent(next, numberNames(spec));
+  // A staged number owns the track scalar: the union mirror must not survive
+  // a staged clear or show the pre-write numerator.
+  if (!wire && family === "track") delete next._scalarTrack;
   if (slot.state === "clear") {
     if (!wire) delete next[spec.numericMirror ?? ""];
     return;

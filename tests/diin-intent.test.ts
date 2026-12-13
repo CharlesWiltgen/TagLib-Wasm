@@ -68,24 +68,24 @@ describe("DIIN last-representable record", () => {
 });
 
 describe("DIIN deferred replay", () => {
+  /** The record shape a scalar `tag()` setter stages for one field. */
+  const scalarWritten = (
+    values: readonly string[] | null,
+  ): Map<string, { scalar: { values: readonly string[] | null } }> =>
+    new Map([["title", { scalar: { values } }]]);
+
   it("replays the record when the final written value is excluded", () => {
     const intent = new Map<string, readonly string[] | null>([
       ["title", ["Intermediate"]],
     ]);
-    const written = new Map<string, readonly string[] | null>([
-      ["title", ["ĀB"]],
-    ]);
-    expect(deferredDiinWrites(intent, written)).toStrictEqual([
+    expect(deferredDiinWrites(intent, scalarWritten(["ĀB"]))).toStrictEqual([
       { key: "title", values: ["Intermediate"] },
     ]);
   });
 
   it("replays a clear when the final value is excluded", () => {
     const intent = new Map<string, readonly string[] | null>([["title", null]]);
-    const written = new Map<string, readonly string[] | null>([
-      ["title", ["ĀB"]],
-    ]);
-    expect(deferredDiinWrites(intent, written)).toStrictEqual([
+    expect(deferredDiinWrites(intent, scalarWritten(["ĀB"]))).toStrictEqual([
       { key: "title", values: [] },
     ]);
   });
@@ -94,20 +94,29 @@ describe("DIIN deferred replay", () => {
     const intent = new Map<string, readonly string[] | null>([
       ["title", ["Intermediate"]],
     ]);
-    expect(
-      deferredDiinWrites(intent, new Map([["title", ["Final"]]])),
-    ).toStrictEqual([]);
-    expect(
-      deferredDiinWrites(intent, new Map([["title", null]])),
-    ).toStrictEqual([]);
+    expect(deferredDiinWrites(intent, scalarWritten(["Final"]))).toStrictEqual(
+      [],
+    );
+    expect(deferredDiinWrites(intent, scalarWritten(null))).toStrictEqual([]);
   });
 
   it("does not replay a field with no representable write", () => {
-    const written = new Map<string, readonly string[] | null>([
-      ["title", ["ĀB"]],
-    ]);
     expect(
-      deferredDiinWrites(new Map<string, readonly string[] | null>(), written),
+      deferredDiinWrites(
+        new Map<string, readonly string[] | null>(),
+        scalarWritten(["ĀB"]),
+      ),
     ).toStrictEqual([]);
+  });
+
+  it("does not replay a property-map-only write", () => {
+    const intent = new Map<string, readonly string[] | null>([
+      ["title", ["Intermediate"]],
+    ]);
+    const written: ReadonlyMap<
+      string,
+      { scalar?: { values: readonly string[] | null } }
+    > = new Map([["title", {}]]);
+    expect(deferredDiinWrites(intent, written)).toStrictEqual([]);
   });
 });

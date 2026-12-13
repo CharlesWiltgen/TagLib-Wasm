@@ -94,6 +94,12 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
+  /**
+   * The complete source of a failed in-place commit attempt. A partial path
+   * handle renders from, and overwrites, the same path; after a truncated
+   * write the only complete copy left is this one.
+   */
+  private inPlaceSourceBytes: Uint8Array | null = null;
 
   constructor(
     module: TagLibModule,
@@ -204,55 +210,74 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
 
     const inPlace = await this.#isSameSource(targetPath);
 
-    // A partial handle holds only header/footer windows: always render the
-    // full source on a fresh handle and write the destination. An in-place
-    // commit then settles this handle from the committed bytes.
-    if (this.isPartiallyLoaded) {
-      const bytes = await renderSaveBytes(
-        this.module,
-        this.originalSource ?? this.sourcePath ?? this.handle.getBuffer(),
-        this.handle.getWriteRecord(),
-        options,
-        targetPath,
-      );
-      await writeFileData(targetPath, bytes);
-      if (inPlace && !this.handle.loadFromBuffer(bytes)) {
+    // WASI path mode commits THROUGH its native file descriptor, so its save
+    // is already ordered at the destination. Every other storage (an Embind
+    // full load, a WASI buffer, and every partial handle) renders the
+    // destination image on a fresh handle and writes it; only then does this
+    // handle settle. A failed destination write therefore leaves the pending
+    // intent intact instead of burning it before the commit.
+    if (inPlace && this.handle.isPathMode?.() === true) {
+      if (!this.save(options)) {
         throw new FileOperationError(
           "save",
-          "The file was saved, but reloading the committed bytes failed: reopen the file to continue",
+          "Failed to save changes to full file",
           targetPath,
         );
       }
       return;
     }
 
-    if (!inPlace) {
-      const bytes = await renderSaveBytes(
-        this.module,
-        this.#sourceForRender(),
-        this.handle.getWriteRecord(),
-        options,
-        targetPath,
-      );
-      await writeFileData(targetPath, bytes);
-      return;
+    // A partial handle holds only header/footer windows, so it must render
+    // from the complete original source; a settled in-place retry renders
+    // from the preserved complete source instead of the damaged destination.
+    const source =
+      this.inPlaceSourceBytes ??
+      (this.isPartiallyLoaded
+        ? (this.originalSource ?? this.sourcePath ?? this.handle.getBuffer())
+        : this.#sourceForRender());
+    const sourceBytes = await readFileData(source);
+    const bytes = await renderSaveBytes(
+      this.module,
+      sourceBytes,
+      this.handle.getWriteRecord(),
+      options,
+      targetPath,
+    );
+    if (inPlace) {
+      // Keep the COMPLETE source across the write: a truncated destination
+      // must not become the retry's render source.
+      this.inPlaceSourceBytes = sourceBytes;
     }
+    await writeFileData(targetPath, bytes);
+    if (!inPlace) return;
 
-    // In place: the handle commits and settles; path mode writes its stored
-    // path, every other handle yields the committed bytes to write back.
-    if (!this.save(options)) {
+    // The destination committed. Settlement is a separate operation; a
+    // failed reload is reported distinctly and the committed intent is
+    // burned (loadFromBuffer clears it on both backends).
+    this.inPlaceSourceBytes = null;
+    let settled: boolean;
+    try {
+      settled = this.handle.loadFromBuffer(bytes);
+    } catch (error) {
       throw new FileOperationError(
         "save",
-        "Failed to save changes to full file",
+        "The file was saved, but the committed bytes could not be reloaded: reopen the file to continue",
+        targetPath,
+        { cause: error },
+      );
+    }
+    if (!settled) {
+      throw new FileOperationError(
+        "save",
+        "The file was saved, but the committed bytes could not be reloaded: reopen the file to continue",
         targetPath,
       );
     }
-    const buffer = this.handle.getBuffer();
-    if (buffer.length > 0) await writeFileData(targetPath, buffer);
   }
 
   /** The committed source a save-as renders from (never the staged view). */
   #sourceForRender(): CommittedSource {
+    if (this.inPlaceSourceBytes !== null) return this.inPlaceSourceBytes;
     const held = this.handle.getBuffer();
     if (held.length > 0) return held;
     if (this.originalSource !== undefined) return this.originalSource;

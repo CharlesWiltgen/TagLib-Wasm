@@ -8,6 +8,35 @@ import { fileUrlToPath } from "../../utils/path.ts";
 import { getNodeFsSync } from "../../utils/node-fs.ts";
 import { configureEmscriptenModule } from "../instantiate-wasm.ts";
 
+/**
+ * The Model A write protocol both binaries must implement. Protocol 4 is the
+ * Model A read/write model; the pre-Model-A Emscripten decoder exposes the
+ * same `setDelta`/`getPairValidationKind` methods the loader used to probe,
+ * so those are not a capability. `getWriteProtocol` is.
+ */
+export const REQUIRED_EMBIND_WRITE_PROTOCOL = 4;
+
+/**
+ * Refuse an Emscripten binary that predates the Model A write protocol. A
+ * custom `taglib-web.wasm` may be any build; without this gate a pre-Model-A
+ * decoder loads and silently drops or misdirects writes.
+ */
+export function assertEmscriptenWriteProtocol(module: unknown): void {
+  const probe = (module as { getWriteProtocol?: unknown } | null)
+    ?.getWriteProtocol;
+  const version =
+    typeof probe === "function" ? (probe as () => unknown)() : undefined;
+  if (typeof version !== "number" || version < REQUIRED_EMBIND_WRITE_PROTOCOL) {
+    throw new ModuleLoadError(
+      "The Emscripten binary predates the Model A write protocol " +
+        `(implements ${String(version)}; requires ` +
+        `${REQUIRED_EMBIND_WRITE_PROTOCOL}). Rebuild taglib-web.wasm or pass ` +
+        "a current binary",
+      "emscripten",
+    );
+  }
+}
+
 function isWindows(): boolean {
   if (isDeno()) return Deno.build.os === "windows";
   const proc = (globalThis as Record<string, unknown>).process as
@@ -147,25 +176,7 @@ async function loadEmscriptenModule(
     );
 
     const module = await createModule(moduleConfig);
-    // The delta write protocol is an Embind method on the handle (write-intent
-    // Task 7). A custom binary built before it would throw a TypeError on the
-    // first property write; fail at load with a clear error instead.
-    const prototype: unknown = module.FileHandle.prototype;
-    const hasDelta =
-      typeof prototype === "object" &&
-      prototype !== null &&
-      "setDelta" in prototype &&
-      typeof prototype.setDelta === "function" &&
-      "getPairValidationKind" in prototype &&
-      typeof prototype.getPairValidationKind === "function";
-    if (!hasDelta) {
-      throw new ModuleLoadError(
-        "The Emscripten binary predates the delta write protocol (no " +
-          "FileHandle.setDelta). Rebuild taglib-web.wasm or pass a current " +
-          "binary",
-        "emscripten",
-      );
-    }
+    assertEmscriptenWriteProtocol(module);
     return module;
   } catch (error) {
     throw new ModuleLoadError(

@@ -145,6 +145,12 @@ export interface FileHandle extends MP4AtomEditAccessors {
   getTagData(): BasicTagData;
   setTagData(data: Partial<BasicTagData>): void;
   /**
+   * Whether the scalar read of `field` comes from an entry holding more than
+   * one value in its selected owner. Writing that read back would collapse
+   * the list, so `tag()` treats it as an echo instead of a write.
+   */
+  isScalarMultiValue?(field: string): boolean;
+  /**
    * Stage one public operation's numeric pair components (plan §A3). Embind
    * stops applying pair keys at write time; WASI never rewrites its snapshot
    * for them. Both keep the slots until the save.
