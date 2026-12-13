@@ -240,6 +240,8 @@ CAPI_SOURCES=(
     "$SRC_DIR/taglib_id3_strip.cpp"       # C++ FLAC ID3v1/v2 strip detection + directive
     "$SRC_DIR/taglib_id3v2_frames.cpp"    # C++ raw ID3v2 frame read/apply (taglib-b67)
     "$SRC_DIR/taglib_audio_props.cpp"     # C++ extended audio properties via dynamic_cast
+    "$SRC_DIR/taglib_live.cpp"            # Live handle: the parsed FileRef is the state
+    "$SRC_DIR/taglib_live_wasi.cpp"       # tl_live_* export table over taglib_live
     "$SRC_DIR/formats/taglib_lame.cpp"    # C++ LAME extension parser - exception-free
     "$SRC_DIR/core/taglib_error.cpp"      # C++ with pure C internals - compiled with Wasm EH
 )
@@ -268,6 +270,8 @@ for src in "${CAPI_SOURCES[@]}"; do
          [[ "$(basename "$src")" == "taglib_id3_strip.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_id3v2_frames.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_audio_props.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_live.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_live_wasi.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_lame.cpp" ]]; then
         echo "Compiling C++ with TagLib headers + Wasm EH: $src"
         # Collect all TagLib subdirectories for include paths
@@ -314,6 +318,25 @@ done
     -Wl,--export=tl_read_tags_ex \
     -Wl,--export=tl_read_id3v2_frames \
     -Wl,--export=tl_write_tags \
+    -Wl,--export=tl_live_open_buffer \
+    -Wl,--export=tl_live_open_path \
+    -Wl,--export=tl_live_is_valid \
+    -Wl,--export=tl_live_is_mp4 \
+    -Wl,--export=tl_live_dispose \
+    -Wl,--export=tl_live_handle_count \
+    -Wl,--export=tl_live_get_scalar \
+    -Wl,--export=tl_live_set_scalar \
+    -Wl,--export=tl_live_set_property \
+    -Wl,--export=tl_live_get_state \
+    -Wl,--export=tl_live_apply_write \
+    -Wl,--export=tl_live_set_properties \
+    -Wl,--export=tl_live_set_lyrics \
+    -Wl,--export=tl_live_get_id3v2_frames \
+    -Wl,--export=tl_live_strip_id3 \
+    -Wl,--export=tl_live_save \
+    -Wl,--export=tl_live_save_as \
+    -Wl,--export=tl_live_get_buffer \
+    -Wl,--export=tl_live_get_audio_properties \
     -Wl,--export=tl_free \
     -Wl,--export=tl_malloc \
     -Wl,--export=tl_version \
@@ -399,6 +422,25 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_read_tags_ex",
     "tl_read_id3v2_frames",
     "tl_write_tags",
+    "tl_live_open_buffer",
+    "tl_live_open_path",
+    "tl_live_is_valid",
+    "tl_live_is_mp4",
+    "tl_live_dispose",
+    "tl_live_handle_count",
+    "tl_live_get_scalar",
+    "tl_live_set_scalar",
+    "tl_live_set_property",
+    "tl_live_get_state",
+    "tl_live_apply_write",
+    "tl_live_set_properties",
+    "tl_live_set_lyrics",
+    "tl_live_get_id3v2_frames",
+    "tl_live_strip_id3",
+    "tl_live_save",
+    "tl_live_save_as",
+    "tl_live_get_buffer",
+    "tl_live_get_audio_properties",
     "tl_free",
     "tl_malloc",
     "tl_version",

@@ -1,0 +1,576 @@
+/**
+ * @fileoverview Live TagLib handle: the parsed file object is the state.
+ *
+ * Reads project the live object; writes call TagLib setters and apply the
+ * format-specific write helpers; save calls File::save() with the preservation
+ * policy the project already requires (the non-destructive ID3v1<->ID3v2
+ * duplicate pass and the ID3v1 v1.0 30-byte comment restore).
+ */
+
+#include "taglib_live.h"
+
+#include "core/vector_stream.h"
+#include "taglib_asf_multi_value.h"
+#include "taglib_asf_properties.h"
+#include "taglib_id3_duplicate.h"
+#include "taglib_id3v1_comment.h"
+#include "taglib_id3v2_frames.h"
+#include "taglib_live_bridge.h"
+#include "taglib_mp4_advisory.h"
+#include "taglib_mp4_genre.h"
+#include "taglib_mp4_properties.h"
+#include "taglib_read_fallbacks.h"
+#include "taglib_shim_common.h"
+
+#include <apetag.h>
+#include <audioproperties.h>
+#include <fileref.h>
+#include <flacfile.h>
+#include <id3v1tag.h>
+#include <id3v2tag.h>
+#include <mpegfile.h>
+#include <mp4file.h>
+#include <tfile.h>
+#include <tpropertymap.h>
+#include <tstring.h>
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+
+
+namespace taglib_live {
+
+namespace {
+
+enum class ScalarKind { Title, Artist, Album, Comment, Genre, Year, Track };
+
+struct ScalarEntry {
+    const char* name;
+    ScalarKind kind;
+};
+
+constexpr ScalarEntry kScalars[] = {
+    {"title", ScalarKind::Title},     {"artist", ScalarKind::Artist},
+    {"album", ScalarKind::Album},     {"comment", ScalarKind::Comment},
+    {"genre", ScalarKind::Genre},     {"year", ScalarKind::Year},
+    {"track", ScalarKind::Track},
+};
+
+std::string toUtf8(const TagLib::String& s) { return s.to8Bit(true); }
+
+constexpr size_t kId3v1CommentOffset = taglib_wasm::kId3v1CommentOffset;
+constexpr size_t kId3v1CommentSize = taglib_wasm::kId3v1CommentSize;
+constexpr size_t kId3v1BlockSize = taglib_wasm::kId3v1BlockSize;
+
+bool writePathBytes(const char* path, const std::vector<char>& bytes) {
+    std::FILE* file = std::fopen(path, "wb");
+    if (file == nullptr) return false;
+    const size_t wrote =
+        bytes.empty() ? 0 : std::fwrite(bytes.data(), 1, bytes.size(), file);
+    return std::fclose(file) == 0 && wrote == bytes.size();
+}
+
+/** Read the whole file into memory; empty vector on failure. */
+std::vector<char> readPathBytes(const char* path) {
+    std::vector<char> out;
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return out;
+    if (std::fseek(file, 0, SEEK_END) == 0) {
+        const long size = std::ftell(file);
+        if (size > 0 && std::fseek(file, 0, SEEK_SET) == 0) {
+            out.resize(static_cast<size_t>(size));
+            const size_t got = std::fread(out.data(), 1, out.size(), file);
+            if (got != out.size()) out.clear();
+        }
+    }
+    std::fclose(file);
+    return out;
+}
+
+bool isMp4Bytes(std::span<const char> bytes) {
+    return bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
+}
+
+/** The current ID3v2 comment/track, for the v1.0 comment restore decision. */
+struct Id3Pair {
+    std::string comment;
+    unsigned int track = 0;
+};
+
+Id3Pair readId3Pair(TagLib::File* file) {
+    Id3Pair out;
+    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+    TagLib::ID3v2::Tag* v2 = mpeg ? mpeg->ID3v2Tag() : nullptr;
+    if (v2 == nullptr) return out;
+    out.comment = toUtf8(v2->comment());
+    out.track = v2->track();
+    return out;
+}
+
+TagLib::StringList toValues(const std::string& value) {
+    TagLib::StringList values;
+    if (!value.empty())
+        values.append(TagLib::String(value, TagLib::String::UTF8));
+    return values;
+}
+
+/**
+ * Parse `stream` into `ref`/`mp4`. Content detection runs exactly as the read
+ * boundary does it: the boundary's format detector first (the only route to
+ * the tracker modules and a named format class), then FileRef.
+ */
+bool adoptStream(TagLib::IOStream* stream, std::span<const char> bytes,
+                 bool* mp4, std::unique_ptr<TagLib::FileRef>* ref) {
+    if (stream == nullptr || bytes.empty()) return false;
+    stream->seek(0, TagLib::IOStream::Beginning);
+
+    if (isMp4Bytes(bytes)) {
+        std::unique_ptr<TagLib::MP4::File> file(
+            new TagLib::MP4::File(stream));
+        if (file->isValid()) {
+            taglib_wasm::resolve_mp4_genre_precedence(file.get());
+            *mp4 = true;
+            *ref = std::make_unique<TagLib::FileRef>(file.release());
+            return true;
+        }
+    }
+
+    const tl_format format = tl_detect_format(
+        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    if (format != TL_FORMAT_AUTO) {
+        std::unique_ptr<TagLib::File> file(
+            create_file_for_format(format, stream));
+        if (file != nullptr && file->isValid()) {
+            taglib_wasm::resolve_mp4_genre_precedence(file.get());
+            *mp4 = dynamic_cast<TagLib::MP4::File*>(file.get()) != nullptr;
+            *ref = std::make_unique<TagLib::FileRef>(file.release());
+            return true;
+        }
+    }
+
+    std::unique_ptr<TagLib::FileRef> fallback =
+        std::make_unique<TagLib::FileRef>(stream);
+    if (fallback->isNull() || fallback->file() == nullptr ||
+        !fallback->file()->isValid()) {
+        return false;
+    }
+    taglib_wasm::resolve_mp4_genre_precedence(fallback->file());
+    *mp4 = dynamic_cast<TagLib::MP4::File*>(fallback->file()) != nullptr;
+    *ref = std::move(fallback);
+    return true;
+}
+
+} // namespace
+
+LiveFile::~LiveFile() = default;
+
+bool LiveFile::isValid() const {
+    return ref_ != nullptr && !ref_->isNull() && ref_->file() != nullptr &&
+           ref_->file()->isValid();
+}
+
+bool LiveFile::adopt(TagLib::File* file) {
+    if (file == nullptr) return false;
+    if (!file->isValid()) {
+        delete file;
+        return false;
+    }
+    taglib_wasm::resolve_mp4_genre_precedence(file);
+    ref_ = std::make_unique<TagLib::FileRef>(file);
+    mp4_ = dynamic_cast<TagLib::MP4::File*>(ref_->file()) != nullptr;
+    return true;
+}
+
+std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
+    if (bytes.empty()) return nullptr;
+    auto stream = std::make_unique<taglib_wasm::VectorStream>(bytes);
+    bool mp4 = false;
+    std::unique_ptr<TagLib::FileRef> ref;
+    if (!adoptStream(stream.get(), bytes, &mp4, &ref)) return nullptr;
+    std::unique_ptr<LiveFile> live(new LiveFile());
+    live->mp4_ = mp4;
+    live->ref_ = std::move(ref);
+    live->stream_ = std::move(stream);
+    live->resetId3Tracking();
+    return live;
+}
+
+std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
+    if (path == nullptr || path[0] == '\0') return nullptr;
+    std::unique_ptr<LiveFile> live(new LiveFile());
+    live->fromPath_ = true;
+    live->path_ = path;
+    live->ref_ = std::make_unique<TagLib::FileRef>(path);
+    if (live->ref_->isNull() || live->ref_->file() == nullptr ||
+        !live->ref_->file()->isValid())
+        return nullptr;
+    taglib_wasm::resolve_mp4_genre_precedence(live->ref_->file());
+    live->mp4_ = dynamic_cast<TagLib::MP4::File*>(live->ref_->file()) != nullptr;
+    live->resetId3Tracking();
+    return live;
+}
+
+bool LiveFile::reparseBuffer() {
+    if (stream_ == nullptr) return false;
+    auto fresh = std::make_unique<taglib_wasm::VectorStream>(
+        std::span<const char>(stream_->bufData(), stream_->bufSize()));
+    const std::span<const char> bytes(fresh->bufData(), fresh->bufSize());
+    bool mp4 = false;
+    std::unique_ptr<TagLib::FileRef> ref;
+    if (!adoptStream(fresh.get(), bytes, &mp4, &ref)) return false;
+    mp4_ = mp4;
+    ref_ = std::move(ref);
+    stream_ = std::move(fresh);
+    return true;
+}
+
+bool LiveFile::reparsePath() {
+    auto ref = std::make_unique<TagLib::FileRef>(path_.c_str());
+    if (ref->isNull() || ref->file() == nullptr || !ref->file()->isValid())
+        return false;
+    taglib_wasm::resolve_mp4_genre_precedence(ref->file());
+    mp4_ = dynamic_cast<TagLib::MP4::File*>(ref->file()) != nullptr;
+    ref_ = std::move(ref);
+    return true;
+}
+
+TagLib::PropertyMap LiveFile::readProperties() const {
+    TagLib::PropertyMap props;
+    if (!isValid()) return props;
+    props = ref_->file()->properties();
+    // The same fallback set the read projection applies, in the same order.
+    taglib_wasm::merge_secondary_tag_fallbacks(ref_->file(), props);
+    taglib_wasm::merge_id3v1_only_properties(ref_->file(), props);
+    taglib_wasm::merge_asf_unsupported_properties(ref_->file(), props);
+    taglib_wasm::merge_mp4_rtng_advisory(ref_->file(), props);
+    return props;
+}
+
+void LiveFile::resetId3Tracking() {
+    const Id3Pair pair = readId3Pair(ref_ != nullptr ? ref_->file() : nullptr);
+    id3v2Comment_ = pair.comment;
+    id3v2Track_ = pair.track;
+}
+
+/**
+ * A comment or track change may legitimately re-render ID3v1's 30-byte
+ * comment as the v1.1 28+NUL+track layout, so the v1.0 restore must stand
+ * down. A title/artist/album/genre edit leaves both values alone.
+ */
+void LiveFile::noteTagMutation() {
+    const Id3Pair pair = readId3Pair(ref_ != nullptr ? ref_->file() : nullptr);
+    if (pair.comment != id3v2Comment_ || pair.track != id3v2Track_)
+        id3v1CommentEditable_ = false;
+    id3v2Comment_ = pair.comment;
+    id3v2Track_ = pair.track;
+}
+
+std::optional<std::string> LiveFile::scalar(const char* field) const {
+    if (field == nullptr || !isValid()) return std::nullopt;
+    TagLib::Tag* tag = ref_->tag();
+    if (tag == nullptr) return std::nullopt;
+
+    for (const auto& entry : kScalars) {
+        if (std::strcmp(field, entry.name) != 0) continue;
+        switch (entry.kind) {
+        case ScalarKind::Title:
+            return toUtf8(tag->title());
+        case ScalarKind::Artist:
+            return toUtf8(tag->artist());
+        case ScalarKind::Album:
+            return toUtf8(tag->album());
+        case ScalarKind::Comment:
+            return toUtf8(tag->comment());
+        case ScalarKind::Genre:
+            return toUtf8(tag->genre());
+        case ScalarKind::Year: {
+            const unsigned int year = tag->year();
+            if (year == 0) return std::nullopt;
+            return std::to_string(year);
+        }
+        case ScalarKind::Track: {
+            const unsigned int track = tag->track();
+            if (track == 0) return std::nullopt;
+            return std::to_string(track);
+        }
+        }
+    }
+    return std::nullopt;
+}
+
+bool LiveFile::setScalar(const char* field, std::string_view value) {
+    if (field == nullptr || !isValid()) return false;
+    TagLib::Tag* tag = ref_->tag();
+    if (tag == nullptr) return false;
+
+    const std::string text(value);
+    const TagLib::String stringValue(text, TagLib::String::UTF8);
+    const unsigned int number =
+        static_cast<unsigned int>(std::strtoul(text.c_str(), nullptr, 10));
+
+    for (const auto& entry : kScalars) {
+        if (std::strcmp(field, entry.name) != 0) continue;
+        switch (entry.kind) {
+        case ScalarKind::Title:
+            tag->setTitle(stringValue);
+            break;
+        case ScalarKind::Artist:
+            tag->setArtist(stringValue);
+            break;
+        case ScalarKind::Album:
+            tag->setAlbum(stringValue);
+            break;
+        case ScalarKind::Comment:
+            return setProperty("COMMENT", text);
+        case ScalarKind::Genre:
+            tag->setGenre(stringValue);
+            break;
+        case ScalarKind::Year:
+            tag->setYear(number);
+            break;
+        case ScalarKind::Track:
+            tag->setTrack(number);
+            break;
+        }
+        noteTagMutation();
+        return true;
+    }
+    return false;
+}
+
+bool LiveFile::setProperty(const char* key, std::string_view value) {
+    if (key == nullptr || !isValid()) return false;
+    const std::string text(value);
+    const std::string name(key);
+    TagLib::File* file = ref_->file();
+
+    if (mp4_) {
+        TagLib::PropertyMap map;
+        map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
+        taglib_wasm::apply_mp4_written_properties(file, map, {});
+    } else if (name == "TITLE" || name == "ARTIST" || name == "ALBUM" ||
+               name == "GENRE") {
+        // A typed single-value write, never a replace-style PropertyMap write:
+        // the map projection of the tag union would copy the primary tag's
+        // values into every secondary tag (APEv2/ID3v1) on an unrelated edit.
+        TagLib::Tag* tag = ref_->tag();
+        if (tag == nullptr) return false;
+        const TagLib::String write(text, TagLib::String::UTF8);
+        if (name == "TITLE") tag->setTitle(write);
+        else if (name == "ARTIST") tag->setArtist(write);
+        else if (name == "ALBUM") tag->setAlbum(write);
+        else tag->setGenre(write);
+    } else {
+        // DATE/TRACKNUMBER keep their raw string ("1975-10-31", "3/12") and
+        // COMMENT keeps the described-COMM guard; the full merged map gives
+        // both, exactly as the property-write path did before the live model.
+        TagLib::PropertyMap map = readProperties();
+        map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
+        taglib_wasm::apply_property_map(file, map);
+    }
+    noteTagMutation();
+    return true;
+}
+
+tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
+    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    bool rawFramesWritten = false;
+    const tl_error_code rc = taglib_wasm::apply_live_write_map(
+        ref_->file(), msgpack, &rawFramesWritten);
+    if (rawFramesWritten) rawFramesWritten_ = true;
+    noteTagMutation();
+    return rc;
+}
+
+tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
+    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    const tl_error_code rc =
+        taglib_wasm::apply_live_property_map(ref_->file(), msgpack);
+    noteTagMutation();
+    return rc;
+}
+
+bool LiveFile::setLyrics(const std::vector<std::string>& texts) {
+    if (!isValid()) return false;
+    TagLib::StringList values;
+    for (const auto& text : texts)
+        values.append(TagLib::String(text, TagLib::String::UTF8));
+    TagLib::File* file = ref_->file();
+    if (mp4_) {
+        TagLib::PropertyMap map;
+        map[TagLib::String("LYRICS")] = values;
+        taglib_wasm::apply_mp4_written_properties(file, map, {});
+    } else {
+        TagLib::PropertyMap map = readProperties();
+        if (values.isEmpty()) map.erase("LYRICS");
+        else map[TagLib::String("LYRICS")] = values;
+        taglib_wasm::apply_property_map(file, map);
+    }
+    noteTagMutation();
+    return true;
+}
+
+bool LiveFile::stripId3Tags(bool v1, bool v2) {
+    if (!isValid()) return false;
+    auto* flac = dynamic_cast<TagLib::FLAC::File*>(ref_->file());
+    if (flac == nullptr) return true;  // No-op on every other format.
+    int mask = 0;
+    if (v1) mask |= TagLib::FLAC::File::ID3v1;
+    if (v2) mask |= TagLib::FLAC::File::ID3v2;
+    if (mask != 0) flac->strip(mask);
+    return true;
+}
+
+tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
+                                        size_t* outSize) const {
+    if (!isValid() || outBuf == nullptr || outSize == nullptr)
+        return TL_ERROR_INVALID_INPUT;
+    try {
+        return read_id3v2_frames_to_msgpack(ref_->file(), id, outBuf, outSize);
+    } catch (const std::exception&) {
+        return TL_ERROR_PARSE_FAILED;
+    }
+}
+
+bool LiveFile::save(const SaveOptions& options) {
+    if (!isValid()) return false;
+
+    // Save-preservation policy. Both rules exist because TagLib's save is not
+    // byte-preserving on its own; they are the same rules the snapshot model
+    // carried, not additions the live model makes unnecessary.
+    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(ref_->file());
+    std::optional<std::array<char, kId3v1CommentSize>> comment30;
+    if (mpeg != nullptr && id3v1CommentEditable_) {
+        if (fromPath_) {
+            const std::vector<char> before = readPathBytes(path_.c_str());
+            comment30 = taglib_wasm::capture_id3v1_comment(
+                std::span<const char>(before.data(), before.size()));
+        } else if (stream_ != nullptr) {
+            comment30 = taglib_wasm::capture_id3v1_comment(
+                std::span<const char>(stream_->bufData(), stream_->bufSize()));
+        }
+    }
+
+    // ASF multi-value attributes are left-rotated by TagLib's render+parse
+    // (taglib-ilrg); restore the caller's order after the save. The guard
+    // must destruct before the reparse frees the file it references.
+    std::optional<taglib_wasm::ASFMultiValueRotationGuard> asfGuard;
+    asfGuard.emplace(ref_->file());
+    bool saved = false;
+    if (mpeg == nullptr) {
+        saved = ref_->save();
+    } else if (options.explicitAny()) {
+        const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
+                                                       : TagLib::ID3v2::v4;
+        switch (options.id3v1Mode) {
+        case 2:  // remove: strip ID3v1, then write ID3v2 only
+            mpeg->strip(TagLib::MPEG::File::ID3v1);
+            saved = mpeg->save(TagLib::MPEG::File::ID3v2,
+                               TagLib::File::StripNone, version,
+                               TagLib::File::DoNotDuplicate);
+            break;
+        case 1:  // keep: write ID3v2 only, leaving ID3v1/APE untouched
+            saved = mpeg->save(TagLib::MPEG::File::ID3v2,
+                               TagLib::File::StripNone, version,
+                               TagLib::File::DoNotDuplicate);
+            break;
+        case 0:
+        default:  // write: sync ID3v1 from ID3v2
+            if (rawFramesWritten_) {
+                saved = mpeg->save(TagLib::MPEG::File::AllTags,
+                                   TagLib::File::StripOthers, version,
+                                   TagLib::File::DoNotDuplicate);
+            } else if (taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+                taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
+                saved = mpeg->save(TagLib::MPEG::File::AllTags,
+                                   TagLib::File::StripOthers, version,
+                                   TagLib::File::DoNotDuplicate);
+            } else {
+                saved = mpeg->save(TagLib::MPEG::File::AllTags,
+                                   TagLib::File::StripOthers, version,
+                                   TagLib::File::Duplicate);
+            }
+            break;
+        }
+    } else {
+        // Two separate reasons to suppress TagLib's Duplicate pass, handled in
+        // this order because they are not interchangeable:
+        //  - taglib-b67: a raw write to an ID3v1-mapped frame is unreadable to
+        //    the typed getters, so ANY sync would clobber it;
+        //  - taglib-9m0w: a hidden numeric value is deleted by the pass, so run
+        //    the sync losslessly instead.
+        if (rawFramesWritten_ || taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+            if (!rawFramesWritten_)
+                taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
+            saved = mpeg->save(TagLib::MPEG::File::AllTags,
+                               TagLib::File::StripOthers, TagLib::ID3v2::v4,
+                               TagLib::File::DoNotDuplicate);
+        } else {
+            saved = ref_->save();
+        }
+    }
+    asfGuard.reset();
+    if (!saved) return false;
+
+    if (comment30.has_value()) {
+        if (fromPath_) {
+            std::vector<char> after = readPathBytes(path_.c_str());
+            taglib_wasm::patch_id3v1_comment(after, *comment30);
+            if (!writePathBytes(path_.c_str(), after)) return false;
+        } else if (stream_ != nullptr && stream_->bufSize() >= kId3v1BlockSize) {
+            const size_t offset = stream_->bufSize() - kId3v1BlockSize +
+                                  kId3v1CommentOffset;
+            stream_->insert(
+                TagLib::ByteVector(comment30->data(), kId3v1CommentSize),
+                static_cast<TagLib::offset_t>(offset), kId3v1CommentSize);
+        }
+    }
+
+    // Upstream MP4::Tag::saveExisting leaves the ilst offset stale, so a
+    // second save on the same object writes at the old location. Reparsing
+    // after every save also gives the handle the state a reopen would: TagLib
+    // may normalize a written value, and path mode must see the disk.
+    const bool reparsed = fromPath_ ? reparsePath() : reparseBuffer();
+    if (!reparsed) return false;
+    rawFramesWritten_ = false;
+    id3v1CommentEditable_ = true;
+    resetId3Tracking();
+    return true;
+}
+
+bool LiveFile::saveAs(const char* path, const SaveOptions& options) {
+    if (path == nullptr || path[0] == '\0') return false;
+    if (!save(options)) return false;
+    const std::vector<char> bytes = buffer();
+    if (bytes.empty()) return false;
+    return writePathBytes(path, bytes);
+}
+
+std::vector<char> LiveFile::buffer() const {
+    if (fromPath_) return readPathBytes(path_.c_str());
+    if (stream_ == nullptr) return {};
+    return std::vector<char>(stream_->bufData(),
+                             stream_->bufData() + stream_->bufSize());
+}
+
+std::optional<AudioProps> LiveFile::audioProperties() const {
+    if (!isValid()) return std::nullopt;
+    TagLib::AudioProperties* props = ref_->file()->audioProperties();
+    if (props == nullptr) return std::nullopt;
+    AudioProps out;
+    out.lengthMs = static_cast<uint32_t>(props->lengthInMilliseconds());
+    out.bitrate = props->bitrate();
+    out.sampleRate = props->sampleRate();
+    out.channels = props->channels();
+    return out;
+}
+
+tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {
+    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    return taglib_wasm::encode_snapshot(ref_->file(), outBuf, outSize);
+}
+
+} // namespace taglib_live

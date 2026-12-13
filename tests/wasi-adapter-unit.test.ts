@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { decode, encode } from "@msgpack/msgpack";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
 import {
@@ -8,6 +9,10 @@ import {
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
 import type { ExtendedTag } from "../src/types.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
+import {
+  setProperties as stageProperties,
+  setProperty as stageProperty,
+} from "../src/runtime/wasi-adapter/property-surface.ts";
 
 describe("WasiToTagLibAdapter", () => {
   it("should create adapter from mock WASI module", () => {
@@ -733,88 +738,311 @@ function oggPageWithSignature(sig: readonly number[]): Uint8Array {
   return page;
 }
 
+interface FakeLiveHandle {
+  snapshot: Record<string, unknown>;
+  buffer: Uint8Array;
+}
+
+const initialSnapshots = new WeakMap<WasiModule, Record<string, unknown>>();
+
+function readCString(memory: WebAssembly.Memory, ptr: number): string {
+  if (ptr === 0) return "";
+  const view = new Uint8Array(memory.buffer);
+  let end = ptr;
+  while (end < view.length && view[end] !== 0) end++;
+  return new TextDecoder().decode(view.slice(ptr, end));
+}
+
+/** Write msgpack/binary bytes into the fake heap; returns the pointer. */
+function writeOut(
+  mock: WasiModule,
+  bytes: Uint8Array,
+  outSizePtr: number,
+): number {
+  const ptr = mock.malloc(Math.max(bytes.length, 1));
+  new Uint8Array(mock.memory.buffer).set(bytes, ptr);
+  new DataView(mock.memory.buffer).setUint32(outSizePtr, bytes.length, true);
+  return ptr;
+}
+
+function applyAtomEdits(
+  snapshot: Record<string, unknown>,
+  edits: unknown,
+): void {
+  if (!Array.isArray(edits)) return;
+  const items = {
+    ...(snapshot._mp4Items as Record<string, unknown> | undefined),
+  };
+  const freeform = [
+    ...((snapshot._mp4Freeform as
+      | { mean: string; name: string; type: number; value: Uint8Array }[]
+      | undefined) ?? []),
+  ];
+  for (const entry of edits) {
+    if (!Array.isArray(entry)) continue;
+    const [key, type, values] = entry as [string, number, Uint8Array[]];
+    if (key.startsWith("----:")) {
+      const last = key.lastIndexOf(":");
+      const mean = key.slice(5, last);
+      const name = key.slice(last + 1);
+      const kept = freeform.filter(
+        (item) => !(item.mean === mean && item.name === name),
+      );
+      for (const value of values) {
+        kept.push({ mean, name, type, value });
+      }
+      freeform.length = 0;
+      freeform.push(...kept);
+    } else if (values.length === 0) {
+      delete items[key];
+    } else {
+      items[key] = { value: new TextDecoder().decode(values[0]) };
+    }
+  }
+  snapshot._mp4Items = items;
+  snapshot._mp4Freeform = freeform;
+}
+
+function applyWriteMap(
+  snapshot: Record<string, unknown>,
+  data: Record<string, unknown>,
+): void {
+  let next = snapshot;
+  for (const [key, value] of Object.entries(data)) {
+    if (key === "_mp4AtomEdits") {
+      applyAtomEdits(next, value);
+    } else if (key === "_mp4ItemValues") {
+      const items = {
+        ...(next._mp4Items as Record<string, unknown> | undefined),
+      };
+      for (const [name, text] of Object.entries(
+        value as Record<string, string>,
+      )) {
+        items[name] = { value: String(text) };
+      }
+      next._mp4Items = items;
+    } else if (key === "_mp4ItemRemovals") {
+      const items = {
+        ...(next._mp4Items as Record<string, unknown> | undefined),
+      };
+      for (const name of value as string[]) delete items[name];
+      next._mp4Items = items;
+    } else if (key === "LYRICS") {
+      next.lyrics = value;
+    } else if (Array.isArray(value)) {
+      const strings = value.filter(
+        (entry): entry is string => typeof entry === "string",
+      );
+      next = stageProperties(next, { [key]: strings });
+    } else if (
+      key === "pictures" ||
+      key === "ratings" ||
+      key === "chapters" ||
+      key === "synchronizedLyrics" ||
+      key === "eventTimingCodes" ||
+      key === "bextData" ||
+      key === "ixml" ||
+      key === "id3v2Frames" ||
+      key === "_mp4ChapterStyle" ||
+      key === "_stripId3"
+    ) {
+      next[key] = value;
+      if (key === "_stripId3") {
+        next.id3Tags = { v1: false, v2: false };
+      }
+    }
+  }
+  for (const key of Object.keys(snapshot)) {
+    if (!(key in next)) delete snapshot[key];
+  }
+  Object.assign(snapshot, next);
+}
+
 function createMockWasiModule(): WasiModule {
   const memory = new WebAssembly.Memory({ initial: 1 });
-  return {
+  const handles = new Map<number, FakeLiveHandle>();
+  let nextHandle = 1;
+  let bump = 2048;
+  const mock = {
     memory,
-    malloc: (size: number) => 1024,
+    malloc: (size: number) => {
+      const needed = bump + Math.max(size, 1);
+      if (needed > memory.buffer.byteLength) {
+        memory.grow(Math.ceil((needed - memory.buffer.byteLength) / 65536));
+      }
+      const ptr = bump;
+      bump += Math.max(size, 1);
+      return ptr;
+    },
     free: (_ptr: number) => {},
     tl_version: () => "2.1.0",
     tl_read_tags: () => 0,
     tl_write_tags: () => 0,
     tl_get_last_error_code: () => 0,
-  } as unknown as WasiModule;
+    tl_live_open_buffer: (bufPtr: number, len: number) => {
+      const buffer = new Uint8Array(memory.buffer).slice(bufPtr, bufPtr + len);
+      const id = nextHandle++;
+      handles.set(id, {
+        snapshot: structuredClone(
+          initialSnapshots.get(mock as unknown as WasiModule) ?? {},
+        ),
+        buffer,
+      });
+      return id;
+    },
+    tl_live_open_path: () => 0,
+    tl_live_is_valid: (handle: number) => (handles.has(handle) ? 1 : 0),
+    tl_live_is_mp4: (handle: number) => {
+      const entry = handles.get(handle);
+      if (entry?.snapshot.containerFormat === "MP4") return 1;
+      const buffer = entry?.buffer;
+      return buffer !== undefined &&
+        buffer.length >= 8 &&
+        buffer[4] === 0x66 &&
+        buffer[5] === 0x74 &&
+        buffer[6] === 0x79 &&
+        buffer[7] === 0x70
+        ? 1
+        : 0;
+    },
+    tl_live_dispose: (handle: number) => {
+      handles.delete(handle);
+    },
+    tl_live_handle_count: () => handles.size,
+    tl_live_get_scalar: (handle: number, fieldPtr: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return 0;
+      const field = readCString(memory, fieldPtr);
+      const value = entry.snapshot[field];
+      if (typeof value !== "string" && typeof value !== "number") return 0;
+      const text = String(value);
+      if (text === "") return 0;
+      const ptr = mock.malloc(text.length + 1);
+      new Uint8Array(memory.buffer).set(new TextEncoder().encode(text), ptr);
+      new Uint8Array(memory.buffer)[ptr + text.length] = 0;
+      return ptr;
+    },
+    tl_live_set_scalar: (
+      handle: number,
+      fieldPtr: number,
+      valuePtr: number,
+      valueLen: number,
+    ) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      const field = readCString(memory, fieldPtr);
+      const text = new TextDecoder().decode(
+        new Uint8Array(memory.buffer).slice(valuePtr, valuePtr + valueLen),
+      );
+      if (field === "year" || field === "track") {
+        entry.snapshot[field] = Number(text) || 0;
+        if (field === "year") {
+          entry.snapshot.date = text === "" ? undefined : [text];
+        } else {
+          entry.snapshot.trackNumber = text === "" ? undefined : [text];
+        }
+      } else {
+        entry.snapshot[field] = text;
+      }
+      return 0;
+    },
+    tl_live_set_property: (
+      handle: number,
+      keyPtr: number,
+      valuePtr: number,
+      valueLen: number,
+    ) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      entry.snapshot = stageProperty(
+        entry.snapshot,
+        readCString(memory, keyPtr),
+        new TextDecoder().decode(
+          new Uint8Array(memory.buffer).slice(valuePtr, valuePtr + valueLen),
+        ),
+      );
+      return 0;
+    },
+    tl_live_get_state: (handle: number, outSizePtr: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return 0;
+      return writeOut(
+        mock as unknown as WasiModule,
+        encode(entry.snapshot),
+        outSizePtr,
+      );
+    },
+    tl_live_apply_write: (handle: number, dataPtr: number, len: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      const data = decode(
+        new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
+      ) as Record<string, unknown>;
+      applyWriteMap(entry.snapshot, data);
+      return 0;
+    },
+    tl_live_set_properties: (handle: number, dataPtr: number, len: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      const data = decode(
+        new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
+      ) as Record<string, string[]>;
+      if (Object.keys(data).length === 0) {
+        entry.snapshot = {};
+      } else {
+        entry.snapshot = stageProperties(entry.snapshot, data);
+      }
+      return 0;
+    },
+    tl_live_set_lyrics: (handle: number, dataPtr: number, len: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      const texts = decode(
+        new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
+      ) as string[];
+      entry.snapshot.lyrics = texts.length > 0 ? texts : undefined;
+      return 0;
+    },
+    tl_live_get_id3v2_frames: (
+      handle: number,
+      _idPtr: number,
+      outSizePtr: number,
+    ) => {
+      if (!handles.has(handle)) return 0;
+      return writeOut(mock as unknown as WasiModule, encode([]), outSizePtr);
+    },
+    tl_live_strip_id3: (handle: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      entry.snapshot.id3Tags = { v1: false, v2: false };
+      return 0;
+    },
+    tl_live_save: () => 0,
+    tl_live_save_as: () => 0,
+    tl_live_get_buffer: (handle: number, outSizePtr: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return 0;
+      return writeOut(mock as unknown as WasiModule, entry.buffer, outSizePtr);
+    },
+    tl_live_get_audio_properties: () => 0,
+  };
+  return mock as unknown as WasiModule;
 }
 
-/**
- * Create a stub for tl_read_tags that writes a minimal valid msgpack response.
- * Matches the real C API: returns a pointer to msgpack data (non-zero = success),
- * writes size to *outPtr. Returns 0 (NULL) on failure.
- */
+/** The live open seeds its read projection from this snapshot. */
 function stubTlReadTags(mock: WasiModule) {
-  const DATA_PTR = 4096;
+  initialSnapshots.set(mock, {});
+  // The low-level `readTagsFromWasm` tests read this raw MessagePack reply.
   return (
     _pathPtr: number,
     _bufPtr: number,
     _bufSize: number,
     outSizePtr: number,
-  ) => {
-    const heap = new Uint8Array(mock.memory.buffer);
-    const view = new DataView(mock.memory.buffer);
-    // Write empty msgpack map (0x80) at a fixed location
-    heap[DATA_PTR] = 0x80;
-    // Write size (1 byte) to the out_size pointer
-    view.setUint32(outSizePtr, 1, true);
-    // Return pointer to data (non-zero = success)
-    return DATA_PTR;
-  };
+  ) => writeOut(mock, new Uint8Array([0x80]), outSizePtr);
 }
 
-/**
- * Stub that returns msgpack with both tag and audio property data.
- * Map: { "title": "Test", "sampleRate": 44100 }
- */
+/** Seed the live projection with a tag and an audio property. */
 function stubTlReadTagsWithAudio(mock: WasiModule) {
-  const DATA_PTR = 4096;
-  // Hand-encoded msgpack: fixmap(2), "title"->"Test", "sampleRate"->44100
-  const msgpack = new Uint8Array([
-    0x82, // fixmap with 2 entries
-    0xa5,
-    0x74,
-    0x69,
-    0x74,
-    0x6c,
-    0x65, // fixstr "title"
-    0xa4,
-    0x54,
-    0x65,
-    0x73,
-    0x74, // fixstr "Test"
-    0xaa,
-    0x73,
-    0x61,
-    0x6d,
-    0x70,
-    0x6c,
-    0x65,
-    0x52,
-    0x61,
-    0x74,
-    0x65, // fixstr "sampleRate"
-    0xcd,
-    0xac,
-    0x44, // uint16 44100
-  ]);
-  return (
-    _pathPtr: number,
-    _bufPtr: number,
-    _bufSize: number,
-    outSizePtr: number,
-  ) => {
-    const heap = new Uint8Array(mock.memory.buffer);
-    const view = new DataView(mock.memory.buffer);
-    heap.set(msgpack, DATA_PTR);
-    view.setUint32(outSizePtr, msgpack.length, true);
-    return DATA_PTR;
-  };
+  initialSnapshots.set(mock, { title: "Test", sampleRate: 44100 });
+  return () => 0;
 }

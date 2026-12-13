@@ -110,16 +110,3 @@ export type StructuredChannel = keyof typeof CHANNEL_KEYS;
 export function isStructuredChannel(name: string): name is StructuredChannel {
   return Object.hasOwn(CHANNEL_KEYS, name);
 }
-
-/** The snapshot to send at save: every key except those of clean channels. */
-export function withoutCleanChannels(
-  tagData: Record<string, unknown>,
-  dirty: ReadonlySet<StructuredChannel>,
-): Record<string, unknown> {
-  const outgoing = { ...tagData };
-  for (const [channel, keys] of Object.entries(CHANNEL_KEYS)) {
-    if (dirty.has(channel as StructuredChannel)) continue;
-    for (const key of keys) delete outgoing[key];
-  }
-  return outgoing;
-}

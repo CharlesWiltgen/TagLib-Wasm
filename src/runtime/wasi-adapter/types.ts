@@ -56,6 +56,61 @@ export interface WasiModule {
     outSizePtr: number,
   ): number;
 
+  // Live handle (one parsed TagLib file per open handle). Reads project the
+  // live object; writes apply immediately; save calls File::save().
+  tl_live_open_buffer(bufPtr: number, len: number): number;
+  tl_live_open_path(pathPtr: number): number;
+  tl_live_is_valid(handle: number): number;
+  tl_live_is_mp4(handle: number): number;
+  tl_live_dispose(handle: number): void;
+  tl_live_handle_count(): number;
+  tl_live_get_scalar(handle: number, fieldPtr: number): number;
+  tl_live_set_scalar(
+    handle: number,
+    fieldPtr: number,
+    valuePtr: number,
+    valueLen: number,
+  ): number;
+  tl_live_set_property(
+    handle: number,
+    keyPtr: number,
+    valuePtr: number,
+    valueLen: number,
+  ): number;
+  tl_live_get_state(handle: number, outSizePtr: number): number;
+  tl_live_apply_write(handle: number, dataPtr: number, len: number): number;
+  tl_live_set_properties(handle: number, dataPtr: number, len: number): number;
+  tl_live_set_lyrics(handle: number, dataPtr: number, len: number): number;
+  tl_live_get_id3v2_frames(
+    handle: number,
+    idPtr: number,
+    outSizePtr: number,
+  ): number;
+  tl_live_strip_id3(handle: number, stripV1: number, stripV2: number): number;
+  tl_live_save(
+    handle: number,
+    version: number,
+    id3v1Mode: number,
+    explicitVersion: number,
+    explicitId3v1: number,
+  ): number;
+  tl_live_save_as(
+    handle: number,
+    pathPtr: number,
+    version: number,
+    id3v1Mode: number,
+    explicitVersion: number,
+    explicitId3v1: number,
+  ): number;
+  tl_live_get_buffer(handle: number, outSizePtr: number): number;
+  tl_live_get_audio_properties(
+    handle: number,
+    lengthMsPtr: number,
+    bitratePtr: number,
+    sampleRatePtr: number,
+    channelsPtr: number,
+  ): number;
+
   /**
    * The boundary's content detector (`src/capi/taglib_boundary.c`), the one the
    * buffer open runs before it picks a file class: a `tl_format` value, or

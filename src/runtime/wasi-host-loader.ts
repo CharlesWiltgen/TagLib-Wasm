@@ -181,6 +181,169 @@ type IoOps = Pick<
   "tl_read_tags" | "tl_read_id3v2_frames" | "tl_write_tags" | "tl_detect_format"
 >;
 
+type LiveOps = Pick<
+  WasiModule,
+  | "tl_live_open_buffer"
+  | "tl_live_open_path"
+  | "tl_live_is_valid"
+  | "tl_live_is_mp4"
+  | "tl_live_dispose"
+  | "tl_live_handle_count"
+  | "tl_live_get_scalar"
+  | "tl_live_set_scalar"
+  | "tl_live_set_property"
+  | "tl_live_get_state"
+  | "tl_live_apply_write"
+  | "tl_live_set_properties"
+  | "tl_live_set_lyrics"
+  | "tl_live_get_id3v2_frames"
+  | "tl_live_strip_id3"
+  | "tl_live_save"
+  | "tl_live_save_as"
+  | "tl_live_get_buffer"
+  | "tl_live_get_audio_properties"
+>;
+
+/** The live handle table. Absent exports mean a binary built before the live
+ * model; calling them then fails with a clear message instead of silently
+ * falling back to the snapshot. */
+function liveExport<T>(exports: WebAssembly.Exports, name: string): T {
+  const value = exports[name];
+  if (typeof value !== "function") {
+    throw new Error(
+      `This taglib-wasm build has no ${name} export: rebuild build/taglib-wasi.wasm`,
+    );
+  }
+  return value as T;
+}
+
+function createLiveOps(exports: WebAssembly.Exports): LiveOps {
+  return {
+    tl_live_open_buffer: (bufPtr, len) =>
+      liveExport<(b: number, l: number) => number>(
+        exports,
+        "tl_live_open_buffer",
+      )(bufPtr, len),
+    tl_live_open_path: (pathPtr) =>
+      liveExport<(p: number) => number>(exports, "tl_live_open_path")(pathPtr),
+    tl_live_is_valid: (handle) =>
+      liveExport<(h: number) => number>(exports, "tl_live_is_valid")(handle),
+    tl_live_is_mp4: (handle) =>
+      liveExport<(h: number) => number>(exports, "tl_live_is_mp4")(handle),
+    tl_live_dispose: (handle) =>
+      liveExport<(h: number) => void>(exports, "tl_live_dispose")(handle),
+    tl_live_handle_count: () =>
+      liveExport<() => number>(exports, "tl_live_handle_count")(),
+    tl_live_get_scalar: (handle, fieldPtr) =>
+      liveExport<(h: number, f: number) => number>(
+        exports,
+        "tl_live_get_scalar",
+      )(handle, fieldPtr),
+    tl_live_set_scalar: (handle, fieldPtr, valuePtr, valueLen) =>
+      liveExport<(h: number, f: number, v: number, l: number) => number>(
+        exports,
+        "tl_live_set_scalar",
+      )(handle, fieldPtr, valuePtr, valueLen),
+    tl_live_set_property: (handle, keyPtr, valuePtr, valueLen) =>
+      liveExport<(h: number, k: number, v: number, l: number) => number>(
+        exports,
+        "tl_live_set_property",
+      )(handle, keyPtr, valuePtr, valueLen),
+    tl_live_get_state: (handle, outSizePtr) =>
+      liveExport<(h: number, o: number) => number>(
+        exports,
+        "tl_live_get_state",
+      )(handle, outSizePtr),
+    tl_live_apply_write: (handle, dataPtr, len) =>
+      liveExport<(h: number, d: number, l: number) => number>(
+        exports,
+        "tl_live_apply_write",
+      )(handle, dataPtr, len),
+    tl_live_set_properties: (handle, dataPtr, len) =>
+      liveExport<(h: number, d: number, l: number) => number>(
+        exports,
+        "tl_live_set_properties",
+      )(handle, dataPtr, len),
+    tl_live_set_lyrics: (handle, dataPtr, len) =>
+      liveExport<(h: number, d: number, l: number) => number>(
+        exports,
+        "tl_live_set_lyrics",
+      )(handle, dataPtr, len),
+    tl_live_get_id3v2_frames: (handle, idPtr, outSizePtr) =>
+      liveExport<(h: number, i: number, o: number) => number>(
+        exports,
+        "tl_live_get_id3v2_frames",
+      )(handle, idPtr, outSizePtr),
+    tl_live_strip_id3: (handle, stripV1, stripV2) =>
+      liveExport<(h: number, v1: number, v2: number) => number>(
+        exports,
+        "tl_live_strip_id3",
+      )(handle, stripV1, stripV2),
+    tl_live_save: (
+      handle,
+      version,
+      id3v1Mode,
+      explicitVersion,
+      explicitId3v1,
+    ) =>
+      liveExport<
+        (h: number, v: number, m: number, ev: number, ei: number) => number
+      >(exports, "tl_live_save")(
+        handle,
+        version,
+        id3v1Mode,
+        explicitVersion,
+        explicitId3v1,
+      ),
+    tl_live_save_as: (
+      handle,
+      pathPtr,
+      version,
+      id3v1Mode,
+      explicitVersion,
+      explicitId3v1,
+    ) =>
+      liveExport<
+        (
+          h: number,
+          p: number,
+          v: number,
+          m: number,
+          ev: number,
+          ei: number,
+        ) => number
+      >(exports, "tl_live_save_as")(
+        handle,
+        pathPtr,
+        version,
+        id3v1Mode,
+        explicitVersion,
+        explicitId3v1,
+      ),
+    tl_live_get_buffer: (handle, outSizePtr) =>
+      liveExport<(h: number, o: number) => number>(
+        exports,
+        "tl_live_get_buffer",
+      )(handle, outSizePtr),
+    tl_live_get_audio_properties: (
+      handle,
+      lengthMsPtr,
+      bitratePtr,
+      sampleRatePtr,
+      channelsPtr,
+    ) =>
+      liveExport<
+        (h: number, l: number, b: number, s: number, c: number) => number
+      >(exports, "tl_live_get_audio_properties")(
+        handle,
+        lengthMsPtr,
+        bitratePtr,
+        sampleRatePtr,
+        channelsPtr,
+      ),
+  };
+}
+
 function createIoOps(exports: WebAssembly.Exports): IoOps {
   return {
     tl_read_tags: (pathPtr, bufPtr, len, outSizePtr) =>
@@ -232,6 +395,7 @@ function createWasiModuleFromInstance(
   return {
     ...createMetadataOps(exports, (ptr) => readCString(memory, ptr)),
     ...createIoOps(exports),
+    ...createLiveOps(exports),
     hostPathFor: (wasiPath) => hostPathForPreopens(wasiPath, preopens),
     memory,
     [Symbol.dispose]: () => wasiImports[Symbol.dispose](),

@@ -1,86 +1,147 @@
 /**
- * Handle state and lifecycle for the WASI FileHandle.
+ * Handle state and lifecycle for the live WASI FileHandle.
  *
- * The WasiFileHandle class owns destruction guarding and delegates here;
- * this module's branching logic is testable without a Wasm module (pass a
- * stub state/wasi). Extracted from file-handle.ts in the taglib-1dfc split.
+ * The source of truth is the parsed TagLib file inside the module (the
+ * `live` handle id). `tagData` is a read projection cache — generated from
+ * TagLib accessors, never shipped back as write state. A write applies to the
+ * live object immediately and invalidates the cache; the next read projects
+ * the live state again.
  */
 
 import type { WasiModule } from "./types.ts";
-import {
-  id3SaveDirectives,
-  type SaveOptions,
-} from "../../types/save-options.ts";
+import type { SaveOptions } from "../../types/save-options.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
-import {
-  fromTagLibKey,
-  remapKeysFromTagLib,
-  toTagLibKey,
-} from "../../constants/properties.ts";
-import {
-  type AliasRecord,
-  collectAliasSpellings,
-  withAliasSpellings,
-} from "./alias-spellings.ts";
-import { isMP4 } from "./audio-properties.ts";
+import { remapKeysFromTagLib } from "../../constants/properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import {
-  CHANNEL_KEYS,
+  AUDIO_KEYS,
+  INTERNAL_KEYS,
   preserveEmptyValues,
   type StructuredChannel,
-  withoutCleanChannels,
 } from "./tag-keys.ts";
-import * as wasmIo from "./wasm-io.ts";
+import {
+  openLiveBuffer,
+  openLivePath,
+  readLiveBuffer,
+  readLiveState,
+  saveLiveFile,
+} from "./live-io.ts";
 
-/** The mutable handle state: source bytes/path + the tag-data snapshot. */
+/** The mutable handle state: live handle id + the read projection cache. */
 export interface HandleState {
   wasi: WasiModule;
-  fileData: Uint8Array | null;
+  /** The live TagLib file; 0 when nothing is loaded or after destroy. */
+  live: number;
   filePath: string | null;
   tagData: Record<string, unknown> | null;
+  /**
+   * The read projection's text properties with their ORIGINAL key spellings
+   * (before alias remapping). A merge write starts from these so an untouched
+   * alias spelling (ORGANIZATION, UPC, "ALBUM ARTIST") round-trips as written.
+   */
+  rawProperties: Record<string, string[]> | null;
+  /** The project cache predates the live object; refresh before the next read. */
+  stale: boolean;
   /** Structured channels changed since load or the last successful save. */
   dirty: Set<StructuredChannel>;
-  /** Fields the file holds under alias spellings, as read (taglib-ry0r). */
-  aliases: Map<string, AliasRecord>;
-  /** Fields written through setProperties/setProperty since load or save. */
-  editedFields: Set<string>;
-  /** Pending MP4 atom edits, replayed by C++ as the last save mutation. */
+  /** Pending exact MP4 atom edits, for a save-reconstruct copy. */
   atomEdits: AtomEditLog;
+  /** The log was replaced wholesale and must replay at the next save. */
+  atomEditsPending: boolean;
   /** The written property value per field (null = cleared), for rebuilds. */
   writtenFields: Map<string, readonly string[] | null>;
+  /** Exact-name MP4 item writes, carried for a save-reconstruct copy. */
+  itemValues: Record<string, string> | undefined;
+  /** Exact-name MP4 item removals, carried for a save-reconstruct copy. */
+  itemRemovals: string[] | undefined;
+  /** Raw ID3v2 frame replacements, carried for a save-reconstruct copy. */
+  stagedId3v2Frames: Record<string, Uint8Array[]> | undefined;
+  /** FLAC ID3 strip flags requested since load, reflected in the read cache. */
+  stripId3: { v1: boolean; v2: boolean } | undefined;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
   return {
     wasi,
-    fileData: null,
+    live: 0,
     filePath: null,
     tagData: null,
+    rawProperties: null,
+    stale: true,
     dirty: new Set(),
-    aliases: new Map(),
-    editedFields: new Set(),
     atomEdits: new Map(),
+    atomEditsPending: false,
     writtenFields: new Map(),
+    itemValues: undefined,
+    itemRemovals: undefined,
+    stagedId3v2Frames: undefined,
+    stripId3: undefined,
   };
 }
 
-/** Record the fields a property write names, under any spelling. */
-export function markFieldsEdited(
-  state: HandleState,
-  wireKeys: Iterable<string>,
-): void {
-  for (const key of wireKeys) state.editedFields.add(fromTagLibKey(key));
+/** Drop the per-save write record after a successful save. */
+function resetWriteState(state: HandleState): void {
+  state.dirty.clear();
+  state.atomEdits = new Map();
+  state.atomEditsPending = false;
+  state.writtenFields.clear();
+  state.itemValues = undefined;
+  state.itemRemovals = undefined;
+  state.stagedId3v2Frames = undefined;
+  state.stripId3 = undefined;
 }
 
-/** Decode a read into the snapshot, recording alias spellings before remap. */
-function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
-  const raw = decodeMessagePack<Record<string, unknown>>(bytes);
-  const snapshot = preserveEmptyValues(remapKeysFromTagLib(raw));
-  state.aliases = collectAliasSpellings(raw, snapshot, toTagLibKey);
-  state.editedFields.clear();
-  state.atomEdits = new Map();
-  state.writtenFields.clear();
-  state.tagData = snapshot;
+/** Decode the live read projection into the cache shape the surface expects. */
+function refresh(state: HandleState): void {
+  state.stale = false;
+  if (state.live === 0) {
+    state.tagData = null;
+    state.rawProperties = null;
+    return;
+  }
+  const raw = decodeMessagePack<Record<string, unknown>>(
+    readLiveState(state.wasi, state.live),
+  );
+  state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
+  const pendingStrip = state.stripId3;
+  if (pendingStrip !== undefined) {
+    const tags = state.tagData.id3Tags as
+      | { v1?: boolean; v2?: boolean }
+      | undefined;
+    if (tags !== undefined) {
+      state.tagData.id3Tags = {
+        v1: (tags.v1 ?? false) && !pendingStrip.v1,
+        v2: (tags.v2 ?? false) && !pendingStrip.v2,
+      };
+    }
+  }
+  const properties: Record<string, string[]> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;
+    if (key.startsWith("----:")) continue;
+    // Numeric mirrors share their raw partner's wire key; the raw string
+    // (date/trackNumber) is authoritative for a write.
+    if (key === "year" || key === "track") continue;
+    if (value === undefined || value === null) continue;
+    const texts = Array.isArray(value) ? value : [value];
+    const strings = texts.filter(
+      (entry): entry is string | number | boolean =>
+        typeof entry === "string" ||
+        typeof entry === "number" ||
+        typeof entry === "boolean",
+    );
+    if (strings.length > 0) properties[key] = strings.map(String);
+  }
+  state.rawProperties = properties;
+}
+
+export function ensureFresh(state: HandleState): Record<string, unknown> {
+  if (state.stale || state.tagData === null) refresh(state);
+  return state.tagData ?? {};
+}
+
+export function invalidate(state: HandleState): void {
+  state.stale = true;
 }
 
 export function markDirty(
@@ -88,130 +149,72 @@ export function markDirty(
   channel: StructuredChannel,
 ): void {
   state.dirty.add(channel);
+  state.stale = true;
 }
 
-/**
- * Settle the handle into the file a successful save wrote.
- *
- * The reload is UNCONDITIONAL for every format. The cached snapshot is what
- * the next save ships, and a save can change the file in ways the snapshot
- * does not describe: TagLib may normalize a written value, and a raw ID3v2
- * frame write bypasses the snapshot entirely — a raw APIC changes the PICTURE
- * channel while `id3v2Frames` only stages the frame (taglib-6ubi.9). Reading
- * the written source back is the same state a reopened handle gets. The MP4
- * delta model relies on it too: the ratings channel is not a "written field",
- * so an edit-only reload reverted a rating on the next save (ADR-010 N2).
- */
-function settleAfterSave(state: HandleState): void {
-  state.dirty.clear();
-  if (state.filePath !== null) {
-    loadSnapshot(
-      state,
-      wasmIo.readTagsFromWasmPath(state.wasi, state.filePath),
-    );
-  } else if (state.fileData !== null) {
-    loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, state.fileData));
+/** Close the current live handle (used by reload and destroy). */
+function closeLive(state: HandleState): void {
+  if (state.live !== 0) {
+    state.wasi.tl_live_dispose(state.live);
+    state.live = 0;
   }
 }
 
-/** Read + decode + normalize a buffer source into the snapshot. */
+/** Read + project a buffer source into a fresh live handle. */
 export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
-  state.fileData = buffer;
-  state.dirty.clear();
-  loadSnapshot(state, wasmIo.readTagsFromWasm(state.wasi, buffer));
+  closeLive(state);
+  resetWriteState(state);
+  state.filePath = null;
+  state.live = openLiveBuffer(state.wasi, buffer);
+  state.stale = true;
+  refresh(state);
 }
 
-/** Read + decode + normalize a path source into the snapshot. */
+/** Read + project a path source into a fresh live handle. */
 export function loadPath(state: HandleState, path: string): void {
+  closeLive(state);
+  resetWriteState(state);
   state.filePath = path;
-  state.dirty.clear();
-  loadSnapshot(state, wasmIo.readTagsFromWasmPath(state.wasi, path));
+  state.live = openLivePath(state.wasi, path);
+  state.stale = true;
+  refresh(state);
 }
 
 export function isValid(state: HandleState): boolean {
-  return (
-    (state.fileData !== null && state.fileData.length > 0) ||
-    (state.filePath !== null && state.tagData !== null)
-  );
+  return state.live !== 0 && state.wasi.tl_live_is_valid(state.live) === 1;
 }
 
-/**
- * The MP4 save map: exactly the state the caller changed (taglib-6ubi.22).
- *
- * Written property fields are the only property keys that cross; a field is
- * carried under its TagLib wire key and a cleared field as an empty list.
- * Only dirty structured channels ride along, and the exact-atom directives
- * (`_mp4ItemNames`, `_mp4ItemRemovals`, `_mp4ItemValues`) are explicit write
- * state. The read snapshot itself is never sent, so a save cannot rewrite an
- * atom the caller did not touch.
- */
-function mp4WrittenState(state: HandleState): Record<string, unknown> {
-  const outgoing: Record<string, unknown> = {};
-  for (const [field, values] of state.writtenFields) {
-    outgoing[toTagLibKey(field)] = values === null ? [] : [...values];
-  }
-  const tagData = state.tagData ?? {};
-  for (const channel of state.dirty) {
-    for (const key of CHANNEL_KEYS[channel]) {
-      if (key in tagData) outgoing[key] = tagData[key];
-    }
-  }
-  for (const key of ["_mp4ItemNames", "_mp4ItemRemovals"]) {
-    if (tagData[key] !== undefined) outgoing[key] = tagData[key];
-  }
-  return outgoing;
+export function isMp4(state: HandleState): boolean {
+  return state.live !== 0 && state.wasi.tl_live_is_mp4(state.live) === 1;
 }
 
 export function save(state: HandleState, options?: SaveOptions): boolean {
-  if (!state.tagData) return false;
-
-  // Save options are one-shot write directives: ride a copy so they cannot
-  // leak into the next save. No set fields means the historical save path.
-  const directives = options ? id3SaveDirectives(options) : {};
-  // MP4 saves are a DELTA, not a snapshot replay (taglib-6ubi.22): only the
-  // fields the caller wrote and the structured channels it changed cross the
-  // boundary. Untouched atoms are never re-encoded, so the replace-style
-  // PropertyMap write cannot canonicalize or delete them.
-  const mp4 = isMP4(state.tagData, state.fileData);
-  const base = mp4
-    ? mp4WrittenState(state)
-    : withoutCleanChannels(
-        withAliasSpellings(state.tagData, state.aliases, state.editedFields),
-        state.dirty,
-      );
-  const tagData: Record<string, unknown> = { ...base, ...directives };
-  if (mp4 && state.atomEdits.size > 0) {
-    // ADR-010 decision 4: the log crosses as [key, type, values] entries and
-    // replays as the LAST mutation before the save.
-    tagData._mp4AtomEdits = [...state.atomEdits.values()].map((edit) => [
-      edit.key,
-      edit.type,
-      edit.values,
-    ]);
+  if (state.live === 0) return false;
+  const saved = saveLiveFile(
+    state.wasi,
+    state.live,
+    options,
+    state.filePath !== null,
+  );
+  if (saved) {
+    resetWriteState(state);
+    refresh(state);
   }
-
-  if (state.filePath) {
-    const ok = wasmIo.writeTagsToWasmPath(state.wasi, state.filePath, tagData);
-    if (ok) settleAfterSave(state);
-    return ok;
-  }
-
-  if (!state.fileData) return false;
-  const result = wasmIo.writeTagsToWasm(state.wasi, state.fileData, tagData);
-  if (result) {
-    state.fileData = result;
-    settleAfterSave(state);
-    return true;
-  }
-  return false;
+  return saved;
 }
 
 export function getBuffer(state: HandleState): Uint8Array {
-  return state.fileData ?? new Uint8Array(0);
+  // Path mode keeps the bytes on disk, matching the previous contract: a
+  // pre-save checksum must not copy the whole file out of the guest.
+  if (state.live === 0 || state.filePath !== null) return new Uint8Array(0);
+  return readLiveBuffer(state.wasi, state.live);
 }
 
-/** Null the source and snapshot; the class tracks the destroyed flag. */
+/** Null the source; the class tracks the destroyed flag. */
 export function destroy(state: HandleState): void {
-  state.fileData = null;
+  closeLive(state);
   state.tagData = null;
+  state.rawProperties = null;
+  state.filePath = null;
+  state.stale = true;
 }

@@ -8,6 +8,7 @@
 
 #include "taglib_shim.h"
 #include "taglib_shim_common.h"
+#include "taglib_live_bridge.h"
 #include "core/vector_stream.h"
 #include <span>
 #include "taglib_pictures.h"
@@ -1132,6 +1133,98 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         return TL_ERROR_PARSE_FAILED;
     }
 }
+
+namespace taglib_wasm {
+
+void apply_property_map(TagLib::File* file, const TagLib::PropertyMap& map) {
+    // The int-pair fold is part of every property-map write on the formats
+    // that store a number and its total in one field (TRCK/trkn). The save
+    // path runs it in apply_tag_channels; the live path must too or a separate
+    // TRACKTOTAL write lands in a non-standard frame.
+    TagLib::PropertyMap props = map;
+    if (taglib_wasm::uses_intpair_format(file)) {
+        taglib_wasm::merge_intpair_properties(props);
+    }
+    apply_propmap(file, props);
+}
+
+tl_error_code apply_live_property_map(TagLib::File* file,
+                                      std::span<const uint8_t> data) {
+    if (file == nullptr) return TL_ERROR_INVALID_INPUT;
+    TagLib::PropertyMap propMap;
+    if (tl_error_code rc = decode_msgpack_to_propmap(data.data(), data.size(), propMap);
+        rc != TL_SUCCESS) {
+        return rc;
+    }
+    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
+        apply_mp4_written_properties(
+            file, propMap, read_mp4_item_names(data.data(), data.size()));
+    } else {
+        // An empty map is the documented clear-every-field write; the wrapper
+        // applies the int-pair fold first.
+        apply_property_map(file, propMap);
+    }
+    return TL_SUCCESS;
+}
+
+tl_error_code apply_live_write_map(TagLib::File* file,
+                                   std::span<const uint8_t> data,
+                                   bool* rawFramesWritten) {
+    if (file == nullptr) return TL_ERROR_INVALID_INPUT;
+    if (data.empty()) return TL_SUCCESS;
+
+    // Property fields and directives first: decode_msgpack_to_propmap skips
+    // the structured channels and the `_`-prefixed directives.
+    TagLib::PropertyMap propMap;
+    if (tl_error_code rc = decode_msgpack_to_propmap(data.data(), data.size(), propMap);
+        rc != TL_SUCCESS) {
+        return rc;
+    }
+    std::vector<taglib_wasm::MP4AtomEdit> atomEdits;
+    if (tl_error_code rc =
+            read_mp4_atom_edits(data.data(), data.size(), atomEdits);
+        rc != TL_SUCCESS) {
+        return rc;
+    }
+
+    // Same order as the save path (taglib_write.cpp apply_tag_channels):
+    // exact-item removals, exact-item writes, then the property surface.
+    apply_mp4_item_removals(file,
+                            read_mp4_item_removals(data.data(), data.size()));
+    apply_mp4_item_values(file,
+                          read_mp4_item_values(data.data(), data.size()), nullptr);
+    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
+        apply_mp4_written_properties(
+            file, propMap, read_mp4_item_names(data.data(), data.size()));
+    } else if (!propMap.isEmpty()) {
+        apply_propmap(file, propMap);
+    }
+
+    tl_error_code rc = apply_pictures_from_msgpack(file, data);
+    if (rc == TL_SUCCESS) rc = apply_ratings_from_msgpack(file, data);
+    if (rc == TL_SUCCESS) rc = apply_chapters_from_msgpack(file, data);
+    if (rc == TL_SUCCESS) rc = apply_synchronized_from_msgpack(file, data);
+    if (rc == TL_SUCCESS) rc = apply_bwf_from_msgpack(file, data);
+    if (rc == TL_SUCCESS)
+        rc = apply_id3_strip_from_msgpack(file, data.data(), data.size());
+    if (rc != TL_SUCCESS) return rc;
+
+    bool needsNoDuplicate = false;
+    if (rawFramesWritten != nullptr) *rawFramesWritten = false;
+    rc = apply_id3v2_frames_from_msgpack(file, data.data(), data.size(),
+                                         &needsNoDuplicate);
+    if (rawFramesWritten != nullptr && needsNoDuplicate)
+        *rawFramesWritten = true;
+    if (rc != TL_SUCCESS) return rc;
+
+    // The atom-edit log is the last mutation, after every property and
+    // structured channel (ADR-010 decision 4).
+    return taglib_wasm::replay_mp4_atom_edits(file, atomEdits)
+               ? TL_SUCCESS
+               : TL_ERROR_INVALID_INPUT;
+}
+
+} // namespace taglib_wasm
 
 extern "C" {
 

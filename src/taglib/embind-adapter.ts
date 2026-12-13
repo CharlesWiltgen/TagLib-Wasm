@@ -354,6 +354,30 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return;
     }
     recordWrite(update, "propertyMap");
+    // A typed single-value write, never a replace-style PropertyMap write: the
+    // merged union projection would copy the primary tag's values into every
+    // secondary tag (APEv2/ID3v1) on an unrelated edit. DATE/TRACKNUMBER keep
+    // the merged-map path so their raw string survives, and COMMENT keeps the
+    // described-COMM guard the C++ writeComment implements.
+    const wireKey = toTagLibKey(fromTagLibKey(key));
+    const camel = fromTagLibKey(wireKey);
+    if (
+      camel === "title" ||
+      camel === "artist" ||
+      camel === "album" ||
+      camel === "genre"
+    ) {
+      const tw = raw.getTag();
+      if (camel === "title") tw.setTitle(value);
+      else if (camel === "artist") tw.setArtist(value);
+      else if (camel === "album") tw.setAlbum(value);
+      else tw.setGenre(value);
+      return;
+    }
+    if (wireKey === "COMMENT") {
+      (raw as unknown as { writeComment(v: string): void }).writeComment(value);
+      return;
+    }
     mergeProperties(raw as unknown as RawPropertyMapHandle, update);
   };
 

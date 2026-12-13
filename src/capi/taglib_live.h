@@ -1,0 +1,163 @@
+/**
+ * @fileoverview Live TagLib handle.
+ *
+ * The parsed TagLib file object is the state. Every read calls a TagLib
+ * accessor and every write calls a TagLib setter; save calls File::save().
+ * There is no metadata snapshot, no diff and no write protocol: a handle is
+ * one live TagLib::FileRef, reached by an integer id on WASI and owned by the
+ * Embind object on Emscripten.
+ *
+ * Map-shaped values (the property map, a picture list, an atom-edit log) still
+ * cross the C ABI as MessagePack because a C function cannot hand JS an
+ * object. That is an argument format for the complex verbs, not file state:
+ * reads project the live object on demand, and writes apply their value
+ * immediately.
+ */
+#ifndef TAGLIB_LIVE_H
+#define TAGLIB_LIVE_H
+
+#include "core/taglib_core.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <tpropertymap.h>
+
+namespace TagLib {
+class File;
+class FileRef;
+}
+
+namespace taglib_wasm {
+class VectorStream;
+}
+
+namespace taglib_live {
+
+/** Save controls (ID3 only; ignored by every other format). */
+struct SaveOptions {
+    int id3v2Version = 4;   // 3 or 4
+    int id3v1Mode = 0;      // 0=write, 1=keep, 2=remove
+    bool explicitVersion = false;
+    bool explicitId3v1 = false;
+
+    bool explicitAny() const { return explicitVersion || explicitId3v1; }
+};
+
+struct AudioProps {
+    uint32_t lengthMs = 0;
+    int bitrate = 0;
+    int sampleRate = 0;
+    int channels = 0;
+};
+
+/** One property-map / item-map entry. `type` is the MP4 item type (0 else). */
+struct NamedValues {
+    std::string key;
+    std::vector<std::string> values;
+    int type = 0;
+};
+
+class LiveFile {
+public:
+    /** Parse the bytes into a live file object (content detection). */
+    static std::unique_ptr<LiveFile> openBuffer(std::span<const char> bytes);
+    static std::unique_ptr<LiveFile> openPath(const char* path);
+    ~LiveFile();
+
+    LiveFile(const LiveFile&) = delete;
+    LiveFile& operator=(const LiveFile&) = delete;
+
+    bool isValid() const;
+    bool fromPath() const { return fromPath_; }
+    bool isMp4() const { return mp4_; }
+
+    /** A basic tag field as UTF-8; nullopt when the file has no tag/value. */
+    std::optional<std::string> scalar(const char* field) const;
+    /** Write a basic tag field; an empty value clears it. */
+    bool setScalar(const char* field, std::string_view value);
+
+    /**
+     * Write one Text-protocol key. Basic single-value fields go through their
+     * typed Tag setter (never a replace-style PropertyMap write, which would
+     * copy the union projection into every secondary tag); DATE/TRACKNUMBER
+     * keep the raw string; a comment keeps the described-COMM guard; MP4 is a
+     * per-field delta.
+     */
+    bool setProperty(const char* key, std::string_view value);
+
+    /**
+     * Apply a MessagePack map of the same shape the snapshot save used:
+     * properties (camel or wire keys) plus the structured channels and the
+     * write-time directives (`_mp4ItemNames`, `_mp4ItemRemovals`,
+     * `_mp4ItemValues`, `_mp4AtomEdits`, `_id3v2Version`, `_id3v1Mode`).
+     *
+     * Unlike the snapshot save this applies only what the map names. The
+     * caller sends one operation's value at a time.
+     */
+    tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
+
+    /** Write the LYRICS property (text-only; TagLib has no complex lyrics). */
+    /** Apply an explicit PropertyMap write (replace semantics; empty clears). */
+    tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack);
+
+    bool setLyrics(const std::vector<std::string>& texts);
+
+    /** FLAC ID3v1/v2 strip; inert on every other format. */
+    bool stripId3Tags(bool v1, bool v2);
+
+    /** Raw ID3v2 frames as msgpack [{id, data, flags}] (MP3 only). */
+    tl_error_code readId3v2Frames(const char* id,
+                                  uint8_t** outBuf,
+                                  size_t* outSize) const;
+
+    bool save(const SaveOptions& options);
+    /** Save the current state, then copy the bytes to `path`. */
+    bool saveAs(const char* path, const SaveOptions& options);
+
+    /** The current file bytes (reads the path for a path-backed handle). */
+    std::vector<char> buffer() const;
+
+    std::optional<AudioProps> audioProperties() const;
+
+    /**
+     * The read projection of the live object, in the same MessagePack shape
+     * the WASI read boundary emits. Generated on every call from TagLib
+     * accessors; never stored and never used as write input.
+     */
+    tl_error_code encodeState(uint8_t** outBuf, size_t* outSize) const;
+
+private:
+    LiveFile() = default;
+    bool adopt(TagLib::File* file);
+    bool reparseBuffer();
+    bool reparsePath();
+    bool applyWriteMapUnchecked(const uint8_t* data, size_t len);
+    void noteTagMutation();
+    void resetId3Tracking();
+    TagLib::PropertyMap readProperties() const;
+
+    /** The ID3v2 comment/track as last observed by a write. */
+    std::string id3v2Comment_;
+    unsigned int id3v2Track_ = 0;
+
+    bool fromPath_ = false;
+    bool mp4_ = false;
+    /** False once a write may legitimately re-render the ID3v1 comment/track. */
+    bool id3v1CommentEditable_ = true;
+    /** A raw ID3v2 write must skip TagLib's destructive Duplicate pass. */
+    bool rawFramesWritten_ = false;
+    std::string path_;
+    std::unique_ptr<taglib_wasm::VectorStream> stream_;
+    std::unique_ptr<TagLib::FileRef> ref_;
+};
+
+} // namespace taglib_live
+
+#endif // TAGLIB_LIVE_H

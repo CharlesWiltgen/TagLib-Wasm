@@ -8,6 +8,7 @@
 
 #include "taglib_shim.h"
 #include "taglib_shim_common.h"
+#include "taglib_live_bridge.h"
 #include "core/vector_stream.h"
 #include "taglib_pictures.h"
 #include "taglib_ratings.h"
@@ -378,6 +379,17 @@ static tl_error_code read_from_path(const char* path,
         return TL_ERROR_PARSE_FAILED;
     }
 }
+
+namespace taglib_wasm {
+
+tl_error_code encode_snapshot(TagLib::File* file, uint8_t** out_buf,
+                              size_t* out_size) {
+    if (file == nullptr || out_buf == nullptr || out_size == nullptr)
+        return TL_ERROR_INVALID_INPUT;
+    return encode_file_to_msgpack(file, out_buf, out_size);
+}
+
+} // namespace taglib_wasm
 
 extern "C" {
 

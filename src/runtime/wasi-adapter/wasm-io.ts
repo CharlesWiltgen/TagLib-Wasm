@@ -46,7 +46,7 @@ const TL_ERROR_PARSE_FAILED = -6;
  * @param bufferSize - the buffer form's size hint, which `InvalidFormatError`
  *   renders as its own detail.
  */
-function throwForErrorCode(
+export function throwForErrorCode(
   errorCode: number,
   operation: string,
   where: string,
