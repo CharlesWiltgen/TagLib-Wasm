@@ -166,10 +166,15 @@ describe(normalizeTagInput.name, () => {
     // observes (a typed number slot) and that no raw DISCNUMBER replacement
     // was produced. The public inheritance behavior is covered end to end in
     // tests/write-intent.test.ts.
+    //
+    // DECISION: the Simple API is a property-map write. `mergeTagUpdates` /
+    // `writeTagsBatch` fold TagInput into ONE `setProperties` call
+    // (`tag-mapping-write.ts`, `batch-write.ts`), so numeric components
+    // follow File::setProperties ownership — no `tagSet` broadcast. A
+    // broadcast is the Full-API `tag().setTrack()` entry point.
     expect(pairUpdateFromEntries(result).disc).toStrictEqual({
       number: ["2"],
       total: ["3"],
-      tagSet: true,
     });
     expect(result.DISCNUMBER).toBeUndefined();
     expect(result.totalTracks).toStrictEqual(["12"]);
@@ -180,9 +185,10 @@ describe(normalizeTagInput.name, () => {
   it("should handle numeric 0 values", () => {
     const result = normalizeTagInput({ bpm: 0, discNumber: 0 });
     expect(result.bpm).toStrictEqual(["0"]);
+    // Same decision: the Simple API normalizes into a property-map write, so
+    // the component carries no TagUnion broadcast scope.
     expect(pairUpdateFromEntries(result).disc).toStrictEqual({
       number: ["0"],
-      tagSet: true,
     });
   });
 

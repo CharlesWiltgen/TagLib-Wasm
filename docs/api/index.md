@@ -164,10 +164,11 @@ const modifiedBufferFromFile = await applyTags(file, {
 
 Update metadata tags in an audio file and save changes to disk.
 
-Track/disc fields follow the same component contract as `applyTags()`: `0`
-and `""` are literal values, an empty list clears, and a tag-dependent
-ambiguity rejects the save with `MetadataError` and
-`details.code === "AMBIGUOUS_VALUE"`.
+Track/disc fields follow the same component contract as `applyTags()`: the
+numeric fields are property-map components (`File::setProperties` owners, not
+a `TagUnion` broadcast — see "Track and disc numbers"), `0` and `""` are
+literal values, an empty list clears, and a tag-dependent ambiguity rejects
+the save with `MetadataError` and `details.code === "AMBIGUOUS_VALUE"`.
 
 ```typescript
 function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
@@ -1442,6 +1443,14 @@ are `TagUnion::set*` writes and broadcast to every tag in the union. To change
 or clear a secondary-tag value on a format whose property-write subset excludes
 it, use a `tag()` setter.
 
+The Simple API (`applyTags`, `applyTagsToFile`, `writeTags`,
+`writeTagsBatch`) is a property-map write: it folds the typed input into one
+`setProperties` call, so its numeric fields follow the same format subset. On
+MPEG, `applyTagsToFile(path, { track: 5 })` writes ID3v2 and an existing
+ID3v1, never APEv2; call `tag().setTrack(5)` through the Full API when a
+broadcast is intended. The ID3v1 track byte itself is unchanged: an existing
+ID3v1 is a property owner for MPEG, so the simple API still updates it.
+
 ##### Track and disc numbers
 
 `TRACKNUMBER`/`DISCNUMBER` and their `TRACKTOTAL`/`DISCTOTAL` totals (with the
@@ -1467,6 +1476,12 @@ A typed setter (`tag().setTrack`) writes a numerator component. A raw
 `setProperties({ trackNumber })` write is a raw numerator replacement — the
 literal text, including a slash, is preserved. `setProperty(key, value)` is
 the single-value raw write, and `removeProperty(key)` its clear.
+
+The Simple API's numeric fields (`track`, `discNumber`, `totalTracks`,
+`totalDiscs`) are property-map components, not typed setters: `applyTags`,
+`applyTagsToFile`, `writeTags` and `writeTagsBatch` fold them into one
+`setProperties` write and therefore reach only the format's property owners
+(see above). A `tag().setTrack()` call is the broadcasting entry point.
 
 **Clearing.** `[]`, `setProperty(key, "")` and `removeProperty(key)` remove a
 component. A number clear also clears the sibling total unless the same update

@@ -44,10 +44,15 @@ export async function readTags(
  *
  * Track/disc fields are component writes: `trackNumber` is raw text, `track`
  * and `discNumber` are numerators, and `totalTracks`/`totalDiscs` are totals.
- * `0` and `""` are literal values, an empty list clears, and an ambiguity that
- * depends on the file's existing tags surfaces when the operation saves, as
- * `MetadataError` with `details.code === "AMBIGUOUS_VALUE"`. See the API
- * guide, "Track and disc numbers".
+ * These are PROPERTY-MAP writes (one `setProperties` fold), so they follow
+ * TagLib's `File::setProperties` owners for the file's format — MPEG writes
+ * ID3v2 and an existing ID3v1, never APEv2; FLAC writes the Vorbis comment,
+ * never the embedded ID3 tags. Use the Full API `tag().setTrack()` when a
+ * `TagUnion` broadcast to every tag is intended. `0` and `""` are literal
+ * values, an empty list clears, and an ambiguity that depends on the file's
+ * existing tags surfaces when the operation saves, as `MetadataError` with
+ * `details.code === "AMBIGUOUS_VALUE"`. See the API guide, "Track and disc
+ * numbers".
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param tags - Partial tag fields to merge with existing metadata
@@ -69,8 +74,9 @@ export async function applyTags(
  * Writes metadata tag changes directly to an audio file on disk.
  *
  * Track/disc fields follow the same component contract as {@link applyTags}:
- * `0`/`""` are literal values, an empty list clears, and a tag-dependent
- * ambiguity rejects the save with `MetadataError` and
+ * property-map writes (`File::setProperties` owners, not a `TagUnion`
+ * broadcast), with `0`/`""` as literal values, an empty list clearing, and a
+ * tag-dependent ambiguity rejecting the save with `MetadataError` and
  * `details.code === "AMBIGUOUS_VALUE"`.
  *
  * @param file - File path string; the file is updated in place
