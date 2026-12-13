@@ -203,6 +203,61 @@ inline const char *info_id_for_key(const TagLib::String &key)
 
 } // namespace info_ids
 
+namespace id3v1_detail {
+
+/** The ID3v1 fixed fields a logical key can reach. */
+inline bool id3v1_applyable(const TagLib::String &key)
+{
+    const TagLib::String upper = key.upper();
+    return upper == "TITLE" || upper == "ARTIST" || upper == "ALBUM" ||
+           upper == "COMMENT" || upper == "GENRE" || upper == "DATE" ||
+           upper == "TRACKNUMBER";
+}
+
+} // namespace id3v1_detail
+
+/**
+ * Whether a write to \a kind deliberately omits \a entry.
+ *
+ * A property-map write reaches every owner the format's File::setProperties
+ * names, and a scalar setter reaches the whole tag union, but an owner that
+ * cannot represent the key or value must not fail the write another owner
+ * carries. The owner register is the ONE place that decision lives:
+ *
+ *  - ID3v1 holds one value per fixed field, so a non-basic key and a
+ *    multi-value write are excluded (the text owners carry them).
+ *  - RIFF INFO stores only the keys its four-byte ID table maps.
+ *  - DIIN carries only a single Latin-1 TITLE/ARTIST.
+ *
+ * Both the logical expansion (physical_deltas) and the concrete per-owner
+ * snapshot diff (apply_owner_deltas) apply this rule, so a diff staged on
+ * every property owner and a logical entry expand to the same physical set.
+ */
+inline bool owner_omits_entry(TagKind kind, const KeyDelta &entry)
+{
+    const TagLib::String key = entry.key.upper();
+    const bool remove = entry.remove || entry.values.isEmpty();
+    switch(kind) {
+    case TagKind::Id3v1:
+        return !id3v1_detail::id3v1_applyable(key) ||
+               (!remove && entry.values.size() > 1);
+    case TagKind::Info:
+        return info_ids::info_id_for_key(key) == nullptr;
+    case TagKind::Diin:
+        if(key != "TITLE" && key != "ARTIST")
+            return true;
+        return !remove && (entry.values.size() != 1 ||
+                           !delta_detail::diin_text_representable(
+                               entry.values.front()));
+    case TagKind::Id3v2:
+    case TagKind::Ape:
+    case TagKind::Xiph:
+    case TagKind::Other:
+        break;
+    }
+    return false;
+}
+
 /**
  * Intrinsic numeric-pair capability of a loaded owner class (plan §C).
  *
@@ -428,25 +483,8 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
                                                         : setPropertiesOwners;
         if(delta_detail::is_basic_field(entry.key)) {
             for(TagKind kind : owners) {
-                // ID3v1 renders one value per field; a multi-value write
-                // cannot be represented there, so the other owners carry it.
-                if(kind == TagKind::Id3v1 && !entry.remove &&
-                   entry.values.size() > 1)
+                if(owner_omits_entry(kind, entry))
                     continue;
-                // DIIN carries only a title and an artist, each ONE Latin-1
-                // string. A list or a value DIIN cannot render is deliberately
-                // excluded (the ID3v2 owner still takes it): writing it would
-                // declare a length the serialized payload does not have.
-                if(kind == TagKind::Diin) {
-                    const TagLib::String key = entry.key.upper();
-                    if(key != "TITLE" && key != "ARTIST")
-                        continue;
-                    const bool remove = entry.remove || entry.values.isEmpty();
-                    if(!remove && (entry.values.size() != 1 ||
-                                   !delta_detail::diin_text_representable(
-                                       entry.values.front())))
-                        continue;
-                }
                 physical.push_back(KeyDelta{kind, entry.key, entry.values,
                                             entry.remove, entry.tagSet});
             }
@@ -460,10 +498,10 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
             // other secondaries ignore nonbasic keys, so they never expand.
             physical.push_back(KeyDelta{owners.front(), entry.key, entry.values,
                                         entry.remove, entry.tagSet});
-            if(std::find(owners.begin(), owners.end(), TagKind::Info) !=
-                   owners.end() &&
-               info_ids::info_id_for_key(entry.key.upper()) != nullptr) {
-                physical.push_back(KeyDelta{TagKind::Info, entry.key,
+            for(std::size_t i = 1; i < owners.size(); ++i) {
+                if(owner_omits_entry(owners[i], entry))
+                    continue;
+                physical.push_back(KeyDelta{owners[i], entry.key,
                                             entry.values, entry.remove,
                                             entry.tagSet});
             }

@@ -290,13 +290,7 @@ DeltaError preflight_id3v2(const TagLib::ID3v2::Tag &tag,
     return DeltaError{};
 }
 
-bool id3v1_applyable(const TagLib::String &key)
-{
-    const TagLib::String upper = key.upper();
-    return upper == "TITLE" || upper == "ARTIST" || upper == "ALBUM" ||
-           upper == "COMMENT" || upper == "GENRE" || upper == "DATE" ||
-           upper == "TRACKNUMBER";
-}
+using id3v1_detail::id3v1_applyable;
 
 DeltaError preflight_entry(const TagLib::File *file, const KeyDelta &entry,
                            const std::vector<std::string> &raw_frame_ids)
@@ -847,8 +841,16 @@ PhysicalEffects apply_owner_deltas(
                 KeyDelta{TagKind::Other, upper, delta.values, remove, false});
         }
         else {
-            unionDelta.entries.push_back(
-                KeyDelta{info->kind, upper, delta.values, remove, false});
+            // A structure diff stages a property write on every owner its
+            // format names; an owner that cannot represent the key or value
+            // omits it (the text owner carries the write) exactly as the
+            // logical expansion does. Only a secondary owner may omit: the
+            // primary is the write's last resort, so its rejection surfaces.
+            const KeyDelta entry{info->kind, upper, delta.values, remove,
+                                 false};
+            if(!info->primary && owner_omits_entry(info->kind, entry))
+                continue;
+            unionDelta.entries.push_back(entry);
         }
     }
     if(mp4) {
