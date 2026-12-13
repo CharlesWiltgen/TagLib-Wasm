@@ -34,4 +34,3 @@ export interface SaveOptions {
    */
   readonly id3v1?: Id3v1SaveMode;
 }
-

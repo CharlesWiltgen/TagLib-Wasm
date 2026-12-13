@@ -84,7 +84,6 @@ export function readLiveState(
   return copyOut(wasi, ptr, outSize.readUint32());
 }
 
-
 export function writeLiveScalar(
   wasi: WasiModule,
   handle: number,
@@ -103,7 +102,6 @@ export function writeLiveScalar(
     ) === 0
   );
 }
-
 
 /**
  * Apply one write map to the live handle. The map carries the operation's

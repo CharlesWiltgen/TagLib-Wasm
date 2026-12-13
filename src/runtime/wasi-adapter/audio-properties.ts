@@ -208,4 +208,3 @@ export function getFormat(
 ): string {
   return detectByContainer(tagData) ?? detectByMagic(fileData);
 }
-
