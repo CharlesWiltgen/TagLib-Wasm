@@ -3,7 +3,7 @@
  * (ETCO) across both Wasm backends (taglib-qmec).
  */
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
@@ -242,7 +242,7 @@ for (const backend of BACKENDS) {
     });
   });
 
-  it(`[${backend}] carries frames through a partial-load save-as`, async () => {
+  it(`[${backend}] carries frames through a partial in-place save`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const dir = await mkdtemp(join(tmpdir(), "taglib-sylt-"));
     const out = join(dir, "out.mp3");
@@ -251,11 +251,14 @@ for (const backend of BACKENDS) {
         ? { partial: true, maxHeaderSize: 4096, maxFooterSize: 1024 }
         : undefined;
     try {
-      const file = await taglib.open(MP3, options);
+      // A partial handle publishes only over its own source, so edit a copy
+      // in place; WASI opens the path in full path mode (the baseline).
+      await copyFile(MP3, out);
+      const file = await taglib.open(out, options);
       try {
         file.setSynchronizedLyrics(SYNC);
         file.setEventTimingCodes(ETCO);
-        await file.saveToFile(out);
+        await file.saveToFile();
       } finally {
         file.dispose();
       }

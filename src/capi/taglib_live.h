@@ -36,7 +36,9 @@ class FileRef;
 }
 
 namespace taglib_wasm {
+class SwitchableStream;
 class VectorStream;
+class WindowedStream;
 }
 
 namespace taglib_live {
@@ -70,6 +72,14 @@ public:
     /** Parse the bytes into a live file object (content detection). */
     static std::unique_ptr<LiveFile> openBuffer(std::span<const char> bytes);
     static std::unique_ptr<LiveFile> openPath(const char* path);
+    /**
+     * Parse a partial load: an editable `head`, an opaque `gapSize` range and
+     * an editable `tail`. The stream keeps the file's real logical length and
+     * address space; the gap is never read or written.
+     */
+    static std::unique_ptr<LiveFile> openWindow(std::span<const char> head,
+                                                std::span<const char> tail,
+                                                size_t gapSize);
     ~LiveFile();
 
     LiveFile(const LiveFile&) = delete;
@@ -119,8 +129,26 @@ public:
                                   size_t* outSize) const;
 
     bool save(const SaveOptions& options);
-    /** Save the current state, then copy the bytes to `path`. */
-    bool saveAs(const char* path, const SaveOptions& options);
+    /**
+     * Save the current state into the handle's private backing without
+     * publishing it to the origin path. A buffer handle already writes into
+     * private bytes; a path handle detaches its backing first, so the same
+     * edited FileRef is saved and the source is never touched.
+     */
+    bool saveToBacking(const SaveOptions& options);
+    /**
+     * Copy the source's complete bytes into a private writable stream and
+     * switch the handle to it, preserving the cursor. Idempotent; false for a
+     * handle that is not path-backed.
+     */
+    bool detachBacking();
+    /** Whether the backing is private bytes (buffer or detached path). */
+    bool isDetached() const { return detached_; }
+    /** Whether this handle was opened as an editable window. */
+    bool isWindowed() const { return window_ != nullptr; }
+    std::span<const char> windowHead() const;
+    std::span<const char> windowTail() const;
+    size_t windowGapSize() const;
 
     /** The current file bytes (reads the path for a path-backed handle). */
     std::vector<char> buffer() const;
@@ -137,8 +165,14 @@ public:
 private:
     LiveFile() = default;
     bool adopt(TagLib::File* file);
+    bool save(const SaveOptions& options, bool publish);
     bool reparseBuffer();
     bool reparsePath();
+    bool reparseDetached();
+    bool reparseWindow();
+    /** Complete resident bytes (memory or window), empty for path mode. */
+    std::span<const char> residentBytes() const;
+    std::span<char> mutableResidentBytes();
     /**
      * Settlement for a failed save. TagLib may have written part of the file
      * before returning false (MP4 saves tag data before chapters), so the
@@ -169,7 +203,15 @@ private:
      */
     std::set<std::string> rawMappedFrameIds_;
     std::string path_;
+    /**
+     * Three mutually exclusive backings: buffer bytes (`stream_` for a
+     * buffer-opened handle), path (`pathStream_` delegates to FileStream until
+     * a save-as detaches it to private bytes), and window (`window_`).
+     */
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
+    std::unique_ptr<taglib_wasm::SwitchableStream> pathStream_;
+    std::unique_ptr<taglib_wasm::WindowedStream> window_;
+    bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
 };
 

@@ -152,6 +152,19 @@ export interface AudioFile {
 
   /**
    * Save all changes to a file on disk.
+   *
+   * The same live object is saved for every destination: a buffer-backed
+   * handle writes the bytes it produced, and a WASI path-backed handle
+   * detaches the untouched source into private bytes before saving there, so
+   * the source is never saved first. A successful save settles the handle to
+   * the representation it just wrote; an intentionally lossy export (for
+   * example `{ id3v2Version: 3 }`) therefore reads back normalized.
+   *
+   * A partially loaded handle can only be published over its own source: a
+   * different destination requires the audio bytes that were never loaded and
+   * throws {@link FileOperationError}. Saving in place preserves the opaque
+   * middle byte for byte.
+   *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.
    */

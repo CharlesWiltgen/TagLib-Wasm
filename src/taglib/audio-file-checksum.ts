@@ -91,7 +91,7 @@ async function fileBytes(
   if (!source.partiallyLoaded && source.bytes.length > 0) return source.bytes;
   throw new MetadataError(
     "read",
-    "the handle holds no file bytes and has no readable source; a partial handle that has been saved drops its source — checksum the saved path instead",
+    "the handle holds no file bytes and has no readable source; a partial handle's bytes are a spliced image, not the file — checksum the source or saved path instead",
   );
 }
 

@@ -16,6 +16,21 @@ export type PlatformIO = {
     headerSize: number,
     footerSize: number,
   ) => Promise<Uint8Array>;
+  /** Append bytes to an existing file (creating it when absent). */
+  appendFile(path: string, data: Uint8Array): Promise<void>;
+  /**
+   * Append `[start, end)` of `source` to `target`, in bounded chunks — the
+   * streaming half of an atomic partial-save publish.
+   */
+  copyRangeToFile(
+    source: string,
+    start: number,
+    end: number,
+    target: string,
+  ): Promise<void>;
+  /** Replace `to` with `from` (atomic when the platform provides it). */
+  rename(from: string, to: string): Promise<void>;
+  unlink(path: string): Promise<void>;
 };
 
 let platformIO: PlatformIO | undefined;

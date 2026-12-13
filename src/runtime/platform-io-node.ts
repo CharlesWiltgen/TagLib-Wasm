@@ -3,7 +3,7 @@
  */
 
 import type { PlatformIO } from "./platform-io.ts";
-import { readFullFile } from "./platform-io-partial.ts";
+import { copyRangeToTarget, readFullFile } from "./platform-io-partial.ts";
 
 type NodeFs = typeof import("node:fs/promises");
 type NodeBuffer = typeof import("node:buffer");
@@ -50,6 +50,39 @@ async function nodeReadPartial(
     return combined;
   } finally {
     await file.close();
+  }
+}
+
+/** Node: append `[start, end)` of a source in bounded chunks. */
+async function nodeCopyRange(
+  fs: NodeFs,
+  source: string,
+  start: number,
+  end: number,
+  target: string,
+): Promise<void> {
+  const src = await fs.open(source, "r");
+  const dst = await fs.open(target, "a");
+  try {
+    await copyRangeToTarget(
+      async (position, buffer) => {
+        const { bytesRead } = await src.read(
+          buffer,
+          0,
+          buffer.length,
+          position,
+        );
+        return bytesRead;
+      },
+      async (data) => {
+        await dst.write(data);
+      },
+      start,
+      end,
+    );
+  } finally {
+    await src.close();
+    await dst.close();
   }
 }
 
@@ -100,5 +133,19 @@ export function createNodeIO(): PlatformIO {
         headerSize,
         footerSize,
       ),
+    appendFile: async (path, data) => {
+      const fs = await getFs();
+      await fs.appendFile(path, data);
+    },
+    copyRangeToFile: async (source, start, end, target) =>
+      nodeCopyRange(await getFs(), source, start, end, target),
+    rename: async (from, to) => {
+      const fs = await getFs();
+      await fs.rename(from, to);
+    },
+    unlink: async (path) => {
+      const fs = await getFs();
+      await fs.unlink(path);
+    },
   };
 }

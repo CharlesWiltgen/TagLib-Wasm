@@ -181,6 +181,10 @@ describe("getPlatformIO", () => {
         writeFile: async () => {},
         stat: async () => ({ size: 99 }),
         async *readDir() {},
+        appendFile: async () => {},
+        copyRangeToFile: async () => {},
+        rename: async () => {},
+        unlink: async () => {},
       });
 
       const io = getPlatformIO();

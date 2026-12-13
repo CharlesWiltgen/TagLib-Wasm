@@ -139,7 +139,9 @@ export class TagLib {
     destPath: string,
     tags: Partial<TagInput>,
   ): Promise<void> {
-    const file = await this.open(sourcePath);
+    // The destination is a different file, so a partial source could not be
+    // published there: open it whole.
+    const file = await this.open(sourcePath, { partial: false });
     try {
       mergeTagUpdates(file, tags);
       await file.saveToFile(destPath);

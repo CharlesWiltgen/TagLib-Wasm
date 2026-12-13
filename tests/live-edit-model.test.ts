@@ -17,8 +17,8 @@ const enc = new TextEncoder();
 const decLatin1 = new TextDecoder("latin1");
 const BACKENDS = ["wasi", "emscripten"] as const;
 type Backend = (typeof BACKENDS)[number];
-type Via = "path-mode save-as" | "partial-load save";
-const VIAS: readonly Via[] = ["path-mode save-as", "partial-load save"];
+type Via = "path-mode save-as" | "in-place partial save";
+const VIAS: readonly Via[] = ["path-mode save-as", "in-place partial save"];
 
 // --- byte helpers -----------------------------------------------------------
 
@@ -178,16 +178,20 @@ async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
   return cat(id3v2Tag(frames), flac);
 }
 
+/**
+ * Open one backend's isolation copy. A partial handle can only be published
+ * over its own source, so the partial via saves in place there; the path-mode
+ * via saves to a separate destination and proves the detach path.
+ */
 async function openVia(
   backend: Backend,
   via: Via,
   sourcePath: string,
-  bytes: Uint8Array,
   footerSize: number,
 ) {
   const taglib = await TagLib.initialize({ forceWasmType: backend });
   if (via === "path-mode save-as") return taglib.open(sourcePath);
-  return taglib.open(new File([bytes.slice()], "seed"), {
+  return taglib.open(sourcePath, {
     partial: true,
     maxHeaderSize: 4096,
     maxFooterSize: footerSize,
@@ -211,18 +215,19 @@ for (const via of VIAS) {
     });
     const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
     try {
-      const src = join(dir, "seed.mp3");
-      await writeFile(src, seed);
       for (const backend of BACKENDS) {
-        const file = await openVia(backend, via, src, seed, 1024);
-        const out = join(dir, `${backend}.mp3`);
+        const work = join(dir, `${backend}.mp3`);
+        await writeFile(work, seed);
+        const file = await openVia(backend, via, work, 1024);
+        const out = join(dir, `${backend}-out.mp3`);
+        const target = via === "in-place partial save" ? work : out;
         try {
           file.tag().setTitle("NewTitle");
-          await file.saveToFile(out);
+          await file.saveToFile(target);
         } finally {
           file.dispose();
         }
-        const saved = new Uint8Array(await readFile(out));
+        const saved = new Uint8Array(await readFile(target));
         expect(
           containsBytes(saved, apeText("ARTIST", "ApeArtist")),
           `${backend}: APEv2 ARTIST is untouched`,
@@ -572,22 +577,23 @@ for (const via of VIAS) {
     const seed = await flacWithPrependedId3([textFrame("TPE1", "Id3 Artist")]);
     const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
     try {
-      const src = join(dir, "seed.flac");
-      await writeFile(src, seed);
       for (const backend of BACKENDS) {
-        const file = await openVia(backend, via, src, seed, 1024);
-        const out = join(dir, `${backend}.flac`);
+        const work = join(dir, `${backend}.flac`);
+        await writeFile(work, seed);
+        const file = await openVia(backend, via, work, 1024);
+        const out = join(dir, `${backend}-out.flac`);
+        const target = via === "in-place partial save" ? work : out;
         try {
           file.stripId3Tags({ v1: false, v2: true });
           expect(
             file.hasId3Tags().v2,
             `${backend}: the live handle reports no ID3v2`,
           ).toStrictEqual(false);
-          await file.saveToFile(out);
+          await file.saveToFile(target);
         } finally {
           file.dispose();
         }
-        const saved = new Uint8Array(await readFile(out));
+        const saved = new Uint8Array(await readFile(target));
         expect(
           decLatin1.decode(saved.subarray(0, 3)),
           `${backend}: the destination must not start with ID3`,
@@ -604,20 +610,21 @@ for (const via of VIAS) {
     const seed = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
     const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
     try {
-      const src = join(dir, "seed.m4a");
-      await writeFile(src, seed);
       for (const backend of BACKENDS) {
-        const file = await openVia(backend, via, src, seed, 4096);
-        const out = join(dir, `${backend}.m4a`);
+        const work = join(dir, `${backend}.m4a`);
+        await writeFile(work, seed);
+        const file = await openVia(backend, via, work, 4096);
+        const out = join(dir, `${backend}-out.m4a`);
+        const target = via === "in-place partial save" ? work : out;
         try {
           file.setChapters([{ startTimeMs: 0, title: "Intro" }], {
             mp4ChapterStyle: "both",
           });
-          await file.saveToFile(out);
+          await file.saveToFile(target);
         } finally {
           file.dispose();
         }
-        const saved = new Uint8Array(await readFile(out));
+        const saved = new Uint8Array(await readFile(target));
         expect(
           containsBytes(saved, enc.encode("chpl")),
           `${backend}: the Nero chpl atom must survive the rebuild`,
@@ -650,12 +657,13 @@ for (const via of VIAS) {
     const seed = await mp3With({ id3v2: [textFrame("TIT2", "Old Title")] });
     const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
     try {
-      const src = join(dir, "seed.mp3");
-      await writeFile(src, seed);
       for (const backend of BACKENDS) {
         const taglib = await TagLib.initialize({ forceWasmType: backend });
-        const file = await openVia(backend, via, src, seed, 1024);
-        const out = join(dir, `${backend}.mp3`);
+        const work = join(dir, `${backend}.mp3`);
+        await writeFile(work, seed);
+        const file = await openVia(backend, via, work, 1024);
+        const out = join(dir, `${backend}-out.mp3`);
+        const target = via === "in-place partial save" ? work : out;
         try {
           file.removeId3v2Frames("TIT2");
           file.tag().setTitle("Replacement");
@@ -664,12 +672,12 @@ for (const via of VIAS) {
             `${backend}: the live handle holds the replacement`,
           ).toStrictEqual(1);
           // "keep" writes ID3v2 only: the ID3v1 duplicate cannot rescue a
-          // title the rebuild deleted from ID3v2.
-          await file.saveToFile(out, { id3v1: "keep" });
+          // title the raw removal deleted from ID3v2.
+          await file.saveToFile(target, { id3v1: "keep" });
         } finally {
           file.dispose();
         }
-        const saved = new Uint8Array(await readFile(out));
+        const saved = new Uint8Array(await readFile(target));
         const reopened = await taglib.open(saved);
         try {
           expect(

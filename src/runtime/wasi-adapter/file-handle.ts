@@ -8,12 +8,9 @@ import type {
   RawLyrics,
   RawPicture,
   RawSynchronizedLyrics,
+  WindowBytes,
 } from "../../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
-import type {
-  EditedFieldValues,
-  MP4AtomEditWire,
-} from "../../types/mp4-atom-edits.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
@@ -23,22 +20,25 @@ import {
   getBuffer,
   type HandleState,
   createHandleState,
+  detachBacking,
+  getWindow as readWindow,
   invalidate,
   isMp4,
   isValid,
   loadBuffer,
   loadPath,
+  loadWindow,
   markDirty,
   save,
+  saveDetached,
 } from "./handle-state.ts";
-import { isStructuredChannel, type StructuredChannel } from "./tag-keys.ts";
+import type { StructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
 import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
 import { groupByAtom, sameGroup } from "../../taglib/mp4-atom-writes.ts";
 import { withAtomEdit } from "../../taglib/mp4-atom-edits.ts";
-import { retireSupersededRawRemovals } from "../../taglib/id3v2-frames.ts";
 import {
   applyLiveWrite,
   readLiveId3v2Frames,
@@ -143,6 +143,32 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
+  loadWindow(head: Uint8Array, tail: Uint8Array, gapSize: number): boolean {
+    this.checkNotDestroyed();
+    loadWindow(this.state, head, tail, gapSize);
+    return true;
+  }
+
+  /** Copy the path backing into private bytes (save-as prerequisite). */
+  detachBacking(): boolean {
+    this.checkNotDestroyed();
+    if (this.state.live === 0) return false;
+    detachBacking(this.state);
+    return true;
+  }
+
+  /** Save into the private backing without publishing to the origin path. */
+  saveDetached(options?: SaveOptions): boolean {
+    this.checkNotDestroyed();
+    return saveDetached(this.state, options);
+  }
+
+  /** The saved editable windows and the opaque gap length. */
+  getWindow(): WindowBytes {
+    this.checkNotDestroyed();
+    return readWindow(this.state);
+  }
+
   isValid(): boolean {
     this.checkNotDestroyed();
     return isValid(this.state);
@@ -150,22 +176,6 @@ export class WasiFileHandle implements FileHandle {
 
   save(options?: SaveOptions): boolean {
     this.checkNotDestroyed();
-    if (this.state.atomEditsPending && this.state.atomEdits.size > 0) {
-      try {
-        applyLiveWrite(this.state.wasi, this.live, {
-          _mp4AtomEdits: [...this.state.atomEdits.values()].map((edit) => [
-            edit.key,
-            edit.type,
-            edit.values,
-          ]),
-        });
-      } catch {
-        // The log is validated in full before any atom changes; a rejected
-        // log leaves the file untouched and the log in place for a retry.
-        return false;
-      }
-      this.state.atomEditsPending = false;
-    }
     return save(this.state, options);
   }
 
@@ -182,13 +192,6 @@ export class WasiFileHandle implements FileHandle {
   setTagData(data: Partial<BasicTagData>): void {
     this.checkNotDestroyed();
     this.writes.setTagData(data);
-    this.retireRawRemovals(Object.keys(data));
-  }
-
-  /** Whether a tracked channel changed; undefined for an untracked field. */
-  isFieldDirty(field: string): boolean | undefined {
-    this.checkNotDestroyed();
-    return isStructuredChannel(field) ? this.state.dirty.has(field) : undefined;
   }
 
   getAudioProperties(): AudioProperties | null {
@@ -225,7 +228,6 @@ export class WasiFileHandle implements FileHandle {
   setProperties(properties: Record<string, string[]>): void {
     this.checkNotDestroyed();
     this.writes.setProperties(properties);
-    this.retireRawRemovals(Object.keys(properties));
   }
 
   getProperty(key: string): string {
@@ -241,7 +243,6 @@ export class WasiFileHandle implements FileHandle {
   setProperty(key: string, value: string): void {
     this.checkNotDestroyed();
     this.writes.writeProperty(key, value);
-    this.retireRawRemovals([key]);
   }
 
   getMP4Item(key: string): string {
@@ -261,33 +262,6 @@ export class WasiFileHandle implements FileHandle {
   hasMP4Item(key: string): boolean {
     this.checkNotDestroyed();
     return mp4.hasMP4Item(this.data, key);
-  }
-
-  getMp4ItemRemovals(): string[] | undefined {
-    this.checkNotDestroyed();
-    return this.state.itemRemovals;
-  }
-
-  setMp4ItemRemovals(removals: string[]): void {
-    this.checkNotDestroyed();
-    const unique = [...new Set(removals)];
-    applyLiveWrite(this.state.wasi, this.live, {
-      _mp4ItemRemovals: unique,
-    });
-    this.state.itemRemovals = unique;
-    invalidate(this.state);
-  }
-
-  getMp4ItemValues(): Record<string, string> | undefined {
-    this.checkNotDestroyed();
-    return this.state.itemValues;
-  }
-
-  setMp4ItemValues(values: Record<string, string>): void {
-    this.checkNotDestroyed();
-    applyLiveWrite(this.state.wasi, this.live, { _mp4ItemValues: values });
-    this.state.itemValues = { ...values };
-    invalidate(this.state);
   }
 
   removeMP4Item(key: string): void {
@@ -321,21 +295,6 @@ export class WasiFileHandle implements FileHandle {
     }
   }
 
-  getMp4AtomEdits(): MP4AtomEditWire[] {
-    this.checkNotDestroyed();
-    return this.writes.getAtomEdits();
-  }
-
-  setMp4AtomEdits(edits: readonly MP4AtomEditWire[]): void {
-    this.checkNotDestroyed();
-    this.writes.setAtomEdits(edits);
-  }
-
-  getEditedFields(): EditedFieldValues {
-    this.checkNotDestroyed();
-    return this.writes.getEditedFields();
-  }
-
   getPictures(): RawPicture[] {
     this.checkNotDestroyed();
     return fields.getPictures(this.data);
@@ -363,10 +322,6 @@ export class WasiFileHandle implements FileHandle {
 
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void {
     this.checkNotDestroyed();
-    // The requested style is write intent, not state the read can recover:
-    // "both" projects back as the QuickTime track, so a reconstruct must carry
-    // this value rather than infer one from getChapters().
-    this.state.chapterStyle = mp4ChapterStyle;
     this.applyStructured("chapters", {
       chapters,
       _mp4ChapterStyle: mp4ChapterStyle,
@@ -429,23 +384,6 @@ export class WasiFileHandle implements FileHandle {
     invalidate(this.state);
   }
 
-  getWrittenBasicFields(): Partial<BasicTagData> {
-    this.checkNotDestroyed();
-    return { ...this.state.writtenBasic };
-  }
-
-  getStripId3Tags(): { v1: boolean; v2: boolean } | undefined {
-    this.checkNotDestroyed();
-    return this.state.stripId3 === undefined
-      ? undefined
-      : { ...this.state.stripId3 };
-  }
-
-  getMp4ChapterStyle(): string | undefined {
-    this.checkNotDestroyed();
-    return this.state.chapterStyle;
-  }
-
   getRatings(): { rating: number; email: string; counter: number }[] {
     this.checkNotDestroyed();
     return fields.getRatings(this.data);
@@ -489,17 +427,12 @@ export class WasiFileHandle implements FileHandle {
   setId3v2Frames(id: string, data: Uint8Array[]): void {
     this.checkNotDestroyed();
     const bodies = data.map((entry) => new Uint8Array(entry));
-    // Send ONLY this mutation. Replaying the staged map re-applies an earlier
-    // removal after a later typed write, deleting the new value (the Embind
-    // model applies just the current ID). The staged record still carries
-    // every pending ID for a save-reconstruct, which is the one place a full
-    // replay is correct — there it re-creates the same edits on a fresh file.
+    // Apply only this ID's mutation: replaying a map of pending IDs would
+    // re-apply an earlier removal after a later typed write, deleting the new
+    // value.
     applyLiveWrite(this.state.wasi, this.live, {
       id3v2Frames: { [id]: bodies },
     });
-    const staged = { ...this.state.stagedId3v2Frames };
-    staged[id] = bodies;
-    this.state.stagedId3v2Frames = staged;
     invalidate(this.state);
   }
 
@@ -508,25 +441,9 @@ export class WasiFileHandle implements FileHandle {
     this.setId3v2Frames(id, []);
   }
 
-  getStagedId3v2Frames(): Record<string, Uint8Array[]> | undefined {
-    return this.state.stagedId3v2Frames;
-  }
-
   destroy(): void {
     destroy(this.state);
     this.destroyed = true;
-  }
-
-  /**
-   * A typed or property write to a basic field followed an earlier raw
-   * removal of that field's frame: the removal is obsolete, so a rebuild must
-   * not replay it after the value.
-   */
-  private retireRawRemovals(fields: readonly string[]): void {
-    this.state.stagedId3v2Frames = retireSupersededRawRemovals(
-      this.state.stagedId3v2Frames,
-      fields,
-    );
   }
 
   /** Apply one exact atom edit to the live tag, then record it. */
@@ -546,7 +463,7 @@ export class WasiFileHandle implements FileHandle {
     invalidate(this.state);
   }
 
-  /** Apply a structured channel and mark it dirty for the reconstruct copy. */
+  /** Apply a structured channel and mark it dirty for the current write. */
   private applyStructured(
     channel: StructuredChannel,
     data: Record<string, unknown>,

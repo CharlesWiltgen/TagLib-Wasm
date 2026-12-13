@@ -4,9 +4,7 @@
  */
 
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
-import type { OpenOptions } from "../types.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
-import { writeFileData } from "../utils/write.ts";
 import { getNodeFsSync } from "../utils/node-fs.ts";
 import { isDeno } from "../runtime/detector.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
@@ -18,7 +16,12 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { resolvesToSameFile, saveViaFreshHandle } from "./save-reconstruct.ts";
+import {
+  type Backing,
+  createFullBacking,
+  createPersistence,
+  type Persistence,
+} from "./persistence.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -40,27 +43,23 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
+  private readonly backing: Backing;
+  private readonly persistence: Persistence;
 
   constructor(
     module: TagLibModule,
     fileHandle: WasmFileHandle,
     sourcePath?: string,
     originalSource?: string | Uint8Array | ArrayBuffer | File,
-    isPartiallyLoaded: boolean = false,
-    partialLoadOptions?: OpenOptions,
+    backing?: Backing,
   ) {
-    super(
-      module,
-      fileHandle,
-      sourcePath,
-      originalSource,
-      isPartiallyLoaded,
-      partialLoadOptions,
-    );
+    super(module, fileHandle, sourcePath, originalSource);
+    this.backing = backing ?? createFullBacking(sourcePath);
+    this.persistence = createPersistence(() => this.handle, this.backing);
   }
 
   save(options?: SaveOptions): boolean {
-    if (this.isPartiallyLoaded && this.originalSource) {
+    if (this.backing.kind === "partial") {
       throw new FileOperationError(
         "save",
         "Cannot save partially loaded file directly. Use saveToFile() instead",
@@ -77,10 +76,10 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   getFileBuffer(): Uint8Array {
     // The handle holds only the header and footer windows: returning that
     // image as the file would drop every byte of audio in between.
-    if (this.isPartiallyLoaded) {
+    if (this.backing.kind === "partial") {
       throw new FileOperationError(
         "read",
-        "Cannot return the file buffer of a partially loaded file: only its header and footer are in memory. Use saveToFile(), or open it with { partial: false }",
+        "Cannot return the file buffer of a partially loaded file: only its header and footer are in memory. Use saveToFile() in place, or open it with { partial: false }",
         this.sourcePath,
       );
     }
@@ -126,7 +125,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         ...(this.originalSource instanceof Blob
           ? { blob: this.originalSource }
           : {}),
-        partiallyLoaded: this.isPartiallyLoaded,
+        partiallyLoaded: this.backing.kind === "partial",
       },
       this.getFormat(),
       // Pass the resolver, not its result: the browser build replaces it with
@@ -144,102 +143,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         "No file path available. Provide a path or open the file from a path",
       );
     }
-
-    const source = this.originalSource;
-    if (this.isPartiallyLoaded && source) {
-      await this.savePartialSource(targetPath, source, options);
-    } else if (
-      this.module.isWasi &&
-      this.sourcePath &&
-      targetPath !== this.sourcePath
-    ) {
-      if (resolvesToSameFile(this.sourcePath, targetPath)) {
-        // The target is the source through another spelling, a symlink, or a
-        // hard link. Reconstructing would write new bytes over the source
-        // while the live handle kept the OLD parsed offsets, so a later
-        // in-place save could truncate inside the audio. Saving in place is
-        // the same file's one correct destination.
-        await this.saveInMemory(targetPath, options);
-      } else {
-        await this.saveWasiAs(this.sourcePath, targetPath, options);
-      }
-    } else {
-      await this.saveInMemory(targetPath, options);
-    }
-    // taglib-a6c: the saveViaFreshHandle branches may have rewritten the
-    // source on disk; a pre-save snapshot must not survive any save path
+    await this.persistence.saveToFile(targetPath, options);
+    // taglib-a6c: a pre-save path-mode snapshot must not survive any save
     this.pathModeBuffer = null;
-  }
-
-  /** Partial source: preserve the unread middle, then clear the partial flag. */
-  private async savePartialSource(
-    targetPath: string,
-    source: string | Uint8Array | ArrayBuffer | File,
-    options?: SaveOptions,
-  ): Promise<void> {
-    // The editing handle read only header+footer, so an empty extra field may
-    // just be unread — do not let it wipe the original.
-    await saveViaFreshHandle(
-      this.module,
-      this.handle,
-      source,
-      targetPath,
-      false,
-      this.partialDeletedPropertyKeys(),
-      options,
-    );
-    // The handle still holds only the spliced windows, so the file stays
-    // partially loaded and every later saveToFile() rebuilds from the original
-    // source plus this handle's accumulated edits. Rebuilding from the target
-    // instead would pull in whatever audio that path holds by then. An in-place
-    // save made the source hold the handle's keys, so a later removal of any of
-    // them is a deletion the next rebuild must carry.
-    if (targetPath === source) {
-      this.partialSourceKeys = new Set(
-        Object.keys(this.handle.getProperties()),
-      );
-    }
-  }
-
-  /** WASI path-mode "save as" (taglib-cd0): rebuild from the source bytes. */
-  private async saveWasiAs(
-    sourcePath: string,
-    targetPath: string,
-    options?: SaveOptions,
-  ): Promise<void> {
-    // this.save() writes in-place to the source path and getBuffer() is empty
-    // in path mode, so the in-memory branch would mutate the source and never
-    // produce targetPath. The editing handle is a full load, so explicit clears
-    // must propagate. Only a genuinely different file reaches here: saveToFile
-    // resolves same-file spellings/links first, because replacing the source
-    // under a live path handle leaves its parsed offsets stale.
-    await saveViaFreshHandle(
-      this.module,
-      this.handle,
-      sourcePath,
-      targetPath,
-      true,
-      undefined,
-      options,
-    );
-  }
-
-  /** Save the in-memory handle, writing the resulting bytes to targetPath. */
-  private async saveInMemory(
-    targetPath: string,
-    options?: SaveOptions,
-  ): Promise<void> {
-    if (!this.save(options)) {
-      throw new FileOperationError(
-        "save",
-        "Failed to save changes to in-memory buffer",
-      );
-    }
-    // Path-mode WASI: save() wrote directly to disk via filesystem syscalls —
-    // getFileBuffer() will be empty. Skip writeFileData.
-    const buffer = this.handle.getBuffer();
-    if (buffer.length > 0) {
-      await writeFileData(targetPath, buffer);
-    }
   }
 }

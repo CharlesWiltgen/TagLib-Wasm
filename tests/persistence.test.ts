@@ -1,0 +1,288 @@
+/**
+ * The persistence boundary: a save is the edited live object, never a
+ * description of its edits. Full save-as detaches into private bytes; a
+ * partial handle publishes only what it can actually produce.
+ */
+import { afterAll, describe, expect, it } from "vite-plus/test";
+import { link, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { TagLib } from "../src/taglib.ts";
+import { FileOperationError } from "../src/errors.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
+import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
+
+const MP3 = join(process.cwd(), "tests/test-files/mp3/kiss-snippet.mp3");
+const FLAC = join(process.cwd(), "tests/test-files/flac/kiss-snippet.flac");
+
+/** Small windows force a partial load even on the small fixtures. */
+const SMALL_WINDOWS = {
+  partial: true,
+  maxHeaderSize: 4096,
+  maxFooterSize: 1024,
+} as const;
+
+afterAll(cleanupTempFiles);
+
+async function mediaSha(backend: "wasi" | "emscripten", path: string) {
+  const tl = await TagLib.initialize({ forceWasmType: backend });
+  const file = await tl.open(new Uint8Array(await readFile(path)), {
+    partial: false,
+  });
+  try {
+    return (await file.mediaChecksum()).hex;
+  } finally {
+    file.dispose();
+  }
+}
+
+async function titleAt(path: string): Promise<string | undefined> {
+  const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+  const file = await tl.open(new Uint8Array(await readFile(path)));
+  try {
+    return file.tag().title;
+  } finally {
+    file.dispose();
+  }
+}
+
+describe("full save-as", () => {
+  it("[wasi] settles the live handle to the saved bytes", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const src = await createTempFile(".mp3");
+    const dst = await createTempFile(".mp3");
+    await writeFile(src, new Uint8Array(await readFile(MP3)));
+    try {
+      const file = await wasi.open(src); // path mode
+      file.tag().setTitle("Settled Title");
+      await file.saveToFile(dst);
+      // The handle must describe the file it just produced, not the untouched
+      // source's bytes (which is what a path-mode read would return).
+      const fromHandle = file.getFileBuffer();
+      file.dispose();
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const reopened = await tl.open(fromHandle);
+      const title = reopened.tag().title;
+      reopened.dispose();
+      expect(title).toStrictEqual("Settled Title");
+    } finally {
+      await rm(src).catch(() => {});
+      await rm(dst).catch(() => {});
+    }
+  });
+
+  it("[wasi] save() after a save-as publishes the private image to the source", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const src = await createTempFile(".mp3");
+    const dst = await createTempFile(".mp3");
+    await writeFile(src, new Uint8Array(await readFile(MP3)));
+    try {
+      const file = await wasi.open(src);
+      file.tag().setTitle("one");
+      await file.saveToFile(dst);
+      file.tag().setTitle("two");
+      expect(file.save()).toStrictEqual(true);
+      file.dispose();
+
+      expect(await titleAt(src)).toStrictEqual("two");
+      expect(await titleAt(dst)).toStrictEqual("one");
+    } finally {
+      await rm(src).catch(() => {});
+      await rm(dst).catch(() => {});
+    }
+  });
+
+  it("[wasi] treats a hard link to the source as the same file", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const src = await createTempFile(".mp3");
+    const alias = `${src}.alias.mp3`;
+    await writeFile(src, new Uint8Array(await readFile(MP3)));
+    await link(src, alias);
+    try {
+      const before = (await stat(src)).ino;
+      const file = await wasi.open(src);
+      file.tag().setTitle("through the link");
+      await file.saveToFile(alias);
+      file.dispose();
+      // Saving "as" the alias is saving the source: one inode, one edit.
+      expect((await stat(src)).ino).toStrictEqual(before);
+      expect((await stat(alias)).ino).toStrictEqual(before);
+      expect(await titleAt(src)).toStrictEqual("through the link");
+    } finally {
+      await rm(alias).catch(() => {});
+      await rm(src).catch(() => {});
+    }
+  });
+
+  it("[wasi] writes a missing destination (different from the source)", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const src = await createTempFile(".mp3");
+    const dst = `${src}.missing.mp3`;
+    await writeFile(src, new Uint8Array(await readFile(MP3)));
+    try {
+      const file = await wasi.open(src);
+      file.tag().setTitle("created");
+      await file.saveToFile(dst);
+      file.dispose();
+      expect(await titleAt(dst)).toStrictEqual("created");
+      expect(await titleAt(src)).toStrictEqual("Kiss");
+    } finally {
+      await rm(dst).catch(() => {});
+      await rm(src).catch(() => {});
+    }
+  });
+});
+
+describe("partial handles", () => {
+  for (const backend of ["emscripten", "wasi"] as const) {
+    it(`[${backend}] refuses a different destination and writes nothing`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const content = new Uint8Array(await readFile(MP3));
+      const file = await tl.open(new File([content], "src.mp3"), SMALL_WINDOWS);
+      const dst = await createTempFile(".mp3");
+      try {
+        // Partial engaged: the spliced image must never escape as the file.
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.tag().setTitle("nope");
+        const error = await expectRejects(
+          () => file.saveToFile(dst),
+          FileOperationError,
+          "different destination",
+        );
+        expect(error.message).toContain("cannot be produced");
+        expect(error.message).toContain("{ partial: false }");
+        expect((await stat(dst)).size).toStrictEqual(0);
+      } finally {
+        file.dispose();
+        await rm(dst).catch(() => {});
+      }
+    });
+  }
+
+  it("[emscripten] saves in place and keeps the audio payload (MP3)", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".mp3");
+    await writeFile(path, new Uint8Array(await readFile(MP3)));
+    try {
+      const before = await mediaSha("wasi", path);
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      file.tag().setTitle("in place");
+      await file.saveToFile();
+      file.dispose();
+      expect(await titleAt(path)).toStrictEqual("in place");
+      expect(await mediaSha("wasi", path)).toStrictEqual(before);
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+
+  it("[emscripten] saves in place and keeps the audio payload (FLAC)", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".flac");
+    await writeFile(path, new Uint8Array(await readFile(FLAC)));
+    try {
+      const before = await mediaSha("wasi", path);
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      file.tag().setTitle("flac in place");
+      await file.saveToFile();
+      file.dispose();
+      expect(await titleAt(path)).toStrictEqual("flac in place");
+      expect(await mediaSha("wasi", path)).toStrictEqual(before);
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+
+  it("[emscripten] a second in-place save rebases onto the published layout", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".mp3");
+    await writeFile(path, new Uint8Array(await readFile(MP3)));
+    try {
+      const before = await mediaSha("wasi", path);
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      file.tag().setTitle("first");
+      await file.saveToFile();
+      file.tag().setTitle("second");
+      await file.saveToFile();
+      file.dispose();
+      expect(await titleAt(path)).toStrictEqual("second");
+      expect(await mediaSha("wasi", path)).toStrictEqual(before);
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+
+  it("[emscripten] a removal after an in-place partial save stays removed", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".mp3");
+    await writeFile(path, new Uint8Array(await readFile(MP3)));
+    try {
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      file.setProperties({ mood: ["Transient"] });
+      await file.saveToFile();
+      file.setProperties({ mood: [] });
+      await file.saveToFile();
+      file.dispose();
+
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const reopened = await tl.open(new Uint8Array(await readFile(path)));
+      const mood = reopened.properties().mood;
+      reopened.dispose();
+      expect(mood).toBeUndefined();
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+
+  it("[emscripten] refuses to split a hard link on an in-place save", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".mp3");
+    const alias = `${path}.alias.mp3`;
+    await writeFile(path, new Uint8Array(await readFile(MP3)));
+    await link(path, alias);
+    const original = new Uint8Array(await readFile(path));
+    try {
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      file.tag().setTitle("split?");
+      const error = await expectRejects(
+        () => file.saveToFile(),
+        FileOperationError,
+        "hard link",
+      );
+      expect(error.message).toContain("{ partial: false }");
+      file.dispose();
+      // Rejected loudly, not silently split: both names still see one inode
+      // and neither file was rewritten.
+      expect((await stat(path)).ino).toStrictEqual((await stat(alias)).ino);
+      expect(new Uint8Array(await readFile(path))).toStrictEqual(original);
+    } finally {
+      await rm(alias).catch(() => {});
+      await rm(path).catch(() => {});
+    }
+  });
+
+  it("[emscripten] refuses a source that changed since it was opened", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".mp3");
+    await writeFile(path, new Uint8Array(await readFile(MP3)));
+    const replacement = new Uint8Array(await readFile(FLAC));
+    try {
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      file.tag().setTitle("stale");
+      await writeFile(path, replacement);
+      await expectRejects(
+        () => file.saveToFile(),
+        FileOperationError,
+        "changed since it was opened",
+      );
+      file.dispose();
+      // The replacement is untouched: no loaded region was grafted onto it.
+      expect(new Uint8Array(await readFile(path))).toStrictEqual(replacement);
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+});

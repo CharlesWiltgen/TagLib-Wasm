@@ -334,7 +334,10 @@ done
     -Wl,--export=tl_live_get_id3v2_frames \
     -Wl,--export=tl_live_strip_id3 \
     -Wl,--export=tl_live_save \
-    -Wl,--export=tl_live_save_as \
+    -Wl,--export=tl_live_save_detached \
+    -Wl,--export=tl_live_detach \
+    -Wl,--export=tl_live_open_window \
+    -Wl,--export=tl_live_get_window \
     -Wl,--export=tl_live_get_buffer \
     -Wl,--export=tl_live_get_audio_properties \
     -Wl,--export=tl_free \
@@ -438,7 +441,10 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_live_get_id3v2_frames",
     "tl_live_strip_id3",
     "tl_live_save",
-    "tl_live_save_as",
+    "tl_live_save_detached",
+    "tl_live_detach",
+    "tl_live_open_window",
+    "tl_live_get_window",
     "tl_live_get_buffer",
     "tl_live_get_audio_properties",
     "tl_free",

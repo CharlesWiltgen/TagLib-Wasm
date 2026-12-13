@@ -114,6 +114,35 @@ export function metadataFitsInHeader(
   return end <= limit;
 }
 
+/**
+ * True only when a partial load can be saved back in place: the container's
+ * metadata lives wholly in the editable windows and its writer never has to
+ * reach through the opaque middle.
+ *
+ * Native FLAC keeps its metadata chain at the start and ID3/APE trailers at
+ * the end, and MPEG keeps ID3v2 at the start plus ID3v1/APE at the end, so both
+ * are editable from the windows alone. MP4 offset repair and Ogg page
+ * renumbering can cross the gap (mp4qtchapterlist.cpp:1378-1435,
+ * oggfile.cpp:355-405); those formats fall back to a full load rather than a
+ * speculative partial writer. Reuses the same container walker as the splice
+ * gate so the two decisions cannot disagree.
+ */
+export function partialSaveEligible(
+  header: Uint8Array,
+  limit: number,
+): boolean {
+  let at = 0;
+  if (startsWith(header, "ID3")) {
+    const tagEnd = id3v2End(header);
+    if (tagEnd === undefined) return false;
+    at = tagEnd;
+  }
+  if (at >= header.length) return false;
+  const end = containerEnd(header, at, limit);
+  if (end === null) return isMpegFrameSync(header.subarray(at));
+  return startsWith(header, "fLaC", at) && end !== undefined;
+}
+
 /** APE tag size at `at`, or undefined when no APE footer starts there. */
 function apeFooterSize(tail: Uint8Array, at: number): number | undefined {
   if (at < 0 || !startsWith(tail, "APETAGEX", at)) return undefined;

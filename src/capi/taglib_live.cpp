@@ -9,7 +9,9 @@
 
 #include "taglib_live.h"
 
+#include "core/switchable_stream.h"
 #include "core/vector_stream.h"
+#include "core/windowed_stream.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
@@ -31,6 +33,7 @@
 #include <mpegfile.h>
 #include <mp4file.h>
 #include <tfile.h>
+#include <tfilestream.h>
 #include <tpropertymap.h>
 #include <tstring.h>
 
@@ -159,6 +162,9 @@ bool LiveFile::isValid() const {
 void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
+    pathStream_.reset();
+    window_.reset();
+    detached_ = false;
     rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     id3v2Comment_.clear();
@@ -196,7 +202,13 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     std::unique_ptr<LiveFile> live(new LiveFile());
     live->fromPath_ = true;
     live->path_ = path;
-    live->ref_ = std::make_unique<TagLib::FileRef>(path);
+    // Caller-owned so a first distinct-target save can detach the bytes into a
+    // private stream without re-establishing (and reparsing) the file. The
+    // FileStream is the initial delegate, so ordinary saves still go to disk
+    // and the name keeps extension detection (fileref.cpp:593-614).
+    live->pathStream_ = std::make_unique<taglib_wasm::SwitchableStream>(
+        std::make_unique<TagLib::FileStream>(TagLib::FileName(path)));
+    live->ref_ = std::make_unique<TagLib::FileRef>(live->pathStream_.get());
     if (live->ref_->isNull() || live->ref_->file() == nullptr ||
         !live->ref_->file()->isValid())
         return nullptr;
@@ -204,6 +216,131 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     live->mp4_ = dynamic_cast<TagLib::MP4::File*>(live->ref_->file()) != nullptr;
     live->resetId3Tracking();
     return live;
+}
+
+std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
+                                               std::span<const char> tail,
+                                               size_t gapSize) {
+    if (head.empty()) return nullptr;
+    auto window =
+        std::make_unique<taglib_wasm::WindowedStream>(head, tail, gapSize);
+    bool mp4 = false;
+    std::unique_ptr<TagLib::FileRef> ref;
+    if (!adoptStream(window.get(), head, &mp4, &ref)) return nullptr;
+    std::unique_ptr<LiveFile> live(new LiveFile());
+    live->window_ = std::move(window);
+    live->mp4_ = mp4;
+    live->ref_ = std::move(ref);
+    live->resetId3Tracking();
+    return live;
+}
+
+bool LiveFile::detachBacking() {
+    if (!fromPath_) return false;
+    if (detached_) return true;
+    if (pathStream_ == nullptr) return false;
+    // Copy through the OPEN stream, not the path: the stream is bound to the
+    // inode the parsed object describes, while the path may name a replacement.
+    const TagLib::offset_t position = pathStream_->tell();
+    const TagLib::offset_t length = pathStream_->length();
+    if (length <= 0) return false;
+    std::vector<char> bytes(static_cast<size_t>(length));
+    pathStream_->seek(0, TagLib::IOStream::Beginning);
+    size_t got = 0;
+    while (got < bytes.size()) {
+        const TagLib::ByteVector chunk =
+            pathStream_->readBlock(bytes.size() - got);
+        if (chunk.isEmpty()) break;
+        std::memcpy(bytes.data() + got, chunk.data(), chunk.size());
+        got += chunk.size();
+    }
+    pathStream_->seek(position, TagLib::IOStream::Beginning);
+    if (got != bytes.size()) return false;
+    pathStream_->switchToMemory(std::move(bytes));
+    detached_ = true;
+    return true;
+}
+
+bool LiveFile::reparseDetached() {
+    auto* memory = pathStream_ != nullptr ? pathStream_->memory() : nullptr;
+    if (memory == nullptr) return false;
+    const std::span<const char> bytes(memory->bufData(), memory->bufSize());
+    auto fresh = std::make_unique<taglib_wasm::VectorStream>(bytes);
+    bool mp4 = false;
+    std::unique_ptr<TagLib::FileRef> ref;
+    if (!adoptStream(fresh.get(), bytes, &mp4, &ref)) return false;
+    mp4_ = mp4;
+    ref_ = std::move(ref);
+    pathStream_->replaceMemory(std::move(fresh));
+    return true;
+}
+
+bool LiveFile::reparseWindow() {
+    if (window_ == nullptr || ref_ == nullptr) return false;
+    const bool mpeg =
+        dynamic_cast<TagLib::MPEG::File*>(ref_->file()) != nullptr;
+    const bool flac =
+        dynamic_cast<TagLib::FLAC::File*>(ref_->file()) != nullptr;
+    auto fresh = std::make_unique<taglib_wasm::WindowedStream>(
+        window_->headCopy(), window_->tailCopy(), window_->gapSize());
+    fresh->seek(0, TagLib::IOStream::Beginning);
+    std::unique_ptr<TagLib::File> file;
+    if (mpeg) {
+        file.reset(new TagLib::MPEG::File(fresh.get()));
+    } else if (flac) {
+        file.reset(new TagLib::FLAC::File(fresh.get()));
+    } else {
+        return false;
+    }
+    if (!file->isValid()) return false;
+    taglib_wasm::resolve_mp4_genre_precedence(file.get());
+    auto ref = std::make_unique<TagLib::FileRef>(file.release());
+    ref_ = std::move(ref);
+    mp4_ = false;
+    window_ = std::move(fresh);
+    return true;
+}
+
+std::span<const char> LiveFile::windowHead() const {
+    return window_ != nullptr
+               ? std::span<const char>(window_->headData(),
+                                       window_->headSize())
+               : std::span<const char>();
+}
+
+std::span<const char> LiveFile::windowTail() const {
+    return window_ != nullptr ? window_->tailSpan()
+                              : std::span<const char>();
+}
+
+size_t LiveFile::windowGapSize() const {
+    return window_ != nullptr ? window_->gapSize() : 0;
+}
+
+std::span<const char> LiveFile::residentBytes() const {
+    if (window_ != nullptr) return window_->tailSpan();
+    if (detached_ && pathStream_ != nullptr) {
+        const auto* memory = pathStream_->memory();
+        if (memory == nullptr) return {};
+        return std::span<const char>(memory->bufData(), memory->bufSize());
+    }
+    if (!fromPath_ && stream_ != nullptr) {
+        return std::span<const char>(stream_->bufData(), stream_->bufSize());
+    }
+    return {};
+}
+
+std::span<char> LiveFile::mutableResidentBytes() {
+    if (window_ != nullptr) return window_->mutableTailSpan();
+    if (detached_ && pathStream_ != nullptr) {
+        auto* memory = pathStream_->memory();
+        if (memory == nullptr) return {};
+        return std::span<char>(memory->mutableBufData(), memory->bufSize());
+    }
+    if (!fromPath_ && stream_ != nullptr) {
+        return std::span<char>(stream_->mutableBufData(), stream_->bufSize());
+    }
+    return {};
 }
 
 bool LiveFile::reparseBuffer() {
@@ -221,7 +358,9 @@ bool LiveFile::reparseBuffer() {
 }
 
 bool LiveFile::reparsePath() {
-    auto ref = std::make_unique<TagLib::FileRef>(path_.c_str());
+    // Parse through the caller-owned stream: a FileRef(path) here would open a
+    // second stream and leave pathStream_ pointing at the pre-save bytes.
+    auto ref = std::make_unique<TagLib::FileRef>(pathStream_.get());
     if (ref->isNull() || ref->file() == nullptr || !ref->file()->isValid())
         return false;
     taglib_wasm::resolve_mp4_genre_precedence(ref->file());
@@ -452,7 +591,16 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
     }
 }
 
-bool LiveFile::save(const SaveOptions& options) {
+bool LiveFile::save(const SaveOptions& options) { return save(options, true); }
+
+bool LiveFile::saveToBacking(const SaveOptions& options) {
+    // A buffer handle already writes into private bytes; a path handle must
+    // detach first so the source is never saved, only read for its bytes.
+    if (fromPath_ && !detached_ && !detachBacking()) return false;
+    return save(options, false);
+}
+
+bool LiveFile::save(const SaveOptions& options, bool publish) {
     if (!isValid()) return false;
 
     // Save-preservation policy. Both rules exist because TagLib's save is not
@@ -465,12 +613,15 @@ bool LiveFile::save(const SaveOptions& options) {
     std::optional<std::array<char, kId3v1CommentSize>> comment30;
     if (mpeg != nullptr && id3v1CommentEditable_ && !removingId3v1) {
         bool captured = true;
-        if (fromPath_) {
+        const std::span<const char> resident = residentBytes();
+        if (!resident.empty()) {
+            // Memory, detached or windowed: the trailer is the resident end.
+            comment30 = taglib_wasm::capture_id3v1_comment(resident);
+        } else if (fromPath_) {
             captured = taglib_wasm::capture_id3v1_comment_path(path_.c_str(),
                                                                comment30);
-        } else if (stream_ != nullptr) {
-            comment30 = taglib_wasm::capture_id3v1_comment(
-                std::span<const char>(stream_->bufData(), stream_->bufSize()));
+        } else {
+            captured = false;
         }
         if (!captured) {
             // An unreadable footer is never a reason to save blind: the
@@ -487,6 +638,9 @@ bool LiveFile::save(const SaveOptions& options) {
     // must destruct before the reparse frees the file it references.
     std::optional<taglib_wasm::ASFMultiValueRotationGuard> asfGuard;
     asfGuard.emplace(ref_->file());
+    // The window latches any operation that needed the opaque gap. Begin a
+    // fresh save so an open-time probe cannot decide this save's verdict.
+    if (window_ != nullptr) window_->beginSave();
     bool saved = false;
     if (mpeg == nullptr) {
         saved = ref_->save();
@@ -542,6 +696,9 @@ bool LiveFile::save(const SaveOptions& options) {
         }
     }
     asfGuard.reset();
+    // TagLib's mutation methods return void and a writer can return true over a
+    // refused mutation, so the stream's latch, not `saved`, is the truth.
+    if (saved && window_ != nullptr) saved = window_->endSave();
     if (!saved) {
         // TagLib may have written part of the file before failing; the parsed
         // object is not provably current, so it must never be reused.
@@ -554,25 +711,39 @@ bool LiveFile::save(const SaveOptions& options) {
     // the ID3v1 comment patch and the reparse below both see the PRE-save
     // bytes. That stale reparse is what let a later save append a second
     // ID3v1 block and skip an ID3v1 strip (the on-disk location was unknown
-    // to the new object). Emscripten's buffer handle has the same lifetime
-    // rule even though a VectorStream needs no flush.
+    // to the new object). The stream is caller-owned, so closing it is OUR
+    // job: replacing the delegate drops (and thus flushes) the old FileStream
+    // before anything reads or patches the path. Emscripten's buffer handle
+    // has the same lifetime rule even though a VectorStream needs no flush.
     ref_.reset();
+    if (fromPath_ && !detached_ && pathStream_ != nullptr) {
+        pathStream_->replaceDelegate(std::make_unique<TagLib::FileStream>(
+            TagLib::FileName(path_.c_str())));
+    }
 
     if (comment30.has_value()) {
-        if (fromPath_) {
-            // Bounded in-place patch through a checked read/write stream; a
-            // failed read never becomes write input and the file is never
-            // re-opened for truncation.
-            if (!taglib_wasm::restore_id3v1_comment_path(path_.c_str(),
-                                                        *comment30)) {
-                invalidate();
-                return false;
-            }
-        } else if (stream_ != nullptr) {
+        const std::span<char> mutableResident = mutableResidentBytes();
+        if (!mutableResident.empty()) {
             // Checked shared primitive: the TAG block must still be there.
-            taglib_wasm::restore_id3v1_comment(
-                std::span<char>(stream_->mutableBufData(), stream_->bufSize()),
-                *comment30);
+            taglib_wasm::restore_id3v1_comment(mutableResident, *comment30);
+        } else if (fromPath_ &&
+                   taglib_wasm::restore_id3v1_comment_path(path_.c_str(),
+                                                          *comment30)) {
+            // Bounded in-place patch through a checked read/write stream; a
+            // failed read never becomes write input.
+        } else {
+            invalidate();
+            return false;
+        }
+    }
+
+    // A detached path backing is private: an ordinary save publishes it to the
+    // origin, while a save-as publishes the requested destination through its
+    // caller. The bytes are complete and settled either way.
+    if (detached_ && publish) {
+        if (!writePathBytes(path_.c_str(), buffer())) {
+            invalidate();
+            return false;
         }
     }
 
@@ -580,7 +751,16 @@ bool LiveFile::save(const SaveOptions& options) {
     // second save on the same object writes at the old location. Reparsing
     // after every save also gives the handle the state a reopen would: TagLib
     // may normalize a written value, and path mode must see the disk.
-    const bool reparsed = fromPath_ ? reparsePath() : reparseBuffer();
+    bool reparsed = false;
+    if (window_ != nullptr) {
+        reparsed = reparseWindow();
+    } else if (detached_) {
+        reparsed = reparseDetached();
+    } else if (fromPath_) {
+        reparsed = reparsePath();
+    } else {
+        reparsed = reparseBuffer();
+    }
     if (!reparsed) {
         // A save whose replacement handle cannot be built is not a success.
         invalidate();
@@ -592,16 +772,16 @@ bool LiveFile::save(const SaveOptions& options) {
     return true;
 }
 
-bool LiveFile::saveAs(const char* path, const SaveOptions& options) {
-    if (path == nullptr || path[0] == '\0') return false;
-    if (!save(options)) return false;
-    const std::vector<char> bytes = buffer();
-    if (bytes.empty()) return false;
-    return writePathBytes(path, bytes);
-}
-
 std::vector<char> LiveFile::buffer() const {
-    if (!isValid()) return {};
+    // A detached backing outlives the parsed object by design: the publish
+    // step runs after ref_ is released so the written bytes are complete.
+    if (window_ != nullptr) return {};  // A spliced image is never the file.
+    if (detached_ && pathStream_ != nullptr) {
+        const auto* memory = pathStream_->memory();
+        if (memory == nullptr) return {};
+        return std::vector<char>(memory->bufData(),
+                                 memory->bufData() + memory->bufSize());
+    }
     if (fromPath_) return readPathBytes(path_.c_str());
     if (stream_ == nullptr) return {};
     return std::vector<char>(stream_->bufData(),

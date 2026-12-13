@@ -48,6 +48,7 @@ declare global {
       path: string | URL,
       options?: { recursive?: boolean },
     ): Promise<void>;
+    rename(oldPath: string | URL, newPath: string | URL): Promise<void>;
     mkdir(path: string | URL, options?: { recursive?: boolean }): Promise<void>;
     makeTempFile(options?: {
       dir?: string;

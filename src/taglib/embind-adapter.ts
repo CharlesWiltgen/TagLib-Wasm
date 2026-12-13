@@ -13,10 +13,6 @@ import type {
   WasmFileHandle,
 } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
-import type {
-  EditedFieldValues,
-  MP4AtomEditWire,
-} from "../types/mp4-atom-edits.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
 import { BASIC_WIRE_KEYS, basicTagStrings } from "../utils/basic-tag.ts";
@@ -36,7 +32,6 @@ import {
   sameGroup,
 } from "./mp4-atom-writes.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
-import { retireSupersededRawRemovals } from "./id3v2-frames.ts";
 import {
   planPropertyWrite,
   type PlannedPropertyWrite,
@@ -136,25 +131,6 @@ export interface EmbindFileHandle {
   [key: string]: unknown;
 }
 
-/**
- * Setters of the extra-state channels a reconstruct copies. Embind applies each
- * write immediately; the dirty mark only tells a partial-load reconstruct which
- * channels the caller changed, so it does not re-apply the rest from the
- * partial handle's lossy copy.
- */
-const CHANNEL_SETTERS: Readonly<Record<string, string>> = {
-  setPictures: "pictures",
-  addPicture: "pictures",
-  removePictures: "pictures",
-  setRatings: "ratings",
-  setChapters: "chapters",
-  setSynchronizedLyrics: "synchronizedLyrics",
-  setEventTimingCodes: "eventTimingCodes",
-  setBextData: "bextData",
-  setIxml: "ixml",
-};
-const TRACKED_CHANNELS = new Set(Object.values(CHANNEL_SETTERS));
-
 /** Embind's raw PropertyMap accessors, which replace the whole map. */
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
@@ -226,43 +202,15 @@ function mergeProperties(
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
-  // taglib-b67 (C2): Embind applies raw frame writes immediately (no staging
-  // buffer of its own), so getStagedId3v2Frames was undefined here — the
-  // shared "id3v2Frames" extra-state-registry entry (which copies staged
-  // writes across a save-as reconstruct) silently no-op'd on this backend.
-  // Track writes in this closure so the registry entry works identically on
-  // both backends; the underlying Embind handle still applies each write
-  // immediately, this just mirrors that write into `stagedId3v2Frames`.
-  let stagedId3v2Frames: Record<string, Uint8Array[]> = {};
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
-  const dirtyChannels = new Set<string>();
-  // Reconstruct-only write intent, mirroring the WASI handle: typed basic
-  // setters (the property record canonicalizes year/track and cannot tell them
-  // apart from a raw DATE/TRACKNUMBER map write), FLAC strip requests, and the
-  // requested MP4 chapter style (the read projects "both" as QuickTime).
-  const writtenBasic: Partial<BasicTagData> = {};
-  let stripId3: { v1: boolean; v2: boolean } | undefined;
-  let requestedChapterStyle: string | undefined;
 
-  // ADR-010 decision 10 (Task 4): the pending exact-atom log and the WRITTEN
-  // property values a rebuild copies. Embind applies every write immediately;
-  // this state is only the reconstruct's record (the fresh target replays it),
-  // and a successful save settles it exactly as the WASI handle does.
+  // The live write planner's exact-atom log. Embind applies every write
+  // immediately; the log is what decides which pending edits a later write
+  // supersedes, so it is live state, not a reconstruct record.
   let atomEdits: AtomEditLog = new Map();
-  const writtenFields = new Map<string, readonly string[] | null>();
   const encoder = new TextEncoder();
-
-  /**
-   * A typed/property write to a basic field supersedes an earlier raw removal
-   * of that field's frame: the rebuild must replay the value, not re-delete
-   * it (the live handle applied both in that order).
-   */
-  const retireRawRemovals = (fields: readonly string[]): void => {
-    stagedId3v2Frames =
-      retireSupersededRawRemovals(stagedId3v2Frames, fields) ?? {};
-  };
 
   /** Atom types from the live freeform list plus pending exact writes. */
   const atomTypes = (): Map<string, number> => {
@@ -333,16 +281,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       folded = planned.folded;
       atomEdits = planned.nextLog;
     }
-    const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
-    for (const [key, values] of Object.entries(entries)) {
-      // `_`-prefixed keys are write-time directives (`_mp4ItemNames`), not
-      // fields; the rebuild recomputes them from the changed keys.
-      if (key.startsWith("_")) continue;
-      const field = canonicalField(key);
-      const empty = cleared.has(field) || values === undefined;
-      writtenFields.set(field, empty ? null : [...values]);
-    }
-    for (const [field, values] of folded) writtenFields.set(field, values);
+    void folded;
+    void clearedPropertyFields(kind, Object.keys(entries), entries);
     return plan;
   };
 
@@ -409,7 +349,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       camel === "album" ||
       camel === "genre"
     ) {
-      writtenBasic[camel] = value;
       const tw = raw.getTag();
       try {
         if (camel === "title") tw.setTitle(value);
@@ -422,12 +361,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return;
     }
     if (wireKey === "COMMENT") {
-      writtenBasic.comment = value;
       (raw as unknown as { writeComment(v: string): void }).writeComment(value);
       return;
     }
-    const basicField = BASIC_FIELD_OF_PROPERTY[camel];
-    if (basicField !== undefined) delete writtenBasic[basicField];
     mergeProperties(raw as unknown as RawPropertyMapHandle, update);
   };
 
@@ -438,18 +374,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       recordWrite(update, "propertyMap");
-      for (const key of Object.keys(update)) {
-        const basicField = BASIC_FIELD_OF_PROPERTY[canonicalField(key)];
-        if (basicField !== undefined) delete writtenBasic[basicField];
-      }
       mergeProperties(raw as unknown as RawPropertyMapHandle, update);
-      retireRawRemovals(Object.keys(update));
     },
     // Through the merge too: Embind's C++ setProperty only adds the key, so an
     // alias spelling of the same field survived beside the new value.
     setProperty(key: string, value: string): void {
       writeProperty(key, value);
-      retireRawRemovals([key]);
     },
     setMP4Item(key: string, value: string): void {
       if (key === "rtng") {
@@ -501,9 +431,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }
       atomEdits = log;
     },
-    isFieldDirty(field: string): boolean | undefined {
-      return TRACKED_CHANNELS.has(field) ? dirtyChannels.has(field) : undefined;
-    },
     save(options?: SaveOptions): boolean {
       // No options (or an empty object) keeps the historical save path.
       let ok: boolean;
@@ -522,22 +449,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
             : ID3V1_SAVE_MODES[options.id3v1],
         );
       }
-      // ADR-010 decision 9: a successful save settles the pending state; a
-      // failed one keeps it so a retry can replay the same edits.
-      if (ok) {
-        atomEdits = new Map();
-        writtenFields.clear();
-        for (const key of Object.keys(writtenBasic)) {
-          delete writtenBasic[key as keyof BasicTagData];
-        }
-        // The reparse turned every raw write into a typed frame, so the
-        // staged replay record is settled with them. Embind's native handle
-        // retires its Duplicate-suppression set; this keeps the reconstruct
-        // half in step (WASI's resetWriteState does the same).
-        stagedId3v2Frames = {};
-        stripId3 = undefined;
-        requestedChapterStyle = undefined;
-      }
+      // A successful save settles the pending planner log; a failed one keeps
+      // it so a retry can replay the same edits.
+      if (ok) atomEdits = new Map();
       return ok;
     },
     getTagData(): BasicTagData {
@@ -577,7 +491,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       recordWrite(entries, kind);
-      Object.assign(writtenBasic, data);
 
       const tw = raw.getTag();
       try {
@@ -598,7 +511,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       } finally {
         tw.delete();
       }
-      retireRawRemovals(Object.keys(data));
     },
     getBextData(): Uint8Array | undefined {
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();
@@ -671,7 +583,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       ratingsHandle.setRatings(ratings);
     },
     setId3v2Frames(id: string, data: Uint8Array[]) {
-      stagedId3v2Frames[id] = data.map((d) => new Uint8Array(d));
       (
         raw as unknown as {
           setId3v2Frames(id: string, data: Uint8Array[]): void;
@@ -679,15 +590,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       ).setId3v2Frames(id, data);
     },
     removeId3v2Frames(id: string) {
-      stagedId3v2Frames[id] = [];
       (
         raw as unknown as { removeId3v2Frames(id: string): void }
       ).removeId3v2Frames(id);
-    },
-    getStagedId3v2Frames(): Record<string, Uint8Array[]> | undefined {
-      return Object.keys(stagedId3v2Frames).length > 0
-        ? { ...stagedId3v2Frames }
-        : undefined;
     },
     hasId3Tags(): { v1: boolean; v2: boolean } {
       const v = (raw as unknown as { hasId3Tags(): unknown }).hasId3Tags();
@@ -696,10 +601,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return { v1: o.v1 === true, v2: o.v2 === true };
     },
     stripId3Tags(opts: { v1: boolean; v2: boolean }) {
-      stripId3 = {
-        v1: (stripId3?.v1 ?? false) || opts.v1,
-        v2: (stripId3?.v2 ?? false) || opts.v2,
-      };
       (
         raw as unknown as {
           stripId3Tags(o: { v1: boolean; v2: boolean }): void;
@@ -707,17 +608,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       ).stripId3Tags(opts);
     },
     setChapters(chapters: RawChapter[], mp4ChapterStyle: string) {
-      requestedChapterStyle = mp4ChapterStyle;
       raw.setChapters(chapters, mp4ChapterStyle);
-    },
-    getWrittenBasicFields(): Partial<BasicTagData> {
-      return { ...writtenBasic };
-    },
-    getStripId3Tags(): { v1: boolean; v2: boolean } | undefined {
-      return stripId3 ? { ...stripId3 } : undefined;
-    },
-    getMp4ChapterStyle(): string | undefined {
-      return requestedChapterStyle;
     },
     destroy(): void {
       if (destroyed) return;
@@ -731,52 +622,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     get destroyed(): boolean {
       return destroyed;
     },
-    // taglib-qyw2: the PropertyMap erase pass computes freeform item names
-    // from the property table (upper-cased) and misses the restored exact-case
-    // atom (taglib-bnhl), so clears queue the exact name here; the imperative
-    // Embind model applies removeItem immediately, before setProperties.
-    setMp4ItemRemovals(removals: string[]): void {
-      const handle = raw as unknown as { removeMP4Item(name: string): void };
-      for (const name of removals) handle.removeMP4Item(name);
-    },
     getMP4FreeformItems(): RawMP4FreeformItem[] {
       return raw.getMP4FreeformItems();
-    },
-    getMp4AtomEdits(): MP4AtomEditWire[] {
-      return [...atomEdits.values()].map((edit): MP4AtomEditWire => [
-        edit.key,
-        edit.type,
-        edit.values.map((value) => new Uint8Array(value)),
-      ]);
-    },
-    // The target of a rebuild replays the copied log LAST; Embind has no
-    // save-time log, so each edit is applied through the C++ primitive now.
-    setMp4AtomEdits(edits: readonly MP4AtomEditWire[]): void {
-      let log: AtomEditLog = new Map();
-      for (const [key, type, values] of edits) {
-        log = withAtomEdit(log, {
-          key,
-          type,
-          values: values.map((value) => new Uint8Array(value)),
-        });
-      }
-      atomEdits = log;
-      for (const edit of log.values()) {
-        if (!raw.applyMP4AtomEdit(edit.key, edit.type, [...edit.values])) {
-          throw new MetadataError(
-            "write",
-            `MP4 atom "${edit.key}" cannot be replayed`,
-          );
-        }
-      }
-    },
-    getEditedFields(): EditedFieldValues {
-      return Object.fromEntries(
-        [...writtenFields].map(([field, values]) => [
-          field,
-          values === null ? null : [...values],
-        ]),
-      );
     },
     getAudioProperties(): AudioProperties | null {
       const pw = raw.getAudioProperties();
@@ -843,18 +690,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         typeof resolved === "function" && !(prop in overrides)
           ? (resolved as (...args: unknown[]) => unknown).bind(target)
           : resolved;
-      const channel =
-        typeof prop === "string" && Object.hasOwn(CHANNEL_SETTERS, prop)
-          ? CHANNEL_SETTERS[prop]
-          : undefined;
-      if (channel === undefined || typeof callable !== "function") {
-        return callable;
-      }
-      return (...args: unknown[]) => {
-        const result = (callable as (...a: unknown[]) => unknown)(...args);
-        dirtyChannels.add(channel);
-        return result;
-      };
+      return callable;
     },
   }) as unknown as WasmFileHandle;
 }

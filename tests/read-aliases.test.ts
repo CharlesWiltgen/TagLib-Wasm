@@ -468,15 +468,19 @@ describe("untouched alias spellings survive a merge", () => {
       );
       const out = await mkdtemp(join(tmpdir(), "alias-"));
       try {
-        const file = await tl.open(new File([seeded.slice()], "a.flac"), {
+        // A partial handle publishes only over its own source; the path open
+        // makes that in-place save possible (full path-mode on WASI).
+        const work = join(out, "a.flac");
+        await writeFile(work, seeded);
+        const file = await tl.open(work, {
           partial: true,
           maxHeaderSize: 4096,
           maxFooterSize: 1024,
         });
         file.setProperties({ albumArtist: [] });
-        await file.saveToFile(join(out, "a.flac"));
+        await file.saveToFile();
         file.dispose();
-        const saved = new Uint8Array(await readFile(join(out, "a.flac")));
+        const saved = new Uint8Array(await readFile(work));
         expect({
           alias: count(saved, "ALBUM ARTIST=VA"),
           canonical: count(saved, "ALBUMARTIST=VA"),
@@ -528,15 +532,17 @@ describe("untouched alias spellings survive a merge", () => {
       );
       const out = await mkdtemp(join(tmpdir(), "alias-"));
       try {
-        const file = await tl.open(new File([seeded.slice()], "a.flac"), {
+        const work = join(out, "a.flac");
+        await writeFile(work, seeded);
+        const file = await tl.open(work, {
           partial: true,
           maxHeaderSize: 4096,
           maxFooterSize: 1024,
         });
         file.tag().setTitle("Edited");
-        await file.saveToFile(join(out, "a.flac"));
+        await file.saveToFile();
         file.dispose();
-        const saved = new Uint8Array(await readFile(join(out, "a.flac")));
+        const saved = new Uint8Array(await readFile(work));
         expect({
           alias: count(saved, "ALBUM ARTIST=Alias Value"),
           canonical: count(saved, "ALBUMARTIST=Canonical Value"),

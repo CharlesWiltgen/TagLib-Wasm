@@ -8,11 +8,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { FileOperationError } from "../src/errors.ts";
-import {
-  cleanupTempFiles,
-  createTempFile,
-  TEST_PICTURES,
-} from "./test-utils.ts";
+import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
 import { join } from "node:path";
 
@@ -225,11 +221,11 @@ describe("Partial Loading", () => {
   // is exercised on Emscripten, where partial loading actually engages.
   it("should preserve chapters and ratings set on a partially loaded file (taglib-upg)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
-    // Isolated copies in the temp dir — never mutate the shared fixture, and
+    // Isolated copy in the temp dir — never mutate the shared fixture, and
     // never land inside tests/test-files, which folder-api scans concurrently
-    // (taglib-otze).
+    // (taglib-otze). A partial handle publishes only over its own source, so
+    // the edit is saved in place and reopened from that path.
     const src = await createTempFile(".mp3");
-    const out = await createTempFile(".mp3");
     await writeFile(
       src,
       new Uint8Array(
@@ -244,10 +240,10 @@ describe("Partial Loading", () => {
       });
       file.setChapters([{ startTimeMs: 0, title: "Intro", id: "ch1" }]);
       file.setRatings([{ rating: 0.8, email: "a@b.c", counter: 3 }]);
-      await file.saveToFile(out);
+      await file.saveToFile();
       file.dispose();
 
-      const reopened = await taglib.open(new Uint8Array(await readFile(out)));
+      const reopened = await taglib.open(new Uint8Array(await readFile(src)));
       try {
         expect(reopened.getChapters().length, "chapters dropped").toStrictEqual(
           1,
@@ -260,20 +256,15 @@ describe("Partial Loading", () => {
       }
     } finally {
       await rm(src).catch(() => {});
-      await rm(out).catch(() => {});
     }
   });
 
-  // Regression: taglib-d14 — the partial-load reconstruct MERGES the editing
-  // handle's text PropertyMap over the full reload, so a property the user
-  // DELETED was silently re-added from the reload. The fix snapshots the header
-  // keys at load and subtracts user-deleted keys from the merge, so a deletion
-  // persists while untouched tags are still preserved. Emscripten-only (WASI
+  // Regression: taglib-d14 — a partial save must publish the live object's
+  // deletion, not re-add it from a reloaded projection. Emscripten-only (WASI
   // path-opens are full loads).
   it("propagates a text-property deletion on a partial load, preserving other tags (taglib-d14)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const src = await createTempFile(".mp3");
-    const out = await createTempFile(".mp3");
     await writeFile(
       src,
       new Uint8Array(
@@ -292,7 +283,8 @@ describe("Partial Loading", () => {
       await writeFile(src, seed.getFileBuffer());
       seed.dispose();
 
-      // Partial-load, then delete only albumArtist.
+      // Partial-load, then delete only albumArtist; a partial handle saves
+      // over its own source, so the published bytes are read back from there.
       const file = await taglib.open(src, {
         partial: true,
         maxHeaderSize: 10 * 1024,
@@ -303,10 +295,10 @@ describe("Partial Loading", () => {
         "precondition: albumArtist present in partial header",
       ).toStrictEqual(["Delete Me"]);
       file.setProperties({ albumArtist: [] });
-      await file.saveToFile(out);
+      await file.saveToFile();
       file.dispose();
 
-      const reopened = await taglib.open(new Uint8Array(await readFile(out)));
+      const reopened = await taglib.open(new Uint8Array(await readFile(src)));
       const result = {
         albumArtist: reopened.properties().albumArtist,
         title: reopened.properties().title,
@@ -321,7 +313,6 @@ describe("Partial Loading", () => {
       });
     } finally {
       await rm(src).catch(() => {});
-      await rm(out).catch(() => {});
     }
   });
 
@@ -473,55 +464,11 @@ describe("a spliced partial image never escapes as the file", () => {
       });
     });
 
-    // A later save must rebuild from this file's own source: rebuilding from
-    // the previous target pulled in whatever audio that path held by then.
-    it(`[${backend}] a later saveToFile() never takes audio from an earlier target`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const mine = largeMp3();
-      const other = largeMp3(TARGET_BYTES + 200_000);
-      const first = await createTempFile(".mp3");
-      const second = await createTempFile(".mp3");
-      const file = await tl.open(new File([mine.slice()], "mine.mp3"));
-      try {
-        file.tag().setTitle("first");
-        await file.saveToFile(first);
-        await writeFile(first, other);
-        file.tag().setTitle("second");
-        await file.saveToFile(second);
-      } finally {
-        file.dispose();
-      }
-      const saved = new Uint8Array(await readFile(second));
-      expect(audioPayload(saved)).toStrictEqual(audioPayload(mine));
-    });
-
-    it(`[${backend}] a removal after an earlier partial saveToFile() stays removed`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const target = await createTempFile(".mp3");
-      const file = await tl.open(new File([largeMp3().slice()], "big.mp3"));
-      try {
-        file.setProperties({ mood: ["Transient"] });
-        file.addPicture(TEST_PICTURES.frontCover);
-        await file.saveToFile(target);
-        file.setProperties({ mood: [] });
-        file.removePictures();
-        await file.saveToFile(target);
-      } finally {
-        file.dispose();
-      }
-      const reopened = await tl.open(new Uint8Array(await readFile(target)), {
-        partial: false,
-      });
-      const result = {
-        mood: reopened.properties().mood,
-        pictures: reopened.getPictures().length,
-      };
-      reopened.dispose();
-      expect(result).toStrictEqual({ mood: undefined, pictures: 0 });
-    });
-
+    // A partially loaded handle can only be published over its own source, so
+    // the only repeated-save case is an in-place one. It must keep taking the
+    // audio from that source and must not replay a removal.
     // An in-place save makes the source hold the handle's state, so a key added
-    // before it and removed after it must be removed by the next rebuild.
+    // before it and removed after it must be removed by the next save.
     // WASI opens a path in path mode, never partially: its half is a BASELINE.
     it(`[${backend}] a removal after an in-place partial saveToFile() stays removed`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });

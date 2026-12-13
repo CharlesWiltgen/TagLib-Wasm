@@ -12,9 +12,22 @@ import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
 import { loadAudioData } from "./load-audio-data.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
+import {
+  createFullBacking,
+  createPartialBacking,
+  createWasiPathBacking,
+} from "./persistence.ts";
 
 type CreateFileHandle = NonNullable<TagLibModule["createFileHandle"]>;
 type UnwrappedAudioInput = Exclude<AudioFileInput, NamedAudioInput>;
+
+/** The original source a partial window was read from, when it can produce
+ * the opaque middle on a later save. */
+function windowSourceOf(input: UnwrappedAudioInput): string | File | undefined {
+  if (typeof input === "string") return input;
+  if (typeof File !== "undefined" && input instanceof File) return input;
+  return undefined;
+}
 
 /** Drop trailing `/` or `\` separators without an end-anchored regex (S8786). */
 function trimTrailingSeparators(p: string): string {
@@ -78,7 +91,13 @@ export async function openWasiPath(
 ): Promise<AudioFile | undefined> {
   if (!module.isWasi || !module.loadAudioPath) return undefined;
   const fileHandle = await module.loadAudioPath(toWasiPath(input), input);
-  return new AudioFileImpl(module, fileHandle, input, input, false);
+  return new AudioFileImpl(
+    module,
+    fileHandle,
+    input,
+    input,
+    createWasiPathBacking(input),
+  );
 }
 
 /**
@@ -113,16 +132,33 @@ export async function openFromBuffer(
     maxFooterSize: 128 * 1024,
     ...options,
   };
-  const { data: audioData, isPartiallyLoaded } = await loadAudioData(
-    input,
-    opts,
-  );
-  const uint8Array = callerOwnedCopy(input, audioData);
+  const loaded = await loadAudioData(input, opts);
   const rawHandle = createFileHandle();
   const fileHandle: WasmFileHandle = module.isWasi
     ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
     : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
   try {
+    if (loaded.kind === "window") {
+      const { head, tail, headSize, tailStart, totalSize } = loaded.window;
+      if (fileHandle.loadWindow?.(head, tail, tailStart - headSize) !== true) {
+        throw new InvalidFormatError(
+          "Failed to load audio file. Its metadata window may be corrupted or in an unsupported format",
+          totalSize,
+        );
+      }
+      return new AudioFileImpl(
+        module,
+        fileHandle,
+        sourcePath,
+        input,
+        createPartialBacking(windowSourceOf(input), sourcePath, {
+          headSize,
+          tailStart,
+          totalSize,
+        }),
+      );
+    }
+    const uint8Array = callerOwnedCopy(input, loaded.data);
     const success = fileHandle.loadFromBuffer(uint8Array);
     if (!success) {
       throw new InvalidFormatError(
@@ -135,8 +171,7 @@ export async function openFromBuffer(
       fileHandle,
       sourcePath,
       input,
-      isPartiallyLoaded,
-      opts,
+      createFullBacking(sourcePath),
     );
   } catch (error) {
     if (typeof fileHandle.destroy === "function") {

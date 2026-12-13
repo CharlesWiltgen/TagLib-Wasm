@@ -1,5 +1,7 @@
 import { EnvironmentError, FileOperationError } from "../errors.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
+import { isDeno } from "../runtime/detector.ts";
+import { getNodeFsSync } from "./node-fs.ts";
 
 /**
  * Read a file's data from various sources.
@@ -38,6 +40,107 @@ export async function getFileSize(path: string): Promise<number> {
     if (error instanceof EnvironmentError) throw error;
     throw new FileOperationError("stat", (error as Error).message, path);
   }
+}
+
+/** A file's device/inode identity and hard-link count, where reported. */
+export type FileIdentity = {
+  readonly dev: number;
+  readonly ino: number;
+  readonly nlink: number;
+};
+
+type StatIdentity = {
+  dev?: number | null;
+  ino?: number | null;
+  nlink?: number | null;
+};
+
+function statIdentity(path: string): FileIdentity | undefined {
+  const stat = isDeno()
+    ? (Deno.statSync(path) as unknown as StatIdentity)
+    : (getNodeFsSync()?.statSync(path) as StatIdentity | undefined);
+  if (stat === undefined) return undefined;
+  const ino = stat.ino;
+  // ino 0 means the platform does not report identity (some Windows
+  // filesystems); there is nothing to compare then.
+  if (typeof ino !== "number" || ino === 0) return undefined;
+  return { dev: stat.dev ?? 0, ino, nlink: stat.nlink ?? 1 };
+}
+
+/** A path's identity, or undefined when the platform cannot report one. */
+export function resolveFileIdentity(path: string): FileIdentity | undefined {
+  try {
+    return statIdentity(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether two identities name the same file. */
+export function sameFileIdentity(
+  a: FileIdentity | undefined,
+  b: FileIdentity | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return false;
+  return a.ino === b.ino && a.dev === b.dev;
+}
+
+/**
+ * How a save destination relates to the file the handle was opened from.
+ *
+ * A string compare is not identity: `"./x"`, a symlink alias and a hard link
+ * all reach the same bytes, and a path that used to name the source can be
+ * replaced underneath it. The relation is resolved from the identity captured
+ * at open, so "same" means the same inode, not the same spelling.
+ *
+ * A missing target is "different" (a save-as may create it). A stat failure
+ * that is not "missing" is "indeterminate": guessing there could overwrite the
+ * source while the live handle keeps the old inode's offsets.
+ */
+export type TargetRelation =
+  | { readonly relation: "same"; readonly identity?: FileIdentity }
+  | { readonly relation: "different" }
+  | { readonly relation: "indeterminate"; readonly reason: string };
+
+function isNotFound(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "ENOENT") return true;
+  return (
+    error instanceof Error &&
+    (error.name === "NotFound" || error.name === "NotFoundError")
+  );
+}
+
+export function resolveTargetRelation(
+  sourcePath: string | undefined,
+  sourceIdentity: FileIdentity | undefined,
+  targetPath: string,
+): TargetRelation {
+  let identity: FileIdentity | undefined;
+  try {
+    identity = statIdentity(targetPath);
+  } catch (error) {
+    if (!isNotFound(error)) {
+      return {
+        relation: "indeterminate",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return { relation: "different" };
+  }
+  if (sourceIdentity !== undefined && identity !== undefined) {
+    return sameFileIdentity(sourceIdentity, identity)
+      ? { relation: "same", identity }
+      : { relation: "different" };
+  }
+  // Without a reportable identity the spelling is all there is; two different
+  // spellings can never be PROVEN to name the same file.
+  if (sourcePath !== undefined && sourcePath === targetPath) {
+    return identity !== undefined
+      ? { relation: "same", identity }
+      : { relation: "same" };
+  }
+  return { relation: "different" };
 }
 
 /** Read partial file data (header and footer sections). */

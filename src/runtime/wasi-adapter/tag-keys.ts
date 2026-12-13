@@ -99,7 +99,3 @@ export const CHANNEL_KEYS = {
 } as const;
 
 export type StructuredChannel = keyof typeof CHANNEL_KEYS;
-
-export function isStructuredChannel(name: string): name is StructuredChannel {
-  return Object.hasOwn(CHANNEL_KEYS, name);
-}

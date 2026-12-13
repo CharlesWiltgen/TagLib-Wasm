@@ -9,8 +9,9 @@
  */
 
 import type { WasiModule } from "./types.ts";
+import { WasiExecutionError } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
-import type { BasicTagData } from "../../types/tags.ts";
+import type { WindowBytes } from "../../wasm.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import { remapKeysFromTagLib } from "../../constants/properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
@@ -21,10 +22,14 @@ import {
   type StructuredChannel,
 } from "./tag-keys.ts";
 import {
+  detachLiveBacking,
   openLiveBuffer,
   openLivePath,
+  openLiveWindow,
   readLiveBuffer,
   readLiveState,
+  readLiveWindow,
+  saveLiveBacking,
   saveLiveFile,
 } from "./live-io.ts";
 
@@ -50,28 +55,14 @@ export interface HandleState {
   stale: boolean;
   /** Structured channels changed since load or the last successful save. */
   dirty: Set<StructuredChannel>;
-  /** Pending exact MP4 atom edits, for a save-reconstruct copy. */
+  /** Exact MP4 atom edits the live write planner still has to apply. */
   atomEdits: AtomEditLog;
-  /** The log was replaced wholesale and must replay at the next save. */
-  atomEditsPending: boolean;
-  /** The written property value per field (null = cleared), for rebuilds. */
-  writtenFields: Map<string, readonly string[] | null>;
-  /** Exact-name MP4 item writes, carried for a save-reconstruct copy. */
-  itemValues: Record<string, string> | undefined;
-  /** Exact-name MP4 item removals, carried for a save-reconstruct copy. */
-  itemRemovals: string[] | undefined;
-  /** Raw ID3v2 frame replacements, carried for a save-reconstruct copy. */
-  stagedId3v2Frames: Record<string, Uint8Array[]> | undefined;
   /** FLAC ID3 strip flags requested since load, reflected in the read cache. */
   stripId3: { v1: boolean; v2: boolean } | undefined;
-  /**
-   * Basic tag fields written through the typed setters since load, for a
-   * save-reconstruct replay (the property record cannot distinguish a typed
-   * `year` write from a raw DATE property write).
-   */
-  writtenBasic: Partial<BasicTagData>;
-  /** The MP4 chapter style requested for the pending chapter write. */
-  chapterStyle: string | undefined;
+  /** A partial handle: only its editable window regions can be produced. */
+  windowed: boolean;
+  /** The path backing was detached into private bytes (save-as). */
+  detached: boolean;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -84,14 +75,9 @@ export function createHandleState(wasi: WasiModule): HandleState {
     stale: true,
     dirty: new Set(),
     atomEdits: new Map(),
-    atomEditsPending: false,
-    writtenFields: new Map(),
-    itemValues: undefined,
-    itemRemovals: undefined,
-    stagedId3v2Frames: undefined,
     stripId3: undefined,
-    writtenBasic: {},
-    chapterStyle: undefined,
+    windowed: false,
+    detached: false,
   };
 }
 
@@ -99,14 +85,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
 function resetWriteState(state: HandleState): void {
   state.dirty.clear();
   state.atomEdits = new Map();
-  state.atomEditsPending = false;
-  state.writtenFields.clear();
-  state.itemValues = undefined;
-  state.itemRemovals = undefined;
-  state.stagedId3v2Frames = undefined;
   state.stripId3 = undefined;
-  state.writtenBasic = {};
-  state.chapterStyle = undefined;
 }
 
 /**
@@ -190,8 +169,28 @@ export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = null;
+  state.windowed = false;
+  state.detached = false;
   state.sourceBytes = buffer.length;
   state.live = openLiveBuffer(state.wasi, buffer);
+  state.stale = true;
+  refresh(state);
+}
+
+/** Open a partial handle: editable windows around an opaque gap. */
+export function loadWindow(
+  state: HandleState,
+  head: Uint8Array,
+  tail: Uint8Array,
+  gapSize: number,
+): void {
+  closeLive(state);
+  resetWriteState(state);
+  state.filePath = null;
+  state.windowed = true;
+  state.detached = false;
+  state.sourceBytes = head.length + tail.length;
+  state.live = openLiveWindow(state.wasi, head, tail, gapSize);
   state.stale = true;
   refresh(state);
 }
@@ -201,6 +200,8 @@ export function loadPath(state: HandleState, path: string): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = path;
+  state.windowed = false;
+  state.detached = false;
   delete state.sourceBytes;
   state.live = openLivePath(state.wasi, path);
   state.stale = true;
@@ -231,6 +232,46 @@ function settleFailedSave(state: HandleState): void {
   resetWriteState(state);
 }
 
+/** Copy a path-backed source into private bytes (a save-as prerequisite). */
+export function detachBacking(state: HandleState): void {
+  detachLiveBacking(state.wasi, state.live);
+  // The origin path stays the default destination; only the bytes moved.
+  state.detached = true;
+}
+
+/** The saved window regions, for publishing around the opaque middle. */
+export function getWindow(state: HandleState): WindowBytes {
+  if (state.live === 0) {
+    throw new WasiExecutionError("Cannot read a window from a closed handle");
+  }
+  return readLiveWindow(state.wasi, state.live);
+}
+
+/**
+ * Save into the private backing without publishing. Used by save-as after
+ * detaching, so the source file is never saved first.
+ */
+export function saveDetached(
+  state: HandleState,
+  options?: SaveOptions,
+): boolean {
+  if (state.live === 0) return false;
+  let saved: boolean;
+  try {
+    saved = saveLiveBacking(state.wasi, state.live, options);
+  } catch (error) {
+    settleFailedSave(state);
+    throw error;
+  }
+  if (saved) {
+    resetWriteState(state);
+    refresh(state);
+    return true;
+  }
+  settleFailedSave(state);
+  return false;
+}
+
 export function save(state: HandleState, options?: SaveOptions): boolean {
   if (state.live === 0) return false;
   let saved: boolean;
@@ -256,8 +297,15 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
 
 export function getBuffer(state: HandleState): Uint8Array {
   // Path mode keeps the bytes on disk, matching the previous contract: a
-  // pre-save checksum must not copy the whole file out of the guest.
-  if (state.live === 0 || state.filePath !== null) return new Uint8Array(0);
+  // pre-save checksum must not copy the whole file out of the guest. A window
+  // holds two regions with an opaque middle, never a complete file.
+  if (
+    state.live === 0 ||
+    (state.filePath !== null && !state.detached) ||
+    state.windowed
+  ) {
+    return new Uint8Array(0);
+  }
   return readLiveBuffer(state.wasi, state.live);
 }
 
@@ -267,5 +315,7 @@ export function destroy(state: HandleState): void {
   state.tagData = null;
   state.rawProperties = null;
   state.filePath = null;
+  state.windowed = false;
+  state.detached = false;
   state.stale = true;
 }

@@ -693,11 +693,9 @@ for (const backend of BACKENDS) {
   });
 }
 
-// Registry survival (behavioral): staged raw frames must ride the
-// save-as reconstruct (saveViaFreshHandle → copyExtraState → the
-// "id3v2Frames" EXTRA_FIELDS entry). Mirrors the taglib-cd0 save-as
-// scenario in tests/audio-file-save.test.ts:115.
-it("[wasi] staged raw frames survive save-as reconstruct (extra-state registry)", async () => {
+// A raw frame write lives on the live object, so a WASI save-as (which saves
+// that same object into detached private bytes) must carry it unchanged.
+it("[wasi] raw frames survive a save-as", async () => {
   const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
   const dir = await mkdtemp(join(tmpdir(), "taglib-id3v2-"));
   try {
@@ -708,7 +706,7 @@ it("[wasi] staged raw frames survive save-as reconstruct (extra-state registry)"
     const file = await taglib.open(src); // path mode on WASI
     try {
       file.setId3v2Frames("RGAD", [body]);
-      await file.saveToFile(dst); // save-as → saveViaFreshHandle reconstruct
+      await file.saveToFile(dst); // save-as: detach + the same live save
     } finally {
       file.dispose();
     }
@@ -725,29 +723,28 @@ it("[wasi] staged raw frames survive save-as reconstruct (extra-state registry)"
   }
 });
 
-// C2: same registry survival scenario as above, but on Emscripten with an
-// explicitly partial-loaded source. Before the fix, wrapEmbindHandle had no
-// getStagedId3v2Frames, so the "id3v2Frames" EXTRA_FIELDS entry silently
-// no-op'd on saveViaFreshHandle's partial-load reconstruct path, dropping
-// the raw write.
-it("[emscripten] staged raw frames survive a partial-load save-as reconstruct (C2)", async () => {
+// C2: a raw frame written on a partially loaded handle must survive the
+// in-place windowed save. The live object owns the write, and only bytes are
+// spliced around the opaque middle, so the frame lands in the edited head.
+it("[emscripten] raw frames survive an in-place partial save (C2)", async () => {
   const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
   const dir = await mkdtemp(join(tmpdir(), "taglib-id3v2-"));
   try {
-    const dst = `${dir}/dst.mp3`;
+    const src = `${dir}/src.mp3`;
+    await copyFile(MP3_FIXTURE, src);
     const body = new Uint8Array([0x61, 0x62]);
-    const file = await taglib.open(MP3_FIXTURE, {
+    const file = await taglib.open(src, {
       partial: true,
       maxHeaderSize: 4096,
       maxFooterSize: 1024,
     });
     try {
       file.setId3v2Frames("RGAD", [body]);
-      await file.saveToFile(dst); // save-as → saveViaFreshHandle reconstruct
+      await file.saveToFile();
     } finally {
       file.dispose();
     }
-    const reopened = await taglib.open(dst);
+    const reopened = await taglib.open(src);
     try {
       const frames = reopened.getId3v2Frames("RGAD");
       expect(frames.length).toStrictEqual(1);

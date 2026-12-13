@@ -225,23 +225,30 @@ describe("AudioFileImpl.saveToFile()", () => {
     }
   });
 
-  it("should save partially-loaded file to disk", async () => {
-    const file = await taglib.open(FIXTURE_PATH.mp3, {
+  it("should save partially-loaded file to disk in place", async () => {
+    // A partial handle can only be published over its own source: any other
+    // destination needs the middle bytes it deliberately never loaded.
+    const tmpPath = await createTempFile(".mp3");
+    await writeFile(tmpPath, new Uint8Array(await readFile(FIXTURE_PATH.mp3)));
+    const file = await taglib.open(tmpPath, {
       partial: true,
       maxHeaderSize: 4096,
       maxFooterSize: 1024,
     });
-
-    const tmpPath = await createTempFile(".mp3");
     try {
-      const tag = file.tag();
-      tag.setTitle("Partial Save Test");
-      await file.saveToFile(tmpPath);
-
-      const saved = new Uint8Array(await readFile(tmpPath));
-      expect(saved.length > 0).toBeTruthy();
+      file.tag().setTitle("Partial Save Test");
+      await file.saveToFile();
     } finally {
       file.dispose();
+    }
+    try {
+      const reopened = await taglib.open(
+        new Uint8Array(await readFile(tmpPath)),
+      );
+      const title = reopened.tag().title;
+      reopened.dispose();
+      expect(title).toStrictEqual("Partial Save Test");
+    } finally {
       await rm(tmpPath).catch(() => {});
     }
   });
@@ -560,9 +567,9 @@ describe("AudioFileImpl.saveToFile()", () => {
     }
   });
 
-  // The WASI save-as reconstruct (path-mode → fresh full handle) must also carry
-  // lyrics; the EXTRA_FIELDS registry copies them via get/setLyrics.
-  it("[wasi] lyrics survive a save-as reconstruct (taglib-gq9)", async () => {
+  // A WASI save-as saves the same live object into private bytes, so lyrics
+  // ride the ordinary LYRICS property rather than a reconstruct copy.
+  it("[wasi] lyrics survive a save-as (taglib-gq9)", async () => {
     const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
     const srcPath = await createTempFile(".mp3");
     const out = await createTempFile(".mp3");
@@ -573,7 +580,7 @@ describe("AudioFileImpl.saveToFile()", () => {
     try {
       const file = await wasi.open(srcPath); // WASI path-mode
       (file as unknown as { handle: FileHandle }).handle.setLyrics(expected);
-      await file.saveToFile(out); // save-as → reconstruct
+      await file.saveToFile(out); // save-as: detach + same live save
       file.dispose();
 
       const reopened = await wasi.open(new Uint8Array(await readFile(out)));
@@ -638,7 +645,7 @@ describe("AudioFileImpl.saveToFile()", () => {
       file.setChapters([{ startTimeMs: 0, title: "Intro" }], {
         mp4ChapterStyle: "nero",
       });
-      await file.saveToFile(out); // save-as → reconstruct
+      await file.saveToFile(out); // save-as: detach + same live save
       file.dispose();
 
       const g = await wasi.open(new Uint8Array(await readFile(out)));
@@ -893,10 +900,10 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
-  // A WASI path-mode save-as and a partial-load save rebuild the file on a
-  // fresh handle, copying the editing handle's extra state onto it: a copied
-  // channel is re-applied, so only changed channels may be copied.
-  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+  // A save-as now saves the SAME live object (path-backed through private
+  // bytes on WASI; buffer-backed on Emscripten), so an untouched channel is
+  // never re-applied and cannot be damaged.
+  for (const via of ["path-mode save-as", "full-load save-as"] as const) {
     it(`a ${via} keeps untouched FLAC picture dimensions on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -908,11 +915,7 @@ describe("save() leaves untouched structured channels intact", () => {
         const file =
           via === "path-mode save-as"
             ? await tl.open(sourcePath)
-            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
-                partial: true,
-                maxHeaderSize: 4096,
-                maxFooterSize: 1024,
-              });
+            : await tl.open(seeded.slice());
         const targetPath = await createTempFile(".flac");
         try {
           file.tag().setTitle("title only");
@@ -929,7 +932,7 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
-  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+  for (const via of ["path-mode save-as", "full-load save-as"] as const) {
     it(`a ${via} carries a picture the caller added on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -941,11 +944,7 @@ describe("save() leaves untouched structured channels intact", () => {
         const file =
           via === "path-mode save-as"
             ? await tl.open(sourcePath)
-            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
-                partial: true,
-                maxHeaderSize: 4096,
-                maxFooterSize: 1024,
-              });
+            : await tl.open(seeded.slice());
         const targetPath = await createTempFile(".flac");
         try {
           file.addPicture(TEST_PICTURES.frontCover);
@@ -1013,50 +1012,9 @@ describe("save() leaves untouched structured channels intact", () => {
     }
   });
 
-  // The rebuild copies a changed field even when empty, so an untracked field
-  // must report undefined, never true: an unread-empty field on a partial load
-  // reported as changed would be copied as a clear and wipe the original.
-  it("handles report untracked fields as undefined and tracked ones by change on both backends", async () => {
-    for (const backend of BACKENDS) {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(
-        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
-      );
-      try {
-        const { handle } = file as unknown as { handle: FileHandle };
-        const report = () => ({
-          lyrics: handle.isFieldDirty?.("lyrics"),
-          mp4Freeform: handle.isFieldDirty?.("_mp4Freeform"),
-          pictures: handle.isFieldDirty?.("pictures"),
-          ratings: handle.isFieldDirty?.("ratings"),
-        });
-        const before = report();
-        file.addPicture(TEST_PICTURES.frontCover);
-        expect({ before, after: report() }, backend).toStrictEqual({
-          before: {
-            lyrics: undefined,
-            mp4Freeform: undefined,
-            pictures: false,
-            ratings: false,
-          },
-          after: {
-            lyrics: undefined,
-            mp4Freeform: undefined,
-            pictures: true,
-            ratings: false,
-          },
-        });
-      } finally {
-        file.dispose();
-      }
-    }
-  });
-
-  // A partial rebuild used to skip every empty field as possibly "unread", so
-  // an explicit removePictures() was silently dropped. The partial-load case
-  // guards that rule; the save-as case (a complete source, which always carried
-  // clears) guards the dirty mark that makes the rebuild copy the channel.
-  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+  // A save-as must carry an explicit removePictures(): the live object holds
+  // the clear, and no untouched channel is re-applied over it.
+  for (const via of ["path-mode save-as", "full-load save-as"] as const) {
     it(`a ${via} carries removePictures() on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -1068,11 +1026,7 @@ describe("save() leaves untouched structured channels intact", () => {
         const file =
           via === "path-mode save-as"
             ? await tl.open(sourcePath)
-            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
-                partial: true,
-                maxHeaderSize: 4096,
-                maxFooterSize: 1024,
-              });
+            : await tl.open(seeded.slice());
         const targetPath = await createTempFile(".flac");
         try {
           file.removePictures();

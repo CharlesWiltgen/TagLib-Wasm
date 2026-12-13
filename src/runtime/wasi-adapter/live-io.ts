@@ -8,7 +8,7 @@
 
 import { encodeTagData } from "../../msgpack/encoder.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
-import type { RawId3v2Frame } from "../../wasm.ts";
+import type { RawId3v2Frame, WindowBytes } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import { ID3V1_SAVE_MODES } from "../../types/save-options.ts";
 import { UnsupportedFormatError } from "../../errors/classes.ts";
@@ -49,6 +49,45 @@ export function openLiveBuffer(wasi: WasiModule, buffer: Uint8Array): number {
     );
   }
   return handle;
+}
+
+/** Open a partial handle: the editable windows around an opaque gap. */
+export function openLiveWindow(
+  wasi: WasiModule,
+  head: Uint8Array,
+  tail: Uint8Array,
+  gapSize: number,
+): number {
+  using arena = new WasmArena(wasi);
+  const headAlloc = arena.allocBuffer(head);
+  const tailAlloc = arena.allocBuffer(tail);
+  const handle = wasi.tl_live_open_window(
+    headAlloc.ptr,
+    headAlloc.size,
+    tailAlloc.ptr,
+    tailAlloc.size,
+    gapSize,
+  );
+  if (handle === 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "open audio file",
+      `. Window: ${head.length}+${gapSize}+${tail.length} bytes`,
+      head.length + tail.length,
+    );
+  }
+  return handle;
+}
+
+/** Copy a path-backed backing into private bytes (save-as prerequisite). */
+export function detachLiveBacking(wasi: WasiModule, handle: number): void {
+  if (wasi.tl_live_detach(handle) !== 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "read",
+      " (detach the live backing)",
+    );
+  }
 }
 
 export function openLivePath(wasi: WasiModule, path: string): number {
@@ -181,6 +220,18 @@ export function stripLiveId3Tags(
   }
 }
 
+/** The ID3 save controls as the boundary's argument tuple. */
+function saveArgs(
+  options: SaveOptions | undefined,
+): [number, number, number, number] {
+  return [
+    options?.id3v2Version === 3 ? 3 : 4,
+    options?.id3v1 === undefined ? 0 : ID3V1_SAVE_MODES[options.id3v1],
+    options?.id3v2Version === undefined ? 0 : 1,
+    options?.id3v1 === undefined ? 0 : 1,
+  ];
+}
+
 /** Save the live file in place; `pathMode` decides throw vs false on failure. */
 export function saveLiveFile(
   wasi: WasiModule,
@@ -188,16 +239,7 @@ export function saveLiveFile(
   options: SaveOptions | undefined,
   pathMode: boolean,
 ): boolean {
-  const version = options?.id3v2Version === 3 ? 3 : 4;
-  const mode =
-    options?.id3v1 === undefined ? 0 : ID3V1_SAVE_MODES[options.id3v1];
-  const result = wasi.tl_live_save(
-    handle,
-    version,
-    mode,
-    options?.id3v2Version === undefined ? 0 : 1,
-    options?.id3v1 === undefined ? 0 : 1,
-  );
+  const result = wasi.tl_live_save(handle, ...saveArgs(options));
   if (result === 0) return true;
   if (pathMode) {
     throwForErrorCode(
@@ -207,6 +249,52 @@ export function saveLiveFile(
     );
   }
   return false;
+}
+
+/** Save into the private backing without publishing to the origin path. */
+export function saveLiveBacking(
+  wasi: WasiModule,
+  handle: number,
+  options: SaveOptions | undefined,
+): boolean {
+  const result = wasi.tl_live_save_detached(handle, ...saveArgs(options));
+  if (result === 0) return true;
+  throwForErrorCode(
+    wasi.tl_get_last_error_code(),
+    "write tags",
+    " (live handle backing)",
+  );
+  return false;
+}
+
+/** The saved window regions; the opaque gap is an invariant length. */
+export function readLiveWindow(wasi: WasiModule, handle: number): WindowBytes {
+  using arena = new WasmArena(wasi);
+  const headLen = arena.allocUint32();
+  const tailLen = arena.allocUint32();
+  const gapSize = arena.allocUint32();
+  const ptr = wasi.tl_live_get_window(
+    handle,
+    headLen.ptr,
+    tailLen.ptr,
+    gapSize.ptr,
+  );
+  if (ptr === 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "read file bytes",
+      " (live window)",
+    );
+  }
+  const headBytes = headLen.readUint32();
+  const tailBytes = tailLen.readUint32();
+  const view = new Uint8Array(wasi.memory.buffer);
+  const head = new Uint8Array(view.subarray(ptr, ptr + headBytes));
+  const tail = new Uint8Array(
+    view.subarray(ptr + headBytes, ptr + headBytes + tailBytes),
+  );
+  wasi.free(ptr);
+  return { head, tail, gapSize: gapSize.readUint32() };
 }
 
 export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {

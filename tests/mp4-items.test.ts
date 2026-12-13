@@ -3670,11 +3670,13 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // (cross-checked with exiftool); every case asserts the FULL atom list, so
   // a standard atom the save invents appears in the failure too.
   // -----------------------------------------------------------------------
-  type SeedInternals = {
+  type AtomSeedInternals = {
     handle: {
-      setMp4AtomEdits?(
-        edits: readonly (readonly [string, number, readonly Uint8Array[]])[],
-      ): void;
+      applyMP4AtomEdit?(
+        key: string,
+        type: number,
+        values: readonly Uint8Array[],
+      ): boolean;
     };
   };
 
@@ -3690,10 +3692,19 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       let seedBytes: Uint8Array;
       let seedAtoms: string[];
       try {
-        (seeder as unknown as SeedInternals).handle.setMp4AtomEdits?.([
-          [atom("EMPTYMEAN", ""), 1, [new TextEncoder().encode("a")]],
-          [atom(""), 1, [new TextEncoder().encode("b")]],
-        ]);
+        const seedHandle = (seeder as unknown as AtomSeedInternals).handle;
+        expect(
+          seedHandle.applyMP4AtomEdit?.(atom("EMPTYMEAN", ""), 1, [
+            new TextEncoder().encode("a"),
+          ]),
+          "seed the empty-mean atom",
+        ).toStrictEqual(true);
+        expect(
+          seedHandle.applyMP4AtomEdit?.(atom(""), 1, [
+            new TextEncoder().encode("b"),
+          ]),
+          "seed the empty-name atom",
+        ).toStrictEqual(true);
         expect(seeder.save(), "seed save").toStrictEqual(true);
         seedBytes = seeder.getFileBuffer();
         seedAtoms = freeformAtomsOnDisk(seedBytes);
@@ -4128,89 +4139,19 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
   }
 
-  /** The MP4 rebuild accessors an internal handle exposes (Task 3/4 seams). */
-  type Mp4Internals = {
-    handle: {
-      getMp4AtomEdits(): unknown[];
-      getEditedFields(): Record<string, unknown>;
-      setMp4AtomEdits(edits: readonly unknown[]): void;
-    };
-  };
-
-  for (const backend of BACKENDS) {
-    it(`[${backend}] exact-atom contract: a successful save clears the log and the written values`, async () => {
-      const file = await openFixture(backend);
-      const { handle } = file as unknown as Mp4Internals;
-      try {
-        file.setMP4Item(atom("UPC"), "1");
-        file.setProperties({ title: ["T"] });
-        expect(handle.getMp4AtomEdits().length > 0).toStrictEqual(true);
-        expect(Object.keys(handle.getEditedFields()).length > 0).toStrictEqual(
-          true,
-        );
-        expect(file.save()).toStrictEqual(true);
-        expect(handle.getMp4AtomEdits()).toStrictEqual([]);
-        expect(handle.getEditedFields()).toStrictEqual({});
-      } finally {
-        file.dispose();
-      }
-    });
-  }
-
-  it("[wasi] exact-atom contract: a malformed log fails before writing, keeps the log, and a retry succeeds", async () => {
-    const file = await openFixture("wasi");
-    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
-    const { handle } = file as unknown as Mp4Internals;
-    let bytes: Uint8Array;
-    try {
-      bytes = new Uint8Array(file.getFileBuffer());
-      // A well-formed payload whose entry is not an edit shape.
-      handle.setMp4AtomEdits([["trkn", 1, "not-an-array"]]);
-      expect(file.save(), "the malformed log must fail the save").toStrictEqual(
-        false,
-      );
-      expect(file.getFileBuffer()).toStrictEqual(bytes);
-      // A complex atom can never be named by the item API, not even to remove.
-      handle.setMp4AtomEdits([["covr", 1, []]]);
-      expect(
-        file.save(),
-        "a covr deletion must be rejected before writing",
-      ).toStrictEqual(false);
-      expect(file.getFileBuffer()).toStrictEqual(bytes);
-
-      handle.setMp4AtomEdits([
-        [atom("UPC"), 1, [new TextEncoder().encode("1")]],
-      ]);
-      expect(file.save(), "the retry must save").toStrictEqual(true);
-      bytes = file.getFileBuffer();
-    } finally {
-      file.dispose();
-    }
-
-    const reopened = await tl.open(bytes);
-    try {
-      expect(reopened.getMP4Item(atom("UPC"))).toStrictEqual("1");
-    } finally {
-      reopened.dispose();
-    }
-  });
-
   // -----------------------------------------------------------------------
-  // Task 4 rebuilds (ADR-010 decision 10; taglib-6ubi.21).
-  //
-  // A path-mode save-as (WASI) and a partial-load save rebuild the file on a
-  // fresh handle. They must carry the atom-edit log and the WRITTEN property
-  // values, not the overlaid read: an item edit must not turn into the field's
-  // canonical atom, equal-valued writes must still apply, and a partial clear
-  // must survive. `alac.m4a` keeps its moov in the first 2048 bytes, so the
-  // partial handle really is partial (`getFileBuffer()` throws) while still
-  // reading its metadata.
+  // Save-as (taglib-6ubi.21): the SAME edited live object is saved, whether
+  // its backing is the file at hand (path save-as, which WASI detaches into
+  // private bytes) or an in-memory buffer. No atom log or written-value list
+  // crosses a boundary, so an item edit must not turn into the field's
+  // canonical atom, equal-valued writes must still apply, and a clear must
+  // survive.
   // -----------------------------------------------------------------------
   const ALAC_FIXTURE = join(dirname(FIXTURE_PATH.m4a), "alac.m4a");
   const ITUNSMPB_LABEL = freeformLineKey("iTunSMPB");
   const RATING_LABEL = freeformLineKey("RATING");
-  const REBUILD_VIAS = ["path", "partial"] as const;
-  type RebuildVia = (typeof REBUILD_VIAS)[number];
+  const SAVE_AS_VIAS = ["path", "buffer"] as const;
+  type SaveAsVia = (typeof SAVE_AS_VIAS)[number];
 
   /**
    * Seed alac.m4a through Emscripten. A non-empty freeform seed replaces the
@@ -4264,17 +4205,13 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     }
   }
 
-  /** Run one edit on a rebuild path; return the saved atoms and handle state. */
-  async function rebuildEdit(
+  /** Run one edit through save-as; return the destination's saved atoms. */
+  async function saveAsEdit(
     backend: (typeof BACKENDS)[number],
-    via: RebuildVia,
+    via: SaveAsVia,
     seedBytes: Uint8Array,
     edit: (file: AudioFile) => void,
-  ): Promise<{
-    atoms: string[];
-    log: unknown[];
-    edited: Record<string, unknown>;
-  }> {
+  ): Promise<string[]> {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const src = tempFile(".m4a");
     const dst = tempFile(".m4a");
@@ -4284,25 +4221,12 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         await writeFile(src, seedBytes);
         file = await tl.open(src);
       } else {
-        file = await tl.open(new File([seedBytes.slice()], "seed.m4a"), {
-          partial: true,
-          maxHeaderSize: 2048,
-          maxFooterSize: 64,
-        });
-        expect(
-          () => file.getFileBuffer(),
-          `${backend}: the seed must be a partial load for the rebuild case`,
-        ).toThrow();
+        file = await tl.open(new Uint8Array(seedBytes));
       }
-      const { handle } = file as unknown as Mp4Internals;
       try {
         edit(file);
         await file.saveToFile(dst);
-        return {
-          atoms: freeformAtomsOnDisk(new Uint8Array(await readFile(dst))),
-          log: handle.getMp4AtomEdits(),
-          edited: handle.getEditedFields(),
-        };
+        return freeformAtomsOnDisk(new Uint8Array(await readFile(dst)));
       } finally {
         file.dispose();
       }
@@ -4568,23 +4492,23 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     },
   ];
 
-  for (const rebuildCase of REBUILD_CASES) {
+  for (const saveAsCase of REBUILD_CASES) {
     let seededOnce: Promise<{ bytes: Uint8Array; atoms: string[] }> | undefined;
-    const seed = () => (seededOnce ??= rebuildCase.seed());
+    const seed = () => (seededOnce ??= saveAsCase.seed());
     for (const backend of BACKENDS) {
-      for (const via of REBUILD_VIAS) {
-        it(`[${backend}] exact-atom contract: ${rebuildCase.name} (${via} rebuild)`, async () => {
+      for (const via of SAVE_AS_VIAS) {
+        it(`[${backend}] exact-atom contract: ${saveAsCase.name} (${via} save-as)`, async () => {
           const base = await seed();
-          const result = await rebuildEdit(
+          const atoms = await saveAsEdit(
             backend,
             via,
             base.bytes,
-            rebuildCase.edit,
+            saveAsCase.edit,
           );
           expect(
-            result.atoms,
-            `${backend}: the ${via} rebuild's saved atom list`,
-          ).toStrictEqual(withDelta(base.atoms, rebuildCase.delta));
+            atoms,
+            `${backend}: the ${via} save-as's saved atom list`,
+          ).toStrictEqual(withDelta(base.atoms, saveAsCase.delta));
         });
       }
     }
@@ -4609,36 +4533,36 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       trkn: "7/0",
       [freeformLineKey("UPC")]: "111",
     });
-    const result = await rebuildEdit("emscripten", "partial", seed.bytes, edit);
+    const atoms = await saveAsEdit("emscripten", "buffer", seed.bytes, edit);
     expect(
-      result.atoms,
-      "emscripten: the rebuild changed the atom list",
+      atoms,
+      "emscripten: the save-as changed the atom list",
     ).toStrictEqual(expected);
     expect(
-      result.atoms.filter((line) => line.startsWith("©nam=")),
-      "emscripten: the rebuild wrote a standard title atom",
+      atoms.filter((line) => line.startsWith("©nam=")),
+      "emscripten: the save-as wrote a standard title atom",
     ).toStrictEqual([]);
     const reference = await plainSaved("wasi", seed.bytes, edit);
     expect(reference, "wasi: the plain-save reference").toStrictEqual(expected);
     expect(
-      result.atoms,
-      "emscripten: the rebuild disagrees with the WASI plain save",
+      atoms,
+      "emscripten: the save-as disagrees with the WASI plain save",
     ).toStrictEqual(reference);
   });
 
   for (const backend of BACKENDS) {
-    for (const via of REBUILD_VIAS) {
-      it(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed title clear`, async () => {
+    for (const via of SAVE_AS_VIAS) {
+      it(`[${backend}] exact-atom contract: a ${via} save-as agrees with a plain save on a typed title clear`, async () => {
         const base = await seededAlac([["TITLE", "x"]], { "©nam": "T" });
         const edit = (file: AudioFile) => file.tag().setTitle("");
         const plain = await plainSaved(backend, base.bytes, edit);
-        const rebuilt = await rebuildEdit(backend, via, base.bytes, edit);
+        const atoms = await saveAsEdit(backend, via, base.bytes, edit);
         expect(
-          rebuilt.atoms,
-          `${backend}: the ${via} rebuild disagrees with a plain save`,
+          atoms,
+          `${backend}: the ${via} save-as disagrees with a plain save`,
         ).toStrictEqual(plain);
         expect(
-          rebuilt.atoms,
+          atoms,
           `${backend}: the typed title clear must keep the freeform twin`,
         ).toStrictEqual(withDelta(base.atoms, { "©nam": null }));
       });
@@ -4646,48 +4570,23 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   }
 
   for (const backend of BACKENDS) {
-    for (const via of REBUILD_VIAS) {
-      it(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed track clear after a total write`, async () => {
+    for (const via of SAVE_AS_VIAS) {
+      it(`[${backend}] exact-atom contract: a ${via} save-as agrees with a plain save on a typed track clear after a total write`, async () => {
         const base = await seededAlac([], { trkn: "1/9" });
         const edit = (file: AudioFile) => {
           file.setProperties({ totalTracks: ["12"] });
           file.tag().setTrack(0);
         };
         const plain = await plainSaved(backend, base.bytes, edit);
-        const rebuilt = await rebuildEdit(backend, via, base.bytes, edit);
+        const atoms = await saveAsEdit(backend, via, base.bytes, edit);
         expect(
-          rebuilt.atoms,
-          `${backend}: the ${via} rebuild disagrees with a plain save`,
+          atoms,
+          `${backend}: the ${via} save-as disagrees with a plain save`,
         ).toStrictEqual(plain);
         expect(
-          rebuilt.atoms,
+          atoms,
           `${backend}: a typed track clear must remove the whole pair`,
         ).toStrictEqual(withDelta(base.atoms, { trkn: null }));
-      });
-    }
-  }
-
-  // A rebuild never saves the editing handle, so its pending log and written
-  // values survive for the next saveToFile() (ADR-010 decision 9). A full-load
-  // path saveToFile is an in-memory save on Emscripten (no rebuild) and
-  // settles the handle, so only the rebuild paths are asserted here.
-  for (const backend of BACKENDS) {
-    for (const via of REBUILD_VIAS) {
-      if (backend === "emscripten" && via === "path") continue;
-      it(`[${backend}] exact-atom contract: a ${via} saveToFile keeps the editing handle's log`, async () => {
-        const base = await seededAlac();
-        const result = await rebuildEdit(backend, via, base.bytes, (file) => {
-          file.setMP4Item(atom("UPC"), "1");
-          file.setProperties({ title: ["T"] });
-        });
-        expect(
-          result.log.length > 0,
-          `${backend}: the log was cleared`,
-        ).toStrictEqual(true);
-        expect(
-          Object.keys(result.edited),
-          `${backend}: the written values were cleared`,
-        ).toContain("title");
       });
     }
   }
@@ -4863,9 +4762,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       { seed: 20261210, numRuns: 50 },
     );
 
-    // ADR-010 decision 10: a rebuild replays the written values and the log on
-    // a fresh handle, so its saved atoms must land on the contract's result —
-    // the WASI plain save. The leg's alphabet adds the full self-map write
+    // Save-as saves the same live object, so its atoms must land on the
+    // contract's result — the WASI plain save. The leg's alphabet adds the
+    // full self-map write
     // (`setProperties(properties())`), which Emscripten replays through one
     // full PropertyMap write; a generated order that folds the seed's typed
     // aliases there fails loudly and must be classified deliberately.
@@ -4903,35 +4802,35 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     // (the remaining twin-only read divergence, taglib-6ubi.22), so a
     // read-modify-write of it is not this leg's subject. Its data-less `©nam`
     // consequence has a dedicated deterministic test above.
-    const REBUILD_OPS: Array<(file: AudioFile) => void> = [...OPS, ...PAIR_OPS];
-    const REBUILD_VIA: Record<(typeof BACKENDS)[number], RebuildVia> = {
+    const SAVE_AS_OPS: Array<(file: AudioFile) => void> = [...OPS, ...PAIR_OPS];
+    const SAVE_AS_VIA: Record<(typeof BACKENDS)[number], SaveAsVia> = {
       wasi: "path",
-      emscripten: "partial",
+      emscripten: "buffer",
     };
     const runOps = (file: AudioFile, indices: readonly number[]): void => {
-      for (const index of indices) REBUILD_OPS[index](file);
+      for (const index of indices) SAVE_AS_OPS[index](file);
     };
-    const rebuildIndices = fc.array(
-      fc.integer({ min: 0, max: REBUILD_OPS.length - 1 }),
+    const saveAsIndices = fc.array(
+      fc.integer({ min: 0, max: SAVE_AS_OPS.length - 1 }),
       { minLength: 2, maxLength: 5 },
     );
     await fc.assert(
-      fc.asyncProperty(rebuildIndices, async (indices) => {
+      fc.asyncProperty(saveAsIndices, async (indices) => {
         const reference = await plainSaved("wasi", rebuildSeed.bytes, (file) =>
           runOps(file, indices),
         );
         for (const backend of BACKENDS) {
-          const rebuilt = await rebuildEdit(
+          const atoms = await saveAsEdit(
             backend,
-            REBUILD_VIA[backend],
+            SAVE_AS_VIA[backend],
             rebuildSeed.bytes,
             (file) => runOps(file, indices),
           );
           // Every order must land on the WASI plain save; a full-map fold or
           // an unrelated write leaking into a standard atom fails loudly here.
           expect(
-            rebuilt.atoms,
-            `${backend}: ${REBUILD_VIA[backend]} rebuild vs the plain save for ${JSON.stringify(indices)}`,
+            atoms,
+            `${backend}: ${SAVE_AS_VIA[backend]} save-as vs the plain save for ${JSON.stringify(indices)}`,
           ).toStrictEqual(reference);
         }
       }),

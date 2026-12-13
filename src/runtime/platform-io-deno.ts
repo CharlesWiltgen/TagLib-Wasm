@@ -3,7 +3,7 @@
  */
 
 import type { PlatformIO } from "./platform-io.ts";
-import { readFullFile } from "./platform-io-partial.ts";
+import { copyRangeToTarget, readFullFile } from "./platform-io-partial.ts";
 
 /** Deno: seek-backed header/footer splice. */
 async function denoReadPartial(
@@ -43,6 +43,34 @@ async function denoReadPartial(
   }
 }
 
+/** Deno: append `[start, end)` of a source in bounded chunks. */
+async function denoCopyRange(
+  D: typeof Deno,
+  source: string,
+  start: number,
+  end: number,
+  target: string,
+): Promise<void> {
+  const src = await D.open(source, { read: true });
+  const dst = await D.open(target, { append: true, create: true });
+  try {
+    await copyRangeToTarget(
+      async (position, buffer) => {
+        await src.seek(position, D.SeekMode.Start);
+        return await src.read(buffer);
+      },
+      async (data) => {
+        await dst.write(data);
+      },
+      start,
+      end,
+    );
+  } finally {
+    void src.close();
+    void dst.close();
+  }
+}
+
 export function createDenoIO(): PlatformIO {
   const D = (globalThis as Record<string, unknown>).Deno as typeof Deno;
   return {
@@ -63,5 +91,17 @@ export function createDenoIO(): PlatformIO {
     },
     readPartial: (path, headerSize, footerSize) =>
       denoReadPartial(D, path, headerSize, footerSize),
+    appendFile: async (path, data) => {
+      const file = await D.open(path, { append: true, create: true });
+      try {
+        await file.write(data);
+      } finally {
+        void file.close();
+      }
+    },
+    copyRangeToFile: (source, start, end, target) =>
+      denoCopyRange(D, source, start, end, target),
+    rename: (from, to) => D.rename(from, to),
+    unlink: (path) => D.remove(path),
   };
 }

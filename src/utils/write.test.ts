@@ -13,6 +13,10 @@ function ioWithWrite(writeFile: PlatformIO["writeFile"]): PlatformIO {
     writeFile,
     stat: async () => ({ size: 0 }),
     async *readDir() {},
+    appendFile: async () => {},
+    copyRangeToFile: async () => {},
+    rename: async () => {},
+    unlink: async () => {},
   };
 }
 

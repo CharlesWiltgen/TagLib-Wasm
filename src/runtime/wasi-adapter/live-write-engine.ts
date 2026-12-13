@@ -11,18 +11,12 @@
  */
 
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
-import type {
-  EditedFieldValues,
-  MP4AtomEditWire,
-} from "../../types/mp4-atom-edits.ts";
 import type { RawLyrics } from "../../wasm.ts";
 import { MetadataError } from "../../errors/classes.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
 import {
   canonicalField,
-  clearedPropertyFields,
   propertyWriteDrops,
-  type AtomEdit,
   type AtomEditLog,
   type PropertyWriteKind,
 } from "../../taglib/mp4-atom-edits.ts";
@@ -73,10 +67,6 @@ export interface LiveWriteEngine {
   setTagData(data: Partial<BasicTagData>): void;
   setProperties(update: Record<string, string[]>): void;
   setLyrics(lyrics: RawLyrics[]): void;
-  getAtomEdits(): MP4AtomEditWire[];
-  setAtomEdits(edits: readonly MP4AtomEditWire[]): void;
-  getEditedFields(): EditedFieldValues;
-  reset(): void;
 }
 
 /** Atom types from the live freeform list plus pending exact writes. */
@@ -95,21 +85,6 @@ function atomTypes(host: LiveWriteHost, log: AtomEditLog): Map<string, number> {
 const PAIR_RAW_KEY: Readonly<Record<string, string>> = {
   TRACKTOTAL: "TRACKNUMBER",
   DISCTOTAL: "DISCNUMBER",
-};
-
-/**
- * The BasicTagData field a canonical property key names, when it has one.
- * `year`/`track` canonicalize to DATE/TRACKNUMBER, so a property write of those
- * keys is the later operation over an earlier typed setter.
- */
-const BASIC_FIELD_OF_PROPERTY: Readonly<Record<string, keyof BasicTagData>> = {
-  title: "title",
-  artist: "artist",
-  album: "album",
-  comment: "comment",
-  genre: "genre",
-  date: "year",
-  trackNumber: "track",
 };
 
 /**
@@ -156,9 +131,8 @@ export function createLiveWriteEngine(
   state: HandleState,
 ): LiveWriteEngine {
   /**
-   * Plan the exact-atom delta without applying it. Pending edits the write
-   * supersedes are dropped, and the written values are recorded even when
-   * equal to the read (a rebuild replays them).
+   * Plan the exact-atom delta without applying it: pending edits the write
+   * supersedes are dropped, and the effects apply last.
    */
   const recordWrite = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
@@ -193,16 +167,6 @@ export function createLiveWriteEngine(
       folded = foldedPairWrites(state.atomEdits, nextLog, entries);
       state.atomEdits = nextLog;
     }
-    const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
-    for (const [key, values] of Object.entries(entries)) {
-      // `_`-prefixed keys are write-time directives, not fields.
-      if (key.startsWith("_")) continue;
-      const field = canonicalField(key);
-      const empty = cleared.has(field) || values === undefined;
-      state.writtenFields.set(field, empty ? null : [...values]);
-    }
-    for (const [field, values] of folded)
-      state.writtenFields.set(field, values);
     return plan;
   };
 
@@ -263,19 +227,13 @@ export function createLiveWriteEngine(
       camel === "album" ||
       camel === "genre"
     ) {
-      state.writtenBasic[camel] = value;
       host.writeTyped({ [camel]: value });
       return;
     }
     if (wireKey === "COMMENT") {
-      state.writtenBasic.comment = value;
       host.writeComment(value);
       return;
     }
-    // A property write supersedes an earlier typed write of the same basic
-    // field: the reconstruct must replay the later operation.
-    const basic = BASIC_FIELD_OF_PROPERTY[camel];
-    if (basic !== undefined) delete state.writtenBasic[basic];
     mergeProperties(host, entries);
   };
 
@@ -289,7 +247,6 @@ export function createLiveWriteEngine(
       return;
     }
     recordWrite(entries, kind);
-    Object.assign(state.writtenBasic, data);
     host.writeTyped(data);
   };
 
@@ -300,10 +257,6 @@ export function createLiveWriteEngine(
       return;
     }
     recordWrite(update, "propertyMap");
-    for (const key of Object.keys(update)) {
-      const basic = BASIC_FIELD_OF_PROPERTY[canonicalField(key)];
-      if (basic !== undefined) delete state.writtenBasic[basic];
-    }
     mergeProperties(host, update);
   };
 
@@ -327,37 +280,5 @@ export function createLiveWriteEngine(
     setTagData,
     setProperties,
     setLyrics,
-    getAtomEdits(): MP4AtomEditWire[] {
-      return [...state.atomEdits.values()].map((edit): MP4AtomEditWire => [
-        edit.key,
-        edit.type,
-        edit.values.map((value) => new Uint8Array(value)),
-      ]);
-    },
-    setAtomEdits(edits: readonly MP4AtomEditWire[]): void {
-      // The log replaces the pending one and replays LAST at save (ADR-010
-      // decision 4), exactly as the Embind target does. Storing it without
-      // applying is what lets a malformed or unrepresentable log fail the
-      // save before touching the file.
-      const log = new Map<string, AtomEdit>();
-      for (const [key, type, values] of edits) {
-        log.set(key, { key, type, values });
-      }
-      state.atomEdits = log;
-      state.atomEditsPending = true;
-    },
-    getEditedFields(): EditedFieldValues {
-      return Object.fromEntries(
-        [...state.writtenFields].map(([field, values]) => [
-          field,
-          values === null ? null : [...values],
-        ]),
-      );
-    },
-    reset(): void {
-      state.atomEdits = new Map();
-      state.writtenFields.clear();
-      state.writtenBasic = {};
-    },
   };
 }

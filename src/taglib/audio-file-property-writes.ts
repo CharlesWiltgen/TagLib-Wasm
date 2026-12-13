@@ -151,10 +151,9 @@ function preserveIntPairTotal(
  * Clearing contract (taglib-qyw2): an empty value must REMOVE the item. The
  * PropertyMap erase pass computes freeform item names from the property table
  * (upper-cased "ITUNNORM") and misses the restored exact-case atom on disk
- * (taglib-bnhl), so the exact name is queued through the deletion directive
- * (taglib-65nm) — consumed by the WASI shim before apply_propmap, applied
- * immediately by the Embind proxy. The propmap then carries [wireKey]: [],
- * which both backends' merge removes, so nothing re-creates the atom.
+ * (taglib-bnhl), so the exact name is removed immediately, before the map
+ * erase. The propmap then carries [wireKey]: [], which both backends' merge
+ * removes, so nothing re-creates the atom.
  */
 function writeMp4FreeformProperty(
   handle: WasmFileHandle,
@@ -163,8 +162,7 @@ function writeMp4FreeformProperty(
   atomNames: readonly string[],
 ): void {
   if (value === "") {
-    const prior = handle.getMp4ItemRemovals?.() ?? [];
-    handle.setMp4ItemRemovals?.([...new Set([...prior, ...atomNames])]);
+    for (const name of atomNames) handle.removeMP4Item(name);
     handle.setProperties({ [wireKey]: [] });
     return;
   }

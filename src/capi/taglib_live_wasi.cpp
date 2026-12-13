@@ -128,6 +128,35 @@ int tl_live_open_path(const char* path) {
     }
 }
 
+int tl_live_open_window(const uint8_t* head, size_t headLen,
+                        const uint8_t* tail, size_t tailLen, size_t gapSize) {
+    if (head == nullptr || headLen == 0)
+        return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty head window");
+    if (tail == nullptr && tailLen != 0)
+        return failOpen(TL_ERROR_INVALID_INPUT, "live open: bad tail window");
+    try {
+        auto file = taglib_live::LiveFile::openWindow(
+            std::span<const char>(reinterpret_cast<const char*>(head), headLen),
+            std::span<const char>(reinterpret_cast<const char*>(tail), tailLen),
+            gapSize);
+        if (file == nullptr)
+            return failOpen(TL_ERROR_PARSE_FAILED,
+                            "live open: unsupported audio in window");
+        return storeHandle(std::move(file));
+    } catch (const std::exception&) {
+        return failOpen(TL_ERROR_PARSE_FAILED, "live open: window parse threw");
+    }
+}
+
+int tl_live_detach(int handle) {
+    auto* file = liveHandle(handle);
+    if (file == nullptr)
+        return fail(TL_ERROR_INVALID_INPUT, "live detach: bad handle");
+    return file->detachBacking()
+               ? 0
+               : fail(TL_ERROR_IO_READ, "live detach: cannot read the source");
+}
+
 int tl_live_is_valid(int handle) {
     const auto* file = liveHandle(handle);
     return file != nullptr && file->isValid() ? 1 : 0;
@@ -308,19 +337,51 @@ int tl_live_save(int handle, int version, int id3v1Mode, int explicitVersion,
     }
 }
 
-int tl_live_save_as(int handle, const char* path, int version, int id3v1Mode,
-                    int explicitVersion, int explicitId3v1) {
+int tl_live_save_detached(int handle, int version, int id3v1Mode,
+                          int explicitVersion, int explicitId3v1) {
     auto* file = liveHandle(handle);
     if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live saveAs: bad handle");
+        return fail(TL_ERROR_INVALID_INPUT, "live save backing: bad handle");
     try {
-        return file->saveAs(path, saveOptions(version, id3v1Mode,
-                                              explicitVersion, explicitId3v1))
+        return file->saveToBacking(saveOptions(version, id3v1Mode,
+                                               explicitVersion, explicitId3v1))
                    ? 0
-                   : fail(TL_ERROR_IO_WRITE, "live saveAs failed");
+                   : fail(TL_ERROR_IO_WRITE, "live save backing failed");
     } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live saveAs: threw");
+        return fail(TL_ERROR_PARSE_FAILED, "live save backing: threw");
     }
+}
+
+uint8_t* tl_live_get_window(int handle, size_t* headLen, size_t* tailLen,
+                            size_t* gapSize) {
+    const auto* file = liveHandle(handle);
+    if (file == nullptr || headLen == nullptr || tailLen == nullptr ||
+        gapSize == nullptr) {
+        tl_set_error(TL_ERROR_INVALID_INPUT, "live window: bad handle");
+        return nullptr;
+    }
+    if (!file->isWindowed()) {
+        tl_set_error(TL_ERROR_INVALID_INPUT, "live window: handle is not partial");
+        return nullptr;
+    }
+    const std::span<const char> head = file->windowHead();
+    const std::span<const char> tail = file->windowTail();
+    const size_t total = head.size() + tail.size();
+    if (total == 0) {
+        tl_set_error(TL_ERROR_SERIALIZE_FAILED, "live window: empty regions");
+        return nullptr;
+    }
+    auto* out = static_cast<uint8_t*>(std::malloc(total));
+    if (out == nullptr) {
+        tl_set_error(TL_ERROR_MEMORY_ALLOCATION, "live window: allocation failed");
+        return nullptr;
+    }
+    if (!head.empty()) std::memcpy(out, head.data(), head.size());
+    if (!tail.empty()) std::memcpy(out + head.size(), tail.data(), tail.size());
+    *headLen = head.size();
+    *tailLen = tail.size();
+    *gapSize = file->windowGapSize();
+    return out;
 }
 
 uint8_t* tl_live_get_buffer(int handle, size_t* outSize) {

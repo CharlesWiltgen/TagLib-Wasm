@@ -4,7 +4,6 @@
 
 import type { BasicTagData, RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
-import type { MP4AtomEditAccessors } from "./types/mp4-atom-edits.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -108,12 +107,35 @@ export interface EmscriptenModule {
   onRuntimeInitialized?: () => void;
 }
 
+/** The edited regions of a partial handle, for publishing around the gap. */
+export interface WindowBytes {
+  head: Uint8Array;
+  tail: Uint8Array;
+  /** Invariant opaque range length; the gap preserves the same source bytes. */
+  gapSize: number;
+}
+
 // Embind class interfaces
-export interface FileHandle extends MP4AtomEditAccessors {
+export interface FileHandle {
   loadFromBuffer(data: Uint8Array): boolean;
   loadFromPath?(path: string): boolean;
+  /**
+   * Load a partial handle: an editable head, an opaque gap and an editable
+   * tail. The stream keeps the file's real length and address space, so a
+   * save never treats the spliced windows as the file.
+   */
+  loadWindow?(head: Uint8Array, tail: Uint8Array, gapSize: number): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
+  /**
+   * WASI path mode: copy the source's complete bytes into a private stream and
+   * switch the handle to it, so a save-as never touches the source.
+   */
+  detachBacking?(): boolean;
+  /** Save into the private backing without publishing to the origin path. */
+  saveDetached?(options?: SaveOptions): boolean;
+  /** The edited window regions; absent/empty for a full handle. */
+  getWindow?(): WindowBytes;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: Record<string, string[]>): void;
@@ -139,12 +161,6 @@ export interface FileHandle extends MP4AtomEditAccessors {
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
   getTagData(): BasicTagData;
   setTagData(data: Partial<BasicTagData>): void;
-  /**
-   * Whether an extra-state field changed since load or the last save:
-   * undefined for a field the handle does not track. A reconstruct skips an
-   * unchanged field and copies a changed one, even when it is empty.
-   */
-  isFieldDirty?(field: string): boolean | undefined;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
   getPictures(): RawPicture[];
@@ -175,44 +191,8 @@ export interface FileHandle extends MP4AtomEditAccessors {
   setId3v2Frames(id: string, data: Uint8Array[]): void;
   /** Remove all frames with this ID. */
   removeId3v2Frames(id: string): void;
-  /**
-   * WASI only: staged (unsaved) per-ID raw-frame replacements, for
-   * save-reconstruct copying. Absent on Embind (writes apply immediately).
-   */
-  getStagedId3v2Frames?(): Record<string, Uint8Array[]> | undefined;
-  /**
-   * Basic tag fields written through the typed setters since load or the last
-   * save, for save-reconstruct replay. The property record
-   * (`getEditedFields`) canonicalizes `year`/`track` to DATE/TRACKNUMBER and
-   * cannot tell a typed write from a property-map write of the same field;
-   * this record keeps the operation the caller used, so a rebuild does not
-   * truncate a raw `"1975-10-31"` DATE back to a year.
-   */
-  getWrittenBasicFields?(): Partial<BasicTagData>;
-  /**
-   * FLAC ID3 strip requests since load or the last save, for
-   * save-reconstruct replay. Strip intent is an operation, not a projection:
-   * a rebuilt file would otherwise keep the embedded ID3 blocks the caller
-   * stripped from the live handle.
-   */
-  getStripId3Tags?(): { v1: boolean; v2: boolean } | undefined;
-  /**
-   * The MP4 chapter style the caller requested for the pending chapter write.
-   * The read projection is lossy here (`"both"` reads back as the QuickTime
-   * track), so a reconstruct must not infer the write option from it.
-   */
-  getMp4ChapterStyle?(): string | undefined;
   hasId3Tags(): { v1: boolean; v2: boolean };
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
-  /**
-   * Pending foreign-mean MP4 freeform atom removals (taglib-65nm), for
-   * save-reconstruct copying. WASI carries the list in tagData; Embind applies
-   * removals immediately, so its getter is undefined (nothing to copy).
-   */
-  getMp4ItemRemovals?(): string[] | undefined;
-  setMp4ItemRemovals?(removals: string[]): void;
-  getMp4ItemValues?(): Record<string, string> | undefined;
-  setMp4ItemValues?(values: Record<string, string>): void;
   destroy(): void;
 }
 
