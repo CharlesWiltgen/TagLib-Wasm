@@ -1638,8 +1638,12 @@ public:
         TagLib::File* f = fileRef->file();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) return chapters;
+            // Reads use the LIVE tag: hasID3v2Tag() is the on-disk location
+            // (mpegfile.cpp:462-465), and read() ends with ID3v2Tag(true)
+            // (mpegfile.cpp:510-512), so a tagless file still has a tag that
+            // may hold pending writes.
             TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
+            if (!tag) return chapters;
             for (const auto& frame : tag->frameList("CHAP")) {
                 auto* chap = dynamic_cast<TagLib::ID3v2::ChapterFrame*>(frame);
                 if (!chap) continue;
@@ -1681,8 +1685,7 @@ public:
         int length = chapters["length"].as<int>();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) mpegFile->ID3v2Tag(true);
-            TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
+            TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
             tag->removeFrames("CHAP");
             for (int i = 0; i < length; i++) {
                 val c = chapters[i];
@@ -1738,9 +1741,11 @@ public:
         val result = val::array();
         if (!fileRef || !fileRef->file()) return result;
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg || !mpeg->hasID3v2Tag()) return result;
+        if (!mpeg) return result;
+        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag();
+        if (!tag) return result;
 
-        for (const auto& frame : mpeg->ID3v2Tag()->frameList("SYLT")) {
+        for (const auto& frame : tag->frameList("SYLT")) {
             auto* sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame*>(frame);
             if (!sylt) continue;
             val obj = val::object();
@@ -1819,9 +1824,11 @@ public:
     val getEventTimingCodes() const {
         if (!fileRef || !fileRef->file()) return val::undefined();
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg || !mpeg->hasID3v2Tag()) return val::undefined();
+        if (!mpeg) return val::undefined();
+        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag();
+        if (!tag) return val::undefined();
 
-        for (const auto& frame : mpeg->ID3v2Tag()->frameList("ETCO")) {
+        for (const auto& frame : tag->frameList("ETCO")) {
             auto* etco = dynamic_cast<TagLib::ID3v2::EventTimingCodesFrame*>(frame);
             if (!etco) continue;
             val obj = val::object();
@@ -1845,7 +1852,11 @@ public:
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return;
         if (codes.isUndefined() || codes.isNull()) {
-            if (mpeg->hasID3v2Tag()) mpeg->ID3v2Tag()->removeFrames("ETCO");
+            // A pending ETCO write left the frame on the live tag; the
+            // on-disk location hasID3v2Tag() reports is still absent.
+            if (TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag()) {
+                tag->removeFrames("ETCO");
+            }
             return;
         }
         TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
@@ -1966,8 +1977,7 @@ public:
 
         // Handle MP3 files (ID3v2 POPM frames)
         if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (mpegFile->hasID3v2Tag()) {
-                TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag();
+            if (TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag()) {
                 const TagLib::ID3v2::FrameList& frameList = id3v2Tag->frameList("POPM");
 
                 for (const auto& frame : frameList) {
@@ -2112,11 +2122,7 @@ public:
 
         // Handle MP3 files (ID3v2 POPM frames)
         if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) {
-                mpegFile->ID3v2Tag(true); // Create ID3v2 tag if it doesn't exist
-            }
-
-            TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag();
+            TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag(true);
 
             // Remove all existing POPM frames
             id3v2Tag->removeFrames("POPM");
@@ -2229,10 +2235,14 @@ public:
         val frames = val::array();
         if (!fileRef || !fileRef->file()) return frames;
         auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpegFile || !mpegFile->hasID3v2Tag()) return frames;
+        if (!mpegFile) return frames;
         if (!idFilter.empty() && idFilter.size() != 4) return frames;
+        // Live tag, not hasID3v2Tag(): a tagless file's pending raw writes
+        // live on the in-memory tag (mpegfile.cpp:510-512).
+        TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
+        if (!tag) return frames;
 
-        for (const auto& frame : mpegFile->ID3v2Tag()->frameList()) {
+        for (const auto& frame : tag->frameList()) {
             TagLib::ByteVector id = frame->frameID();
             if (!idFilter.empty() &&
                 (id.size() != 4 ||
@@ -2266,8 +2276,8 @@ public:
         int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
 
         if (length == 0) {
-            if (mpegFile->hasID3v2Tag()) {
-                mpegFile->ID3v2Tag()->removeFrames(idBv);
+            if (TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag()) {
+                tag->removeFrames(idBv);
             }
             rawMappedFrameIds.erase(id);
             return;

@@ -42,6 +42,8 @@ function embindMapping(
   encrypted: boolean,
 ): AudioProperties | null {
   const pw = {
+    // The adapter owns the wrapper it asked for and deletes it when done.
+    delete: () => {},
     containerFormat: () => containerFormat,
     codec: () => "MP3",
     codecId: () => "",

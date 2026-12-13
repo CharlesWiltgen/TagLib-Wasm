@@ -66,6 +66,8 @@ function isValidBitrateMode(value: string): value is BitrateMode {
 
 /** @internal Embind-generated TagWrapper — methods on C++ prototype. */
 interface EmbindTagWrapper {
+  /** Embind class instances own a native copy; release it when done. */
+  delete(): void;
   title(): string;
   artist(): string;
   album(): string;
@@ -84,6 +86,8 @@ interface EmbindTagWrapper {
 
 /** @internal Embind-generated AudioPropertiesWrapper — methods on C++ prototype. */
 interface EmbindAudioPropertiesWrapper {
+  /** Embind class instances own a native copy; release it when done. */
+  delete(): void;
   lengthInSeconds(): number;
   lengthInMilliseconds(): number;
   bitrate(): number;
@@ -105,6 +109,10 @@ interface EmbindAudioPropertiesWrapper {
 
 /** @internal The raw Embind FileHandle before adaptation. */
 export interface EmbindFileHandle {
+  /** The raw pointer owns a C++ FileHandle; delete() frees it. */
+  delete(): void;
+  /** Releases the parsed file and stream (the object stays until delete). */
+  destroy(): void;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
   getTag(): EmbindTagWrapper;
@@ -392,10 +400,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     ) {
       writtenBasic[camel] = value;
       const tw = raw.getTag();
-      if (camel === "title") tw.setTitle(value);
-      else if (camel === "artist") tw.setArtist(value);
-      else if (camel === "album") tw.setAlbum(value);
-      else tw.setGenre(value);
+      try {
+        if (camel === "title") tw.setTitle(value);
+        else if (camel === "artist") tw.setArtist(value);
+        else if (camel === "album") tw.setAlbum(value);
+        else tw.setGenre(value);
+      } finally {
+        tw.delete();
+      }
       return;
     }
     if (wireKey === "COMMENT") {
@@ -512,6 +524,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     },
     getTagData(): BasicTagData {
       const tw = raw.getTag();
+      let year: number;
+      let track: number;
+      try {
+        year = tw.year();
+        track = tw.track();
+      } finally {
+        tw.delete();
+      }
       // Every scalar field is the property map's first value, as WASI reads
       // it: the scalar view must not depend on which backend is in use
       // (taglib-6ubi.14). Tag accessors join multi-values ("T1 / T2") and
@@ -522,8 +542,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       ).getProperties();
       return {
         ...basicTagStrings((field) => properties[BASIC_WIRE_KEYS[field]]),
-        year: tw.year(),
-        track: tw.track(),
+        year,
+        track,
       };
     },
     setTagData(data: Partial<BasicTagData>) {
@@ -542,20 +562,24 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       Object.assign(writtenBasic, data);
 
       const tw = raw.getTag();
-      if (data.title !== undefined) tw.setTitle(data.title);
-      if (data.artist !== undefined) tw.setArtist(data.artist);
-      if (data.album !== undefined) tw.setAlbum(data.album);
-      // Written in C++ in WASI's order (PropertyMap, mirror, guard): called
-      // directly, ID3v2::Tag::setComment deletes every COMM frame on "" and
-      // overwrites a described one such as iTunNORM when no bare frame exists.
-      if (data.comment !== undefined) {
-        (raw as unknown as { writeComment(v: string): void }).writeComment(
-          data.comment,
-        );
+      try {
+        if (data.title !== undefined) tw.setTitle(data.title);
+        if (data.artist !== undefined) tw.setArtist(data.artist);
+        if (data.album !== undefined) tw.setAlbum(data.album);
+        // Written in C++ in WASI's order (PropertyMap, mirror, guard): called
+        // directly, ID3v2::Tag::setComment deletes every COMM frame on "" and
+        // overwrites a described one such as iTunNORM when no bare frame exists.
+        if (data.comment !== undefined) {
+          (raw as unknown as { writeComment(v: string): void }).writeComment(
+            data.comment,
+          );
+        }
+        if (data.genre !== undefined) tw.setGenre(data.genre);
+        if (data.year !== undefined) tw.setYear(data.year);
+        if (data.track !== undefined) tw.setTrack(data.track);
+      } finally {
+        tw.delete();
       }
-      if (data.genre !== undefined) tw.setGenre(data.genre);
-      if (data.year !== undefined) tw.setYear(data.year);
-      if (data.track !== undefined) tw.setTrack(data.track);
     },
     getBextData(): Uint8Array | undefined {
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();
@@ -683,7 +707,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
-      (raw as unknown as { destroy(): void }).destroy();
+      raw.destroy();
+      // destroy() releases the parsed file; delete() frees the raw FileHandle
+      // itself (createFileHandle returns an ownership-transferring raw
+      // pointer, so Embind installs no finalizer for it).
+      raw.delete();
     },
     get destroyed(): boolean {
       return destroyed;
@@ -738,46 +766,53 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     getAudioProperties(): AudioProperties | null {
       const pw = raw.getAudioProperties();
       if (!pw) return null;
-      const containerFormat = (pw.containerFormat() ||
-        "unknown") as ContainerFormat;
-      const codec = (pw.codec() || "unknown") as AudioCodec;
-      const codecId = pw.codecId();
-      const mpegVersion = pw.mpegVersion();
-      const formatVersion = pw.formatVersion();
-      const bitrateMode = pw.bitrateMode();
-      const mpeg = pw.mpeg();
-      // isEncrypted: true is reported only for formats whose properties carry
-      // the flag, so pass it through whatever the container; MP4/ASF always
-      // report it, defaulting to false. The WASI adapter evaluates the same
-      // way (taglib-rcz).
-      const isEncrypted = pw.isEncrypted();
-      return {
-        duration: pw.lengthInSeconds(),
-        durationMs: pw.lengthInMilliseconds(),
-        bitrate: pw.bitrate(),
-        sampleRate: pw.sampleRate(),
-        channels: pw.channels(),
-        bitsPerSample: pw.bitsPerSample(),
-        codec,
-        ...(codecId ? { codecId } : {}),
-        containerFormat,
-        isLossless: pw.isLossless(),
-        ...(mpegVersion > 0 ? { mpegVersion, mpegLayer: pw.mpegLayer() } : {}),
-        ...(isEncrypted ||
-        containerFormat === "MP4" ||
-        containerFormat === "ASF"
-          ? { isEncrypted }
-          : {}),
-        ...(formatVersion > 0 ? { formatVersion } : {}),
-        ...(isValidBitrateMode(bitrateMode) ? { bitrateMode } : {}),
-        ...(mpeg !== undefined ? { mpeg } : {}),
-        // OpusHead gain exists only in an Ogg Opus stream. Gating on codec
-        // alone fabricated outputGainDb: 0 for MP4 tracks once the MP4 codec
-        // enum was mapped (the WASI side never emitted it there) — taglib-kswf.
-        ...(containerFormat === "OGG" && codec === "Opus"
-          ? { outputGainDb: pw.outputGainDb() }
-          : {}),
-      };
+      try {
+        const containerFormat = (pw.containerFormat() ||
+          "unknown") as ContainerFormat;
+        const codec = (pw.codec() || "unknown") as AudioCodec;
+        const codecId = pw.codecId();
+        const mpegVersion = pw.mpegVersion();
+        const formatVersion = pw.formatVersion();
+        const bitrateMode = pw.bitrateMode();
+        const mpeg = pw.mpeg();
+        // isEncrypted: true is reported only for formats whose properties
+        // carry the flag, so pass it through whatever the container; MP4/ASF
+        // always report it, defaulting to false. The WASI adapter evaluates the
+        // same way (taglib-rcz).
+        const isEncrypted = pw.isEncrypted();
+        return {
+          duration: pw.lengthInSeconds(),
+          durationMs: pw.lengthInMilliseconds(),
+          bitrate: pw.bitrate(),
+          sampleRate: pw.sampleRate(),
+          channels: pw.channels(),
+          bitsPerSample: pw.bitsPerSample(),
+          codec,
+          ...(codecId ? { codecId } : {}),
+          containerFormat,
+          isLossless: pw.isLossless(),
+          ...(mpegVersion > 0
+            ? { mpegVersion, mpegLayer: pw.mpegLayer() }
+            : {}),
+          ...(isEncrypted ||
+          containerFormat === "MP4" ||
+          containerFormat === "ASF"
+            ? { isEncrypted }
+            : {}),
+          ...(formatVersion > 0 ? { formatVersion } : {}),
+          ...(isValidBitrateMode(bitrateMode) ? { bitrateMode } : {}),
+          ...(mpeg !== undefined ? { mpeg } : {}),
+          // OpusHead gain exists only in an Ogg Opus stream. Gating on codec
+          // alone fabricated outputGainDb: 0 for MP4 tracks once the MP4 codec
+          // enum was mapped (the WASI side never emitted it there) —
+          // taglib-kswf.
+          ...(containerFormat === "OGG" && codec === "Opus"
+            ? { outputGainDb: pw.outputGainDb() }
+            : {}),
+        };
+      } finally {
+        pw.delete();
+      }
     },
   };
 

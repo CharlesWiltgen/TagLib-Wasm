@@ -101,6 +101,46 @@ for (const backend of BACKENDS) {
     }
   });
 
+  // MPEG::File::read() ends with ID3v2Tag(true) (mpegfile.cpp:510-512): a
+  // tagless MP3 still has a live, empty ID3v2 tag. hasID3v2Tag() reports only
+  // the on-disk location (mpegfile.cpp:462-465), so gating the raw readers and
+  // removals on it made a pending write invisible and unremovable, and the
+  // "deleted" frame was then written by save().
+  it(`[${backend}] a raw frame on a tagless MP3 reads back and removes before save`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(
+      new Uint8Array(
+        await readFile("tests/test-files/mp3/bitrate-mode/no-xing.mp3"),
+      ),
+    );
+    const body = new Uint8Array([0x10, 0x20, 0x30]);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("NCON", [body]);
+      const pending = file.getId3v2Frames("NCON");
+      expect(pending.length).toStrictEqual(1);
+      expect([...pending[0].data]).toStrictEqual([...body]);
+
+      file.removeId3v2Frames("NCON");
+      expect(file.getId3v2Frames("NCON")).toStrictEqual([]);
+
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    // The saved bytes are the contract: no NCON frame may survive the removal.
+    expect(
+      new TextDecoder("latin1").decode(out).includes("NCON"),
+    ).toStrictEqual(false);
+    const reopened = await taglib.open(out);
+    try {
+      expect(reopened.getId3v2Frames("NCON")).toStrictEqual([]);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
   it(`[${backend}] removing one ID preserves another ID's frame bytes`, async () => {
     const { taglib, file } = await openMp3(backend);
     let out: Uint8Array;

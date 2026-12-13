@@ -68,9 +68,14 @@ tl_error_code read_id3v2_frames_to_msgpack(
     }
     const bool has_filter = filter_len > 0;
 
+    // The live tag, not hasID3v2Tag(): that tests the on-disk location
+    // (mpegfile.cpp:462-465), while read() ends with ID3v2Tag(true)
+    // (mpegfile.cpp:510-512). On a tagless file the live tag is where a
+    // pending raw write lives, and where a pending removal must apply.
     std::vector<TagLib::ID3v2::Frame*> matched;
-    if (mpeg->hasID3v2Tag() && (!has_filter || filter_len == 4)) {
-        for (const auto& frame : mpeg->ID3v2Tag()->frameList()) {
+    TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag();
+    if (tag && (!has_filter || filter_len == 4)) {
+        for (const auto& frame : tag->frameList()) {
             if (frame_matches_filter(frame, id_filter, has_filter, filter_len))
                 matched.push_back(frame);
         }
@@ -118,7 +123,11 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
         ID3V1_MAPPED_FRAME_IDS.contains(std::string_view(id, 4));
     if (bodies.empty()) {
         if (mapped && out_removed != nullptr) out_removed->emplace(id, 4);
-        if (mpeg->hasID3v2Tag()) mpeg->ID3v2Tag()->removeFrames(idBv);
+        // Same live-tag rule as the reader above: a removal must reach a frame
+        // that only exists on the in-memory tag.
+        if (TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag()) {
+            tag->removeFrames(idBv);
+        }
         return;
     }
     if (mapped && out_written != nullptr) out_written->emplace(id, 4);
