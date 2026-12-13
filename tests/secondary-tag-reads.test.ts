@@ -19,6 +19,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { patchFlacComments } from "./test-utils.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 
@@ -332,23 +333,70 @@ describe("the tag union's scalar surface", () => {
           `${backend}: comment owned by APEv2`,
         ).toStrictEqual("Ape Comment");
         // properties() is the owning tag's own map (TagLib semantics); the
-        // projection above is a separate read and never feeds it. MPEG still
-        // surfaces ID3v1-only values through its own merge (taglib-nft5), but
-        // a secondary tag's value is not merged: the map holds ID3v1's artist,
-        // while the projection correctly prefers APEv2's.
+        // projection above is a separate read and never feeds it. Neither the
+        // APEv2 nor the ID3v1 artist is merged into MPEG's map.
         expect(
           file.properties().title,
           `${backend}: ID3v2's own multi-value list`,
         ).toStrictEqual(["T1", "T2"]);
         expect(
           file.properties().artist,
-          `${backend}: the APEv2 artist is not merged into the map`,
-        ).toStrictEqual(["V1 Artist"]);
+          `${backend}: no secondary tag's artist is merged into the map`,
+        ).toBeUndefined();
       } finally {
         file.dispose();
       }
     }
     expect(observed[1], "the backends must agree").toStrictEqual(observed[0]);
+  });
+
+  // Defect: an unrelated edit flattened a FLAC's embedded ID3v2 title into the
+  // Xiph block (TagLib's no-Xiph duplicate pass copies every union scalar).
+  // With the Xiph block present there is no duplicate pass, and the delta never
+  // carries the projection's value into a write.
+  it("keeps an embedded ID3v2 title out of Xiph and reads it per-tag", async () => {
+    const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+    const seed = cat(
+      id3v2Tag([id3v2TextFrame("TIT2", "Id3 Title")]),
+      patchFlacComments(flac, [], ["TITLE"]),
+    );
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        expect(
+          file.properties().title,
+          `${backend}: the owning Xiph block has no title`,
+        ).toBeUndefined();
+        expect(
+          file.tag().title,
+          `${backend}: tag() projects the embedded ID3v2 title`,
+        ).toStrictEqual("Id3 Title");
+        file.setProperty("album", "New Album");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        asciiIndex(saved, "TITLE="),
+        `${backend}: the embedded ID3 title is not flattened into Xiph`,
+      ).toStrictEqual(-1);
+      expect(
+        asciiIndex(saved, "Id3 Title"),
+        `${backend}: the embedded ID3 title survives`,
+      ).toBeGreaterThan(-1);
+      const reopened = await taglib.open(saved);
+      try {
+        expect(
+          reopened.tag().title,
+          `${backend}: the title after the unrelated edit`,
+        ).toStrictEqual("Id3 Title");
+      } finally {
+        reopened.dispose();
+      }
+    }
   });
 
   it("reads an INFO-only title through the projection and keeps it through a read-back save", async () => {
@@ -526,8 +574,8 @@ describe("the tag union's scalar surface", () => {
       try {
         expect(
           reopened.properties().artist,
-          `${backend}: the map keeps ID3v1's value, never APEv2's`,
-        ).toStrictEqual(["V1 Artist"]);
+          `${backend}: the map never merges the secondary-tag artist`,
+        ).toBeUndefined();
         expect(
           reopened.tag().artist,
           `${backend}: tag() still reads the APEv2 artist`,

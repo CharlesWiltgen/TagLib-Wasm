@@ -51,7 +51,6 @@ export function createWriteRecord(): WriteRecord {
     pairIntent: createPairIntentState(),
     mp4Baseline: createMp4Baseline(),
     atomEdits: new Map(),
-    mp4ItemNames: new Set(),
     stagedId3v2Frames: new Map(),
     stagedId3Strip: undefined,
     mp4ItemValues: undefined,
@@ -67,7 +66,6 @@ export function clearWriteRecord(record: WriteRecord): void {
   record.pairIntent = createPairIntentState();
   record.mp4Baseline.clear();
   record.atomEdits = new Map();
-  record.mp4ItemNames.clear();
   record.stagedId3v2Frames.clear();
   record.stagedId3Strip = undefined;
   record.mp4ItemValues = undefined;

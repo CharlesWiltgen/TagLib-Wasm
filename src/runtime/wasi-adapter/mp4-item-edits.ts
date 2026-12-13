@@ -34,7 +34,6 @@ import * as props from "./property-surface.ts";
 import {
   effectiveFreeform,
   encodeText,
-  pruneItemNames,
   syncRatingsFromAtom,
   type AtomEditState,
 } from "./mp4-effective-state.ts";
@@ -112,7 +111,6 @@ export function setMP4Item(
   }
   const values = value === "" ? [] : [encodeText(value)];
   state.atomEdits = withAtomEdit(state.atomEdits, { key, type: 1, values });
-  pruneItemNames(state);
   if (key === RATING_ATOM) {
     syncRatingsFromAtom(
       state,
@@ -154,7 +152,6 @@ export function removeMP4Item(state: AtomEditState, key: string): void {
   });
   releaseOwnedFields(state, key);
   if (key === RATING_ATOM) syncRatingsFromAtom(state, []);
-  pruneItemNames(state);
 }
 
 /** `rtng` is the advisory byte: a property write through the same hook. */
@@ -193,7 +190,6 @@ export function setFreeformItems(
   for (const atom of before.keys()) {
     if (!after.has(atom)) releaseOwnedFields(state, atom);
   }
-  pruneItemNames(state);
 }
 
 export function getMp4AtomEdits(state: AtomEditState): MP4AtomEditWire[] {

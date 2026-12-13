@@ -1092,10 +1092,7 @@ public:
         
         if (fileRef && fileRef->file()) {
             // properties() is the owning tag's own map (TagLib semantics).
-            // See merge_id3v1_only_properties(): TagUnion reports ID3v2 alone,
-            // so an ID3v1-only value would otherwise be invisible (taglib-nft5).
             TagLib::PropertyMap properties = fileRef->file()->properties();
-            taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
             taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
             // MP4 content advisory: the rtng item is invisible to the
             // property map; surface it under ITUNESADVISORY (taglib-an30).
@@ -1333,7 +1330,6 @@ public:
         if (!fileRef || !fileRef->file()) return "";
         
         TagLib::PropertyMap properties = fileRef->file()->properties();
-        taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
         taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
         taglib_wasm::merge_mp4_rtng_advisory(fileRef->file(), properties);
         TagLib::String tagKey(key, TagLib::String::UTF8);

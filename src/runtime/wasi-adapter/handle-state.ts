@@ -21,6 +21,7 @@ import {
   type DiinIntent,
 } from "../../utils/diin-intent.ts";
 import { type AliasRecord, collectAliasSpellings } from "./alias-spellings.ts";
+import { mp4FreeformAtomNames } from "../../constants/properties.ts";
 import { isMP4 } from "./audio-properties.ts";
 import {
   CHANNEL_KEYS,
@@ -161,9 +162,10 @@ export function isValid(state: HandleState): boolean {
  * Written property fields are the only property keys that cross; a field is
  * carried under its TagLib wire key and a cleared field as an empty list.
  * Only dirty structured channels ride along, and the exact-atom directives
- * (`_mp4ItemNames`, `_mp4ItemRemovals`, `_mp4ItemValues`) are explicit write
- * state. The read snapshot itself is never sent, so a save cannot rewrite an
- * atom the caller did not touch.
+ * (`_mp4ItemRemovals`, `_mp4ItemValues`) are explicit write state. The exact
+ * casing of freeform atoms is derived from the written fields at save. The
+ * read snapshot itself is never sent, so a save cannot rewrite an atom the
+ * caller did not touch.
  */
 function mp4WrittenState(state: HandleState): Record<string, unknown> {
   const outgoing: Record<string, unknown> = {};
@@ -173,9 +175,15 @@ function mp4WrittenState(state: HandleState): Record<string, unknown> {
   for (const keys of channelKeys(state)) {
     for (const key of keys) outgoing[key] = state.tagData?.[key];
   }
-  for (const key of ["_mp4ItemNames", "_mp4ItemRemovals"]) {
-    if (state.tagData?.[key] !== undefined) outgoing[key] = state.tagData[key];
+  if (state.tagData?._mp4ItemRemovals !== undefined) {
+    outgoing._mp4ItemRemovals = state.tagData._mp4ItemRemovals;
   }
+  // Exact names are derived from the written fields at save: the directive is
+  // the casing of atoms this save creates, never a stored mirror of dead ones.
+  const names = mp4FreeformAtomNames(
+    [...state.writtenFields.keys()].map(toTagLibKey),
+  );
+  if (names.length > 0) outgoing._mp4ItemNames = [...new Set(names)];
   return outgoing;
 }
 

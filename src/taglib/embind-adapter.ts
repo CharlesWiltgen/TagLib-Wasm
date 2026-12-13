@@ -438,10 +438,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
         ...(entries[MP4_ITEM_NAMES_KEY] ?? []),
         ...(plan.effects.names ?? []),
       ]);
-      if (names.size > 0) {
-        fields[MP4_ITEM_NAMES_KEY] = [...names];
-        for (const name of names) record.mp4ItemNames.add(name);
-      }
+      if (names.size > 0) fields[MP4_ITEM_NAMES_KEY] = [...names];
       raw.applyMP4PropertyFields(fields);
       for (const edit of plan.effects.edits.values()) {
         assertAtomEdit(

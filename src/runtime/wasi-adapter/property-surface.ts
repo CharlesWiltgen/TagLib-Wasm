@@ -176,13 +176,6 @@ export function setProperties(
   const next = { ...tagData } as Record<string, unknown>;
   for (const [key, values] of Object.entries(props)) {
     const camelKey = fromTagLibKey(key);
-    if (camelKey === "_mp4ItemNames") {
-      // Accumulate: a setMP4Item earlier in this handle's life may already
-      // have registered a name that this call does not mention.
-      const existing = (next._mp4ItemNames as string[] | undefined) ?? [];
-      next._mp4ItemNames = [...new Set([...existing, ...values])];
-      continue;
-    }
     const mirror = mirrorForRawKey(camelKey);
     if (mirror !== undefined) {
       // Raw string verbatim, mirror re-derived; an empty list clears both.

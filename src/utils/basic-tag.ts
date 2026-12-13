@@ -1,12 +1,13 @@
 /**
- * The scalar projection behind `tag()`: each basic field is the FIRST value of
- * its property map entry, on every backend.
+ * The five scalar fields `tag()` projects, their TagLib wire keys, and the
+ * first-value helper both backends share.
  *
- * Emscripten used TagLib's Tag accessors for title/artist/album/genre, whose
- * multi-value join ("T1 / T2") made the same file read differently from WASI's
- * first-value snapshot and turned a write-back into a collapse on one side
- * only (taglib-6ubi.14). One projection over the property map removes the
- * seam: both backends already expose the same map, ID3v1-only values included.
+ * `tag()` reads the per-tag union projection (the first tag in union priority
+ * whose map holds a non-empty value), not the owning tag's property map; the
+ * projection lives in the native read boundary and `property-surface.ts` /
+ * Embind's `getBasicSurface`. Writes from the scalar setters are captured as
+ * delta entries under these wire keys and applied like any other explicit
+ * write, so a secondary-tag value is never rewritten from a read.
  */
 import { toTagLibKey } from "../constants/properties.ts";
 import { firstValueString } from "./mirror-fields.ts";

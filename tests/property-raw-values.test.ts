@@ -1114,16 +1114,12 @@ describe("an empty value survives a save and is visible on both backends (taglib
   });
 });
 
-describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", () => {
-  // properties() used to report ID3v2's map alone (TagUnion::properties(),
-  // tagunion.cpp:108-114), so a value living only in ID3v1 was INVISIBLE. Every
-  // problem in this area came from that: the declarative save could not carry
-  // what it could not see, so it erased it; preserving it in C++ instead then
-  // made a deliberate clear inexpressible, because clearTags() builds its map
-  // from properties() and so could never name the field it needed to remove.
-  //
-  // Surfacing the value on READ settles both: a round-trip carries it, and a
-  // clear can finally address it.
+describe("ID3v1-only values read through tag() and clear through intent (taglib-nft5)", () => {
+  // properties() is the owning tag's own map (TagUnion::properties(),
+  // tagunion.cpp:108-114): a value living only in ID3v1 is absent from it and
+  // visible through the per-tag tag() projection. The write path is a delta, so
+  // an unrelated edit never carries (or erases) that value, and clearTags()
+  // names the seven basic fields explicitly.
 
   /** An MP3 whose ID3v2 lacks `frameId` while ID3v1 carries `value`. */
   async function id3v1Only(
@@ -1152,27 +1148,34 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
   }
 
   for (const backend of BACKENDS) {
-    it(`reports an ID3v1-only value from properties() [${backend}]`, async () => {
+    it(`reads an ID3v1-only value through tag(), not properties() [${backend}]`, async () => {
       const path = await id3v1Only("title", "GhostTitle");
       try {
-        expect(
-          await readProperty(backend, path, "title"),
-          `${backend} cannot see a value held only in ID3v1`,
-        ).toStrictEqual(["GhostTitle"]);
+        const file = await taglibs[backend].open(path);
+        try {
+          expect(
+            file.properties().title,
+            `${backend}: properties() is the owning tag's map`,
+          ).toBeUndefined();
+          expect(
+            file.tag().title,
+            `${backend}: the union scalar projection reads ID3v1`,
+          ).toStrictEqual("GhostTitle");
+        } finally {
+          file.dispose();
+        }
       } finally {
         await rm(path).catch(() => {});
       }
     });
 
     it(`clearTags() removes an ID3v1-only value [${backend}]`, async () => {
-      // The regression this redesign exists to kill: the value came back as a
-      // ghost in ID3v2 after a clear, because the clear could not name it.
       const path = await id3v1Only("title", "GhostTitle");
       try {
         await writeFile(path, await clearTags(path));
         expect(
           await readProperty(backend, path, "title"),
-          `${backend}: a cleared ID3v1 value came back`,
+          `${backend}: the primary map is empty`,
         ).toStrictEqual(undefined);
         const file = await taglibs[backend].open(path);
         try {
@@ -1189,7 +1192,7 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
     });
 
     it(`carries an ID3v1-only track through an unrelated edit [${backend}]`, async () => {
-      // And the original defect: an ordinary save must not lose it.
+      // The original defect: an unrelated save must not lose it.
       const path = await id3v1Only("track", "5");
       try {
         const file = await taglibs[backend].open(path);
@@ -1200,10 +1203,20 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
         } finally {
           file.dispose();
         }
+        const saved = new Uint8Array(await readFile(path));
         expect(
-          await readProperty(backend, path, "trackNumber"),
+          saved[saved.length - 2],
           `${backend} lost an ID3v1-only track across an unrelated edit`,
-        ).toStrictEqual(["5"]);
+        ).toStrictEqual(5);
+        const reopened = await taglibs[backend].open(path);
+        try {
+          expect(
+            reopened.tag().track,
+            `${backend}: the union scalar projection`,
+          ).toStrictEqual(5);
+        } finally {
+          reopened.dispose();
+        }
       } finally {
         await rm(path).catch(() => {});
       }
@@ -1214,10 +1227,8 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
 describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
   // CommentsFrame keys a DESCRIBED frame as "COMMENT:<DESC>", so a file whose
   // only comment carries a description (the usual iTunes shape) has no bare
-  // COMMENT key, and merge_id3v1_only_properties fills it from ID3v1. The map
-  // MUST carry that value — ID3v1's own comment is written from the same map and
-  // withholding it CLEARS ID3v1, which is why suppressing the merge was tried
-  // and reverted — so the spurious frame is withdrawn after the write instead.
+  // COMMENT key. TagLib's ID3v1<->ID3v2 duplicate pass would create one from
+  // ID3v1's value, so the spurious frame is withdrawn after the write.
   function commFrame(description: string, text: string): Uint8Array {
     return Uint8Array.from([
       0x03,
@@ -2399,8 +2410,8 @@ describe("comment writes leave described COMM frames alone", () => {
       try {
         expect(
           file.properties().artist,
-          `${backend}: the map is ID3v2's plus the ID3v1-only fill`,
-        ).toStrictEqual(["Carol"]);
+          `${backend}: the map is the owning ID3v2 tag's map`,
+        ).toBeUndefined();
         expect(
           file.tag().artist,
           `${backend}: the projection prefers APEv2 over ID3v1`,

@@ -39,7 +39,15 @@ export interface AudioFile {
   /** Get audio properties (duration, bitrate, sample rate, etc.). */
   audioProperties(): AudioProperties | undefined;
 
-  /** Get all metadata properties as a key-value map. */
+  /**
+   * Get all metadata properties as a key-value map.
+   *
+   * This is the OWNING tag's map (TagLib's tag union: the first non-empty
+   * tag's map), not a union projection. A value that lives only in a secondary
+   * tag (MPEG APEv2, a FLAC's embedded ID3, RIFF INFO) is absent here but
+   * reads through {@link tag}, the per-tag scalar projection. Writes are
+   * deltas of the caller's changes, so an unrelated edit does not erase it.
+   */
   properties(): PropertyMap;
 
   /**

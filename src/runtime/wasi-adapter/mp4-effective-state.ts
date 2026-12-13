@@ -24,12 +24,7 @@ import {
 /** What the rating/freeform helpers need from the handle state. */
 export interface AtomEditState extends Pick<
   WriteRecord,
-  | "atomEdits"
-  | "writtenFields"
-  | "pairIntent"
-  | "mp4Baseline"
-  | "mp4ItemNames"
-  | "structured"
+  "atomEdits" | "writtenFields" | "pairIntent" | "mp4Baseline" | "structured"
 > {
   tagData: Record<string, unknown> | null;
   fileData: Uint8Array | null;
@@ -180,32 +175,6 @@ export function setRatings(
       : entry,
   );
   state.tagData = stageRatings(state.tagData, rounded);
-}
-
-/**
- * Drop `_mp4ItemNames` entries for atoms that are no longer live (G1): the C++
- * name restore must only honour a name while its atom exists, or a later
- * canonical write keeps the old spelling. Called after every item/list/property
- * write.
- */
-export function pruneItemNames(state: AtomEditState): void {
-  const names = state.tagData?._mp4ItemNames;
-  if (!Array.isArray(names)) {
-    state.mp4ItemNames.clear();
-    return;
-  }
-  const live = new Set(
-    effectiveFreeform(state).map((item) => `----:${item.mean}:${item.name}`),
-  );
-  const kept = (names as string[]).filter((name) => live.has(name));
-  const tagData = { ...state.tagData };
-  if (kept.length > 0) tagData._mp4ItemNames = kept;
-  else delete tagData._mp4ItemNames;
-  state.tagData = tagData;
-  // Mirror into the pending-write record: a save-as reconstruct replays the
-  // exact names, and it must never read them back from the handle.
-  state.mp4ItemNames.clear();
-  for (const name of kept) state.mp4ItemNames.add(name);
 }
 
 /** Deep-copy the raw list for an accessor (bytes included). */

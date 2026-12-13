@@ -71,8 +71,6 @@ export interface WriteRecord {
   pairIntent: PairIntentState;
   mp4Baseline: Mp4Baseline;
   atomEdits: AtomEditLog;
-  /** Exact freeform atom names the live writes applied (write directive). */
-  mp4ItemNames: Set<string>;
   /** Per-ID raw ID3v2 replacements (an empty list removes every frame). */
   stagedId3v2Frames: Map<string, readonly Uint8Array[]>;
   stagedId3Strip: { v1: boolean; v2: boolean } | undefined;

@@ -209,6 +209,12 @@ file.tag().setTitle("New Title").setArtist("New Artist");
 file.save();
 ```
 
+`file.properties()` is the owning tag's property map (TagLib's tag union; no
+secondary-tag merge). `file.tag()` projects each scalar field across the tags,
+so a value that lives only in a secondary tag (MPEG APEv2, a FLAC's embedded
+ID3, RIFF INFO) reads through `tag()` but not `properties()`. Writes are deltas
+of what you changed, so an unrelated edit never erases it.
+
 ### Batch Folder Operations
 
 Process entire music collections efficiently:

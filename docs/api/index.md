@@ -1419,6 +1419,21 @@ type PropertyMap =
   { [K in PropertyKey]?: string[] } & { [key: string]: string[] | undefined };
 ```
 
+`properties()` reports the **owning tag's** map, following TagLib's tag union:
+the first non-empty tag's property map (ID3v2 on MP3, the Vorbis comment on
+FLAC, ID3v2 or the RIFF INFO block on WAV). It does not merge the union's other
+tags. `tag()` is a separate, read-only per-tag projection: for each scalar
+field it takes the first tag in union priority that holds a non-empty value,
+and that entry's first value.
+
+A value that exists only in a secondary tag — MPEG's APEv2, a FLAC's embedded
+ID3v2/ID3v1, RIFF INFO when ID3v2 is the owning tag, ID3v1 under an ID3v2 —
+therefore reads through `tag()` but is absent from `properties()`. It is not a
+write-back hazard: writes are deltas of what the caller changed, so an
+unrelated edit never rewrites or erases it. To clear such a value, use
+`clearTags()` or a `tag()` setter (the union-wide scalar setters); a property
+clear reaches every tag that owns the key in the delta.
+
 ##### Track and disc numbers
 
 `TRACKNUMBER`/`DISCNUMBER` and their `TRACKTOTAL`/`DISCTOTAL` totals (with the

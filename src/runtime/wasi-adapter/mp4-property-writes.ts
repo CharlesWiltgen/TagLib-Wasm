@@ -29,7 +29,7 @@ import {
   planPropertyWrite,
   type PropertyWriteSpec,
 } from "../../taglib/mp4-property-plan.ts";
-import { pruneItemNames, type AtomEditState } from "./mp4-effective-state.ts";
+import type { AtomEditState } from "./mp4-effective-state.ts";
 import {
   applySpecialFields,
   recordWrittenValues,
@@ -169,23 +169,12 @@ export function applyPropertyWrite(
     _mp4Freeform: plan.effects.items,
     _mp4Items: standardItemsAfterWrite(next, fields),
   };
-  if (plan.effects.names.length > 0) {
-    next2._mp4ItemNames = [
-      ...new Set([
-        ...((next._mp4ItemNames as string[] | undefined) ?? []),
-        ...plan.effects.names,
-      ]),
-    ];
-  }
   state.tagData = next2;
   applySpecialFields(state, spec.entries, plan.cleared);
   recordWrittenValues(state, spec.entries, plan.cleared);
   for (const [field, values] of plan.folded) {
     state.writtenFields.set(field, values);
   }
-  // A property write can clear a field, so a pending-only name must expire
-  // here too (G1: the property-map clear path).
-  pruneItemNames(state);
 }
 
 /** The typed `tag()` setters: values are strings or numbers, ""/0 clear. */

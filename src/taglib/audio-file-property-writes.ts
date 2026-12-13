@@ -58,9 +58,8 @@ export function setPropertiesOnHandle(
 }
 
 /**
- * Properties backed by a mixed-case MP4 freeform atom lose their casing in
- * TagLib's PropertyMap. C++ repairs it, but for an atom not yet on disk it
- * needs the name, and the PROPERTIES table is where we keep it (taglib-bnhl).
+ * Exact atom names for the mixed-case MP4 freeform properties in this call
+ * (taglib-bnhl). Derived from the keys, never a stored mirror.
  */
 function appendMp4AtomNames(translated: Record<string, string[]>): void {
   const atomNames = mp4FreeformAtomNames(Object.keys(translated));

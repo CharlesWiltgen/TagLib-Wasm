@@ -13,7 +13,10 @@
 
 import type { FileHandle } from "../../wasm.ts";
 import type { MP4AtomEditWire } from "../../types/mp4-atom-edits.ts";
-import { toTagLibKey } from "../../constants/properties.ts";
+import {
+  mp4FreeformAtomNames,
+  toTagLibKey,
+} from "../../constants/properties.ts";
 import { deferredDiinWrites } from "../../utils/diin-intent.ts";
 import { pairIntentWire } from "../../utils/pair-intent.ts";
 import { MP4_ITEM_NAMES_KEY } from "../mp4-item-names.ts";
@@ -79,8 +82,11 @@ function replayWrittenProperties(
     if (field === "lyrics" && record.structured.lyrics !== undefined) continue;
     changes[toTagLibKey(field)] = values === null ? [] : [...values];
   }
-  if (target.isMP4() && record.mp4ItemNames.size > 0) {
-    changes[MP4_ITEM_NAMES_KEY] = [...record.mp4ItemNames];
+  if (target.isMP4()) {
+    const names = mp4FreeformAtomNames(
+      [...record.writtenFields.keys()].map(toTagLibKey),
+    );
+    if (names.length > 0) changes[MP4_ITEM_NAMES_KEY] = [...new Set(names)];
   }
   if (Object.keys(changes).length > 0) target.setProperties(changes);
 }

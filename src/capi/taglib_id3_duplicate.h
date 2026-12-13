@@ -38,7 +38,6 @@
 
 #include <id3v1tag.h>
 #include <id3v2tag.h>
-#include <algorithm>
 
 #include <apefile.h>
 #include <apetag.h>
@@ -386,68 +385,6 @@ inline void duplicate_id3_tags_losslessly(
         v1->setComment(TagLib::String());
     }
 }
-
-/*!
- * Surface ID3v1 values that ID3v2 does not carry (taglib-nft5).
- *
- * MPEG::File::properties() delegates to TagUnion::properties()
- * (tagunion.cpp:108-114), which returns the FIRST non-empty tag's map — ID3v2 —
- * and never merges ID3v1. So a value living only in ID3v1 was invisible, and
- * every defect in this area followed from that one fact: the declarative save
- * could not carry what it could not see, so it erased it; preserving it down in
- * C++ instead then made a deliberate clear inexpressible, because clearTags()
- * builds its map from properties() and so could never name the field it needed
- * to remove, and the value came back as a ghost in ID3v2.
- *
- * Reporting it on READ settles both directions at once. A round-trip now
- * carries the value like any other property, so no write-side preservation is
- * needed; and a clear can finally address it, because it is in the map the
- * caller enumerates. ID3v2 stays authoritative — this only fills gaps.
- */
-inline void merge_id3v1_only_properties(TagLib::File* file,
-                                        TagLib::PropertyMap& props) {
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return;
-    TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
-    if (!v1 || v1->isEmpty()) return;
-
-    // An ID3v2 field whose values are all empty (an empty bare COMM reads
-    // [""]) holds nothing, so ID3v1's value still fills it; otherwise it stays
-    // hidden, and a save writes the "" back over ID3v1.
-    auto fill = [&props](const char* key, const TagLib::String& value) {
-        if (value.isEmpty()) return;
-        if (auto it = props.find(key);
-            it != props.end() &&
-            std::any_of(it->second.begin(), it->second.end(),
-                        [](const TagLib::String& v) { return !v.isEmpty(); }))
-            return;
-        props[key] = TagLib::StringList(value);
-    };
-
-    fill("TITLE", v1->title());
-    fill("ARTIST", v1->artist());
-    fill("ALBUM", v1->album());
-    // COMMENT is deliberately merged the same way as every other key, even
-    // though CommentsFrame keys a DESCRIBED frame as "COMMENT:<DESC>" so a file
-    // whose only COMM carries a description reads as commentless here and would
-    // gain a second, bare COMM on write. Suppressing the merge when any COMM
-    // exists was tried (8cb65a0f) and REVERTED: withholding the value from the
-    // map makes MPEG::File::setProperties clear ID3v1's comment, which
-    // duplicate_id3_tags_losslessly then backfills from the described frame —
-    // so a no-op save DESTROYED the ID3v1 comment. The fix lives on the write
-    // side instead: a COMMENT write is a targeted delta that removes only the
-    // bare frame (write-intent Task 8), so the merged value is never replayed
-    // as a new ID3v2 frame (taglib-o3sl).
-    fill("COMMENT", v1->comment());
-    // A TCON holding a number outside the ID3v1 list reads as GENRE [""] yet
-    // carries a value; filling it would let a save overwrite that frame.
-    if (!id3v2_genre_is_hidden(mpeg->ID3v2Tag())) fill("GENRE", v1->genre());
-    if (v1->year() != 0) fill("DATE", TagLib::String::number(v1->year()));
-    if (v1->track() != 0) {
-        fill("TRACKNUMBER", TagLib::String::number(v1->track()));
-    }
-}
-
 
 }  // namespace taglib_wasm
 

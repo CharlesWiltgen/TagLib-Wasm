@@ -332,7 +332,6 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     // properties() is the owning tag's own map (TagLib semantics); the scalar
     // surface below is a separate, per-tag read and neither one feeds a write.
     TagLib::PropertyMap props = file->properties();
-    taglib_wasm::merge_id3v1_only_properties(file, props);
     taglib_wasm::merge_asf_unsupported_properties(file, props);
     taglib_wasm::merge_mp4_rtng_advisory(file, props);
     const TagLib::PropertyMap scalars =

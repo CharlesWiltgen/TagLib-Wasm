@@ -916,6 +916,24 @@ live object plus its written-value record). Neither is wrong — they are
 different models — but code written against one silently misbehaves on the
 other. Assert on the saved and reopened file.
 
+#### Read surface (Model A, TagLib-faithful)
+
+`properties()` is the **owning tag's** map: TagLib's `TagUnion::properties()`
+returns the first non-empty tag's map (`tagunion.cpp:108-113`) and never merges
+the others. It is not a union projection, and it is never fed back as a write
+instruction. `tag()` is the per-tag union projection: for each scalar field,
+the first tag in union priority whose map holds a non-empty value, and that
+entry's first value (`src/capi/taglib_union_read.h`,
+`src/runtime/wasi-adapter/property-surface.ts`, Embind `getBasicSurface`).
+
+A value living only in a secondary tag (MPEG APEv2, FLAC's embedded ID3v2 or
+ID3v1, RIFF INFO, ID3v1 under ID3v2) reads through `tag()` and is absent from
+`properties()`. Writes are explicit deltas of the caller's changes, so an
+unrelated edit never rewrites or erases it; a clear reaches every tag that owns
+the key in the delta, and `tag()` setters are the union-wide scalar setters.
+`src/capi/taglib_read.cpp` no longer fills ID3v1-only values into the property
+map: that fill existed only so a merged-map write-back could carry them.
+
 #### Where the abstraction leaks
 
 - **Immediate vs. deferred reads.** The recurring trap:
