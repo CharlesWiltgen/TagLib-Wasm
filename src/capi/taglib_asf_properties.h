@@ -37,6 +37,39 @@ inline void merge_asf_unsupported_properties_into(
     const TagLib::ASF::Tag* tag, TagLib::PropertyMap& props)
 {
     if (!tag) return;
+    const auto& attributes = tag->attributeListMap();
+    auto appendUnicode = [&attributes](const TagLib::String& name,
+                                       TagLib::StringList& values) {
+        for (const auto& attr : attributes.value(name)) {
+            if (attr.type() == TagLib::ASF::Attribute::UnicodeType)
+                values.append(attr.toString());
+        }
+    };
+    // Literal pair totals project INDIVIDUALLY (a non-Unicode same-name
+    // attribute no longer rejects the list), canonical spelling first, case
+    // variants next, aliases last; literal Unicode duplicates are retained
+    // (§C row 5; review Important C).
+    for (const char* canonicalText : {"TRACKTOTAL", "DISCTOTAL"}) {
+        const TagLib::String canonical(canonicalText);
+        const TagLib::String alias(canonicalText[0] == 'T'
+                                       ? "TOTALTRACKS"
+                                       : "TOTALDISCS");
+        TagLib::StringList values;
+        for (const auto& [name, attrs] : attributes) {
+            (void)attrs;
+            if (name == canonical) appendUnicode(name, values);
+        }
+        for (const auto& [name, attrs] : attributes) {
+            (void)attrs;
+            if (name != canonical && name.upper() == canonical)
+                appendUnicode(name, values);
+        }
+        for (const auto& [name, attrs] : attributes) {
+            (void)attrs;
+            if (name.upper() == alias) appendUnicode(name, values);
+        }
+        if (!values.isEmpty()) props[canonical] = values;
+    }
     for (const auto& name : props.unsupportedData()) {
         if (!tag->contains(name)) continue;
         // A raw attribute whose name collides with a canonical property key
@@ -44,11 +77,15 @@ inline void merge_asf_unsupported_properties_into(
         // override it on the JS surface, where both remap to the same field
         // (taglib-984r regression on minimal writes).
         if (props.contains(name.upper())) continue;
-        const auto attrs = tag->attribute(name);
-        if (!is_text_attribute(attrs)) continue;
+        const TagLib::String upper = name.upper();
+        if (upper == "TRACKTOTAL" || upper == "DISCTOTAL" ||
+            upper == "TOTALTRACKS" || upper == "TOTALDISCS")
+            continue;
+        // Project every Unicode attribute of the name, even when a qualified,
+        // binary or otherwise non-Unicode same-name attribute is preserved.
         TagLib::StringList values;
-        for (const auto& attr : attrs) values.append(attr.toString());
-        props[name] = values;
+        appendUnicode(name, values);
+        if (!values.isEmpty()) props[name] = values;
     }
 }
 

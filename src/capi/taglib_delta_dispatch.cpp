@@ -16,6 +16,7 @@
 #include <asftag.h>
 #include <commentsframe.h>
 #include <dsdifffile.h>
+#include <dsffile.h>
 #include <matroskafile.h>
 #include <matroskasimpletag.h>
 #include <matroskatag.h>
@@ -69,6 +70,14 @@ TagLib::ID3v2::Tag *id3v2_tag(TagLib::File *file, bool create)
     // block is reported by hasID3v2Tag() and is not needed to mutate.
     if(auto *wav = dynamic_cast<TagLib::RIFF::WAV::File *>(file))
         return wav->ID3v2Tag();
+    // AIFF and DSF expose their ID3v2 tag as tag() (aifffile.cpp:88-91,
+    // dsffile.cpp:84-87). Enumeration and mutation MUST use the same physical
+    // owner, or a typed number over 3/12 becomes a bare 5 (review Important
+    // B4/C/D5).
+    if(auto *aiff = dynamic_cast<TagLib::RIFF::AIFF::File *>(file))
+        return aiff->tag();
+    if(auto *dsf = dynamic_cast<TagLib::DSF::File *>(file))
+        return dsf->tag();
     return nullptr;
 }
 
@@ -520,8 +529,14 @@ std::vector<KeyDelta> physical_plan(const TagLib::File *file,
 
 DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
 {
-    if(delta.entries.empty())
-        return DeltaError{};
+    // The pair plan's concrete mutations are part of the same save: preflight
+    // them beside the ordinary entries, before any owner is mutated (§B3.3,
+    // review Critical C/D8).
+    if(delta.entries.empty()) {
+        if(delta.pair_mutations.empty())
+            return DeltaError{};
+        return preflight_pair_mutations(mutable_file(file), delta);
+    }
     const std::vector<TagKind> owners = owning_tags(file);
     if(owners.empty()) {
         return make_error(DeltaError::NoWritableOwner, TagKind::Other,
@@ -538,7 +553,7 @@ DeltaError preflight_delta(const TagLib::File *file, const Delta &delta)
         if(error.kind != DeltaError::None)
             return error;
     }
-    return DeltaError{};
+    return preflight_pair_mutations(mutable_file(file), delta);
 }
 
 ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
@@ -552,10 +567,9 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
     const std::vector<TagKind> owners = owning_tags(file);
     if(owners.empty()) {
         if(delta.entries.empty()) {
-            const AppliedDelta applied = apply_pair_mutations(file, delta);
-            result.applied.any = applied.any;
-            result.applied.apeDirty = applied.apeDirty;
-            result.applied.id3v1Dirty = applied.id3v1Dirty;
+            const ApplyResult applied = apply_pair_mutations(file, delta);
+            result.applied = applied.applied;
+            result.error = applied.error;
             return result;
         }
         result.error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
@@ -579,11 +593,13 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
         else if(entry.kind == TagKind::Id3v1)
             result.applied.id3v1Dirty = true;
     }
-    const AppliedDelta pairApplied = apply_pair_mutations(file, delta);
-    result.applied.any = result.applied.any || pairApplied.any;
-    result.applied.apeDirty = result.applied.apeDirty || pairApplied.apeDirty;
+    const ApplyResult pairApplied = apply_pair_mutations(file, delta);
+    result.applied.any = result.applied.any || pairApplied.applied.any;
+    result.applied.apeDirty =
+        result.applied.apeDirty || pairApplied.applied.apeDirty;
     result.applied.id3v1Dirty =
-        result.applied.id3v1Dirty || pairApplied.id3v1Dirty;
+        result.applied.id3v1Dirty || pairApplied.applied.id3v1Dirty;
+    result.error = pairApplied.error;
     return result;
 }
 
@@ -601,12 +617,13 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
         return result;
     }
     auto finish = [&result, file, &delta]() {
-        const AppliedDelta pairApplied = apply_pair_mutations(file, delta);
-        result.applied.any = result.applied.any || pairApplied.any;
+        const ApplyResult pairApplied = apply_pair_mutations(file, delta);
+        result.applied.any = result.applied.any || pairApplied.applied.any;
         result.applied.apeDirty =
-            result.applied.apeDirty || pairApplied.apeDirty;
+            result.applied.apeDirty || pairApplied.applied.apeDirty;
         result.applied.id3v1Dirty =
-            result.applied.id3v1Dirty || pairApplied.id3v1Dirty;
+            result.applied.id3v1Dirty || pairApplied.applied.id3v1Dirty;
+        result.error = pairApplied.error;
     };
 
     // Targeted tags: validate the whole plan before mutating (the two-phase
@@ -689,6 +706,24 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
     // A replace-style tag class whose property map IS this one tag: merge the
     // delta into it. No multi-tag projection exists here, so entries the caller
     // did not write are rewritten from the same tag's own state.
+    //
+    // A replace (asftag.cpp:384-500, matroskatag.cpp:521-545) erases and
+    // recreates records from the incoming map, dropping qualifiers and any
+    // duplicate pair representation. Capture every pair-owned physical record
+    // first and restore it verbatim afterwards, so a nonbasic edit can never
+    // rewrite, erase, requalify or reconstruct pair state (§E, review Critical
+    // C/E).
+    auto *asfTag = dynamic_cast<TagLib::ASF::Tag *>(tag);
+    auto *matroskaTag = dynamic_cast<TagLib::Matroska::Tag *>(tag);
+    std::vector<TagLib::String> targeted;
+    for(const KeyDelta &entry : delta.entries)
+        targeted.push_back(entry.key.upper());
+    const auto asfRecords =
+        asfTag ? capture_asf_records(*asfTag)
+               : std::vector<AsfPairRecord>{};
+    const auto matroskaRecords =
+        matroskaTag ? capture_matroska_records(*matroskaTag)
+                    : std::vector<TagLib::Matroska::SimpleTag>{};
     TagLib::PropertyMap properties = file->properties();
     merge_asf_unsupported_properties(file, properties);
     for(const KeyDelta &entry : delta.entries) {
@@ -701,6 +736,10 @@ ApplyResult apply_single_tag_delta(TagLib::File *file, const Delta &delta)
     }
     const TagLib::PropertyMap ignored = file->setProperties(properties);
     apply_asf_properties(file, properties, ignored);
+    if(asfTag)
+        restore_asf_records(*asfTag, asfRecords, targeted);
+    if(matroskaTag)
+        restore_matroska_records(*matroskaTag, matroskaRecords, targeted);
     finish();
     return result;
 }

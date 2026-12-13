@@ -18,7 +18,7 @@ extern "C" {
 // entries (`family`/`slot`/`seq`) inside `_delta` and the component-write
 // planner. The JS loader refuses an older binary so a custom build cannot
 // silently drop pair writes.
-#define TAGLIB_WASM_WRITE_PROTOCOL 2
+#define TAGLIB_WASM_WRITE_PROTOCOL 3
 
 // Error codes
 typedef enum {
@@ -36,6 +36,9 @@ typedef enum {
     // public write, so this is the native backstop (e.g. a multi-number
     // secondary tag the merged read does not surface).
     TL_ERROR_AMBIGUOUS_VALUE = -8,
+    // A concrete pair mutation would overwrite a non-Text APE item with the
+    // canonical key; the whole save is rejected before any mutation.
+    TL_ERROR_BINARY_COLLISION = -9,
     TL_ERROR_NOT_IMPLEMENTED = -99
 } tl_error_code;
 
@@ -99,6 +102,9 @@ bool tl_has_capability(const char* capability);
 
 // Format detection from buffer magic bytes
 tl_format tl_detect_format(const uint8_t* buf, size_t len);
+
+// Intrinsic pair-validation capability (0 separate, 1 MP4, 2 folding ID3v2).
+int tl_pair_validation_kind(const char* path, const uint8_t* buf, size_t len);
 
 #ifdef __cplusplus
 }

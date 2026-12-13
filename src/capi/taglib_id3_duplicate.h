@@ -300,7 +300,8 @@ inline bool id3_duplicate_would_destroy(TagLib::File* file) {
  */
 inline void duplicate_id3_tags_losslessly(
     TagLib::MPEG::File* mpeg,
-    const std::vector<std::string>& suppressedFillIds = {}) {
+    const std::vector<std::string>& suppressedFillIds = {},
+    bool suppressId3v1TrackFill = false) {
     if (!mpeg) return;
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(true);
     if (!v2) return;
@@ -368,7 +369,14 @@ inline void duplicate_id3_tags_losslessly(
     // here matches MPEG::File::save(), which writes an ID3v1 tag on every save.
     TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag(true);
     const bool v1HadComment = !v1->comment().isEmpty();
+    // The pair plan skipped or excluded ID3v1's track (256, non-numeric,
+    // multi-value, NUL/empty exclusion): the reverse sync must not fill it
+    // from ID3v2's narrowed numerator, independently of comment restoration
+    // (§B3.6, review Important B3.6/B6).
+    const unsigned int v1TrackBefore = suppressId3v1TrackFill ? v1->track() : 0;
     TagLib::Tag::duplicate(v2, v1, false);
+    if (suppressId3v1TrackFill)
+        v1->setTrack(v1TrackBefore);
     // ID3v2::Tag::comment() falls back to the first DESCRIBED frame when there
     // is no bare one, so duplicate() would copy an iTunNORM/iTunSMPB payload
     // into an empty ID3v1 comment. Only a bare frame is the comment. A comment

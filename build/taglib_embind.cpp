@@ -778,6 +778,9 @@ private:
     // its intent updated per successful delta; reconciled after the save.
     taglib_wasm::FlacNoXiphState flacNoXiph;
     bool flacNoXiphActive = false;
+    // Write-intent §B3.6: the pair plan deliberately left ID3v1's track byte
+    // alone; the save's duplicate pass must not fill it from ID3v2.
+    bool suppressId3v1TrackFill = false;
 
     // Task 10: choose the MPEG save's Duplicate mode from the pending state.
     // Twin of save_mpeg_with_duplicate_control() in src/capi/taglib_write.cpp.
@@ -789,11 +792,12 @@ private:
                               TagLib::File::StripOthers, version,
                               TagLib::File::DoNotDuplicate);
         }
-        if (!suppressedFills.empty() ||
+        if (!suppressedFills.empty() || suppressId3v1TrackFill ||
             taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
             // taglib-9m0w: run the sync losslessly, skipping only the fills an
             // explicit delta or a raw write/removal owns (Task 10).
-            taglib_wasm::duplicate_id3_tags_losslessly(mpeg, suppressedFills);
+            taglib_wasm::duplicate_id3_tags_losslessly(
+                mpeg, suppressedFills, suppressId3v1TrackFill);
             return mpeg->save(TagLib::MPEG::File::AllTags,
                               TagLib::File::StripOthers, version,
                               TagLib::File::DoNotDuplicate);
@@ -810,9 +814,11 @@ public:
         try {
             // A fresh load owns no pending write state (see rawFrameWrites).
             rawFrameWrites.clear();
+            rawMappedFrameIds.clear();
             deltaMappedFrameIds.clear();
             id3v1RegionTouched = false;
             flacNoXiphActive = false;
+            suppressId3v1TrackFill = false;
             apeDirty = false;
             id3v1Dirty = false;
             unsigned int length = jsBuffer["length"].as<unsigned int>();
@@ -915,20 +921,22 @@ public:
     //   picture list without the raw picture and its replace-all write erased
     //   it.
     // Re-parsing the written bytes gives the same state a fresh open gets — the
-    // per-save snapshot model the WASI backend follows. Other formats save
-    // cleanly more than once (measured over every fixture) and have no raw
-    // APIC path, so they are not reparsed.
-    void reloadAfterSave() {
-        if (!fileRef || !fileRef->file() || !stream) return;
+    // per-save snapshot model the WASI backend follows. FLAC is included: the
+    // no-Xiph pair capture/restore saves a second time on a reparsed file on
+    // WASI (§B7), and Embind's handle must read the same final bytes rather
+    // than reconcile only its in-memory object (review Important B7/F3).
+    bool reloadAfterSave() {
+        if (!fileRef || !fileRef->file() || !stream) return true;
         const bool isMp4 =
             dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
-        if (!isMp4 &&
-            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) == nullptr) {
-            return;
-        }
+        const bool isMpeg =
+            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) != nullptr;
+        const bool isFlac =
+            dynamic_cast<TagLib::FLAC::File*>(fileRef->file()) != nullptr;
+        if (!isMp4 && !isMpeg && !isFlac) return true;
         // Parse a fresh stream over exactly the bytes just saved. The direct
         // constructor (not FileRef) is the path that parses: FileRef's content
-        // detection leaves the stream positioned after its probes, and both
+        // detection leaves the stream positioned after its probes, and these
         // formats read from the current position — the load path below falls
         // back to this same construction for the same reason.
         std::vector<char> bytes(
@@ -937,18 +945,21 @@ public:
         auto fresh = std::make_unique<VectorStream>(std::move(bytes));
         fresh->seek(0, TagLib::IOStream::Beginning);
         std::unique_ptr<TagLib::File> reparsed(
-            isMp4 ? static_cast<TagLib::File*>(
-                        new TagLib::MP4::File(fresh.get()))
-                  : static_cast<TagLib::File*>(
-                        new TagLib::MPEG::File(fresh.get())));
-        if (!reparsed->isValid() || !reparsed->tag()) return;
+            isMp4    ? static_cast<TagLib::File*>(
+                           new TagLib::MP4::File(fresh.get()))
+            : isMpeg ? static_cast<TagLib::File*>(
+                           new TagLib::MPEG::File(fresh.get()))
+                     : static_cast<TagLib::File*>(
+                           new TagLib::FLAC::File(fresh.get())));
+        if (!reparsed->isValid() || !reparsed->tag()) return false;
         auto rebuilt = std::make_unique<TagLib::FileRef>(reparsed.release());
-        if (rebuilt->isNull()) return;
+        if (rebuilt->isNull()) return false;
         // Replace the file first (the old stream is still alive for its
         // destructor), then the stream it referenced.
         fileRef = std::move(rebuilt);
         stream = std::move(fresh);
-        taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+        if (isMp4) taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+        return true;
     }
 
     /** Record the no-Xiph block state BEFORE the first write (review #7). */
@@ -1099,12 +1110,16 @@ public:
                 taglib_wasm::restore_id3v1_comment_region(*stream, id3v1Region);
             }
             rawFrameWrites.clear();
+            rawMappedFrameIds.clear();
             deltaMappedFrameIds.clear();
             id3v1RegionTouched = false;
             flacNoXiphActive = false;
+            suppressId3v1TrackFill = false;
             apeDirty = false;
             id3v1Dirty = false;
-            reloadAfterSave();
+            // A post-commit reload failure is reported, but the committed
+            // edits are never replayed: the pending records were cleared first.
+            saved = reloadAfterSave();
         }
         return saved;
     }
@@ -1199,16 +1214,19 @@ public:
     }
     
     /**
-     * Apply the caller's changed keys as a write-intent delta.
+     * Commit one public operation's collected pending state: the non-pair
+     * property delta plus the complete numeric pair intent, preflighted and
+     * applied together (plan §B3). Nothing reaches an owner until the whole
+     * operation — every entry AND every concrete pair mutation — has passed
+     * preflight, so a native rejection leaves the handle and the destination
+     * untouched and the complete accepted operation stays staged for retry.
      *
-     * The payload maps a TagLib PropertyMap key to its new value list; an
-     * empty list is an explicit clear. Only the changed keys cross the
-     * boundary — never a reconstructed map — so an untouched field cannot be
-     * rewritten from a merged projection. The dispatcher expands each entry
-     * across the physical tags that own it; single-tag formats are applied per
-     * tag type.
+     * `preEntries` are ordered entries that must apply BEFORE the map (the
+     * DIIN last-representable replay). The pair entries are the same
+     * `{family, slot, values, remove, seq}` shape the WASI wire carries.
      */
-    DeltaOutcome setDelta(const val& delta) {
+    DeltaOutcome setDelta(const val& delta, const val& pairEntries,
+                         const val& preEntries) {
         DeltaOutcome outcome;
         if (!fileRef || !fileRef->file()) {
             outcome.ok = false;
@@ -1228,6 +1246,27 @@ public:
         }
 
         taglib_wasm::Delta parsed;
+        auto appendEntry = [&parsed](const std::string& key, const val& values) {
+            TagLib::StringList list;
+            const int count = values["length"].as<int>();
+            for (int j = 0; j < count; j++) {
+                list.append(TagLib::String(values[j].as<std::string>(),
+                                           TagLib::String::UTF8));
+            }
+            taglib_wasm::KeyDelta entry;
+            entry.kind = taglib_wasm::TagKind::Other;
+            entry.key = TagLib::String(key, TagLib::String::UTF8).upper();
+            entry.values = list;
+            entry.remove = list.isEmpty();
+            parsed.entries.push_back(entry);
+        };
+        if (preEntries.isArray()) {
+            const int count = preEntries["length"].as<int>();
+            for (int i = 0; i < count; i++) {
+                const val entry = preEntries[i];
+                appendEntry(entry["key"].as<std::string>(), entry["values"]);
+            }
+        }
         val keys = val::global("Object").call<val>("keys", delta);
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
@@ -1241,20 +1280,53 @@ public:
                 continue;
             val values = delta[key];
             if (!values.isArray()) continue;
-            TagLib::StringList list;
-            const int count = values["length"].as<int>();
-            for (int j = 0; j < count; j++) {
-                list.append(TagLib::String(values[j].as<std::string>(),
-                                           TagLib::String::UTF8));
-            }
-            taglib_wasm::KeyDelta entry;
-            entry.kind = taglib_wasm::TagKind::Other;
-            entry.key = TagLib::String(key, TagLib::String::UTF8).upper();
-            entry.values = list;
-            entry.remove = list.isEmpty();
-            parsed.entries.push_back(entry);
+            appendEntry(key, values);
         }
-        if (parsed.entries.empty()) return outcome;
+        if (pairEntries.isArray()) {
+            const int count = pairEntries["length"].as<int>();
+            for (int i = 0; i < count; i++) {
+                const val entry = pairEntries[i];
+                const std::string family = entry["family"].as<std::string>();
+                const std::string slot = entry["slot"].as<std::string>();
+                taglib_wasm::PairIntent& intent =
+                    family == "disc" ? parsed.pair_intent.disc
+                                     : parsed.pair_intent.track;
+                taglib_wasm::PairSlot* target =
+                    slot == "raw"      ? &intent.raw
+                    : slot == "number" ? &intent.number
+                    : slot == "total"  ? &intent.total
+                                       : nullptr;
+                if (!target) {
+                    outcome.ok = false;
+                    outcome.code = "INVALID_INPUT";
+                    outcome.tag = "Other";
+                    return outcome;
+                }
+                const val values = entry["values"];
+                const int valueCount = values["length"].as<int>();
+                for (int j = 0; j < valueCount; j++) {
+                    target->values.append(
+                        TagLib::String(values[j].as<std::string>(),
+                                       TagLib::String::UTF8));
+                }
+                const bool remove = entry["remove"].as<bool>();
+                target->kind = (remove || target->values.isEmpty())
+                                   ? taglib_wasm::PairSlotKind::Clear
+                                   : taglib_wasm::PairSlotKind::Values;
+                target->seq = entry["seq"].as<int>();
+                if (target->seq > intent.next_seq) intent.next_seq = target->seq;
+            }
+        }
+
+        const auto& track = parsed.pair_intent.track;
+        const auto& disc = parsed.pair_intent.disc;
+        auto touched = [](const taglib_wasm::PairIntent& intent) {
+            return intent.raw.kind != taglib_wasm::PairSlotKind::Absent ||
+                   intent.number.kind != taglib_wasm::PairSlotKind::Absent ||
+                   intent.total.kind != taglib_wasm::PairSlotKind::Absent;
+        };
+        const bool pairTouched = touched(track) || touched(disc);
+        if (parsed.entries.empty() && !pairTouched) return outcome;
 
         // A pending raw write/removal for an ID is this save's final word for
         // it; the shared preflight must not validate a typed TIPL/TMCL
@@ -1281,6 +1353,29 @@ public:
             outcome.key = error.key.toCString(true);
             return outcome;
         };
+
+        // The ONLY pair planner: component slots resolve against each owner's
+        // own representations. An unresolved primary ambiguity rejects the
+        // whole save before anything is mutated.
+        if (const auto error = taglib_wasm::plan_pairs(file, parsed);
+            error.kind != taglib_wasm::DeltaError::None)
+            return fail(error);
+        // Two-phase: the whole operation — ordinary entries AND the concrete
+        // pair mutations — is walked before the first owner changes.
+        // apply_single_tag_delta() owns the single-tag formats (ASF,
+        // Matroska, Ogg, ...); preflight_delta() is the union dispatcher's
+        // contract and reports them as NoWritableOwner. Only the concrete
+        // pair mutations are preflighted here for those formats.
+        if (taglib_wasm::owning_tags(file).empty()) {
+            if (const auto error =
+                    taglib_wasm::preflight_pair_mutations(file, parsed);
+                error.kind != taglib_wasm::DeltaError::None)
+                return fail(error);
+        } else if (const auto error =
+                       taglib_wasm::preflight_delta(file, parsed);
+                   error.kind != taglib_wasm::DeltaError::None) {
+            return fail(error);
+        }
 
         taglib_wasm::ApplyResult result;
         if (taglib_wasm::owning_tags(file).empty()) {
@@ -1319,113 +1414,19 @@ public:
                 id3v1RegionTouched = true;
             }
         }
-        apeDirty = apeDirty || result.applied.apeDirty;
-        id3v1Dirty = id3v1Dirty || result.applied.id3v1Dirty;
-        return outcome;
-    }
-
-    /**
-     * Stage the complete numeric pair intent immediately before the save
-     * (plan §B1). The entries are the same `{family, slot, values, remove,
-     * seq}` shape the WASI wire carries; nothing is applied at write time, so
-     * §A4's operation-time rejections already happened in the JS layer and
-     * this call is the save-time, owner-dependent phase. MP4 resolves its
-     * pair in TS against the exact-atom baseline and never reaches here.
-     */
-    DeltaOutcome setPairIntent(const val& entries) {
-        DeltaOutcome outcome;
-        TagLib::File* file = fileRef ? fileRef->file() : nullptr;
-        if (!file) {
-            outcome.ok = false;
-            outcome.code = "NO_WRITABLE_OWNER";
-            outcome.tag = "Other";
-            return outcome;
-        }
-        if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
-            outcome.ok = false;
-            outcome.code = "INVALID_INPUT";
-            outcome.tag = "MP4";
-            return outcome;
-        }
-        taglib_wasm::Delta parsed;
-        const int count = entries["length"].as<int>();
-        for (int i = 0; i < count; i++) {
-            const val entry = entries[i];
-            const std::string family = entry["family"].as<std::string>();
-            const std::string slot = entry["slot"].as<std::string>();
-            taglib_wasm::PairIntent& intent =
-                family == "disc" ? parsed.pair_intent.disc
-                                 : parsed.pair_intent.track;
-            taglib_wasm::PairSlot* target = slot == "raw"      ? &intent.raw
-                                            : slot == "number" ? &intent.number
-                                            : slot == "total"  ? &intent.total
-                                                               : nullptr;
-            if (!target) {
-                outcome.ok = false;
-                outcome.code = "INVALID_INPUT";
-                outcome.tag = "Other";
-                return outcome;
-            }
-            const val values = entry["values"];
-            const int valueCount = values["length"].as<int>();
-            for (int j = 0; j < valueCount; j++) {
-                target->values.append(
-                    TagLib::String(values[j].as<std::string>(),
-                                   TagLib::String::UTF8));
-            }
-            const bool remove = entry["remove"].as<bool>();
-            target->kind = (remove || target->values.isEmpty())
-                               ? taglib_wasm::PairSlotKind::Clear
-                               : taglib_wasm::PairSlotKind::Values;
-            target->seq = entry["seq"].as<int>();
-            if (target->seq > intent.next_seq) intent.next_seq = target->seq;
-        }
-        for (const auto& [id, write] : rawFrameWrites) {
-            (void)write;
-            parsed.raw_frame_ids.push_back(id);
-        }
-        if (const auto error = taglib_wasm::plan_pairs(file, parsed);
-            error.kind != taglib_wasm::DeltaError::None) {
-            outcome.ok = false;
-            outcome.code = error.kind == taglib_wasm::DeltaError::AmbiguousValue
-                               ? "AMBIGUOUS_VALUE"
-                               : "NO_WRITABLE_OWNER";
-            outcome.tag = tag_kind_name(error.tag);
-            outcome.key = error.key.toCString(true);
-            return outcome;
-        }
-        const taglib_wasm::ApplyResult result =
-            taglib_wasm::owning_tags(file).empty()
-                ? taglib_wasm::apply_single_tag_delta(file, parsed)
-                : taglib_wasm::apply_delta(file, parsed);
-        if (result.error.kind != taglib_wasm::DeltaError::None) {
-            outcome.ok = false;
-            outcome.code = result.error.kind ==
-                                   taglib_wasm::DeltaError::AmbiguousValue
-                               ? "AMBIGUOUS_VALUE"
-                               : "NO_WRITABLE_OWNER";
-            outcome.tag = tag_kind_name(result.error.tag);
-            outcome.key = result.error.key.toCString(true);
-            return outcome;
-        }
-        if (!rawFrameWrites.empty()) {
-            reapplyRawFrames(dynamic_cast<TagLib::MPEG::File*>(file));
-        }
-        const auto& track = parsed.pair_intent.track;
-        const auto& disc = parsed.pair_intent.disc;
-        auto touched = [](const taglib_wasm::PairIntent& intent) {
-            return intent.raw.kind != taglib_wasm::PairSlotKind::Absent ||
-                   intent.number.kind != taglib_wasm::PairSlotKind::Absent ||
-                   intent.total.kind != taglib_wasm::PairSlotKind::Absent;
-        };
         if (touched(track)) deltaMappedFrameIds.insert("TRCK");
         if (touched(disc)) deltaMappedFrameIds.insert("TPOS");
-        if (flacNoXiphActive) {
-            taglib_wasm::update_flac_no_xiph_intent(flacNoXiph, parsed);
-        }
+        // A pair plan that left ID3v1 alone (skipped/excluded) keeps its
+        // physical byte through the duplicate pass (§B3.6).
+        suppressId3v1TrackFill =
+            taglib_wasm::id3v1_track_fill_suppressed(parsed);
         apeDirty = apeDirty || result.applied.apeDirty;
         id3v1Dirty = id3v1Dirty || result.applied.id3v1Dirty;
-        if (result.applied.id3v1Dirty) id3v1RegionTouched = true;
+        // Only a physical PAIR track mutation owns ID3v1's comment/track
+        // region; a title/artist write makes the tag dirty but must leave the
+        // v1.0 comment restore enabled (§B6, review Task 10 tests).
+        if (result.applied.id3v1Dirty && touched(track))
+            id3v1RegionTouched = true;
         return outcome;
     }
 
@@ -1488,6 +1489,21 @@ public:
     // MP4-specific methods
     bool isMP4() const {
         return fileRef && dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
+    }
+
+    // Intrinsic pair-validation capability of the loaded file's native owner
+    // class (0 separate, 1 MP4, 2 folding ID3v2). The JS wrapper validates the
+    // whole candidate against this instead of classifying formats by string.
+    int getPairValidationKind() const {
+        TagLib::File* file = fileRef ? fileRef->file() : nullptr;
+        if (!file) return 0;
+        if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) return 1;
+        if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
+            dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
+            dynamic_cast<TagLib::DSF::File*>(file) != nullptr ||
+            dynamic_cast<TagLib::DSDIFF::File*>(file) != nullptr)
+            return 2;
+        return 0;
     }
     
     std::string getMP4Item(const std::string& key) const {
@@ -2504,6 +2520,22 @@ public:
         setId3v2Frames(id, val::array());
     }
 
+    /**
+     * Drop every pending write record WITHOUT saving. An external in-place
+     * commit (a save-to-file reconstruction of this handle's own source) has
+     * already delivered these edits; they must not replay on a later save.
+     */
+    void clearPendingWriteState() {
+        rawFrameWrites.clear();
+        rawMappedFrameIds.clear();
+        deltaMappedFrameIds.clear();
+        id3v1RegionTouched = false;
+        flacNoXiphActive = false;
+        suppressId3v1TrackFill = false;
+        apeDirty = false;
+        id3v1Dirty = false;
+    }
+
     // Explicitly destroy all resources
     void destroy() {
         // Reset unique_ptrs to release memory immediately. fileRef owns the
@@ -2533,9 +2565,10 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setDelta", &FileHandle::setDelta)
-        .function("setPairIntent", &FileHandle::setPairIntent)
+        .function("clearPendingWriteState", &FileHandle::clearPendingWriteState)
         .function("getProperty", &FileHandle::getProperty)
         .function("isMP4", &FileHandle::isMP4)
+        .function("getPairValidationKind", &FileHandle::getPairValidationKind)
         .function("getMP4Item", &FileHandle::getMP4Item)
         .function("setMP4Item", &FileHandle::setMP4Item)
         .function("removeMP4Item", &FileHandle::removeMP4Item)

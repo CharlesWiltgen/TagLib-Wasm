@@ -326,6 +326,7 @@ done
     -Wl,--export=tl_write_protocol \
     -Wl,--export=tl_has_capability \
     -Wl,--export=tl_detect_format \
+    -Wl,--export=tl_pair_validation_kind \
     -Wl,--export=tl_format_name \
     -Wl,--export=malloc \
     -Wl,--export=free \
@@ -413,6 +414,7 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_write_protocol",
     "tl_has_capability",
     "tl_detect_format",
+    "tl_pair_validation_kind",
     "tl_format_name",
     "malloc",
     "free"

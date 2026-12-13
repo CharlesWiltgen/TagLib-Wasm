@@ -50,8 +50,20 @@ inline std::string mp4_item_value_string(const TagLib::MP4::Item& item) {
             return item.toBool() ? "true" : "false";
         case Byte:
             return std::to_string(item.toByte());
+        case IntPair: {
+            // The exact pair atom renders "n/t" (a zero total renders bare),
+            // the same form the item factory's property projection and the
+            // Embind getter use. Carrying it here lets the read side answer
+            // `getMP4Item("trkn"|"disk")` without a property projection
+            // (plan §B1/B2, review Important A1/B1).
+            const auto pair = item.toIntPair();
+            return pair.second
+                       ? std::to_string(pair.first) + "/" +
+                             std::to_string(pair.second)
+                       : std::to_string(pair.first);
+        }
         default:
-            // Freeform atoms use the typed channel; pairs, covers and UInt
+            // Freeform atoms use the typed channel; covers, Stem and UInt
             // have no string form (the Embind getter returns "" for them).
             return std::string();
     }

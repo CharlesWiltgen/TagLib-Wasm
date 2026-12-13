@@ -154,6 +154,30 @@ struct ApplyResult {
     DeltaError error;
 };
 
+/**
+ * Whether the pair plan deliberately left ID3v1's track byte alone. The
+ * duplicate/sync pass must then not fill it from ID3v2 (§B3.6): the plan
+ * produces an ID3v1 mutation only for a representable number or an explicit
+ * clear, so a touched track family with no ID3v1 mutation was skipped or
+ * excluded (256/non-numeric/multi-value/NUL) and its existing byte is
+ * authoritative.
+ */
+inline bool id3v1_track_fill_suppressed(const Delta &delta)
+{
+    const PairIntent &track = delta.pair_intent.track;
+    const bool touched =
+        track.raw.kind != PairSlotKind::Absent ||
+        track.number.kind != PairSlotKind::Absent ||
+        track.total.kind != PairSlotKind::Absent;
+    if(!touched)
+        return false;
+    for(const PairMutation &mutation : delta.pair_mutations) {
+        if(mutation.owner == PairOwner::Id3v1)
+            return false;
+    }
+    return true;
+}
+
 namespace delta_detail {
 
 /**

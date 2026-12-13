@@ -207,6 +207,8 @@ inline PairMutation mutation(PairOwner owner, TagKind kind,
 
 struct Id3v2Reps {
     TagLib::StringList numbers;
+    /** TRCK/TPOS frame values only (no TXXX), for the WAV/AIFF agreement. */
+    TagLib::StringList trckNumbers;
     TagLib::StringList totals;
     int trckFrames = 0;
     bool txxxNumber = false;
@@ -232,8 +234,10 @@ inline Id3v2Reps read_id3v2_reps(const TagLib::ID3v2::Tag& tag,
             const auto* text =
                 dynamic_cast<const TagLib::ID3v2::TextIdentificationFrame*>(frame);
             if(text) {
-                for(const TagLib::String& value : text->fieldList())
+                for(const TagLib::String& value : text->fieldList()) {
                     reps.numbers.append(value);
+                    reps.trckNumbers.append(value);
+                }
             }
         }
         else if(frame->frameID() == "TXXX" && !reps.txxxPending) {
@@ -290,6 +294,15 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
     const PairSlot& total = intent.total;
     const bool rawNumerator = intent.raw.kind == PairSlotKind::Values;
 
+    // §A2a: apply folding exclusions before assigning any mutation or cleanup
+    // flag. A supplied component containing an empty element or embedded NUL
+    // is excluded; on a folding owner an excluded supplied numerator or total
+    // excludes the whole joined-value mutation, so the pre-existing
+    // representation survives (the D10 defect wrote a bare `4`).
+    const bool numExcluded = has_values(num) && excludes_text(num.values);
+    const bool totalExcluded =
+        has_values(total) && excludes_text(total.values);
+
     if(waveAiff) {
         // WAV/AIFF keep the total in an independent TXXX field (§B4): a
         // number-only operation preserves TRCK's own slash, and only a total
@@ -300,7 +313,7 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
             out.numberMutation = true;
             out.cleanTotals = total.kind == PairSlotKind::Clear;
         }
-        else if(has_values(num) && !excludes_text(num.values)) {
+        else if(has_values(num) && !numExcluded) {
             out.numberMutation = true;
             out.numbers = num.values;
             const bool typed = !rawNumerator;
@@ -308,7 +321,10 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
                 typed && sameOperationTotal &&
                 (has_values(total) || is_clear(total));
             if(typed && !suppliedTotal) {
-                const Agreement agreement = agree(slash_suffixes(reps.numbers));
+                // Only the TRCK/TPOS frames' own slash suffixes participate
+                // on WAV/AIFF (§B4): a TXXX total never does.
+                const Agreement agreement =
+                    agree(slash_suffixes(reps.trckNumbers));
                 if(agreement.kind == AgreementKind::Ambiguous)
                     return ambiguity_error(kind, spec.numberKey);
                 if(agreement.kind == AgreementKind::One) {
@@ -324,9 +340,21 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
         if(total.kind == PairSlotKind::Clear) {
             out.cleanTotals = true;
         }
-        else if(has_values(total) && !excludes_text(total.values)) {
+        else if(has_values(total) && !totalExcluded) {
             out.totalWrite = true;
             out.totalValues = total.values;
+        }
+        return DeltaError{};
+    }
+
+    // An excluded supplied component on a folding owner excludes the whole
+    // joined mutation: the existing number/total representations survive. An
+    // explicit numerator clear remains a removal; it never fabricates a value
+    // from an excluded total (§A2a).
+    if(numExcluded || totalExcluded) {
+        if(num.kind == PairSlotKind::Clear) {
+            out.numberMutation = true;
+            out.cleanTotals = total.kind == PairSlotKind::Clear;
         }
         return DeltaError{};
     }
@@ -346,8 +374,6 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
             }
             return DeltaError{};
         }
-        if(excludes_text(total.values))
-            return DeltaError{};
         if(total.values.size() > 1)
             return DeltaError{}; // secondary only: never select a member
         const Agreement agreement = agree(pair_numerators(reps.numbers));
@@ -374,14 +400,8 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
     if(num.kind == PairSlotKind::Clear) {
         out.numberMutation = true;
         out.cleanTotals = true;
-        if(primary && has_values(total) && !excludes_text(total.values))
+        if(primary && has_values(total))
             out.numbers = TagLib::StringList("0/" + total.values.front());
-        return DeltaError{};
-    }
-
-    if(excludes_text(num.values)) {
-        if(total.kind == PairSlotKind::Clear)
-            out.cleanTotals = true;
         return DeltaError{};
     }
 
@@ -415,16 +435,19 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
         out.numberMutation = true;
         out.cleanTotals = true;
         if(has_values(total) && total.seq > num.seq) {
-            if(excludes_text(total.values)) {
-                out.numberMutation = false;
-                out.cleanTotals = false;
-                return DeltaError{};
-            }
-            if(!before_slash(value).isEmpty() && total.values.size() == 1)
+            if(!before_slash(value).isEmpty() && total.values.size() == 1) {
                 out.numbers = TagLib::StringList(before_slash(value) + "/" +
                                                  total.values.front());
-            else
+            }
+            else if(!primary && !before_slash(value).isEmpty()) {
+                // §B4a rule 3: a strictly later unrepresentable total list
+                // leaves the supplied numerator bare (never the stale joined
+                // value the pre-fix code kept).
+                out.numbers = TagLib::StringList(before_slash(value));
+            }
+            else {
                 out.numberMutation = false;
+            }
         }
         else if(total.kind == PairSlotKind::Clear && total.seq > num.seq) {
             if(before_slash(value).isEmpty())
@@ -440,7 +463,7 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
 
     out.numberMutation = true;
     out.cleanTotals = true;
-    if(has_values(total) && !excludes_text(total.values)) {
+    if(has_values(total)) {
         if(total.values.size() != 1) {
             out.numbers = TagLib::StringList(value); // secondary: bare
         }
@@ -462,7 +485,9 @@ inline DeltaError resolve_id3v2(const FamilySpec& spec,
     if(agreement.kind == AgreementKind::Ambiguous) {
         if(primary)
             return ambiguity_error(kind, spec.numberKey);
+        // A skipped secondary preserves every existing representation.
         out.numberMutation = false;
+        out.cleanTotals = false;
         return DeltaError{};
     }
     out.numbers = TagLib::StringList(
@@ -485,7 +510,15 @@ inline void emit_id3v2(const FamilySpec& spec, const Id3v2Reps& reps,
                 PairMutation::Target::Id3v2FrameId, spec.frameId, out.numbers,
                 out.numbers.isEmpty()));
         }
-        if(!reps.txxxPending && !waveAiff) {
+        if(!reps.txxxPending && waveAiff) {
+            // WAV/AIFF: a number write/clear removes the matching number
+            // descriptions; the independent TXXX totals are never touched
+            // here (§B4 WAV/AIFF, review Important B4/C).
+            mutations.push_back(mutation(owner, kind,
+                PairMutation::Target::Txxx, spec.numberKey,
+                TagLib::StringList(), true));
+        }
+        else if(!reps.txxxPending) {
             if(!reps.trckPending) {
                 mutations.push_back(mutation(owner, kind,
                     PairMutation::Target::Txxx, spec.numberKey,
@@ -530,6 +563,7 @@ inline bool id3v1_representable(const TagLib::StringList& values)
 
 inline void plan_separate(const FamilySpec& spec, const PairIntent& intent,
                           PairOwner owner, TagKind kind, bool xiph,
+                          bool trackFamily,
                           std::vector<PairMutation>& mutations)
 {
     const PairSlot& num = numerator_of(intent);
@@ -548,7 +582,7 @@ inline void plan_separate(const FamilySpec& spec, const PairIntent& intent,
             mutations.push_back(mutation(owner, kind,
                 PairMutation::Target::Property, spec.numberKey,
                 TagLib::StringList(), true));
-            if(xiph) {
+            if(xiph && trackFamily) {
                 mutations.push_back(mutation(owner, kind,
                     PairMutation::Target::Property, "TRACKNUM",
                     TagLib::StringList(), true));
@@ -574,7 +608,7 @@ inline void plan_separate(const FamilySpec& spec, const PairIntent& intent,
                     false));
             }
             else {
-                if(xiph) {
+                if(xiph && trackFamily) {
                     mutations.push_back(mutation(owner, kind,
                         PairMutation::Target::Property, "TRACKNUM",
                         TagLib::StringList(), true));
@@ -774,19 +808,19 @@ DeltaError plan_pairs(TagLib::File* file, Delta& delta)
             }
             case PairOwner::Xiph:
                 plan_separate(spec, intent, PairOwner::Xiph, ref.kind, true,
-                              delta.pair_mutations);
+                              family == PairFamily::Track, delta.pair_mutations);
                 break;
             case PairOwner::Ape:
                 plan_separate(spec, intent, PairOwner::Ape, ref.kind, false,
-                              delta.pair_mutations);
+                              family == PairFamily::Track, delta.pair_mutations);
                 break;
             case PairOwner::Id3v1:
                 plan_separate(spec, intent, PairOwner::Id3v1, ref.kind, false,
-                              delta.pair_mutations);
+                              family == PairFamily::Track, delta.pair_mutations);
                 break;
             case PairOwner::Info:
                 plan_separate(spec, intent, PairOwner::Info, ref.kind, false,
-                              delta.pair_mutations);
+                              family == PairFamily::Track, delta.pair_mutations);
                 break;
             case PairOwner::Asf:
                 plan_asf(spec, intent, delta.pair_mutations);
@@ -807,8 +841,8 @@ DeltaError plan_pairs(TagLib::File* file, Delta& delta)
 
 namespace pair_apply_detail {
 
-inline void apply_id3v2_pair(TagLib::ID3v2::Tag& tag,
-                             const PairMutation& entry)
+inline DeltaError apply_id3v2_pair(TagLib::ID3v2::Tag& tag,
+                                   const PairMutation& entry)
 {
     const TagLib::ByteVector frameId(
         entry.key.toCString(true), entry.key.size());
@@ -831,13 +865,12 @@ inline void apply_id3v2_pair(TagLib::ID3v2::Tag& tag,
         delta.key = entry.key;
         delta.values = entry.values;
         delta.remove = entry.remove;
-        apply_id3v2_delta(tag, delta);
-        return;
+        return apply_id3v2_delta(tag, delta);
     }
     for(TagLib::ID3v2::Frame* frame : matches)
         tag.removeFrame(frame, true);
     if(entry.remove || entry.values.isEmpty())
-        return;
+        return DeltaError{};
     if(entry.target == PairMutation::Target::Id3v2FrameId) {
         auto* frame = new TagLib::ID3v2::TextIdentificationFrame(
             TagLib::ByteVector(entry.key.toCString(true),
@@ -850,10 +883,11 @@ inline void apply_id3v2_pair(TagLib::ID3v2::Tag& tag,
         tag.addFrame(new TagLib::ID3v2::UserTextIdentificationFrame(
             entry.key, entry.values, TagLib::String::UTF8));
     }
+    return DeltaError{};
 }
 
-inline void apply_property_pair(TagLib::File* file, const PairMutation& entry,
-                                bool create)
+inline DeltaError apply_property_pair(TagLib::File* file,
+                                      const PairMutation& entry, bool create)
 {
     KeyDelta delta;
     delta.kind = entry.kind;
@@ -865,33 +899,38 @@ inline void apply_property_pair(TagLib::File* file, const PairMutation& entry,
         auto* tag = ape_tag(file, create);
         if(!tag)
             tag = dynamic_cast<TagLib::APE::Tag*>(file->tag());
-        if(tag)
-            apply_ape_delta(*tag, delta);
-        break;
+        if(!tag)
+            return make_error(DeltaError::NoWritableOwner, TagKind::Ape,
+                              entry.key);
+        return apply_ape_delta(*tag, delta);
     }
     case PairOwner::Xiph: {
         auto* tag = xiph_tag(file, create);
         if(!tag)
             tag = dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag());
-        if(tag)
-            apply_xiph_delta(*tag, delta);
-        break;
+        if(!tag)
+            return make_error(DeltaError::NoWritableOwner, TagKind::Xiph,
+                              entry.key);
+        return apply_xiph_delta(*tag, delta);
     }
     case PairOwner::Info: {
         auto* tag = info_tag(file);
-        if(tag)
-            apply_info_delta(*tag, delta);
-        break;
+        if(!tag)
+            return make_error(DeltaError::NoWritableOwner, TagKind::Info,
+                              entry.key);
+        return apply_info_delta(*tag, delta);
     }
     case PairOwner::Id3v1: {
         auto* tag = id3v1_tag(file, create);
-        if(tag)
-            apply_id3v1_delta(*tag, delta);
-        break;
+        if(!tag)
+            return make_error(DeltaError::NoWritableOwner, TagKind::Id3v1,
+                              entry.key);
+        return apply_id3v1_delta(*tag, delta);
     }
     default:
         break;
     }
+    return DeltaError{};
 }
 
 inline bool asf_eligible(const TagLib::ASF::Attribute& attribute)
@@ -926,6 +965,13 @@ inline void asf_replace(TagLib::ASF::Tag& tag,
             }
         }
     }
+    // `setAttribute` REPLACES a name's whole list (asftag.cpp:206-209), so the
+    // preserved out-of-scope attributes of the canonical name must be carried
+    // into the new list, not dropped by a second setAttribute. A case-variant
+    // or alias name keeps its own preserved records under its own spelling
+    // (review Critical C).
+    TagLib::ASF::AttributeList canonicalKept;
+    const TagLib::String canonicalName(canonical);
     for(const TagLib::String& name : matching) {
         const TagLib::ASF::AttributeList attributes = tag.attribute(name);
         TagLib::ASF::AttributeList kept;
@@ -937,6 +983,8 @@ inline void asf_replace(TagLib::ASF::Tag& tag,
             if(!eligible)
                 kept.append(attribute);
         }
+        if(name == canonicalName)
+            canonicalKept = kept;
         if(kept.isEmpty())
             tag.removeItem(name);
         else
@@ -944,10 +992,10 @@ inline void asf_replace(TagLib::ASF::Tag& tag,
     }
     if(values.isEmpty())
         return;
-    TagLib::ASF::AttributeList added;
+    TagLib::ASF::AttributeList added = canonicalKept;
     for(const TagLib::String& value : values)
         added.append(TagLib::ASF::Attribute(value));
-    tag.setAttribute(TagLib::String(canonical), added);
+    tag.setAttribute(canonicalName, added);
 }
 
 inline void apply_asf_pair(TagLib::ASF::Tag& tag, const PairMutation& entry)
@@ -1015,15 +1063,20 @@ inline void apply_matroska_pair(TagLib::Matroska::Tag& tag,
     const Target translatedTarget =
         trackFamily ? Target::Track : Target::Album;
     const bool acceptNone = trackFamily; // Album is strict
+    // Only the EDITED component's literal names participate. A number edit
+    // must never match (and thereby delete) an independent literal total
+    // record, nor inherit its language/default flags (review Important C).
     std::vector<TagLib::String> literalNames;
     literalNames.push_back(TagLib::String(key));
-    if(trackFamily) {
-        literalNames.push_back(TagLib::String("TRACKTOTAL"));
-        literalNames.push_back(TagLib::String("TOTALTRACKS"));
-    }
-    else {
-        literalNames.push_back(TagLib::String("DISCTOTAL"));
-        literalNames.push_back(TagLib::String("TOTALDISCS"));
+    if(!number) {
+        if(trackFamily) {
+            literalNames.push_back(TagLib::String("TRACKTOTAL"));
+            literalNames.push_back(TagLib::String("TOTALTRACKS"));
+        }
+        else {
+            literalNames.push_back(TagLib::String("DISCTOTAL"));
+            literalNames.push_back(TagLib::String("TOTALDISCS"));
+        }
     }
 
     struct Match {
@@ -1079,36 +1132,106 @@ inline void apply_matroska_pair(TagLib::Matroska::Tag& tag,
 } // namespace pair_apply_detail
 
 /**
- * Apply the planned pair mutations. They are planned against the same
- * in-memory tags the ordinary delta touches; the primary owner is created
- * when missing, a secondary absent owner was never planned.
+ * Preflight every concrete pair mutation before ANY owner is mutated (§B3
+ * step 3). Mirrors each applier's failure modes without touching the file.
+ * APE's BinaryCollision is the real one: a planned write over a binary
+ * canonical item must reject the whole save, never report a skipped write as
+ * success (review Critical B3.3/C/D8).
  */
-AppliedDelta apply_pair_mutations(TagLib::File* file, const Delta& delta)
+DeltaError preflight_pair_mutations(TagLib::File* file,
+                                    const Delta& delta)
 {
     using namespace pair_apply_detail;
-    AppliedDelta applied;
+    for(const PairMutation& entry : delta.pair_mutations) {
+        KeyDelta key;
+        key.kind = entry.kind;
+        key.key = entry.key;
+        key.values = entry.values;
+        key.remove = entry.remove;
+        switch(entry.owner) {
+        case PairOwner::Ape: {
+            const DeltaError keyError = preflight_ape_key(key);
+            if(keyError.kind != DeltaError::None)
+                return keyError;
+            TagLib::APE::Tag* tag = ape_tag(file, false);
+            if(tag) {
+                const DeltaError error = preflight_ape(*tag, key);
+                if(error.kind != DeltaError::None)
+                    return error;
+            }
+            break;
+        }
+        case PairOwner::Id3v2:
+            if(entry.target == PairMutation::Target::Property) {
+                TagLib::ID3v2::Tag* tag = id3v2_tag(file, false);
+                if(tag) {
+                    const DeltaError error =
+                        preflight_id3v2(*tag, key, delta.raw_frame_ids);
+                    if(error.kind != DeltaError::None)
+                        return error;
+                }
+            }
+            break;
+        case PairOwner::Xiph: {
+            const TagLib::String upper = entry.key.upper();
+            if(upper.isEmpty() ||
+               !TagLib::Ogg::XiphComment::checkKey(upper))
+                return make_error(DeltaError::NoWritableOwner, TagKind::Xiph,
+                                  entry.key);
+            break;
+        }
+        case PairOwner::Info:
+            if(!info_delta_detail::info_id_for_key(entry.key.upper()))
+                return make_error(DeltaError::NoWritableOwner, TagKind::Info,
+                                  entry.key);
+            break;
+        case PairOwner::Id3v1:
+            if(!id3v1_applyable(entry.key))
+                return make_error(DeltaError::NoWritableOwner, TagKind::Id3v1,
+                                  entry.key);
+            break;
+        default:
+            break;
+        }
+    }
+    return DeltaError{};
+}
+
+/**
+ * Apply the planned pair mutations. They are planned against the same
+ * in-memory tags the ordinary delta touches; the primary owner is created
+ * when missing, a secondary absent owner was never planned. A failure aborts
+ * the caller with the owner's error (it was preflighted, so a failure here is
+ * a dispatcher bug that must still surface rather than be swallowed).
+ */
+ApplyResult apply_pair_mutations(TagLib::File* file, const Delta& delta)
+{
+    using namespace pair_apply_detail;
+    ApplyResult result;
     if(!delta.pair_planned)
-        return applied;
+        return result;
     const std::vector<TagKind> owners = owning_tags(file);
     for(const PairMutation& entry : delta.pair_mutations) {
         const bool primary =
             !owners.empty() && entry.kind == owners.front();
-        applied.any = true;
+        DeltaError error;
         if(entry.owner == PairOwner::Id3v2) {
             auto* tag = id3v2_tag(file, primary);
             if(!tag)
                 tag = dynamic_cast<TagLib::ID3v2::Tag*>(file->tag());
-            if(tag)
-                apply_id3v2_pair(*tag, entry);
-            continue;
+            error = tag ? apply_id3v2_pair(*tag, entry)
+                        : make_error(DeltaError::NoWritableOwner,
+                                     TagKind::Id3v2, entry.key);
         }
-        if(entry.owner == PairOwner::Asf) {
+        else if(entry.owner == PairOwner::Asf) {
             auto* asf = dynamic_cast<TagLib::ASF::File*>(file);
             if(asf && asf->tag())
                 apply_asf_pair(*asf->tag(), entry);
-            continue;
+            else
+                error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
+                                   entry.key);
         }
-        if(entry.owner == PairOwner::Matroska) {
+        else if(entry.owner == PairOwner::Matroska) {
             auto* matroska = dynamic_cast<TagLib::Matroska::File*>(file);
             auto* tag = matroska
                             ? dynamic_cast<TagLib::Matroska::Tag*>(
@@ -1116,14 +1239,218 @@ AppliedDelta apply_pair_mutations(TagLib::File* file, const Delta& delta)
                             : nullptr;
             if(tag)
                 apply_matroska_pair(*tag, entry);
-            continue;
+            else
+                error = make_error(DeltaError::NoWritableOwner, TagKind::Other,
+                                   entry.key);
         }
-        apply_property_pair(file, entry, primary);
+        else {
+            error = apply_property_pair(file, entry, primary);
+        }
+        if(error.kind != DeltaError::None) {
+            result.error = error;
+            return result;
+        }
+        result.applied.any = true;
         if(entry.owner == PairOwner::Ape)
-            applied.apeDirty = true;
+            result.applied.apeDirty = true;
         if(entry.owner == PairOwner::Id3v1)
-            applied.id3v1Dirty = true;
+            result.applied.id3v1Dirty = true;
     }
-    return applied;
+    return result;
+}
+
+/* ---- replace-style isolation of pair records (§E, review Critical C) ---- */
+
+/** ASF physical attribute names a pair component owns. */
+inline bool asf_pair_name(const TagLib::String& name)
+{
+    const TagLib::String upper = name.upper();
+    return upper == "WM/TRACKNUMBER" || upper == "WM/TRACK" ||
+           upper == "WM/PARTOFSET" || upper == "TRACKTOTAL" ||
+           upper == "TOTALTRACKS" || upper == "DISCTOTAL" ||
+           upper == "TOTALDISCS";
+}
+
+struct AsfPairRecord {
+    TagLib::String name;
+    TagLib::ASF::AttributeList attributes;
+};
+
+/** Capture every ASF attribute exactly (name, list, selectors). */
+inline std::vector<AsfPairRecord>
+capture_asf_records(const TagLib::ASF::Tag& tag)
+{
+    std::vector<AsfPairRecord> records;
+    for(const auto& [name, attributes] : tag.attributeListMap())
+        records.push_back(AsfPairRecord{name, attributes});
+    return records;
+}
+
+/** Whether the entry's logical key owns this physical ASF attribute. */
+inline bool asf_record_targeted(const AsfPairRecord& record,
+                                const std::vector<TagLib::String>& targeted)
+{
+    for(const TagLib::String& key : targeted) {
+        if(record.name.upper() == key)
+            return true;
+    }
+    TagLib::ASF::Tag scratch;
+    scratch.setAttribute(record.name, record.attributes);
+    for(const auto& [key, values] : scratch.properties()) {
+        (void)values;
+        for(const TagLib::String& wanted : targeted) {
+            if(!key.isEmpty() && key.upper() == wanted)
+                return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Restore captured ASF records after a replace-style setProperties().
+ *
+ * Pair-owned records are always restored verbatim (values, types, selectors,
+ * duplicates). Every OTHER captured record is restored verbatim too unless
+ * the delta explicitly targeted its logical property — the replace would
+ * otherwise recreate an untouched qualified attribute with default selectors
+ * (§E; review Critical C/E).
+ */
+inline void restore_asf_records(
+    TagLib::ASF::Tag& tag, const std::vector<AsfPairRecord>& records,
+    const std::vector<TagLib::String>& targeted)
+{
+    std::vector<TagLib::String> pairNames;
+    for(const auto& [name, attributes] : tag.attributeListMap()) {
+        (void)attributes;
+        if(asf_pair_name(name))
+            pairNames.push_back(name);
+    }
+    for(const TagLib::String& name : pairNames)
+        tag.removeItem(name);
+    for(const AsfPairRecord& record : records) {
+        if(asf_pair_name(record.name))
+            tag.setAttribute(record.name, record.attributes);
+    }
+    for(const AsfPairRecord& record : records) {
+        if(asf_pair_name(record.name) || asf_record_targeted(record, targeted))
+            continue;
+        tag.removeItem(record.name);
+        tag.setAttribute(record.name, record.attributes);
+    }
+}
+
+/** Whether a Matroska simple tag is a pair-owned representation. */
+inline bool matroska_pair_owned(const TagLib::Matroska::SimpleTag& candidate)
+{
+    using SimpleTag = TagLib::Matroska::SimpleTag;
+    using Target = SimpleTag::TargetTypeValue;
+    if(candidate.type() != SimpleTag::StringType)
+        return false;
+    if(candidate.trackUid() != 0 || candidate.editionUid() != 0 ||
+       candidate.chapterUid() != 0 || candidate.attachmentUid() != 0)
+        return false;
+    const Target target = candidate.targetTypeValue();
+    const TagLib::String name = candidate.name();
+    if(name == "PART_NUMBER" || name == "TOTAL_PARTS") {
+        return target == Target::Track || target == Target::None ||
+               target == Target::Album;
+    }
+    if(target != Target::Track && target != Target::None)
+        return false;
+    return name == "TRACKNUMBER" || name == "TRACKTOTAL" ||
+           name == "TOTALTRACKS" || name == "DISCNUMBER" ||
+           name == "DISCTOTAL" || name == "TOTALDISCS";
+}
+
+/** Capture every zero-UID StringType Matroska simple tag in physical order. */
+inline std::vector<TagLib::Matroska::SimpleTag>
+capture_matroska_records(const TagLib::Matroska::Tag& tag)
+{
+    using SimpleTag = TagLib::Matroska::SimpleTag;
+    std::vector<TagLib::Matroska::SimpleTag> records;
+    for(const SimpleTag& candidate : tag.simpleTagsList()) {
+        if(candidate.type() != SimpleTag::StringType)
+            continue;
+        if(candidate.trackUid() != 0 || candidate.editionUid() != 0 ||
+           candidate.chapterUid() != 0 || candidate.attachmentUid() != 0)
+            continue;
+        records.push_back(candidate);
+    }
+    return records;
+}
+
+/** The property key TagLib's own translation projects for one record. */
+inline TagLib::String
+matroska_projected_property(const TagLib::Matroska::SimpleTag& record)
+{
+    TagLib::Matroska::Tag scratch;
+    scratch.addSimpleTag(record);
+    for(const auto& [key, values] : scratch.properties()) {
+        (void)values;
+        if(!key.isEmpty())
+            return key;
+    }
+    return TagLib::String();
+}
+
+/** Whether the entry's logical key owns this Matroska record. */
+inline bool matroska_record_targeted(
+    const TagLib::Matroska::SimpleTag& record,
+    const std::vector<TagLib::String>& targeted)
+{
+    for(const TagLib::String& key : targeted) {
+        if(record.name().upper() == key)
+            return true;
+    }
+    const TagLib::String projected = matroska_projected_property(record);
+    if(!projected.isEmpty()) {
+        for(const TagLib::String& key : targeted) {
+            if(projected.upper() == key)
+                return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Restore captured Matroska records after a replace-style setProperties().
+ * Pair-owned records are always restored verbatim; an unrelated record is
+ * restored unless the delta explicitly targeted its projected property (so a
+ * requested nonbasic write still lands), preserving language and default
+ * flags and physical cardinality (§E; review Critical C/E).
+ */
+inline void restore_matroska_records(
+    TagLib::Matroska::Tag& tag,
+    const std::vector<TagLib::Matroska::SimpleTag>& records,
+    const std::vector<TagLib::String>& targeted)
+{
+    {
+        const auto& tags = tag.simpleTagsList();
+        for(unsigned int i = tags.size(); i-- > 0;) {
+            if(matroska_pair_owned(tags[i]))
+                tag.removeSimpleTag(i);
+        }
+    }
+    for(const TagLib::Matroska::SimpleTag& record : records) {
+        if(matroska_pair_owned(record))
+            tag.addSimpleTag(record);
+    }
+    for(const TagLib::Matroska::SimpleTag& record : records) {
+        if(matroska_pair_owned(record) ||
+           matroska_record_targeted(record, targeted))
+            continue;
+        const auto& tags = tag.simpleTagsList();
+        for(unsigned int i = 0; i < tags.size(); ++i) {
+            if(matroska_pair_owned(tags[i]))
+                continue;
+            if(tags[i].name() == record.name() &&
+               tags[i].targetTypeValue() == record.targetTypeValue() &&
+               tags[i].toString() == record.toString()) {
+                tag.removeSimpleTag(i);
+                break;
+            }
+        }
+        tag.addSimpleTag(record);
+    }
 }
 

@@ -1008,15 +1008,17 @@ static Id3SaveOptions read_id3_save_options(const uint8_t* data, size_t len) {
  */
 static bool save_mpeg_with_duplicate_control(
     TagLib::MPEG::File* mpeg, TagLib::ID3v2::Version version,
-    bool raw_frames_written, const std::vector<std::string>& suppressed_fills) {
+    bool raw_frames_written, const std::vector<std::string>& suppressed_fills,
+    bool suppress_id3v1_track = false) {
     using MPEG = TagLib::MPEG::File;
     if (raw_frames_written) {
         return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
                           TagLib::File::DoNotDuplicate);
     }
-    if (!suppressed_fills.empty() ||
+    if (!suppressed_fills.empty() || suppress_id3v1_track ||
         taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-        taglib_wasm::duplicate_id3_tags_losslessly(mpeg, suppressed_fills);
+        taglib_wasm::duplicate_id3_tags_losslessly(
+            mpeg, suppressed_fills, suppress_id3v1_track);
         return mpeg->save(MPEG::AllTags, TagLib::File::StripOthers, version,
                           TagLib::File::DoNotDuplicate);
     }
@@ -1033,7 +1035,8 @@ static bool save_mpeg_with_duplicate_control(
  */
 static bool save_preserving_id3(
     TagLib::File* file, bool raw_frames_written, const Id3SaveOptions& opts,
-    bool ape_dirty, const std::vector<std::string>& suppressed_fills) {
+    bool ape_dirty, const std::vector<std::string>& suppressed_fills,
+    bool suppress_id3v1_track = false) {
     // ASF multi-value attributes are rotated by TagLib's render+parse
     // (ECDO/MLO split); right-rotate before render, restore after save
     // (taglib-ilrg). Inert for every other format.
@@ -1057,14 +1060,16 @@ static bool save_preserving_id3(
             case 0:
             default:  // write: sync ID3v1 from ID3v2 (default behavior)
                 return save_mpeg_with_duplicate_control(
-                    mpeg, version, raw_frames_written, suppressed_fills);
+                    mpeg, version, raw_frames_written, suppressed_fills,
+                    suppress_id3v1_track);
         }
     }
 
     // No explicit options: the historical AllTags save, with the Duplicate
     // pass replaced or kept as the pending state requires.
     return save_mpeg_with_duplicate_control(
-        mpeg, TagLib::ID3v2::v4, raw_frames_written, suppressed_fills);
+        mpeg, TagLib::ID3v2::v4, raw_frames_written, suppressed_fills,
+        suppress_id3v1_track);
 }
 
 /*! The ID3v2 frame ID that backs a basic PropertyMap key, if any. */
@@ -1226,6 +1231,8 @@ static tl_error_code apply_tag_channels(
     ape_dirty = ape_dirty || result.applied.apeDirty;
     if (result.error.kind == taglib_wasm::DeltaError::None)
         return TL_SUCCESS;
+    if (result.error.kind == taglib_wasm::DeltaError::BinaryCollision)
+        return TL_ERROR_BINARY_COLLISION;
     return result.error.kind == taglib_wasm::DeltaError::AmbiguousValue
                ? TL_ERROR_AMBIGUOUS_VALUE
                : TL_ERROR_INVALID_INPUT;
@@ -1339,9 +1346,10 @@ static tl_error_code write_to_path(const char* path,
                     taglib_wasm::capture_flac_no_xiph_pairs(flac_state, flac);
             }
 
-            if (!save_preserving_id3(ref.file(), needs_no_duplicate,
-                                     id3_options, ape_dirty,
-                                     suppressed_fills)) {
+            if (!save_preserving_id3(
+                    ref.file(), needs_no_duplicate, id3_options, ape_dirty,
+                    suppressed_fills,
+                    taglib_wasm::id3v1_track_fill_suppressed(delta))) {
                 return TL_ERROR_IO_WRITE;
             }
             // The save's own physical ownership, after the write: a stripped
@@ -1475,7 +1483,9 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         }
 
         if (!save_preserving_id3(f, needs_no_duplicate, id3_options,
-                                 ape_dirty, suppressed_fills))
+                                 ape_dirty, suppressed_fills,
+                                 taglib_wasm::id3v1_track_fill_suppressed(
+                                     delta)))
             return TL_ERROR_IO_WRITE;
         bool id3v1_survived = taglib_wasm::has_physical_id3v1(f);
 

@@ -8,6 +8,81 @@
 namespace taglib_wasm {
 
 /*!
+ * Whether a render+parse of THIS file rotates an attribute's value list.
+ *
+ * asffile.cpp:657-681 puts each attribute's first selector-free value in the
+ * Extended Content Description Object and the rest in the Metadata Library
+ * Object inside the Header Extension Object, and emits the top-level objects
+ * in their existing order. A fresh parse reads them in file order, so the
+ * list rotates only when the header extension (and thus its MLO) precedes the
+ * ECDO. Extended-content-first files round-trip identically and must NOT be
+ * rotated — rotating them produced the wrong reopened order (review Important
+ * C, physical list order).
+ */
+inline bool asf_render_rotates_multi_values(TagLib::File* file)
+{
+    auto* asf = dynamic_cast<TagLib::ASF::File*>(file);
+    if (!asf || !asf->isValid())
+        return true; // Unknown layout: keep the historical compensation.
+    static const TagLib::ByteVector kHeaderGuid(
+        "\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C",
+        16);
+    static const TagLib::ByteVector kEcdoGuid(
+        "\x40\xA4\xD0\xD2\x07\xE3\xD2\x11\x97\xF0\x00\xA0\xC9\x5E\xA8\x50",
+        16);
+    static const TagLib::ByteVector kHeaderExtensionGuid(
+        "\xb5\x03\xbf_.\xa9\xcf\x11\x8e\xe3\x00\xc0\x0c Se", 16);
+
+    const auto restore = asf->tell();
+    asf->seek(0, TagLib::File::Beginning);
+    bool rotate = true;
+    if(asf->readBlock(16) == kHeaderGuid) {
+        const long long end = asf->length();
+        // The header object is GUID(16) + size(8) + object count(4) +
+        // reserved(2). Skipping only six bytes left the walk eight bytes
+        // early, misreading every object GUID (the old multi-value tests
+        // caught it as an uncompensated rotation).
+        if(asf->readBlock(8).size() != 8) {
+            asf->seek(restore, TagLib::File::Beginning);
+            return true;
+        }
+        asf->seek(6, TagLib::File::Current); // object count + reserved
+        rotate = false; // No ECDO/Header Extension found: ECDO is appended.
+        while(asf->tell() + 24 <= end) {
+            const TagLib::ByteVector guid = asf->readBlock(16);
+            if(guid.size() != 16) {
+                rotate = true;
+                break;
+            }
+            if(guid == kEcdoGuid) break;         // ECDO parsed first.
+            if(guid == kHeaderExtensionGuid) {   // The MLO's host parsed first.
+                rotate = true;
+                break;
+            }
+            const TagLib::ByteVector size = asf->readBlock(8);
+            if(size.size() != 8) {
+                rotate = true;
+                break;
+            }
+            unsigned long long length = 0;
+            for(int i = 0; i < 8; ++i) {
+                length |= static_cast<unsigned long long>(
+                              static_cast<unsigned char>(size[i]))
+                          << (8 * i);
+            }
+            if(length < 24) {
+                rotate = true;
+                break;
+            }
+            asf->seek(static_cast<long long>(length) - 24,
+                      TagLib::File::Current);
+        }
+    }
+    asf->seek(restore, TagLib::File::Beginning);
+    return rotate;
+}
+
+/**
  * RAII guard compensating TagLib 2.3.1's ASF multi-value attribute rotation.
  *
  * WHY. ASF::Tag holds multi-value attributes in order, but the file render
@@ -43,6 +118,9 @@ public:
         if (!asf) return;
         auto* tag = asf->tag();
         if (!tag) return;
+        // Order-aware: only the layouts whose fresh parse would rotate need
+        // the compensation. Extended-content-first files must render exactly.
+        if (!asf_render_rotates_multi_values(file)) return;
         auto& map = tag->attributeListMap();
         for (auto& [name, attrs] : map) {
             if (attrs.size() < 2) continue;

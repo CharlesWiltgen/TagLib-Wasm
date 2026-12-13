@@ -129,8 +129,18 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta);
  */
 DeltaError plan_pairs(TagLib::File *file, Delta &delta);
 
-/** Apply the planned pair mutations after the ordinary typed delta. */
-AppliedDelta apply_pair_mutations(TagLib::File *file, const Delta &delta);
+/**
+ * Preflight every concrete pair mutation (the APE BinaryCollision is the one
+ * owner failure) before any mutation; used with plan_pairs() by the Embind
+ * save-time commit for single-tag formats.
+ */
+DeltaError preflight_pair_mutations(TagLib::File *file, const Delta &delta);
+
+/**
+ * Apply the planned pair mutations after the ordinary typed delta. Returns
+ * the owner's error instead of reporting a skipped mutation as success.
+ */
+ApplyResult apply_pair_mutations(TagLib::File *file, const Delta &delta);
 
 /**
  * Apply a delta to a format whose PropertyMap surface is ONE tag object
