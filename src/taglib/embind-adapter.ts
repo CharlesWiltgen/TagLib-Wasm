@@ -18,11 +18,7 @@ import type {
   MP4AtomEditWire,
 } from "../types/mp4-atom-edits.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import {
-  fromTagLibKey,
-  mp4FreeformAtomNames,
-  toTagLibKey,
-} from "../constants/properties.ts";
+import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
 import { BASIC_WIRE_KEYS, basicTagStrings } from "../utils/basic-tag.ts";
 import {
   canonicalField,
@@ -157,17 +153,14 @@ type RawPropertyMapHandle = {
   isMP4(): boolean;
 };
 
-/**
- * The key TagLib reports for a field's own mixed-case MP4 freeform atom
- * ("----:com.apple.iTunes:Acoustid Id" reads as ACOUSTID ID), if it has one.
- */
-function mp4AtomReadKey(field: string): string | undefined {
-  const [atom] = mp4FreeformAtomNames([field]);
-  return atom?.slice(atom.lastIndexOf(":") + 1).toUpperCase();
-}
-
 /** The field a property key names, whatever its spelling (ALBUM ARTIST -> ALBUMARTIST). */
 const fieldOf = (key: string): string => toTagLibKey(fromTagLibKey(key));
+
+/** The raw numerator each total field pairs with in the int-pair fold. */
+const PAIR_RAW_KEY: Readonly<Record<string, string>> = {
+  TRACKTOTAL: "TRACKNUMBER",
+  DISCTOTAL: "DISCNUMBER",
+};
 
 /**
  * The BasicTagData field a canonical property key names, when it has one.
@@ -185,48 +178,41 @@ const BASIC_FIELD_OF_PROPERTY: Readonly<Record<string, keyof BasicTagData>> = {
 };
 
 /**
- * Merge a partial map into the file's PropertyMap for NON-MP4 formats: named
- * keys change, omitted keys stay, an empty list removes. MP4 property writes
- * do not come through here — they use the written-fields delta primitive
- * (`applyMP4PropertyFields`), which never rewrites an untouched atom
- * (taglib-6ubi.22). Embind's setProperties replaces the whole map, so this
- * pre-merge is what keeps a non-MP4 partial update from deleting untouched
- * fields.
+ * Send one non-MP4 property write as a DELTA: the named keys change, every
+ * other spelling of an updated field is removed, and untouched fields never
+ * ride the message. MP4 property writes do not come through here — they use
+ * the written-fields delta primitive (`applyMP4PropertyFields`), which never
+ * rewrites an untouched atom (taglib-6ubi.22).
  *
- * Untouched keys keep the file's own spelling (decision taglib-ry0r): renaming
- * them would move Picard's "Acoustid Id" atom to ACOUSTID_ID, or fold UPC and
- * EAN into one BARCODE. An update key removes EVERY spelling of its field
- * first, then writes under its own key, so a canonical update replaces an
- * aliased field and a raw-spelled one from a rebuild still matches. Removal
- * runs before any write, so an update carrying two spellings keeps both.
- *
- * On MP4 an edited field keeps the read key of its own mixed-case freeform
- * atom when the file holds it: the key names the atom, so writing Picard's
- * "ACOUSTID ID" as ACOUSTID_ID renamed its "Acoustid Id" atom. Only that
- * spelling: reusing an alias (a freeform "ALBUM ARTIST" beside aART) sent the
- * edit to the alias atom and away from the native one players read.
- *
- * A removed key must be absent rather than empty, or TagLib keeps an empty
- * item; ITUNESADVISORY is the exception, since the C++ write needs to see its
- * [] to drop the rtng atom the PropertyMap cannot see (taglib-an30).
+ * Re-sending the read projection is what let an unrelated COMPOSER write
+ * overwrite ID3v1's and APEv2's artist: the C++ apply now merges the delta
+ * into each field's physical owner (`taglib_live_property_delta.h`), so an
+ * omitted key must stay omitted. An update key still removes EVERY other
+ * spelling of its field first (decision taglib-ry0r), so a canonical update
+ * replaces an aliased field and a raw-spelled one from a rebuild still
+ * matches. Removal runs before any write, so an update carrying two spellings
+ * keeps both.
  */
 function mergeProperties(
   raw: RawPropertyMapHandle,
   update: Record<string, string[]>,
 ): void {
-  const current = raw.getProperties();
-  const next = { ...current };
-  const isMP4 = raw.isMP4();
+  const delta: Record<string, string[]> = { ...update };
   const updatedFields = new Set(Object.keys(update).map(fieldOf));
-  for (const key of Object.keys(next)) {
-    if (updatedFields.has(fieldOf(key))) delete next[key];
+  // The keys this message already writes, as they reach the C++ map. A
+  // projection spelling that encodes to one of them IS that entry, so
+  // emitting a second [] entry would collide and win. (toTagLibKey maps the
+  // canonical camel spellings only; an on-disk alias like "ALBUM ARTIST"
+  // stays distinct and must be removed explicitly.)
+  const writtenKeys = new Set(
+    Object.keys(update).map((key) => toTagLibKey(key)),
+  );
+  for (const key of Object.keys(raw.getProperties())) {
+    if (!updatedFields.has(fieldOf(key))) continue;
+    if (writtenKeys.has(toTagLibKey(key))) continue;
+    delta[key] = [];
   }
-  for (const [key, values] of Object.entries(update)) {
-    const atomKey = isMP4 ? mp4AtomReadKey(fieldOf(key)) : undefined;
-    const target = atomKey !== undefined && atomKey in current ? atomKey : key;
-    if (values.length > 0 || key === "ITUNESADVISORY") next[target] = values;
-  }
-  raw.setProperties(next);
+  raw.setProperties(delta);
 }
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
@@ -372,11 +358,21 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     }
   };
 
-  // A property write on a non-MP4 format goes through the merged full map:
-  // TagLib's setProperties is replace-style there, and those formats' saves
-  // still ship the whole snapshot. MP4 uses the written-fields delta.
+  // A property write on a non-MP4 format is a delta (see mergeProperties).
+  // MP4 uses the written-fields delta.
   const writeProperty = (key: string, value: string): void => {
-    const update = { [key]: value === "" ? [] : [value] };
+    const wireKey = toTagLibKey(fromTagLibKey(key));
+    const update: Record<string, string[]> = {
+      [wireKey]: value === "" ? [] : [value],
+    };
+    // A total-only write must carry the numerator it pairs with: without it
+    // the int-pair fold has nothing to keep and writes "0/total".
+    const rawKey = PAIR_RAW_KEY[wireKey];
+    if (rawKey !== undefined && value !== "") {
+      const current = (raw as unknown as RawPropertyMapHandle).getProperties();
+      const numerator = (current[rawKey]?.[0] ?? "").split("/")[0];
+      if (numerator !== "") update[rawKey] = [numerator];
+    }
     if (raw.isMP4()) {
       applyMp4Write(update, "propertyMap");
       return;
@@ -387,7 +383,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     // secondary tag (APEv2/ID3v1) on an unrelated edit. DATE/TRACKNUMBER keep
     // the merged-map path so their raw string survives, and COMMENT keeps the
     // described-COMM guard the C++ writeComment implements.
-    const wireKey = toTagLibKey(fromTagLibKey(key));
     const camel = fromTagLibKey(wireKey);
     if (
       camel === "title" ||

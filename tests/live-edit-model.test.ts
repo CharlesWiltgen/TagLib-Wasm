@@ -244,9 +244,9 @@ for (const via of VIAS) {
 
 // The same defect on a DIRECT non-basic property write: re-sending the union
 // projection to the replace-style map write rewrote the secondary tags' basic
-// fields. Embind's map writer has no typed mirrors; on WASI they hit APEv2 too.
-it("[wasi] a non-basic property write leaves APEv2's and ID3v1's artists intact", async () => {
-  const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+// fields. Both backends now apply the named keys as a delta to their physical
+// owners, so an unrelated COMPOSER write must leave both artists alone.
+it("a non-basic property write leaves APEv2's and ID3v1's artists intact on both backends", async () => {
   const seed = await mp3With({
     id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
     ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
@@ -257,27 +257,34 @@ it("[wasi] a non-basic property write leaves APEv2's and ID3v1's artists intact"
       genre: 17,
     },
   });
-  const file = await taglib.open(seed);
-  let saved: Uint8Array;
-  try {
-    file.setProperties({ COMPOSER: ["Comp"] });
-    expect(file.save()).toStrictEqual(true);
-    saved = file.getFileBuffer();
-  } finally {
-    file.dispose();
-  }
-  expect(
-    containsBytes(saved, apeText("ARTIST", "ApeArtist")),
-    "APEv2 ARTIST is untouched",
-  ).toBe(true);
-  expect(id3v1Field(id3v1AtEnd(saved), 33, 30), "ID3v1 artist").toStrictEqual(
-    "V1Artist",
-  );
-  const reopened = await taglib.open(saved);
-  try {
-    expect(reopened.getProperty("COMPOSER")).toStrictEqual(["Comp"]);
-  } finally {
-    reopened.dispose();
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ COMPOSER: ["Comp"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+      `${backend}: APEv2 ARTIST is untouched`,
+    ).toBe(true);
+    expect(
+      id3v1Field(id3v1AtEnd(saved), 33, 30),
+      `${backend}: ID3v1 artist`,
+    ).toStrictEqual("V1Artist");
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getProperty("COMPOSER"),
+        `${backend}: COMPOSER`,
+      ).toStrictEqual(["Comp"]);
+    } finally {
+      reopened.dispose();
+    }
   }
 });
 

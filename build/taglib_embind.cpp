@@ -70,6 +70,7 @@
 #include "../src/capi/taglib_id3_duplicate.h"
 #include "../src/capi/taglib_id3v1_comment.h"
 #include "../src/capi/taglib_id3v2_encoding.h"
+#include "../src/capi/taglib_live_property_delta.h"
 #include "../src/capi/taglib_read_fallbacks.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
@@ -1102,81 +1103,43 @@ public:
             return;
         }
         
+        // Non-MP4: apply the named keys as a delta to their physical owners,
+        // through the same header the WASI boundary uses. A replace-style
+        // file-level setProperties() rebuilt ID3v1/APEv2 from the union
+        // projection, so an unrelated COMPOSER write overwrote an artist the
+        // caller never edited.
         TagLib::PropertyMap propMap;
-        
-        // Iterate over JavaScript object properties
         val keys = val::global("Object").call<val>("keys", properties);
-        int length = keys["length"].as<int>();
-        
-        // Exact atom names JS is creating this save (taglib-bnhl). Reserved key,
-        // never a property: a brand-new atom's casing cannot be captured from
-        // the file, so the caller supplies it.
-        std::vector<std::string> mp4Names;
-
+        const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
             std::string key = keys[i].as<std::string>();
-            val values = properties[key];
-
-            if (key == "_mp4ItemNames") {
-                if (values.isArray()) {
-                    int n = values["length"].as<int>();
-                    for (int j = 0; j < n; j++) {
-                        mp4Names.push_back(values[j].as<std::string>());
-                    }
-                }
+            // `_`+lowercase keys are write-time directives, never properties
+            // (the WASI decoder skips the same convention).
+            if (key.size() > 1 && key[0] == '_' &&
+                key[1] >= 'a' && key[1] <= 'z') {
                 continue;
             }
-
-            if (values.isArray()) {
-                TagLib::StringList stringList;
-                int valueCount = values["length"].as<int>();
-                
-                for (int j = 0; j < valueCount; j++) {
-                    stringList.append(TagLib::String(values[j].as<std::string>(), TagLib::String::UTF8));
-                }
-                
-                propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
+            val values = properties[key];
+            if (!values.isArray()) continue;
+            TagLib::StringList stringList;
+            const int valueCount = values["length"].as<int>();
+            for (int j = 0; j < valueCount; j++) {
+                stringList.append(TagLib::String(
+                    values[j].as<std::string>(), TagLib::String::UTF8));
             }
+            // An empty list is an explicit clear and must reach the delta.
+            propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
         }
 
         // Fold a caller's separate TRACKTOTAL/DISCTOTAL into the number field
-        // for formats that store the pair in one atom/frame (MP4 trkn/disk,
-        // ID3v2 TRCK/TPOS). The WASI shim does the same before its write;
-        // without it TagLib stores the total in a non-standard freeform atom /
-        // TXXX frame that ordinary players do not read.
+        // for formats that store the pair in one frame (ID3v2 TRCK/TPOS).
+        // Without it TagLib stores the total in a non-standard TXXX frame that
+        // ordinary players do not read.
         if (taglib_wasm::uses_intpair_format(fileRef->file())) {
             taglib_wasm::merge_intpair_properties(propMap);
         }
 
-        // Snapshot the real freeform atom names off the file BEFORE the
-        // PropertyMap write mangles their casing, add the ones JS is creating,
-        // and repair afterwards (taglib-bnhl).
-        auto captured = capture_mp4_freeform_names(fileRef->file());
-        for (auto& n : mp4Names) captured.push_back(std::move(n));
-        // The map carries ID3v1's merged comment (taglib-nft5), which must not
-        // materialise as a second COMM frame (taglib-o3sl). Unlike the WASI
-        // shim there are no typed mirrors after this write, so the withdrawal
-        // can follow it directly.
-        const auto commentGuard =
-            taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
-        // A hidden numeric TCON projects GENRE as [""]; writing the map back
-        // must not clear ID3v1's genre byte (taglib-nvn5).
-        const auto genreGuard =
-            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
-        // MP4 content advisory: apply to the native rtng item and hand
-        // setProperties the effective map (taglib-an30).
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(fileRef->file(), propMap);
-        // Capture AFTER normalize: an advisory clear removes its freeform atom
-        // directly, and that removal must not be undone by the restore.
-        auto freeformItems =
-            taglib_wasm::capture_mp4_freeform_items(fileRef->file());
-        const TagLib::PropertyMap ignored = fileRef->file()->setProperties(effective);
-        taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
-        restore_mp4_freeform_names(fileRef->file(), captured);
-        taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
+        taglib_wasm::apply_live_property_delta(fileRef->file(), propMap);
     }
     
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
