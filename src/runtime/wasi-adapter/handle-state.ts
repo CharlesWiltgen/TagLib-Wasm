@@ -11,7 +11,6 @@
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
-import type { WindowBytes } from "../../wasm.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import { remapKeysFromTagLib } from "../../constants/properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
@@ -22,13 +21,13 @@ import {
   type StructuredChannel,
 } from "./tag-keys.ts";
 import {
+  applyLiveDiff,
   detachLiveBacking,
+  diffLiveHandles,
   openLiveBuffer,
   openLivePath,
-  openLiveWindow,
   readLiveBuffer,
   readLiveState,
-  readLiveWindow,
   saveLiveBacking,
   saveLiveFile,
 } from "./live-io.ts";
@@ -59,8 +58,8 @@ export interface HandleState {
   atomEdits: AtomEditLog;
   /** FLAC ID3 strip flags requested since load, reflected in the read cache. */
   stripId3: { v1: boolean; v2: boolean } | undefined;
-  /** A partial handle: only its editable window regions can be produced. */
-  windowed: boolean;
+  /** A partial handle holds only the concatenated head+tail image. */
+  partial: boolean;
   /** The path backing was detached into private bytes (save-as). */
   detached: boolean;
 }
@@ -76,7 +75,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
     dirty: new Set(),
     atomEdits: new Map(),
     stripId3: undefined,
-    windowed: false,
+    partial: false,
     detached: false,
   };
 }
@@ -165,32 +164,18 @@ function closeLive(state: HandleState): void {
 }
 
 /** Read + project a buffer source into a fresh live handle. */
-export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
-  closeLive(state);
-  resetWriteState(state);
-  state.filePath = null;
-  state.windowed = false;
-  state.detached = false;
-  state.sourceBytes = buffer.length;
-  state.live = openLiveBuffer(state.wasi, buffer);
-  state.stale = true;
-  refresh(state);
-}
-
-/** Open a partial handle: editable windows around an opaque gap. */
-export function loadWindow(
+export function loadBuffer(
   state: HandleState,
-  head: Uint8Array,
-  tail: Uint8Array,
-  gapSize: number,
+  buffer: Uint8Array,
+  partial = false,
 ): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = null;
-  state.windowed = true;
+  state.partial = partial;
   state.detached = false;
-  state.sourceBytes = head.length + tail.length;
-  state.live = openLiveWindow(state.wasi, head, tail, gapSize);
+  state.sourceBytes = buffer.length;
+  state.live = openLiveBuffer(state.wasi, buffer);
   state.stale = true;
   refresh(state);
 }
@@ -200,7 +185,7 @@ export function loadPath(state: HandleState, path: string): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = path;
-  state.windowed = false;
+  state.partial = false;
   state.detached = false;
   delete state.sourceBytes;
   state.live = openLivePath(state.wasi, path);
@@ -239,12 +224,24 @@ export function detachBacking(state: HandleState): void {
   state.detached = true;
 }
 
-/** The saved window regions, for publishing around the opaque middle. */
-export function getWindow(state: HandleState): WindowBytes {
+/**
+ * The differences from another live handle to this one, as MessagePack.
+ * `baseline` is the handle holding the state `this` was opened from.
+ */
+export function diffWith(state: HandleState, baseline: number): Uint8Array {
   if (state.live === 0) {
-    throw new WasiExecutionError("Cannot read a window from a closed handle");
+    throw new WasiExecutionError("Cannot diff a closed handle");
   }
-  return readLiveWindow(state.wasi, state.live);
+  return diffLiveHandles(state.wasi, baseline, state.live);
+}
+
+/** Apply a diff produced by {@link diffWith}; the read cache goes stale. */
+export function applyDiff(state: HandleState, changes: Uint8Array): void {
+  if (state.live === 0) {
+    throw new WasiExecutionError("Cannot apply a diff to a closed handle");
+  }
+  applyLiveDiff(state.wasi, state.live, changes);
+  invalidate(state);
 }
 
 /**
@@ -255,7 +252,7 @@ export function saveDetached(
   state: HandleState,
   options?: SaveOptions,
 ): boolean {
-  if (state.live === 0) return false;
+  if (state.live === 0 || state.partial) return false;
   let saved: boolean;
   try {
     saved = saveLiveBacking(state.wasi, state.live, options);
@@ -273,7 +270,8 @@ export function saveDetached(
 }
 
 export function save(state: HandleState, options?: SaveOptions): boolean {
-  if (state.live === 0) return false;
+  // A partial handle holds the sparse head+tail image, not the file.
+  if (state.live === 0 || state.partial) return false;
   let saved: boolean;
   try {
     saved = saveLiveFile(
@@ -301,8 +299,8 @@ export function getBuffer(state: HandleState): Uint8Array {
   // holds two regions with an opaque middle, never a complete file.
   if (
     state.live === 0 ||
-    (state.filePath !== null && !state.detached) ||
-    state.windowed
+    state.partial ||
+    (state.filePath !== null && !state.detached)
   ) {
     return new Uint8Array(0);
   }
@@ -315,7 +313,7 @@ export function destroy(state: HandleState): void {
   state.tagData = null;
   state.rawProperties = null;
   state.filePath = null;
-  state.windowed = false;
+  state.partial = false;
   state.detached = false;
   state.stale = true;
 }

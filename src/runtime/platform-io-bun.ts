@@ -3,7 +3,7 @@
  */
 
 import type { PlatformIO } from "./platform-io.ts";
-import { copyRangeToTarget, readFullFile } from "./platform-io-partial.ts";
+import { readFullFile } from "./platform-io-partial.ts";
 
 type BunFile = {
   arrayBuffer(): Promise<ArrayBuffer>;
@@ -54,41 +54,6 @@ async function bunReadPartial(
   return combined;
 }
 
-type NodeFsPromises = typeof import("node:fs/promises");
-
-/** Bun: append `[start, end)` through node:fs (Bun.write only replaces). */
-async function bunCopyRange(
-  fs: NodeFsPromises,
-  source: string,
-  start: number,
-  end: number,
-  target: string,
-): Promise<void> {
-  const src = await fs.open(source, "r");
-  const dst = await fs.open(target, "a");
-  try {
-    await copyRangeToTarget(
-      async (position, buffer) => {
-        const { bytesRead } = await src.read(
-          buffer,
-          0,
-          buffer.length,
-          position,
-        );
-        return bytesRead;
-      },
-      async (data) => {
-        await dst.write(data);
-      },
-      start,
-      end,
-    );
-  } finally {
-    await src.close();
-    await dst.close();
-  }
-}
-
 export function createBunIO(): PlatformIO {
   const B = (globalThis as Record<string, unknown>).Bun as BunGlobal;
   return {
@@ -115,18 +80,6 @@ export function createBunIO(): PlatformIO {
     },
     readPartial: (path, headerSize, footerSize) =>
       bunReadPartial(B, path, headerSize, footerSize),
-    appendFile: async (path, data) => {
-      const fs = await import("node:fs/promises");
-      await fs.appendFile(path, data);
-    },
-    copyRangeToFile: async (source, start, end, target) =>
-      bunCopyRange(
-        await import("node:fs/promises"),
-        source,
-        start,
-        end,
-        target,
-      ),
     rename: async (from, to) => {
       const fs = await import("node:fs/promises");
       await fs.rename(from, to);

@@ -22,6 +22,7 @@ import {
   createPersistence,
   type Persistence,
 } from "./persistence.ts";
+import { createBufferHandle } from "./open-handle.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -43,7 +44,7 @@ export function readFileSync(path: string): Uint8Array {
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
-  private readonly backing: Backing;
+  private backing: Backing;
   private readonly persistence: Persistence;
 
   constructor(
@@ -55,7 +56,26 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   ) {
     super(module, fileHandle, sourcePath, originalSource);
     this.backing = backing ?? createFullBacking(sourcePath);
-    this.persistence = createPersistence(() => this.handle, this.backing);
+    this.persistence = createPersistence(
+      () => this.handle,
+      () => this.backing,
+      (bytes, partial) => {
+        if (this.module.createFileHandle === undefined) {
+          throw new FileOperationError(
+            "read",
+            "TagLib module not properly initialized: createFileHandle not found",
+          );
+        }
+        // The WASI adapter's factory reads its module off `this`, so call it
+        // through the member expression rather than a detached reference.
+        return createBufferHandle(
+          this.module,
+          () => this.module.createFileHandle(),
+          bytes,
+          partial,
+        );
+      },
+    );
   }
 
   save(options?: SaveOptions): boolean {
@@ -79,7 +99,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     if (this.backing.kind === "partial") {
       throw new FileOperationError(
         "read",
-        "Cannot return the file buffer of a partially loaded file: only its header and footer are in memory. Use saveToFile() in place, or open it with { partial: false }",
+        "Cannot return the file buffer of a partially loaded file: only its header and footer are in memory. Use saveToFile(), or open it with { partial: false }",
         this.sourcePath,
       );
     }
@@ -143,7 +163,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         "No file path available. Provide a path or open the file from a path",
       );
     }
-    await this.persistence.saveToFile(targetPath, options);
+    this.backing = await this.persistence.saveToFile(targetPath, options);
     // taglib-a6c: a pre-save path-mode snapshot must not survive any save
     this.pathModeBuffer = null;
   }

@@ -71,6 +71,7 @@
 #include "../src/capi/taglib_id3v1_comment.h"
 #include "../src/capi/taglib_id3v2_encoding.h"
 #include "../src/capi/taglib_live_property_delta.h"
+#include "../src/capi/taglib_live_diff.h"
 #include "../src/capi/taglib_read_fallbacks.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
@@ -79,7 +80,6 @@
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
 #include "../src/capi/core/vector_stream.h"
-#include "../src/capi/core/windowed_stream.h"
 #include <memory>
 #include <span>
 #include <set>
@@ -88,7 +88,6 @@
 
 using namespace emscripten;
 using taglib_wasm::VectorStream;
-using taglib_wasm::WindowedStream;
 
 // Forward declarations
 class TagWrapper;
@@ -729,8 +728,27 @@ private:
     // avoid it clobbering these frames; cleared per-ID once no raw frame
     // remains under that ID, so unrelated raw writes (PRIV, RGAD, ...) and
     // fully-removed raw writes don't disable normal ID3v1/ID3v2 sync.
-    std::unique_ptr<WindowedStream> window;
     std::set<std::string> rawMappedFrameIds;
+    // A diff apply owns the whole metadata difference, so MPEG's Duplicate
+    // pass must stand down for the next save (it would re-derive unnamed
+    // values). Cleared per save, twin of LiveFile::skipDuplicate_.
+    bool skipDuplicate = false;
+    /** Physical owners the applied diff named; MPEG saves only those tags. */
+    uint32_t changedOwners = 0;
+    // A partial handle's bytes are the head+tail image, never the file.
+    bool partial = false;
+
+    /** The MPEG tag mask matching the owners an applied diff named. */
+    int diffSaveMask() const {
+        int mask = 0;
+        if (changedOwners & taglib_wasm::live_diff::kTouchedId3v2)
+            mask |= TagLib::MPEG::File::ID3v2;
+        if (changedOwners & taglib_wasm::live_diff::kTouchedId3v1)
+            mask |= TagLib::MPEG::File::ID3v1;
+        if (changedOwners & taglib_wasm::live_diff::kTouchedApe)
+            mask |= TagLib::MPEG::File::APE;
+        return mask != 0 ? mask : TagLib::MPEG::File::ID3v2;
+    }
     // The ID3v2 comment/track as last observed by a save. A change since then
     // legitimately re-renders ID3v1's 30-byte v1.0 comment as v1.1, so the
     // restore stands down (taglib_id3v1_comment.h).
@@ -836,6 +854,12 @@ public:
     FileHandle() = default;
     
     bool loadFromBuffer(const val& jsBuffer) {
+        // A plain buffer load is never a partial image; a settle after a
+        // partial save uses this route when the windows no longer fit.
+        partial = false;
+        skipDuplicate = false;
+        changedOwners = 0;
+        rawMappedFrameIds.clear();
         try {
             unsigned int length = jsBuffer["length"].as<unsigned int>();
             if (length == 0) return false;
@@ -862,38 +886,14 @@ public:
     }
 
     /**
-     * Load a partial window: an editable head, an opaque gap and an editable
-     * tail. The same detection route as a buffer open, over the head bytes.
+     * Load a partial handle: the caller's concatenated head+tail image. It is
+     * used for reads only; a partial save re-reads the complete source and
+     * applies a diff to a fresh handle.
      */
-    bool loadWindow(const val& jsHead, const val& jsTail,
-                    unsigned int gapSize) {
-        try {
-            const unsigned int headLength =
-                jsHead["length"].as<unsigned int>();
-            const unsigned int tailLength =
-                jsTail["length"].as<unsigned int>();
-            if (headLength == 0) return false;
-
-            std::vector<char> head(headLength, '\0');
-            val headView = val(emscripten::typed_memory_view(
-                headLength, reinterpret_cast<uint8_t*>(head.data())));
-            headView.call<void>("set", jsHead);
-
-            std::vector<char> tail(tailLength, '\0');
-            if (tailLength > 0) {
-                val tailView = val(emscripten::typed_memory_view(
-                    tailLength, reinterpret_cast<uint8_t*>(tail.data())));
-                tailView.call<void>("set", jsTail);
-            }
-
-            const std::string format = detectFormat(head.data(), head.size());
-            window = std::make_unique<WindowedStream>(
-                std::move(head), std::move(tail), gapSize);
-            window->seek(0, TagLib::IOStream::Beginning);
-            return attach(window.get(), format);
-        } catch (...) {
-            return false;
-        }
+    bool loadPartial(const val& jsBuffer) {
+        const bool loaded = loadFromBuffer(jsBuffer);
+        partial = loaded;
+        return loaded;
     }
     
     bool isValid() const {
@@ -918,7 +918,6 @@ public:
     // success over a stale object.
     bool reloadAfterSave() {
         if (!fileRef || !fileRef->file()) return false;
-        if (window != nullptr) return reparseWindow();
         if (!stream) return false;
         const bool isMp4 =
             dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
@@ -954,37 +953,6 @@ public:
     }
 
     /**
-     * Reparse a saved window in place: the same editable head and tail, the
-     * same opaque gap, so the handle holds exactly the logical file it just
-     * rendered (never a spliced image).
-     */
-    bool reparseWindow() {
-        if (!fileRef || !fileRef->file() || !window) return false;
-        const bool mpeg =
-            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) != nullptr;
-        const bool flac =
-            dynamic_cast<TagLib::FLAC::File*>(fileRef->file()) != nullptr;
-        if (!mpeg && !flac) return false;
-        auto fresh = std::make_unique<WindowedStream>(
-            window->headCopy(), window->tailCopy(), window->gapSize());
-        fresh->seek(0, TagLib::IOStream::Beginning);
-        std::unique_ptr<TagLib::File> reparsed;
-        if (mpeg) {
-            reparsed.reset(new TagLib::MPEG::File(fresh.get()));
-        } else {
-            reparsed.reset(new TagLib::FLAC::File(fresh.get()));
-        }
-        if (!reparsed->isValid() || !reparsed->tag()) return false;
-        auto rebuilt = std::make_unique<TagLib::FileRef>(reparsed.release());
-        if (rebuilt->isNull()) return false;
-        fileRef = std::move(rebuilt);
-        window = std::move(fresh);
-        taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-        resetId3Tracking();
-        return true;
-    }
-
-    /**
      * Settlement for a failed save. TagLib may have written part of the file
      * before returning false — MP4 stores tag data before chapters, so a
      * failed chapter write leaves a mutated file behind a stale ilst tree.
@@ -994,8 +962,10 @@ public:
     void invalidate() {
         fileRef.reset();
         stream.reset();
-        window.reset();
         rawMappedFrameIds.clear();
+        skipDuplicate = false;
+        changedOwners = 0;
+        partial = false;
         id3v2Comment_.clear();
         id3v2Track_ = 0;
         id3v1CommentEditable_ = true;
@@ -1008,7 +978,9 @@ public:
     }
 
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
-        if (!fileRef) return false;
+        // A partial handle holds the sparse head+tail image, not the file.
+        // Its save path re-reads the source and applies a diff instead.
+        if (!fileRef || partial || !stream) return false;
         // ID3v1's 30-byte v1.0 comment is re-rendered as v1.1 by any save that
         // touches the tag, so capture it first and patch it back afterwards.
         // Only when the comment and track are unchanged since the last save:
@@ -1017,25 +989,16 @@ public:
         // restore into, and writing the captured bytes would land in audio.
         const bool removingId3v1 = explicitOptions && id3v1Mode == 2;
         std::optional<std::array<char, taglib_wasm::kId3v1CommentSize>> comment30;
-        if ((stream != nullptr || window != nullptr) && !removingId3v1 &&
+        if (stream != nullptr && !removingId3v1 &&
             id3v1CommentEditable_ &&
             dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) != nullptr) {
             const taglib_wasm::Id3CommentTrack pair =
                 taglib_wasm::read_id3v2_comment_track(fileRef->file());
             if (pair.comment == id3v2Comment_ && pair.track == id3v2Track_) {
-                // A window's tail is the file's real last bytes, so the TAG
-                // block capture sees exactly what a whole-file image would.
-                comment30 =
-                    window != nullptr
-                        ? taglib_wasm::capture_id3v1_comment(window->tailSpan())
-                        : taglib_wasm::capture_id3v1_comment(
-                              std::span<const char>(stream->bufData(),
-                                                    stream->bufSize()));
+                comment30 = taglib_wasm::capture_id3v1_comment(
+                    std::span<const char>(stream->bufData(), stream->bufSize()));
             }
         }
-        // The window latches any operation that needed the opaque gap; a
-        // writer can report success over a refused mutation, so this decides.
-        if (window != nullptr) window->beginSave();
         bool saved = false;
         {
             // ASF multi-value attributes are rotated by TagLib's render+parse
@@ -1068,7 +1031,12 @@ public:
                         break;
                     case 0:
                     default:  // write: sync ID3v1 from ID3v2
-                        if (!rawMappedFrameIds.empty()) {  // taglib-b67
+                        if (skipDuplicate) {
+                            saved = mpegFile->save(
+                                diffSaveMask(), TagLib::File::StripNone,
+                                id3Version,
+                                TagLib::File::DoNotDuplicate);
+                        } else if (!rawMappedFrameIds.empty()) {
                             saved = mpegFile->save(
                                 TagLib::MPEG::File::AllTags,
                                 TagLib::File::StripOthers, id3Version,
@@ -1094,22 +1062,31 @@ public:
                 // Duplicate sync, handled in this order because they are not
                 // interchangeable — see save_preserving_id3() in
                 // src/capi/taglib_write.cpp, the WASI twin.
-                bool skipTagLibDuplicate = !rawMappedFrameIds.empty(); // taglib-b67
-                if (!skipTagLibDuplicate &&
-                    taglib_wasm::id3_duplicate_would_destroy(mpegFile)) {
-                    // taglib-9m0w: run the sync losslessly rather than skip it.
-                    taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                    skipTagLibDuplicate = true;
+                if (skipDuplicate) {
+                    // Save exactly the owners the diff named: an untouched
+                    // tag is left byte-identical instead of being re-rendered.
+                    saved = mpegFile->save(diffSaveMask(),
+                                           TagLib::File::StripNone,
+                                           TagLib::ID3v2::v4,
+                                           TagLib::File::DoNotDuplicate);
+                } else {
+                    bool skipTagLibDuplicate = !rawMappedFrameIds.empty();
+                    if (!skipTagLibDuplicate &&
+                        taglib_wasm::id3_duplicate_would_destroy(mpegFile)) {
+                        // taglib-9m0w: run the sync losslessly rather than skip it.
+                        taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
+                        skipTagLibDuplicate = true;
+                    }
+                    saved = skipTagLibDuplicate
+                                ? mpegFile->save(
+                                      TagLib::MPEG::File::AllTags,
+                                      TagLib::File::StripOthers,
+                                      TagLib::ID3v2::v4,
+                                      TagLib::File::DoNotDuplicate)
+                                : fileRef->save();
                 }
-                saved = skipTagLibDuplicate
-                            ? mpegFile->save(TagLib::MPEG::File::AllTags,
-                                             TagLib::File::StripOthers,
-                                             TagLib::ID3v2::v4,
-                                             TagLib::File::DoNotDuplicate)
-                            : fileRef->save();
             }
         }
-        if (window != nullptr) saved = saved && window->endSave();
         if (!saved) {
             invalidate();
             return false;
@@ -1117,10 +1094,7 @@ public:
         if (comment30.has_value()) {
             // Checked shared primitive: the saved file must still end with a
             // TAG block, or the captured comment bytes would overwrite audio.
-            if (window != nullptr) {
-                taglib_wasm::restore_id3v1_comment(window->mutableTailSpan(),
-                                                   *comment30);
-            } else if (stream != nullptr) {
+            if (stream != nullptr) {
                 taglib_wasm::restore_id3v1_comment(
                     std::span<char>(stream->mutableBufData(),
                                     stream->bufSize()),
@@ -1136,6 +1110,8 @@ public:
         // made a later unrelated raw write skip the ID3v1 sync again
         // (WASI's LiveFile::save clears its twin here).
         rawMappedFrameIds.clear();
+        skipDuplicate = false;
+        changedOwners = 0;
         return true;
     }
     
@@ -1621,8 +1597,8 @@ private:
 public:
     // Get the current file buffer after modifications
     val getBuffer() const {
-        // A window's head and tail are not a file: the middle is not resident.
-        if (window) return val::global("Uint8Array").new_(0);
+        // A partial handle's bytes are the head+tail image, not the file.
+        if (partial) return val::global("Uint8Array").new_(0);
         if (stream && stream->bufSize() > 0) {
             size_t sz = stream->bufSize();
 
@@ -2403,25 +2379,46 @@ public:
         setId3v2Frames(id, val::array());
     }
 
-    /** The edited window regions, for the host to publish around the middle. */
-    val getWindow() const {
-        val out = val::object();
-        const size_t headSize = window ? window->headSize() : 0;
-        const size_t tailSize = window ? window->tailSize() : 0;
-        out.set("head",
-                window
-                    ? byteVectorToUint8Array(TagLib::ByteVector(
-                          window->headData(),
-                          static_cast<unsigned int>(headSize)))
-                    : val::global("Uint8Array").new_(0));
-        out.set("tail",
-                window
-                    ? byteVectorToUint8Array(TagLib::ByteVector(
-                          window->tailData(),
-                          static_cast<unsigned int>(tailSize)))
-                    : val::global("Uint8Array").new_(0));
-        out.set("gapSize", window ? static_cast<double>(window->gapSize()) : 0);
-        return out;
+    /**
+     * The differences from `other` to this handle, as MessagePack: physical
+     * owner + key + values for changed keys only. `other` is the baseline.
+     */
+    val diffWith(FileHandle* other) const {
+        if (!fileRef || !fileRef->file() || other == nullptr ||
+            !other->fileRef || !other->fileRef->file()) {
+            return val::global("Uint8Array").new_(0);
+        }
+        uint8_t* out = nullptr;
+        size_t size = 0;
+        if (taglib_wasm::live_diff::encode_diff(other->fileRef->file(),
+                                                fileRef->file(), &out,
+                                                &size) != TL_SUCCESS) {
+            return val::global("Uint8Array").new_(0);
+        }
+        val result = byteVectorToUint8Array(
+            TagLib::ByteVector(reinterpret_cast<const char*>(out),
+                               static_cast<unsigned int>(size)));
+        std::free(out);
+        return result;
+    }
+
+    /** Apply a diff produced by diffWith to this handle's live file. */
+    bool applyDiff(const val& jsChanges) {
+        if (!fileRef || !fileRef->file()) return false;
+        const TagLib::ByteVector changes = uint8ArrayToByteVector(jsChanges);
+        bool commentTouched = false;
+        uint32_t touched = 0;
+        const tl_error_code rc = taglib_wasm::live_diff::apply_diff(
+            fileRef->file(),
+            std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(changes.data()),
+                changes.size()),
+            &commentTouched, &touched);
+        if (rc != TL_SUCCESS) return false;
+        skipDuplicate = true;
+        changedOwners = touched;
+        if (commentTouched) id3v1CommentEditable_ = false;
+        return true;
     }
 
     // Explicitly destroy all resources
@@ -2432,7 +2429,6 @@ public:
         // freed the File twice and trapped (taglib-f5hp).
         fileRef.reset();
         stream.reset();
-        window.reset();
     }
 };
 
@@ -2441,7 +2437,10 @@ EMSCRIPTEN_BINDINGS(taglib) {
     class_<FileHandle>("FileHandle")
         .constructor<>()
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
-        .function("loadWindow", &FileHandle::loadWindow)
+        .function("loadPartial", &FileHandle::loadPartial)
+        .function("diffWith", &FileHandle::diffWith,
+                  allow_raw_pointer<arg<1>>())
+        .function("applyDiff", &FileHandle::applyDiff)
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
@@ -2463,7 +2462,6 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getTag", &FileHandle::getTag)
         .function("getAudioProperties", &FileHandle::getAudioProperties)
         .function("getBuffer", &FileHandle::getBuffer)
-        .function("getWindow", &FileHandle::getWindow)
         .function("getPictures", &FileHandle::getPictures)
         .function("setPictures", &FileHandle::setPictures)
         .function("addPicture", &FileHandle::addPicture)

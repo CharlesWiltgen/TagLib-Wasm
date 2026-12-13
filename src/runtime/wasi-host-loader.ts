@@ -185,9 +185,9 @@ type LiveOps = Pick<
   WasiModule,
   | "tl_live_open_buffer"
   | "tl_live_open_path"
-  | "tl_live_open_window"
+  | "tl_live_diff"
+  | "tl_live_apply_diff"
   | "tl_live_detach"
-  | "tl_live_get_window"
   | "tl_live_is_valid"
   | "tl_live_is_mp4"
   | "tl_live_dispose"
@@ -229,23 +229,18 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       )(bufPtr, len),
     tl_live_open_path: (pathPtr) =>
       liveExport<(p: number) => number>(exports, "tl_live_open_path")(pathPtr),
-    tl_live_open_window: (headPtr, headLen, tailPtr, tailLen, gapSize) =>
-      liveExport<
-        (h: number, hl: number, t: number, tl: number, g: number) => number
-      >(exports, "tl_live_open_window")(
-        headPtr,
-        headLen,
-        tailPtr,
-        tailLen,
-        gapSize,
-      ),
+    tl_live_diff: (handleA, handleB, outSizePtr) =>
+      liveExport<(a: number, b: number, s: number) => number>(
+        exports,
+        "tl_live_diff",
+      )(handleA, handleB, outSizePtr),
+    tl_live_apply_diff: (handle, dataPtr, len) =>
+      liveExport<(h: number, d: number, l: number) => number>(
+        exports,
+        "tl_live_apply_diff",
+      )(handle, dataPtr, len),
     tl_live_detach: (handle) =>
       liveExport<(h: number) => number>(exports, "tl_live_detach")(handle),
-    tl_live_get_window: (handle, headLenPtr, tailLenPtr, gapSizePtr) =>
-      liveExport<(h: number, hl: number, tl: number, g: number) => number>(
-        exports,
-        "tl_live_get_window",
-      )(handle, headLenPtr, tailLenPtr, gapSizePtr),
     tl_live_is_valid: (handle) =>
       liveExport<(h: number) => number>(exports, "tl_live_is_valid")(handle),
     tl_live_is_mp4: (handle) =>

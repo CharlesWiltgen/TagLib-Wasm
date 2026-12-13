@@ -11,8 +11,8 @@
 
 #include "core/switchable_stream.h"
 #include "core/vector_stream.h"
-#include "core/windowed_stream.h"
 #include "taglib_asf_multi_value.h"
+#include "taglib_live_diff.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
 #include "taglib_id3v2_encoding.h"
@@ -163,8 +163,9 @@ void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
     pathStream_.reset();
-    window_.reset();
     detached_ = false;
+    skipDuplicate_ = false;
+    changedOwners_ = 0;
     rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     id3v2Comment_.clear();
@@ -218,23 +219,6 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     return live;
 }
 
-std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
-                                               std::span<const char> tail,
-                                               size_t gapSize) {
-    if (head.empty()) return nullptr;
-    auto window =
-        std::make_unique<taglib_wasm::WindowedStream>(head, tail, gapSize);
-    bool mp4 = false;
-    std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(window.get(), head, &mp4, &ref)) return nullptr;
-    std::unique_ptr<LiveFile> live(new LiveFile());
-    live->window_ = std::move(window);
-    live->mp4_ = mp4;
-    live->ref_ = std::move(ref);
-    live->resetId3Tracking();
-    return live;
-}
-
 bool LiveFile::detachBacking() {
     if (!fromPath_) return false;
     if (detached_) return true;
@@ -275,50 +259,7 @@ bool LiveFile::reparseDetached() {
     return true;
 }
 
-bool LiveFile::reparseWindow() {
-    if (window_ == nullptr || ref_ == nullptr) return false;
-    const bool mpeg =
-        dynamic_cast<TagLib::MPEG::File*>(ref_->file()) != nullptr;
-    const bool flac =
-        dynamic_cast<TagLib::FLAC::File*>(ref_->file()) != nullptr;
-    auto fresh = std::make_unique<taglib_wasm::WindowedStream>(
-        window_->headCopy(), window_->tailCopy(), window_->gapSize());
-    fresh->seek(0, TagLib::IOStream::Beginning);
-    std::unique_ptr<TagLib::File> file;
-    if (mpeg) {
-        file.reset(new TagLib::MPEG::File(fresh.get()));
-    } else if (flac) {
-        file.reset(new TagLib::FLAC::File(fresh.get()));
-    } else {
-        return false;
-    }
-    if (!file->isValid()) return false;
-    taglib_wasm::resolve_mp4_genre_precedence(file.get());
-    auto ref = std::make_unique<TagLib::FileRef>(file.release());
-    ref_ = std::move(ref);
-    mp4_ = false;
-    window_ = std::move(fresh);
-    return true;
-}
-
-std::span<const char> LiveFile::windowHead() const {
-    return window_ != nullptr
-               ? std::span<const char>(window_->headData(),
-                                       window_->headSize())
-               : std::span<const char>();
-}
-
-std::span<const char> LiveFile::windowTail() const {
-    return window_ != nullptr ? window_->tailSpan()
-                              : std::span<const char>();
-}
-
-size_t LiveFile::windowGapSize() const {
-    return window_ != nullptr ? window_->gapSize() : 0;
-}
-
 std::span<const char> LiveFile::residentBytes() const {
-    if (window_ != nullptr) return window_->tailSpan();
     if (detached_ && pathStream_ != nullptr) {
         const auto* memory = pathStream_->memory();
         if (memory == nullptr) return {};
@@ -331,7 +272,6 @@ std::span<const char> LiveFile::residentBytes() const {
 }
 
 std::span<char> LiveFile::mutableResidentBytes() {
-    if (window_ != nullptr) return window_->mutableTailSpan();
     if (detached_ && pathStream_ != nullptr) {
         auto* memory = pathStream_->memory();
         if (memory == nullptr) return {};
@@ -591,6 +531,20 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
     }
 }
 
+/** The MPEG tag mask matching the owners an applied diff named. */
+int LiveFile::diffSaveMask() const {
+    int mask = 0;
+    if (changedOwners_ & taglib_wasm::live_diff::kTouchedId3v2)
+        mask |= TagLib::MPEG::File::ID3v2;
+    if (changedOwners_ & taglib_wasm::live_diff::kTouchedId3v1)
+        mask |= TagLib::MPEG::File::ID3v1;
+    if (changedOwners_ & taglib_wasm::live_diff::kTouchedApe)
+        mask |= TagLib::MPEG::File::APE;
+    // A diff that named no MPEG tag (a file-level record only) still must not
+    // be a no-op save; the safest faithful write is the text owner.
+    return mask != 0 ? mask : TagLib::MPEG::File::ID3v2;
+}
+
 bool LiveFile::save(const SaveOptions& options) { return save(options, true); }
 
 bool LiveFile::saveToBacking(const SaveOptions& options) {
@@ -615,7 +569,7 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
         bool captured = true;
         const std::span<const char> resident = residentBytes();
         if (!resident.empty()) {
-            // Memory, detached or windowed: the trailer is the resident end.
+            // Memory or detached: the trailer is the resident end.
             comment30 = taglib_wasm::capture_id3v1_comment(resident);
         } else if (fromPath_) {
             captured = taglib_wasm::capture_id3v1_comment_path(path_.c_str(),
@@ -638,9 +592,6 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
     // must destruct before the reparse frees the file it references.
     std::optional<taglib_wasm::ASFMultiValueRotationGuard> asfGuard;
     asfGuard.emplace(ref_->file());
-    // The window latches any operation that needed the opaque gap. Begin a
-    // fresh save so an open-time probe cannot decide this save's verdict.
-    if (window_ != nullptr) window_->beginSave();
     bool saved = false;
     if (mpeg == nullptr) {
         saved = ref_->save();
@@ -661,7 +612,10 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
             break;
         case 0:
         default:  // write: sync ID3v1 from ID3v2
-            if (!rawMappedFrameIds_.empty()) {
+            if (skipDuplicate_) {
+                saved = mpeg->save(diffSaveMask(), TagLib::File::StripNone,
+                                   version, TagLib::File::DoNotDuplicate);
+            } else if (!rawMappedFrameIds_.empty()) {
                 saved = mpeg->save(TagLib::MPEG::File::AllTags,
                                    TagLib::File::StripOthers, version,
                                    TagLib::File::DoNotDuplicate);
@@ -678,14 +632,22 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
             break;
         }
     } else {
-        // Two separate reasons to suppress TagLib's Duplicate pass, handled in
-        // this order because they are not interchangeable:
+        // Three reasons to suppress TagLib's Duplicate pass, and one to narrow
+        // the write; they are not interchangeable:
+        //  - a diff apply owns the write: save exactly the physical owners it
+        //    named, so an untouched tag's bytes are left in place rather than
+        //    re-rendered, and the Duplicate pass must stand down because the
+        //    diff already carries ID3v1's own changes;
         //  - taglib-b67: a raw write to an ID3v1-mapped frame is unreadable to
         //    the typed getters, so ANY sync would clobber it;
-        //  - taglib-9m0w: a hidden numeric value is deleted by the pass, so run
-        //    the sync losslessly instead.
-        if (!rawMappedFrameIds_.empty() ||
-            taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+        if (skipDuplicate_) {
+            saved = mpeg->save(diffSaveMask(), TagLib::File::StripNone,
+                               TagLib::ID3v2::v4,
+                               TagLib::File::DoNotDuplicate);
+        } else if (!rawMappedFrameIds_.empty() ||
+                   taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+            // taglib-9m0w: a hidden numeric value is deleted by the pass, so
+            // run the sync losslessly instead.
             if (rawMappedFrameIds_.empty())
                 taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
             saved = mpeg->save(TagLib::MPEG::File::AllTags,
@@ -696,9 +658,6 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
         }
     }
     asfGuard.reset();
-    // TagLib's mutation methods return void and a writer can return true over a
-    // refused mutation, so the stream's latch, not `saved`, is the truth.
-    if (saved && window_ != nullptr) saved = window_->endSave();
     if (!saved) {
         // TagLib may have written part of the file before failing; the parsed
         // object is not provably current, so it must never be reused.
@@ -752,9 +711,7 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
     // after every save also gives the handle the state a reopen would: TagLib
     // may normalize a written value, and path mode must see the disk.
     bool reparsed = false;
-    if (window_ != nullptr) {
-        reparsed = reparseWindow();
-    } else if (detached_) {
+    if (detached_) {
         reparsed = reparseDetached();
     } else if (fromPath_) {
         reparsed = reparsePath();
@@ -767,6 +724,8 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
         return false;
     }
     rawMappedFrameIds_.clear();
+    skipDuplicate_ = false;
+    changedOwners_ = 0;
     id3v1CommentEditable_ = true;
     resetId3Tracking();
     return true;
@@ -775,7 +734,6 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
 std::vector<char> LiveFile::buffer() const {
     // A detached backing outlives the parsed object by design: the publish
     // step runs after ref_ is released so the written bytes are complete.
-    if (window_ != nullptr) return {};  // A spliced image is never the file.
     if (detached_ && pathStream_ != nullptr) {
         const auto* memory = pathStream_->memory();
         if (memory == nullptr) return {};
@@ -798,6 +756,26 @@ std::optional<AudioProps> LiveFile::audioProperties() const {
     out.sampleRate = props->sampleRate();
     out.channels = props->channels();
     return out;
+}
+
+tl_error_code LiveFile::diffWith(const LiveFile& other, uint8_t** outBuf,
+                                 size_t* outSize) const {
+    if (!isValid() || !other.isValid()) return TL_ERROR_INVALID_INPUT;
+    return taglib_wasm::live_diff::encode_diff(
+        other.ref_->file(), ref_->file(), outBuf, outSize);
+}
+
+tl_error_code LiveFile::applyDiff(std::span<const uint8_t> data) {
+    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    bool commentTouched = false;
+    uint32_t changedOwners = 0;
+    const tl_error_code rc = taglib_wasm::live_diff::apply_diff(
+        ref_->file(), data, &commentTouched, &changedOwners);
+    if (rc == TL_SUCCESS) changedOwners_ = changedOwners;
+    if (rc != TL_SUCCESS) return rc;
+    skipDuplicate_ = true;
+    if (commentTouched) id3v1CommentEditable_ = false;
+    return TL_SUCCESS;
 }
 
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {

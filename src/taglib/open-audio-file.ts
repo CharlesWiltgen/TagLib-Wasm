@@ -29,6 +29,15 @@ function windowSourceOf(input: UnwrappedAudioInput): string | File | undefined {
   return undefined;
 }
 
+/** The concatenated head+tail image a partial handle reads; never a file. */
+function windowImage(head: Uint8Array, tail: Uint8Array): Uint8Array {
+  if (tail.length === 0) return head;
+  const image = new Uint8Array(head.length + tail.length);
+  image.set(head, 0);
+  image.set(tail, head.length);
+  return image;
+}
+
 /** Drop trailing `/` or `\` separators without an end-anchored regex (S8786). */
 function trimTrailingSeparators(p: string): string {
   let end = p.length;
@@ -140,7 +149,7 @@ export async function openFromBuffer(
   try {
     if (loaded.kind === "window") {
       const { head, tail, headSize, tailStart, totalSize } = loaded.window;
-      if (fileHandle.loadWindow?.(head, tail, tailStart - headSize) !== true) {
+      if (fileHandle.loadPartial?.(windowImage(head, tail)) !== true) {
         throw new InvalidFormatError(
           "Failed to load audio file. Its metadata window may be corrupted or in an unsupported format",
           totalSize,
@@ -151,11 +160,15 @@ export async function openFromBuffer(
         fileHandle,
         sourcePath,
         input,
-        createPartialBacking(windowSourceOf(input), sourcePath, {
-          headSize,
-          tailStart,
-          totalSize,
-        }),
+        createPartialBacking(
+          windowSourceOf(input),
+          sourcePath,
+          { headSize, tailStart, totalSize },
+          head,
+          tail,
+          opts.maxHeaderSize,
+          opts.maxFooterSize,
+        ),
       );
     }
     const uint8Array = callerOwnedCopy(input, loaded.data);

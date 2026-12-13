@@ -107,24 +107,23 @@ export interface EmscriptenModule {
   onRuntimeInitialized?: () => void;
 }
 
-/** The edited regions of a partial handle, for publishing around the gap. */
-export interface WindowBytes {
-  head: Uint8Array;
-  tail: Uint8Array;
-  /** Invariant opaque range length; the gap preserves the same source bytes. */
-  gapSize: number;
-}
-
 // Embind class interfaces
 export interface FileHandle {
   loadFromBuffer(data: Uint8Array): boolean;
   loadFromPath?(path: string): boolean;
   /**
-   * Load a partial handle: an editable head, an opaque gap and an editable
-   * tail. The stream keeps the file's real length and address space, so a
-   * save never treats the spliced windows as the file.
+   * Load a partial handle: the concatenated head+tail image a partial load
+   * read. The handle is used for reads only; a partial save re-reads the
+   * complete source and applies a diff to a fresh full handle.
    */
-  loadWindow?(head: Uint8Array, tail: Uint8Array, gapSize: number): boolean;
+  loadPartial?(image: Uint8Array): boolean;
+  /**
+   * The differences from `other` to this handle as MessagePack: physical
+   * owner + key + values for changed keys only. `other` is the baseline.
+   */
+  diffWith?(other: FileHandle): Uint8Array;
+  /** Apply a diff produced by diffWith to this handle. */
+  applyDiff?(changes: Uint8Array): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
   /**
@@ -134,8 +133,6 @@ export interface FileHandle {
   detachBacking?(): boolean;
   /** Save into the private backing without publishing to the origin path. */
   saveDetached?(options?: SaveOptions): boolean;
-  /** The edited window regions; absent/empty for a full handle. */
-  getWindow?(): WindowBytes;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: Record<string, string[]>): void;

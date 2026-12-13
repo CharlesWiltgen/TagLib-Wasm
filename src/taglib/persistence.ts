@@ -5,23 +5,25 @@
  * handle the object's own bytes are the file: a buffer-backed handle saves and
  * hands its bytes to the destination, a path-backed handle saves in place, and
  * a save-as first detaches the untouched source into private bytes and saves
- * the SAME FileRef into them. For a partial handle only the editable regions
- * can be produced, so a different destination is refused rather than filled
- * with a spliced image.
+ * the SAME FileRef into them.
+ *
+ * A partial handle holds only the source's head and tail. Its save re-reads the
+ * complete source, diffs the edited object against the stored original image,
+ * and applies that difference to a fresh handle over the complete file; see
+ * partial-save.ts.
  */
-import type { WasmFileHandle, WindowBytes } from "../wasm.ts";
+import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
-import { errorMessage, FileOperationError } from "../errors.ts";
+import { FileOperationError } from "../errors.ts";
 import { writeFileData } from "../utils/write.ts";
-import { getPlatformIO } from "../runtime/platform-io.ts";
 import {
   type FileIdentity,
   resolveFileIdentity,
   resolveTargetRelation,
-  sameFileIdentity,
 } from "../utils/file.ts";
+import { savePartial, type PartialSaveContext } from "./partial-save.ts";
 
-/** The editable head, opaque gap and editable tail of a partial load. */
+/** The real layout of the source when a partial load read its windows. */
 export type WindowLayout = {
   headSize: number;
   tailStart: number;
@@ -43,12 +45,23 @@ export type Backing =
       readonly source: string | File | undefined;
       readonly originPath?: string;
       identity?: FileIdentity;
+      /** The real layout the stored head+tail image was read from. */
       layout: WindowLayout;
+      /** The original image, kept as the diff baseline. */
+      head: Uint8Array;
+      tail: Uint8Array;
+      /** The window sizes the load requested; reused when settling. */
+      readonly maxHeaderSize: number;
+      readonly maxFooterSize: number;
     };
 
 export interface Persistence {
-  /** Save the live object to `target`; never changes the default destination. */
-  saveToFile(target: string, options?: SaveOptions): Promise<void>;
+  /**
+   * Save the live object to `target` and return the backing it now describes
+   * (a partial save may settle to a different source layout, or to a full
+   * image when the rendered metadata no longer fits the windows).
+   */
+  saveToFile(target: string, options?: SaveOptions): Promise<Backing>;
 }
 
 function fullBacking(originPath: string | undefined, pathBacked: boolean) {
@@ -73,12 +86,20 @@ export function createPartialBacking(
   source: string | File | undefined,
   originPath: string | undefined,
   layout: WindowLayout,
+  head: Uint8Array,
+  tail: Uint8Array,
+  maxHeaderSize: number,
+  maxFooterSize: number,
 ): Backing {
   const identity = originPath ? resolveFileIdentity(originPath) : undefined;
   return {
     kind: "partial",
     source,
     layout,
+    head,
+    tail,
+    maxHeaderSize,
+    maxFooterSize,
     ...(originPath !== undefined ? { originPath } : {}),
     ...(identity !== undefined ? { identity } : {}),
   };
@@ -148,179 +169,26 @@ async function saveFull(
   await writeFileData(target, bytes);
 }
 
-function partialDestinationError(
-  backing: Extract<Backing, { kind: "partial" }>,
-  target: string,
-): FileOperationError {
-  const { headSize, tailStart, totalSize } = backing.layout;
-  const middle = tailStart - headSize;
-  const source =
-    backing.source === undefined
-      ? "an in-memory source (which has no writable path)"
-      : typeof backing.source === "string"
-        ? backing.source
-        : "a File (which has no writable path)";
-  return new FileOperationError(
-    "write",
-    `Cannot save a partially loaded file to a different destination: only bytes 0-${headSize} and ${tailStart}-${totalSize} of ${source} were loaded, so the ${middle} bytes of audio in between cannot be produced. Save in place to the original path, or reopen the file with { partial: false }`,
-    target,
-  );
-}
-
-function identityChangedError(origin: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `Cannot save a partially loaded file in place: ${origin} changed since it was opened, and combining the new file with the loaded regions would mix unrelated bytes. Reopen it with { partial: false } and save again`,
-    origin,
-  );
-}
-
-/**
- * Publish the edited head and tail around the source's untouched middle.
- *
- * Writes a temporary sibling, checks its final length, then replaces the
- * destination atomically: the source is never truncated before its middle has
- * been copied.
- */
-async function publishWindow(
-  backing: Extract<Backing, { kind: "partial" }>,
-  window: WindowBytes,
-): Promise<WindowLayout> {
-  const origin = backing.originPath;
-  if (origin === undefined) {
-    throw partialDestinationError(backing, origin ?? "");
-  }
-  const layout = backing.layout;
-  const gap = window.gapSize;
-  if (gap !== layout.tailStart - layout.headSize) {
-    throw new FileOperationError(
-      "write",
-      `Cannot save a partially loaded file: the editable regions no longer bracket the source range (expected ${layout.tailStart - layout.headSize} bytes, produced ${gap})`,
-      origin,
-    );
-  }
-  const io = getPlatformIO();
-  try {
-    const current = await io.stat(origin);
-    if (current.size !== layout.totalSize) {
-      throw identityChangedError(origin);
-    }
-    const now = resolveFileIdentity(origin);
-    if (
-      backing.identity !== undefined &&
-      now !== undefined &&
-      !sameFileIdentity(backing.identity, now)
-    ) {
-      throw identityChangedError(origin);
-    }
-    const token =
-      globalThis.crypto?.randomUUID?.() ??
-      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    const temp = `${origin}.taglib-${token}.tmp`;
-    const expected = window.head.length + gap + window.tail.length;
-    try {
-      await io.writeFile(temp, window.head);
-      await io.copyRangeToFile(origin, layout.headSize, layout.tailStart, temp);
-      await io.appendFile(temp, window.tail);
-      const written = await io.stat(temp);
-      if (written.size !== expected) {
-        throw new FileOperationError(
-          "write",
-          `Partially loaded save produced ${written.size} bytes, expected ${expected}`,
-          origin,
-        );
-      }
-      await io.rename(temp, origin);
-    } catch (error) {
-      await io.unlink(temp).catch(() => {});
-      throw error;
-    }
-    return {
-      headSize: window.head.length,
-      tailStart: window.head.length + gap,
-      totalSize: expected,
-    };
-  } catch (error) {
-    if (error instanceof FileOperationError) throw error;
-    throw new FileOperationError(
-      "write",
-      `Cannot save a partially loaded file: ${errorMessage(error)}`,
-      origin,
-      { cause: error },
-    );
-  }
-}
-
-async function savePartial(
-  handle: () => WasmFileHandle,
-  backing: Extract<Backing, { kind: "partial" }>,
-  target: string,
-  options: SaveOptions | undefined,
-): Promise<void> {
-  const origin = backing.originPath;
-  const relation =
-    origin !== undefined
-      ? resolveTargetRelation(origin, backing.identity, target)
-      : ({ relation: "different" } as const);
-  if (relation.relation === "indeterminate") {
-    throw new FileOperationError(
-      "write",
-      `Cannot determine whether the save destination is the source file: ${relation.reason}. Refusing to guess, because writing the wrong one can leave the live handle describing a replaced file`,
-      target,
-    );
-  }
-  if (
-    origin !== undefined &&
-    target === origin &&
-    backing.identity !== undefined
-  ) {
-    // Same spelling, different inode: the source was replaced under the
-    // handle. The loaded regions describe the old file.
-    const now = resolveFileIdentity(origin);
-    if (now !== undefined && !sameFileIdentity(backing.identity, now)) {
-      throw identityChangedError(origin);
-    }
-  }
-  if (relation.relation !== "same" || origin === undefined) {
-    throw partialDestinationError(backing, target);
-  }
-  const nlink = relation.identity?.nlink ?? backing.identity?.nlink ?? 1;
-  if (nlink > 1) {
-    throw new FileOperationError(
-      "write",
-      `Cannot save a partially loaded file in place: ${origin} has ${nlink} hard links, and replacing it atomically would split them. Reopen it with { partial: false } to write through the original inode`,
-      origin,
-    );
-  }
-  const h = handle();
-  if (!h.save(options)) {
-    throw saveError("Failed to save changes", origin);
-  }
-  const window = h.getWindow?.();
-  if (window === undefined) {
-    throw saveError(
-      "This build cannot read the saved partial regions. Rebuild the Wasm binary",
-      origin,
-    );
-  }
-  backing.layout = await publishWindow(backing, window);
-  const identity = resolveFileIdentity(origin);
-  if (identity !== undefined) {
-    backing.identity = identity;
-  }
-}
-
 export function createPersistence(
   handle: () => WasmFileHandle,
-  backing: Backing,
+  backing: () => Backing,
+  createHandle: (bytes: Uint8Array, partial: boolean) => WasmFileHandle,
 ): Persistence {
   return {
     async saveToFile(target, options) {
-      if (backing.kind === "partial") {
-        await savePartial(handle, backing, target, options);
-        return;
+      const current = backing();
+      if (current.kind === "partial") {
+        const context: PartialSaveContext = {
+          handle,
+          backing: current,
+          target,
+          options,
+          createHandle,
+        };
+        return await savePartial(context);
       }
-      await saveFull(handle, backing, target, options);
+      await saveFull(handle, current, target, options);
+      return current;
     },
   };
 }

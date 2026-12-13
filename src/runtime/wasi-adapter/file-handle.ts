@@ -8,26 +8,25 @@ import type {
   RawLyrics,
   RawPicture,
   RawSynchronizedLyrics,
-  WindowBytes,
 } from "../../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import {
+  applyDiff as applyHandleDiff,
   destroy,
+  diffWith as diffHandles,
   ensureFresh,
   getBuffer,
   type HandleState,
   createHandleState,
   detachBacking,
-  getWindow as readWindow,
   invalidate,
   isMp4,
   isValid,
   loadBuffer,
   loadPath,
-  loadWindow,
   markDirty,
   save,
   saveDetached,
@@ -143,9 +142,25 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
-  loadWindow(head: Uint8Array, tail: Uint8Array, gapSize: number): boolean {
+  loadPartial(image: Uint8Array): boolean {
     this.checkNotDestroyed();
-    loadWindow(this.state, head, tail, gapSize);
+    loadBuffer(this.state, image, true);
+    return true;
+  }
+
+  diffWith(other: FileHandle): Uint8Array {
+    this.checkNotDestroyed();
+    if (!(other instanceof WasiFileHandle)) {
+      throw new WasiExecutionError(
+        "Cannot diff handles from different backends",
+      );
+    }
+    return diffHandles(this.state, other.state.live);
+  }
+
+  applyDiff(changes: Uint8Array): boolean {
+    this.checkNotDestroyed();
+    applyHandleDiff(this.state, changes);
     return true;
   }
 
@@ -161,12 +176,6 @@ export class WasiFileHandle implements FileHandle {
   saveDetached(options?: SaveOptions): boolean {
     this.checkNotDestroyed();
     return saveDetached(this.state, options);
-  }
-
-  /** The saved editable windows and the opaque gap length. */
-  getWindow(): WindowBytes {
-    this.checkNotDestroyed();
-    return readWindow(this.state);
   }
 
   isValid(): boolean {

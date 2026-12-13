@@ -134,9 +134,10 @@ describe("full save-as", () => {
 
 describe("partial handles", () => {
   for (const backend of ["emscripten", "wasi"] as const) {
-    it(`[${backend}] refuses a different destination and writes nothing`, async () => {
+    it(`[${backend}] saves to a different destination and leaves the source untouched`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const content = new Uint8Array(await readFile(MP3));
+      const source = content.slice();
       const file = await tl.open(new File([content], "src.mp3"), SMALL_WINDOWS);
       const dst = await createTempFile(".mp3");
       try {
@@ -146,19 +147,15 @@ describe("partial handles", () => {
           FileOperationError,
           "partially loaded",
         );
-        file.tag().setTitle("nope");
-        const error = await expectRejects(
-          () => file.saveToFile(dst),
-          FileOperationError,
-          "different destination",
-        );
-        expect(error.message).toContain("cannot be produced");
-        expect(error.message).toContain("{ partial: false }");
-        expect((await stat(dst)).size).toStrictEqual(0);
+        file.tag().setTitle("save as allowed");
+        await file.saveToFile(dst);
+        expect(await titleAt(dst)).toStrictEqual("save as allowed");
       } finally {
         file.dispose();
         await rm(dst).catch(() => {});
       }
+      // The complete source is re-read for the diff; its bytes never change.
+      expect(content).toStrictEqual(source);
     });
   }
 

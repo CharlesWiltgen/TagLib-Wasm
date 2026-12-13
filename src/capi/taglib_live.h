@@ -38,7 +38,6 @@ class FileRef;
 namespace taglib_wasm {
 class SwitchableStream;
 class VectorStream;
-class WindowedStream;
 }
 
 namespace taglib_live {
@@ -72,14 +71,6 @@ public:
     /** Parse the bytes into a live file object (content detection). */
     static std::unique_ptr<LiveFile> openBuffer(std::span<const char> bytes);
     static std::unique_ptr<LiveFile> openPath(const char* path);
-    /**
-     * Parse a partial load: an editable `head`, an opaque `gapSize` range and
-     * an editable `tail`. The stream keeps the file's real logical length and
-     * address space; the gap is never read or written.
-     */
-    static std::unique_ptr<LiveFile> openWindow(std::span<const char> head,
-                                                std::span<const char> tail,
-                                                size_t gapSize);
     ~LiveFile();
 
     LiveFile(const LiveFile&) = delete;
@@ -144,11 +135,21 @@ public:
     bool detachBacking();
     /** Whether the backing is private bytes (buffer or detached path). */
     bool isDetached() const { return detached_; }
-    /** Whether this handle was opened as an editable window. */
-    bool isWindowed() const { return window_ != nullptr; }
-    std::span<const char> windowHead() const;
-    std::span<const char> windowTail() const;
-    size_t windowGapSize() const;
+
+    /**
+     * The differences between `other` and this handle, in terms of physical
+     * owner + key + values, as MessagePack. Only changed keys are reported;
+     * `other` is the baseline. See taglib_live_diff.h for the wire shape.
+     */
+    tl_error_code diffWith(const LiveFile& other, uint8_t** outBuf,
+                           size_t* outSize) const;
+    /**
+     * Apply a diff produced by diffWith to this handle. The write is exact:
+     * every named owner/key changes and nothing else does. A successful apply
+     * disables MPEG's Duplicate pass for the next save, because the diff
+     * already carries ID3v1's own changes.
+     */
+    tl_error_code applyDiff(std::span<const uint8_t> data);
 
     /** The current file bytes (reads the path for a path-backed handle). */
     std::vector<char> buffer() const;
@@ -166,11 +167,12 @@ private:
     LiveFile() = default;
     bool adopt(TagLib::File* file);
     bool save(const SaveOptions& options, bool publish);
+    /** The MPEG tag mask matching the owners an applied diff named. */
+    int diffSaveMask() const;
     bool reparseBuffer();
     bool reparsePath();
     bool reparseDetached();
-    bool reparseWindow();
-    /** Complete resident bytes (memory or window), empty for path mode. */
+    /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
     /**
@@ -202,15 +204,22 @@ private:
      * removed frame no longer disables the normal ID3v1/ID3v2 sync.
      */
     std::set<std::string> rawMappedFrameIds_;
+    /**
+     * A diff apply owns the whole metadata difference, so MPEG's Duplicate
+     * pass (which resyncs ID3v1 from typed ID3v2 getters) must stand down:
+     * it would re-derive values the diff never named. Cleared per save.
+     */
+    bool skipDuplicate_ = false;
+    /** Physical owners the applied diff named; MPEG saves only those tags. */
+    uint32_t changedOwners_ = 0;
     std::string path_;
     /**
-     * Three mutually exclusive backings: buffer bytes (`stream_` for a
-     * buffer-opened handle), path (`pathStream_` delegates to FileStream until
-     * a save-as detaches it to private bytes), and window (`window_`).
+     * Two mutually exclusive backings: buffer bytes (`stream_` for a
+     * buffer-opened handle) and path (`pathStream_` delegates to FileStream
+     * until a save-as detaches it to private bytes).
      */
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
     std::unique_ptr<taglib_wasm::SwitchableStream> pathStream_;
-    std::unique_ptr<taglib_wasm::WindowedStream> window_;
     bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
 };

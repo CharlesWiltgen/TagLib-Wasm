@@ -8,7 +8,7 @@
 
 import { encodeTagData } from "../../msgpack/encoder.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
-import type { RawId3v2Frame, WindowBytes } from "../../wasm.ts";
+import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import { ID3V1_SAVE_MODES } from "../../types/save-options.ts";
 import { UnsupportedFormatError } from "../../errors/classes.ts";
@@ -46,34 +46,6 @@ export function openLiveBuffer(wasi: WasiModule, buffer: Uint8Array): number {
       "open audio file",
       `. Buffer size: ${buffer.length} bytes`,
       buffer.length,
-    );
-  }
-  return handle;
-}
-
-/** Open a partial handle: the editable windows around an opaque gap. */
-export function openLiveWindow(
-  wasi: WasiModule,
-  head: Uint8Array,
-  tail: Uint8Array,
-  gapSize: number,
-): number {
-  using arena = new WasmArena(wasi);
-  const headAlloc = arena.allocBuffer(head);
-  const tailAlloc = arena.allocBuffer(tail);
-  const handle = wasi.tl_live_open_window(
-    headAlloc.ptr,
-    headAlloc.size,
-    tailAlloc.ptr,
-    tailAlloc.size,
-    gapSize,
-  );
-  if (handle === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "open audio file",
-      `. Window: ${head.length}+${gapSize}+${tail.length} bytes`,
-      head.length + tail.length,
     );
   }
   return handle;
@@ -267,36 +239,44 @@ export function saveLiveBacking(
   return false;
 }
 
-/** The saved window regions; the opaque gap is an invariant length. */
-export function readLiveWindow(wasi: WasiModule, handle: number): WindowBytes {
+/**
+ * The differences from `baseline` to `edited` as MessagePack: physical owner +
+ * key + values for changed keys only.
+ */
+export function diffLiveHandles(
+  wasi: WasiModule,
+  baseline: number,
+  edited: number,
+): Uint8Array {
   using arena = new WasmArena(wasi);
-  const headLen = arena.allocUint32();
-  const tailLen = arena.allocUint32();
-  const gapSize = arena.allocUint32();
-  const ptr = wasi.tl_live_get_window(
-    handle,
-    headLen.ptr,
-    tailLen.ptr,
-    gapSize.ptr,
-  );
+  const outSize = arena.allocUint32();
+  const ptr = wasi.tl_live_diff(baseline, edited, outSize.ptr);
   if (ptr === 0) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),
-      "read file bytes",
-      " (live window)",
+      "read tags",
+      " (live diff)",
     );
   }
-  const headBytes = headLen.readUint32();
-  const tailBytes = tailLen.readUint32();
-  const view = new Uint8Array(wasi.memory.buffer);
-  const head = new Uint8Array(view.subarray(ptr, ptr + headBytes));
-  const tail = new Uint8Array(
-    view.subarray(ptr + headBytes, ptr + headBytes + tailBytes),
-  );
-  wasi.free(ptr);
-  return { head, tail, gapSize: gapSize.readUint32() };
+  return copyOut(wasi, ptr, outSize.readUint32());
 }
 
+/** Apply a diff produced by {@link diffLiveHandles} to `handle`. */
+export function applyLiveDiff(
+  wasi: WasiModule,
+  handle: number,
+  changes: Uint8Array,
+): void {
+  using arena = new WasmArena(wasi);
+  const payload = arena.allocBuffer(changes);
+  if (wasi.tl_live_apply_diff(handle, payload.ptr, payload.size) !== 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "write tags",
+      " (live diff)",
+    );
+  }
+}
 export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
   using arena = new WasmArena(wasi);
   const outSize = arena.allocUint32();

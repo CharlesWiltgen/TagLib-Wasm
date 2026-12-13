@@ -109,6 +109,12 @@ export interface EmbindFileHandle {
   delete(): void;
   /** Releases the parsed file and stream (the object stays until delete). */
   destroy(): void;
+  /** Load the concatenated head+tail image of a partial load. */
+  loadPartial(buffer: Uint8Array): boolean;
+  /** Differences from `other` to this handle, as MessagePack. */
+  diffWith(other: EmbindFileHandle): Uint8Array;
+  /** Apply a diff produced by diffWith. */
+  applyDiff(changes: Uint8Array): boolean;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
   getTag(): EmbindTagWrapper;
@@ -199,6 +205,13 @@ function mergeProperties(
   }
   raw.setProperties(delta);
 }
+
+/**
+ * The Proxy is the public face; the native diff needs the raw object behind
+ * the OTHER handle, which Embind cannot unwrap from a Proxy itself. Module
+ * scoped because two handles are always two wrap calls.
+ */
+const rawOf = new WeakMap<object, EmbindFileHandle>();
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
@@ -368,6 +381,22 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   };
 
   const overrides: Record<string, unknown> = {
+    loadPartial(buffer: Uint8Array): boolean {
+      return raw.loadPartial(buffer);
+    },
+    diffWith(other: FileHandle): Uint8Array {
+      const peeled = rawOf.get(other);
+      if (peeled === undefined) {
+        throw new MetadataError(
+          "read",
+          "Cannot diff handles from different backends",
+        );
+      }
+      return raw.diffWith(peeled);
+    },
+    applyDiff(changes: Uint8Array): boolean {
+      return raw.applyDiff(changes);
+    },
     setProperties(update: Record<string, string[]>): void {
       if (raw.isMP4()) {
         applyMp4Write(update, "propertyMap");
@@ -680,7 +709,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   // The brand is asserted exactly here: this is the single boundary where a
   // raw Embind handle becomes a library-owned WasmFileHandle (taglib-0te).
-  return new Proxy(raw as unknown as FileHandle, {
+  const proxy = new Proxy(raw as unknown as FileHandle, {
     get(target, prop, receiver) {
       const resolved: unknown =
         prop in overrides
@@ -693,4 +722,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return callable;
     },
   }) as unknown as WasmFileHandle;
+  rawOf.set(proxy, raw);
+  return proxy;
 }

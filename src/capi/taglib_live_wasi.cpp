@@ -128,23 +128,35 @@ int tl_live_open_path(const char* path) {
     }
 }
 
-int tl_live_open_window(const uint8_t* head, size_t headLen,
-                        const uint8_t* tail, size_t tailLen, size_t gapSize) {
-    if (head == nullptr || headLen == 0)
-        return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty head window");
-    if (tail == nullptr && tailLen != 0)
-        return failOpen(TL_ERROR_INVALID_INPUT, "live open: bad tail window");
+uint8_t* tl_live_diff(int handleA, int handleB, size_t* outSize) {
+    const auto* a = liveHandle(handleA);
+    const auto* b = liveHandle(handleB);
+    if (a == nullptr || b == nullptr || outSize == nullptr) {
+        tl_set_error(TL_ERROR_INVALID_INPUT, "live diff: bad handle");
+        return nullptr;
+    }
+    uint8_t* out = nullptr;
+    const tl_error_code rc = b->diffWith(*a, &out, outSize);
+    if (rc != TL_SUCCESS) {
+        tl_set_error(rc, "live diff: encoding failed");
+        return nullptr;
+    }
+    return out;
+}
+
+int tl_live_apply_diff(int handle, const uint8_t* data, size_t len) {
+    auto* file = liveHandle(handle);
+    if (file == nullptr)
+        return fail(TL_ERROR_INVALID_INPUT, "live diff: bad handle");
+    if (data == nullptr || len == 0)
+        return fail(TL_ERROR_INVALID_INPUT, "live diff: empty payload");
     try {
-        auto file = taglib_live::LiveFile::openWindow(
-            std::span<const char>(reinterpret_cast<const char*>(head), headLen),
-            std::span<const char>(reinterpret_cast<const char*>(tail), tailLen),
-            gapSize);
-        if (file == nullptr)
-            return failOpen(TL_ERROR_PARSE_FAILED,
-                            "live open: unsupported audio in window");
-        return storeHandle(std::move(file));
+        const tl_error_code rc =
+            file->applyDiff(std::span<const uint8_t>(data, len));
+        if (rc != TL_SUCCESS) return fail(rc, "live diff: apply failed");
+        return 0;
     } catch (const std::exception&) {
-        return failOpen(TL_ERROR_PARSE_FAILED, "live open: window parse threw");
+        return fail(TL_ERROR_PARSE_FAILED, "live diff: apply threw");
     }
 }
 
@@ -352,37 +364,6 @@ int tl_live_save_detached(int handle, int version, int id3v1Mode,
     }
 }
 
-uint8_t* tl_live_get_window(int handle, size_t* headLen, size_t* tailLen,
-                            size_t* gapSize) {
-    const auto* file = liveHandle(handle);
-    if (file == nullptr || headLen == nullptr || tailLen == nullptr ||
-        gapSize == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live window: bad handle");
-        return nullptr;
-    }
-    if (!file->isWindowed()) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live window: handle is not partial");
-        return nullptr;
-    }
-    const std::span<const char> head = file->windowHead();
-    const std::span<const char> tail = file->windowTail();
-    const size_t total = head.size() + tail.size();
-    if (total == 0) {
-        tl_set_error(TL_ERROR_SERIALIZE_FAILED, "live window: empty regions");
-        return nullptr;
-    }
-    auto* out = static_cast<uint8_t*>(std::malloc(total));
-    if (out == nullptr) {
-        tl_set_error(TL_ERROR_MEMORY_ALLOCATION, "live window: allocation failed");
-        return nullptr;
-    }
-    if (!head.empty()) std::memcpy(out, head.data(), head.size());
-    if (!tail.empty()) std::memcpy(out + head.size(), tail.data(), tail.size());
-    *headLen = head.size();
-    *tailLen = tail.size();
-    *gapSize = file->windowGapSize();
-    return out;
-}
 
 uint8_t* tl_live_get_buffer(int handle, size_t* outSize) {
     const auto* file = liveHandle(handle);

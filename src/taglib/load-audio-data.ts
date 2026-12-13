@@ -5,7 +5,6 @@ import {
 } from "../utils/file.ts";
 import {
   metadataFitsInHeader,
-  partialSaveEligible,
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
 
@@ -52,14 +51,9 @@ async function loadPartialFile(
   if (input.size <= headerSize + footerSize) return loadFull(input);
 
   const head = new Uint8Array(await input.slice(0, headerSize).arrayBuffer());
-  // Both gates must hold before the file is treated as a window: metadata that
-  // ends inside the header, and a writer that never reaches through the gap.
-  if (
-    !metadataFitsInHeader(head, headerSize) ||
-    !partialSaveEligible(head, headerSize)
-  ) {
-    return loadFull(input);
-  }
+  // Metadata must provably end inside the header window; otherwise the tag is
+  // cut mid-structure and TagLib parses whatever the splice lands there.
+  if (!metadataFitsInHeader(head, headerSize)) return loadFull(input);
 
   const tailStart = Math.max(0, input.size - footerSize);
   const tail = new Uint8Array(await input.slice(tailStart).arrayBuffer());
@@ -91,13 +85,12 @@ async function loadPartialPath(
     const data = await readPartialFileData(input, headerSize, footerSize);
     const head = data.subarray(0, headerSize);
     const tail = data.subarray(headerSize);
-    // A file whose metadata overruns the window (or whose writer cannot stay
-    // inside it) costs one wasted partial read and is then loaded in full —
+    // A file whose metadata overruns the window costs one wasted partial read
+    // and is then loaded in full —
     // the alternative is handing TagLib a spliced image it silently misreads
     // (taglib-f5hp).
     if (
       metadataFitsInHeader(head, headerSize) &&
-      partialSaveEligible(head, headerSize) &&
       trailerFitsInFooter(tail, footerSize)
     ) {
       return {
