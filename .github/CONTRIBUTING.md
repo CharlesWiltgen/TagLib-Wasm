@@ -16,7 +16,7 @@ software together.
 - **pnpm 12+** - The package manager; run `pnpm install` before any `vp` command
 - **Deno 2.x** - Needed for the Deno runtime test leg (`pnpm run test:deno`; the Deno arm of `tests/cross-runtime/run.sh`) and for the JSR publish/verify legs (`publish-jsr`, `verify-jsr` in `publish-everywhere.yml`); the build and default gates run on `node`/`pnpm exec tsx`
 - **Emscripten SDK** - For building the Emscripten Wasm backend
-- **WASI SDK 34** - For building the WASI Wasm backend (optional for TS-only changes)
+- **WASI SDK 34** - For building the WASI Wasm backend. The binary is not committed, so the full test suite needs a local build (`pnpm run build:wasm:wasi`); without it the WASI tests skip.
 - **Git** - With submodule support
 
 pnpm installs and locks the project's dependencies (`pnpm-lock.yaml`); npm
@@ -54,20 +54,16 @@ simulate an npm consumer in a scratch directory.
    pnpm run build:wasm            # Rebuild both Wasm backends
    pnpm run build:wasm:emscripten # Rebuild Emscripten Wasm only
    pnpm run build:wasm:wasi       # Rebuild WASI Wasm only
-   pnpm run refresh:wasi          # Refresh the committed WASI reference from CI/Linux
    ```
 
    > After changing `lib/taglib` or `src/capi/`, rebuild **both** backends.
-   > The Emscripten binary must match a local build; CI's `build-embind` still
-   > byte-compares it. The WASI reference is the **CI/Linux** build: wasi-sdk's
-   > prebuilt libc++ archives embed the builder's paths, so a macOS build
-   > cannot match it. Never commit a local WASI rebuild. Run
-   > `pnpm run refresh:wasi` after the source change lands; it builds the
-   > reference on CI, verifies the artifact's source SHA and sha256, and
-   > commits `build/taglib-wasi.wasm`. The `wasi-reference` workflow reports a
-   > stale reference on pushes that touch the WASI inputs (advisory), and the
-   > publish workflow reruns it as a hard gate (`mode: check`) before any
-   > registry write.
+   > The Emscripten binary is byte-reproducible and stays committed; CI's
+   > `build-embind` byte-compares it, so commit a local rebuild when that check
+   > fails. The WASI binary is **not committed**: wasi-sdk's prebuilt libc++
+   > archives embed the builder's paths, so only a CI/Linux build is valid.
+   > Build it locally with `pnpm run build:wasm:wasi` to run the tests, but
+   > never commit it — CI builds it in `Build (WASI)` and the publish workflow
+   > builds the copy the package ships.
 
    **Browser smoke (local, pre-release).** CI has no browser binary: the loader
    contract (`tests/browser-loader-config.test.ts`), the browser barrel graph,

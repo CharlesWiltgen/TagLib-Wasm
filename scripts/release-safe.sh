@@ -8,8 +8,8 @@ set -euo pipefail
 # Packages all carry the version (taglib-rkx0).
 #
 # When main is protected, the bump lands through a PR instead of a direct push.
-# The committed WASI reference is verified against a CI/Linux build before any
-# version bump.
+# The publish workflow builds the WASI binary from the release commit, so there
+# is no committed WASI copy to verify here.
 #
 # Usage:
 #   pnpm run release                       # Auto-increment patch version (0.0.1)
@@ -210,52 +210,24 @@ verify_wasm_freshness() {
     fi
     print_success "build/taglib-web.wasm matches fresh build"
 
-    # Same check for the WASI binary. `pnpm run build:release` now rebuilds both
-    # backends, so a stale committed binary shows up as a dirty working tree.
-    #
-    # This replaces an older cmp against dist/wasi/taglib-wasi.wasm, which
-    # could never fail: build-wasi.sh writes build/ and dist/wasi/ from the
-    # same run, so it compared a file to its own copy. Worse, when dist/wasi/
-    # was absent it fell through to an exists-and-over-100KB warning — so a
-    # WASI binary built from an older lib/taglib passed silently (taglib-mpw).
+    # The WASI binary is a build product, not a committed artifact: wasi-sdk's
+    # prebuilt libc++ archives embed the builder's absolute paths, so only a
+    # CI/Linux build is valid (taglib-yk7j) and the publish workflow builds the
+    # copy it ships. `build:release` above has just rebuilt it from the current
+    # source; check that the build produced a plausible binary rather than
+    # trying to byte-compare it with anything.
     if [ ! -f build/taglib-wasi.wasm ]; then
         print_error "build/taglib-wasi.wasm is missing!"
         print_warning "Run: pnpm run build:wasm:wasi"
         exit 1
     fi
-    # The WASI reference binary is the CI/Linux build: wasi-sdk's clang emits
-    # different bytes per host platform (taglib-peml), so a macOS rebuild can
-    # never match the committed reference. The wasi-reference workflow is the
-    # authority; the publish workflow reruns it (mode: check) before any
-    # registry write, so the local compare only applies on Linux hosts.
-    if [[ "$(uname -s)" == "Linux" ]]; then
-        if ! git diff --quiet -- build/taglib-wasi.wasm; then
-            print_error "build/taglib-wasi.wasm differs from the committed binary!"
-            print_warning "Committed build/*.wasm are CI distribution artifacts — never commit a local rebuild."
-            print_warning "This reference is the CI/Linux build, so a local difference on Linux is real drift."
-            print_warning "Restore and investigate:  git checkout -- build/taglib-wasi.wasm"
-            exit 1
-        fi
-        print_success "build/taglib-wasi.wasm matches fresh build"
-    else
-        print_warning "Skipping local WASI byte-compare on $(uname -s) — the committed"
-        print_warning "reference is the CI/Linux build; the publish workflow reruns the"
-        print_warning "check (wasi-reference.yml, mode: check) and refuses to publish a mismatch."
-        print_warning "Refresh it with: pnpm run refresh:wasi"
-        if ! git diff --quiet -- build/taglib-wasi.wasm; then
-            print_warning "Restoring the committed CI/Linux reference (a local macOS build cannot match it)."
-            git checkout -- build/taglib-wasi.wasm
-        fi
+    local wasi_size
+    wasi_size=$(wc -c < build/taglib-wasi.wasm | tr -d ' ')
+    if [ "$wasi_size" -lt 100000 ]; then
+        print_error "build/taglib-wasi.wasm is suspiciously small ($wasi_size bytes)!"
+        exit 1
     fi
-}
-
-# Restore the committed CI/Linux WASI reference after a local rebuild so the
-# release PR can fast-forward main without a dirty build/taglib-wasi.wasm.
-restore_local_wasi_reference() {
-    if [[ "$(uname -s)" != "Linux" ]] && ! git diff --quiet -- build/taglib-wasi.wasm; then
-        print_warning "Restoring the committed CI/Linux WASI reference after the local rebuild."
-        git checkout -- build/taglib-wasi.wasm
-    fi
+    print_success "build/taglib-wasi.wasm built ($wasi_size bytes)"
 }
 
 # Function to run package publishing preflight checks
@@ -527,97 +499,6 @@ wait_for_remote_ci() {
         exit 1
     fi
     print_success "Remote CI passed — safe to publish"
-}
-
-# The WASI reference is a CI/Linux binary: the SDK embeds builder paths, so a
-# macOS build can never match it and verify_wasm_freshness skips that file.
-# Dispatch the same mode=check gate the publish workflow runs, let it build
-# while the local gates run, and stop before any bump on a mismatch.
-WASI_CHECK_SHA=""
-WASI_CHECK_RUN_ID=""
-
-start_wasi_reference_check() {
-    local dispatch run_id
-
-    WASI_CHECK_SHA=$(git rev-parse HEAD)
-    WASI_CHECK_RUN_ID=""
-
-    print_step "Dispatching the WASI reference check for ${WASI_CHECK_SHA:0:7}..."
-    print_warning "It builds the reference on Linux; the local gates run while it works."
-
-    if ! dispatch=$(gh workflow run wasi-reference.yml --ref main -f mode=check 2>&1); then
-        printf '%s\n' "$dispatch" >&2
-        print_error "Could not dispatch the WASI reference check"
-        exit 1
-    fi
-    run_id=$(printf '%s\n' "$dispatch" | grep -oE 'https://[^ ]+/runs/[0-9]+' | tail -1)
-    run_id="${run_id##*/}"
-    if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
-        printf '%s\n' "$dispatch" >&2
-        print_error "Could not read the WASI reference run id from gh's output"
-        print_warning "Check: gh run list --workflow=wasi-reference.yml"
-        exit 1
-    fi
-    WASI_CHECK_RUN_ID=$run_id
-    print_warning "WASI reference check queued: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
-}
-
-await_wasi_reference_check() {
-    local run_id="${WASI_CHECK_RUN_ID:-}" sha="${WASI_CHECK_SHA:-}"
-    local state head_sha compare
-
-    if [ -z "$run_id" ] || [ -z "$sha" ]; then
-        print_error "No WASI reference check was dispatched"
-        exit 1
-    fi
-
-    print_step "Waiting for the WASI reference check (run $run_id)..."
-    for _ in $(seq 1 120); do
-        state=$(gh run view "$run_id" --json status,conclusion \
-            --jq '"\(.status) \(.conclusion)"' 2>/dev/null || true)
-        case "$state" in
-            "completed "*) break ;;
-            *) sleep 10 ;;
-        esac
-    done
-    case "$state" in
-        "completed "*) ;;
-        *)
-            print_error "Timed out waiting for the WASI reference check"
-            print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
-            exit 1
-            ;;
-    esac
-
-    head_sha=$(gh run view "$run_id" --json headSha --jq .headSha 2>/dev/null || true)
-    if [ "$head_sha" != "$sha" ]; then
-        print_error "The WASI reference run built ${head_sha:0:7}, not ${sha:0:7} — main moved"
-        print_warning "Re-run the release from the current main."
-        exit 1
-    fi
-
-    # A refresh run never runs the compare step; requiring its success also
-    # prevents a same-commit refresh run from being mistaken for a check.
-    compare=$(gh run view "$run_id" --json jobs \
-        --jq '[.jobs[].steps[] | select(.name == "Compare with the committed reference")][0].conclusion // "missing"' 2>/dev/null || true)
-    case "$compare" in
-        success)
-            print_success "WASI reference matches the CI/Linux build of ${sha:0:7}"
-            ;;
-        failure)
-            print_error "build/taglib-wasi.wasm is not the CI/Linux reference for ${sha:0:7}"
-            print_warning "Recover: pnpm run refresh:wasi, land the refresh through a PR, then retry."
-            print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
-            gh run view "$run_id" --log-failed >&2 || true
-            exit 1
-            ;;
-        *)
-            print_error "The WASI reference check did not verify the binary (run: $state, compare: $compare)"
-            print_warning "Re-run the check: gh run rerun $run_id"
-            print_warning "Run: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/runs/$run_id"
-            exit 1
-            ;;
-    esac
 }
 
 # A GitHub Environment with required reviewers pauses the publish run at the job
@@ -1025,9 +906,8 @@ main() {
                 # Run every gate with the real commands, then stop before any
                 # version bump, commit, push, CI wait or dispatch. Skips exactly:
                 # check_main_branch, check_clean_working_tree, check_up_to_date,
-                # the version prompt, start_wasi_reference_check,
-                # await_wasi_reference_check, update_versions, the post-update
-                # test re-run, and publish_release.
+                # the version prompt, update_versions, the post-update test
+                # re-run, and publish_release.
                 DRY_RUN=1
                 ;;
             *)
@@ -1104,20 +984,15 @@ main() {
         exit 0
     fi
 
-    # Dispatch the WASI reference check now; the local gates run while it builds.
-    start_wasi_reference_check
-
     # Run comprehensive tests (includes build)
     run_tests
 
-    # Verify WASM binaries match what's committed
+    # Verify the Emscripten binary matches what's committed and the WASI build
+    # produced a plausible binary
     verify_wasm_freshness
 
     # Run preflight checks for package publishing
     run_preflight_checks
-
-    # The check has had the local gate duration to finish; a mismatch stops here.
-    await_wasi_reference_check
 
     # Update versions
     update_versions "$new_version"
@@ -1125,10 +1000,6 @@ main() {
     # Run tests again after version update
     print_step "Running tests after version update..."
     run_tests
-
-    # The second build leaves a macOS WASI rebuild in the tree; restore the
-    # committed CI/Linux reference before the PR merge fast-forwards main.
-    restore_local_wasi_reference
 
     # Publish: CI owns the tag and the GitHub release
     publish_release "$new_version"

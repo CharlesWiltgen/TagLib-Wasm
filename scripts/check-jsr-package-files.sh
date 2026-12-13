@@ -51,21 +51,27 @@ if [ -n "$STRAY" ]; then
   exit 1
 fi
 
-# (b) The files the package needs at runtime must all be present. The two
-# wrapper paths and the two wasm binaries are re-included after .gitignore
-# (build/*.js, build/*.wasm) by the !-globs at the top of publish.exclude;
+# (b) The files the package needs at runtime must all be present. The wrapper
+# paths and build/taglib-web.wasm are committed and re-included after
+# .gitignore (build/*.js, build/*.wasm) by the !-globs in publish.exclude;
 # dropping one silently breaks the published package instead of the publish.
 MISSING=""
 for f in \
   src/index.ts src/simple.ts src/folder.ts src/disc-folder.ts src/web.ts src/rating.ts \
-  build/taglib-web.wasm build/taglib-wasi.wasm build/taglib-wrapper.js build/taglib-wrapper.d.ts \
+  build/taglib-web.wasm build/taglib-wrapper.js build/taglib-wrapper.d.ts \
   README.md LICENSE NOTICE legal/COPYING.LGPL; do
   printf '%s\n' "$FILES" | grep -qxF "$f" || MISSING="$MISSING $f"
 done
-# dist/taglib-wrapper.js is a build output (gitignored): a bare checkout has no
-# dist/, while the publish job stages one via its build artifact. The rule is
-# that it ships when the tree has it — running this guard on a clean tree must
-# not demand a file the checkout cannot have.
+# build/taglib-wasi.wasm and dist/taglib-wrapper.js are build outputs
+# (gitignored): a bare checkout has neither, while the publish job stages both
+# via its build artifacts. The rule is that each ships when the tree has it —
+# running this guard on a clean tree must not demand files the checkout cannot
+# have, and a staged tree must not silently drop them. jsr.json re-includes the
+# WASI binary after .gitignore with the same !-glob.
+if [ -f build/taglib-wasi.wasm ] &&
+  ! printf '%s\n' "$FILES" | grep -qxF "build/taglib-wasi.wasm"; then
+  MISSING="$MISSING build/taglib-wasi.wasm"
+fi
 if [ -f dist/taglib-wrapper.js ] &&
   ! printf '%s\n' "$FILES" | grep -qxF "dist/taglib-wrapper.js"; then
   MISSING="$MISSING dist/taglib-wrapper.js"

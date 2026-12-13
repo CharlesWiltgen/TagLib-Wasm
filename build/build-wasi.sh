@@ -367,12 +367,11 @@ echo "🔪 Step 4: Stripping debug information"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # wasm-strip (wasm-tools) has no npm package and its version is unpinned
-# everywhere, so the WASI reference check (taglib-peml) cannot rely
-# on it. wasm-opt (binaryen, pinned in CI and setup-dev-env.sh; independent of
-# emsdk's vendored Binaryen because the WASI build never invokes emcc) covers
-# both steps: binaryen's
-# --strip-debug removes debug info including the name section, matching
-# wasm-strip's observable effect with one pinned tool.
+# everywhere, so the shipped WASI binary cannot rely on it. wasm-opt
+# (binaryen, pinned in CI and setup-dev-env.sh; independent of emsdk's
+# vendored Binaryen because the WASI build never invokes emcc) covers both
+# steps: binaryen's --strip-debug removes debug info including the name
+# section, matching wasm-strip's observable effect with one pinned tool.
 if command -v wasm-opt &> /dev/null; then
     echo "Stripping debug info with wasm-opt..."
     wasm-opt --strip-debug \

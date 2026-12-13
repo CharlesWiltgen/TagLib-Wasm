@@ -75,10 +75,10 @@ echo ""
 echo "Optional tools:"
 check_command bun "Install from https://bun.sh" || true
 # binaryen is pinned to the newest npm release (132.0.0) so the WASI
-# --strip-debug step is byte-identical to CI's (taglib-peml byte-compare
-# gate); it is independent of emsdk's vendored Binaryen, since the WASI build
-# never invokes emcc. Local toolchains (node, binaryen) also come from
-# mise.toml, which pins the same versions for this repo.
+# --strip-debug step matches what CI and the publish workflow produce; it is
+# independent of emsdk's vendored Binaryen, since the WASI build never invokes
+# emcc. Local toolchains (node, binaryen) also come from mise.toml, which pins
+# the same versions for this repo.
 check_command wasm-opt "npm install -g binaryen@132.0.0" || true
 
 if [ "$MISSING_TOOLS" = true ]; then

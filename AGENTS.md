@@ -707,7 +707,6 @@ pnpm run api:report       # Regenerate the reports after an intentional API chan
 pnpm run build:ts         # Bundle gate: catches bundler-resolution breaks
 pnpm run build:wasm       # Rebuild both Wasm backends
 pnpm run build:wasm:wasi  # Rebuild WASI Wasm only (requires WASI SDK 34)
-pnpm run refresh:wasi     # Refresh build/taglib-wasi.wasm from a CI/Linux build
 ```
 
 The C++ sources build as **C++20**. TagLib upstream hardcodes C++17;
@@ -715,14 +714,14 @@ The C++ sources build as **C++20**. TagLib upstream hardcodes C++17;
 `tag`/`tag_c` targets instead of forking `lib/taglib` or relying on `-std` flags
 (CMake appends its own `-std=gnu++17` last).
 
-The WASI reference binary is a **CI/Linux** build: wasi-sdk's prebuilt libc++
-archives embed the builder's paths, so a macOS build cannot match it
-(taglib-yk7j). Never commit a local macOS WASI rebuild. `.github/workflows/wasi-reference.yml`
-is the one place that builds and compares it: it runs advisory on pushes that
-touch the WASI inputs, build-and-upload for `pnpm run refresh:wasi` (which
-verifies the artifact's source SHA and sha256 before committing), and as a hard
-gate (`mode: check`) in the publish workflow and `release-safe.sh` before any
-registry write.
+The WASI binary is **not committed**: wasi-sdk's prebuilt libc++ archives embed
+the builder's absolute paths, so no macOS build can match the CI/Linux build
+that ships (taglib-yk7j). `.gitignore` excludes `build/taglib-wasi.wasm`; build
+it locally with `pnpm run build:wasm:wasi` (WASI SDK 34), and let CI build it:
+`ci.yml`'s `Build (WASI)` job uploads a `wasi-build` artifact that the test jobs
+download, and the publish workflow builds it from the release commit for the
+package it ships. The Emscripten binary is byte-reproducible and stays
+committed, with its freshness check in `ci.yml`.
 
 **Browser smoke (local/pre-release).** CI does not run a browser binary. The
 browser loader contract (`tests/browser-loader-config.test.ts`), the browser
@@ -804,12 +803,10 @@ the shipped-Wasm resolver under Deno); the Publish workflow runs it on
 `publish-dir` _before_ the PUT and again from the registry afterwards.
 
 **The action artifacts are hand-offs, so they expire in a day.** Every
-`upload-artifact` step in `ci.yml` and `wasi-reference.yml` sets
-`retention-days: 1`: `embind-build` and `wasi-build` are consumed by jobs in
-the same run (`download-artifact`); `wasi-reference` is downloaded by
-`scripts/refresh-wasi-reference.sh` (and on a failed publish check as a
-recovery reference); `coverage-lcov` exists for a human download — SonarCloud
-computes its own lcov. Published bytes ship through npm/JSR/GitHub Releases,
+`upload-artifact` step in `ci.yml` sets `retention-days: 1`: `embind-build` and
+`wasi-build` are consumed by jobs in the same run (`download-artifact`);
+`coverage-lcov` exists for a human download — SonarCloud computes its own lcov.
+Published bytes ship through npm/JSR/GitHub Releases,
 not through these, and the 90-day default had left 837 artifacts (476 MB) of
 superseded builds behind by 2026-10-12. A day covers the hand-off and a
 same-day rerun. `retention-days` is an `upload-artifact` input, not a
