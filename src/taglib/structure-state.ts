@@ -590,15 +590,21 @@ function editSeparateOwner(
     setOwnerValue(tags, owner.name, numKey, supplied);
     clearOwnerKeys(tags, owner.name, ALIASES[family]);
     if (edit.raw !== undefined) {
-      // A raw numerator is a complete replacement: a complete pair needs no
-      // sibling, and a bare one joins only a total this handle staged.
+      // A complete raw pair needs no sibling; a bare one joins only a total
+      // this handle staged. An explicit total from the same operation is an
+      // independent field on a separate-field owner and survives beside it.
       if (supplied.length === 1 && !supplied[0].includes("/")) {
         const staged = stagedTotal(tagData, tags, owner.name, family);
         if (staged !== undefined) {
           setOwnerValue(tags, owner.name, numKey, [`${supplied[0]}/${staged}`]);
         }
       }
-      clearOwnerKeys(tags, owner.name, totals);
+      if (!totalExcluded && edit.total !== undefined && edit.total.length > 0) {
+        setOwnerValue(tags, owner.name, TOTAL[family], edit.total);
+        clearOwnerKeys(tags, owner.name, TOTALS[family].slice(1));
+      } else if (edit.totalClear === true || edit.total === undefined) {
+        clearOwnerKeys(tags, owner.name, totals);
+      }
       return;
     }
     // A typed numerator leaves the owner's own total as its sibling; an
