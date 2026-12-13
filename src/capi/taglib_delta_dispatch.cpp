@@ -9,7 +9,7 @@
 #include "taglib_id3v2_delta.h"
 #include "taglib_info_delta.h"
 #include "taglib_matroska_delta.h"
-#include "taglib_read_fallbacks.h"
+#include "taglib_union_read.h"
 
 #include <aifffile.h>
 #include <apefile.h>
@@ -469,17 +469,14 @@ DeltaError apply_physical_entry(TagLib::File *file, const KeyDelta &entry,
     return make_error(DeltaError::NoWritableOwner, entry.kind, entry.key);
 }
 
-/** The merged basic projection the read path reports (union + fallbacks). */
+/**
+ * The union's seven basic scalars, each from its owning tag. TagLib's
+ * save-time duplicate copies exactly these scalars into a newly created Xiph
+ * block, so this is the pre-save set the bounded reconciliation must keep.
+ */
 TagLib::PropertyMap basic_read_projection(TagLib::File *file)
 {
-    TagLib::PropertyMap properties = file->properties();
-    merge_secondary_tag_fallbacks(file, properties);
-    TagLib::PropertyMap basics;
-    for(const auto &[key, values] : properties) {
-        if(delta_detail::is_basic_field(key))
-            basics.insert(key, values);
-    }
-    return basics;
+    return union_basic_read_projection(file);
 }
 
 /*!

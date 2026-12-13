@@ -47,6 +47,24 @@ const BASIC_TEXT_ATOMS = [
 ] as const;
 
 /**
+ * Keep the union's scalar projection (`_basicSurface`) in step with an atom
+ * edit, so `tag()` reads the file as if the edit were applied. MP4 has one
+ * tag, so the surface's entry for the field is exactly this atom's value.
+ */
+function overlaySurfaceField(
+  next: Record<string, unknown>,
+  field: string,
+  value: string | undefined,
+): void {
+  const surface = next._basicSurface;
+  if (typeof surface !== "object" || surface === null) return;
+  const updated = { ...(surface as Record<string, unknown>) };
+  if (value === undefined || value === "") delete updated[field];
+  else updated[field] = value;
+  next._basicSurface = updated;
+}
+
+/**
  * `tag()` reads the native typed atoms for its basic fields, not the property
  * map (ADR-010 decision 8): a freeform twin alone does not provision a title.
  *
@@ -66,6 +84,7 @@ function overlayBasicField(
   const value = liveAtomValue(atom, property, tagData, log);
   if (value === undefined || value === "") delete next[field];
   else next[field] = value;
+  overlaySurfaceField(next, field, value);
 }
 
 function overlayDate(

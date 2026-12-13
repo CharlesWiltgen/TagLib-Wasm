@@ -104,6 +104,7 @@ import {
 const STALE_READ_METHODS: Readonly<Record<string, true>> = {
   getProperties: true,
   getProperty: true,
+  getBasicSurface: true,
   getTagData: true,
   getTag: true,
   getMP4Item: true,
@@ -208,6 +209,8 @@ export interface EmbindFileHandle {
   getMP4FreeformItems(): RawMP4FreeformItem[];
   isMP4(): boolean;
   getProperties(): Record<string, string[]>;
+  /** `tag()`'s five scalars, projected per tag (wire key -> one value). */
+  getBasicSurface(): Record<string, string>;
   /**
    * Native write-intent delta: the caller's changed keys only, with an empty
    * list as the explicit clear. Never a reconstructed map.
@@ -753,15 +756,20 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
     stagePairWrite,
     getTagData(): BasicTagData {
       const tw = raw.getTag();
-      // Every scalar field is the property map's first value, as WASI reads
-      // it: the scalar view must not depend on which backend is in use
-      // (taglib-6ubi.14). Pair components use the SAME component overlay, so
-      // `track` is the leading integer of the first number value (never a
-      // synthesized "n/t").
+      // The five string fields are the union's per-tag projection (first tag
+      // with a non-empty value, that entry's first value), the same read WASI
+      // projects from its snapshot (taglib-kabx). Staged writes overlay it as
+      // captured intent; they never re-derive the projection.
+      const surface: Record<string, string[]> = {};
+      for (const [key, value] of Object.entries(raw.getBasicSurface())) {
+        surface[key] = [value];
+      }
+      const basics = overlayWrittenFields(surface);
+      // Year/track keep the DATE/TRACK numeric mirrors. The staged DATE write
+      // (or its clear) owns the scalar year until the save commits; reading
+      // the live tag would surface the pre-write year (review Critical B3.3
+      // staged reads).
       const properties = readProperties();
-      // The staged DATE write (or its clear) owns the scalar year until the
-      // save commits; reading the live tag would surface the pre-write year
-      // (review Critical B3.3 staged reads).
       let year = tw.year();
       if (record.writtenFields.has("date")) {
         const staged = record.writtenFields.get("date");
@@ -769,7 +777,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
         year = staged === null ? 0 : Number.parseInt(text.slice(0, 4), 10) || 0;
       }
       return {
-        ...basicTagStrings((field) => properties[BASIC_WIRE_KEYS[field]]),
+        ...basicTagStrings((field) => basics[BASIC_WIRE_KEYS[field]]),
         year,
         track: parseLeadingInt(properties.TRACKNUMBER?.[0] ?? "") ?? 0,
       };

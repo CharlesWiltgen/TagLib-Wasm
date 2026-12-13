@@ -184,7 +184,12 @@ export function getTagData(state: AtomEditState): BasicTagData {
     state.atomEdits.size === 0
       ? state.tagData
       : overlayBasicTagData(state.tagData, state.atomEdits);
-  return props.getBasicTagData(applyPairOverlay(base ?? {}, state.pairIntent));
+  // The atom overlay refreshes the projection for MP4; every other staged
+  // scalar write is captured intent, overlaid last (never a re-derived read).
+  return props.getBasicTagData(
+    applyPairOverlay(base ?? {}, state.pairIntent),
+    state.writtenFields,
+  );
 }
 
 export function getLyrics(state: AtomEditState): RawLyrics[] {

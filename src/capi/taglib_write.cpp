@@ -22,7 +22,6 @@
 #include "taglib_mp4_properties.h"
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
-#include "taglib_read_fallbacks.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"

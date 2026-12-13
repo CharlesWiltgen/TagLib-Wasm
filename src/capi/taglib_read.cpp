@@ -21,7 +21,7 @@
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
-#include "taglib_read_fallbacks.h"
+#include "taglib_union_read.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
@@ -156,6 +156,7 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
                             TagLib::AudioProperties* audio) {
     PayloadData payload;
     payload.count = count_properties(props);
+    payload.count += 1;  // _basicSurface
     payload.count += 1;  // _pairValidation
     if (audio) payload.count += 5;
 
@@ -221,6 +222,29 @@ void write_property_entry(
 void write_properties(mpack_writer_t* writer,
                       const TagLib::PropertyMap& props) {
     for (const auto& entry : props) write_property_entry(writer, entry);
+}
+
+/**
+ * The union's scalar read surface, as its own map. `tag()` reads this; the
+ * property map above is the owning tag's and is never merged for it.
+ */
+void write_basic_surface(mpack_writer_t* writer,
+                         const TagLib::PropertyMap& scalars) {
+    uint32_t entries = 0;
+    for (const auto& [key, values] : scalars) {
+        (void)key;
+        if (!values.isEmpty()) entries++;
+    }
+    mpack_write_cstr(writer, "_basicSurface");
+    mpack_start_map(writer, entries);
+    for (const auto& [key, values] : scalars) {
+        if (values.isEmpty()) continue;
+        const std::string prop_key = key.to8Bit(true);
+        const FieldMapping* mapping = find_by_prop(prop_key.c_str());
+        mpack_write_cstr(writer, mapping ? mapping->camel : prop_key.c_str());
+        write_mpack_string(writer, values.front());
+    }
+    mpack_finish_map(writer);
 }
 
 void write_foreign_items(
@@ -305,14 +329,14 @@ void write_audio(mpack_writer_t* writer, const TagLib::AudioProperties* audio,
 
 static tl_error_code encode_file_to_msgpack(TagLib::File* file,
                                             uint8_t** out_buf, size_t* out_size) {
+    // properties() is the owning tag's own map (TagLib semantics); the scalar
+    // surface below is a separate, per-tag read and neither one feeds a write.
     TagLib::PropertyMap props = file->properties();
-    // The tag union's first-tag map misses values that live only in APEv2,
-    // RIFF INFO or a Matroska segment title; fill them before the ID3v1 pass
-    // so the union's own priority (ID3v2 -> APE -> ID3v1) is preserved.
-    taglib_wasm::merge_secondary_tag_fallbacks(file, props);
     taglib_wasm::merge_id3v1_only_properties(file, props);
     taglib_wasm::merge_asf_unsupported_properties(file, props);
     taglib_wasm::merge_mp4_rtng_advisory(file, props);
+    const TagLib::PropertyMap scalars =
+        taglib_wasm::union_scalar_read_projection(file);
     TagLib::AudioProperties* audio = file->audioProperties();
 
     PayloadData payload = collect_payload(file, props, audio);
@@ -324,6 +348,7 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_start_map(&writer, payload.count);
 
     write_properties(&writer, props);
+    write_basic_surface(&writer, scalars);
     mpack_write_cstr(&writer, "_pairValidation");
     write_mpack_string(&writer, TagLib::String(pair_validation_name(file)));
     write_foreign_items(&writer, payload.foreign_items);

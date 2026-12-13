@@ -2381,10 +2381,11 @@ describe("comment writes leave described COMM frames alone", () => {
       }
     });
 
-    // The WASI save replays single values through TagUnion setters, which
-    // write EVERY tag. A fallback taken from a lower-priority tag would
-    // therefore overwrite a higher one: here APEv2's multi-value artist must
-    // survive a save untouched (taglib-fs46 review, critical).
+    // A save must not rewrite what the caller did not touch: APEv2's
+    // multi-value artist (owned by neither ID3v2 nor ID3v1) survives a save
+    // untouched (taglib-fs46 review, critical). The scalar surface reads it
+    // per tag; the property map keeps the owning tag's map plus ID3v1's own
+    // fill, never APEv2's value.
     it(`a save keeps a multi-value APEv2 artist it did not write [${backend}]`, async () => {
       const seed = await mp3With(null, {
         // One APEv2 item carries multi-values as null-separated text; keys are
@@ -2398,17 +2399,27 @@ describe("comment writes leave described COMM frames alone", () => {
       try {
         expect(
           file.properties().artist,
-          `${backend}: properties()`,
-        ).toStrictEqual(["Alice", "Bob"]);
+          `${backend}: the map is ID3v2's plus the ID3v1-only fill`,
+        ).toStrictEqual(["Carol"]);
+        expect(
+          file.tag().artist,
+          `${backend}: the projection prefers APEv2 over ID3v1`,
+        ).toStrictEqual("Alice");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         const saved = file.getFileBuffer();
         file.dispose();
+        expect(
+          new TextDecoder("latin1")
+            .decode(saved)
+            .includes("ARTIST\0Alice\0Bob"),
+          `${backend}: the APEv2 multi-value artist is byte-intact`,
+        ).toBe(true);
         const reopened = await taglibs[backend].open(saved);
         try {
           expect(
-            reopened.properties().artist,
+            reopened.tag().artist,
             `${backend}: artist after the save`,
-          ).toStrictEqual(["Alice", "Bob"]);
+          ).toStrictEqual("Alice");
         } finally {
           reopened.dispose();
         }

@@ -1,13 +1,18 @@
 /**
- * @fileoverview Secondary-tag fallbacks (taglib-fs46).
+ * @fileoverview tag() reads the tag union per tag; properties() reads the
+ * owning tag (taglib-fs46, taglib-kabx).
  *
- * TagLib's tag union reports the FIRST non-empty tag's PropertyMap, while its
- * scalar accessors fall back per field across the union (TagUnion::title()).
- * `tag()` is a projection of the property map, so a value that lives only in a
- * secondary tag (RIFF INFO, APEv2) must be merged into the read map. Without
- * the merge it reads empty and a read-back save erases it. Matroska segment
- * titles are container metadata and stay out of the map on purpose: they are
- * not tag fields and no tag API can clear them.
+ * TagLib's tag union reports the FIRST non-empty tag's PropertyMap while its
+ * scalar accessors fall back per field across the union, and the union has no
+ * merged map. The scalar surface (`tag()`) therefore projects each field from
+ * the tags' OWN maps: the first tag in union order whose map has a non-empty
+ * value, and that entry's first value. The property map stays TagLib's own map
+ * (first non-empty tag), and a write is a delta that never derives from either
+ * read. taglib-fs46 (a read-back save erasing a secondary-only value) stays
+ * fixed because the write path carries intent, not because the read merges.
+ *
+ * Matroska segment titles are container metadata, not a tag's property map,
+ * and stay out of both surfaces.
  */
 
 import { describe, expect, it } from "vite-plus/test";
@@ -46,6 +51,15 @@ const putSynchsafe = (b: Uint8Array, o: number, n: number) => {
   b[o + 1] = (n >> 14) & 127;
   b[o + 2] = (n >> 7) & 127;
   b[o + 3] = n & 127;
+};
+const cat = (...parts: Uint8Array[]): Uint8Array => {
+  const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
 };
 
 /** A RIFF INFO subchunk value, or "" when the chunk or entry is absent. */
@@ -104,7 +118,7 @@ function id3v2WithoutFrame(
       if (mode === "empty") {
         // A zero-size frame is deleted by the parser, which would make this an
         // ABSENT frame. Size 1 keeps the frame with an empty text projection,
-        // the case the fallback rule must handle.
+        // the case the projection rule must handle.
         const emptied = new Uint8Array(11);
         emptied.set(text.encode(frameId), 0);
         emptied.set([0, 0, 0, 1], 4);
@@ -132,9 +146,9 @@ function id3v2WithoutFrame(
 
 /**
  * The WAV fixture with its ID3v2 TIT2 frame removed or emptied, leaving the
- * RIFF INFO INAM as the file's only title. This is the shape TagLib's
- * accessors read through the tag union and a first-tag-only PropertyMap does
- * not.
+ * RIFF INFO INAM as the file's only title. ID3v2 stays the union's first
+ * non-empty tag (it carries other frames), so the title is visible only
+ * through the per-tag scalar projection.
  */
 function wavWithTitleFrame(
   wav: Uint8Array,
@@ -179,8 +193,8 @@ function wavWithTitleFrame(
 
 /**
  * The TrueAudio fixture with TPE1 removed from its leading ID3v2 tag and an
- * ID3v1 artist appended. ID3v2 stays the union's first tag, so the artist is
- * only visible through the union fallback.
+ * ID3v1 artist appended. ID3v2 stays the union's first non-empty tag, so the
+ * artist is visible only through the per-tag scalar projection.
  */
 function withId3v1Artist(tta: Uint8Array): Uint8Array {
   const tagSize = synchsafe(tta, 6);
@@ -197,8 +211,147 @@ function withId3v1Artist(tta: Uint8Array): Uint8Array {
   return out;
 }
 
-describe("secondary-tag reads", () => {
-  it("reads an INFO-only title and keeps it through a read-back save on both backends", async () => {
+/** One ID3v2.4 frame: synchsafe size, no flags. */
+function id3v2Frame(id: string, payload: Uint8Array): Uint8Array {
+  const frame = new Uint8Array(10 + payload.length);
+  frame.set(text.encode(id), 0);
+  putSynchsafe(frame, 4, payload.length);
+  frame.set(payload, 10);
+  return frame;
+}
+
+/** A UTF-8 text frame; embedded NULs make it multi-valued (ID3v2.4). */
+const id3v2TextFrame = (id: string, value: string) =>
+  id3v2Frame(id, cat(new Uint8Array([3]), text.encode(value)));
+
+function id3v2Tag(frames: Uint8Array[]): Uint8Array {
+  const body = cat(...frames);
+  const tag = new Uint8Array(10 + body.length);
+  tag.set(text.encode("ID3"), 0);
+  tag[3] = 4; // major version; the revision byte stays 0
+  putSynchsafe(tag, 6, body.length);
+  tag.set(body, 10);
+  return tag;
+}
+
+/** One APEv2 text item: 4-byte value size, flags 0, key NUL, value. */
+function apeTextItem(key: string, value: string): Uint8Array {
+  const encoded = text.encode(value);
+  const head = new Uint8Array(8);
+  new DataView(head.buffer).setUint32(0, encoded.length, true);
+  return cat(head, text.encode(key), new Uint8Array([0]), encoded);
+}
+
+/** Footer-only APEv2 tag, as most writers append it. */
+function apev2Tag(items: Uint8Array[]): Uint8Array {
+  const body = cat(...items);
+  const footer = new Uint8Array(32);
+  footer.set(text.encode("APETAGEX"), 0);
+  const view = new DataView(footer.buffer);
+  view.setUint32(8, 2000, true); // version
+  view.setUint32(12, body.length + footer.length, true); // tag size
+  view.setUint32(16, items.length, true); // item count
+  return cat(body, footer);
+}
+
+/** A bare ID3v1 block (genre 255 = none). */
+function id3v1Tag(fields: { title?: string; artist?: string }): Uint8Array {
+  const tag = new Uint8Array(128);
+  tag.set(text.encode("TAG"), 0);
+  const put = (offset: number, width: number, value: string | undefined) => {
+    if (value !== undefined) {
+      tag.set(text.encode(value).subarray(0, width), offset);
+    }
+  };
+  put(3, 30, fields.title);
+  put(33, 30, fields.artist);
+  tag[127] = 255;
+  return tag;
+}
+
+interface Mp3Seed {
+  readonly id3v2?: Uint8Array[] | undefined;
+  readonly ape?: Uint8Array[] | undefined;
+  readonly id3v1?: Parameters<typeof id3v1Tag>[0] | undefined;
+}
+
+/** The fixture's audio frames plus exactly the requested tag blocks. */
+async function mp3With(seed: Mp3Seed): Promise<Uint8Array> {
+  const plain = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+  const tagEnd = 10 + synchsafe(plain, 6);
+  let audio: Uint8Array = plain.subarray(tagEnd);
+  if (audio.length >= 128 && ascii(audio, audio.length - 128, 3) === "TAG") {
+    audio = audio.subarray(0, audio.length - 128);
+  }
+  return cat(
+    seed.id3v2 === undefined ? new Uint8Array(0) : id3v2Tag(seed.id3v2),
+    audio,
+    seed.ape === undefined ? new Uint8Array(0) : apev2Tag(seed.ape),
+    seed.id3v1 === undefined ? new Uint8Array(0) : id3v1Tag(seed.id3v1),
+  );
+}
+
+describe("the tag union's scalar surface", () => {
+  // ID3v2 carries a multi-value title and no artist; APEv2 carries the artist
+  // and a comment; ID3v1 carries values under both fields. The projection
+  // takes, per field, the first tag in union order with a non-empty value and
+  // that entry's FIRST value — never one pre-merged map.
+  it("projects each field from that tag's own map, identically on both backends", async () => {
+    const seed = await mp3With({
+      id3v2: [id3v2TextFrame("TIT2", "T1\0T2")],
+      ape: [
+        apeTextItem("ARTIST", "Ape Artist"),
+        apeTextItem("COMMENT", "Ape Comment"),
+      ],
+      id3v1: { title: "V1 Title", artist: "V1 Artist" },
+    });
+    const observed: Record<string, unknown>[] = [];
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      try {
+        observed.push({
+          title: file.tag().title,
+          artist: file.tag().artist,
+          comment: file.tag().comment,
+          titleProperties: file.properties().title,
+          artistProperties: file.properties().artist,
+        });
+        expect(
+          file.tag().title,
+          `${backend}: first value of the first tag`,
+        ).toStrictEqual("T1");
+        expect(
+          file.tag().artist,
+          `${backend}: first tag with an artist wins over ID3v1`,
+        ).toStrictEqual("Ape Artist");
+        // The old merged read map deliberately skipped COMMENT, so this value
+        // was invisible to tag() on both backends.
+        expect(
+          file.tag().comment,
+          `${backend}: comment owned by APEv2`,
+        ).toStrictEqual("Ape Comment");
+        // properties() is the owning tag's own map (TagLib semantics); the
+        // projection above is a separate read and never feeds it. MPEG still
+        // surfaces ID3v1-only values through its own merge (taglib-nft5), but
+        // a secondary tag's value is not merged: the map holds ID3v1's artist,
+        // while the projection correctly prefers APEv2's.
+        expect(
+          file.properties().title,
+          `${backend}: ID3v2's own multi-value list`,
+        ).toStrictEqual(["T1", "T2"]);
+        expect(
+          file.properties().artist,
+          `${backend}: the APEv2 artist is not merged into the map`,
+        ).toStrictEqual(["V1 Artist"]);
+      } finally {
+        file.dispose();
+      }
+    }
+    expect(observed[1], "the backends must agree").toStrictEqual(observed[0]);
+  });
+
+  it("reads an INFO-only title through the projection and keeps it through a read-back save", async () => {
     const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
       "remove",
@@ -206,9 +359,10 @@ describe("secondary-tag reads", () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const file = await taglib.open(wav.slice());
-      expect(file.properties().title, `${backend}: properties()`).toStrictEqual(
-        ["Kiss"],
-      );
+      expect(
+        file.properties().title,
+        `${backend}: the owning ID3v2 tag has no title`,
+      ).toBeUndefined();
       expect(file.tag().title, `${backend}: tag()`).toStrictEqual("Kiss");
       file.tag().setTitle(file.tag().title ?? "");
       expect(file.save(), `${backend}: save`).toStrictEqual(true);
@@ -230,10 +384,10 @@ describe("secondary-tag reads", () => {
     }
   });
 
-  // A present-but-empty projection is not a value: TagLib's own accessors fall
-  // back for it, so the map must too, or a read-back save sends "" and INFO's
-  // INAM is erased (taglib-fs46 review, observation A).
-  it("falls back when the ID3v2 title frame is present but empty", async () => {
+  // A present-but-empty projection is not a value: the projection must skip
+  // it and take INFO's INAM, or a read-back save sends "" and erases it
+  // (taglib-fs46 review, observation A).
+  it("skips a present-but-empty ID3v2 title and reads INFO's", async () => {
     const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
       "empty",
@@ -247,9 +401,10 @@ describe("secondary-tag reads", () => {
       const tit2 = asciiIndex(wav, "TIT2");
       expect(tit2, `${backend}: seeded TIT2`).toBeGreaterThan(-1);
       expect(synchsafe(wav, tit2 + 4), `${backend}: TIT2 size`).toBe(1);
-      expect(file.properties().title, `${backend}: properties()`).toStrictEqual(
-        ["Kiss"],
-      );
+      expect(
+        file.properties().title,
+        `${backend}: an all-empty value is absent from the map`,
+      ).toBeUndefined();
       expect(file.tag().title, `${backend}: tag()`).toStrictEqual("Kiss");
       expect(file.save(), `${backend}: save`).toStrictEqual(true);
       const saved = file.getFileBuffer();
@@ -266,9 +421,8 @@ describe("secondary-tag reads", () => {
     }
   });
 
-  // Emscripten's writeComment re-sends the whole map, so it needs the same
-  // fallback merge as the read: without it a comment write on a file whose
-  // title lives only in INFO clears INAM (taglib-fs46 review).
+  // Editing an unrelated field must not resurrect a projection value into a
+  // write: the write is a delta of the caller's intent alone.
   it("keeps an INFO-only title through a comment write on both backends", async () => {
     const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
@@ -297,9 +451,8 @@ describe("secondary-tag reads", () => {
     }
   });
 
-  // The tag union covers more than WAV/MPEG/FLAC: TrueAudio, WavPack, APE and
-  // MPC also fall back to ID3v1/ID3v2, and their setProperties writes every
-  // source tag, so the merge is safe there too (taglib-fs46 review).
+  // The union covers more than WAV/MPEG/FLAC: TrueAudio, WavPack, APE and MPC
+  // also read through ID3v1/ID3v2.
   it("reads an ID3v1-only artist from a TrueAudio tag union", async () => {
     const tta = withId3v1Artist(
       new Uint8Array(await readFile(FIXTURE_PATH.tta)),
@@ -312,8 +465,8 @@ describe("secondary-tag reads", () => {
       );
       expect(
         file.properties().artist,
-        `${backend}: properties()`,
-      ).toStrictEqual(["V1 Artist"]);
+        `${backend}: the owning ID3v2 tag has no artist`,
+      ).toBeUndefined();
       expect(file.tag().artist, `${backend}: tag()`).toStrictEqual("V1 Artist");
       expect(file.save(), `${backend}: save`).toStrictEqual(true);
       const saved = file.getFileBuffer();
@@ -328,6 +481,57 @@ describe("secondary-tag reads", () => {
           reopened.tag().artist,
           `${backend}: artist after the round-trip`,
         ).toStrictEqual("V1 Artist");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // taglib-fs46 in the new model: the APEv2-only artist is preserved because
+  // the title write is a delta of the caller's intent, and tag() still reads
+  // the artist from APEv2's own map.
+  it("a title edit keeps an APEv2-only artist, and tag() still reads it", async () => {
+    const seed = await mp3With({
+      id3v2: [id3v2TextFrame("TIT2", "V2 Title")],
+      ape: [
+        apeTextItem("ARTIST", "Ape Artist"),
+        apeTextItem("TITLE", "Ape Title"),
+      ],
+      id3v1: { title: "V1 Title", artist: "V1 Artist" },
+    });
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        expect(
+          file.tag().artist,
+          `${backend}: the APEv2 artist before the edit`,
+        ).toStrictEqual("Ape Artist");
+        file.tag().setTitle("New Title");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        asciiIndex(saved, "ARTIST\0Ape Artist"),
+        `${backend}: the APEv2 artist item is untouched`,
+      ).toBeGreaterThan(-1);
+      expect(
+        asciiIndex(saved, "New Title"),
+        `${backend}: the title intent reached the file`,
+      ).toBeGreaterThan(-1);
+      const reopened = await taglib.open(saved);
+      try {
+        expect(
+          reopened.properties().artist,
+          `${backend}: the map keeps ID3v1's value, never APEv2's`,
+        ).toStrictEqual(["V1 Artist"]);
+        expect(
+          reopened.tag().artist,
+          `${backend}: tag() still reads the APEv2 artist`,
+        ).toStrictEqual("Ape Artist");
       } finally {
         reopened.dispose();
       }

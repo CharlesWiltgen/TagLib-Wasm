@@ -2324,9 +2324,14 @@ describe("review regressions", () => {
       expect(hasBytes(saved, "TPE1"), "no ID3v2 TPE1 materialized").toBe(false);
       const reopened = await taglibs[backend].open(saved);
       try {
-        expect(reopened.properties().title).toStrictEqual(["Diin Title"]);
-        expect(reopened.properties().artist).toStrictEqual(["Diin Artist"]);
+        // The album write created ID3v2, now the union's first non-empty tag:
+        // properties() is that tag's own map, while tag() projects DIIN's
+        // title/artist per tag (taglib-kabx).
+        expect(reopened.properties().title).toBeUndefined();
+        expect(reopened.properties().artist).toBeUndefined();
         expect(reopened.properties().album).toStrictEqual(["New Album"]);
+        expect(reopened.tag().title).toStrictEqual("Diin Title");
+        expect(reopened.tag().artist).toStrictEqual("Diin Artist");
       } finally {
         reopened.dispose();
       }
@@ -2348,8 +2353,12 @@ describe("review regressions", () => {
       }
       const reopened = await taglibs[backend].open(saved);
       try {
-        expect(reopened.properties().title).toBeUndefined();
+        // DIIN's own map always emits TITLE/ARTIST; a cleared DITI is the
+        // present-but-empty value ([""]), not a missing key. The scalar
+        // surface is where the clear is observable as "".
+        expect(reopened.properties().title).toStrictEqual([""]);
         expect(reopened.properties().artist).toStrictEqual(["Diin Artist"]);
+        expect(reopened.tag().title).toStrictEqual("");
       } finally {
         reopened.dispose();
       }

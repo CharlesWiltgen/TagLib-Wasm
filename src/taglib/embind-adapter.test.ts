@@ -97,6 +97,9 @@ function fakeRaw(options: FakeOptions = {}): FakeRaw {
     getProperties(): Record<string, string[]> {
       return { TITLE: ["Original"] };
     },
+    getBasicSurface(): Record<string, string> {
+      return { TITLE: "Original" };
+    },
     getBuffer(): Uint8Array {
       return state.buffer.slice();
     },

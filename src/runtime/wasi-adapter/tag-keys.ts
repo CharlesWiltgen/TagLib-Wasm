@@ -62,6 +62,9 @@ export const INTERNAL_KEYS = new Set([
   "_mp4AtomEdits",
   // The loaded owner's intrinsic pair-validation capability (plan §C).
   "_pairValidation",
+  // `tag()`'s per-tag scalar projection (taglib-kabx): a read facet, never a
+  // property and never a write instruction.
+  "_basicSurface",
 ]);
 
 /**

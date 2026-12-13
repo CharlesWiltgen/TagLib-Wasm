@@ -21,13 +21,39 @@ import {
 import { isControlKey } from "../../utils/control-keys.ts";
 import { AUDIO_KEYS, INTERNAL_KEYS, type RawMP4ItemEntry } from "./tag-keys.ts";
 
-/** The readable basic-tag surface (first-value idiom, numeric mirrors). */
+/**
+ * The tag union's scalar read surface: an internal map of the five fields, one
+ * value each, projected per tag by the C++ read (taglib-kabx). Absent on
+ * mocks and on snapshots from before the field existed; the top-level keys are
+ * that map's own first-tag values then, so they are the same answer whenever
+ * the owning tag holds the value.
+ */
+function scalarSurface(data: Record<string, unknown>): Record<string, unknown> {
+  const surface = data._basicSurface;
+  return typeof surface === "object" && surface !== null
+    ? (surface as Record<string, unknown>)
+    : data;
+}
+
+/**
+ * The readable basic-tag surface (first-value idiom, numeric mirrors).
+ *
+ * The five string fields come from the per-tag projection, overlaid with any
+ * staged write's captured values (`written`, camelCase field -> values or
+ * null for a clear): a staged write is the caller's intent, not a read. Year
+ * and track keep the DATE/TRACK numeric mirrors.
+ */
 export function getBasicTagData(
   tagData: Record<string, unknown> | null,
+  written?: ReadonlyMap<string, readonly string[] | null>,
 ): BasicTagData {
   const d = tagData ?? {};
+  const surface = scalarSurface(d);
   return {
-    ...basicTagStrings((field) => d[field]),
+    ...basicTagStrings((field) => {
+      const staged = written?.get(field);
+      return staged !== undefined ? staged : surface[field];
+    }),
     year: readNumericMirror(d, DATE_MIRROR),
     track: readNumericMirror(d, TRACK_MIRROR),
   };
