@@ -140,9 +140,10 @@ function clearTotal(handle: WasmFileHandle, wireKey: string): void {
 /**
  * A bare number write on an int-pair field keeps an existing total, matching
  * tag().setTrack() and applyTags({track}) (taglib-eq3). A raw "n/total" and an
- * empty clear still win. Emscripten folds the total eagerly, so without this,
- * setting the total before the number lost it where WASI's save-time fold kept
- * it.
+ * empty clear still win. This is MP4-only: its pair is one atom whose
+ * exact-atom log is materialized eagerly on BOTH backends, so the second write
+ * must see the pair the first one left. Non-MP4 intent is resolved by the
+ * shared reducer at the adapter boundary (src/utils/numeric-pair-intent.ts).
  */
 function preserveIntPairTotal(
   handle: WasmFileHandle,
