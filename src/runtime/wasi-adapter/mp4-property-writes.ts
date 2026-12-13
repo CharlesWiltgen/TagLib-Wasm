@@ -174,6 +174,7 @@ export function applyPropertyWrite(
   recordWrittenValues(state, spec.entries, plan.cleared);
   for (const [field, values] of plan.folded) {
     state.writtenFields.set(field, values);
+    state.tagSetFields.delete(field);
   }
 }
 

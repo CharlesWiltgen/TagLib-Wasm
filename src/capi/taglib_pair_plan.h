@@ -743,6 +743,23 @@ inline bool single_owner(TagLib::File* file, OwnerRef& ref)
     return true;
 }
 
+/**
+ * The intent one owner may see. A non-property owner (one outside the
+ * format's File::setProperties subset) sees only the slots a scalar `tag()`
+ * setter staged; a property-map slot is dropped for it. A single-tag owner
+ * (kind Other) sees everything.
+ */
+inline PairIntent scoped_intent(const PairIntent& intent, bool allowProperty)
+{
+    if(allowProperty)
+        return intent;
+    auto keep = [](const PairSlot& slot) {
+        return slot.tagSet ? slot : PairSlot{};
+    };
+    return {keep(intent.raw), keep(intent.number), keep(intent.total),
+            intent.next_seq};
+}
+
 inline std::vector<OwnerRef> pair_owners(TagLib::File* file, bool& waveAiff)
 {
     std::vector<OwnerRef> refs;
@@ -784,16 +801,30 @@ DeltaError plan_pairs(TagLib::File* file, Delta& delta)
     const std::vector<OwnerRef> refs = pair_owners(file, waveAiff);
     if(refs.empty())
         return DeltaError{};
+    // File::setProperties writes only the format's documented subset; a
+    // property-map pair component (tagSet false) must not reach any other
+    // owner. Scalar setTrack components (tagSet true) still broadcast.
+    const std::vector<TagKind> setPropertiesOwners = property_owners(file);
 
     for(PairFamily family : {PairFamily::Track, PairFamily::Disc}) {
         const FamilySpec& spec = spec_for(family);
-        const PairIntent& intent = intent_for(delta.pair_intent, family);
-        if(!touched(intent))
+        const PairIntent& fullIntent = intent_for(delta.pair_intent, family);
+        if(!touched(fullIntent))
             continue;
         for(const OwnerRef& ref : refs) {
             if(family == PairFamily::Disc && !ref.primary)
                 continue;
             if(!owner_available(file, ref))
+                continue;
+            const bool allowProperty =
+                ref.kind == TagKind::Other ||
+                std::find(setPropertiesOwners.begin(),
+                          setPropertiesOwners.end(),
+                          ref.kind) != setPropertiesOwners.end();
+            const PairIntent intent = scoped_intent(fullIntent, allowProperty);
+            // A family whose only staged slots belong to the property map has
+            // nothing to do on a tag File::setProperties never writes.
+            if(!touched(intent))
                 continue;
             switch(ref.owner) {
             case PairOwner::Id3v2: {

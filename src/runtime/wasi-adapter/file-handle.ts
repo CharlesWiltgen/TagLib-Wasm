@@ -60,7 +60,7 @@ import {
   structuredChannelTouched,
   type WriteRecord,
 } from "../../taglib/write-record/index.ts";
-import { commitWrittenValues, recordWrittenValues } from "./write-delta.ts";
+import { recordWrittenValues } from "./write-delta.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import { isStructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
@@ -109,7 +109,7 @@ export class WasiFileHandle implements FileHandle {
     return kind === "mp4" || kind === "folding" ? kind : "separate";
   }
 
-  /** Stage one operation's pair components; MP4 resolves its atom last. */
+  /** Stage one TYPED pair operation (tag().setTrack); it broadcasts. */
   stagePairWrite(update: PairWriteUpdate): void {
     this.checkNotDestroyed();
     if (this.isMp4) {
@@ -130,6 +130,7 @@ export class WasiFileHandle implements FileHandle {
       this.state.pairIntent,
       update,
       this.pairKind(),
+      true,
     );
     this.state.tagData = applyPairOverlay(
       this.state.tagData ?? {},
@@ -214,9 +215,12 @@ export class WasiFileHandle implements FileHandle {
       );
     }
     const { entries } = basicTagWriteEntries(rest);
-    commitWrittenValues(
+    // A scalar tag() setter is TagLib's TagUnion::set*: it broadcasts.
+    recordWrittenValues(
       this.state.writtenFields,
-      recordWrittenValues(this.state.writtenFields, entries),
+      this.state.tagSetFields,
+      entries,
+      true,
     );
     if (this.recordsDiinIntent()) {
       recordDiinIntent(this.state.diinIntent, entries);
@@ -274,13 +278,15 @@ export class WasiFileHandle implements FileHandle {
     for (const [key, values] of Object.entries(properties)) {
       if (!isPairComponentKey(key)) rest[key] = values;
     }
-    commitWrittenValues(
+    // A property-map write follows File::setProperties ownership (the
+    // format's documented subset), not the TagUnion broadcast. DIIN is
+    // outside that subset, so it records no intent here either.
+    recordWrittenValues(
       this.state.writtenFields,
-      recordWrittenValues(this.state.writtenFields, rest),
+      this.state.tagSetFields,
+      rest,
+      false,
     );
-    if (this.recordsDiinIntent()) {
-      recordDiinIntent(this.state.diinIntent, rest);
-    }
     this.state.pairIntent = candidate;
     this.state.tagData = applyPairOverlay(
       props.setProperties(this.state.tagData, rest),
@@ -307,9 +313,6 @@ export class WasiFileHandle implements FileHandle {
       this.pairKind(),
     );
     const pairKey = isPairComponentKey(key);
-    if (this.recordsDiinIntent() && !pairKey) {
-      recordDiinIntent(this.state.diinIntent, entries);
-    }
     this.state.pairIntent = candidate;
     if (pairKey) {
       this.state.tagData = applyPairOverlay(
@@ -318,9 +321,12 @@ export class WasiFileHandle implements FileHandle {
       );
       return;
     }
-    commitWrittenValues(
+    // setProperty is a property-map write (File::setProperties ownership).
+    recordWrittenValues(
       this.state.writtenFields,
-      recordWrittenValues(this.state.writtenFields, entries),
+      this.state.tagSetFields,
+      entries,
+      false,
     );
     this.state.tagData = applyPairOverlay(
       props.setProperty(this.state.tagData, key, value),
@@ -512,11 +518,15 @@ export class WasiFileHandle implements FileHandle {
       mp4.applyLyrics(this.state, lyrics);
       return;
     }
-    commitWrittenValues(
+    // LYRICS is a structured property write (no tag() setter exists), so it
+    // follows the property-map subset like any other nonbasic key.
+    recordWrittenValues(
       this.state.writtenFields,
-      recordWrittenValues(this.state.writtenFields, {
+      this.state.tagSetFields,
+      {
         LYRICS: lyrics.map((lyric) => lyric.text).filter((text) => text !== ""),
-      }),
+      },
+      false,
     );
     this.state.tagData = fields.setLyrics(this.state.tagData, lyrics);
   }

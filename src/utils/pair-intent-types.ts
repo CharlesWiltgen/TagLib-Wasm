@@ -6,13 +6,20 @@
  */
 
 export type PairFamily = "track" | "disc";
+/**
+ * One staged component. `tagSet` records the write's TagLib entry point: a
+ * scalar `tag().setTrack` (TagUnion broadcast) sets it; a property-map
+ * component (`setProperties({trackNumber})`) does not, so only the format's
+ * `File::setProperties` owners receive it.
+ */
 export type PairSlot =
   | { readonly state: "absent" }
-  | { readonly state: "clear"; readonly seq: number }
+  | { readonly state: "clear"; readonly seq: number; readonly tagSet?: true }
   | {
       readonly state: "values";
       readonly values: readonly string[];
       readonly seq: number;
+      readonly tagSet?: true;
     };
 
 export interface PairIntent {
@@ -31,6 +38,8 @@ export interface PairWireEntry {
   readonly values: readonly string[];
   readonly remove: boolean;
   readonly seq: number;
+  /** Present only for a scalar `tag().setTrack` component (a broadcast). */
+  readonly tagSet?: true;
 }
 
 /**
@@ -56,6 +65,12 @@ export interface PairComponentUpdate {
   readonly totalClear?: boolean;
   /** `setTrack(0)` and `clearTags()`: numerator and sibling total removal. */
   readonly familyClear?: boolean;
+  /**
+   * The operation came from a scalar `tag()` setter (a TagUnion broadcast), so
+   * every slot it stages is written to every union tag. A property-map write
+   * leaves this false.
+   */
+  readonly tagSet?: boolean;
 }
 
 export type PairWriteUpdate = Partial<Record<PairFamily, PairComponentUpdate>>;

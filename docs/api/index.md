@@ -1430,9 +1430,17 @@ A value that exists only in a secondary tag — MPEG's APEv2, a FLAC's embedded
 ID3v2/ID3v1, RIFF INFO when ID3v2 is the owning tag, ID3v1 under an ID3v2 —
 therefore reads through `tag()` but is absent from `properties()`. It is not a
 write-back hazard: writes are deltas of what the caller changed, so an
-unrelated edit never rewrites or erases it. To clear such a value, use
-`clearTags()` or a `tag()` setter (the union-wide scalar setters); a property
-clear reaches every tag that owns the key in the delta.
+unrelated edit never rewrites or erases it.
+
+The two write surfaces follow TagLib's own split. `setProperties()` and
+`setProperty()` are `File::setProperties` writes and reach only the tags that
+format's implementation writes: MPEG's ID3v2 and an existing ID3v1 (never
+APEv2), FLAC's Vorbis comment (never the embedded ID3 tags), DSDIFF's ID3v2
+(never DIIN), WAV's RIFF INFO and ID3v2, APE/MPC/WavPack's APEv2 and an
+existing ID3v1, and TrueAudio's ID3v2 and an existing ID3v1. The `tag()` setters
+are `TagUnion::set*` writes and broadcast to every tag in the union. To change
+or clear a secondary-tag value on a format whose property-write subset excludes
+it, use a `tag()` setter.
 
 ##### Track and disc numbers
 

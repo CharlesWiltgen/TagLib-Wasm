@@ -726,12 +726,13 @@ describe("deltas reach every owning tag only", () => {
       }
     });
 
-    // RED at the base commit on WASI: MPEG::File::setProperties only writes
-    // ID3v2/ID3v1, so the APEv2 ARTIST survived a public clear.
-    it(`[${backend}] setProperty("artist", "") clears an APEv2 artist`, async () => {
+    // The scalar tag() setters are TagUnion::set* writes: they broadcast to
+    // every union tag (property-map clears follow File::setProperties and
+    // leave APEv2 alone; see tests/property-write-ownership.test.ts).
+    it(`[${backend}] tag().setArtist("") clears an APEv2 artist`, async () => {
       const file = await taglibs[backend].open(await mp3With(fullSeed()));
       try {
-        file.setProperty("artist", "");
+        file.tag().setArtist("");
         expect(file.save()).toStrictEqual(true);
         const saved = file.getFileBuffer();
 
@@ -1121,10 +1122,10 @@ describe("public cutover: saved bytes", () => {
       }
     });
 
-    // RED at the base commit on WASI: FLAC::File::setProperties only writes
-    // the Xiph comment, so the embedded ID3v2 TPE1 survived a public clear.
-    // The described COMM must survive that clear physically.
-    it(`[${backend}] a FLAC clear reaches the embedded ID3v2 and keeps its described COMM`, async () => {
+    // A typed clear is a TagUnion write, so it reaches FLAC's embedded ID3v2;
+    // the described COMM must survive that clear physically. (A property clear
+    // follows flacfile.cpp:158-160 and leaves the embedded tag alone.)
+    it(`[${backend}] a typed FLAC clear reaches the embedded ID3v2 and keeps its described COMM`, async () => {
       const seed = await flacWithPrependedId3([
         textFrame("TPE1", "Id3 Artist"),
         describedCommFrame("iTunNORM", "00000NORM"),
@@ -1132,7 +1133,7 @@ describe("public cutover: saved bytes", () => {
       const file = await taglibs[backend].open(seed);
       let saved: Uint8Array;
       try {
-        file.setProperty("artist", "");
+        file.tag().setArtist("");
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
 
@@ -1189,7 +1190,7 @@ describe("public cutover: saved bytes", () => {
 
     // Review Focus 2: an omitted APE sibling survives a single-key edit, for
     // a custom text item as well as a standard one.
-    it(`[${backend}] clearing ARTIST keeps a custom APE text item`, async () => {
+    it(`[${backend}] a typed ARTIST clear keeps a custom APE text item`, async () => {
       const file = await taglibs[backend].open(
         await mp3With({
           ape: [
@@ -1199,7 +1200,7 @@ describe("public cutover: saved bytes", () => {
         }),
       );
       try {
-        file.setProperty("artist", "");
+        file.tag().setArtist("");
         expect(file.save()).toStrictEqual(true);
         const saved = file.getFileBuffer();
         expect(hasBytes(saved, "ARTIST\0ApeArtist")).toBe(false);
@@ -1263,7 +1264,9 @@ describe("public cutover: saved bytes", () => {
 
       const cleared = await taglibs[backend].open(seed.slice());
       try {
-        cleared.setProperty("artist", "");
+        // A typed clear is a TagUnion broadcast: APE's one multi-value item
+        // is removed as a whole.
+        cleared.tag().setArtist("");
         expect(cleared.save()).toStrictEqual(true);
         const saved = cleared.getFileBuffer();
         expect(hasBytes(saved, "Bob")).toBe(false);
@@ -1275,10 +1278,17 @@ describe("public cutover: saved bytes", () => {
 
       const written = await taglibs[backend].open(seed.slice());
       try {
+        // A property multi-value write follows File::setProperties: the APE
+        // tag is not in MPEG's subset, so its item is untouched.
         written.setProperties({ artist: ["X", "Y"] });
         expect(written.save()).toStrictEqual(true);
         const saved = written.getFileBuffer();
-        expect(hasBytes(saved, "X\0Y"), "one APE item, two values").toBe(true);
+        expect(hasBytes(saved, "Bob")).toBe(true);
+        expect(hasBytes(saved, "Bea")).toBe(true);
+        expect(
+          containsBytes(saved, apeText("ARTIST", "X\0Y")),
+          "no APE item fabricated",
+        ).toBe(false);
       } finally {
         written.dispose();
       }
@@ -1674,7 +1684,9 @@ describe("save masks and duplicate control (Task 10)", () => {
         }),
       );
       try {
-        file.setProperty("artist", "");
+        // A typed clear broadcasts to the APE tag, so the APE-dirty save mask
+        // is exercised under a non-default id3v1 mode.
+        file.tag().setArtist("");
         expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
         const saved = file.getFileBuffer();
 
@@ -1702,7 +1714,7 @@ describe("save masks and duplicate control (Task 10)", () => {
         }),
       );
       try {
-        file.setProperty("artist", "");
+        file.tag().setArtist("");
         expect(file.save({ id3v1: "remove" })).toStrictEqual(true);
         const saved = file.getFileBuffer();
 
@@ -1726,7 +1738,7 @@ describe("save masks and duplicate control (Task 10)", () => {
           }),
         );
         try {
-          file.setProperty("artist", "NewArtist");
+          file.tag().setArtist("NewArtist");
           expect(file.save({ id3v1: mode })).toStrictEqual(true);
           const saved = file.getFileBuffer();
 
@@ -1757,7 +1769,7 @@ describe("save masks and duplicate control (Task 10)", () => {
         }),
       );
       try {
-        file.setProperty("title", "");
+        file.tag().setTitle("");
         expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
         const saved = file.getFileBuffer();
 
@@ -2046,10 +2058,10 @@ describe("public entry points (Task 11)", () => {
     };
   }
 
-  // RED at HEAD: the old clear enumerated properties() only, and the read
-  // path cannot name the APEv2-only COMMENT (the secondary fallback merge
-  // covers TITLE/ARTIST/ALBUM/GENRE), so the hidden comment survived the save.
-  it("clearTags removes a comment only APEv2 carries", async () => {
+  // Model A: clearTags() is a property write ([] per key), so it follows the
+  // format's File::setProperties subset. An APEv2-only COMMENT is outside
+  // MPEG's subset and survives; the scalar tag() setter is the way to clear it.
+  it("clearTags leaves a comment only APEv2 carries", async () => {
     const seeded = await mp3With({
       id3v2: [textFrame("TIT2", "V2Title")],
       ape: [apeText("COMMENT", "ApeHiddenComment")],
@@ -2066,15 +2078,14 @@ describe("public entry points (Task 11)", () => {
     }
 
     const cleared = await clearTags(seeded);
-    expect(hasBytes(cleared, "ApeHiddenComment")).toBe(false);
+    expect(hasBytes(cleared, "ApeHiddenComment")).toBe(true);
     expect(hasBytes(cleared, "V2Title"), "the ID3v2 title is cleared").toBe(
       false,
     );
 
     const reopened = await taglibs.wasi.open(cleared);
     try {
-      expect(reopened.properties().title).toBeUndefined();
-      expect(reopened.properties().comment).toBeUndefined();
+      expect(reopened.tag().comment).toStrictEqual("ApeHiddenComment");
     } finally {
       reopened.dispose();
     }
@@ -2110,8 +2121,8 @@ describe("public entry points (Task 11)", () => {
     });
   });
 
-  // Baseline at HEAD for the typed channel (same delta fold); the raw channel
-  // carries the clearing contract as `[]` and reaches every owning tag.
+  // The raw channel (`properties`) is a property-map write: `[]` follows the
+  // format's File::setProperties subset, so an APEv2-only value survives.
   it("writeTagsBatch writes only the given fields", async () => {
     const typedPath = await tempMp3(await mp3With(entryPointSeed()));
     const rawPath = await tempMp3(await mp3With(entryPointSeed()));
@@ -2138,8 +2149,8 @@ describe("public entry points (Task 11)", () => {
     const rawSaved = new Uint8Array(await readFile(rawPath));
     expect(
       hasBytes(rawSaved, "ApeHiddenComment"),
-      "the raw [] clear reaches APEv2",
-    ).toBe(false);
+      "the raw [] clear leaves APEv2 alone",
+    ).toBe(true);
     expect(hasBytes(rawSaved, "V2Artist"), "unrelated ID3v2 frame").toBe(true);
     expect(containsBytes(rawSaved, binaryItem), "APE binary item").toBe(true);
   });
@@ -2210,8 +2221,8 @@ describe("review regressions", () => {
       ).toBe(true);
       expect(
         containsBytes(saved, apeText("TRACKTOTAL", "15")),
-        "the APE total is an independent item",
-      ).toBe(true);
+        "a property total never reaches APE",
+      ).toBe(false);
       expect(
         id3v1TrackAtEnd(saved),
         "the ID3v1 track is untouched",
@@ -2345,7 +2356,9 @@ describe("review regressions", () => {
       );
       let saved: Uint8Array;
       try {
-        file.setProperty("title", "");
+        // DIIN is outside DSDIFF's property-write subset, so a clear reaches
+        // it through the scalar setter (TagUnion::setTitle) only.
+        file.tag().setTitle("");
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer().slice();
       } finally {
@@ -2646,7 +2659,8 @@ describe("review regressions", () => {
         maxFooterSize: 5 * 1024,
       });
       try {
-        file.setProperties({ title: ["Changed"], artist: ["X"] });
+        file.tag().setTitle("Changed");
+        file.tag().setArtist("X");
         await expect(file.saveToFile(out)).rejects.toThrow(/BINARY_COLLISION/);
         expect(
           await readFile(out).catch(() => undefined),
@@ -2834,12 +2848,11 @@ describe("review regressions: Simple API on an APE-primary format", () => {
  */
 describe("second review round: total-only writes and pair components", () => {
   for (const backend of BACKENDS) {
-    // #2 (open): a denominator-only intent must survive every entry point and
-    // reach the native planner, which pairs each owning tag's OWN number. The
-    // old imperative path synthesized the merged read's numerator first, so
-    // APE's 7 and ID3v1's 9 became 3. §C: APE stores number and total as
-    // independent items (TRACK=7 + TRACKTOTAL=15); ID3v1 has no total.
-    it(`[${backend}] setProperty(totalTracks) preserves each owner's numerator`, async () => {
+    // #2 (open): a denominator property write follows File::setProperties, so
+    // it reaches ID3v2 only (MPEG's subset: ID3v2 + existing ID3v1). The APE
+    // tag and its independent TRACK item are untouched. A typed setTrack()
+    // total is the broadcast case and is pinned in the second half.
+    it(`[${backend}] a totalTracks property write leaves the APEv2 tag alone`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TRCK", "3/12")],
         ape: [apeText("TRACK", "7")],
@@ -2863,16 +2876,41 @@ describe("second review round: total-only writes and pair components", () => {
       ).toBe(true);
       expect(
         containsBytes(saved, apeText("TRACKTOTAL", "15")),
-        "the APE total is an independent item",
-      ).toBe(true);
+        "the property total never reaches APE",
+      ).toBe(false);
       expect(
         containsBytes(saved, apeText("TRACK", "7/15")),
         "the APE number is not folded",
       ).toBe(false);
       expect(
         id3v1TrackAtEnd(saved),
-        "the ID3v1 track is untouched",
+        "the ID3v1 track is untouched by a total-only write",
       ).toStrictEqual(9);
+
+      // Typed setTrack(n, total) is a TagUnion write: it pairs each owner's
+      // OWN number with the supplied total. APE stores number and total as
+      // independent items (TRACK + TRACKTOTAL); ID3v1 has no total.
+      const typed = await taglibs[backend].open(seed.slice());
+      let typedSaved: Uint8Array;
+      try {
+        typed.tag().setTrack(3, 15);
+        expect(typed.save()).toStrictEqual(true);
+        typedSaved = typed.getFileBuffer().slice();
+      } finally {
+        typed.dispose();
+      }
+      expect(
+        containsBytes(typedSaved, apeText("TRACK", "3")),
+        "the typed number is written to the APE item",
+      ).toBe(true);
+      expect(
+        containsBytes(typedSaved, apeText("TRACKTOTAL", "15")),
+        "the typed total is written to APE",
+      ).toBe(true);
+      expect(
+        id3v1TrackAtEnd(typedSaved),
+        "the typed number reaches ID3v1",
+      ).toStrictEqual(3);
     });
 
     // #2 (second half): consuming a total must remove the obsolete literal
@@ -3172,7 +3210,7 @@ describe("second review round: total-only writes and pair components", () => {
       const file = await taglibs[backend].open(seed);
       let saved: Uint8Array;
       try {
-        file.setProperty("title", "ĀB");
+        file.tag().setTitle("ĀB");
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer().slice();
       } finally {
@@ -3190,9 +3228,10 @@ describe("second review round: total-only writes and pair components", () => {
       }
     });
 
-    // #5 DIIN (multi-value policy): DIIN holds ONE string, so a list write is
-    // excluded from it exactly like the ID3v1 multi-value rule.
-    it(`[${backend}] a multi-value title is excluded from DIIN`, async () => {
+    // #5 DIIN: a property-map write never reaches DIIN at all (DSDIFF's
+    // File::setProperties writes ID3v2 only, dsdifffile.cpp:203-206), so a
+    // multi-value list leaves the chunk byte-identical.
+    it(`[${backend}] a multi-value property title leaves DIIN intact`, async () => {
       const seed = dsdiffWithDiin("Diin Title", "Diin Artist");
       const originalDiti = dsdiffChunk(seed, "DITI");
       const file = await taglibs[backend].open(seed);
@@ -3213,14 +3252,14 @@ describe("second review round: total-only writes and pair components", () => {
       }
     });
 
-    // Baseline: a representable single value still reaches DIIN. Guards the
-    // exclusion above from becoming a blanket skip.
-    it(`[${backend}] a Latin-1 title still reaches DIIN`, async () => {
+    // Baseline: a typed representable single value still reaches DIIN. Guards
+    // the representability exclusion from becoming a blanket skip.
+    it(`[${backend}] a typed Latin-1 title still reaches DIIN`, async () => {
       const seed = dsdiffWithDiin("Diin Title", "Diin Artist");
       const file = await taglibs[backend].open(seed);
       let saved: Uint8Array;
       try {
-        file.setProperty("title", "Nouveau");
+        file.tag().setTitle("Nouveau");
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer().slice();
       } finally {
@@ -3274,8 +3313,8 @@ describe("second review round: Simple API total-only writes", () => {
     ).toBe(true);
     expect(
       containsBytes(saved, apeText("TRACKTOTAL", "15")),
-      "the APE total is an independent item",
-    ).toBe(true);
+      "a property total never reaches APE",
+    ).toBe(false);
     expect(
       id3v1TrackAtEnd(saved),
       "the ID3v1 track is untouched",
@@ -3305,8 +3344,8 @@ describe("second review round: Simple API total-only writes", () => {
     ).toBe(true);
     expect(
       containsBytes(saved, apeText("TRACKTOTAL", "15")),
-      "the APE total is an independent item",
-    ).toBe(true);
+      "a property total never reaches APE",
+    ).toBe(false);
     expect(
       id3v1TrackAtEnd(saved),
       "the ID3v1 track is untouched",
@@ -3623,8 +3662,8 @@ describe("third review round: numeric intent and the ambiguity contract", () => 
         await writeFile(files[backend], seed);
         const file = await taglibs[backend].open(files[backend]);
         try {
-          file.setProperty("title", "Intermediate");
-          file.setProperty("title", "ĀB");
+          file.tag().setTitle("Intermediate");
+          file.tag().setTitle("ĀB");
           // The WASI path-mode save-as rebuilds through saveViaFreshHandle,
           // so this exercises the deferred-intent replay too.
           await file.saveToFile(join(dir, `${backend}-out.dsdiff`));
@@ -3656,8 +3695,8 @@ describe("third review round: numeric intent and the ambiguity contract", () => 
     const saved = await savedOnBoth(async (backend) => {
       const file = await taglibs[backend].open(seed.slice());
       try {
-        file.setProperty("title", "");
-        file.setProperty("title", "ĀB");
+        file.tag().setTitle("");
+        file.tag().setTitle("ĀB");
         expect(file.save()).toStrictEqual(true);
         return file.getFileBuffer().slice();
       } finally {
@@ -3817,8 +3856,8 @@ describe("rev-3 component writes: discriminator scenarios", () => {
       ).toBe(true);
       expect(
         containsBytes(saved[backend], apeText("TRACKTOTAL", "15")),
-        `${backend}: APE stores the total independently`,
-      ).toBe(true);
+        `${backend}: a property total never reaches APE`,
+      ).toBe(false);
       expect(
         id3v1TrackAtEnd(saved[backend]),
         `${backend}: ID3v1 has no total and keeps its byte`,
@@ -4049,7 +4088,8 @@ describe("implementation review closure: boundaries and settlement", () => {
       try {
         // Both backends stage the whole operation; a collision is a SAVE-time
         // preflight result, never a partial eager mutation.
-        file.setProperties({ title: ["Changed"], TRACKNUMBER: ["4"] });
+        file.tag().setTitle("Changed");
+        file.tag().setTrack(4);
         expect(file.properties().title).toStrictEqual(["Changed"]);
         expect(file.properties().trackNumber).toStrictEqual(["4"]);
         expectWriteCode(() => file.save(), "BINARY_COLLISION");
@@ -4062,7 +4102,7 @@ describe("implementation review closure: boundaries and settlement", () => {
           "the accepted title remains staged after the native rejection",
         ).toStrictEqual(["Changed"]);
         // Correcting the number to a clear commits the retained title.
-        file.setProperties({ TRACKNUMBER: [] });
+        file.tag().setTrack(0);
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer().slice();
       } finally {
@@ -4099,7 +4139,8 @@ describe("implementation review closure: boundaries and settlement", () => {
       await writeFile(source, seed);
       const file = await taglibs[backend].open(source);
       try {
-        file.setProperties({ title: ["Changed"], TRACKNUMBER: ["4"] });
+        file.tag().setTitle("Changed");
+        file.tag().setTrack(4);
         await expect(file.saveToFile(destination)).rejects.toThrow(
           /BINARY_COLLISION/,
         );
@@ -4111,7 +4152,7 @@ describe("implementation review closure: boundaries and settlement", () => {
           file.properties().title,
           "the reconstruction failure leaves the editing handle staged",
         ).toStrictEqual(["Changed"]);
-        file.setProperties({ TRACKNUMBER: [] });
+        file.tag().setTrack(0);
         await file.saveToFile(destination);
       } finally {
         file.dispose();

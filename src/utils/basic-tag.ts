@@ -6,8 +6,10 @@
  * whose map holds a non-empty value), not the owning tag's property map; the
  * projection lives in the native read boundary and `property-surface.ts` /
  * Embind's `getBasicSurface`. Writes from the scalar setters are captured as
- * delta entries under these wire keys and applied like any other explicit
- * write, so a secondary-tag value is never rewritten from a read.
+ * delta entries under these wire keys and marked `tagSet`, so they keep
+ * TagLib's `TagUnion::set*` semantics: every tag in the format's union is
+ * written. A property-map write (`setProperties`/`setProperty`) is not marked
+ * and follows the format's `File::setProperties` subset instead.
  */
 import { toTagLibKey } from "../constants/properties.ts";
 import { firstValueString } from "./mirror-fields.ts";

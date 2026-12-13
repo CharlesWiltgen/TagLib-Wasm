@@ -29,17 +29,28 @@ export interface WriteDeltaEntry {
   readonly key: string;
   readonly values: string[];
   readonly remove: boolean;
+  /**
+   * Present only for a scalar `tag()` setter: TagLib's TagUnion broadcast.
+   * A property-map write omits it and follows File::setProperties ownership.
+   */
+  readonly tagSet?: true;
 }
 
 /**
- * Record the values one NON-PAIR property write staged. Pair components are
- * staged separately as slots (`pair-intent.ts`) and never enter this record.
+ * Merge the values one NON-PAIR property write staged into the record. Pair
+ * components are staged separately as slots (`pair-intent.ts`) and never
+ * enter this record. Mutates both maps; nothing here can fail.
+ *
+ * `tagSet` carries the write's TagLib entry point: a scalar `tag()` setter
+ * records true (TagUnion::set*), anything else false (File::setProperties).
+ * Each field's latest writer owns the scope.
  */
 export function recordWrittenValues(
-  written: ReadonlyMap<string, readonly string[] | null>,
+  written: Map<string, readonly string[] | null>,
+  tagSetFields: Set<string>,
   entries: Readonly<Record<string, readonly string[] | undefined>>,
-): Map<string, readonly string[] | null> {
-  const next = new Map(written);
+  tagSet: boolean,
+): void {
   for (const [key, values] of Object.entries(entries)) {
     // Reserved `_`+lowercase directives never cross as properties; `_FOO` is
     // legitimate user metadata (taglib-984r review).
@@ -47,18 +58,10 @@ export function recordWrittenValues(
     const field = canonicalField(key);
     if (isPairComponentKey(field)) continue;
     const cleared = values === undefined || values.length === 0;
-    next.set(field, cleared ? null : [...values]);
+    written.set(field, cleared ? null : [...values]);
+    if (tagSet) tagSetFields.add(field);
+    else tagSetFields.delete(field);
   }
-  return next;
-}
-
-/** Commit a resolved record into the handle's mutable map. */
-export function commitWrittenValues(
-  written: Map<string, readonly string[] | null>,
-  record: ReadonlyMap<string, readonly string[] | null>,
-): void {
-  written.clear();
-  for (const [field, values] of record) written.set(field, values);
 }
 
 /** The `_delta` list: written values, alias clears, then pair entries. */
@@ -66,17 +69,22 @@ export function buildWriteDelta(
   written: ReadonlyMap<string, readonly string[] | null>,
   aliases: ReadonlyMap<string, AliasRecord>,
   pairIntent: PairIntentState,
+  tagSetFields: ReadonlySet<string>,
 ): (WriteDeltaEntry | PairWireEntry)[] {
   const entries = new Map<string, string[]>();
   for (const [field, values] of written) {
     entries.set(toTagLibKey(field), values === null ? [] : [...values]);
   }
+  const tagSetKeys = new Set(
+    [...tagSetFields].map((field) => toTagLibKey(field)),
+  );
   for (const [field, record] of aliases) {
     const canonical = toTagLibKey(field);
     if (!entries.has(canonical)) continue;
     for (const spelling of Object.keys(record.spellings)) {
       if (spelling !== canonical && !entries.has(spelling)) {
         entries.set(spelling, []);
+        if (tagSetKeys.has(canonical)) tagSetKeys.add(spelling);
       }
     }
   }
@@ -85,6 +93,7 @@ export function buildWriteDelta(
       key,
       values,
       remove: values.length === 0,
+      ...(tagSetKeys.has(key) ? { tagSet: true as const } : {}),
     })),
     ...pairIntentWire(pairIntent),
   ];

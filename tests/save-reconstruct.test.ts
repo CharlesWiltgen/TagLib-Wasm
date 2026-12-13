@@ -273,7 +273,9 @@ describe("saveToFile reconstruct replays written values", () => {
       try {
         const file = await taglibs[backend].open(src);
         try {
-          file.setProperty("artist", "");
+          // A typed clear is a TagUnion write; the replay must restore its
+          // broadcast scope through setTagData on the fresh handle.
+          file.tag().setArtist("");
           await file.saveToFile(dst);
         } finally {
           file.dispose();

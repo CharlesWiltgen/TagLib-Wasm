@@ -385,6 +385,7 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
     taglib_wasm::KeyDelta entry;
     entry.kind = taglib_wasm::TagKind::Other;
     bool remove = false;
+    bool tagSet = false;
     TagLib::String family;
     TagLib::String slot;
     int seq = 0;
@@ -442,6 +443,11 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
             if (mpack_reader_error(&reader) != mpack_ok) {
                 return TL_ERROR_PARSE_FAILED;
             }
+        } else if (strcmp(name.data(), "tagSet") == 0) {
+            tagSet = mpack_expect_bool(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) {
+                return TL_ERROR_PARSE_FAILED;
+            }
         } else {
             taglib_wasm::discard_value(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) {
@@ -466,11 +472,13 @@ static tl_error_code read_delta_entry(mpack_reader_t& reader,
                            : taglib_wasm::PairSlotKind::Values;
         target->values = entry.values;
         target->seq = seq;
+        target->tagSet = tagSet;
         if (seq > intent.next_seq) intent.next_seq = seq;
         return TL_SUCCESS;
     }
     if (entry.key.isEmpty()) return TL_SUCCESS;
     entry.remove = remove || entry.values.isEmpty();
+    entry.tagSet = tagSet;
     delta.entries.push_back(std::move(entry));
     return TL_SUCCESS;
 }

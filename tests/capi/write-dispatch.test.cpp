@@ -400,10 +400,12 @@ TagLib::ByteVector asfWithTitle()
 // --- delta helpers ----------------------------------------------------------
 
 KeyDelta writeEntry(const char *key,
-                    std::initializer_list<const char *> values)
+                    std::initializer_list<const char *> values,
+                    bool tagSet = false)
 {
   KeyDelta entry{TagKind::Other, TagLib::String(key), TagLib::StringList(),
                  false};
+  entry.tagSet = tagSet;
   for(const char *value : values)
     entry.values.append(TagLib::String(value));
   return entry;
@@ -460,6 +462,8 @@ void testTitleOnlyPreservesSecondaryTags()
     file->ID3v1Tag(true)->setTitle("Old Title");
     file->ID3v1Tag(true)->setArtist("Carol");
     TagLib::APE::Tag *ape = file->APETag(true);
+    ape->setItem("TITLE", TagLib::APE::Item("TITLE",
+                                            TagLib::StringList{"Ape Title"}));
     ape->setItem("ARTIST",
                  TagLib::APE::Item("ARTIST",
                                    TagLib::StringList{"Bob", "Bea"}));
@@ -469,8 +473,9 @@ void testTitleOnlyPreservesSecondaryTags()
   const TagLib::ByteVector tpe1Before = mpegId3v2FrameBytes(fixture, "TPE1");
   check(!tpe1Before.isEmpty(), "the fixture has a rendered TPE1 frame");
 
+  // A scalar tag() setter is a TagUnion broadcast: every union tag takes it.
   const Outcome outcome = applyAndSaveMpeg(
-    fixture, deltaOf({writeEntry("TITLE", {"New Title"})}));
+    fixture, deltaOf({writeEntry("TITLE", {"New Title"}, true)}));
   check(outcome.result.error.kind == DeltaError::None,
         "the title-only delta is clean");
   check(outcome.result.applied.any, "the delta applied something");
@@ -514,6 +519,109 @@ void testTitleOnlyPreservesSecondaryTags()
   check(v1->artist() == "Carol", "ID3v1 ARTIST is untouched");
 }
 
+// A PROPERTY-MAP title write is File::setProperties on MPEG: ID3v2 (and the
+// existing ID3v1), never the APEv2 tag (mpegfile.cpp:187-194).
+void testPropertyTitleLeavesApeAlone()
+{
+  const TagLib::ByteVector fixture = makeMpegAllTags([](TagLib::MPEG::File *file) {
+    file->ID3v2Tag(true)->setTitle("Old Title");
+    file->ID3v2Tag(true)->setArtist("Alice");
+    file->ID3v1Tag(true)->setTitle("Old Title");
+    file->APETag(true)->setItem(
+      "TITLE", TagLib::APE::Item("TITLE", TagLib::StringList{"Ape Title"}));
+  });
+
+  const Outcome outcome = applyAndSaveMpeg(
+    fixture, deltaOf({writeEntry("TITLE", {"New Title"})}));
+  check(outcome.result.error.kind == DeltaError::None,
+        "the property title delta is clean");
+  check(outcome.result.applied.any, "the property delta applied");
+  check(!outcome.result.applied.apeDirty,
+        "a property write never marks APE dirty");
+  check(outcome.result.applied.id3v1Dirty,
+        "the existing ID3v1 tag is written");
+
+  TagLib::ByteVectorStream stream(outcome.bytes);
+  TagLib::MPEG::File file(&stream, false);
+  TagLib::ID3v2::Tag *v2 = file.ID3v2Tag(false);
+  TagLib::APE::Tag *ape = file.APETag(false);
+  TagLib::ID3v1::Tag *v1 = file.ID3v1Tag(false);
+  check(v2 != nullptr && v2->title() == "New Title",
+        "ID3v2 takes the property write");
+  check(v1 != nullptr && v1->title() == "New Title",
+        "the existing ID3v1 takes the property write");
+  check(ape != nullptr, "the APE tag survives");
+  if(ape) {
+    check(equals(ape->itemListMap().value("TITLE").values(), {"Ape Title"}),
+          "the APEv2 TITLE is untouched by the property write");
+  }
+}
+
+// The same scope rule applies to the numeric pair: a property-map TRACKNUMBER
+// write is File::setProperties (ID3v2 + ID3v1), while a typed setTrack() is a
+// TagUnion write and also reaches APEv2.
+void testPropertyPairWriteLeavesApeAlone()
+{
+  const TagLib::ByteVector fixture = makeMpegAllTags([](TagLib::MPEG::File *file) {
+    file->ID3v2Tag(true)->addFrame(textFrame("TRCK", {"3/12"}));
+    file->ID3v1Tag(true)->setTrack(9);
+    file->APETag(true)->setItem(
+      "TRACK", TagLib::APE::Item("TRACK", TagLib::StringList{"7"}));
+  });
+
+  auto pairDelta = [](bool tagSet) {
+    Delta delta;
+    delta.pair_intent.track.raw.kind = PairSlotKind::Values;
+    delta.pair_intent.track.raw.values = TagLib::StringList("5");
+    delta.pair_intent.track.raw.seq = 1;
+    delta.pair_intent.track.raw.tagSet = tagSet;
+    return delta;
+  };
+
+  TagLib::ByteVectorStream stream(fixture);
+  {
+    TagLib::MPEG::File file(&stream, false);
+    const ApplyResult result =
+      taglib_wasm::apply_delta(&file, pairDelta(false));
+    check(result.error.kind == DeltaError::None,
+          "the property pair delta is clean");
+    check(!result.applied.apeDirty,
+          "a property pair write never marks APE dirty");
+    check(result.applied.id3v1Dirty, "ID3v1 is in the property subset");
+    check(file.save(), "the property pair save succeeds");
+  }
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::MPEG::File property(&reparsed, false);
+  check(property.APETag(false) != nullptr &&
+          equals(property.APETag(false)->itemListMap().value("TRACK").values(),
+                 {"7"}),
+        "the property pair write leaves APE TRACK untouched");
+  TagLib::ID3v2::Tag *v2 = property.ID3v2Tag(false);
+  check(v2 != nullptr && v2->frameList("TRCK").size() == 1 &&
+          v2->frameList("TRCK").front()->toString() == "5",
+        "ID3v2 takes the property numerator");
+  check(property.ID3v1Tag(false) != nullptr &&
+          property.ID3v1Tag(false)->track() == 5,
+        "the existing ID3v1 track byte takes the property numerator");
+
+  TagLib::ByteVectorStream typedStream(fixture);
+  {
+    TagLib::MPEG::File file(&typedStream, false);
+    const ApplyResult result =
+      taglib_wasm::apply_delta(&file, pairDelta(true));
+    check(result.error.kind == DeltaError::None,
+          "the typed pair delta is clean");
+    check(result.applied.apeDirty, "the typed setTrack reaches APE");
+    check(file.save(), "the typed pair save succeeds");
+  }
+  TagLib::ByteVectorStream typedReparsed(*typedStream.data());
+  TagLib::MPEG::File typed(&typedReparsed, false);
+  check(typed.APETag(false) != nullptr &&
+          equals(typed.APETag(false)->itemListMap().value("TRACK").values(),
+                 {"5"}),
+        "the typed setTrack broadcasts to APE TRACK");
+}
+
 void testPreflightCollisionDoesNotMutateEarlierTag()
 {
   const TagLib::ByteVector payload("\xDE\xAD\xBE\xEF", 4);
@@ -531,9 +639,11 @@ void testPreflightCollisionDoesNotMutateEarlierTag()
 
   // No ID3v1 tag on disk, so the APE ARTIST collision is the last affected
   // physical entry: a preflight that skips the last tag would miss it.
+  // A typed (TagUnion) write reaches APE, so its binary collision is a
+  // last-entry preflight failure.
   const Delta delta =
-    deltaOf({writeEntry("TITLE", {"New Title"}),
-             writeEntry("ARTIST", {"New Artist"})});
+    deltaOf({writeEntry("TITLE", {"New Title"}, true),
+             writeEntry("ARTIST", {"New Artist"}, true)});
   const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
 
   check(result.error.kind == DeltaError::BinaryCollision,
@@ -759,10 +869,11 @@ void testFlacNoXiphReconciliation()
   }
 }
 
-// Plan §D row 2/8: a total-only pair write is owner-local. Each owner keeps
-// its own numerator, APE keeps BOTH distinct physical keys (TRACK and a
-// literal TRACKNUMBER item), and ID3v1 -- which has no total representation --
-// is not touched at all (its 128-byte block stays byte-identical).
+  // Plan §D row 2/8, TYPED scope: a setTrack() total is a TagUnion write, so
+  // it is owner-local across the whole union. Each owner keeps its own
+  // numerator, APE keeps BOTH distinct physical keys (TRACK and a literal
+  // TRACKNUMBER item), and ID3v1 -- which has no total representation -- is
+  // not touched at all (its 128-byte block stays byte-identical).
 void testTotalOnlyPairWritePreservesOwners()
 {
   const TagLib::ByteVector fixture =
@@ -784,6 +895,7 @@ void testTotalOnlyPairWritePreservesOwners()
   delta.pair_intent.track.total.kind = PairSlotKind::Values;
   delta.pair_intent.track.total.values = TagLib::StringList("15");
   delta.pair_intent.track.total.seq = 1;
+  delta.pair_intent.track.total.tagSet = true;
 
   TagLib::ByteVectorStream stream(fixture);
   ApplyResult result;
@@ -945,6 +1057,7 @@ void testPairApeCollisionRejectsWholeSave()
   delta.pair_intent.track.number.kind = PairSlotKind::Values;
   delta.pair_intent.track.number.values = TagLib::StringList("4");
   delta.pair_intent.track.number.seq = 1;
+  delta.pair_intent.track.number.tagSet = true;
   check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
         "the pair plan itself is clean");
 
@@ -963,6 +1076,7 @@ void testPairApeCollisionRejectsWholeSave()
   Delta retry = deltaOf({writeEntry("TITLE", {"Changed"})});
   retry.pair_intent.track.number.kind = PairSlotKind::Clear;
   retry.pair_intent.track.number.seq = 2;
+  retry.pair_intent.track.number.tagSet = true;
   check(taglib_wasm::plan_pairs(&file, retry).kind == DeltaError::None,
         "the corrected plan is clean");
   const ApplyResult applied = taglib_wasm::apply_delta(&file, retry);
@@ -1006,6 +1120,7 @@ void testPairApeCollisionOnReconstruction()
   delta.pair_intent.track.raw.kind = PairSlotKind::Values;
   delta.pair_intent.track.raw.values = TagLib::StringList("5");
   delta.pair_intent.track.raw.seq = 1;
+  delta.pair_intent.track.raw.tagSet = true;
   check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
         "the reconstruction plan is clean");
   const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
@@ -1402,9 +1517,11 @@ void testSecondaryLaterTotalListLeavesRawPairBare()
   delta.pair_intent.track.raw.kind = PairSlotKind::Values;
   delta.pair_intent.track.raw.values = TagLib::StringList("3/12");
   delta.pair_intent.track.raw.seq = 1;
+  delta.pair_intent.track.raw.tagSet = true;
   delta.pair_intent.track.total.kind = PairSlotKind::Values;
   delta.pair_intent.track.total.values = TagLib::StringList({"15", "16"});
   delta.pair_intent.track.total.seq = 2;
+  delta.pair_intent.track.total.tagSet = true;
   check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
         "the secondary total-list plan is clean");
   const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
@@ -1934,13 +2051,16 @@ void testOwnerTaxonomySingleRegistration()
     {[](const TagLib::File *file) {
        return dynamic_cast<const TagLib::MPEG::File *>(file) != nullptr;
      },
-     {TagKind::Xiph, TagKind::Info}, PairValidationKind::Mp4}};
+     {TagKind::Xiph, TagKind::Info}, PairValidationKind::Mp4,
+     {TagKind::Xiph}}};
   rows.insert(rows.end(), format_rows().begin(), format_rows().end());
   TagLib::ByteVectorStream stream(mpegAudio());
   TagLib::MPEG::File mpeg(&stream, false);
   const FormatPolicy fake = classify_table(rows, &mpeg);
   check(fake.owners == std::vector<TagKind>{TagKind::Xiph, TagKind::Info},
         "a new row is the single owner registration");
+  check(fake.propertyOwners == std::vector<TagKind>{TagKind::Xiph},
+        "the same row is the single property-owner registration");
   check(fake.pairValidation == PairValidationKind::Mp4,
         "the same row is the single pair-kind registration");
   check(std::string(pair_validation_kind_name(fake.pairValidation)) == "mp4",
@@ -1957,8 +2077,12 @@ struct Test {
 int main()
 {
   const Test tests[] = {
-    {"a title-only delta leaves every other tag's values intact",
+    {"a typed title delta broadcasts to every union tag",
      testTitleOnlyPreservesSecondaryTags},
+    {"a property title delta never reaches the APEv2 tag",
+     testPropertyTitleLeavesApeAlone},
+    {"a property pair write never reaches the APEv2 tag",
+     testPropertyPairWriteLeavesApeAlone},
     {"preflight reports a collision in a later tag without mutating the earlier one",
      testPreflightCollisionDoesNotMutateEarlierTag},
     {"nonbasic keys route to the primary tag only",

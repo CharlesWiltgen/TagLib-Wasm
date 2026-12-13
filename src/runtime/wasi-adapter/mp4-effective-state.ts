@@ -24,7 +24,12 @@ import {
 /** What the rating/freeform helpers need from the handle state. */
 export interface AtomEditState extends Pick<
   WriteRecord,
-  "atomEdits" | "writtenFields" | "pairIntent" | "mp4Baseline" | "structured"
+  | "atomEdits"
+  | "writtenFields"
+  | "tagSetFields"
+  | "pairIntent"
+  | "mp4Baseline"
+  | "structured"
 > {
   tagData: Record<string, unknown> | null;
   fileData: Uint8Array | null;

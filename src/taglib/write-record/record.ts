@@ -47,6 +47,7 @@ export function createStructuredWriteRecord(): StructuredWriteRecord {
 export function createWriteRecord(): WriteRecord {
   return {
     writtenFields: new Map(),
+    tagSetFields: new Set(),
     diinIntent: new Map(),
     pairIntent: createPairIntentState(),
     mp4Baseline: createMp4Baseline(),
@@ -62,6 +63,7 @@ export function createWriteRecord(): WriteRecord {
 /** Drop every pending write after a commit or a fresh load (`§B3.7`). */
 export function clearWriteRecord(record: WriteRecord): void {
   record.writtenFields.clear();
+  record.tagSetFields.clear();
   record.diinIntent.clear();
   record.pairIntent = createPairIntentState();
   record.mp4Baseline.clear();

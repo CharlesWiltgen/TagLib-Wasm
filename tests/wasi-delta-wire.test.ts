@@ -341,8 +341,22 @@ describe("numeric mirror clears on the wire", () => {
     // remove:true at the same seq (no `key` entries).
     const delta = deltaOf(mock.writes[0]);
     expect(delta).toStrictEqual([
-      { family: "track", slot: "number", values: [], remove: true, seq: 2 },
-      { family: "track", slot: "total", values: [], remove: true, seq: 2 },
+      {
+        family: "track",
+        slot: "number",
+        values: [],
+        remove: true,
+        seq: 2,
+        tagSet: true,
+      },
+      {
+        family: "track",
+        slot: "total",
+        values: [],
+        remove: true,
+        seq: 2,
+        tagSet: true,
+      },
     ]);
   });
 });

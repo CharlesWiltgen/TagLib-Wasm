@@ -65,5 +65,9 @@ export function recordWrittenValues(
     } else {
       state.writtenFields.set(field, [...values]);
     }
+    // This is a property-map write; a typed setter's earlier scope must not
+    // survive it (MP4 is single-tag, but a save-as rebuild replays through
+    // the scope).
+    state.tagSetFields.delete(field);
   }
 }

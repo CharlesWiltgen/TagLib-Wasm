@@ -213,7 +213,11 @@ file.save();
 secondary-tag merge). `file.tag()` projects each scalar field across the tags,
 so a value that lives only in a secondary tag (MPEG APEv2, a FLAC's embedded
 ID3, RIFF INFO) reads through `tag()` but not `properties()`. Writes are deltas
-of what you changed, so an unrelated edit never erases it.
+of what you changed, so an unrelated edit never erases it. A property write
+(`setProperties`/`setProperty`) follows TagLib's `File::setProperties`
+ownership — MP3 writes ID3v2 and an existing ID3v1, not APEv2; FLAC writes the
+Vorbis comment only; DSDIFF writes ID3v2, not DIIN — while the `tag()` setters
+broadcast to every tag in the union.
 
 ### Batch Folder Operations
 

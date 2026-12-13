@@ -66,6 +66,14 @@ export interface StructuredWriteRecord {
 export interface WriteRecord {
   /** Last written value per canonical field (`null` = cleared). */
   writtenFields: Map<string, readonly string[] | null>;
+  /**
+   * Fields whose latest write came from a scalar `tag()` setter. Those are
+   * TagLib's `TagUnion::set*` writes and broadcast to every tag in the union;
+   * a field absent here is a property-map write and follows the format's
+   * `File::setProperties` subset. A later write of either kind replaces the
+   * earlier one, so the membership is always the latest writer's scope.
+   */
+  tagSetFields: Set<string>;
   /** DIIN's last representable title/artist write (DSDIFF only). */
   diinIntent: DiinIntent;
   pairIntent: PairIntentState;

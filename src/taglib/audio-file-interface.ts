@@ -33,7 +33,14 @@ export interface AudioFile {
   /** Get the audio file format. */
   getFormat(): FileType;
 
-  /** Get the tag object for reading/writing basic metadata. */
+  /**
+   * Get the tag object for reading/writing basic metadata.
+   *
+   * Its setters are TagLib's tag-union scalar writes (`TagUnion::set*`): they
+   * write every tag in the format's union — an MP3's ID3v2, ID3v1 and APEv2,
+   * a FLAC's Vorbis comment, embedded ID3v2 and ID3v1, a DSDIFF's ID3v2 and
+   * DIIN. {@link setProperties} is the narrower property-map write.
+   */
   tag(): MutableTag;
 
   /** Get audio properties (duration, bitrate, sample rate, etc.). */
@@ -53,6 +60,14 @@ export interface AudioFile {
   /**
    * Merge a partial PropertyMap into the file: named keys are replaced, keys
    * the map omits are left unchanged, and an empty array removes a key.
+   *
+   * The write follows TagLib's `File::setProperties` ownership: it reaches
+   * only the tags that format's own setProperties writes — MPEG: ID3v2 and an
+   * existing ID3v1 (never APEv2); FLAC: the Vorbis comment (never the embedded
+   * ID3 tags); DSDIFF: ID3v2 (never DIIN); WAV: RIFF INFO and ID3v2;
+   * APE/MPC/WavPack: APEv2 and an existing ID3v1; TrueAudio: ID3v2 and an
+   * existing ID3v1. Use {@link tag}'s setters to write every tag in the
+   * union.
    *
    * Track/disc values are written as components: a raw `TRACKNUMBER`/
    * `DISCNUMBER` value is literal, a total is independent or folded depending

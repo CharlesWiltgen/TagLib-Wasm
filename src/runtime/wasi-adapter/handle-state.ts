@@ -206,10 +206,18 @@ function writtenState(state: HandleState): Record<string, unknown> {
     key: toTagLibKey(key),
     values,
     remove: values.length === 0,
+    // DIIN is written by the scalar tag() setters only (TagUnion::setTitle/
+    // setArtist); File::setProperties never touches it.
+    tagSet: true as const,
   }));
   const delta = [
     ...deferred,
-    ...buildWriteDelta(state.writtenFields, state.aliases, state.pairIntent),
+    ...buildWriteDelta(
+      state.writtenFields,
+      state.aliases,
+      state.pairIntent,
+      state.tagSetFields,
+    ),
   ];
   if (delta.length > 0) outgoing._delta = delta;
   for (const keys of channelKeys(state)) {

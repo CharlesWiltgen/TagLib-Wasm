@@ -929,8 +929,12 @@ entry's first value (`src/capi/taglib_union_read.h`,
 A value living only in a secondary tag (MPEG APEv2, FLAC's embedded ID3v2 or
 ID3v1, RIFF INFO, ID3v1 under ID3v2) reads through `tag()` and is absent from
 `properties()`. Writes are explicit deltas of the caller's changes, so an
-unrelated edit never rewrites or erases it; a clear reaches every tag that owns
-the key in the delta, and `tag()` setters are the union-wide scalar setters.
+unrelated edit never rewrites or erases it. The two write surfaces follow
+TagLib's own split: `setProperties()`/`setProperty()` are `File::setProperties`
+writes and reach only the format's documented subset (MPEG: ID3v2 + an existing
+ID3v1, never APEv2; FLAC: Xiph only; DSDIFF: ID3v2 only, never DIIN; and the
+`propertyOwners` column in `src/capi/taglib_write_delta.h`), while the `tag()`
+setters are `TagUnion::set*` writes that broadcast to every tag in the union.
 `src/capi/taglib_read.cpp` no longer fills ID3v1-only values into the property
 map: that fill existed only so a merged-map write-back could carry them.
 
@@ -944,15 +948,18 @@ map: that fill existed only so a merged-map write-back could carry them.
   `setBext()` and `save()` now answers differently.
 - **Asymmetric write paths.** A property write is a **delta** on both
   backends: only the keys the caller changed (with explicit empties) cross the
-  boundary, at save. WASI assembles `_delta` — one `{key, values, remove}`
-  entry per written key, plus the typed pair entries — in
-  `src/runtime/wasi-adapter/write-delta.ts` and `apply_delta`
-  (`src/capi/taglib_delta_dispatch.cpp`) routes each entry to every tag that
-  physically owns the key. Embind accumulates the same written values and
-  passes them to `setDelta` at save. Neither path replays the merged read
-  projection through `file->setProperties(map)`, so a title-only edit cannot
-  rewrite a secondary tag's artist (write-intent, 2026-12-12). The old
-  `apply_propmap` double-write through `file->tag()` is gone.
+  boundary, at save. WASI assembles `_delta` — one `{key, values, remove,
+  tagSet?}` entry per written key, plus the typed pair entries — in
+  `src/runtime/wasi-adapter/write-delta.ts`, and `apply_delta`
+  (`src/capi/taglib_delta_dispatch.cpp`) routes each entry to the owner set its
+  `tagSet` scope selects: a property-map write follows `File::setProperties`
+  (`property_owners()`, the format's documented subset), a scalar `tag()` setter
+  broadcasts to every tag in the union. Embind accumulates the same written
+  values (`{values, tagSet?}`) and passes them to `setDelta` at save. Neither
+  path replays the merged read projection through `file->setProperties(map)`,
+  so a title-only edit cannot rewrite a secondary tag's artist (write-intent,
+  2026-12-12). The old `apply_propmap` double-write through `file->tag()` is
+  gone.
 - **Write-time directives riding the tag snapshot.** WASI has no side channel,
   so control flags travel as `_`-prefixed pseudo-tags. `_delta` is the
   write-intent property delta, assembled at save time (never readable state:

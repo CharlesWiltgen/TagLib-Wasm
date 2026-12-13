@@ -77,51 +77,71 @@ function numeratorUpdate(
 function totalSlot(
   update: PairComponentUpdate,
   seq: number,
+  tagSet: boolean,
 ): PairSlot | undefined {
+  const scope = tagSet ? { tagSet: true as const } : {};
   if (update.total !== undefined) {
     return update.total.length === 0
-      ? { state: "clear", seq }
-      : { state: "values", values: [...update.total], seq };
+      ? { state: "clear", seq, ...scope }
+      : { state: "values", values: [...update.total], seq, ...scope };
   }
-  if (update.totalClear === true) return { state: "clear", seq };
+  if (update.totalClear === true) return { state: "clear", seq, ...scope };
   return undefined;
 }
 
 function stageFamily(
   intent: PairIntent,
   update: PairComponentUpdate,
+  tagSet: boolean,
 ): PairIntent {
+  // A synthetic typed component (`track`, from TagInput.track) is a scalar
+  // setter even when it rides a setProperties-shaped call.
+  const scope = tagSet || update.tagSet === true;
+  // The scope is present only when it is a scalar tag() setter; a property
+  // component omits it (matching the wire form).
+  const scopeField = scope ? { tagSet: true as const } : {};
   if (update.familyClear === true) {
     const seq = intent.nextSeq + 1;
     return {
       raw: ABSENT,
-      number: { state: "clear", seq },
-      total: { state: "clear", seq },
+      number: { state: "clear", seq, ...scopeField },
+      total: { state: "clear", seq, ...scopeField },
       nextSeq: seq,
     };
   }
   const numerator = numeratorUpdate(update);
-  const total = totalSlot(update, intent.nextSeq + 1);
+  const total = totalSlot(update, intent.nextSeq + 1, scope);
   if (numerator === undefined && total === undefined) return intent;
   const seq = intent.nextSeq + 1;
   let raw: PairSlot = intent.raw;
   let number: PairSlot = intent.number;
   let cleared = false;
   if (numerator?.kind === "raw") {
-    raw = { state: "values", values: [...numerator.values], seq };
+    raw = {
+      state: "values",
+      values: [...numerator.values],
+      seq,
+      ...scopeField,
+    };
     number = ABSENT;
   } else if (numerator?.kind === "number") {
-    number = { state: "values", values: [...numerator.values], seq };
+    number = {
+      state: "values",
+      values: [...numerator.values],
+      seq,
+      ...scopeField,
+    };
     raw = ABSENT;
   } else if (numerator?.kind === "clear") {
     raw = ABSENT;
-    number = { state: "clear", seq };
+    number = { state: "clear", seq, ...scopeField };
     cleared = true;
   }
   // The numerator assignment is applied first, including its implicit sibling
   // total clear; an explicit total supplied by the SAME operation then wins.
   const nextTotal =
-    total ?? (cleared ? { state: "clear" as const, seq } : intent.total);
+    total ??
+    (cleared ? { state: "clear" as const, seq, ...scopeField } : intent.total);
   return { raw, number, total: nextTotal, nextSeq: seq };
 }
 
@@ -133,16 +153,17 @@ export function stagePairOperation(
   state: PairIntentState,
   update: PairWriteUpdate,
   kind: PairValidationKind = "separate",
+  tagSet = false,
 ): PairIntentState {
   const next: PairIntentState = {
     track:
       update.track === undefined
         ? state.track
-        : stageFamily(state.track, update.track),
+        : stageFamily(state.track, update.track, tagSet),
     disc:
       update.disc === undefined
         ? state.disc
-        : stageFamily(state.disc, update.disc),
+        : stageFamily(state.disc, update.disc, tagSet),
   };
   validatePairIntent(next, kind);
   return next;
@@ -267,11 +288,19 @@ export function pairUpdateFromEntries(
     const numerator = numerators.get(family);
     const total = totals.get(family);
     if (numerator === undefined && total === undefined) continue;
-    const component: Record<string, readonly string[]> = {};
+    const component: {
+      raw?: readonly string[];
+      number?: readonly string[];
+      total?: readonly string[];
+      tagSet?: boolean;
+    } = {};
     if (numerator !== undefined) {
       component[numerator.typed ? "number" : "raw"] = numerator.values;
     }
     if (total !== undefined) component.total = total.values;
+    // A synthetic `track`/`disc` numerator is the typed setter's provenance:
+    // TagInput.track and an explicit `track` key are TagUnion writes.
+    if (numerator?.typed === true) component.tagSet = true;
     update[family] = component;
   }
   return update;
@@ -291,6 +320,7 @@ export function pairIntentWire(state: PairIntentState): PairWireEntry[] {
         values: value.state === "clear" ? [] : [...value.values],
         remove: value.state === "clear",
         seq: value.seq,
+        ...(value.tagSet ? { tagSet: true as const } : {}),
       });
     }
   }
@@ -307,9 +337,15 @@ export function pairIntentFromWire(
   };
   for (const entry of entries) {
     const intent = state[entry.family];
+    const scope = entry.tagSet === true ? { tagSet: true as const } : {};
     const slot: PairSlot = entry.remove
-      ? { state: "clear", seq: entry.seq }
-      : { state: "values", values: [...entry.values], seq: entry.seq };
+      ? { state: "clear", seq: entry.seq, ...scope }
+      : {
+          state: "values",
+          values: [...entry.values],
+          seq: entry.seq,
+          ...scope,
+        };
     state[entry.family] = {
       ...intent,
       [entry.slot]: slot,

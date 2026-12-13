@@ -13,6 +13,8 @@
 
 import type { FileHandle } from "../../wasm.ts";
 import type { MP4AtomEditWire } from "../../types/mp4-atom-edits.ts";
+import type { BasicTagData } from "../../types/tags.ts";
+import { isBasicTagField } from "../../utils/basic-tag.ts";
 import {
   mp4FreeformAtomNames,
   toTagLibKey,
@@ -62,12 +64,15 @@ function replayPairIntent(target: FileHandle, record: WriteRecord): void {
 
 function replayDeferredWrites(target: FileHandle, record: WriteRecord): void {
   // DIIN's last representable value BEFORE the final written value, so an
-  // excluded final title/artist cannot erase the chunk on the rebuild.
+  // excluded final title/artist cannot erase the chunk on the rebuild. DIIN is
+  // written by the scalar tag() setters only, so this is a typed write.
   for (const write of deferredDiinWrites(
     record.diinIntent,
     record.writtenFields,
   )) {
-    target.setProperties({ [write.key]: write.values });
+    if (write.key === "title" || write.key === "artist") {
+      target.setTagData({ [write.key]: write.values[0] ?? "" });
+    }
   }
 }
 
@@ -76,12 +81,23 @@ function replayWrittenProperties(
   record: WriteRecord,
 ): void {
   const changes: Record<string, string[]> = {};
+  const typed: Partial<BasicTagData> = {};
   for (const [field, values] of record.writtenFields) {
     // Lyrics ride their captured structured channel; replaying both would
     // write the USLT/©lyr twice.
     if (field === "lyrics" && record.structured.lyrics !== undefined) continue;
+    if (record.tagSetFields.has(field)) {
+      // A scalar tag() setter rebuilds through the scalar channel, so it is
+      // still a TagUnion broadcast on the fresh handle.
+      const text = values?.[0] ?? "";
+      if (field === "year") typed.year = Number.parseInt(text, 10) || 0;
+      else if (isBasicTagField(field)) typed[field] = text;
+      else changes[toTagLibKey(field)] = values === null ? [] : [...values];
+      continue;
+    }
     changes[toTagLibKey(field)] = values === null ? [] : [...values];
   }
+  if (Object.keys(typed).length > 0) target.setTagData(typed);
   if (target.isMP4()) {
     const names = mp4FreeformAtomNames(
       [...record.writtenFields.keys()].map(toTagLibKey),

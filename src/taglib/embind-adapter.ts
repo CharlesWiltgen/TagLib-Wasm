@@ -218,11 +218,19 @@ export interface EmbindFileHandle {
   /**
    * Commit one save's collected pending state: the non-pair delta plus the
    * complete staged pair intent, preflighted and applied together.
+   *
+   * Each delta value is `{values, tagSet?}`: `tagSet` marks a scalar `tag()`
+   * setter (a TagUnion broadcast); a property-map write omits it and follows
+   * the format's `File::setProperties` ownership.
    */
   setDelta(
-    delta: Record<string, string[]>,
+    delta: Record<string, { values: string[]; tagSet?: true }>,
     pairEntries: readonly PairWireEntry[],
-    preEntries: readonly { key: string; values: string[] }[],
+    preEntries: readonly {
+      key: string;
+      values: string[];
+      tagSet?: true;
+    }[],
   ): EmbindDeltaOutcome;
   hasMP4Item?(key: string): boolean;
   [key: string]: unknown;
@@ -297,12 +305,17 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
     kind: PropertyWriteKind,
   ): void => {
     const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
+    // A typed setter is TagLib's TagUnion::set* (broadcast); a property-map
+    // write follows the format's File::setProperties subset.
+    const tagSet = kind !== "propertyMap";
     for (const [key, values] of Object.entries(entries)) {
       if (isControlKey(key)) continue;
       const field = canonicalField(key);
       if (isPairComponentKey(field)) continue;
       const empty = cleared.has(field) || values === undefined;
       record.writtenFields.set(field, empty ? null : [...values]);
+      if (tagSet) record.tagSetFields.add(field);
+      else record.tagSetFields.delete(field);
     }
   };
 
@@ -399,6 +412,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       record.pairIntent,
       update,
       pairKind(),
+      true,
     );
   };
 
@@ -475,11 +489,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
    * save. Alias spellings of the edited fields are cleared too, computed from
    * the live map at commit time (decision taglib-ry0r).
    */
-  const buildNativeDelta = (): Record<string, string[]> => {
+  const buildNativeDelta = (): Record<
+    string,
+    { values: string[]; tagSet?: true }
+  > => {
     const logical = new Map<string, string[]>();
+    const tagSetKeys = new Set<string>();
     for (const [field, values] of record.writtenFields) {
       const canonical = toTagLibKey(field);
       logical.set(canonical, values === null ? [] : [...values]);
+      if (record.tagSetFields.has(field)) tagSetKeys.add(canonical);
     }
     const spellings = new Map<string, string[]>();
     for (const key of Object.keys(raw.getProperties())) {
@@ -488,12 +507,18 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       if (keys === undefined) spellings.set(field, [key]);
       else keys.push(key);
     }
-    const delta: Record<string, string[]> = {};
+    const delta: Record<string, { values: string[]; tagSet?: true }> = {};
     for (const [canonical, values] of logical) {
-      delta[canonical] = values;
+      delta[canonical] = {
+        values,
+        ...(tagSetKeys.has(canonical) ? { tagSet: true } : {}),
+      };
       for (const existing of spellings.get(canonical) ?? []) {
         if (existing !== canonical && !logical.has(existing)) {
-          delta[existing] = [];
+          delta[existing] = {
+            values: [],
+            ...(tagSetKeys.has(canonical) ? { tagSet: true } : {}),
+          };
         }
       }
     }
@@ -513,7 +538,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
     const { rest, update } = splitPairEntries(entries);
     const candidate = stagePairOperation(record.pairIntent, update, pairKind());
     recordNonPair(rest, kind);
-    if (raw.getFormat() === "DSDIFF") recordDiinIntent(record.diinIntent, rest);
+    // DIIN is written by the scalar tag() setters only (TagUnion::set*); a
+    // property-map write follows DSDIFF's File::setProperties subset (ID3v2).
+    if (kind !== "propertyMap" && raw.getFormat() === "DSDIFF") {
+      recordDiinIntent(record.diinIntent, rest);
+    }
     record.pairIntent = candidate;
   };
 
@@ -548,7 +577,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WrappedEmbindHandle {
       const preEntries = deferredDiinWrites(
         record.diinIntent,
         record.writtenFields,
-      ).map(({ key, values }) => ({ key, values }));
+      ).map(({ key, values }) => ({ key, values, tagSet: true as const }));
       if (
         Object.keys(delta).length > 0 ||
         pairEntries.length > 0 ||

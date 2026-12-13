@@ -169,6 +169,7 @@ describe(normalizeTagInput.name, () => {
     expect(pairUpdateFromEntries(result).disc).toStrictEqual({
       number: ["2"],
       total: ["3"],
+      tagSet: true,
     });
     expect(result.DISCNUMBER).toBeUndefined();
     expect(result.totalTracks).toStrictEqual(["12"]);
@@ -181,6 +182,7 @@ describe(normalizeTagInput.name, () => {
     expect(result.bpm).toStrictEqual(["0"]);
     expect(pairUpdateFromEntries(result).disc).toStrictEqual({
       number: ["0"],
+      tagSet: true,
     });
   });
 

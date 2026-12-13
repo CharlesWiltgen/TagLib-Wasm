@@ -18,7 +18,14 @@
  * table); applying it to a secondary tag would fabricate frames the read path
  * never surfaces.
  *
- * Format table:
+ * A logical entry has a SCOPE, and the format table has two owner lists:
+ *
+ *   - a scalar `tag()` setter (`KeyDelta::tagSet`) is TagUnion::set*, which
+ *     writes every tag in the union (tagunion.cpp:58-66);
+ *   - a property-map write is File::setProperties, which writes only the
+ *     format's documented subset (FormatRow::propertyOwners).
+ *
+ * Union owners (the tags a tag() setter broadcasts to):
  *   MPEG                -> ID3v2, APEv2, ID3v1
  *   FLAC                -> Xiph, embedded ID3v2, ID3v1
  *   WAV                 -> ID3v2, RIFF INFO
@@ -26,6 +33,15 @@
  *   TrueAudio           -> ID3v2, ID3v1 (not APE)
  *   DSDIFF              -> ID3v2, DIIN (TITLE/ARTIST only)
  *   ASF/Matroska/MP4 (and any unlisted format) -> none
+ *
+ * Property-map owners (File::setProperties):
+ *   MPEG                -> ID3v2 + ID3v1 if present (never APEv2)
+ *   FLAC                -> Xiph only
+ *   WAV                 -> ID3v2 + RIFF INFO
+ *   APE/MPC/WavPack     -> APEv2 + ID3v1 if present
+ *   TrueAudio           -> ID3v2 + ID3v1 if present
+ *   DSDIFF              -> ID3v2 only (never DIIN)
+ *   single-tag formats  -> their one tag (the single-tag route)
  *
  * ID3v1 holds one value per fixed-width field, so a multi-value write skips
  * the ID3v1 owner; the other owners still take it. DIIN carries only TITLE
@@ -63,6 +79,12 @@ struct KeyDelta {
     TagLib::String key;
     TagLib::StringList values;
     bool remove;
+    /**
+     * The entry came from a scalar `tag()` setter, so it is a TagUnion write:
+     * it broadcasts to every tag in the union. A property-map write leaves
+     * this false and follows the format's `File::setProperties` subset.
+     */
+    bool tagSet = false;
 };
 
 /**
@@ -80,6 +102,8 @@ struct PairSlot {
     PairSlotKind kind = PairSlotKind::Absent;
     TagLib::StringList values;
     int seq = 0;
+    /** From a scalar `tag()` setter (a TagUnion write), not a property map. */
+    bool tagSet = false;
 };
 
 struct PairIntent {
@@ -229,11 +253,20 @@ inline const char *pair_validation_kind_name(PairValidationKind kind)
 
 /**
  * One format's owner policy: the physical union tags that own the seven basic
- * fields (empty for a single-tag format) plus its intrinsic pair validation.
+ * fields (empty for a single-tag format), the tags TagLib's own
+ * `File::setProperties` writes for a *property-map* write, and the format's
+ * intrinsic pair validation.
+ *
+ * The two owner lists answer different questions. `owners` is the tag union a
+ * scalar `tag()` setter broadcasts to (`TagUnion::setUnion`,
+ * `tagunion.cpp:58-66`). `propertyOwners` is the subset the format's
+ * `File::setProperties` implementation writes; a property-map write follows
+ * it exactly, so a tag outside the subset is never touched.
  */
 struct FormatPolicy {
     std::vector<TagKind> owners;
     PairValidationKind pairValidation = PairValidationKind::Separate;
+    std::vector<TagKind> propertyOwners;
 };
 
 /** One row of the owner taxonomy: a format predicate and its policy. */
@@ -241,13 +274,30 @@ struct FormatRow {
     bool (*matches)(const TagLib::File *file);
     std::vector<TagKind> owners;
     PairValidationKind pairValidation;
+    std::vector<TagKind> propertyOwners;
 };
 
 /**
  * THE owner taxonomy. A new format is one row here — nothing else classifies
- * formats: `owning_tags()`, the WASI read snapshot's `_pairValidation` field
- * and Embind's capability classifier all read the policy this table returns.
- * Row order is the match precedence.
+ * formats: `owning_tags()`, `property_owners()`, the WASI read snapshot's
+ * `_pairValidation` field and Embind's capability classifier all read the
+ * policy this table returns. Row order is the match precedence.
+ *
+ * `propertyOwners` cites the pinned TagLib (v2.3.2, deadc299) per format:
+ *
+ *   MPEG     mpegfile.cpp:187-194  ID3v1 if present, then ID3v2 (creates).
+ *                                  The APEv2 tag is NEVER written.
+ *   FLAC     flacfile.cpp:158-160  Xiph comment only (creates it).
+ *   WAV      wavfile.cpp:159-163   RIFF INFO and ID3v2 (both always exist).
+ *   APE      apefile.cpp:118-124   APEv2 (creates) + ID3v1 if present.
+ *   MPC      mpcfile.cpp:111-117   APEv2 (creates) + ID3v1 if present.
+ *   WavPack  wavpackfile.cpp:126-132 APEv2 (creates) + ID3v1 if present.
+ *   TTA      trueaudiofile.cpp:113-119 ID3v2 (creates) + ID3v1 if present.
+ *   DSDIFF   dsdifffile.cpp:203-206 ID3v2 only (creates). DIIN is NEVER
+ *                                   written.
+ *
+ * A single-tag format has no union, so its property write is the same as its
+ * one tag and the single-tag route already applies it.
  */
 inline const std::vector<FormatRow> &format_rows()
 {
@@ -256,18 +306,21 @@ inline const std::vector<FormatRow> &format_rows()
              return dynamic_cast<const TagLib::MPEG::File *>(file) != nullptr;
          },
          {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1},
-         PairValidationKind::Folding},
+         PairValidationKind::Folding,
+         {TagKind::Id3v2, TagKind::Id3v1}},
         {[](const TagLib::File *file) {
              return dynamic_cast<const TagLib::FLAC::File *>(file) != nullptr;
          },
          {TagKind::Xiph, TagKind::Id3v2, TagKind::Id3v1},
-         PairValidationKind::Separate},
+         PairValidationKind::Separate,
+         {TagKind::Xiph}},
         {[](const TagLib::File *file) {
              return dynamic_cast<const TagLib::RIFF::WAV::File *>(file) !=
                     nullptr;
          },
          {TagKind::Id3v2, TagKind::Info},
-         PairValidationKind::Separate},
+         PairValidationKind::Separate,
+         {TagKind::Id3v2, TagKind::Info}},
         {[](const TagLib::File *file) {
              return dynamic_cast<const TagLib::APE::File *>(file) != nullptr ||
                     dynamic_cast<const TagLib::MPC::File *>(file) != nullptr ||
@@ -275,30 +328,35 @@ inline const std::vector<FormatRow> &format_rows()
                         nullptr;
          },
          {TagKind::Ape, TagKind::Id3v1},
-         PairValidationKind::Separate},
+         PairValidationKind::Separate,
+         {TagKind::Ape, TagKind::Id3v1}},
         {[](const TagLib::File *file) {
              return dynamic_cast<const TagLib::TrueAudio::File *>(file) !=
                     nullptr;
          },
          {TagKind::Id3v2, TagKind::Id3v1},
-         PairValidationKind::Folding},
+         PairValidationKind::Folding,
+         {TagKind::Id3v2, TagKind::Id3v1}},
         {[](const TagLib::File *file) {
              return dynamic_cast<const TagLib::DSDIFF::File *>(file) != nullptr;
          },
          {TagKind::Id3v2, TagKind::Diin},
-         PairValidationKind::Folding},
+         PairValidationKind::Folding,
+         {TagKind::Id3v2}},
         // Single-tag formats: no union list, but the pair capability is still
         // this table's decision.
         {[](const TagLib::File *file) {
              return dynamic_cast<const TagLib::MP4::File *>(file) != nullptr;
          },
          {},
-         PairValidationKind::Mp4},
+         PairValidationKind::Mp4,
+         {}},
         {[](const TagLib::File *file) {
              return dynamic_cast<const TagLib::DSF::File *>(file) != nullptr;
          },
          {},
-         PairValidationKind::Folding},
+         PairValidationKind::Folding,
+         {}},
     };
     return rows;
 }
@@ -314,7 +372,7 @@ inline FormatPolicy classify_table(const std::vector<FormatRow> &rows,
 {
     for(const FormatRow &row : rows) {
         if(row.matches(file))
-            return {row.owners, row.pairValidation};
+            return {row.owners, row.pairValidation, row.propertyOwners};
     }
     return {};
 }
@@ -329,6 +387,16 @@ inline FormatPolicy format_policy(const TagLib::File *file)
 inline std::vector<TagKind> owning_tags(const TagLib::File *file)
 {
     return format_policy(file).owners;
+}
+
+/**
+ * The tags a PROPERTY-MAP write reaches: TagLib's `File::setProperties`
+ * subset. A scalar `tag()` setter must use owning_tags() instead
+ * (`TagUnion::setUnion` broadcasts).
+ */
+inline std::vector<TagKind> property_owners(const TagLib::File *file)
+{
+    return format_policy(file).propertyOwners;
 }
 
 /*! The format's intrinsic pair-validation capability (plan §C). */
@@ -348,6 +416,17 @@ inline const char *pair_validation_name(const TagLib::File *file)
  * table order for each entry's owners. A logical entry that expands to nothing
  * has no writable owner and is preflight_delta()'s error.
  *
+ * Which owner list an entry expands over is TagLib's own distinction between
+ * its two write entry points:
+ *
+ *   - `tagSet` (a scalar `tag()` setter) is `TagUnion::set*`, which writes
+ *     every tag in the union (`tagunion.cpp:58-66`).
+ *   - A property-map write is `File::setProperties`, which writes only the
+ *     format's documented subset (`property_owners()`), e.g. MPEG's ID3v2 and
+ *     existing ID3v1 but never APEv2 (mpegfile.cpp:187-194), FLAC's Xiph
+ *     comment only (flacfile.cpp:158-160), DSDIFF's ID3v2 only
+ *     (dsdifffile.cpp:203-206).
+ *
  * An entry whose `kind` is already concrete is PHYSICAL: it was targeted by a
  * caller that knows the owner (the int-pair total planner writes only the pair
  * that holds the visible total), so it is emitted unchanged instead of being
@@ -356,14 +435,21 @@ inline const char *pair_validation_name(const TagLib::File *file)
 inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
                                              const Delta &delta)
 {
-    const std::vector<TagKind> owners = owning_tags(file);
+    const std::vector<TagKind> unionOwners = owning_tags(file);
+    const std::vector<TagKind> setPropertiesOwners = property_owners(file);
     std::vector<KeyDelta> physical;
-    physical.reserve(delta.entries.size() * owners.size());
+    physical.reserve(delta.entries.size() * unionOwners.size());
     for(const KeyDelta &entry : delta.entries) {
         if(entry.kind != TagKind::Other) {
             physical.push_back(entry);
             continue;
         }
+        // A property-map write follows File::setProperties; a scalar setter
+        // follows the union. An empty property list (single-tag format) never
+        // reaches here: those files take the single-tag route.
+        const std::vector<TagKind> &owners =
+            entry.tagSet || setPropertiesOwners.empty() ? unionOwners
+                                                        : setPropertiesOwners;
         if(delta_detail::is_basic_field(entry.key)) {
             for(TagKind kind : owners) {
                 // ID3v1 renders one value per field; a multi-value write
@@ -385,14 +471,14 @@ inline std::vector<KeyDelta> physical_deltas(const TagLib::File *file,
                                        entry.values.front())))
                         continue;
                 }
-                physical.push_back(
-                    KeyDelta{kind, entry.key, entry.values, entry.remove});
+                physical.push_back(KeyDelta{kind, entry.key, entry.values,
+                                            entry.remove, entry.tagSet});
             }
         }
         else if(!owners.empty()) {
             // A nonbasic key is owned by the primary tag.
-            physical.push_back(
-                KeyDelta{owners.front(), entry.key, entry.values, entry.remove});
+            physical.push_back(KeyDelta{owners.front(), entry.key, entry.values,
+                                        entry.remove, entry.tagSet});
         }
     }
     return physical;

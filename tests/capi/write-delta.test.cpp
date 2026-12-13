@@ -2,10 +2,17 @@
 // (src/capi/taglib_write_delta.h).
 //
 // These tests pin the model, not the pinned library's behavior: which logical
-// basic fields are owned by which physical tags, that clear and write select
-// the same owners, and that preflight reports a format with no writable owner
-// without touching the file. Tag mutation lives in the per-tag helpers
-// (Tasks 2-4) and the dispatcher (Task 5); this binary does not write tags.
+// basic fields reach which physical tags, that clear and write select the same
+// owners, and that preflight reports a format with no writable owner without
+// touching the file. Two scopes are distinct:
+//
+//   - a scalar `tag()` setter (entry.tagSet) is TagUnion::set*, which writes
+//     every tag in the union;
+//   - a property-map write is File::setProperties, which writes only the
+//     documented subset (MPEG: ID3v2 + ID3v1; FLAC: Xiph; DSDIFF: ID3v2; ...).
+//
+// Tag mutation lives in the per-tag helpers (Tasks 2-4) and the dispatcher
+// (Task 5); this binary does not write tags.
 //
 // Build and run: bash tests/run-write-delta.sh
 
@@ -94,9 +101,10 @@ const char *const BASIC_FIELDS[] = {
 constexpr size_t BASIC_FIELD_COUNT = sizeof(BASIC_FIELDS) / sizeof(BASIC_FIELDS[0]);
 
 Delta fieldDelta(const char *key, std::initializer_list<const char *> values,
-                 bool remove = false)
+                 bool remove = false, bool tagSet = false)
 {
   KeyDelta entry{TagKind::Other, TagLib::String(key), TagLib::StringList(), remove};
+  entry.tagSet = tagSet;
   for(const char *value : values)
     entry.values.append(TagLib::String(value));
   Delta delta;
@@ -104,11 +112,12 @@ Delta fieldDelta(const char *key, std::initializer_list<const char *> values,
   return delta;
 }
 
-Delta sevenFieldDelta()
+Delta sevenFieldDelta(bool tagSet = false)
 {
   Delta delta;
   for(const char *field : BASIC_FIELDS) {
     KeyDelta entry{TagKind::Other, TagLib::String(field), TagLib::StringList(), false};
+    entry.tagSet = tagSet;
     entry.values.append(TagLib::String(std::string(field) + "-value"));
     delta.entries.push_back(entry);
   }
@@ -257,35 +266,65 @@ void checkMapping(const char *format,
 
 void testFormatTable()
 {
+  // A PROPERTY-MAP write follows File::setProperties (the citations live in
+  // format_rows()): MPEG never reaches APEv2, FLAC never reaches its embedded
+  // ID3 tags, DSDIFF never reaches DIIN.
   const Delta delta = sevenFieldDelta();
-  checkMapping("MPEG",
+  checkMapping("MPEG property",
                physicalFor<TagLib::MPEG::File>(mpegAudio(), delta),
-               {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1});
-  checkMapping("FLAC",
+               {TagKind::Id3v2, TagKind::Id3v1});
+  checkMapping("FLAC property",
                physicalFor<TagLib::FLAC::File>(flacAudio(), delta),
-               {TagKind::Xiph, TagKind::Id3v2, TagKind::Id3v1});
-  checkMapping("WAV",
+               {TagKind::Xiph});
+  checkMapping("WAV property",
                physicalFor<TagLib::RIFF::WAV::File>(wavAudio(), delta),
                {TagKind::Id3v2, TagKind::Info});
-  checkMapping("APE",
+  checkMapping("APE property",
                physicalFor<TagLib::APE::File>(placeholderAudio(), delta),
                {TagKind::Ape, TagKind::Id3v1});
-  checkMapping("MPC",
+  checkMapping("MPC property",
                physicalFor<TagLib::MPC::File>(placeholderAudio(), delta),
                {TagKind::Ape, TagKind::Id3v1});
-  checkMapping("WavPack",
+  checkMapping("WavPack property",
                physicalFor<TagLib::WavPack::File>(placeholderAudio(), delta),
                {TagKind::Ape, TagKind::Id3v1});
-  checkMapping("TrueAudio",
+  checkMapping("TrueAudio property",
                physicalFor<TagLib::TrueAudio::File>(placeholderAudio(), delta),
                {TagKind::Id3v2, TagKind::Id3v1});
 
-  // DSDIFF is a union too, but DIIN carries only a title and an artist, so the
-  // physical set is per-field rather than seven-times-N (write-intent review
-  // #9): every basic key reaches ID3v2; TITLE and ARTIST also reach DIIN.
+  // DSDIFF's File::setProperties writes ID3v2Tag(true) only: seven ID3v2
+  // entries, no DIIN at all (dsdifffile.cpp:203-206).
   const std::vector<KeyDelta> dsdiff =
     physicalFor<TagLib::DSDIFF::File>(placeholderAudio(), delta);
   check(kindsOf(dsdiff) == std::vector<TagKind>{
+          TagKind::Id3v2, TagKind::Id3v2, TagKind::Id3v2, TagKind::Id3v2,
+          TagKind::Id3v2, TagKind::Id3v2, TagKind::Id3v2,
+        },
+        "DSDIFF property owners are ID3v2 only, got " + kindsText(dsdiff));
+
+  // A SCALAR tag() setter is TagUnion::set* and broadcasts to the union.
+  const Delta typed = sevenFieldDelta(true);
+  checkMapping("MPEG typed",
+               physicalFor<TagLib::MPEG::File>(mpegAudio(), typed),
+               {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1});
+  checkMapping("FLAC typed",
+               physicalFor<TagLib::FLAC::File>(flacAudio(), typed),
+               {TagKind::Xiph, TagKind::Id3v2, TagKind::Id3v1});
+  checkMapping("WAV typed",
+               physicalFor<TagLib::RIFF::WAV::File>(wavAudio(), typed),
+               {TagKind::Id3v2, TagKind::Info});
+  checkMapping("APE typed",
+               physicalFor<TagLib::APE::File>(placeholderAudio(), typed),
+               {TagKind::Ape, TagKind::Id3v1});
+  checkMapping("TrueAudio typed",
+               physicalFor<TagLib::TrueAudio::File>(placeholderAudio(), typed),
+               {TagKind::Id3v2, TagKind::Id3v1});
+
+  // DSDIFF's union adds DIIN, which carries only TITLE and ARTIST, so the
+  // typed physical set is per-field rather than seven-times-N.
+  const std::vector<KeyDelta> dsdiffTyped =
+    physicalFor<TagLib::DSDIFF::File>(placeholderAudio(), typed);
+  check(kindsOf(dsdiffTyped) == std::vector<TagKind>{
           TagKind::Id3v2, TagKind::Diin,  // TITLE
           TagKind::Id3v2, TagKind::Diin,  // ARTIST
           TagKind::Id3v2,                 // ALBUM
@@ -294,7 +333,7 @@ void testFormatTable()
           TagKind::Id3v2,                 // DATE
           TagKind::Id3v2,                 // TRACKNUMBER
         },
-        "DSDIFF owners are per-field, got " + kindsText(dsdiff));
+        "DSDIFF typed owners are per-field, got " + kindsText(dsdiffTyped));
 
   // Nonbasic properties go to the format's primary tag only (Task 5 routes
   // them there so a write never fabricates a frame on a secondary tag).
@@ -403,28 +442,37 @@ void checkWriteVsClear(const char *format,
 
 void testClearAndWriteOwnerSets()
 {
+  // A property clear and a property write select the same subset.
   const Delta write = fieldDelta("ARTIST", {"New Artist"});
   const Delta clear = fieldDelta("ARTIST", {}, true);
-  checkWriteVsClear("MPEG",
+  checkWriteVsClear("MPEG property",
                     physicalFor<TagLib::MPEG::File>(mpegAudio(), write),
                     physicalFor<TagLib::MPEG::File>(mpegAudio(), clear),
-                    {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1});
-  checkWriteVsClear("FLAC",
+                    {TagKind::Id3v2, TagKind::Id3v1});
+  checkWriteVsClear("FLAC property",
                     physicalFor<TagLib::FLAC::File>(flacAudio(), write),
                     physicalFor<TagLib::FLAC::File>(flacAudio(), clear),
-                    {TagKind::Xiph, TagKind::Id3v2, TagKind::Id3v1});
-  checkWriteVsClear("WAV",
+                    {TagKind::Xiph});
+  checkWriteVsClear("WAV property",
                     physicalFor<TagLib::RIFF::WAV::File>(wavAudio(), write),
                     physicalFor<TagLib::RIFF::WAV::File>(wavAudio(), clear),
                     {TagKind::Id3v2, TagKind::Info});
-  checkWriteVsClear("APE",
+  checkWriteVsClear("APE property",
                     physicalFor<TagLib::APE::File>(placeholderAudio(), write),
                     physicalFor<TagLib::APE::File>(placeholderAudio(), clear),
                     {TagKind::Ape, TagKind::Id3v1});
-  checkWriteVsClear("TrueAudio",
+  checkWriteVsClear("TrueAudio property",
                     physicalFor<TagLib::TrueAudio::File>(placeholderAudio(), write),
                     physicalFor<TagLib::TrueAudio::File>(placeholderAudio(), clear),
                     {TagKind::Id3v2, TagKind::Id3v1});
+
+  // A typed clear and write broadcast to the same union.
+  const Delta typedWrite = fieldDelta("ARTIST", {"New Artist"}, false, true);
+  const Delta typedClear = fieldDelta("ARTIST", {}, true, true);
+  checkWriteVsClear("MPEG typed",
+                    physicalFor<TagLib::MPEG::File>(mpegAudio(), typedWrite),
+                    physicalFor<TagLib::MPEG::File>(mpegAudio(), typedClear),
+                    {TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1});
 }
 
 void testId3v1ExcludedForMultiValue()
@@ -432,32 +480,40 @@ void testId3v1ExcludedForMultiValue()
   const Delta multi = fieldDelta("ARTIST", {"A", "B"});
   const std::vector<KeyDelta> mpeg =
     physicalFor<TagLib::MPEG::File>(mpegAudio(), multi);
-  check(kindsOf(mpeg) == std::vector<TagKind>{TagKind::Id3v2, TagKind::Ape},
-        "MPEG multi-value write skips ID3v1, got " + kindsText(mpeg));
+  check(kindsOf(mpeg) == std::vector<TagKind>{TagKind::Id3v2},
+        "MPEG property multi-value write skips ID3v1, got " + kindsText(mpeg));
   for(const auto &delta : mpeg)
     check(delta.values.size() == 2, "MPEG multi-value owner keeps both values");
 
   const std::vector<KeyDelta> flac =
     physicalFor<TagLib::FLAC::File>(flacAudio(), multi);
-  check(kindsOf(flac) == std::vector<TagKind>{TagKind::Xiph, TagKind::Id3v2},
-        "FLAC multi-value write skips ID3v1, got " + kindsText(flac));
+  check(kindsOf(flac) == std::vector<TagKind>{TagKind::Xiph},
+        "FLAC property multi-value write skips ID3v1, got " + kindsText(flac));
 
   const std::vector<KeyDelta> tta =
     physicalFor<TagLib::TrueAudio::File>(placeholderAudio(), multi);
   check(kindsOf(tta) == std::vector<TagKind>{TagKind::Id3v2},
-        "TrueAudio multi-value write skips ID3v1, got " + kindsText(tta));
+        "TrueAudio property multi-value write skips ID3v1, got " + kindsText(tta));
 
   const std::vector<KeyDelta> ape =
     physicalFor<TagLib::APE::File>(placeholderAudio(), multi);
   check(kindsOf(ape) == std::vector<TagKind>{TagKind::Ape},
-        "APE multi-value write skips ID3v1, got " + kindsText(ape));
+        "APE property multi-value write skips ID3v1, got " + kindsText(ape));
 
-  const Delta single = fieldDelta("ARTIST", {"A"});
+  // A typed multi-value write broadcasts: ID3v1 is the only exclusion.
+  const Delta typedMulti = fieldDelta("ARTIST", {"A", "B"}, false, true);
+  const std::vector<KeyDelta> typedMpeg =
+    physicalFor<TagLib::MPEG::File>(mpegAudio(), typedMulti);
+  check(kindsOf(typedMpeg) == std::vector<TagKind>{TagKind::Id3v2, TagKind::Ape},
+        "MPEG typed multi-value write skips only ID3v1, got " +
+          kindsText(typedMpeg));
+
+  const Delta single = fieldDelta("ARTIST", {"A"}, false, true);
   const std::vector<KeyDelta> singleMpeg =
     physicalFor<TagLib::MPEG::File>(mpegAudio(), single);
   check(kindsOf(singleMpeg) ==
           std::vector<TagKind>{TagKind::Id3v2, TagKind::Ape, TagKind::Id3v1},
-        "a single value still reaches ID3v1, got " + kindsText(singleMpeg));
+        "a typed single value still reaches ID3v1, got " + kindsText(singleMpeg));
 }
 
 struct Test {

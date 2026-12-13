@@ -169,8 +169,12 @@ export async function readFormat(
  * seven basic fields plus each key `properties()` surfaces) and all embedded
  * pictures — and returns the stripped content.
  *
- * Metadata outside that surface can survive: a secondary tag's nonbasic item,
- * or a binary/locator record TagLib cannot represent as a text property.
+ * Metadata outside that surface can survive: a value that lives only in a
+ * secondary tag the format's property write does not reach (an MPEG APEv2
+ * artist, a FLAC embedded-ID3 title, a DSDIFF DIIN title), a secondary tag's
+ * nonbasic item, or a binary/locator record TagLib cannot represent as a text
+ * property. The seven basic fields are always written, which clears them in
+ * the format's documented `File::setProperties` tags.
  *
  * The input is read, never written: a path is only where the bytes come from,
  * so the file on disk is left untouched.
@@ -195,10 +199,10 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     // only user-set text metadata is touched.
     //
     // The seven basic fields are always part of the intent, not only the keys
-    // properties() surfaces: the read projection cannot name a value that lives
-    // only in a secondary tag — its COMMENT is deliberately not merged from
-    // the secondary tags (taglib-o3sl) — so an enumeration alone would leave
-    // such a value behind and the clear would not clear it.
+    // properties() surfaces: a clear is a property write, and a field the
+    // owning tag's map omits (a present-but-empty value, a key only a
+    // secondary tag carries) still has to be handed to the property write so
+    // the documented tags relinquish it.
     const cleared: PropertyMap = {
       title: [],
       artist: [],
