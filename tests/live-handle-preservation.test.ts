@@ -1,0 +1,450 @@
+/**
+ * Saved-byte preservation on the live-handle model, both backends.
+ *
+ * The five scenarios ported from the live-handle spike
+ * (.worktrees/spike-live-handle/tests/live-handle-spike.test.ts), driven
+ * through the public API this time: open, edit with TagLib's own setters,
+ * save, inspect the bytes. Each one guards a case where a save used to
+ * rewrite or drop metadata the caller never touched:
+ *
+ *  1. MPEG: a title edit leaves APEv2's artist and ID3v1's fields intact.
+ *  2. WAV:  a read-back save keeps the RIFF INFO fields.
+ *  3. FLAC: an embedded ID3v2 is not flattened into a Vorbis COMMENT.
+ *  4. MPEG: a 30-byte ID3v1.0 comment is not truncated by a title edit.
+ *  5. MPEG: a no-op save keeps the ID3v1 genre beside a hidden numeric TCON.
+ */
+
+import { describe, expect, it } from "vite-plus/test";
+import { readFile } from "node:fs/promises";
+import { TagLib } from "../src/taglib.ts";
+import { FIXTURE_PATH } from "./shared-fixtures.ts";
+
+const enc = new TextEncoder();
+const decLatin1 = new TextDecoder("latin1");
+const BACKENDS = ["wasi", "emscripten"] as const;
+type Backend = (typeof BACKENDS)[number];
+
+// --- byte helpers -----------------------------------------------------------
+
+function cat(...parts: Uint8Array[]): Uint8Array {
+  const size = parts.reduce((total, part) => total + part.length, 0);
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function synchsafe(value: number): Uint8Array {
+  return new Uint8Array([
+    (value >> 21) & 0x7f,
+    (value >> 14) & 0x7f,
+    (value >> 7) & 0x7f,
+    value & 0x7f,
+  ]);
+}
+
+function frame(id: string, body: Uint8Array): Uint8Array {
+  return cat(enc.encode(id), synchsafe(body.length), new Uint8Array(2), body);
+}
+
+function textFrame(id: string, value: string): Uint8Array {
+  return frame(id, cat(new Uint8Array([3]), enc.encode(value)));
+}
+
+function id3v2Tag(frames: Uint8Array[]): Uint8Array {
+  const body = cat(...frames);
+  return cat(
+    enc.encode("ID3"),
+    new Uint8Array([4, 0, 0]),
+    synchsafe(body.length),
+    body,
+  );
+}
+
+function apeText(key: string, value: string): Uint8Array {
+  const encoded = enc.encode(value);
+  const head = new Uint8Array(8);
+  new DataView(head.buffer).setUint32(0, encoded.length, true);
+  return cat(head, enc.encode(key), new Uint8Array([0]), encoded);
+}
+
+function apev2Tag(items: Uint8Array[]): Uint8Array {
+  const body = cat(...items);
+  const footer = new Uint8Array(32);
+  footer.set(enc.encode("APETAGEX"), 0);
+  const view = new DataView(footer.buffer);
+  view.setUint32(8, 2000, true);
+  view.setUint32(12, body.length + 32, true);
+  view.setUint32(16, items.length, true);
+  return cat(body, footer);
+}
+
+function id3v1Tag(fields: {
+  title?: string;
+  artist?: string;
+  album?: string;
+  comment?: string;
+  comment30?: string;
+  genre?: number;
+  track?: number;
+}): Uint8Array {
+  const tag = new Uint8Array(128);
+  tag.set(enc.encode("TAG"), 0);
+  const put = (offset: number, width: number, value: string | undefined) => {
+    if (value !== undefined)
+      tag.set(enc.encode(value).subarray(0, width), offset);
+  };
+  put(3, 30, fields.title);
+  put(33, 30, fields.artist);
+  put(63, 30, fields.album);
+  put(97, 28, fields.comment);
+  put(97, 30, fields.comment30);
+  if (fields.track !== undefined) tag[126] = fields.track;
+  tag[127] = fields.genre ?? 255;
+  return tag;
+}
+
+function containsBytes(hay: Uint8Array, needle: Uint8Array): boolean {
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (hay[i + j] !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+function id3v1AtEnd(bytes: Uint8Array): Uint8Array | undefined {
+  if (bytes.length < 128) return undefined;
+  const tag = bytes.subarray(bytes.length - 128);
+  return decLatin1.decode(tag.subarray(0, 3)) === "TAG" ? tag : undefined;
+}
+
+function id3v1Field(
+  block: Uint8Array | undefined,
+  offset: number,
+  width: number,
+): string {
+  if (block === undefined) return "";
+  const raw = block.subarray(offset, offset + width);
+  const nul = raw.indexOf(0);
+  return decLatin1.decode(nul === -1 ? raw : raw.subarray(0, nul));
+}
+
+// --- fixtures ---------------------------------------------------------------
+
+interface Mp3Seed {
+  readonly id3v2?: Uint8Array[];
+  readonly ape?: Uint8Array[];
+  readonly id3v1?: Parameters<typeof id3v1Tag>[0];
+}
+
+/** The MP3 fixture's audio alone, reseeded with the given tags. */
+async function mp3With(seed: Mp3Seed): Promise<Uint8Array> {
+  const plain = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+  const tagSize =
+    (plain[6] << 21) | (plain[7] << 14) | (plain[8] << 7) | plain[9];
+  let audio = plain.subarray(10 + tagSize);
+  if (
+    decLatin1.decode(audio.subarray(audio.length - 128, audio.length - 125)) ===
+    "TAG"
+  ) {
+    audio = audio.subarray(0, audio.length - 128);
+  }
+  return cat(
+    seed.id3v2 === undefined ? new Uint8Array(0) : id3v2Tag(seed.id3v2),
+    audio,
+    seed.ape === undefined ? new Uint8Array(0) : apev2Tag(seed.ape),
+    seed.id3v1 === undefined ? new Uint8Array(0) : id3v1Tag(seed.id3v1),
+  );
+}
+
+async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
+  const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+  return cat(id3v2Tag(frames), flac);
+}
+
+interface RiffChunk {
+  readonly id: string;
+  readonly payload: Uint8Array;
+}
+
+function riffChunks(bytes: Uint8Array): RiffChunk[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const chunks: RiffChunk[] = [];
+  let at = 12;
+  while (at + 8 <= bytes.length) {
+    const id = decLatin1.decode(bytes.subarray(at, at + 4));
+    const size = view.getUint32(at + 4, true);
+    chunks.push({ id, payload: bytes.slice(at + 8, at + 8 + size) });
+    at += 8 + size + (size % 2);
+  }
+  return chunks;
+}
+
+function buildRiff(chunks: RiffChunk[]): Uint8Array {
+  const parts: Uint8Array[] = [];
+  for (const chunk of chunks) {
+    const size = new Uint8Array(4);
+    new DataView(size.buffer).setUint32(0, chunk.payload.length, true);
+    parts.push(enc.encode(chunk.id), size, chunk.payload);
+    if (chunk.payload.length % 2) parts.push(new Uint8Array(1));
+  }
+  const body = cat(...parts);
+  const header = new Uint8Array(4);
+  new DataView(header.buffer).setUint32(0, body.length, true);
+  return cat(enc.encode("RIFF"), header, enc.encode("WAVE"), body);
+}
+
+function infoFields(bytes: Uint8Array): Record<string, string> {
+  const list = riffChunks(bytes).find(
+    (chunk) =>
+      chunk.id === "LIST" &&
+      decLatin1.decode(chunk.payload.subarray(0, 4)) === "INFO",
+  );
+  if (!list) throw new Error("fixture has no RIFF INFO chunk");
+  const view = new DataView(
+    list.payload.buffer,
+    list.payload.byteOffset,
+    list.payload.byteLength,
+  );
+  const fields: Record<string, string> = {};
+  let at = 4;
+  while (at + 8 <= list.payload.length) {
+    const id = decLatin1.decode(list.payload.subarray(at, at + 4));
+    const size = view.getUint32(at + 4, true);
+    const raw = list.payload.subarray(at + 8, at + 8 + size);
+    const nul = raw.indexOf(0);
+    fields[id] = decLatin1.decode(nul === -1 ? raw : raw.subarray(0, nul));
+    at += 8 + size + (size % 2);
+  }
+  return fields;
+}
+
+/** Replace one RIFF INFO field and rebuild the chunk sizes. */
+function patchInfoField(
+  bytes: Uint8Array,
+  id: string,
+  value: string,
+): Uint8Array {
+  const chunks = riffChunks(bytes);
+  const index = chunks.findIndex(
+    (chunk) =>
+      chunk.id === "LIST" &&
+      decLatin1.decode(chunk.payload.subarray(0, 4)) === "INFO",
+  );
+  if (index === -1) throw new Error("fixture has no RIFF INFO chunk");
+  const list = chunks[index];
+  const view = new DataView(
+    list.payload.buffer,
+    list.payload.byteOffset,
+    list.payload.byteLength,
+  );
+  const parts: Uint8Array[] = [enc.encode("INFO")];
+  let at = 4;
+  while (at + 8 <= list.payload.length) {
+    const fieldId = decLatin1.decode(list.payload.subarray(at, at + 4));
+    const size = view.getUint32(at + 4, true);
+    const raw = list.payload.subarray(at + 8, at + 8 + size);
+    const nul = raw.indexOf(0);
+    const text =
+      fieldId === id
+        ? value
+        : decLatin1.decode(nul === -1 ? raw : raw.subarray(0, nul));
+    const encoded = enc.encode(`${text}\0`);
+    const length = new Uint8Array(4);
+    new DataView(length.buffer).setUint32(0, encoded.length, true);
+    parts.push(enc.encode(fieldId), length, encoded);
+    if (encoded.length % 2) parts.push(new Uint8Array(1));
+    at += 8 + size + (size % 2);
+  }
+  chunks[index] = { id: "LIST", payload: cat(...parts) };
+  return buildRiff(chunks);
+}
+
+// --- cases ------------------------------------------------------------------
+
+const taglibs = {} as Record<Backend, TagLib>;
+
+for (const backend of BACKENDS) {
+  describe(`saved-byte preservation [${backend}]`, () => {
+    it("MPEG: a title edit leaves APEv2's artist and ID3v1's fields intact", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+        ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
+        id3v1: {
+          title: "V1Title",
+          artist: "V1Artist",
+          album: "V1Album",
+          comment: "V1Comment",
+          genre: 17,
+        },
+      });
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        expect(file.tag().title).toStrictEqual("V2Title");
+        file.tag().setTitle("NewTitle");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      expect(
+        containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+        "APEv2 ARTIST is untouched",
+      ).toBe(true);
+
+      const v1 = id3v1AtEnd(saved);
+      expect(id3v1Field(v1, 33, 30), "ID3v1 artist").toStrictEqual("V1Artist");
+      expect(id3v1Field(v1, 63, 30), "ID3v1 album").toStrictEqual("V1Album");
+      expect(id3v1Field(v1, 97, 28), "ID3v1 comment").toStrictEqual(
+        "V1Comment",
+      );
+      expect(v1?.[127], "ID3v1 genre").toStrictEqual(17);
+    });
+
+    it("WAV: a read-back save keeps the RIFF INFO title", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = patchInfoField(
+        new Uint8Array(await readFile(FIXTURE_PATH.wav)),
+        "IART",
+        "InfoArtist",
+      );
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      let title: string | undefined;
+      try {
+        title = file.tag().title;
+        expect(title?.length ?? 0).toBeGreaterThan(0);
+        file.tag().setTitle(title ?? "");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const info = infoFields(saved);
+      expect(info.IART, "INFO IART is untouched").toStrictEqual("InfoArtist");
+      expect(info.INAM, "INFO INAM is the read title").toStrictEqual(title);
+    });
+
+    it("FLAC: an embedded ID3v2 is not flattened into a Vorbis COMMENT", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = await flacWithPrependedId3([
+        textFrame("TPE1", "Id3 Artist"),
+        frame(
+          "COMM",
+          cat(
+            new Uint8Array([3]),
+            enc.encode("eng"),
+            enc.encode("iTunNORM\0"),
+            enc.encode("00000NORM"),
+          ),
+        ),
+      ]);
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle("NewTitle");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(containsBytes(saved, enc.encode("iTunNORM"))).toBe(true);
+      expect(
+        containsBytes(saved, enc.encode("00000NORM")),
+        "the described COMM payload survives",
+      ).toBe(true);
+      expect(
+        containsBytes(saved, enc.encode("COMMENT=00000NORM")),
+        "the frame was not flattened into a plain COMMENT",
+      ).toBe(false);
+      expect(
+        containsBytes(saved, enc.encode("TITLE=NewTitle")),
+        "the Xiph TITLE received the edit",
+      ).toBe(true);
+    });
+
+    it("MPEG: a 30-byte ID3v1.0 comment is not truncated by a title edit", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle")],
+        id3v1: { title: "NewTitle", comment30 },
+      });
+      const before = id3v1AtEnd(seed);
+      expect(before?.[125], "seed is v1.0 (no NUL in the comment)").not.toBe(0);
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle("NewTitle");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        id3v1AtEnd(saved),
+        "the whole trailing ID3v1 block is byte-identical",
+      ).toStrictEqual(before);
+    });
+
+    it("MPEG: a no-op save keeps the ID3v1 genre beside a hidden numeric TCON", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = await mp3With({
+        id3v2: [
+          textFrame("TIT2", "Song"),
+          frame("TCON", cat(new Uint8Array([3]), enc.encode("200"))),
+        ],
+        id3v1: { title: "Song", comment: "V1C", genre: 17 },
+      });
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(saved[saved.length - 1], "ID3v1 genre").toStrictEqual(17);
+      expect(
+        containsBytes(saved, cat(new Uint8Array([3]), enc.encode("200"))),
+        "the numeric TCON frame survives",
+      ).toBe(true);
+    });
+
+    // The v1.0 comment restore must stand down when the caller changes the
+    // comment (v1.1's 28+NUL+track layout is the correct output then). Pinned
+    // separately from the title-edit case: a restore that always fires would
+    // silently undo the caller's comment write.
+    it("MPEG: a comment edit replaces the v1.0 comment instead of being restored", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle")],
+        id3v1: {
+          title: "NewTitle",
+          comment30: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+          genre: 17,
+        },
+      });
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setComment("brand new comment");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(id3v1Field(id3v1AtEnd(saved), 97, 30)).toStrictEqual(
+        "brand new comment",
+      );
+    });
+  });
+}

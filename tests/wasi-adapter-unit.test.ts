@@ -324,6 +324,11 @@ describe("WasiFileHandle", () => {
     fh.addPicture(pic);
     expect(fh.getPictures()).toStrictEqual([pic]);
 
+    // A save must keep the channel: the write reached the live file, and the
+    // projection after the save still reports it.
+    expect(fh.save()).toStrictEqual(true);
+    expect(fh.getPictures()).toStrictEqual([pic]);
+
     fh.removePictures();
     expect(fh.getPictures()).toStrictEqual([]);
   });
@@ -342,6 +347,10 @@ describe("WasiFileHandle", () => {
     expect(ratings[0].rating).toStrictEqual(0.8);
     expect(ratings[0].email).toStrictEqual("test@test.com");
     expect(ratings[0].counter).toStrictEqual(0);
+
+    // A save must keep the channel, as on the Emscripten handle.
+    expect(fh.save()).toStrictEqual(true);
+    expect(fh.getRatings()).toStrictEqual(ratings);
   });
 
   it("should throw after destroy", () => {
@@ -829,11 +838,6 @@ function applyWriteMap(
       next._mp4Items = items;
     } else if (key === "LYRICS") {
       next.lyrics = value;
-    } else if (Array.isArray(value)) {
-      const strings = value.filter(
-        (entry): entry is string => typeof entry === "string",
-      );
-      next = stageProperties(next, { [key]: strings });
     } else if (
       key === "pictures" ||
       key === "ratings" ||
@@ -846,10 +850,18 @@ function applyWriteMap(
       key === "_mp4ChapterStyle" ||
       key === "_stripId3"
     ) {
+      // Structured channels BEFORE the array branch: pictures, ratings and
+      // chapters are arrays, and the property stage would reduce them to their
+      // (empty) string elements — silently dropping the write.
       next[key] = value;
       if (key === "_stripId3") {
         next.id3Tags = { v1: false, v2: false };
       }
+    } else if (Array.isArray(value)) {
+      const strings = value.filter(
+        (entry): entry is string => typeof entry === "string",
+      );
+      next = stageProperties(next, { [key]: strings });
     }
   }
   for (const key of Object.keys(snapshot)) {

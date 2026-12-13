@@ -68,6 +68,8 @@
 #include "../src/capi/taglib_mp4_freeform.h"
 #include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_id3_duplicate.h"
+#include "../src/capi/taglib_id3v1_comment.h"
+#include "../src/capi/taglib_id3v2_encoding.h"
 #include "../src/capi/taglib_read_fallbacks.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
@@ -92,10 +94,13 @@ class AudioPropertiesWrapper;
 class TagWrapper {
 private:
     TagLib::Tag* tag;
+    // The owning file: the ID3v2 text frames a typed setter writes live on it,
+    // and they must render UTF-8 whichever route carried the value.
+    TagLib::File* file;
     
 public:
-    TagWrapper() : tag(nullptr) {}
-    TagWrapper(TagLib::Tag* t) : tag(t) {}
+    TagWrapper() : tag(nullptr), file(nullptr) {}
+    TagWrapper(TagLib::Tag* t, TagLib::File* f) : tag(t), file(f) {}
     
     std::string title() const {
         return tag ? tag->title().toCString(true) : "";
@@ -139,15 +144,21 @@ public:
     }
     
     void setTitle(const std::string& value) {
-        if (tag) tag->setTitle(TagLib::String(value, TagLib::String::UTF8));
+        if (!tag) return;
+        tag->setTitle(TagLib::String(value, TagLib::String::UTF8));
+        taglib_wasm::force_text_frame_utf8(file, "TIT2");
     }
     
     void setArtist(const std::string& value) {
-        if (tag) tag->setArtist(TagLib::String(value, TagLib::String::UTF8));
+        if (!tag) return;
+        tag->setArtist(TagLib::String(value, TagLib::String::UTF8));
+        taglib_wasm::force_text_frame_utf8(file, "TPE1");
     }
     
     void setAlbum(const std::string& value) {
-        if (tag) tag->setAlbum(TagLib::String(value, TagLib::String::UTF8));
+        if (!tag) return;
+        tag->setAlbum(TagLib::String(value, TagLib::String::UTF8));
+        taglib_wasm::force_text_frame_utf8(file, "TALB");
     }
     
     void setComment(const std::string& value) {
@@ -155,15 +166,21 @@ public:
     }
     
     void setGenre(const std::string& value) {
-        if (tag) tag->setGenre(TagLib::String(value, TagLib::String::UTF8));
+        if (!tag) return;
+        tag->setGenre(TagLib::String(value, TagLib::String::UTF8));
+        taglib_wasm::force_text_frame_utf8(file, "TCON");
     }
     
     void setYear(unsigned int value) {
-        if (tag) tag->setYear(value);
+        if (!tag) return;
+        tag->setYear(value);
+        taglib_wasm::force_text_frame_utf8(file, "TDRC");
     }
     
     void setTrack(unsigned int value) {
-        if (tag) tag->setTrack(value);
+        if (!tag) return;
+        tag->setTrack(value);
+        taglib_wasm::force_text_frame_utf8(file, "TRCK");
     }
 };
 
@@ -694,6 +711,19 @@ private:
     // remains under that ID, so unrelated raw writes (PRIV, RGAD, ...) and
     // fully-removed raw writes don't disable normal ID3v1/ID3v2 sync.
     std::set<std::string> rawMappedFrameIds;
+    // The ID3v2 comment/track as last observed by a save. A change since then
+    // legitimately re-renders ID3v1's 30-byte v1.0 comment as v1.1, so the
+    // restore stands down (taglib_id3v1_comment.h).
+    std::string id3v2Comment_;
+    unsigned int id3v2Track_ = 0;
+
+    void resetId3Tracking() {
+        const taglib_wasm::Id3CommentTrack pair =
+            taglib_wasm::read_id3v2_comment_track(
+                fileRef && fileRef->file() ? fileRef->file() : nullptr);
+        id3v2Comment_ = pair.comment;
+        id3v2Track_ = pair.track;
+    }
 
 public:
     FileHandle() = default;
@@ -728,6 +758,7 @@ public:
                 // model, so resolving it at load fixes tag().genre,
                 // properties(), getMP4Item("©gen") and save() at once.
                 taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+                resetId3Tracking();
                 return true;
             }
             
@@ -774,6 +805,7 @@ public:
                 // letting `detected` keep ownership too would free it twice.
                 fileRef = std::make_unique<TagLib::FileRef>(detected.release());
                 taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+                resetId3Tracking();
                 return !fileRef->isNull();
             }
 
@@ -832,6 +864,7 @@ public:
         fileRef = std::move(rebuilt);
         stream = std::move(fresh);
         taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+        resetId3Tracking();
     }
 
     bool save() { return save_with_id3_options(4, 0, false); }
@@ -842,6 +875,21 @@ public:
 
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
         if (!fileRef) return false;
+        // ID3v1's 30-byte v1.0 comment is re-rendered as v1.1 by any save that
+        // touches the tag, so capture it first and patch it back afterwards.
+        // Only when the comment and track are unchanged since the last save:
+        // changing either legitimately produces the v1.1 layout.
+        std::optional<std::array<char, taglib_wasm::kId3v1CommentSize>> comment30;
+        if (stream != nullptr &&
+            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) != nullptr) {
+            const taglib_wasm::Id3CommentTrack pair =
+                taglib_wasm::read_id3v2_comment_track(fileRef->file());
+            if (pair.comment == id3v2Comment_ && pair.track == id3v2Track_) {
+                comment30 = taglib_wasm::capture_id3v1_comment(
+                    std::span<const char>(stream->bufData(),
+                                          stream->bufSize()));
+            }
+        }
         bool saved = false;
         {
             // ASF multi-value attributes are rotated by TagLib's render+parse
@@ -915,13 +963,23 @@ public:
                             : fileRef->save();
             }
         }
+        if (saved && comment30.has_value() && stream != nullptr &&
+            stream->bufSize() >= taglib_wasm::kId3v1BlockSize) {
+            const size_t offset = stream->bufSize() -
+                                  taglib_wasm::kId3v1BlockSize +
+                                  taglib_wasm::kId3v1CommentOffset;
+            stream->insert(TagLib::ByteVector(comment30->data(),
+                                              taglib_wasm::kId3v1CommentSize),
+                           static_cast<TagLib::offset_t>(offset),
+                           taglib_wasm::kId3v1CommentSize);
+        }
         if (saved) reloadAfterSave();
         return saved;
     }
     
     TagWrapper getTag() {
         TagLib::Tag* t = fileRef ? fileRef->tag() : nullptr;
-        return TagWrapper(t);
+        return TagWrapper(t, fileRef ? fileRef->file() : nullptr);
     }
     
     AudioPropertiesWrapper getAudioProperties() {

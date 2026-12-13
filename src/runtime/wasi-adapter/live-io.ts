@@ -226,18 +226,6 @@ export function saveLiveFile(
     options?.id3v2Version === undefined ? 0 : 1,
     options?.id3v1 === undefined ? 0 : 1,
   );
-  {
-    const ptr = wasi.tl_get_last_error();
-    if (ptr) {
-      const v = new Uint8Array(wasi.memory.buffer);
-      let e = ptr;
-      while (v[e]) e++;
-      console.log(
-        "live save err:",
-        new TextDecoder().decode(v.subarray(ptr, e)),
-      );
-    }
-  }
   if (result === 0) return true;
   if (pathMode) {
     throwForErrorCode(

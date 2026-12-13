@@ -14,6 +14,7 @@
 #include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
+#include "taglib_id3v2_encoding.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_live_bridge.h"
 #include "taglib_mp4_advisory.h"
@@ -92,22 +93,6 @@ std::vector<char> readPathBytes(const char* path) {
 
 bool isMp4Bytes(std::span<const char> bytes) {
     return bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
-}
-
-/** The current ID3v2 comment/track, for the v1.0 comment restore decision. */
-struct Id3Pair {
-    std::string comment;
-    unsigned int track = 0;
-};
-
-Id3Pair readId3Pair(TagLib::File* file) {
-    Id3Pair out;
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    TagLib::ID3v2::Tag* v2 = mpeg ? mpeg->ID3v2Tag() : nullptr;
-    if (v2 == nullptr) return out;
-    out.comment = toUtf8(v2->comment());
-    out.track = v2->track();
-    return out;
 }
 
 TagLib::StringList toValues(const std::string& value) {
@@ -250,7 +235,9 @@ TagLib::PropertyMap LiveFile::readProperties() const {
 }
 
 void LiveFile::resetId3Tracking() {
-    const Id3Pair pair = readId3Pair(ref_ != nullptr ? ref_->file() : nullptr);
+    const taglib_wasm::Id3CommentTrack pair =
+        taglib_wasm::read_id3v2_comment_track(
+            ref_ != nullptr ? ref_->file() : nullptr);
     id3v2Comment_ = pair.comment;
     id3v2Track_ = pair.track;
 }
@@ -261,7 +248,9 @@ void LiveFile::resetId3Tracking() {
  * down. A title/artist/album/genre edit leaves both values alone.
  */
 void LiveFile::noteTagMutation() {
-    const Id3Pair pair = readId3Pair(ref_ != nullptr ? ref_->file() : nullptr);
+    const taglib_wasm::Id3CommentTrack pair =
+        taglib_wasm::read_id3v2_comment_track(
+            ref_ != nullptr ? ref_->file() : nullptr);
     if (pair.comment != id3v2Comment_ || pair.track != id3v2Track_)
         id3v1CommentEditable_ = false;
     id3v2Comment_ = pair.comment;
@@ -313,28 +302,36 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
 
     for (const auto& entry : kScalars) {
         if (std::strcmp(field, entry.name) != 0) continue;
+        const char* frame = nullptr;
         switch (entry.kind) {
         case ScalarKind::Title:
             tag->setTitle(stringValue);
+            frame = "TIT2";
             break;
         case ScalarKind::Artist:
             tag->setArtist(stringValue);
+            frame = "TPE1";
             break;
         case ScalarKind::Album:
             tag->setAlbum(stringValue);
+            frame = "TALB";
             break;
         case ScalarKind::Comment:
             return setProperty("COMMENT", text);
         case ScalarKind::Genre:
             tag->setGenre(stringValue);
+            frame = "TCON";
             break;
         case ScalarKind::Year:
             tag->setYear(number);
+            frame = "TDRC";
             break;
         case ScalarKind::Track:
             tag->setTrack(number);
+            frame = "TRCK";
             break;
         }
+        taglib_wasm::force_text_frame_utf8(ref_->file(), frame);
         noteTagMutation();
         return true;
     }
@@ -359,10 +356,20 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
         TagLib::Tag* tag = ref_->tag();
         if (tag == nullptr) return false;
         const TagLib::String write(text, TagLib::String::UTF8);
-        if (name == "TITLE") tag->setTitle(write);
-        else if (name == "ARTIST") tag->setArtist(write);
-        else if (name == "ALBUM") tag->setAlbum(write);
-        else tag->setGenre(write);
+        const char* frame = "TCON";
+        if (name == "TITLE") {
+            tag->setTitle(write);
+            frame = "TIT2";
+        } else if (name == "ARTIST") {
+            tag->setArtist(write);
+            frame = "TPE1";
+        } else if (name == "ALBUM") {
+            tag->setAlbum(write);
+            frame = "TALB";
+        } else {
+            tag->setGenre(write);
+        }
+        taglib_wasm::force_text_frame_utf8(file, frame);
     } else {
         // DATE/TRACKNUMBER keep their raw string ("1975-10-31", "3/12") and
         // COMMENT keeps the described-COMM guard; the full merged map gives
@@ -514,6 +521,15 @@ bool LiveFile::save(const SaveOptions& options) {
     }
     asfGuard.reset();
     if (!saved) return false;
+
+    // TagLib's writes are stdio-buffered: the bytes reach the disk when the
+    // file object closes. Close it before anything reads the path back, or
+    // the ID3v1 comment patch and the reparse below both see the PRE-save
+    // bytes. That stale reparse is what let a later save append a second
+    // ID3v1 block and skip an ID3v1 strip (the on-disk location was unknown
+    // to the new object). Emscripten's buffer handle has the same lifetime
+    // rule even though a VectorStream needs no flush.
+    ref_.reset();
 
     if (comment30.has_value()) {
         if (fromPath_) {

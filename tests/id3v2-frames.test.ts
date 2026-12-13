@@ -761,23 +761,39 @@ it("[emscripten] staged raw frames survive a partial-load save-as reconstruct (C
   }
 });
 
-// Backend-divergence pin for spec Semantics caveat 3: raw reads of a
-// modeled ID after a pending typed edit differ by backend (ADR-001 class).
-// Decode a TIT2 body's text portion (skip the 1-byte text-encoding marker).
-// The fixture's persisted title and the pending edit below are both plain
-// ASCII, so a Latin1/UTF-8 decode is unambiguous either way.
+// Spec Semantics caveat 3: raw reads of a modeled ID must report the live
+// tag, not the bytes last saved. Both backends now hold the parsed TagLib
+// file, so a pending typed edit is visible on both and they must agree.
+// Decode a TIT2 body's text portion per its encoding byte: the fixture is
+// ID3v2.3 (no UTF-8 encoding), so a typed write renders UTF-16 there, while
+// a v2.4 tag renders UTF-8. The assertion is about the text, not the
+// encoding — the encoding contract is pinned by the TCON test.
 function decodeTit2Text(body: Uint8Array): string {
-  return new TextDecoder().decode(body.subarray(1));
+  const text = body.subarray(1);
+  switch (body[0]) {
+    case 0:
+      return new TextDecoder("latin1").decode(text);
+    case 1:
+      if (text[0] === 0xff && text[1] === 0xfe)
+        return new TextDecoder("utf-16le").decode(text.subarray(2));
+      if (text[0] === 0xfe && text[1] === 0xff)
+        return new TextDecoder("utf-16be").decode(text.subarray(2));
+      return new TextDecoder("utf-16le").decode(text);
+    case 2:
+      return new TextDecoder("utf-16be").decode(text);
+    default:
+      return new TextDecoder("utf-8").decode(text);
+  }
 }
 
-it("read-freshness for modeled IDs is pinned per backend (spec caveat 3)", async () => {
+it("read-freshness for modeled IDs reports the live tag on both backends (spec caveat 3)", async () => {
   const results: Record<string, string> = {};
   for (const backend of BACKENDS) {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const file = await taglib.open(new Uint8Array(await readFile(MP3_FIXTURE)));
     try {
       file.tag().setTitle("Pending Edit");
-      // No save. Embind mutates live C++ state; WASI stages into tagData.
+      // No save: the typed write lands in the live tag on both backends.
       const frames = file.getId3v2Frames("TIT2");
       expect(frames.length).toStrictEqual(1);
       results[backend] = decodeTit2Text(frames[0].data);
@@ -785,11 +801,9 @@ it("read-freshness for modeled IDs is pinned per backend (spec caveat 3)", async
       file.dispose();
     }
   }
-  // Embind: live tag already carries the pending mutation.
+  // Both backends answer from the live tag: the pending mutation is visible.
   expect(results["emscripten"]).toStrictEqual("Pending Edit");
-  // WASI: lazy read sees the fixture's persisted title, not the staged
-  // (unsaved) typed edit — this is the actual read/write divergence spec
-  // caveat 3 describes; a frame-count comparison alone can't distinguish it
-  // from "both backends return 1 frame for unrelated reasons."
-  expect(results["wasi"]).toStrictEqual("Kiss");
+  expect(results["wasi"]).toStrictEqual("Pending Edit");
+  // ...and the raw read cannot silently diverge between the backends.
+  expect(results["wasi"]).toStrictEqual(results["emscripten"]);
 });

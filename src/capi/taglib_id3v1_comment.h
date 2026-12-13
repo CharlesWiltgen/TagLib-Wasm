@@ -19,7 +19,12 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
+
+#include <id3v2tag.h>
+#include <mpegfile.h>
+#include <tfile.h>
 
 namespace taglib_wasm {
 
@@ -27,6 +32,32 @@ namespace taglib_wasm {
 inline constexpr size_t kId3v1CommentOffset = 97;
 inline constexpr size_t kId3v1CommentSize = 30;
 inline constexpr size_t kId3v1BlockSize = 128;
+
+/** The ID3v2 comment/track as last observed, for the v1.0 restore decision. */
+struct Id3CommentTrack {
+    std::string comment;
+    unsigned int track = 0;
+
+    bool operator==(const Id3CommentTrack& other) const {
+        return comment == other.comment && track == other.track;
+    }
+};
+
+/**
+ * The live ID3v2 comment/track pair. A comment or track change legitimately
+ * re-renders ID3v1's 30-byte comment as the v1.1 28+NUL+track layout, so the
+ * restore must stand down when either value moved since it was recorded. A
+ * title/artist/album/genre edit leaves both alone.
+ */
+inline Id3CommentTrack read_id3v2_comment_track(TagLib::File* file) {
+    Id3CommentTrack out;
+    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+    TagLib::ID3v2::Tag* v2 = mpeg ? mpeg->ID3v2Tag() : nullptr;
+    if (v2 == nullptr) return out;
+    out.comment = v2->comment().to8Bit(true);
+    out.track = v2->track();
+    return out;
+}
 
 /**
  * Return the 30-byte region when the trailing block is a TAG whose comment has
