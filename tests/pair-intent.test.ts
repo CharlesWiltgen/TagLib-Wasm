@@ -15,7 +15,6 @@ import {
   pairIntentFromWire,
   pairIntentWire,
   pairUpdateFromEntries,
-  pairValidationKind,
   stagePairOperation,
   validatePairIntent,
   type PairIntentState,
@@ -275,23 +274,24 @@ describe("intrinsic rejection", () => {
     ).not.toThrow();
   });
 
-  it("classifies formats without a second format classifier", () => {
-    expect(pairValidationKind("MP4")).toStrictEqual("mp4");
-    expect(pairValidationKind("M4A")).toStrictEqual("mp4");
-    for (const format of ["MP3", "AAC", "TTA", "DSF", "DSDIFF"]) {
-      expect(pairValidationKind(format), format).toStrictEqual("folding");
+  it("evaluates multiplicity across the whole candidate before grammar", () => {
+    // A malformed single track value must not mask the AMBIGUOUS_VALUE the
+    // same MP4 operation also carries on the disc family.
+    let code: string | undefined;
+    try {
+      staged(
+        [
+          {
+            track: { number: ["bad"] },
+            disc: { total: ["12", "15"] },
+          },
+        ],
+        "mp4",
+      );
+    } catch (error) {
+      code = codeOf(error);
     }
-    for (const format of [
-      "FLAC",
-      "OGG",
-      "WAV",
-      "AIFF",
-      "APE",
-      "ASF",
-      "MATROSKA",
-    ]) {
-      expect(pairValidationKind(format), format).toStrictEqual("separate");
-    }
+    expect(code).toStrictEqual("AMBIGUOUS_VALUE");
   });
 
   it("does not mutate the input state on rejection", () => {

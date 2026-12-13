@@ -15,8 +15,10 @@
 
 #include "taglib_asf_properties.h"
 #include "taglib_delta_dispatch.h"
+#include "taglib_id3_duplicate.h"
 #include "taglib_matroska_delta.h"
 
+#include <aifffile.h>
 #include <apeitem.h>
 #include <apetag.h>
 #include <asfattribute.h>
@@ -24,6 +26,7 @@
 #include <asftag.h>
 #include <commentsframe.h>
 #include <dsdifffile.h>
+#include <dsffile.h>
 #include <flacfile.h>
 #include <id3v1tag.h>
 #include <id3v2tag.h>
@@ -150,6 +153,126 @@ TagLib::ByteVector matroskaAudio()
 TagLib::ByteVector placeholderAudio()
 {
   return TagLib::ByteVector("TAGLIB-WRITE-DELTA", 18);
+}
+
+TagLib::ByteVector wavAudio()
+{
+  TagLib::ByteVector data("RIFF");
+  data.append(TagLib::ByteVector::fromUInt(36, false));
+  data.append(TagLib::ByteVector("WAVE"));
+  data.append(TagLib::ByteVector("fmt "));
+  data.append(TagLib::ByteVector::fromUInt(16, false));
+  data.append(TagLib::ByteVector::fromShort(1, false));
+  data.append(TagLib::ByteVector::fromShort(1, false));
+  data.append(TagLib::ByteVector::fromUInt(8000, false));
+  data.append(TagLib::ByteVector::fromUInt(8000, false));
+  data.append(TagLib::ByteVector::fromShort(1, false));
+  data.append(TagLib::ByteVector::fromShort(8, false));
+  data.append(TagLib::ByteVector("data"));
+  data.append(TagLib::ByteVector::fromUInt(0, false));
+  return data;
+}
+
+TagLib::ByteVector aiffAudio()
+{
+  TagLib::ByteVector data("FORM");
+  data.append(TagLib::ByteVector::fromUInt(46, true));
+  data.append(TagLib::ByteVector("AIFF"));
+  data.append(TagLib::ByteVector("COMM"));
+  data.append(TagLib::ByteVector::fromUInt(18, true));
+  data.append(TagLib::ByteVector::fromShort(1, true));   // channels
+  data.append(TagLib::ByteVector::fromUInt(0, true));    // frames
+  data.append(TagLib::ByteVector::fromShort(16, true));  // bits
+  data.append(TagLib::ByteVector(10, '\0'));             // 80-bit rate
+  data.append(TagLib::ByteVector("SSND"));
+  data.append(TagLib::ByteVector::fromUInt(8, true));
+  data.append(TagLib::ByteVector(8, '\0'));
+  return data;
+}
+
+TagLib::ByteVector dsfAudio()
+{
+  TagLib::ByteVector data("DSD ");
+  data.append(TagLib::ByteVector::fromLongLong(28, false));
+  const unsigned long long fileSize = 28 + 8 + 52;
+  data.append(TagLib::ByteVector::fromLongLong(fileSize, false));
+  data.append(TagLib::ByteVector::fromLongLong(0, false));  // no ID3v2 yet
+  data.append(TagLib::ByteVector("fmt "));
+  data.append(TagLib::ByteVector::fromLongLong(52, false));
+  data.append(TagLib::ByteVector(52, '\0'));
+  return data;
+}
+
+/** Author a multi-value Unicode ASF attribute in caller order. */
+void setAsfMultiValue(TagLib::ASF::Tag *tag, const char *name,
+                      std::initializer_list<const char *> values)
+{
+  TagLib::ASF::AttributeList list;
+  for(const char *value : values)
+    list.append(TagLib::ASF::Attribute(TagLib::String(value)));
+  tag->setAttribute(name, list);
+}
+
+TagLib::ByteVector asfWithEcdoFirst(const char *name,
+                                    std::initializer_list<const char *> values)
+{
+  // A hand-built ASF header with the Extended Content Description Object
+  // BEFORE the Header Extension Object, so a fresh parse reads ECDO first and
+  // render+parse must be identity (no rotation).
+  const TagLib::ByteVector headerGuid(
+    "\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C", 16);
+  const TagLib::ByteVector filePropertiesGuid(
+    "\xA1\xDC\xAB\x8C\x47\xA9\xCF\x11\x8E\xE4\x00\xC0\x0C\x20\x53\x65", 16);
+  const TagLib::ByteVector streamPropertiesGuid(
+    "\x91\x07\xDC\xB7\xB7\xA9\xCF\x11\x8E\xE6\x00\xC0\x0C\x20\x53\x65", 16);
+  const TagLib::ByteVector ecdoGuid(
+    "\x40\xA4\xD0\xD2\x07\xE3\xD2\x11\x97\xF0\x00\xA0\xC9\x5E\xA8\x50", 16);
+
+  TagLib::ByteVector payload =
+    TagLib::ByteVector::fromShort(static_cast<short>(values.size()), false);
+  for(const char *value : values) {
+    const TagLib::ByteVector nameBytes = TagLib::String(name).data(
+      TagLib::String::UTF16LE);
+    const TagLib::ByteVector valueBytes = TagLib::String(value).data(
+      TagLib::String::UTF16LE);
+    payload.append(TagLib::ByteVector::fromShort(
+      static_cast<short>(nameBytes.size()), false));
+    payload.append(nameBytes);
+    payload.append(TagLib::ByteVector::fromShort(0, false));  // UnicodeType
+    payload.append(TagLib::ByteVector::fromShort(
+      static_cast<short>(valueBytes.size()), false));
+    payload.append(valueBytes);
+  }
+
+  TagLib::ByteVector objects;
+  objects.append(filePropertiesGuid);
+  objects.append(TagLib::ByteVector::fromLongLong(88, false));
+  objects.append(TagLib::ByteVector(64, '\0'));
+  objects.append(streamPropertiesGuid);
+  objects.append(TagLib::ByteVector::fromLongLong(94, false));
+  objects.append(TagLib::ByteVector(70, '\0'));
+  objects.append(ecdoGuid);
+  objects.append(TagLib::ByteVector::fromLongLong(payload.size() + 24, false));
+  objects.append(payload);
+
+  TagLib::ByteVector data(headerGuid);
+  data.append(TagLib::ByteVector::fromLongLong(30 + objects.size(), false));
+  data.append(TagLib::ByteVector::fromUInt(3, false));
+  data.append(TagLib::ByteVector("\x01\x02", 2));
+  data.append(objects);
+  return data;
+}
+
+TagLib::ByteVector makeFlacWithBothTags(
+  const std::function<void(TagLib::FLAC::File *)> &build)
+{
+  TagLib::ByteVectorStream stream(flacAudio());
+  {
+    TagLib::FLAC::File file(&stream, false);
+    build(&file);
+    file.save();
+  }
+  return *stream.data();
 }
 
 TagLib::ByteVector makeMpegAllTags(
@@ -748,6 +871,675 @@ void testMatroskaBasicDeltaKeepsSimpleTagQualifiers()
   check(sawQualifiedArtist, "the artist simple tag is still present");
 }
 
+// ---------------------------------------------------------------------------
+// Write-intent implementation review closure (2026-12-12).
+// ---------------------------------------------------------------------------
+
+// Critical B3.3/C/D8: a concrete pair mutation over a binary APE canonical
+// item must reject the WHOLE save in preflight; it may never apply the title
+// and silently skip the pair write.
+void testPairApeCollisionRejectsWholeSave()
+{
+  const TagLib::ByteVector payload("\xDE\xAD\xBE\xEF", 4);
+  const TagLib::ByteVector fixture =
+    makeMpegAllTags([&](TagLib::MPEG::File *file) {
+      file->ID3v2Tag(true)->addFrame(textFrame("TRCK", {"3/12"}));
+      file->ID3v2Tag(true)->setTitle("Original");
+      file->APETag(true)->setItem(
+        "TRACK", TagLib::APE::Item("TRACK", payload, true));
+    });
+
+  TagLib::ByteVectorStream stream(fixture);
+  TagLib::MPEG::File file(&stream, false);
+  Delta delta = deltaOf({writeEntry("TITLE", {"Changed"})});
+  delta.pair_intent.track.number.kind = PairSlotKind::Values;
+  delta.pair_intent.track.number.values = TagLib::StringList("4");
+  delta.pair_intent.track.number.seq = 1;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the pair plan itself is clean");
+
+  const ApplyResult collided = taglib_wasm::apply_delta(&file, delta);
+  check(collided.error.kind == DeltaError::BinaryCollision,
+        "the pair mutation's binary collision rejects the whole save");
+  check(collided.error.tag == TagKind::Ape,
+        "the collision names the APE owner");
+  check(!collided.applied.any, "no ordinary entry was applied");
+  check(file.ID3v2Tag(false) != nullptr &&
+          file.ID3v2Tag(false)->title() == "Original",
+        "the ID3v2 title is untouched");
+  check(*stream.data() == fixture, "the stream bytes are untouched");
+
+  // Corrected retry: the number becomes a clear and the title commits.
+  Delta retry = deltaOf({writeEntry("TITLE", {"Changed"})});
+  retry.pair_intent.track.number.kind = PairSlotKind::Clear;
+  retry.pair_intent.track.number.seq = 2;
+  check(taglib_wasm::plan_pairs(&file, retry).kind == DeltaError::None,
+        "the corrected plan is clean");
+  const ApplyResult applied = taglib_wasm::apply_delta(&file, retry);
+  check(applied.error.kind == DeltaError::None,
+        "the corrected delta applies");
+  check(file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone,
+                  TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate),
+        "the corrected retry saves");
+
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::MPEG::File reopened(&reparsed, false);
+  check(reopened.ID3v2Tag(false) != nullptr &&
+          reopened.ID3v2Tag(false)->title() == "Changed",
+        "the retained title commits on retry");
+  check(reopened.ID3v2Tag(false) != nullptr &&
+          reopened.ID3v2Tag(false)->frameList("TRCK").isEmpty(),
+        "the number clear removed TRCK");
+  const TagLib::APE::Item track =
+    reopened.APETag(false) ? reopened.APETag(false)->itemListMap().value("TRACK")
+                           : TagLib::APE::Item();
+  check(track.type() == TagLib::APE::Item::Binary,
+        "the binary APE TRACK is still Binary");
+  check(track.binaryData() == payload, "its payload is intact");
+}
+
+// The same discriminator on a reconstruction target: the collision must be
+// detected there too, before the destination is touched.
+void testPairApeCollisionOnReconstruction()
+{
+  const TagLib::ByteVector payload("\xDE\xAD\xBE\xEF", 4);
+  const TagLib::ByteVector fixture =
+    makeMpegAllTags([&](TagLib::MPEG::File *file) {
+      file->ID3v2Tag(true)->setTitle("Original");
+      file->APETag(true)->setItem(
+        "TRACK", TagLib::APE::Item("TRACK", payload, true));
+    });
+
+  TagLib::ByteVectorStream stream(fixture);
+  TagLib::MPEG::File file(&stream, false);
+  Delta delta = deltaOf({writeEntry("TITLE", {"Changed"})});
+  delta.pair_intent.track.raw.kind = PairSlotKind::Values;
+  delta.pair_intent.track.raw.values = TagLib::StringList("5");
+  delta.pair_intent.track.raw.seq = 1;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the reconstruction plan is clean");
+  const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+  check(result.error.kind == DeltaError::BinaryCollision,
+        "the reconstruction reports the same collision");
+  check(!result.applied.any, "the reconstruction applies nothing");
+  check(*stream.data() == fixture, "the reconstruction source is untouched");
+}
+
+// Critical C/E: an unrelated nonbasic ASF edit must not erase, requalify or
+// reconstruct pair-owned attributes.
+void testAsfNonbasicEditKeepsPairRecords()
+{
+  TagLib::ByteVectorStream built(asfAudio());
+  {
+    TagLib::ASF::File file(&built, false);
+    TagLib::ASF::Tag *tag = file.tag();
+    TagLib::ASF::AttributeList numbers;
+    numbers.append(TagLib::ASF::Attribute(TagLib::String("3/12")));
+    TagLib::ASF::Attribute streamed(TagLib::String("9"));
+    streamed.setStream(4);
+    numbers.append(streamed);
+    tag->setAttribute("WM/TrackNumber", numbers);
+    TagLib::ASF::AttributeList parts;
+    TagLib::ASF::Attribute qualified(TagLib::String("12"));
+    qualified.setLanguage(5);
+    parts.append(qualified);
+    tag->setAttribute("WM/PartOfSet", parts);
+    TagLib::ASF::AttributeList totals;
+    totals.append(TagLib::ASF::Attribute(TagLib::String("15")));
+    totals.append(TagLib::ASF::Attribute(TagLib::ByteVector("\x01\x02", 2)));
+    tag->setAttribute("TRACKTOTAL", totals);
+    check(file.save(), "the ASF pair fixture saves");
+  }
+
+  TagLib::ByteVectorStream stream(*built.data());
+  TagLib::ASF::File file(&stream, false);
+  // The individual Unicode projection reports the literal total even with a
+  // binary same-name attribute beside it.
+  TagLib::PropertyMap props = file.properties();
+  taglib_wasm::merge_asf_unsupported_properties(&file, props);
+  check(equals(props.value("TRACKTOTAL"), {"15"}),
+        "the Unicode TRACKTOTAL projects beside the binary twin");
+
+  const Delta delta =
+    deltaOf({writeEntry("REPLAYGAIN_TRACK_GAIN", {"-7.0 dB"})});
+  const ApplyResult result = taglib_wasm::apply_single_tag_delta(&file, delta);
+  check(result.error.kind == DeltaError::None,
+        "the nonbasic ASF delta is clean");
+  check(result.applied.any, "the nonbasic ASF delta applied");
+  const TagLib::ASF::AttributeList numbers =
+    file.tag()->attribute("WM/TrackNumber");
+  check(numbers.size() == 2, "both TM/TrackNumber attributes survive");
+  if(numbers.size() == 2)
+    check(numbers[1].stream() == 4, "the stream selector survives");
+  const TagLib::ASF::AttributeList parts =
+    file.tag()->attribute("WM/PartOfSet");
+  check(parts.size() == 1, "the translated pair part survives");
+  if(!parts.isEmpty())
+    check(parts.front().language() == 5, "its language selector survives");
+  const TagLib::ASF::AttributeList totals =
+    file.tag()->attribute("TRACKTOTAL");
+  check(totals.size() == 2, "the total list keeps both attributes");
+  if(totals.size() == 2) {
+    check(totals[0].type() == TagLib::ASF::Attribute::UnicodeType,
+          "the Unicode total survives");
+    check(totals[1].type() == TagLib::ASF::Attribute::BytesType,
+          "the binary total survives");
+  }
+  check(file.save(), "the nonbasic edit saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::ASF::File reopened(&reparsed, false);
+  const TagLib::ASF::AttributeList reread =
+    reopened.tag()->attribute("WM/TrackNumber");
+  check(reread.size() == 2, "both number attributes survive the save");
+  if(reread.size() == 2)
+    check(reread[1].stream() == 4, "the stream selector survives the save");
+  const TagLib::ASF::AttributeList retotals =
+    reopened.tag()->attribute("TRACKTOTAL");
+  check(retotals.size() == 2, "the total list survives the save");
+  if(retotals.size() == 2)
+    check(retotals[1].type() == TagLib::ASF::Attribute::BytesType,
+          "the binary total survives the save");
+}
+
+// Critical C/E: the same isolation for Matroska, including language and
+// default-language flags, literal property-name records and duplicates.
+void testMatroskaNonbasicEditKeepsPairRecords()
+{
+  using namespace TagLib::Matroska;
+  TagLib::ByteVectorStream built(matroskaAudio());
+  {
+    TagLib::Matroska::File file(&built, false);
+    TagLib::Matroska::Tag *tag =
+      dynamic_cast<TagLib::Matroska::Tag *>(file.tag());
+    check(tag != nullptr, "the Matroska fixture exposes a Tag");
+    if(!tag) return;
+    tag->addSimpleTag(SimpleTag(TagLib::String("PART_NUMBER"),
+                                TagLib::String("3"), SimpleTag::Track,
+                                TagLib::String("fra"), false));
+    tag->addSimpleTag(SimpleTag(TagLib::String("TOTAL_PARTS"),
+                                TagLib::String("12"), SimpleTag::Track,
+                                TagLib::String("deu"), false));
+    tag->addSimpleTag(SimpleTag(TagLib::String("TRACKNUMBER"),
+                                TagLib::String("7"), SimpleTag::None,
+                                TagLib::String("eng"), false));
+    tag->addSimpleTag(SimpleTag(TagLib::String("TOTAL_PARTS"),
+                                TagLib::String("13"), SimpleTag::None,
+                                TagLib::String("ita"), false));
+    tag->addSimpleTag(SimpleTag(TagLib::String("ARTIST"),
+                                TagLib::String("Alice"), SimpleTag::Track,
+                                TagLib::String("fra"), false));
+    check(file.save(), "the Matroska pair fixture saves");
+  }
+
+  TagLib::ByteVectorStream stream(*built.data());
+  TagLib::Matroska::File file(&stream, false);
+  const Delta delta =
+    deltaOf({writeEntry("REPLAYGAIN_TRACK_GAIN", {"-7.0 dB"})});
+  const ApplyResult result = taglib_wasm::apply_single_tag_delta(&file, delta);
+  check(result.error.kind == DeltaError::None,
+        "the nonbasic Matroska delta is clean");
+  check(result.applied.any, "the nonbasic Matroska delta applied");
+
+  auto *pairTag =
+    dynamic_cast<TagLib::Matroska::Tag *>(file.tag());
+  check(pairTag != nullptr, "the parsed Matroska tag is typed");
+  if(!pairTag) return;
+  int partNumber = 0;
+  int totalParts = 0;
+  int literalNumber = 0;
+  bool artistQualified = false;
+  for(const SimpleTag &simple : pairTag->simpleTagsList()) {
+    if(simple.name() == "PART_NUMBER" && simple.toString() == "3") {
+      ++partNumber;
+      check(simple.language() == "fra", "PART_NUMBER keeps language");
+      check(!simple.defaultLanguageFlag(), "PART_NUMBER keeps FALSE default");
+    }
+    if(simple.name() == "TOTAL_PARTS" && simple.toString() == "12") {
+      ++totalParts;
+      check(simple.language() == "deu", "the Track total keeps language");
+    }
+    if(simple.name() == "TOTAL_PARTS" && simple.toString() == "13") {
+      ++totalParts;
+      check(simple.language() == "ita", "the None total keeps language");
+    }
+    if(simple.name() == "TRACKNUMBER" && simple.toString() == "7") {
+      ++literalNumber;
+      check(simple.targetTypeValue() == SimpleTag::None,
+            "the literal record keeps its None target");
+    }
+    if(simple.name() == "ARTIST" && simple.toString() == "Alice")
+      artistQualified = simple.language() == "fra";
+  }
+  check(partNumber == 1, "the translated number record survives");
+  check(totalParts == 2, "both translated total records survive");
+  check(literalNumber == 1, "the literal property-name record survives");
+  check(artistQualified, "the unrelated artist keeps its language");
+}
+
+// Critical C: an ASF pair replacement keeps the canonical list's preserved
+// (out-of-scope) attributes and does not merge a case-variant twin.
+void testAsfReplacementKeepsPreservedAttributes()
+{
+  TagLib::ByteVectorStream built(asfAudio());
+  {
+    TagLib::ASF::File file(&built, false);
+    TagLib::ASF::Tag *tag = file.tag();
+    TagLib::ASF::AttributeList totals;
+    totals.append(TagLib::ASF::Attribute(TagLib::String("12")));
+    TagLib::ASF::Attribute qualified(TagLib::String("99"));
+    qualified.setLanguage(5);
+    totals.append(qualified);
+    totals.append(TagLib::ASF::Attribute(TagLib::ByteVector("\x07\x08", 2)));
+    tag->setAttribute("TRACKTOTAL", totals);
+    TagLib::ASF::AttributeList variant;
+    TagLib::ASF::Attribute variantValue(TagLib::String("77"));
+    variantValue.setLanguage(6);
+    variant.append(variantValue);
+    tag->setAttribute("tracktotal", variant);
+    check(file.save(), "the ASF preserved-attribute fixture saves");
+  }
+
+  TagLib::ByteVectorStream stream(*built.data());
+  TagLib::ASF::File file(&stream, false);
+  Delta delta;
+  delta.pair_intent.track.total.kind = PairSlotKind::Values;
+  delta.pair_intent.track.total.values = TagLib::StringList("15");
+  delta.pair_intent.track.total.seq = 1;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the ASF total plan is clean");
+  const ApplyResult result = taglib_wasm::apply_single_tag_delta(&file, delta);
+  check(result.error.kind == DeltaError::None, "the ASF total applies");
+
+  const TagLib::ASF::AttributeList totals =
+    file.tag()->attribute("TRACKTOTAL");
+  int unicodeCount = 0;
+  int qualifiedCount = 0;
+  int binaryCount = 0;
+  bool replacement = false;
+  for(const auto &attribute : totals) {
+    if(attribute.type() == TagLib::ASF::Attribute::UnicodeType) {
+      ++unicodeCount;
+      if(attribute.language() == 5 && attribute.toString() == "99")
+        ++qualifiedCount;
+      if(attribute.toString() == "15") replacement = true;
+    }
+    if(attribute.type() == TagLib::ASF::Attribute::BytesType) ++binaryCount;
+  }
+  check(unicodeCount == 2,
+        "the canonical list keeps the preserved Unicode value and adds one");
+  check(qualifiedCount == 1, "the preserved qualified value keeps its language");
+  check(binaryCount == 1, "the preserved binary value survives");
+  check(replacement, "the replacement value is present");
+  const TagLib::ASF::AttributeList variant =
+    file.tag()->attribute("tracktotal");
+  check(variant.size() == 1 && variant.front().language() == 6,
+        "the case-variant out-of-scope record stays under its own name");
+}
+
+// Important C: a Matroska number edit must not delete or requalify the
+// independent total records.
+void testMatroskaNumberEditKeepsIndependentTotals()
+{
+  using namespace TagLib::Matroska;
+  TagLib::ByteVectorStream built(matroskaAudio());
+  {
+    TagLib::Matroska::File file(&built, false);
+    TagLib::Matroska::Tag *tag =
+      dynamic_cast<TagLib::Matroska::Tag *>(file.tag());
+    check(tag != nullptr, "the Matroska fixture exposes a Tag");
+    if(!tag) return;
+    tag->addSimpleTag(SimpleTag(TagLib::String("PART_NUMBER"),
+                                TagLib::String("3"), SimpleTag::Track,
+                                TagLib::String("fra"), false));
+    tag->addSimpleTag(SimpleTag(TagLib::String("TOTAL_PARTS"),
+                                TagLib::String("12"), SimpleTag::Track,
+                                TagLib::String("deu"), false));
+    tag->addSimpleTag(SimpleTag(TagLib::String("TOTALTRACKS"),
+                                TagLib::String("13"), SimpleTag::None,
+                                TagLib::String("ita"), false));
+    check(file.save(), "the Matroska number/total fixture saves");
+  }
+  TagLib::ByteVectorStream stream(*built.data());
+  TagLib::Matroska::File file(&stream, false);
+  Delta delta;
+  delta.pair_intent.track.number.kind = PairSlotKind::Values;
+  delta.pair_intent.track.number.values = TagLib::StringList("4");
+  delta.pair_intent.track.number.seq = 1;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the Matroska number plan is clean");
+  const ApplyResult result = taglib_wasm::apply_single_tag_delta(&file, delta);
+  check(result.error.kind == DeltaError::None,
+        "the Matroska number applies");
+
+  auto *numberTag =
+    dynamic_cast<TagLib::Matroska::Tag *>(file.tag());
+  check(numberTag != nullptr, "the parsed Matroska tag is typed");
+  if(!numberTag) return;
+  bool number4 = false;
+  bool total12 = false;
+  bool literal13 = false;
+  for(const SimpleTag &simple : numberTag->simpleTagsList()) {
+    if(simple.name() == "PART_NUMBER" && simple.toString() == "4") {
+      number4 = true;
+      check(simple.language() == "fra",
+            "the number takes no total record's language");
+    }
+    if(simple.name() == "TOTAL_PARTS" && simple.toString() == "12") {
+      total12 = true;
+      check(simple.language() == "deu", "the translated total keeps language");
+    }
+    if(simple.name() == "TOTALTRACKS" && simple.toString() == "13") {
+      literal13 = true;
+      check(simple.language() == "ita", "the literal total keeps language");
+    }
+  }
+  check(number4, "the number replacement is present");
+  check(total12, "the independent translated total survives");
+  check(literal13, "the independent literal total survives");
+}
+
+// Important A2a/B4/D10: an excluded supplied total must preserve the existing
+// joined ID3v2 pair instead of writing a bare numerator.
+void testExcludedId3v2TotalPreservesJoinedPair()
+{
+  const TagLib::ByteVector fixture =
+    makeMpegAllTags([](TagLib::MPEG::File *file) {
+      file->ID3v2Tag(true)->addFrame(textFrame("TRCK", {"3/12"}));
+    });
+  TagLib::ByteVectorStream stream(fixture);
+  TagLib::MPEG::File file(&stream, false);
+  Delta delta;
+  delta.pair_intent.track.raw.kind = PairSlotKind::Values;
+  delta.pair_intent.track.raw.values = TagLib::StringList("4");
+  delta.pair_intent.track.raw.seq = 1;
+  delta.pair_intent.track.total.kind = PairSlotKind::Values;
+  delta.pair_intent.track.total.values = TagLib::StringList("");
+  delta.pair_intent.track.total.seq = 1;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the excluded-total plan is clean");
+  const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+  check(result.error.kind == DeltaError::None, "the excluded total is not a failure");
+  check(result.applied.any == false,
+        "the excluded joined mutation writes nothing");
+  check(file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone,
+                  TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate),
+        "the excluded total saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::MPEG::File reopened(&reparsed, false);
+  TagLib::ID3v2::Tag *v2 = reopened.ID3v2Tag(false);
+  check(v2 != nullptr && v2->frameList("TRCK").size() == 1,
+        "the existing joined pair survives");
+  if(v2 && v2->frameList("TRCK").size() == 1)
+    check(v2->frameList("TRCK").front()->toString() == "3/12",
+          "the joined value is preserved literally");
+}
+
+// Important B4a: a strictly later unrepresentable total list on a folding
+// SECONDARY owner leaves the supplied numerator bare, never the stale value.
+void testSecondaryLaterTotalListLeavesRawPairBare()
+{
+  const TagLib::ByteVector fixture =
+    makeFlacWithBothTags([](TagLib::FLAC::File *file) {
+      file->xiphComment(true)->addField("ARTIST", "Alice", false);
+      auto *frame = new TagLib::ID3v2::TextIdentificationFrame(
+        TagLib::ByteVector("TRCK"), TagLib::String::UTF8);
+      frame->setText("7/10");
+      file->ID3v2Tag(true)->addFrame(frame);
+    });
+  TagLib::ByteVectorStream stream(fixture);
+  TagLib::FLAC::File file(&stream, false);
+  Delta delta;
+  delta.pair_intent.track.raw.kind = PairSlotKind::Values;
+  delta.pair_intent.track.raw.values = TagLib::StringList("3/12");
+  delta.pair_intent.track.raw.seq = 1;
+  delta.pair_intent.track.total.kind = PairSlotKind::Values;
+  delta.pair_intent.track.total.values = TagLib::StringList({"15", "16"});
+  delta.pair_intent.track.total.seq = 2;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the secondary total-list plan is clean");
+  const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+  check(result.error.kind == DeltaError::None, "the secondary plan applies");
+  check(file.save(), "the secondary fixture saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::FLAC::File reopened(&reparsed, false);
+  TagLib::ID3v2::Tag *v2 = reopened.ID3v2Tag(false);
+  check(v2 != nullptr, "the embedded ID3v2 tag survives");
+  if(v2) {
+    check(v2->frameList("TRCK").size() == 1,
+          "the embedded number has one frame");
+    if(v2->frameList("TRCK").size() == 1)
+      check(v2->frameList("TRCK").front()->toString() == "3",
+            "the later unrepresentable total leaves the numerator bare");
+  }
+  TagLib::Ogg::XiphComment *xiph = reopened.xiphComment(false);
+  check(xiph != nullptr, "the Xiph owner survives");
+  if(xiph) {
+    check(equals(xiph->fieldListMap().value("TRACKNUMBER"), {"3/12"}),
+          "the primary keeps the raw pair literally");
+    check(equals(xiph->fieldListMap().value("TRACKTOTAL"), {"15", "16"}),
+          "the primary keeps the total list");
+  }
+}
+
+// Important B4/C: a WAV number write removes the matching TXXX number
+// description but leaves an independent TXXX total alone.
+void testWavNumberWriteCleansTxxxNumberOnly()
+{
+  TagLib::ByteVectorStream built(wavAudio());
+  {
+    TagLib::RIFF::WAV::File file(&built, false);
+    TagLib::ID3v2::Tag *v2 = file.ID3v2Tag();
+    v2->addFrame(textFrame("TRCK", {"7/12"}));
+    auto *number = new TagLib::ID3v2::UserTextIdentificationFrame(
+      TagLib::String::UTF8);
+    number->setDescription("TRACKNUMBER");
+    number->setText("7");
+    v2->addFrame(number);
+    auto *total = new TagLib::ID3v2::UserTextIdentificationFrame(
+      TagLib::String::UTF8);
+    total->setDescription("TRACKTOTAL");
+    total->setText("12");
+    v2->addFrame(total);
+    check(file.save(), "the WAV TXXX fixture saves");
+  }
+  TagLib::ByteVectorStream stream(*built.data());
+  TagLib::RIFF::WAV::File file(&stream, false);
+  Delta delta;
+  delta.pair_intent.track.raw.kind = PairSlotKind::Values;
+  delta.pair_intent.track.raw.values = TagLib::StringList("5");
+  delta.pair_intent.track.raw.seq = 1;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the WAV number plan is clean");
+  const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+  check(result.error.kind == DeltaError::None, "the WAV number applies");
+  check(file.save(), "the WAV number saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::RIFF::WAV::File reopened(&reparsed, false);
+  TagLib::ID3v2::Tag *v2 = reopened.ID3v2Tag();
+  int numberDescriptions = 0;
+  int totalDescriptions = 0;
+  bool trck = false;
+  for(const TagLib::ID3v2::Frame *frame : v2->frameList()) {
+    if(frame->frameID() == "TRCK" && frame->toString() == "5") trck = true;
+    const auto *user =
+      dynamic_cast<const TagLib::ID3v2::UserTextIdentificationFrame *>(frame);
+    if(!user) continue;
+    if(user->description() == "TRACKNUMBER") ++numberDescriptions;
+    if(user->description() == "TRACKTOTAL") ++totalDescriptions;
+  }
+  check(trck, "the TRCK write lands");
+  check(numberDescriptions == 0,
+        "the matching TXXX number description is removed");
+  check(totalDescriptions == 1,
+        "the independent TXXX total description survives");
+}
+
+// Important C: a Xiph disc edit must not remove the track's TRACKNUM alias.
+void testXiphDiscEditKeepsTrackNumAlias()
+{
+  const TagLib::ByteVector fixture =
+    makeFlacWithBothTags([](TagLib::FLAC::File *file) {
+      file->xiphComment(true)->addField("TRACKNUM", "7", false);
+    });
+  TagLib::ByteVectorStream stream(fixture);
+  TagLib::FLAC::File file(&stream, false);
+  Delta delta;
+  delta.pair_intent.disc.number.kind = PairSlotKind::Values;
+  delta.pair_intent.disc.number.values = TagLib::StringList("5");
+  delta.pair_intent.disc.number.seq = 1;
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the disc plan is clean");
+  const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+  check(result.error.kind == DeltaError::None, "the disc edit applies");
+  check(file.save(), "the disc edit saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::FLAC::File reopened(&reparsed, false);
+  TagLib::Ogg::XiphComment *xiph = reopened.xiphComment(false);
+  check(xiph != nullptr, "the Xiph owner survives");
+  if(xiph) {
+    check(equals(xiph->fieldListMap().value("TRACKNUM"), {"7"}),
+          "the track alias is untouched by a disc edit");
+    check(equals(xiph->fieldListMap().value("DISCNUMBER"), {"5"}),
+          "the disc number is written");
+  }
+}
+
+// Important B3.6/B6: an excluded ID3v1 number must not be filled by the
+// reverse duplicate pass.
+void testId3v1ExclusionSurvivesReverseSync()
+{
+  const TagLib::ByteVector fixture =
+    makeMpegAllTags([](TagLib::MPEG::File *file) {
+      file->ID3v2Tag(true)->addFrame(
+        textFrame("TRCK", {"4/12", "5/12"}));
+      file->ID3v1Tag(true)->setTitle("V1Title");
+      file->ID3v1Tag(true)->setTrack(0);
+    });
+  TagLib::ByteVectorStream stream(fixture);
+  TagLib::MPEG::File file(&stream, false);
+  Delta delta = deltaOf({writeEntry("COMMENT", {"New comment"})});
+  delta.pair_intent.track.raw.kind = PairSlotKind::Values;
+  delta.pair_intent.track.raw.values =
+    TagLib::StringList({"4/12", "5/12"});
+  delta.pair_intent.track.raw.seq = 1;
+  check(taglib_wasm::id3v1_track_fill_suppressed(delta),
+        "the excluded track suppresses the reverse fill");
+  check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+        "the excluded-track plan is clean");
+  const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+  check(result.error.kind == DeltaError::None, "the mixed edit applies");
+  bool pairMutatedV1 = false;
+  for(const auto &mutation : delta.pair_mutations) {
+    if(mutation.owner == taglib_wasm::PairOwner::Id3v1)
+      pairMutatedV1 = true;
+  }
+  check(!pairMutatedV1, "the pair plan skipped the ID3v1 track");
+  taglib_wasm::duplicate_id3_tags_losslessly(
+    &file, {"COMM", "TRCK"}, taglib_wasm::id3v1_track_fill_suppressed(delta));
+  check(file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone,
+                  TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate),
+        "the mixed edit saves");
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::MPEG::File reopened(&reparsed, false);
+  check(reopened.ID3v1Tag(false) != nullptr, "ID3v1 survives");
+  if(reopened.ID3v1Tag(false))
+    check(reopened.ID3v1Tag(false)->track() == 0,
+          "the reverse sync did not fill the excluded track");
+  check(reopened.ID3v2Tag(false) != nullptr &&
+          equals(reopened.ID3v2Tag(false)->properties().value("TRACKNUMBER"),
+                 {"4/12", "5/12"}),
+        "the ID3v2 number list is intact");
+}
+
+// Important B4/C/D5: AIFF and DSF expose their ID3v2 tag through tag(); the
+// pair planner must enumerate and mutate that same physical owner.
+void testAiffAndDsfPairOwners()
+{
+  TagLib::ByteVectorStream aiffBuilt(aiffAudio());
+  {
+    TagLib::RIFF::AIFF::File file(&aiffBuilt, false);
+    auto *frame = new TagLib::ID3v2::TextIdentificationFrame(
+      TagLib::ByteVector("TRCK"), TagLib::String::UTF8);
+    frame->setText("3/12");
+    file.tag()->addFrame(frame);
+    check(file.save(), "the AIFF fixture saves");
+  }
+  TagLib::ByteVectorStream aiffStream(*aiffBuilt.data());
+  {
+    TagLib::RIFF::AIFF::File file(&aiffStream, false);
+    Delta delta;
+    delta.pair_intent.track.number.kind = PairSlotKind::Values;
+    delta.pair_intent.track.number.values = TagLib::StringList("5");
+    delta.pair_intent.track.number.seq = 1;
+    check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+          "the AIFF plan is clean");
+    const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+    check(result.error.kind == DeltaError::None, "the AIFF pair applies");
+    check(file.save(), "the AIFF pair saves");
+  }
+  TagLib::ByteVectorStream aiffReparsed(*aiffStream.data());
+  TagLib::RIFF::AIFF::File aiff(&aiffReparsed, false);
+  check(aiff.tag() != nullptr, "the AIFF exposes its ID3v2 tag");
+  if(aiff.tag())
+    check(aiff.tag()->frameList("TRCK").size() == 1 &&
+            aiff.tag()->frameList("TRCK").front()->toString() == "5/12",
+          "the typed number inherits the AIFF TRCK slash");
+
+  TagLib::ByteVectorStream dsfBuilt(dsfAudio());
+  {
+    TagLib::DSF::File file(&dsfBuilt, false);
+    auto *frame = new TagLib::ID3v2::TextIdentificationFrame(
+      TagLib::ByteVector("TRCK"), TagLib::String::UTF8);
+    frame->setText("3/12");
+    file.tag()->addFrame(frame);
+    check(file.save(), "the DSF fixture saves");
+  }
+  TagLib::ByteVectorStream dsfStream(*dsfBuilt.data());
+  {
+    TagLib::DSF::File file(&dsfStream, false);
+    Delta delta;
+    delta.pair_intent.track.total.kind = PairSlotKind::Values;
+    delta.pair_intent.track.total.values = TagLib::StringList("15");
+    delta.pair_intent.track.total.seq = 1;
+    check(taglib_wasm::plan_pairs(&file, delta).kind == DeltaError::None,
+          "the DSF plan is clean");
+    const ApplyResult result = taglib_wasm::apply_delta(&file, delta);
+    check(result.error.kind == DeltaError::None, "the DSF pair applies");
+    check(file.save(), "the DSF pair saves");
+  }
+  TagLib::ByteVectorStream dsfReparsed(*dsfStream.data());
+  TagLib::DSF::File dsf(&dsfReparsed, false);
+  check(dsf.tag() != nullptr, "the DSF exposes its ID3v2 tag");
+  if(dsf.tag())
+    check(dsf.tag()->frameList("TRCK").size() == 1 &&
+            dsf.tag()->frameList("TRCK").front()->toString() == "3/15",
+          "the DSF total-only write folds the existing numerator");
+}
+
+// Important C: the ASF multi-value compensation is order-aware. An
+// extended-content-first file must round-trip its caller order unchanged.
+void testAsfMultiValueOrderAwareness()
+{
+  const TagLib::ByteVector ecdoFirst =
+    asfWithEcdoFirst("TRACKTOTAL", {"1", "2", "3"});
+  TagLib::ByteVectorStream stream(ecdoFirst);
+  {
+    TagLib::ASF::File file(&stream, false);
+    check(file.isValid(), "the extended-content-first fixture parses");
+    check(file.save(), "the extended-content-first file saves");
+  }
+  TagLib::ByteVectorStream reparsed(*stream.data());
+  TagLib::ASF::File reopened(&reparsed, false);
+  const TagLib::ASF::AttributeList totals =
+    reopened.tag()->attribute("TRACKTOTAL");
+  check(totals.size() == 3, "all three values survive");
+  if(totals.size() == 3) {
+    check(totals[0].toString() == "1" && totals[1].toString() == "2" &&
+            totals[2].toString() == "3",
+          "the caller order round-trips without rotation");
+  }
+}
+
 struct Test {
   const char *name;
   void (*run)();
@@ -776,6 +1568,32 @@ int main()
      testAsfBasicDeltaKeepsAttributeQualifiers},
     {"Matroska basic delta keeps unrelated simple-tag qualifiers",
      testMatroskaBasicDeltaKeepsSimpleTagQualifiers},
+    {"a pair mutation's APE binary collision rejects the whole save",
+     testPairApeCollisionRejectsWholeSave},
+    {"the pair collision is detected on a reconstruction target",
+     testPairApeCollisionOnReconstruction},
+    {"a nonbasic ASF edit keeps pair-owned attributes",
+     testAsfNonbasicEditKeepsPairRecords},
+    {"a nonbasic Matroska edit keeps pair-owned simple tags",
+     testMatroskaNonbasicEditKeepsPairRecords},
+    {"an ASF pair replacement keeps preserved same-name attributes",
+     testAsfReplacementKeepsPreservedAttributes},
+    {"a Matroska number edit keeps independent total records",
+     testMatroskaNumberEditKeepsIndependentTotals},
+    {"an excluded ID3v2 total preserves the joined pair",
+     testExcludedId3v2TotalPreservesJoinedPair},
+    {"a later secondary total list leaves the raw pair bare",
+     testSecondaryLaterTotalListLeavesRawPairBare},
+    {"a WAV number write cleans only the TXXX number description",
+     testWavNumberWriteCleansTxxxNumberOnly},
+    {"a Xiph disc edit keeps the track's TRACKNUM alias",
+     testXiphDiscEditKeepsTrackNumAlias},
+    {"an excluded ID3v1 track survives the reverse sync",
+     testId3v1ExclusionSurvivesReverseSync},
+    {"AIFF and DSF enumerate and mutate their own ID3v2 tag",
+     testAiffAndDsfPairOwners},
+    {"the ASF multi-value compensation is order-aware",
+     testAsfMultiValueOrderAwareness},
   };
 
   for(const auto &test : tests) {

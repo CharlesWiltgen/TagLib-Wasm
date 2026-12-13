@@ -742,6 +742,9 @@ function createMockWasiModule(): WasiModule {
     tl_version: () => "2.1.0",
     tl_read_tags: () => 0,
     tl_write_tags: () => 0,
+    // The handle validates the whole pair candidate against the native
+    // owner's capability before staging (plan §A4); the unit stub is an MP3.
+    tl_pair_validation_kind: () => 2,
     tl_get_last_error_code: () => 0,
   } as unknown as WasiModule;
 }

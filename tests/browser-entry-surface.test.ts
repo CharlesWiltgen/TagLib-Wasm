@@ -247,6 +247,10 @@ function runtimeSpecifiers(source: string): string[] {
     /(?:^|\n)[ \t]*(import|export)\b([\s\S]*?)from\s*["']([^"']+)["']/g,
   )) {
     const body = match[2];
+    // An import/export clause never contains `;` or `=`; a span with one has
+    // crossed into another statement (e.g. a string ending in the word
+    // `from`), which is not a module edge.
+    if (/[;=]/.test(body)) continue;
     const braced = /\{[\s\S]*\}/.test(body);
     const items = braced
       ? body

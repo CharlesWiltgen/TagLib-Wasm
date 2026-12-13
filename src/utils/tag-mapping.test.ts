@@ -160,7 +160,9 @@ describe(normalizeTagInput.name, () => {
       totalDiscs: 3,
       bpm: 128,
     });
-    expect(result.discNumber).toStrictEqual(["2"]);
+    // A one-shot typed disc keeps NUMERATOR provenance under the synthetic
+    // `disc` key (design §A3/§F1); DISCNUMBER would be a raw replacement.
+    expect(result.disc).toStrictEqual(["2"]);
     expect(result.totalTracks).toStrictEqual(["12"]);
     expect(result.totalDiscs).toStrictEqual(["3"]);
     expect(result.bpm).toStrictEqual(["128"]);
@@ -169,7 +171,7 @@ describe(normalizeTagInput.name, () => {
   it("should handle numeric 0 values", () => {
     const result = normalizeTagInput({ bpm: 0, discNumber: 0 });
     expect(result.bpm).toStrictEqual(["0"]);
-    expect(result.discNumber).toStrictEqual(["0"]);
+    expect(result.disc).toStrictEqual(["0"]);
   });
 
   it("should truncate fractional bpm to an integer (taglib-ory8)", () => {

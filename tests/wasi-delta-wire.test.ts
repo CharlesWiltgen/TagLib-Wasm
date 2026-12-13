@@ -61,7 +61,7 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
     free: () => {},
     tl_version: () => "test",
     tl_api_version: () => 3,
-    tl_write_protocol: () => 2,
+    tl_write_protocol: () => 3,
     tl_read_tags: (
       _path: number,
       _buf: number,
@@ -104,6 +104,7 @@ function mockWasi(snapshot: Uint8Array): MockWasi {
     tl_get_last_error_code: () => 0,
     tl_clear_error: () => {},
     tl_detect_format: () => 0,
+    tl_pair_validation_kind: () => 2,
     hostPathFor: () => undefined,
   } as unknown as WasiModule;
 

@@ -779,8 +779,10 @@ it("[emscripten] staged raw frames survive a partial-load save-as reconstruct (C
   }
 });
 
-// Backend-divergence pin for spec Semantics caveat 3: raw reads of a
-// modeled ID after a pending typed edit differ by backend (ADR-001 class).
+// Read freshness for a modeled ID: the rev-3 single staging model (design
+// §B3 step 1: collect, never eagerly apply, on BOTH adapters) supersedes the
+// old backend divergence. Raw frame reads show the persisted frame until the
+// save; the staged overlay applies to typed properties, not raw frames.
 // Decode a TIT2 body's text portion (skip the 1-byte text-encoding marker).
 // The fixture's persisted title and the pending edit below are both plain
 // ASCII, so a Latin1/UTF-8 decode is unambiguous either way.
@@ -788,7 +790,7 @@ function decodeTit2Text(body: Uint8Array): string {
   return new TextDecoder().decode(body.subarray(1));
 }
 
-it("read-freshness for modeled IDs is pinned per backend (spec caveat 3)", async () => {
+it("read-freshness for modeled IDs is the persisted frame on both backends", async () => {
   const results: Record<string, string> = {};
   for (const backend of BACKENDS) {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
@@ -803,11 +805,8 @@ it("read-freshness for modeled IDs is pinned per backend (spec caveat 3)", async
       file.dispose();
     }
   }
-  // Embind: live tag already carries the pending mutation.
-  expect(results["emscripten"]).toStrictEqual("Pending Edit");
-  // WASI: lazy read sees the fixture's persisted title, not the staged
-  // (unsaved) typed edit — this is the actual read/write divergence spec
-  // caveat 3 describes; a frame-count comparison alone can't distinguish it
-  // from "both backends return 1 frame for unrelated reasons."
+  // Both adapters collect the write until save (§B3 step 1), so a raw frame
+  // read before the save is the persisted title on each — no divergence.
+  expect(results["emscripten"]).toStrictEqual("Kiss");
   expect(results["wasi"]).toStrictEqual("Kiss");
 });

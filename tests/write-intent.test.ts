@@ -21,7 +21,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import {
   applyTagsToFile,
@@ -31,6 +31,7 @@ import {
 import { useSimpleBackend } from "./simple-backend.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { isMetadataError, MetadataError } from "../src/errors.ts";
+import { mergeTagUpdates } from "../src/utils/tag-mapping-write.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -855,18 +856,11 @@ describe("deltas reach every owning tag only", () => {
         emptyValue.setProperties({ title: [""] });
         clear.setProperties({ title: [] });
 
-        // The snapshot reports the distinction on both backends. Frame state
-        // before a save is backend-specific (Emscripten applies immediately,
-        // WASI stages), so the physical assertion runs after the save below.
+        // The snapshot reports the distinction on both backends. Both adapters
+        // collect the write until save (design §B3 step 1), so the raw-frame
+        // assertion runs after the save below.
         expect(emptyValue.properties().title).toStrictEqual([""]);
         expect(clear.properties().title).toBeUndefined();
-
-        if (backend === "emscripten") {
-          const valueFrames = emptyValue.getId3v2Frames("TIT2");
-          expect(valueFrames).toHaveLength(1);
-          expect(textOf(valueFrames[0].data)).toStrictEqual("");
-          expect(clear.getId3v2Frames("TIT2")).toStrictEqual([]);
-        }
 
         // The distinction must survive the save, not just the staged read.
         expect(emptyValue.save()).toStrictEqual(true);
@@ -2350,30 +2344,26 @@ describe("review regressions", () => {
     }
   });
 
-  // #5 (first half, Embind): native application is immediate, so inspect the
-  // LIVE state right after the rejection on the same null-owner fixture.
+  // #5 (first half, Embind): the rev-3 model collects the whole operation and
+  // rejects at the SAVE (design §B3 step 3), so the setter stages and a failed
+  // save leaves the persisted file untouched.
   it("[emscripten] a rejected delta leaves the null-owner WavPack untouched", async () => {
     const wv = await wavpackWithId3v1Only();
     const file = await taglibs.emscripten.open(wv.slice());
-    let saved: Uint8Array;
     try {
-      expect(() =>
-        file.setProperties({ title: ["Changed"], X: ["invalid"] }),
-      ).toThrow();
+      file.setProperties({ title: ["Changed"], X: ["invalid"] });
+      expectWriteCode(() => file.save(), "NO_WRITABLE_OWNER");
       expect(
-        file.properties().title,
-        "the ID3v1 title is still the live value",
-      ).toStrictEqual(["V1Title"]);
-      expect(
-        file.getProperty("X"),
-        "no rejected key was written",
-      ).toBeUndefined();
-      expect(file.save()).toStrictEqual(true);
-      saved = file.getFileBuffer().slice();
+        file.getFileBuffer(),
+        "the rejected save wrote nothing",
+      ).toStrictEqual(wv);
+      // The native rejection retains the complete ACCEPTED operation in the
+      // staged overlay (design §B3 step 3); the persisted file is untouched.
+      expect(file.getProperty("X")).toStrictEqual(["invalid"]);
     } finally {
       file.dispose();
     }
-    const reopened = await taglibs.emscripten.open(saved);
+    const reopened = await taglibs.emscripten.open(wv.slice());
     try {
       expect(reopened.properties().title).toStrictEqual(["V1Title"]);
       expect(reopened.getProperty("X")).toBeUndefined();
@@ -2382,9 +2372,8 @@ describe("review regressions", () => {
     }
   });
 
-  // #5 (second/third parts, Embind): native application is immediate, so the
-  // whole plan must be validated before the first mutation and the written
-  // record must only commit after a successful application.
+  // #5 (second/third parts, Embind): the whole operation is preflighted at the
+  // save, so a collision can never leave a partial mutation or destination.
   it("[emscripten] a rejected delta leaves no partial mutation or written record", async () => {
     const seed = await mp3With({
       id3v2: [textFrame("TIT2", "Original")],
@@ -2401,19 +2390,21 @@ describe("review regressions", () => {
         maxFooterSize: 5 * 1024,
       });
       try {
-        expect(() =>
-          file.setProperties({ title: ["Changed"], artist: ["X"] }),
-        ).toThrow();
-        // No partial mutation may reach a save...
-        await expect(file.saveToFile(out)).resolves.toBeUndefined();
+        file.setProperties({ title: ["Changed"], artist: ["X"] });
+        await expect(file.saveToFile(out)).rejects.toThrow(/BINARY_COLLISION/);
+        expect(
+          await readFile(out).catch(() => undefined),
+          "a preflight rejection never writes the destination",
+        ).toBeUndefined();
       } finally {
         file.dispose();
       }
-      const saved = new Uint8Array(await readFile(out));
-      expect(hasBytes(saved, "Changed"), "no rejected title").toBe(false);
+      // The source is untouched as well.
+      const source = new Uint8Array(await readFile(src));
+      expect(hasBytes(source, "Changed"), "no rejected title").toBe(false);
       expect(
         containsBytes(
-          saved,
+          source,
           apeItem("ARTIST", new Uint8Array([1, 2, 3]), APE_BINARY),
         ),
         "the binary collision target is intact",
@@ -2675,8 +2666,13 @@ describe("second review round: total-only writes and pair components", () => {
       try {
         file.setProperties({ totalTracks: ["15"] });
         expectAmbiguousEdit(() => file.save());
-        // The failed handle is unmutated: inspect ITS buffer, not the seed.
-        bytes = file.getFileBuffer().slice();
+        // The failed handle is unmutated: inspect ITS buffer, not the seed,
+        // BEFORE the retry overwrites it.
+        const failedBytes = file.getFileBuffer().slice();
+        expect(
+          failedBytes,
+          "the failed save's buffer is byte-identical to the input",
+        ).toStrictEqual(seed);
         // The corrected retry uses the retained intent plus a complete
         // replacement and succeeds on the same handle.
         file.tag().setTrack(1, 15);
@@ -3425,6 +3421,65 @@ describe("third review round: numeric intent and the ambiguity contract", () => 
   });
 });
 
+const MP4_DEC = new TextDecoder();
+
+interface Mp4Box {
+  readonly type: string;
+  readonly body: number;
+  readonly end: number;
+}
+
+/** Child boxes in [start, end) with 32-bit sizes (enough for ilst trees). */
+function mp4Boxes(bytes: Uint8Array, start: number, end: number): Mp4Box[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const boxes: Mp4Box[] = [];
+  let at = start;
+  while (at + 8 <= end) {
+    const size = view.getUint32(at);
+    const type = MP4_DEC.decode(bytes.subarray(at + 4, at + 8));
+    if (size < 8 || at + size > end) break;
+    boxes.push({ type, body: at + 8, end: at + size });
+    at += size;
+  }
+  return boxes;
+}
+
+/** The named atom's box along one path (meta is a full box: skip 4 bytes). */
+function findMp4Box(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  path: readonly string[],
+): Mp4Box | undefined {
+  for (const box of mp4Boxes(bytes, start, end)) {
+    if (box.type !== path[0]) continue;
+    if (path.length === 1) return box;
+    const inner = box.type === "meta" ? box.body + 4 : box.body;
+    const found = findMp4Box(bytes, inner, box.end, path.slice(1));
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** One trkn/disk `data` payload (version/flags + locale are skipped). */
+function mp4PairPayload(
+  bytes: Uint8Array,
+  atom: "trkn" | "disk",
+): Uint8Array | undefined {
+  const item = findMp4Box(bytes, 0, bytes.length, [
+    "moov",
+    "udta",
+    "meta",
+    "ilst",
+    atom,
+  ]);
+  if (item === undefined) return undefined;
+  const data = findMp4Box(bytes, item.body, item.end, ["data"]);
+  return data === undefined
+    ? undefined
+    : bytes.subarray(data.body + 8, data.end);
+}
+
 /** One trkn/disk atom payload (reserved, number, total, reserved). */
 function pairAtomBytes(number: number, total: number): Uint8Array {
   return new Uint8Array([
@@ -3437,6 +3492,22 @@ function pairAtomBytes(number: number, total: number): Uint8Array {
     0,
     0,
   ]);
+}
+
+/** One rejected public write with its required MetadataError code. */
+function expectWriteCode(run: () => void, code: string): void {
+  let error: unknown;
+  try {
+    run();
+  } catch (caught) {
+    error = caught;
+  }
+  expect(
+    isMetadataError(error),
+    `expected MetadataError, got ${String(error)}`,
+  ).toBe(true);
+  expect((error as Error).message).toContain(code);
+  expect((error as MetadataError).details?.code).toStrictEqual(code);
 }
 
 /**
@@ -3549,9 +3620,9 @@ describe("rev-3 component writes: discriminator scenarios", () => {
         expect(file.save()).toStrictEqual(true);
         saved[backend] = file.getFileBuffer().slice();
         expect(
-          containsBytes(saved[backend], pairAtomBytes(7, 0)),
-          `${backend}: the saved atom is (7,0)`,
-        ).toBe(true);
+          mp4PairPayload(saved[backend], "trkn"),
+          `${backend}: the named trkn data payload is (7,0)`,
+        ).toStrictEqual(pairAtomBytes(7, 0));
       } finally {
         file.dispose();
       }
@@ -3691,4 +3762,464 @@ describe("rev-3 component writes: clear algebra and precedence", () => {
       }
     });
   }
+});
+
+/**
+ * Implementation-review closure (2026-12-12): the six Criticals and the named
+ * test defects. Every scenario runs on both backends.
+ */
+describe("implementation review closure: boundaries and settlement", () => {
+  const tempDirs: string[] = [];
+  afterAll(async () => {
+    await Promise.all(
+      tempDirs.map((dir) => rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  async function tempDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-review2-"));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a mixed operation collides at save and keeps the whole operation staged`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "Original")],
+        ape: [apeItem("TRACK", new Uint8Array([9, 9]), APE_BINARY)],
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        // Both backends stage the whole operation; a collision is a SAVE-time
+        // preflight result, never a partial eager mutation.
+        file.setProperties({ title: ["Changed"], TRACKNUMBER: ["4"] });
+        expect(file.properties().title).toStrictEqual(["Changed"]);
+        expect(file.properties().trackNumber).toStrictEqual(["4"]);
+        expectWriteCode(() => file.save(), "BINARY_COLLISION");
+        expect(
+          file.getFileBuffer(),
+          "the failed save's buffer is the untouched input",
+        ).toStrictEqual(seed);
+        expect(
+          file.properties().title,
+          "the accepted title remains staged after the native rejection",
+        ).toStrictEqual(["Changed"]);
+        // Correcting the number to a clear commits the retained title.
+        file.setProperties({ TRACKNUMBER: [] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().title).toStrictEqual(["Changed"]);
+        expect(reopened.properties().trackNumber).toBeUndefined();
+        expect(
+          reopened.getProperty("TRACK"),
+          "the binary APE pair target survives the clear",
+        ).toBeUndefined();
+      } finally {
+        reopened.dispose();
+      }
+      expect(
+        containsBytes(
+          saved,
+          apeItem("TRACK", new Uint8Array([9, 9]), APE_BINARY),
+        ),
+        "the binary APE TRACK payload is physically intact",
+      ).toBe(true);
+    });
+
+    it(`[${backend}] a save-as reconstruction rejects the same collision without touching the destination`, async () => {
+      const dir = await tempDir();
+      const source = join(dir, "source.mp3");
+      const destination = join(dir, "destination.mp3");
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "Original")],
+        ape: [apeItem("TRACK", new Uint8Array([9, 9]), APE_BINARY)],
+      });
+      await writeFile(source, seed);
+      const file = await taglibs[backend].open(source);
+      try {
+        file.setProperties({ title: ["Changed"], TRACKNUMBER: ["4"] });
+        await expect(file.saveToFile(destination)).rejects.toThrow(
+          /BINARY_COLLISION/,
+        );
+        expect(
+          await readFile(destination).catch(() => undefined),
+          "a preflight rejection never creates the destination",
+        ).toBeUndefined();
+        expect(
+          file.properties().title,
+          "the reconstruction failure leaves the editing handle staged",
+        ).toStrictEqual(["Changed"]);
+        file.setProperties({ TRACKNUMBER: [] });
+        await file.saveToFile(destination);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(destination);
+      try {
+        expect(reopened.properties().title).toStrictEqual(["Changed"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] an MP4 rejected operation leaves fields, baseline and log untouched`, async () => {
+      const seed = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+      const file = await taglibs[backend].open(seed.slice());
+      let originalTitle: string | undefined;
+      let saved: Uint8Array;
+      try {
+        originalTitle = file.properties().title?.[0];
+        expect(originalTitle).toBeDefined();
+        file.setMP4Item("trkn", "5/10");
+        expectWriteCode(
+          () =>
+            file.setProperties({ title: ["Changed"], TRACKNUMBER: ["bad"] }),
+          "INVALID_INPUT",
+        );
+        expect(
+          file.properties().title,
+          "the rejected grammar check commits no field",
+        ).toStrictEqual([originalTitle]);
+        expect(
+          file.getMP4Item("trkn"),
+          "the exact baseline is untouched by the rejection",
+        ).toStrictEqual("5/10");
+        expectWriteCode(
+          () =>
+            file.setProperties({
+              title: ["Changed"],
+              totalTracks: ["12", "15"],
+            }),
+          "AMBIGUOUS_VALUE",
+        );
+        expect(file.properties().title).toStrictEqual([originalTitle]);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(reopened.properties().title).toStrictEqual([originalTitle]);
+        expect(reopened.getMP4Item("trkn")).toStrictEqual("5/10");
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] an MP4 total-only write stages the baseline projection and supersedes a stale atom`, async () => {
+      const seed = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+      const seeded = await taglibs[backend].open(seed.slice());
+      let pairSeed: Uint8Array;
+      try {
+        seeded.setMP4Item("trkn", "3/12");
+        expect(seeded.save()).toStrictEqual(true);
+        pairSeed = seeded.getFileBuffer().slice();
+      } finally {
+        seeded.dispose();
+      }
+      const file = await taglibs[backend].open(pairSeed);
+      try {
+        file.setProperties({ totalTracks: ["15"] });
+        expect(
+          file.properties().trackNumber,
+          "the staged projection starts from the original atom, not the resolved edit",
+        ).toStrictEqual(["3/12"]);
+        expect(file.properties().totalTracks).toStrictEqual(["15"]);
+        expect(file.getMP4Item("trkn")).toStrictEqual("3/15");
+        expect(file.save()).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(pairSeed);
+      try {
+        expect(reopened.getMP4Item("trkn")).toStrictEqual("3/12");
+      } finally {
+        reopened.dispose();
+      }
+
+      // A no-atom total then clear leaves NO superseded resolved edit behind.
+      const without = await taglibs[backend].open(seed.slice());
+      let cleared: Uint8Array;
+      try {
+        without.removeMP4Item("trkn");
+        without.setProperties({ totalTracks: ["12"] });
+        expect(without.getMP4Item("trkn")).toStrictEqual("0/12");
+        without.setProperties({ totalTracks: [] });
+        expect(without.getMP4Item("trkn")).toBeUndefined();
+        expect(without.save()).toStrictEqual(true);
+        cleared = without.getFileBuffer().slice();
+      } finally {
+        without.dispose();
+      }
+      expect(
+        mp4PairPayload(cleared, "trkn"),
+        "the superseded resolved atom edit is removed",
+      ).toBeUndefined();
+    });
+
+    it(`[${backend}] a one-shot typed disc number inherits the stated denominator`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TPOS", "3/12")],
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        mergeTagUpdates(file, { discNumber: 5 });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer().slice();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        expect(
+          reopened.properties().discNumber,
+          "the typed disc keeps its numerator provenance through ingestion",
+        ).toStrictEqual(["5/12"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] canonical total spellings outrank aliases through the public map`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TRCK", "3/10")],
+      });
+      for (const order of [
+        { TRACKTOTAL: ["12"], TOTALTRACKS: ["15"] },
+        { TOTALTRACKS: ["15"], TRACKTOTAL: ["12"] },
+      ]) {
+        const file = await taglibs[backend].open(seed.slice());
+        let saved: Uint8Array;
+        try {
+          file.setProperties(order);
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer().slice();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await taglibs[backend].open(saved);
+        try {
+          expect(
+            reopened.properties().trackNumber,
+            "the canonical spelling wins regardless of insertion order",
+          ).toStrictEqual(["3/12"]);
+        } finally {
+          reopened.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] different-destination save-as does not settle; in-place does`, async () => {
+      const dir = await tempDir();
+      const seed = await mp3With({
+        id3v2: [textFrame("TRCK", "3/10")],
+      });
+      // Save-as (pathless buffer): the editing handle keeps its raw intent.
+      const asIs = await taglibs[backend].open(seed.slice());
+      const first = join(dir, "first.mp3");
+      const second = join(dir, "second.mp3");
+      try {
+        asIs.setProperties({ trackNumber: ["3/12"] });
+        await asIs.saveToFile(first);
+        asIs.tag().setTrack(5);
+        await asIs.saveToFile(second);
+      } finally {
+        asIs.dispose();
+      }
+      for (const [path, expected] of [
+        [first, "3/12"],
+        [second, "5/10"],
+      ] as const) {
+        const reopened = await taglibs[backend].open(path);
+        try {
+          expect(
+            reopened.properties().trackNumber,
+            `save-as leaves the source baseline untouched (${path})`,
+          ).toStrictEqual([expected]);
+        } finally {
+          reopened.dispose();
+        }
+      }
+
+      // In-place (same source path) settles; the next edit inherits the
+      // committed denominator.
+      const source = join(dir, "source.mp3");
+      await writeFile(source, seed);
+      const inPlace = await taglibs[backend].open(source);
+      try {
+        inPlace.setProperties({ trackNumber: ["3/12"] });
+        await inPlace.saveToFile();
+        inPlace.tag().setTrack(5);
+        await inPlace.saveToFile();
+      } finally {
+        inPlace.dispose();
+      }
+      const reopened = await taglibs[backend].open(source);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          "the in-place save settled and the committed source is the baseline",
+        ).toStrictEqual(["5/12"]);
+      } finally {
+        reopened.dispose();
+      }
+
+      // An equivalent relative spelling of the same source is in-place too.
+      const relativeSource = join(dir, "relative.mp3");
+      await writeFile(relativeSource, seed);
+      const equivalent = await taglibs[backend].open(resolve(relativeSource));
+      try {
+        equivalent.setProperties({ trackNumber: ["3/12"] });
+        await equivalent.saveToFile(relative(process.cwd(), relativeSource));
+        equivalent.tag().setTrack(5);
+        await equivalent.saveToFile();
+      } finally {
+        equivalent.dispose();
+      }
+      const relativeReopen = await taglibs[backend].open(relativeSource);
+      try {
+        expect(
+          relativeReopen.properties().trackNumber,
+          "path identity (not string equality) decides in-place",
+        ).toStrictEqual(["5/12"]);
+      } finally {
+        relativeReopen.dispose();
+      }
+    });
+
+    it(`[${backend}] a destination I/O failure keeps the source intent for retry`, async () => {
+      const dir = await tempDir();
+      const seed = await mp3With({ id3v2: [textFrame("TIT2", "Original")] });
+      const file = await taglibs[backend].open(seed.slice());
+      const good = join(dir, "good.mp3");
+      try {
+        file.setProperties({ title: ["Kept"] });
+        const directoryTarget = join(dir, "a-directory");
+        await writeFile(directoryTarget, new Uint8Array(0));
+        await rm(directoryTarget);
+        const { mkdir } = await import("node:fs/promises");
+        await mkdir(directoryTarget);
+        await expect(file.saveToFile(directoryTarget)).rejects.toThrow();
+        expect(
+          file.properties().title,
+          "the pre-commit failure keeps the staged intent",
+        ).toStrictEqual(["Kept"]);
+        await file.saveToFile(good);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(good);
+      try {
+        expect(reopened.properties().title).toStrictEqual(["Kept"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] ASF and Matroska pair records survive an unrelated nonbasic edit`, async () => {
+      for (const format of ["wma", "mka"] as const) {
+        const seed = new Uint8Array(await readFile(FIXTURE_PATH[format]));
+        const seeded = await taglibs[backend].open(seed.slice());
+        let pairSeed: Uint8Array;
+        try {
+          seeded.setProperties({ TRACKNUMBER: ["3"], TRACKTOTAL: ["12"] });
+          expect(seeded.save()).toStrictEqual(true);
+          pairSeed = seeded.getFileBuffer().slice();
+        } finally {
+          seeded.dispose();
+        }
+        const file = await taglibs[backend].open(pairSeed);
+        let saved: Uint8Array;
+        try {
+          file.setProperty("REPLAYGAIN_TRACK_GAIN", "-7.0 dB");
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer().slice();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await taglibs[backend].open(saved);
+        try {
+          expect(
+            reopened.properties().trackNumber,
+            `${format}: the pair number survives the replace path`,
+          ).toStrictEqual(["3"]);
+          expect(
+            reopened.properties().totalTracks,
+            `${format}: the independent total survives the replace path`,
+          ).toStrictEqual(["12"]);
+          expect(reopened.getProperty("REPLAYGAIN_TRACK_GAIN")).toStrictEqual([
+            "-7.0 dB",
+          ]);
+        } finally {
+          reopened.dispose();
+        }
+      }
+    });
+  }
+
+  it("[emscripten] an in-place partial save settles and the committed source becomes the baseline", async () => {
+    const dir = await tempDir();
+    const source = join(dir, "partial.mp3");
+    const seed = await mp3With({ id3v2: [textFrame("TIT2", "Original")] });
+    await writeFile(source, seed);
+    const file = await taglibs.emscripten.open(source, {
+      partial: true,
+      maxHeaderSize: 64 * 1024,
+      maxFooterSize: 64 * 1024,
+    });
+    try {
+      file.setProperties({ title: ["Partial A"] });
+      await file.saveToFile();
+      let check = await taglibs.emscripten.open(source);
+      try {
+        expect(check.properties().title).toStrictEqual(["Partial A"]);
+      } finally {
+        check.dispose();
+      }
+      file.setProperties({ artist: ["Partial B"] });
+      await file.saveToFile();
+      check = await taglibs.emscripten.open(source);
+      try {
+        expect(check.properties().title).toStrictEqual(["Partial A"]);
+        expect(check.properties().artist).toStrictEqual(["Partial B"]);
+      } finally {
+        check.dispose();
+      }
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("writeTagsBatch keeps both total spellings and ranks the canonical one", async () => {
+    await useSimpleBackend(false);
+    const dir = await tempDir();
+    const path = join(dir, "batch.mp3");
+    await writeFile(
+      path,
+      await mp3With({ id3v2: [textFrame("TRCK", "3/10")] }),
+    );
+    await writeTagsBatch([
+      {
+        path,
+        properties: { TRACKTOTAL: ["12"], TOTALTRACKS: ["15"] },
+      },
+    ]);
+    const reopened = await taglibs.emscripten.open(path);
+    try {
+      expect(
+        reopened.properties().trackNumber,
+        "batch ingestion preserves the spellings until the reducer ranks them",
+      ).toStrictEqual(["3/12"]);
+    } finally {
+      reopened.dispose();
+    }
+  });
 });

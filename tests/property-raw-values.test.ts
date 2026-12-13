@@ -1701,14 +1701,17 @@ describe("track and disc totals land in the standard on-disk field", () => {
             } finally {
               file2.dispose();
             }
+            // MP3 is a folding owner: the excluded empty total excludes the
+            // WHOLE joined mutation, so the pre-existing TRCK=3 survives (the
+            // bare `4` certified the defect at taglib_pair_plan.h:441).
             for (const reader of BACKENDS) {
               expect(
                 await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}: empty total list`,
-              ).toStrictEqual(["4"]);
+                `${reader} reading a file written by ${writer}: an excluded total preserves the joined pair`,
+              ).toStrictEqual(["3"]);
               expect(
                 await readProperty(reader, path, "totalTracks"),
-                `${reader} reading a file written by ${writer}: the excluded total leaves no total`,
+                `${reader} reading a file written by ${writer}: the excluded total leaves the joined total`,
               ).toStrictEqual(undefined);
             }
           }
