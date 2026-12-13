@@ -32,18 +32,20 @@ namespace taglib_wasm {
 tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
                               size_t* outSize);
 
-/** Apply a non-MP4 PropertyMap (replace semantics), defined in taglib_write.cpp. */
-void apply_property_map(TagLib::File* file, const TagLib::PropertyMap& map);
-
 /**
  * Apply a MessagePack PropertyMap DELTA: the map names the fields the caller
  * wrote, and each is applied to its physical owner while every other field —
  * including a same-named field of a secondary tag — stays unchanged. An empty
- * map writes nothing (the batch snapshot path keeps its replace-style
- * `apply_property_map`). Structured channels are not touched.
+ * map writes nothing (the batch save path keeps its replace-style
+ * `apply_propmap`). Structured channels are not touched.
+ *
+ * `writtenKeys` (may be NULL) receives the named keys upper-cased, so the
+ * live handle can tell an explicit clear (a field it must treat as edited)
+ * from a read-back echo.
  */
 tl_error_code apply_live_property_map(TagLib::File* file,
-                                      std::span<const uint8_t> data);
+                                      std::span<const uint8_t> data,
+                                      std::set<std::string>* writtenKeys = nullptr);
 
 /**
  * Apply one live write map to an open file. The map carries only the keys the
@@ -58,7 +60,8 @@ tl_error_code apply_live_property_map(TagLib::File* file,
 tl_error_code apply_live_write_map(TagLib::File* file,
                                    std::span<const uint8_t> data,
                                    std::set<std::string>* rawMappedIdsWritten,
-                                   std::set<std::string>* rawMappedIdsRemoved);
+                                   std::set<std::string>* rawMappedIdsRemoved,
+                                   std::set<std::string>* writtenKeys = nullptr);
 
 } // namespace taglib_wasm
 

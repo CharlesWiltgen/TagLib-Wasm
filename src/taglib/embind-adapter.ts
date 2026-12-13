@@ -36,6 +36,7 @@ import {
   sameGroup,
 } from "./mp4-atom-writes.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
+import { retireSupersededRawRemovals } from "./id3v2-frames.ts";
 import {
   planPropertyWrite,
   type PlannedPropertyWrite,
@@ -232,7 +233,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // Track writes in this closure so the registry entry works identically on
   // both backends; the underlying Embind handle still applies each write
   // immediately, this just mirrors that write into `stagedId3v2Frames`.
-  const stagedId3v2Frames: Record<string, Uint8Array[]> = {};
+  let stagedId3v2Frames: Record<string, Uint8Array[]> = {};
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
@@ -252,6 +253,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let atomEdits: AtomEditLog = new Map();
   const writtenFields = new Map<string, readonly string[] | null>();
   const encoder = new TextEncoder();
+
+  /**
+   * A typed/property write to a basic field supersedes an earlier raw removal
+   * of that field's frame: the rebuild must replay the value, not re-delete
+   * it (the live handle applied both in that order).
+   */
+  const retireRawRemovals = (fields: readonly string[]): void => {
+    stagedId3v2Frames =
+      retireSupersededRawRemovals(stagedId3v2Frames, fields) ?? {};
+  };
 
   /** Atom types from the live freeform list plus pending exact writes. */
   const atomTypes = (): Map<string, number> => {
@@ -432,11 +443,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         if (basicField !== undefined) delete writtenBasic[basicField];
       }
       mergeProperties(raw as unknown as RawPropertyMapHandle, update);
+      retireRawRemovals(Object.keys(update));
     },
     // Through the merge too: Embind's C++ setProperty only adds the key, so an
     // alias spelling of the same field survived beside the new value.
     setProperty(key: string, value: string): void {
       writeProperty(key, value);
+      retireRawRemovals([key]);
     },
     setMP4Item(key: string, value: string): void {
       if (key === "rtng") {
@@ -517,6 +530,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         for (const key of Object.keys(writtenBasic)) {
           delete writtenBasic[key as keyof BasicTagData];
         }
+        // The reparse turned every raw write into a typed frame, so the
+        // staged replay record is settled with them. Embind's native handle
+        // retires its Duplicate-suppression set; this keeps the reconstruct
+        // half in step (WASI's resetWriteState does the same).
+        stagedId3v2Frames = {};
         stripId3 = undefined;
         requestedChapterStyle = undefined;
       }
@@ -580,6 +598,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       } finally {
         tw.delete();
       }
+      retireRawRemovals(Object.keys(data));
     },
     getBextData(): Uint8Array | undefined {
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();
@@ -630,14 +649,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       recordWrite({ LYRICS: texts }, "propertyMap");
-      const handle = raw as unknown as {
-        getProperties(): Record<string, string[]>;
-        setProperties(p: Record<string, string[]>): void;
-      };
-      const props = handle.getProperties();
-      if (texts.length > 0) props["LYRICS"] = texts;
-      else delete props["LYRICS"];
-      handle.setProperties(props);
+      // LYRICS only: the C++ write is a DELTA where an omitted key means
+      // "unchanged". Re-sending the projection made a clear a no-op and
+      // pushed every basic field through the owners of an unrelated edit.
+      (raw as unknown as RawPropertyMapHandle).setProperties({ LYRICS: texts });
     },
     // The ratings channel is authoritative over a pending RATING item edit,
     // exactly as WASI's setRatings makes it (the write mirrors the atom).

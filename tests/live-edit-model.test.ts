@@ -288,6 +288,240 @@ it("a non-basic property write leaves APEv2's and ID3v1's artists intact on both
   }
 });
 
+/** The concatenated text bodies of every frame `id` on a reopened file. */
+function frameTexts(
+  file: { getId3v2Frames(id: string): { data: Uint8Array }[] },
+  id: string,
+): string {
+  return file
+    .getId3v2Frames(id)
+    .map((entry) => decLatin1.decode(entry.data))
+    .join("\n");
+}
+
+/** A USLT body: UTF-8 encoding, language, empty description, text. */
+function lyricsFrame(text: string): Uint8Array {
+  return frame(
+    "USLT",
+    cat(
+      new Uint8Array([3]),
+      enc.encode("eng"),
+      new Uint8Array([0]),
+      enc.encode(text),
+    ),
+  );
+}
+
+// Read precedence is not write ownership. A tagless MP3 has an empty ID3v2
+// tag object, so the typed title materializes ID3v2; the COMPOSER write must
+// land in that same tag instead of replacing it from a projection captured
+// before the title was written.
+it("a tagless MP3 keeps the title written beside a non-basic property on both backends", async () => {
+  const seed = await mp3With({});
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ TITLE: ["New"], COMPOSER: ["Comp"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.tag().title,
+        `${backend}: the title the same write created`,
+      ).toStrictEqual("New");
+      expect(
+        reopened.getProperty("COMPOSER"),
+        `${backend}: the non-basic key`,
+      ).toStrictEqual(["Comp"]);
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// ID3v1 cannot represent COMPOSER. The write must reach a tag that can hold
+// it instead of being swallowed by the projection's current owner, and the
+// ID3v1 fields it never named must stay byte-identical.
+it("an ID3v1-only MP3 routes a COMPOSER write to a tag that can hold it", async () => {
+  const seed = await mp3With({
+    id3v1: {
+      title: "V1Title",
+      artist: "V1Artist",
+      album: "V1Album",
+      genre: 17,
+    },
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ COMPOSER: ["Comp"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const v1 = id3v1AtEnd(saved);
+    expect(
+      id3v1Field(v1, 3, 30),
+      `${backend}: ID3v1 title is untouched`,
+    ).toStrictEqual("V1Title");
+    expect(
+      id3v1Field(v1, 33, 30),
+      `${backend}: ID3v1 artist is untouched`,
+    ).toStrictEqual("V1Artist");
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getProperty("COMPOSER"),
+        `${backend}: COMPOSER reached a capable tag`,
+      ).toStrictEqual(["Comp"]);
+      expect(
+        frameTexts(reopened, "TCOM"),
+        `${backend}: COMPOSER landed in ID3v2`,
+      ).toContain("Comp");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// The projection is APEv2 (the only populated tag, and APEv2 outranks the
+// empty ID3v2 object). A combined title+composer write must create ID3v2 for
+// both keys and leave APEv2's own album where it was.
+it("an APEv2-only MP3 keeps its album when ID3v2 is created by the same write", async () => {
+  const seed = await mp3With({ ape: [apeText("ALBUM", "ApeAlbum")] });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ TITLE: ["New"], COMPOSER: ["Comp"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, apeText("ALBUM", "ApeAlbum")),
+      `${backend}: APEv2's album is untouched`,
+    ).toBe(true);
+    const reopened = await taglib.open(saved);
+    try {
+      expect(reopened.tag().title, `${backend}: title`).toStrictEqual("New");
+      expect(
+        reopened.getProperty("ALBUM"),
+        `${backend}: the APEv2 album reads through the union fallback`,
+      ).toStrictEqual(["ApeAlbum"]);
+      expect(
+        frameTexts(reopened, "TCOM"),
+        `${backend}: COMPOSER landed in ID3v2`,
+      ).toContain("Comp");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// A typed comment is a COMMENT mutation, not a property-map rewrite of the
+// read projection: the ID3v1/APEv2 artists are values the caller never named.
+it("a typed comment leaves unrelated artists alone on both backends", async () => {
+  const seed = await mp3With({
+    id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+    ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
+    id3v1: {
+      title: "V1Title",
+      artist: "V1Artist",
+      album: "V1Album",
+      genre: 17,
+    },
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.tag().setComment("New comment");
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+      `${backend}: APEv2 ARTIST is untouched`,
+    ).toBe(true);
+    expect(
+      id3v1Field(id3v1AtEnd(saved), 33, 30),
+      `${backend}: ID3v1 artist is untouched`,
+    ).toStrictEqual("V1Artist");
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.tag().comment,
+        `${backend}: the comment was written`,
+      ).toStrictEqual("New comment");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// setLyrics is a LYRICS mutation. Emscripten used to re-send the whole
+// projection beside it, which pushed ID3v2's artist into ID3v1 and APEv2.
+it("a lyrics edit leaves unrelated artists alone on both backends", async () => {
+  const seed = await mp3With({
+    id3v2: [
+      textFrame("TIT2", "V2Title"),
+      textFrame("TPE1", "V2Artist"),
+      lyricsFrame("old lyric"),
+    ],
+    ape: [apeText("ARTIST", "ApeArtist")],
+    id3v1: {
+      title: "V1Title",
+      artist: "V1Artist",
+      album: "V1Album",
+      genre: 17,
+    },
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setLyrics([{ text: "New lyric" }]);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+      `${backend}: APEv2 ARTIST is untouched`,
+    ).toBe(true);
+    expect(
+      id3v1Field(id3v1AtEnd(saved), 33, 30),
+      `${backend}: ID3v1 artist is untouched`,
+    ).toStrictEqual("V1Artist");
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getLyrics().map((lyric) => lyric.text),
+        `${backend}: the lyrics were written`,
+      ).toStrictEqual(["New lyric"]);
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 it("[wasi] save-as through another spelling of the source leaves the live offsets valid", async () => {
   const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
   const seed = await mp3With({
@@ -397,6 +631,51 @@ for (const via of VIAS) {
             1,
           );
           expect(chapters[0].title).toStrictEqual("Intro");
+        } finally {
+          reopened.dispose();
+        }
+      }
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+}
+
+// A raw removal followed by a typed write is TWO operations in that order.
+// The save-as / partial rebuild replays the written state, so it must not
+// re-apply the superseded removal after the title that replaced it — that
+// order loses the title on the destination even though the live handle has it.
+for (const via of VIAS) {
+  it(`${via}: a typed title written after a raw removal survives the rebuild`, async () => {
+    const seed = await mp3With({ id3v2: [textFrame("TIT2", "Old Title")] });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
+    try {
+      const src = join(dir, "seed.mp3");
+      await writeFile(src, seed);
+      for (const backend of BACKENDS) {
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        const file = await openVia(backend, via, src, seed, 1024);
+        const out = join(dir, `${backend}.mp3`);
+        try {
+          file.removeId3v2Frames("TIT2");
+          file.tag().setTitle("Replacement");
+          expect(
+            file.getId3v2Frames("TIT2").length,
+            `${backend}: the live handle holds the replacement`,
+          ).toStrictEqual(1);
+          // "keep" writes ID3v2 only: the ID3v1 duplicate cannot rescue a
+          // title the rebuild deleted from ID3v2.
+          await file.saveToFile(out, { id3v1: "keep" });
+        } finally {
+          file.dispose();
+        }
+        const saved = new Uint8Array(await readFile(out));
+        const reopened = await taglib.open(saved);
+        try {
+          expect(
+            reopened.tag().title,
+            `${backend}: the destination keeps the replacement`,
+          ).toStrictEqual("Replacement");
         } finally {
           reopened.dispose();
         }

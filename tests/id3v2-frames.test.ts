@@ -487,6 +487,30 @@ for (const backend of BACKENDS) {
     expect(id3v1Text(v1, 3, 30)).toStrictEqual("Sync Check");
   });
 
+  it(`[${backend}] a successful save retires raw-frame suppression for later saves`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    let out: Uint8Array;
+    try {
+      // The first save reparses the written bytes, so the raw TIT2 is now a
+      // normal typed frame of the live handle. A later unrelated raw write
+      // must not inherit its Duplicate suppression.
+      file.setId3v2Frames("TIT2", [utf8TextFrame("Sync Check")]);
+      expect(file.save()).toStrictEqual(true);
+      expect(file.getId3v2Frames("TIT2").length).toStrictEqual(1);
+      file.setId3v2Frames("PRIV", [new Uint8Array([1, 2, 3])]);
+      expect(file.save()).toStrictEqual(true);
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const v1 = trailingId3v1(out);
+    expect(
+      v1,
+      "the second save's Duplicate pass must run after the first save settled",
+    ).toBeDefined();
+    expect(id3v1Text(v1, 3, 30)).toStrictEqual("Sync Check");
+  });
+
   it(`[${backend}] removing all raw mapped frames restores ID3v1 sync`, async () => {
     const { taglib, file } = await openMp3(backend);
     let seeded: Uint8Array;

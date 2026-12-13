@@ -38,6 +38,55 @@ export function assertFrameBodies(id: string, data: Uint8Array[]): void {
   }
 }
 
+/**
+ * The ID3v2 frame each basic-field write creates. A staged raw REMOVAL of one
+ * of these IDs is superseded by a later typed or property write to that field:
+ * the live handle applied the removal first, so a rebuild must replay the
+ * value instead of re-deleting it. Raw writes (non-empty bodies) are not
+ * superseded — the live handle keeps raw bytes ahead of a later typed setter
+ * (I3 spec amendment), and replaying them last reproduces that.
+ */
+const BASIC_FIELD_FRAME_IDS: Readonly<Record<string, string>> = {
+  TITLE: "TIT2",
+  title: "TIT2",
+  ARTIST: "TPE1",
+  artist: "TPE1",
+  ALBUM: "TALB",
+  album: "TALB",
+  COMMENT: "COMM",
+  comment: "COMM",
+  GENRE: "TCON",
+  genre: "TCON",
+  DATE: "TDRC",
+  date: "TDRC",
+  year: "TDRC",
+  TRACKNUMBER: "TRCK",
+  trackNumber: "TRCK",
+  track: "TRCK",
+};
+
+/**
+ * Drop staged raw removals that a later write to the same field supersedes.
+ * Returns the same object when nothing changes, so callers can keep the
+ * reference.
+ */
+export function retireSupersededRawRemovals(
+  staged: Record<string, Uint8Array[]> | undefined,
+  fields: readonly string[],
+): Record<string, Uint8Array[]> | undefined {
+  if (staged === undefined) return undefined;
+  let next = staged;
+  for (const field of fields) {
+    const id = BASIC_FIELD_FRAME_IDS[field];
+    if (id === undefined) continue;
+    const entry = next[id];
+    if (entry === undefined || entry.length > 0) continue;
+    if (next === staged) next = { ...staged };
+    delete next[id];
+  }
+  return next;
+}
+
 /** Normalize a handle-level frame for the public API (zero flags → absent). */
 export function toPublicFrame(frame: RawId3v2Frame): Id3v2Frame {
   return {

@@ -370,6 +370,38 @@ describe("AudioFileImpl.saveToFile()", () => {
     expect(got.emscripten).toStrictEqual(got.wasi);
   });
 
+  // `setLyrics([])` is a clear, not an omitted key. Emscripten rebuilt the
+  // whole PropertyMap and handed it to a delta primitive where an absent key
+  // means "unchanged", so the lyrics survived the clear.
+  it("setLyrics([]) clears existing lyrics on both backends", async () => {
+    for (const backend of ["wasi", "emscripten"] as const) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seedFile = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      seedFile.setLyrics([{ text: "old lyric" }]);
+      expect(seedFile.save()).toStrictEqual(true);
+      const seeded = seedFile.getFileBuffer();
+      seedFile.dispose();
+
+      const file = await tl.open(seeded);
+      file.setLyrics([]);
+      expect(file.save()).toStrictEqual(true);
+      const cleared = file.getFileBuffer();
+      file.dispose();
+
+      const reopened = await tl.open(cleared);
+      try {
+        expect(
+          reopened.getLyrics(),
+          `${backend}: the clear must remove the lyrics`,
+        ).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
   // Regression GUARD: taglib-eyp — applyTags/updateFile do a text-only
   // read-modify-write (setProperties({ ...properties(), ...new })), and
   // properties() hides lyrics, so the write must leave the existing lyrics

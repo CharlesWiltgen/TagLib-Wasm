@@ -539,8 +539,74 @@ for (const backend of BACKENDS) {
         "brand new comment",
       );
     });
+
+    // The preservation decision belongs to the FIELD, not to ID3v2's value:
+    // an explicit COMMENT clear leaves ID3v2's comment empty (it already was),
+    // so a comparison against ID3v2 cannot see it. Treat the edit as an edit.
+    it("MPEG: an explicit comment clear is not undone by the v1.0 restore", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "OldTitle")],
+        id3v1: {
+          title: "OldTitle",
+          comment30: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+          genre: 17,
+        },
+      });
+      const file = await taglibs[backend].open(seed);
+      let saved: Uint8Array;
+      try {
+        file.removeProperty("COMMENT");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        id3v1Field(id3v1AtEnd(saved), 97, 30),
+        "the cleared 30-byte comment stays clear",
+      ).toStrictEqual("");
+    });
   });
 }
+
+// Native settlement drops the parsed file after a failed save. The JS side
+// must drop the projection with it: a cached read or a scalar setter that
+// still "works" is editing a file that no longer exists in the module.
+describe.skipIf(!supportsExnref())("failed-save settlement [wasi]", () => {
+  it("invalidates the cached projection and propagates setter failures", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+    const seed = zeroMovieDuration(
+      new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+    );
+    const file = await taglib.open(seed);
+    try {
+      file.tag().setTitle("Edited");
+      file.setChapters([{ startTimeMs: 0, title: "Chapter" }]);
+      // Refresh the read cache BEFORE the failing save: the settlement must
+      // drop a cache that would otherwise answer every later read.
+      expect(
+        file.properties().title,
+        "the cache is current before the save",
+      ).toStrictEqual(["Edited"]);
+      expect(
+        file.save(),
+        "the QuickTime chapter write fails on a zero-duration movie",
+      ).toStrictEqual(false);
+      expect(file.isValid()).toStrictEqual(false);
+      expect(
+        () => file.properties(),
+        "the stale projection must not be served",
+      ).toThrow();
+      expect(
+        () => file.tag().setTitle("Again"),
+        "a setter on the invalidated handle must fail loudly",
+      ).toThrow();
+    } finally {
+      file.dispose();
+    }
+  });
+});
 
 describe.skipIf(!supportsExnref())("live handle open errors [wasi]", () => {
   it("keeps the native open failure instead of overwriting it with a bad handle", async () => {

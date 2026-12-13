@@ -7,65 +7,213 @@
  * an unrelated COMPOSER write rewrote ID3v1's artist from ID3v2's, and the
  * typed mirrors (tagunion.cpp setUnion) then rewrote APEv2's too.
  *
- * Here the basic single-value fields go through the same union typed setters a
- * caller's `tag()` setter uses, while DATE/TRACKNUMBER (raw strings) and every
- * other key go to the tag the projection came from. A secondary tag is never
- * rebuilt from a value it did not supply. Header-inline so the WASI boundary
- * (taglib_write.cpp) and the Embind binding (build/taglib_embind.cpp) apply
- * writes identically without linking the WASI-only translation unit.
+ * READ PRECEDENCE IS NOT WRITE OWNERSHIP. The tag a value happens to be read
+ * from (the first non-empty union member) is not necessarily a tag that can
+ * hold the key being written, and the file projection changes shape as the
+ * write materializes tags. This header therefore picks the physical owner(s)
+ * from TagLib's own property-map contract before any mutation, merges each
+ * delta into THAT tag's own map, and replaces only that tag:
+ *
+ * Property-map owners (File::setProperties, cited per format):
+ *   MPEG                -> ID3v2 (creates) + ID3v1 if present
+ *                          (mpegfile.cpp:187-195; APEv2 is never written)
+ *   FLAC                -> Xiph comment only (flacfile.cpp:158-160)
+ *   WAV                 -> ID3v2 + RIFF INFO (wavfile.cpp:159-163)
+ *   APE/MPC/WavPack     -> APEv2 (creates) + ID3v1 if present
+ *   TrueAudio           -> ID3v2 (creates) + ID3v1 if present
+ *   DSDIFF              -> ID3v2 only (dsdifffile.cpp:203-206; never DIIN)
+ *   any other format    -> its single tag (file->properties())
+ *   ASF                 -> its one tag, through the file projection because
+ *                          untranslated attributes live in unsupportedData()
+ *
+ * The first owner is the PRIMARY: non-basic keys have no meaning to a
+ * secondary tag, so they go there (and a capable primary is created for them,
+ * e.g. ID3v2 for an APEv2-only MP3). Basic keys follow the property-map owner
+ * list, and an owner that cannot represent one omits it — ID3v1 stores one
+ * value per fixed field (no COMPOSER, no lists), RIFF INFO only its four-byte
+ * ID table. The key is carried by the owner that can hold it, never dropped.
+ *
+ * The owner's own map is also what preserves its untouched state: a described
+ * COMM ("COMMENT:iTunNORM") and a hidden numeric TCON are fields the read
+ * projection of the OWNER itself carries, so merging them back keeps the
+ * frames that a projection of a DIFFERENT tag would erase.
+ *
+ * Header-inline so the WASI boundary (taglib_write.cpp) and the Embind binding
+ * (build/taglib_embind.cpp) apply writes identically without linking the
+ * WASI-only translation unit.
  */
 #ifndef TAGLIB_LIVE_PROPERTY_DELTA_H
 #define TAGLIB_LIVE_PROPERTY_DELTA_H
 
 #include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
-#include "taglib_read_fallbacks.h"
 
+#include <apefile.h>
 #include <asffile.h>
+#include <dsdifffile.h>
+#include <flacfile.h>
+#include <id3v1tag.h>
 #include <id3v2tag.h>
+#include <mpcfile.h>
 #include <mpegfile.h>
 #include <tag.h>
-#include <tagunion.h>
 #include <tfile.h>
 #include <tpropertymap.h>
+#include <trueaudiofile.h>
+#include <wavfile.h>
+#include <wavpackfile.h>
+
+#include <cstddef>
+#include <vector>
 
 namespace taglib_wasm {
 
-/**
- * The physical tag the read projection came from: the first non-empty member
- * of a TagUnion (the same member TagUnion::properties() reads), or the file's
- * single tag. Null when a union has no tag yet.
- */
-inline TagLib::Tag* projection_owner(TagLib::File* file)
+namespace property_delta_detail {
+
+/** The seven Tag interface scalars a basic-field write can reach. */
+inline bool is_basic_field(const TagLib::String& key)
 {
-    TagLib::Tag* tag = file->tag();
-    auto* unionTag = dynamic_cast<TagLib::TagUnion*>(tag);
-    if (unionTag == nullptr) return tag;
-    for (int index = 0; index < 3; index++) {
-        TagLib::Tag* member = (*unionTag)[index];
-        if (member != nullptr && !member->isEmpty()) return member;
+    static constexpr const char* kBasicFields[] = {
+        "ALBUM", "ARTIST", "COMMENT", "DATE", "GENRE", "TITLE",
+        "TRACKNUMBER",
+    };
+    for (const char* field : kBasicFields) {
+        if (key == field) return true;
     }
-    return nullptr;
+    return false;
 }
 
-/** Merge `delta` into one tag's own map and replace THAT tag only. */
-inline void apply_tag_delta(TagLib::File* file, TagLib::Tag* tag,
-                            const TagLib::PropertyMap& delta)
+/** RIFF INFO's four-byte ID table (infotag.cpp:171-195). */
+inline bool info_holds_key(const TagLib::String& key)
 {
-    // Start from the file's OWN projection, not the tag's raw map: ASF's
-    // untranslated attributes live in unsupportedData() and only the read
-    // fallback surfaces them as keys. Without it a rebuild treats every
-    // unknown attribute as omitted and deletes it.
+    static constexpr const char* kInfoKeys[] = {
+        "ALBUM",          "ARRANGER",      "ARTIST",
+        "ARTISTWEBPAGE",  "BPM",           "COMMENT",
+        "COMPOSER",       "COPYRIGHT",     "DATE",
+        "DISCSUBTITLE",   "ENCODEDBY",     "ENCODING",
+        "ENCODINGTIME",   "GENRE",         "ISRC",
+        "LABEL",          "LANGUAGE",      "LYRICIST",
+        "MEDIA",          "PERFORMER",     "RELEASECOUNTRY",
+        "REMIXER",        "TITLE",         "TRACKNUMBER",
+    };
+    for (const char* field : kInfoKeys) {
+        if (key == field) return true;
+    }
+    return false;
+}
+
+/**
+ * Whether \a tag deliberately omits this entry from a PropertyMap write.
+ * Only secondary owners omit: the primary is the write's last resort.
+ */
+inline bool owner_omits_entry(const TagLib::Tag* tag,
+                              const TagLib::String& key,
+                              const TagLib::StringList& values)
+{
+    if (tag == nullptr) return true;
+    if (dynamic_cast<const TagLib::ID3v1::Tag*>(tag) != nullptr) {
+        // One value per fixed-width field; a multi-value write is carried by
+        // the text owner.
+        if (values.size() > 1) return true;
+        const TagLib::String upper = key.upper();
+        return !(upper == "TITLE" || upper == "ARTIST" ||
+                 upper == "ALBUM" || upper == "COMMENT" ||
+                 upper == "GENRE" || upper == "DATE" ||
+                 upper == "TRACKNUMBER");
+    }
+    if (dynamic_cast<const TagLib::RIFF::Info::Tag*>(tag) != nullptr) {
+        return !info_holds_key(key.upper());
+    }
+    return false;
+}
+
+/** The file's live ID3v2 tag, whichever union member it is. */
+inline TagLib::ID3v2::Tag* id3v2_tag_of(TagLib::File* file)
+{
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file))
+        return mpeg->ID3v2Tag(false);
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file))
+        return flac->ID3v2Tag(false);
+    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file))
+        return wav->ID3v2Tag();
+    if (auto* tta = dynamic_cast<TagLib::TrueAudio::File*>(file))
+        return tta->ID3v2Tag(false);
+    if (auto* dsd = dynamic_cast<TagLib::DSDIFF::File*>(file))
+        return dsd->ID3v2Tag(false);
+    return dynamic_cast<TagLib::ID3v2::Tag*>(file->tag());
+}
+
+} // namespace property_delta_detail
+
+/**
+ * The physical property-map owners of \a file, TagLib's own order, primary
+ * first. Owners that only exist on disk when present (ID3v1) are returned
+ * only when present; the primary is created — a property write is what gives
+ * an APEv2-only MP3 an ID3v2 tag for a key APEv2 cannot own.
+ */
+inline std::vector<TagLib::Tag*> live_property_owners(TagLib::File* file)
+{
+    using namespace property_delta_detail;
+    std::vector<TagLib::Tag*> owners;
+    if (file == nullptr) return owners;
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
+        if (auto* v2 = mpeg->ID3v2Tag(true)) owners.push_back(v2);
+        if (auto* v1 = mpeg->ID3v1Tag()) owners.push_back(v1);
+    } else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        if (auto* xiph = flac->xiphComment(true)) owners.push_back(xiph);
+    } else if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        if (auto* v2 = wav->ID3v2Tag()) owners.push_back(v2);
+        if (auto* info = wav->InfoTag()) owners.push_back(info);
+    } else if (auto* ape = dynamic_cast<TagLib::APE::File*>(file)) {
+        if (auto* tag = ape->APETag(true)) owners.push_back(tag);
+        if (auto* v1 = ape->ID3v1Tag()) owners.push_back(v1);
+    } else if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file)) {
+        if (auto* tag = mpc->APETag(true)) owners.push_back(tag);
+        if (auto* v1 = mpc->ID3v1Tag()) owners.push_back(v1);
+    } else if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) {
+        if (auto* tag = wv->APETag(true)) owners.push_back(tag);
+        if (auto* v1 = wv->ID3v1Tag()) owners.push_back(v1);
+    } else if (auto* tta = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+        if (auto* v2 = tta->ID3v2Tag(true)) owners.push_back(v2);
+        if (auto* v1 = tta->ID3v1Tag()) owners.push_back(v1);
+    } else if (auto* dsd = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        if (auto* v2 = dsd->ID3v2Tag(true)) owners.push_back(v2);
+    } else if (TagLib::Tag* tag = file->tag()) {
+        owners.push_back(tag);
+    }
+    return owners;
+}
+
+/** Merge \a delta into one tag's own map and replace THAT tag only. */
+inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta)
+{
+    if (tag == nullptr) return;
+    // The tag's own projection, never the file's: values that live in some
+    // other union member must not be materialized here, and this tag's
+    // described/unsupported shapes (COMMENT:desc, a hidden TCON) must survive.
+    TagLib::PropertyMap merged = tag->properties();
+    for (const auto& [key, values] : delta) {
+        if (values.isEmpty()) merged.erase(key);
+        else merged[key] = values;
+    }
+    tag->setProperties(merged);
+}
+
+/**
+ * Merge \a delta into the file's own projection. Correct only when the file
+ * has a single tag (or ASF, whose untranslated attributes exist only there).
+ */
+inline void apply_file_delta(TagLib::File* file,
+                             const TagLib::PropertyMap& delta)
+{
+    if (file == nullptr) return;
     TagLib::PropertyMap merged = file->properties();
     taglib_wasm::merge_asf_unsupported_properties(file, merged);
     for (const auto& [key, values] : delta) {
         if (values.isEmpty()) merged.erase(key);
         else merged[key] = values;
     }
-    const TagLib::PropertyMap ignored = tag->setProperties(merged);
-    // ASF drops attributes it does not translate (asftag.cpp): write the
-    // ignored keys as real attributes and remove the unknown attributes this
-    // delta emptied (taglib-984r). No-op on every other format.
+    const TagLib::PropertyMap ignored = file->setProperties(merged);
     taglib_wasm::apply_asf_properties(file, merged, ignored);
 }
 
@@ -76,84 +224,59 @@ inline void apply_tag_delta(TagLib::File* file, TagLib::Tag* tag,
 inline void apply_live_property_delta(TagLib::File* file,
                                       const TagLib::PropertyMap& delta)
 {
+    using namespace property_delta_detail;
     if (file == nullptr || delta.isEmpty()) return;
-    TagLib::Tag* tag = file->tag();
-    TagLib::Tag* owner = projection_owner(file);
-    TagLib::PropertyMap ownerDelta;
-    // ASF's typed setters write the content-description field while the file
-    // may hold the same value as an attribute; only its PropertyMap write
-    // erases both. Every key therefore goes to the owner map on ASF.
-    const bool asf = dynamic_cast<TagLib::ASF::File*>(file) != nullptr;
-    for (const auto& [key, values] : delta) {
-        const bool basic = key == "TITLE" || key == "ARTIST" ||
-                           key == "ALBUM" || key == "GENRE";
-        if (!asf && basic && values.size() <= 1 && tag != nullptr) {
-            // A hidden numeric TCON projects GENRE as [""]; writing that
-            // projection back is a round-trip echo, not a clear — the frame
-            // and ID3v1's genre byte must survive (taglib-yc1x/nvn5).
-            if (key == "GENRE" && values.size() == 1 &&
-                values.front().isEmpty()) {
-                auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-                if (mpeg &&
-                    taglib_wasm::id3v2_genre_is_hidden(mpeg->ID3v2Tag()))
-                    continue;
-            }
-            const TagLib::String value =
-                values.isEmpty() ? TagLib::String() : values.front();
-            if (key == "TITLE") tag->setTitle(value);
-            else if (key == "ARTIST") tag->setArtist(value);
-            else if (key == "ALBUM") tag->setAlbum(value);
-            else tag->setGenre(value);
-            continue;
-        }
-        if (!asf && (key == "DATE" || key == "TRACKNUMBER") &&
-            tag != nullptr) {
-            // Numeric members of every tag get the parsed value (old
-            // file-level setProperties wrote ID3v1's year/track too), and the
-            // owner keeps the raw string: TDRC/TRCK can hold "1975-10-31" and
-            // "3/12", ID3v1 only holds integers. The owner write runs last, so
-            // the raw value wins wherever it is representable.
-            const int number = values.isEmpty() ? 0 : values.front().toInt();
-            if (key == "DATE") tag->setYear(static_cast<unsigned int>(number));
-            else tag->setTrack(static_cast<unsigned int>(number));
-            ownerDelta[key] = values;
-            continue;
-        }
-        if (key == "COMMENT" && tag != nullptr) {
-            if (asf || taglib_wasm::has_xiph_comment(file)) {
-                // Xiph stores COMMENT as a first-class field.
-                ownerDelta[key] = values;
-                continue;
-            }
-            // The owner's own property map carries described COMM keys
-            // ("COMMENT:iTunNORM"), so a bare-comment edit through it keeps
-            // those frames; a typed union setComment("") deletes every COMM
-            // frame. Secondary tags get the same typed comment the old union
-            // mirror gave them (never an empty one, which would materialize a
-            // tag that hides the owner's basics).
-            ownerDelta[key] = values;
-            const TagLib::String text =
-                values.isEmpty() ? TagLib::String() : values.front();
-            if (auto* unionTag = dynamic_cast<TagLib::TagUnion*>(tag)) {
-                for (int index = 0; index < 3; index++) {
-                    TagLib::Tag* member = (*unionTag)[index];
-                    if (member != nullptr && member != owner &&
-                        !member->isEmpty())
-                        member->setComment(text);
-                }
-            }
-            continue;
-        }
-        ownerDelta[key] = values;
-    }
-    if (ownerDelta.isEmpty()) return;
-    if (owner == nullptr) {
-        // No tag exists yet: the file's own setProperties creates the
-        // format's default tag, and there is no secondary state to protect.
-        file->setProperties(ownerDelta);
+
+    // ASF has one tag, and its untranslated attributes are only visible in
+    // the file projection; there is no second tag to protect.
+    if (dynamic_cast<TagLib::ASF::File*>(file) != nullptr) {
+        apply_file_delta(file, delta);
         return;
     }
-    apply_tag_delta(file, owner, ownerDelta);
+
+    const std::vector<TagLib::Tag*> owners = live_property_owners(file);
+    if (owners.empty()) {
+        apply_file_delta(file, delta);
+        return;
+    }
+
+    // The guard must observe the pre-write tags and withdraw only the bare
+    // COMMENT frame that merely echoes ID3v1's value (taglib-o3sl).
+    const auto commentGuard =
+        delta.contains("COMMENT")
+            ? taglib_wasm::capture_id3v2_comment_guard(file)
+            : taglib_wasm::Id3v2CommentGuard{};
+
+    std::vector<TagLib::PropertyMap> ownerDeltas(owners.size());
+    bool commentReachedId3v2 = false;
+    for (const auto& [key, values] : delta) {
+        const bool basic = is_basic_field(key);
+        // A hidden numeric TCON projects GENRE as [""]; writing that echo
+        // back is not a clear — the frame and ID3v1's genre byte must
+        // survive (taglib-yc1x/nvn5).
+        if (key == "GENRE" && values.size() == 1 && values.front().isEmpty() &&
+            taglib_wasm::id3v2_genre_is_hidden(id3v2_tag_of(file))) {
+            continue;
+        }
+        for (std::size_t index = 0; index < owners.size(); ++index) {
+            // Non-basic keys belong to the primary: applying one to a
+            // secondary tag fabricates state the read path never had.
+            if (!basic && index > 0) break;
+            if (owner_omits_entry(owners[index], key, values)) continue;
+            ownerDeltas[index][key] = values;
+            if (key == "COMMENT" &&
+                dynamic_cast<TagLib::ID3v2::Tag*>(owners[index]) != nullptr) {
+                commentReachedId3v2 = true;
+            }
+        }
+    }
+
+    for (std::size_t index = 0; index < owners.size(); ++index) {
+        if (!ownerDeltas[index].isEmpty())
+            apply_tag_delta(owners[index], ownerDeltas[index]);
+    }
+    if (commentReachedId3v2)
+        taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
 }
 
 } // namespace taglib_wasm

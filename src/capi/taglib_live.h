@@ -148,8 +148,9 @@ private:
     void invalidate();
     bool applyWriteMapUnchecked(const uint8_t* data, size_t len);
     void noteTagMutation();
+    /** Note property fields an operation named, then the value comparison. */
+    void noteFieldsWritten(const std::set<std::string>& keys);
     void resetId3Tracking();
-    TagLib::PropertyMap readProperties() const;
 
     /** The ID3v2 comment/track as last observed by a write. */
     std::string id3v2Comment_;

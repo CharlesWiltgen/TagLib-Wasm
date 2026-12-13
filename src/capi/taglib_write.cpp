@@ -1143,26 +1143,25 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
 
 namespace taglib_wasm {
 
-void apply_property_map(TagLib::File* file, const TagLib::PropertyMap& map) {
-    // The int-pair fold is part of every property-map write on the formats
-    // that store a number and its total in one field (TRCK/trkn). The save
-    // path runs it in apply_tag_channels; the live path must too or a separate
-    // TRACKTOTAL write lands in a non-standard frame.
-    TagLib::PropertyMap props = map;
-    if (taglib_wasm::uses_intpair_format(file)) {
-        taglib_wasm::merge_intpair_properties(props);
+/** Report the property keys a write named, upper-cased (COMMENT, DATE, ...). */
+static void record_written_keys(const TagLib::PropertyMap& propMap,
+                                std::set<std::string>* writtenKeys) {
+    if (writtenKeys == nullptr) return;
+    for (const auto& entry : propMap) {
+        writtenKeys->insert(entry.first.upper().to8Bit(true));
     }
-    apply_propmap(file, props);
 }
 
 tl_error_code apply_live_property_map(TagLib::File* file,
-                                      std::span<const uint8_t> data) {
+                                      std::span<const uint8_t> data,
+                                      std::set<std::string>* writtenKeys) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     TagLib::PropertyMap propMap;
     if (tl_error_code rc = decode_msgpack_to_propmap(data.data(), data.size(), propMap);
         rc != TL_SUCCESS) {
         return rc;
     }
+    record_written_keys(propMap, writtenKeys);
     if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
         apply_mp4_written_properties(
             file, propMap, read_mp4_item_names(data.data(), data.size()));
@@ -1181,7 +1180,8 @@ tl_error_code apply_live_property_map(TagLib::File* file,
 tl_error_code apply_live_write_map(TagLib::File* file,
                                    std::span<const uint8_t> data,
                                    std::set<std::string>* rawMappedIdsWritten,
-                                   std::set<std::string>* rawMappedIdsRemoved) {
+                                   std::set<std::string>* rawMappedIdsRemoved,
+                                   std::set<std::string>* writtenKeys) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     if (data.empty()) return TL_SUCCESS;
 
@@ -1192,6 +1192,7 @@ tl_error_code apply_live_write_map(TagLib::File* file,
         rc != TL_SUCCESS) {
         return rc;
     }
+    record_written_keys(propMap, writtenKeys);
     std::vector<taglib_wasm::MP4AtomEdit> atomEdits;
     if (tl_error_code rc =
             read_mp4_atom_edits(data.data(), data.size(), atomEdits);

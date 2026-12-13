@@ -163,7 +163,22 @@ public:
     }
     
     void setComment(const std::string& value) {
-        if (tag) tag->setComment(TagLib::String(value, TagLib::String::UTF8));
+        if (!tag) return;
+        // MP4 has one tag whose item surface the property engine does not own;
+        // the typed setter is already the per-field write there.
+        if (file == nullptr ||
+            dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
+            tag->setComment(TagLib::String(value, TagLib::String::UTF8));
+            return;
+        }
+        // Same mutation engine as a property COMMENT write: a typed comment
+        // must not rebuild the other union tags from the file projection.
+        TagLib::PropertyMap delta;
+        TagLib::StringList values;
+        if (!value.empty())
+            values.append(TagLib::String(value, TagLib::String::UTF8));
+        delta["COMMENT"] = values;
+        taglib_wasm::apply_live_property_delta(file, delta);
     }
     
     void setGenre(const std::string& value) {
@@ -717,6 +732,10 @@ private:
     // restore stands down (taglib_id3v1_comment.h).
     std::string id3v2Comment_;
     unsigned int id3v2Track_ = 0;
+    // False once the caller named COMMENT/TRACKNUMBER: an explicit clear can
+    // leave ID3v2's value unchanged (it was already empty), so comparing the
+    // pair alone cannot see it and the old footer would come back.
+    bool id3v1CommentEditable_ = true;
 
     void resetId3Tracking() {
         const taglib_wasm::Id3CommentTrack pair =
@@ -724,6 +743,20 @@ private:
                 fileRef && fileRef->file() ? fileRef->file() : nullptr);
         id3v2Comment_ = pair.comment;
         id3v2Track_ = pair.track;
+        id3v1CommentEditable_ = true;
+    }
+
+    /** Mark a COMMENT/TRACKNUMBER write as an edit (either spelling). */
+    void noteFieldWritten(const std::string& key) {
+        const TagLib::String upper =
+            TagLib::String(key, TagLib::String::UTF8).upper();
+        if (upper == "COMMENT" || upper == "TRACKNUMBER")
+            id3v1CommentEditable_ = false;
+    }
+
+    void noteFieldsWritten(const TagLib::PropertyMap& properties) {
+        for (const auto& entry : properties)
+            noteFieldWritten(std::string(entry.first.to8Bit(true)));
     }
 
 public:
@@ -884,6 +917,7 @@ public:
         rawMappedFrameIds.clear();
         id3v2Comment_.clear();
         id3v2Track_ = 0;
+        id3v1CommentEditable_ = true;
     }
 
     bool save() { return save_with_id3_options(4, 0, false); }
@@ -902,7 +936,7 @@ public:
         // restore into, and writing the captured bytes would land in audio.
         const bool removingId3v1 = explicitOptions && id3v1Mode == 2;
         std::optional<std::array<char, taglib_wasm::kId3v1CommentSize>> comment30;
-        if (stream != nullptr && !removingId3v1 &&
+        if (stream != nullptr && !removingId3v1 && id3v1CommentEditable_ &&
             dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) != nullptr) {
             const taglib_wasm::Id3CommentTrack pair =
                 taglib_wasm::read_id3v2_comment_track(fileRef->file());
@@ -1000,6 +1034,11 @@ public:
             invalidate();
             return false;
         }
+        // The reparse turned every raw write into a typed frame, so the
+        // Duplicate-suppression set describes the PREVIOUS save. Keeping it
+        // made a later unrelated raw write skip the ID3v1 sync again
+        // (WASI's LiveFile::save clears its twin here).
+        rawMappedFrameIds.clear();
         return true;
     }
     
@@ -1139,6 +1178,7 @@ public:
             taglib_wasm::merge_intpair_properties(propMap);
         }
 
+        noteFieldsWritten(propMap);
         taglib_wasm::apply_live_property_delta(fileRef->file(), propMap);
     }
     
@@ -1198,91 +1238,52 @@ public:
         return "";
     }
     
-    // tag().setComment() as WASI's save performs it (taglib_write.cpp
-    // apply_propmap): the PropertyMap carries COMMENT, which is the bare COMM
-    // frame only, then the typed setComment mirror runs, and the ID3v1-merge
-    // guard runs LAST. The order is load-bearing: with no bare frame,
-    // ID3v2::Tag::setComment overwrites a described frame such as iTunNORM
-    // (id3v2tag.cpp:265), and setComment("") deletes every COMM frame, so the
-    // mirror only ever sees a non-empty value with a bare frame to land in.
+    // A typed comment is a COMMENT mutation, not a property-map rewrite of
+    // the read projection: the delta engine applies it to the physical owners
+    // (and only them), so an untouched ID3v1/APEv2 artist stays as it was.
     void writeComment(const std::string& value) {
         if (!fileRef || !fileRef->file()) return;
-        TagLib::File* file = fileRef->file();
-        TagLib::PropertyMap properties = file->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(file, properties);
-        taglib_wasm::merge_id3v1_only_properties(file, properties);
-        taglib_wasm::merge_asf_unsupported_properties(file, properties);
-        const TagLib::String text(value, TagLib::String::UTF8);
-        if (text.isEmpty()) {
-            properties.erase("COMMENT");
-        } else {
-            properties["COMMENT"] = TagLib::StringList(text);
-        }
-        auto captured = capture_mp4_freeform_names(file);
-        const auto commentGuard = taglib_wasm::capture_id3v2_comment_guard(file);
-        // writeComment re-sends the whole map, so a hidden TCON's empty GENRE
-        // would clear ID3v1's genre byte too (taglib-nvn5).
-        const auto genreGuard = taglib_wasm::capture_id3v1_genre_guard(file);
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(file, properties);
-        auto freeformItems = taglib_wasm::capture_mp4_freeform_items(file);
-        const TagLib::PropertyMap ignored = file->setProperties(effective);
-        taglib_wasm::apply_asf_properties(file, effective, ignored);
-        restore_mp4_freeform_names(file, captured);
-        taglib_wasm::restore_mp4_freeform_items(file, freeformItems, effective);
-        if (!text.isEmpty() && file->tag() &&
-            !taglib_wasm::has_xiph_comment(file)) {
-            file->tag()->setComment(text);
-        }
-        taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(file, genreGuard, effective);
+        TagLib::PropertyMap delta;
+        TagLib::StringList values;
+        if (!value.empty())
+            values.append(TagLib::String(value, TagLib::String::UTF8));
+        delta["COMMENT"] = values;
+        taglib_wasm::apply_live_property_delta(fileRef->file(), delta);
+        id3v1CommentEditable_ = false;
     }
 
+    // One named field, applied as a DELTA to the physical owner(s) that can
+    // hold it. The old read-modify-write rebuilt the whole union projection
+    // through File::setProperties, which replaced the secondary tags too.
     void setProperty(const std::string& key, const std::string& value) {
         if (!fileRef || !fileRef->file()) return;
-        
-        // Merge before the read-modify-write: without it this rewrites the map
-        // WITHOUT any ID3v1-only value, and setProperties then drops it
-        // (taglib-nft5). Every C++ site that round-trips the map needs this.
-        TagLib::PropertyMap properties = fileRef->file()->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
-        taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
-        taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
         TagLib::StringList values;
-        values.append(TagLib::String(value, TagLib::String::UTF8));
-        properties[TagLib::String(key, TagLib::String::UTF8)] = values;
+        if (!value.empty())
+            values.append(TagLib::String(value, TagLib::String::UTF8));
+        TagLib::PropertyMap delta;
+        delta[TagLib::String(key, TagLib::String::UTF8)] = values;
 
         // Same fold as setProperties: a single TRACKTOTAL/DISCTOTAL write must
         // land inside trkn/disk (or TRCK/TPOS), not in a separate freeform
-        // atom/frame.
+        // atom/frame. A total-only write needs the numerator it pairs with.
         if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            taglib_wasm::merge_intpair_properties(properties);
+            const TagLib::String name(key, TagLib::String::UTF8);
+            if (name == "TRACKTOTAL" || name == "DISCTOTAL") {
+                const char* rawKey =
+                    name == "TRACKTOTAL" ? "TRACKNUMBER" : "DISCNUMBER";
+                const TagLib::PropertyMap live = fileRef->file()->properties();
+                auto numerator = live.find(rawKey);
+                if (numerator != live.end()) delta[rawKey] = numerator->second;
+            }
+            taglib_wasm::merge_intpair_properties(delta);
         }
-
-        // See setProperties: capture before, restore after (taglib-bnhl), and
-        // withdraw the merged-comment frame the write materialises (taglib-o3sl).
-        auto captured = capture_mp4_freeform_names(fileRef->file());
-        const auto commentGuard =
-            taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
-        // A hidden numeric TCON projects GENRE as [""]; writing the map back
-        // must not clear ID3v1's genre byte (taglib-nvn5).
-        const auto genreGuard =
-            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(fileRef->file(), properties);
-        auto freeformItems =
-            taglib_wasm::capture_mp4_freeform_items(fileRef->file());
-        // ASF: untranslated keys (merged above) return as ignoredProps and
-        // must be written as real attributes, exactly like setProperties —
-        // without this, setProperty on a WMA silently drops them (review
-        // taglib-984r).
-        const TagLib::PropertyMap ignored =
-            fileRef->file()->setProperties(effective);
-        taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
-        restore_mp4_freeform_names(fileRef->file(), captured);
-        taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
+        if (dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr) {
+            taglib_wasm::apply_mp4_written_properties(
+                fileRef->file(), delta, {});
+        } else {
+            taglib_wasm::apply_live_property_delta(fileRef->file(), delta);
+        }
+        noteFieldWritten(key);
     }
     
     // MP4-specific methods

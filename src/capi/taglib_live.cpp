@@ -11,16 +11,15 @@
 
 #include "core/vector_stream.h"
 #include "taglib_asf_multi_value.h"
-#include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
 #include "taglib_id3v2_encoding.h"
 #include "taglib_id3v2_frames.h"
+#include "taglib_intpair.h"
 #include "taglib_live_bridge.h"
-#include "taglib_mp4_advisory.h"
+#include "taglib_live_property_delta.h"
 #include "taglib_mp4_genre.h"
 #include "taglib_mp4_properties.h"
-#include "taglib_read_fallbacks.h"
 #include "taglib_shim_common.h"
 
 #include <apetag.h>
@@ -231,18 +230,6 @@ bool LiveFile::reparsePath() {
     return true;
 }
 
-TagLib::PropertyMap LiveFile::readProperties() const {
-    TagLib::PropertyMap props;
-    if (!isValid()) return props;
-    props = ref_->file()->properties();
-    // The same fallback set the read projection applies, in the same order.
-    taglib_wasm::merge_secondary_tag_fallbacks(ref_->file(), props);
-    taglib_wasm::merge_id3v1_only_properties(ref_->file(), props);
-    taglib_wasm::merge_asf_unsupported_properties(ref_->file(), props);
-    taglib_wasm::merge_mp4_rtng_advisory(ref_->file(), props);
-    return props;
-}
-
 void LiveFile::resetId3Tracking() {
     const taglib_wasm::Id3CommentTrack pair =
         taglib_wasm::read_id3v2_comment_track(
@@ -264,6 +251,20 @@ void LiveFile::noteTagMutation() {
         id3v1CommentEditable_ = false;
     id3v2Comment_ = pair.comment;
     id3v2Track_ = pair.track;
+}
+
+/**
+ * Note the property fields an operation named, before comparing tag values.
+ *
+ * The comparison in noteTagMutation() cannot see an explicit clear when the
+ * ID3v2 field was already empty: the caller's `removeProperty("COMMENT")`
+ * changes only ID3v1, and the captured 30-byte comment would then be restored
+ * over the clear. The named field is the fact, so it decides.
+ */
+void LiveFile::noteFieldsWritten(const std::set<std::string>& keys) {
+    if (keys.count("COMMENT") != 0 || keys.count("TRACKNUMBER") != 0)
+        id3v1CommentEditable_ = false;
+    noteTagMutation();
 }
 
 std::optional<std::string> LiveFile::scalar(const char* field) const {
@@ -341,6 +342,7 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
             break;
         }
         taglib_wasm::force_text_frame_utf8(ref_->file(), frame);
+        if (entry.kind == ScalarKind::Track) id3v1CommentEditable_ = false;
         noteTagMutation();
         return true;
     }
@@ -357,37 +359,29 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
         TagLib::PropertyMap map;
         map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
         taglib_wasm::apply_mp4_written_properties(file, map, {});
-    } else if (name == "TITLE" || name == "ARTIST" || name == "ALBUM" ||
-               name == "GENRE") {
-        // A typed single-value write, never a replace-style PropertyMap write:
-        // the map projection of the tag union would copy the primary tag's
-        // values into every secondary tag (APEv2/ID3v1) on an unrelated edit.
-        TagLib::Tag* tag = ref_->tag();
-        if (tag == nullptr) return false;
-        const TagLib::String write(text, TagLib::String::UTF8);
-        const char* frame = "TCON";
-        if (name == "TITLE") {
-            tag->setTitle(write);
-            frame = "TIT2";
-        } else if (name == "ARTIST") {
-            tag->setArtist(write);
-            frame = "TPE1";
-        } else if (name == "ALBUM") {
-            tag->setAlbum(write);
-            frame = "TALB";
-        } else {
-            tag->setGenre(write);
-        }
-        taglib_wasm::force_text_frame_utf8(file, frame);
-    } else {
-        // DATE/TRACKNUMBER keep their raw string ("1975-10-31", "3/12") and
-        // COMMENT keeps the described-COMM guard; the full merged map gives
-        // both, exactly as the property-write path did before the live model.
-        TagLib::PropertyMap map = readProperties();
-        map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
-        taglib_wasm::apply_property_map(file, map);
+        noteTagMutation();
+        return true;
     }
-    noteTagMutation();
+    // A DELTA: one key reaches the physical owner(s) that can hold it, and
+    // no other field of any tag is rebuilt. DATE/TRACKNUMBER keep their raw
+    // strings and COMMENT keeps the described-COMM guard in the engine.
+    TagLib::PropertyMap map;
+    map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
+    if (taglib_wasm::uses_intpair_format(file)) {
+        // A total-only write needs the numerator it pairs with, exactly as
+        // the adapter's engine supplies it; without one the fold writes
+        // "0/total".
+        if (name == "TRACKTOTAL" || name == "DISCTOTAL") {
+            const char* rawKey =
+                name == "TRACKTOTAL" ? "TRACKNUMBER" : "DISCNUMBER";
+            const TagLib::PropertyMap live = file->properties();
+            auto numerator = live.find(rawKey);
+            if (numerator != live.end()) map[rawKey] = numerator->second;
+        }
+        taglib_wasm::merge_intpair_properties(map);
+    }
+    taglib_wasm::apply_live_property_delta(file, map);
+    noteFieldsWritten({name});
     return true;
 }
 
@@ -395,20 +389,23 @@ tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
     std::set<std::string> written;
     std::set<std::string> removed;
+    std::set<std::string> writtenKeys;
     const tl_error_code rc =
         taglib_wasm::apply_live_write_map(ref_->file(), msgpack, &written,
-                                          &removed);
+                                          &removed, &writtenKeys);
     for (const auto& id : removed) rawMappedFrameIds_.erase(id);
     for (const auto& id : written) rawMappedFrameIds_.insert(id);
-    noteTagMutation();
+    noteFieldsWritten(writtenKeys);
     return rc;
 }
 
 tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    std::set<std::string> writtenKeys;
     const tl_error_code rc =
-        taglib_wasm::apply_live_property_map(ref_->file(), msgpack);
-    noteTagMutation();
+        taglib_wasm::apply_live_property_map(ref_->file(), msgpack,
+                                             &writtenKeys);
+    noteFieldsWritten(writtenKeys);
     return rc;
 }
 
@@ -423,10 +420,11 @@ bool LiveFile::setLyrics(const std::vector<std::string>& texts) {
         map[TagLib::String("LYRICS")] = values;
         taglib_wasm::apply_mp4_written_properties(file, map, {});
     } else {
-        TagLib::PropertyMap map = readProperties();
-        if (values.isEmpty()) map.erase("LYRICS");
-        else map[TagLib::String("LYRICS")] = values;
-        taglib_wasm::apply_property_map(file, map);
+        // LYRICS only: a clear is an empty list, and the engine erases the
+        // key from the owner that can hold it.
+        TagLib::PropertyMap map;
+        map[TagLib::String("LYRICS")] = values;
+        taglib_wasm::apply_live_property_delta(file, map);
     }
     noteTagMutation();
     return true;

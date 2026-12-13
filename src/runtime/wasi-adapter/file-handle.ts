@@ -38,6 +38,7 @@ import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
 import { groupByAtom, sameGroup } from "../../taglib/mp4-atom-writes.ts";
 import { withAtomEdit } from "../../taglib/mp4-atom-edits.ts";
+import { retireSupersededRawRemovals } from "../../taglib/id3v2-frames.ts";
 import {
   applyLiveWrite,
   readLiveId3v2Frames,
@@ -86,17 +87,30 @@ export class WasiFileHandle implements FileHandle {
       getLyrics: () => fields.getLyrics(ensureFresh(this.state)),
       writeTyped: (data) => {
         for (const [field, value] of Object.entries(data)) {
-          writeLiveScalar(
-            this.state.wasi,
-            this.live,
-            field,
-            String(value ?? ""),
-          );
+          if (
+            !writeLiveScalar(
+              this.state.wasi,
+              this.live,
+              field,
+              String(value ?? ""),
+            )
+          ) {
+            // Native settlement drops the parsed file after a failed save;
+            // a setter that silently no-ops would edit a handle that cannot
+            // reach it.
+            throw new WasiExecutionError(
+              `Cannot write ${field}: the live handle is no longer valid`,
+            );
+          }
         }
         invalidate(this.state);
       },
       writeComment: (value) => {
-        writeLiveScalar(this.state.wasi, this.live, "comment", value);
+        if (!writeLiveScalar(this.state.wasi, this.live, "comment", value)) {
+          throw new WasiExecutionError(
+            "Cannot write comment: the live handle is no longer valid",
+          );
+        }
         invalidate(this.state);
       },
     };
@@ -168,6 +182,7 @@ export class WasiFileHandle implements FileHandle {
   setTagData(data: Partial<BasicTagData>): void {
     this.checkNotDestroyed();
     this.writes.setTagData(data);
+    this.retireRawRemovals(Object.keys(data));
   }
 
   /** Whether a tracked channel changed; undefined for an untracked field. */
@@ -210,6 +225,7 @@ export class WasiFileHandle implements FileHandle {
   setProperties(properties: Record<string, string[]>): void {
     this.checkNotDestroyed();
     this.writes.setProperties(properties);
+    this.retireRawRemovals(Object.keys(properties));
   }
 
   getProperty(key: string): string {
@@ -225,6 +241,7 @@ export class WasiFileHandle implements FileHandle {
   setProperty(key: string, value: string): void {
     this.checkNotDestroyed();
     this.writes.writeProperty(key, value);
+    this.retireRawRemovals([key]);
   }
 
   getMP4Item(key: string): string {
@@ -498,6 +515,18 @@ export class WasiFileHandle implements FileHandle {
   destroy(): void {
     destroy(this.state);
     this.destroyed = true;
+  }
+
+  /**
+   * A typed or property write to a basic field followed an earlier raw
+   * removal of that field's frame: the removal is obsolete, so a rebuild must
+   * not replay it after the value.
+   */
+  private retireRawRemovals(fields: readonly string[]): void {
+    this.state.stagedId3v2Frames = retireSupersededRawRemovals(
+      this.state.stagedId3v2Frames,
+      fields,
+    );
   }
 
   /** Apply one exact atom edit to the live tag, then record it. */

@@ -109,10 +109,17 @@ function resetWriteState(state: HandleState): void {
   state.chapterStyle = undefined;
 }
 
-/** Decode the live read projection into the cache shape the surface expects. */
+/**
+ * Decode the live read projection into the cache shape the surface expects.
+ *
+ * Everything is built locally and committed only after the decode succeeds: a
+ * throw (the native file was invalidated, the wire was malformed) must leave
+ * the previous cache marked STALE so the next read retries, never exposing
+ * half-updated data as fresh.
+ */
 function refresh(state: HandleState): void {
-  state.stale = false;
   if (state.live === 0) {
+    state.stale = false;
     state.tagData = null;
     state.rawProperties = null;
     return;
@@ -120,14 +127,12 @@ function refresh(state: HandleState): void {
   const raw = decodeMessagePack<Record<string, unknown>>(
     readLiveState(state.wasi, state.live, state.sourceBytes),
   );
-  state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
+  const tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
   const pendingStrip = state.stripId3;
   if (pendingStrip !== undefined) {
-    const tags = state.tagData.id3Tags as
-      | { v1?: boolean; v2?: boolean }
-      | undefined;
+    const tags = tagData.id3Tags as { v1?: boolean; v2?: boolean } | undefined;
     if (tags !== undefined) {
-      state.tagData.id3Tags = {
+      tagData.id3Tags = {
         v1: (tags.v1 ?? false) && !pendingStrip.v1,
         v2: (tags.v2 ?? false) && !pendingStrip.v2,
       };
@@ -150,7 +155,9 @@ function refresh(state: HandleState): void {
     );
     if (strings.length > 0) properties[key] = strings.map(String);
   }
+  state.tagData = tagData;
   state.rawProperties = properties;
+  state.stale = false;
 }
 
 export function ensureFresh(state: HandleState): Record<string, unknown> {
@@ -208,19 +215,43 @@ export function isMp4(state: HandleState): boolean {
   return state.live !== 0 && state.wasi.tl_live_is_mp4(state.live) === 1;
 }
 
+/**
+ * Follow native settlement after a failed save. TagLib may have written part
+ * of the file before failing, and the live handle then drops its parsed file.
+ * The JS projection and write records describe that dropped file, so they go
+ * with it; a failure that left the file usable (an unreadable footer, where
+ * nothing was written) keeps them so a retry can replay.
+ */
+function settleFailedSave(state: HandleState): void {
+  if (state.live === 0) return;
+  if (state.wasi.tl_live_is_valid(state.live) === 1) return;
+  state.tagData = null;
+  state.rawProperties = null;
+  state.stale = true;
+  resetWriteState(state);
+}
+
 export function save(state: HandleState, options?: SaveOptions): boolean {
   if (state.live === 0) return false;
-  const saved = saveLiveFile(
-    state.wasi,
-    state.live,
-    options,
-    state.filePath !== null,
-  );
+  let saved: boolean;
+  try {
+    saved = saveLiveFile(
+      state.wasi,
+      state.live,
+      options,
+      state.filePath !== null,
+    );
+  } catch (error) {
+    settleFailedSave(state);
+    throw error;
+  }
   if (saved) {
     resetWriteState(state);
     refresh(state);
+    return true;
   }
-  return saved;
+  settleFailedSave(state);
+  return false;
 }
 
 export function getBuffer(state: HandleState): Uint8Array {
