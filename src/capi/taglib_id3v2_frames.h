@@ -6,6 +6,9 @@
 
 #ifdef __cplusplus
 
+#include <set>
+#include <string>
+
 namespace TagLib { class File; }
 
 // Serialize raw ID3v2 frames to msgpack array [{id, data, flags}].
@@ -17,16 +20,18 @@ tl_error_code read_id3v2_frames_to_msgpack(
 
 // Save-path handler for the declarative "id3v2Frames" tagData key
 // ({id: [bin, ...]}): per-ID replace with synthesized UnknownFrames.
-// out_needs_no_duplicate (may be NULL): set to true if any NON-EMPTY body
-// list was applied to an ID3v1-mapped frame ID (see ID3V1_MAPPED_FRAME_IDS
-// in this file and its twin in build/taglib_embind.cpp) — removals/empty
-// lists do NOT set it, since after removeFrames no raw frame is at risk and
-// normal ID3v1/ID3v2 duplication is desired. The caller must skip the
-// default Duplicate save mode when this comes back true (see
-// taglib_write.cpp write_to_path/write_to_buffer).
+//
+// out_written / out_removed (each may be NULL) receive the ID3v1-mapped frame
+// IDs this message applied — see ID3V1_MAPPED_FRAME_IDS in this file and its
+// twin in build/taglib_embind.cpp. A non-empty body list inserts the id into
+// out_written; an empty list (removal) inserts it into out_removed. The batch
+// save path derives its "skip TagLib's Duplicate pass" flag from
+// `!out_written.empty()`; the live handle keeps the two sets across calls so a
+// removal retires its suppression exactly as Embind's per-ID set does.
 tl_error_code apply_id3v2_frames_from_msgpack(
     TagLib::File* file, const uint8_t* data, size_t len,
-    bool* out_needs_no_duplicate = nullptr);
+    std::set<std::string>* out_written = nullptr,
+    std::set<std::string>* out_removed = nullptr);
 
 #endif
 

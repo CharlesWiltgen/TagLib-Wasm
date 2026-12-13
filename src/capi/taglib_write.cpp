@@ -37,6 +37,7 @@
 #include <tpropertymap.h>
 #include <tbytevector.h>
 #include <tfilestream.h>
+#include <tagunion.h>
 #include <audioproperties.h>
 #include <mpegfile.h>
 #include <flacfile.h>
@@ -448,6 +449,140 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // TRACKNUMBER is omitted for exactly the same reason (taglib-qpl):
     // setTrack(front().toInt()) would rewrite a "3/12" or "03" that
     // setProperties() just stored correctly as a bare "3".
+}
+
+/**
+ * The physical tag the read projection came from: the first non-empty member
+ * of a TagUnion (the same member TagUnion::properties() reads), or the file's
+ * single tag. Null when a union has no tag yet.
+ */
+static TagLib::Tag* projection_owner(TagLib::File* file)
+{
+    TagLib::Tag* tag = file->tag();
+    auto* unionTag = dynamic_cast<TagLib::TagUnion*>(tag);
+    if (unionTag == nullptr) return tag;
+    for (int index = 0; index < 3; index++) {
+        TagLib::Tag* member = (*unionTag)[index];
+        if (member != nullptr && !member->isEmpty()) return member;
+    }
+    return nullptr;
+}
+
+/** Merge `delta` into one tag's own map and replace THAT tag only. */
+static void apply_tag_delta(TagLib::File* file, TagLib::Tag* tag,
+                            const TagLib::PropertyMap& delta)
+{
+    // Start from the file's OWN projection, not the tag's raw map: ASF's
+    // untranslated attributes live in unsupportedData() and only the read
+    // fallback surfaces them as keys. Without it a rebuild treats every
+    // unknown attribute as omitted and deletes it.
+    TagLib::PropertyMap merged = file->properties();
+    taglib_wasm::merge_asf_unsupported_properties(file, merged);
+    for (const auto& [key, values] : delta) {
+        if (values.isEmpty()) merged.erase(key);
+        else merged[key] = values;
+    }
+    const TagLib::PropertyMap ignored = tag->setProperties(merged);
+    // ASF drops attributes it does not translate (asftag.cpp): write the
+    // ignored keys as real attributes and remove the unknown attributes this
+    // delta emptied (taglib-984r). No-op on every other format.
+    taglib_wasm::apply_asf_properties(file, merged, ignored);
+}
+
+/**
+ * Apply a live PropertyMap DELTA (taglib_live_bridge.h): the named fields
+ * change and nothing else does.
+ *
+ * A replace-style file-level `setProperties` cannot express this. MPEG writes
+ * every existing tag from the union projection (mpegfile.cpp), so a COMPOSER
+ * write rewrote ID3v1's artist from ID3v2's, and apply_propmap's typed mirrors
+ * (tagunion.cpp setUnion) then rewrote APEv2's too. Here the basic single-value
+ * fields go through the same union typed setters a caller's `tag()` setter
+ * uses, while DATE/TRACKNUMBER (raw strings) and every other key go to the tag
+ * the projection came from. A secondary tag is never rebuilt from a value it
+ * did not supply.
+ */
+static void apply_live_property_delta(TagLib::File* file,
+                                      const TagLib::PropertyMap& delta)
+{
+    if (file == nullptr || delta.isEmpty()) return;
+    TagLib::Tag* tag = file->tag();
+    TagLib::Tag* owner = projection_owner(file);
+    TagLib::PropertyMap ownerDelta;
+    // ASF's typed setters write the content-description field while the file
+    // may hold the same value as an attribute; only its PropertyMap write
+    // erases both. Every key therefore goes to the owner map on ASF.
+    const bool asf = dynamic_cast<TagLib::ASF::File*>(file) != nullptr;
+    for (const auto& [key, values] : delta) {
+        const bool basic = key == "TITLE" || key == "ARTIST" ||
+                           key == "ALBUM" || key == "GENRE";
+        if (!asf && basic && values.size() <= 1 && tag != nullptr) {
+            // A hidden numeric TCON projects GENRE as [""]; writing that
+            // projection back is a round-trip echo, not a clear — the frame
+            // and ID3v1's genre byte must survive (taglib-yc1x/nvn5).
+            if (key == "GENRE" && values.size() == 1 &&
+                values.front().isEmpty()) {
+                auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+                if (mpeg &&
+                    taglib_wasm::id3v2_genre_is_hidden(mpeg->ID3v2Tag()))
+                    continue;
+            }
+            const TagLib::String value =
+                values.isEmpty() ? TagLib::String() : values.front();
+            if (key == "TITLE") tag->setTitle(value);
+            else if (key == "ARTIST") tag->setArtist(value);
+            else if (key == "ALBUM") tag->setAlbum(value);
+            else tag->setGenre(value);
+            continue;
+        }
+        if (!asf && (key == "DATE" || key == "TRACKNUMBER") &&
+            tag != nullptr) {
+            // Numeric members of every tag get the parsed value (old
+            // file-level setProperties wrote ID3v1's year/track too), and the
+            // owner keeps the raw string: TDRC/TRCK can hold "1975-10-31" and
+            // "3/12", ID3v1 only holds integers. The owner write runs last, so
+            // the raw value wins wherever it is representable.
+            const int number = values.isEmpty() ? 0 : values.front().toInt();
+            if (key == "DATE") tag->setYear(static_cast<unsigned int>(number));
+            else tag->setTrack(static_cast<unsigned int>(number));
+            ownerDelta[key] = values;
+            continue;
+        }
+        if (key == "COMMENT" && tag != nullptr) {
+            if (asf || taglib_wasm::has_xiph_comment(file)) {
+                // Xiph stores COMMENT as a first-class field.
+                ownerDelta[key] = values;
+                continue;
+            }
+            // The owner's own property map carries described COMM keys
+            // ("COMMENT:iTunNORM"), so a bare-comment edit through it keeps
+            // those frames; a typed union setComment("") deletes every COMM
+            // frame. Secondary tags get the same typed comment the old union
+            // mirror gave them (never an empty one, which would materialize a
+            // tag that hides the owner's basics).
+            ownerDelta[key] = values;
+            const TagLib::String text =
+                values.isEmpty() ? TagLib::String() : values.front();
+            if (auto* unionTag = dynamic_cast<TagLib::TagUnion*>(tag)) {
+                for (int index = 0; index < 3; index++) {
+                    TagLib::Tag* member = (*unionTag)[index];
+                    if (member != nullptr && member != owner &&
+                        !member->isEmpty())
+                        member->setComment(text);
+                }
+            }
+            continue;
+        }
+        ownerDelta[key] = values;
+    }
+    if (ownerDelta.isEmpty()) return;
+    if (owner == nullptr) {
+        // No tag exists yet: the file's own setProperties creates the
+        // format's default tag, and there is no secondary state to protect.
+        file->setProperties(ownerDelta);
+        return;
+    }
+    apply_tag_delta(file, owner, ownerDelta);
 }
 
 /*! Read one top-level entry; \a matched reports the wanted key was consumed. */
@@ -1042,9 +1177,12 @@ static tl_error_code write_to_path(const char* path,
         apply_id3_strip_from_msgpack(ref.file(), tags_msgpack, tags_msgpack_len);
         // Raw id3v2Frames apply runs after propmap/strip so a raw write always
         // wins over a same-save typed write to the same ID (see I3 spec note).
-        bool needs_no_duplicate = false;
+        std::set<std::string> raw_written;
+        std::set<std::string> raw_removed;
         apply_id3v2_frames_from_msgpack(ref.file(), tags_msgpack,
-                                         tags_msgpack_len, &needs_no_duplicate);
+                                         tags_msgpack_len, &raw_written,
+                                         &raw_removed);
+        const bool needs_no_duplicate = !raw_written.empty();
 
         // ADR-010 decision 4: the atom-edit log is the LAST mutation, after the
         // property map, the freeform name restore and every structured channel.
@@ -1108,9 +1246,11 @@ static tl_error_code write_to_buffer(const uint8_t* buf, size_t len,
         apply_id3_strip_from_msgpack(f, tags_msgpack, tags_msgpack_len);
         // Raw id3v2Frames apply runs after propmap/strip so a raw write always
         // wins over a same-save typed write to the same ID (see I3 spec note).
-        bool needs_no_duplicate = false;
+        std::set<std::string> raw_written;
+        std::set<std::string> raw_removed;
         apply_id3v2_frames_from_msgpack(f, tags_msgpack, tags_msgpack_len,
-                                         &needs_no_duplicate);
+                                         &raw_written, &raw_removed);
+        const bool needs_no_duplicate = !raw_written.empty();
 
         // ADR-010 decision 4: last mutation, after the property map and every
         // structured channel.
@@ -1160,16 +1300,21 @@ tl_error_code apply_live_property_map(TagLib::File* file,
         apply_mp4_written_properties(
             file, propMap, read_mp4_item_names(data.data(), data.size()));
     } else {
-        // An empty map is the documented clear-every-field write; the wrapper
-        // applies the int-pair fold first.
-        apply_property_map(file, propMap);
+        // A live map is a DELTA (taglib_live_bridge.h): the int-pair fold
+        // still runs, but each named field goes to its physical owner instead
+        // of replacing every tag from the union projection.
+        if (taglib_wasm::uses_intpair_format(file)) {
+            taglib_wasm::merge_intpair_properties(propMap);
+        }
+        apply_live_property_delta(file, propMap);
     }
     return TL_SUCCESS;
 }
 
 tl_error_code apply_live_write_map(TagLib::File* file,
                                    std::span<const uint8_t> data,
-                                   bool* rawFramesWritten) {
+                                   std::set<std::string>* rawMappedIdsWritten,
+                                   std::set<std::string>* rawMappedIdsRemoved) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     if (data.empty()) return TL_SUCCESS;
 
@@ -1197,7 +1342,7 @@ tl_error_code apply_live_write_map(TagLib::File* file,
         apply_mp4_written_properties(
             file, propMap, read_mp4_item_names(data.data(), data.size()));
     } else if (!propMap.isEmpty()) {
-        apply_propmap(file, propMap);
+        apply_live_property_delta(file, propMap);
     }
 
     tl_error_code rc = apply_pictures_from_msgpack(file, data);
@@ -1209,12 +1354,9 @@ tl_error_code apply_live_write_map(TagLib::File* file,
         rc = apply_id3_strip_from_msgpack(file, data.data(), data.size());
     if (rc != TL_SUCCESS) return rc;
 
-    bool needsNoDuplicate = false;
-    if (rawFramesWritten != nullptr) *rawFramesWritten = false;
     rc = apply_id3v2_frames_from_msgpack(file, data.data(), data.size(),
-                                         &needsNoDuplicate);
-    if (rawFramesWritten != nullptr && needsNoDuplicate)
-        *rawFramesWritten = true;
+                                         rawMappedIdsWritten,
+                                         rawMappedIdsRemoved);
     if (rc != TL_SUCCESS) return rc;
 
     // The atom-edit log is the last mutation, after every property and

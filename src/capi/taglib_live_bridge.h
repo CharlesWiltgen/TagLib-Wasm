@@ -19,7 +19,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <span>
+#include <string>
 
 #include <tfile.h>
 #include <tpropertymap.h>
@@ -34,21 +36,29 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
 void apply_property_map(TagLib::File* file, const TagLib::PropertyMap& map);
 
 /**
- * Apply a MessagePack PropertyMap unconditionally — including an empty map,
- * which is a real "clear every field" write, not "nothing to do". Structured
- * channels are not touched.
+ * Apply a MessagePack PropertyMap DELTA: the map names the fields the caller
+ * wrote, and each is applied to its physical owner while every other field —
+ * including a same-named field of a secondary tag — stays unchanged. An empty
+ * map writes nothing (the batch snapshot path keeps its replace-style
+ * `apply_property_map`). Structured channels are not touched.
  */
 tl_error_code apply_live_property_map(TagLib::File* file,
                                       std::span<const uint8_t> data);
 
 /**
  * Apply one live write map to an open file. The map carries only the keys the
- * operation names; absent channels are untouched. `rawFramesWritten` is
- * OR-ed with whether this write included a raw ID3v2 frame for an ID3v1-mapped
- * id (save must then skip TagLib's Duplicate pass).
+ * operation names; absent channels are untouched.
+ *
+ * `rawMappedIdsWritten` / `rawMappedIdsRemoved` (each may be NULL) receive the
+ * ID3v1-mapped raw frame IDs this message wrote with content / removed, so the
+ * live handle can keep its per-ID Duplicate-suppression set current across
+ * calls. The batch save path passes NULL and derives its one-shot flag from the
+ * returned written set instead.
  */
-tl_error_code apply_live_write_map(TagLib::File* file, std::span<const uint8_t> data,
-                                   bool* rawFramesWritten);
+tl_error_code apply_live_write_map(TagLib::File* file,
+                                   std::span<const uint8_t> data,
+                                   std::set<std::string>* rawMappedIdsWritten,
+                                   std::set<std::string>* rawMappedIdsRemoved);
 
 } // namespace taglib_wasm
 

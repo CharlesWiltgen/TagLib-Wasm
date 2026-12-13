@@ -110,17 +110,18 @@ tl_error_code read_id3v2_frames_to_msgpack(
 
 static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
                             const std::vector<TagLib::ByteVector>& bodies,
-                            bool* out_needs_no_duplicate)
+                            std::set<std::string>* out_written,
+                            std::set<std::string>* out_removed)
 {
     TagLib::ByteVector idBv(id, 4);
+    const bool mapped =
+        ID3V1_MAPPED_FRAME_IDS.contains(std::string_view(id, 4));
     if (bodies.empty()) {
+        if (mapped && out_removed != nullptr) out_removed->emplace(id, 4);
         if (mpeg->hasID3v2Tag()) mpeg->ID3v2Tag()->removeFrames(idBv);
         return;
     }
-    if (out_needs_no_duplicate &&
-        ID3V1_MAPPED_FRAME_IDS.contains(std::string_view(id, 4))) {
-        *out_needs_no_duplicate = true;
-    }
+    if (mapped && out_written != nullptr) out_written->emplace(id, 4);
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
     tag->removeFrames(idBv);
     for (const auto& body : bodies) {
@@ -140,7 +141,8 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
 // responsible for destroying the reader and propagating the failure.
 static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
                                             TagLib::MPEG::File* mpeg,
-                                            bool* out_needs_no_duplicate)
+                                            std::set<std::string>* out_written,
+                                            std::set<std::string>* out_removed)
 {
     uint32_t idlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_SUCCESS;
@@ -172,7 +174,10 @@ static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
     }
     mpack_done_array(reader);
 
-    if (mpeg) apply_frame_set(mpeg, frame_id.data(), bodies, out_needs_no_duplicate);
+    if (mpeg) {
+        apply_frame_set(mpeg, frame_id.data(), bodies, out_written,
+                        out_removed);
+    }
     return TL_SUCCESS;
 }
 
@@ -183,7 +188,8 @@ static tl_error_code parse_one_frame_entry(mpack_reader_t* reader,
 // malformed input; the caller is responsible for destroying the reader.
 static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
                                              TagLib::File* file,
-                                             bool* out_needs_no_duplicate)
+                                             std::set<std::string>* out_written,
+                                             std::set<std::string>* out_removed)
 {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpack_tag_t tag = mpack_peek_tag(reader); tag.type != mpack_type_map) {
@@ -193,7 +199,7 @@ static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
 
     uint32_t id_count = mpack_expect_map(reader);
     for (uint32_t j = 0; j < id_count; j++) {
-        if (parse_one_frame_entry(reader, mpeg, out_needs_no_duplicate) !=
+        if (parse_one_frame_entry(reader, mpeg, out_written, out_removed) !=
             TL_SUCCESS) {
             return TL_ERROR_PARSE_FAILED;
         }
@@ -205,9 +211,9 @@ static tl_error_code apply_id3v2_frames_map(mpack_reader_t* reader,
 
 tl_error_code apply_id3v2_frames_from_msgpack(
     TagLib::File* file, const uint8_t* data, size_t len,
-    bool* out_needs_no_duplicate)
+    std::set<std::string>* out_written,
+    std::set<std::string>* out_removed)
 {
-    if (out_needs_no_duplicate) *out_needs_no_duplicate = false;
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
 
@@ -235,8 +241,8 @@ tl_error_code apply_id3v2_frames_from_msgpack(
             continue;
         }
         found = true;
-        if (apply_id3v2_frames_map(&reader, file, out_needs_no_duplicate) !=
-            TL_SUCCESS) {
+        if (apply_id3v2_frames_map(&reader, file, out_written,
+                                   out_removed) != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }
