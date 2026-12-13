@@ -31,6 +31,12 @@ typedef enum {
     TL_ERROR_IO_WRITE = -5,
     TL_ERROR_PARSE_FAILED = -6,
     TL_ERROR_SERIALIZE_FAILED = -7,
+    // The write-intent planner refused the delta without mutating anything:
+    // the caller asked for a track/disc pair edit that would have to guess
+    // between several numbers. The JS layer validates the same cases at the
+    // public write, so this is the native backstop (e.g. a multi-number
+    // secondary tag the merged read does not surface).
+    TL_ERROR_AMBIGUOUS_VALUE = -8,
     TL_ERROR_NOT_IMPLEMENTED = -99
 } tl_error_code;
 

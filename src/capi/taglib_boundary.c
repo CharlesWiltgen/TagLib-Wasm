@@ -60,6 +60,9 @@ uint8_t* tl_read_tags_ex(const char* path, const uint8_t* buf, size_t len,
             case TL_ERROR_SERIALIZE_FAILED:
                 error_msg = "Failed to serialize tag data";
                 break;
+            case TL_ERROR_AMBIGUOUS_VALUE:
+                error_msg = "Ambiguous numeric pair write";
+                break;
             default:
                 error_msg = "Unknown error occurred";
                 break;

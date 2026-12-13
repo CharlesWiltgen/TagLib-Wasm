@@ -188,6 +188,13 @@ export interface FileHandle extends MP4AtomEditAccessors {
   getStagedId3Strip?(): { v1: boolean; v2: boolean } | undefined;
   /** Replay a pending strip on a reconstruct target; OR-merged with any. */
   setStagedId3Strip?(opts: { v1: boolean; v2: boolean }): void;
+  /**
+   * Targeted writes a save/reconstruct must replay BEFORE the written-value
+   * record: DSDIFF's DIIN copy keeps the last Latin-1-representable
+   * title/artist when the final written value is excluded from it. `values`
+   * empty is a clear. Both library handles implement it.
+   */
+  getDeferredTagWrites?(): { key: string; values: string[] }[] | undefined;
   hasId3Tags(): { v1: boolean; v2: boolean };
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
   /**

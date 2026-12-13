@@ -18,6 +18,14 @@ import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import {
+  deferredDiinWrites,
+  recordDiinIntent,
+} from "../../utils/diin-intent.ts";
+import {
+  storesCombinedPair,
+  type NumericPairOptions,
+} from "../../utils/numeric-pair-intent.ts";
+import {
   createHandleState,
   destroy,
   getBuffer,
@@ -28,7 +36,7 @@ import {
   markDirty,
   save,
 } from "./handle-state.ts";
-import { recordWrittenValues } from "./write-delta.ts";
+import { commitWrittenValues, recordWrittenValues } from "./write-delta.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import { isStructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
@@ -48,6 +56,30 @@ export class WasiFileHandle implements FileHandle {
     if (this.destroyed) {
       throw new WasiExecutionError("FileHandle has been destroyed");
     }
+  }
+
+  /**
+   * What the shared numeric-pair reducer reads at a write boundary: the same
+   * merged projection `properties()` shows, the raw ID3v2 edits the same save
+   * replays, and whether this format stores the pair in one value.
+   */
+  private numericPairOptions(): NumericPairOptions {
+    const tagData = this.state.tagData;
+    const staged = fields.getStagedId3v2Frames(tagData);
+    return {
+      read: (field) => props.readPropertyValues(tagData, field),
+      isRawPending: (frameId) => staged?.[frameId] !== undefined,
+      foldsTotal:
+        !audio.isMP4(tagData, this.state.fileData) &&
+        storesCombinedPair(audio.getFormat(tagData, this.state.fileData)),
+    };
+  }
+
+  /** Whether this file has a DIIN owner (DSDIFF); only it records DIIN intent. */
+  private recordsDiinIntent(): boolean {
+    return (
+      audio.getFormat(this.state.tagData, this.state.fileData) === "DSDIFF"
+    );
   }
 
   loadFromBuffer(buffer: Uint8Array): boolean {
@@ -89,8 +121,19 @@ export class WasiFileHandle implements FileHandle {
       return;
     }
     const { entries } = basicTagWriteEntries(data);
-    recordWrittenValues(this.state.writtenFields, entries);
-    this.state.tagData = props.setBasicTagData(this.state.tagData, data);
+    const record = recordWrittenValues(
+      this.state.writtenFields,
+      entries,
+      this.numericPairOptions(),
+    );
+    commitWrittenValues(this.state.writtenFields, record);
+    if (this.recordsDiinIntent()) {
+      recordDiinIntent(this.state.diinIntent, entries);
+    }
+    this.state.tagData = props.stageNumericPairIntent(
+      props.setBasicTagData(this.state.tagData, data),
+      record.pairDelta,
+    );
   }
 
   /** Whether a tracked channel changed; undefined for an untracked field. */
@@ -125,8 +168,19 @@ export class WasiFileHandle implements FileHandle {
       mp4.applyProperties(this.state, properties);
       return;
     }
-    recordWrittenValues(this.state.writtenFields, properties);
-    this.state.tagData = props.setProperties(this.state.tagData, properties);
+    const record = recordWrittenValues(
+      this.state.writtenFields,
+      properties,
+      this.numericPairOptions(),
+    );
+    commitWrittenValues(this.state.writtenFields, record);
+    if (this.recordsDiinIntent()) {
+      recordDiinIntent(this.state.diinIntent, properties);
+    }
+    this.state.tagData = props.stageNumericPairIntent(
+      props.setProperties(this.state.tagData, properties),
+      record.pairDelta,
+    );
   }
 
   getProperty(key: string): string {
@@ -140,10 +194,20 @@ export class WasiFileHandle implements FileHandle {
       mp4.applyProperty(this.state, key, value);
       return;
     }
-    recordWrittenValues(this.state.writtenFields, {
-      [key]: value === "" ? [] : [value],
-    });
-    this.state.tagData = props.setProperty(this.state.tagData, key, value);
+    const entries = { [key]: value === "" ? [] : [value] };
+    const record = recordWrittenValues(
+      this.state.writtenFields,
+      entries,
+      this.numericPairOptions(),
+    );
+    commitWrittenValues(this.state.writtenFields, record);
+    if (this.recordsDiinIntent()) {
+      recordDiinIntent(this.state.diinIntent, entries);
+    }
+    this.state.tagData = props.stageNumericPairIntent(
+      props.setProperty(this.state.tagData, key, value),
+      record.pairDelta,
+    );
   }
 
   getMP4Item(key: string): string {
@@ -345,9 +409,14 @@ export class WasiFileHandle implements FileHandle {
       mp4.applyLyrics(this.state, lyrics);
       return;
     }
-    recordWrittenValues(this.state.writtenFields, {
-      LYRICS: lyrics.map((lyric) => lyric.text).filter((text) => text !== ""),
-    });
+    const record = recordWrittenValues(
+      this.state.writtenFields,
+      {
+        LYRICS: lyrics.map((lyric) => lyric.text).filter((text) => text !== ""),
+      },
+      this.numericPairOptions(),
+    );
+    commitWrittenValues(this.state.writtenFields, record);
     this.state.tagData = fields.setLyrics(this.state.tagData, lyrics);
   }
 
@@ -368,6 +437,14 @@ export class WasiFileHandle implements FileHandle {
 
   getStagedId3v2Frames(): Record<string, Uint8Array[]> | undefined {
     return fields.getStagedId3v2Frames(this.state.tagData);
+  }
+
+  getDeferredTagWrites(): { key: string; values: string[] }[] | undefined {
+    const deferred = deferredDiinWrites(
+      this.state.diinIntent,
+      this.state.writtenFields,
+    );
+    return deferred.length > 0 ? deferred : undefined;
   }
 
   destroy(): void {

@@ -10,6 +10,7 @@ import { WasmArena, WasmMemoryError } from "../wasi-memory.ts";
 import {
   FileOperationError,
   InvalidFormatError,
+  MetadataError,
   UnsupportedFormatError,
 } from "../../errors/classes.ts";
 import { encodeTagData } from "../../msgpack/encoder.ts";
@@ -24,6 +25,7 @@ const TL_ERROR_MEMORY_ALLOCATION = -3;
 const TL_ERROR_IO_READ = -4;
 const TL_ERROR_IO_WRITE = -5;
 const TL_ERROR_PARSE_FAILED = -6;
+const TL_ERROR_AMBIGUOUS_VALUE = -8;
 
 /**
  * The one code→class rule for a failing `tl_*` call, so a consumer's
@@ -63,6 +65,14 @@ function throwForErrorCode(
       );
     case TL_ERROR_IO_WRITE:
       throw new FileOperationError("write", `Failed to write tags${where}`);
+    // The planner refused the pair edit without touching the file. This is a
+    // metadata rejection, not a format problem — a path save must never report
+    // it as InvalidFormatError (write-intent third review).
+    case TL_ERROR_AMBIGUOUS_VALUE:
+      throw new MetadataError(
+        "write",
+        `Ambiguous track/disc pair edit: a total would have to choose between several numbers (AMBIGUOUS_VALUE)${where}`,
+      );
     default:
       throw new WasmMemoryError(
         `error code ${errorCode}${where}`,
@@ -242,6 +252,16 @@ export function writeTagsToWasm(
       wasi.free(bufferPtr);
       return output;
     }
+  }
+  // A rejected ambiguous pair is a metadata error, not a failed save: both
+  // backends surface the same class and code (the JS layer catches every
+  // visible case before this; this is the native backstop).
+  if (wasi.tl_get_last_error_code() === TL_ERROR_AMBIGUOUS_VALUE) {
+    throwForErrorCode(
+      TL_ERROR_AMBIGUOUS_VALUE,
+      "write tags",
+      `. Buffer size: ${fileData.length} bytes`,
+    );
   }
   return null;
 }

@@ -10,7 +10,7 @@ import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { readFileData } from "../utils/file.ts";
 import { writeFileData } from "../utils/write.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
-import { copyExtraState } from "./extra-state-registry.ts";
+import { copyExtraState, copyStagedRawFrames } from "./extra-state-registry.ts";
 import { mp4FreeformAtomNames, toTagLibKey } from "../constants/properties.ts";
 import { atomDerivedField, atomFields } from "./mp4-atom-fields.ts";
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
@@ -135,6 +135,16 @@ function copyEditedState(
       "save",
       "The editing handle cannot report its written values",
     );
+  }
+  // Raw frame edits FIRST: Embind's target applies eagerly, and its
+  // grouped-frame preflight must see the pending removal instead of rejecting
+  // a typed TIPL/TMCL write against the frame the same save replaces.
+  copyStagedRawFrames(target, source);
+  // Deferred targeted writes (DIIN's last representable value) BEFORE the
+  // written record, so the final excluded value cannot erase the chunk on the
+  // rebuild while the editing handle kept it.
+  for (const write of source.getDeferredTagWrites?.() ?? []) {
+    target.setProperties({ [write.key]: write.values });
   }
   if (target.isMP4()) {
     copyMp4EditedState(target, source, edited);

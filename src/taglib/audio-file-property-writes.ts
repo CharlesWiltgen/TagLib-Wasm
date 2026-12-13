@@ -102,7 +102,12 @@ export function setPropertyOnHandle(
     const slash = current.indexOf("/");
     if (slash !== -1) handle.setProperty(rawKey, current.slice(0, slash));
   }
-  const nextValue = preserveIntPairTotal(handle, wireKey, value);
+  // Non-MP4 pair intent is resolved by the shared reducer at the adapter's
+  // write boundary (which also inherits the on-disk denominator), so composing
+  // it here from the backend's live read is what made WASI and Embind diverge.
+  const nextValue = handle.isMP4()
+    ? preserveIntPairTotal(handle, wireKey, value)
+    : value;
   // Same atom-name channel setProperties uses: without it, a property backed
   // by a mixed-case MP4 freeform atom is written under TagLib's upper-cased
   // name on BOTH backends (taglib-bnhl). setProperty has no property-map to

@@ -1147,18 +1147,26 @@ static tl_error_code apply_tag_channels(
         // against the owning tag's OWN number first, then a stated numerator
         // and total fold once.
         if (taglib_wasm::uses_intpair_format(file)) {
-            if (taglib_wasm::plan_pair_totals(file, delta).kind !=
-                taglib_wasm::DeltaError::None)
-                return TL_ERROR_INVALID_INPUT;
-            if (taglib_wasm::merge_intpair_delta(delta).kind !=
-                taglib_wasm::DeltaError::None)
-                return TL_ERROR_INVALID_INPUT;
+            if (const auto error = taglib_wasm::plan_pair_totals(file, delta);
+                error.kind != taglib_wasm::DeltaError::None) {
+                return error.kind == taglib_wasm::DeltaError::AmbiguousValue
+                           ? TL_ERROR_AMBIGUOUS_VALUE
+                           : TL_ERROR_INVALID_INPUT;
+            }
+            if (const auto error = taglib_wasm::merge_intpair_delta(delta);
+                error.kind != taglib_wasm::DeltaError::None) {
+                return error.kind == taglib_wasm::DeltaError::AmbiguousValue
+                           ? TL_ERROR_AMBIGUOUS_VALUE
+                           : TL_ERROR_INVALID_INPUT;
+            }
         }
         result = taglib_wasm::apply_delta(file, delta);
     }
     ape_dirty = ape_dirty || result.applied.apeDirty;
-    return result.error.kind == taglib_wasm::DeltaError::None
-               ? TL_SUCCESS
+    if (result.error.kind == taglib_wasm::DeltaError::None)
+        return TL_SUCCESS;
+    return result.error.kind == taglib_wasm::DeltaError::AmbiguousValue
+               ? TL_ERROR_AMBIGUOUS_VALUE
                : TL_ERROR_INVALID_INPUT;
 }
 

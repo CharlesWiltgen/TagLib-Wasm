@@ -564,6 +564,40 @@ ApplyResult apply_delta(TagLib::File *file, const Delta &delta)
     return result;
 }
 
+TagLib::Tag *owner_tag(TagLib::File *file, TagKind kind);
+
+/**
+ * Targeted removals of a literal spelling of the pair total on each owner.
+ *
+ * A total the caller supplies is CONSUMED into the pair value; a literal
+ * TRACKTOTAL (TXXX, an APE item) is then obsolete. Cleaning it up cannot be
+ * left to the ordinary logical expansion because TRACKTOTAL is not one of the
+ * seven basic fields, so it would reach only the primary tag. The same cleanup
+ * is needed whether the total arrives alone (plan_pair_totals' older path) or
+ * beside a stated numerator (where merge_intpair_delta erases the entry).
+ */
+std::vector<KeyDelta> literal_total_removals(
+    TagLib::File *file, const std::vector<TagKind> &owners, bool everyOwner,
+    const char *totalKey)
+{
+    std::vector<KeyDelta> removals;
+    for(TagKind kind : owners) {
+        if(!everyOwner && kind != owners.front())
+            continue;
+        TagLib::Tag *tag = owner_tag(file, kind);
+        if(!tag)
+            continue;
+        if(!tag->properties().contains(totalKey))
+            continue;
+        KeyDelta cleanup;
+        cleanup.kind = kind;
+        cleanup.key = TagLib::String(totalKey);
+        cleanup.remove = true;
+        removals.push_back(cleanup);
+    }
+    return removals;
+}
+
 /*! The union tag object for one owner kind, or null when the file has none. */
 TagLib::Tag *owner_tag(TagLib::File *file, TagKind kind)
 {
@@ -597,15 +631,11 @@ DeltaError plan_pair_totals(TagLib::File *file, Delta &delta)
     };
     auto plan = [&delta, &indexOf, file, &owners](const char *numberKey,
                                                   const char *totalKey,
+                                                  const char *frameId,
                                                   bool everyOwner) {
         DeltaError error;
         const int totalIndex = indexOf(totalKey);
         if(totalIndex < 0)
-            return error;
-        // A stated numerator (including an explicit clear) is a basic-field
-        // write: merge_intpair_delta() owns the fold and every owner receives
-        // it through the normal expansion.
-        if(indexOf(numberKey) >= 0)
             return error;
         const KeyDelta total = delta.entries[totalIndex];
         const bool clear = total.remove || total.values.isEmpty();
@@ -618,6 +648,26 @@ DeltaError plan_pair_totals(TagLib::File *file, Delta &delta)
         }
         const TagLib::String totalValue =
             clear ? TagLib::String() : total.values.front();
+        // A stated numerator (including an explicit clear) is a basic-field
+        // write: merge_intpair_delta() owns the fold and every owner receives
+        // it through the normal expansion. The total is still consumed into
+        // that fold, so every literal spelling of it is obsolete on every
+        // owner — the surface TXXX:TRACKTOTAL survived exactly this way when
+        // the numerator arrived in a later map write (third review).
+        if(indexOf(numberKey) >= 0) {
+            const std::vector<KeyDelta> cleanups =
+                literal_total_removals(mutable_file(file), owners, everyOwner,
+                                       totalKey);
+            delta.entries.insert(delta.entries.end(), cleanups.begin(),
+                                 cleanups.end());
+            return error;
+        }
+        // A pending raw replacement/removal for the frame that stores this
+        // pair is the same save's final word for the numerator (WASI decodes
+        // raw IDs before applying the delta); reading the physical frames it
+        // replaces would reject the edit on one backend only.
+        const bool rawPairPending = id3v2_delta_detail::frame_id_pending(
+            delta.raw_frame_ids, TagLib::ByteVector(frameId));
 
         // One targeted write per owner that STATES a numerator, using that
         // owner's own number. The merged read projection must never supply it
@@ -626,7 +676,8 @@ DeltaError plan_pair_totals(TagLib::File *file, Delta &delta)
         // leave it alone. DISCNUMBER is not one of the seven basic fields, so
         // the ordinary ownership rule confines a disc total to the primary
         // property-map tag (never a secondary APE DISC).
-        std::vector<KeyDelta> targeted;
+        std::vector<KeyDelta> targeted = literal_total_removals(
+            mutable_file(file), owners, everyOwner, totalKey);
         bool statesNumber = false;
         for(TagKind kind : owners) {
             if(!everyOwner && kind != owners.front())
@@ -636,17 +687,9 @@ DeltaError plan_pair_totals(TagLib::File *file, Delta &delta)
             TagLib::Tag *tag = owner_tag(mutable_file(file), kind);
             if(!tag)
                 continue;
+            if(kind == TagKind::Id3v2 && rawPairPending)
+                continue;
             const TagLib::PropertyMap properties = tag->properties();
-            // A literal spelling of the total is obsolete once this write
-            // consumes it; leaving TXXX:TRACKTOTAL behind made the read path
-            // prefer the stale 12 over the new pair denominator.
-            if(properties.contains(totalKey)) {
-                KeyDelta cleanup;
-                cleanup.kind = kind;
-                cleanup.key = TagLib::String(totalKey);
-                cleanup.remove = true;
-                targeted.push_back(cleanup);
-            }
             const TagLib::StringList values = properties.value(numberKey);
             if(values.isEmpty())
                 continue;
@@ -698,16 +741,22 @@ DeltaError plan_pair_totals(TagLib::File *file, Delta &delta)
                              targeted.end());
         return error;
     };
-    if(const DeltaError error = plan("TRACKNUMBER", "TRACKTOTAL", true);
+    if(const DeltaError error = plan("TRACKNUMBER", "TRACKTOTAL", "TRCK", true);
        error.kind != DeltaError::None)
         return error;
-    return plan("DISCNUMBER", "DISCTOTAL", false);
+    return plan("DISCNUMBER", "DISCTOTAL", "TPOS", false);
 }
 
 DeltaError merge_intpair_delta(Delta &delta)
 {
+    // Only LOGICAL entries participate in the fold. plan_pair_totals() appends
+    // targeted cleanup entries (`kind` already concrete) for literal total
+    // spellings; treating one of those as the caller's total would fold the
+    // wrong entry (or silently skip the fold).
     auto indexOf = [&delta](const char *key) -> int {
         for(size_t i = 0; i < delta.entries.size(); ++i) {
+            if(delta.entries[i].kind != TagKind::Other)
+                continue;
             if(delta.entries[i].key.upper() == key)
                 return static_cast<int>(i);
         }

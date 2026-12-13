@@ -16,6 +16,10 @@ import {
   remapKeysFromTagLib,
   toTagLibKey,
 } from "../../constants/properties.ts";
+import {
+  deferredDiinWrites,
+  type DiinIntent,
+} from "../../utils/diin-intent.ts";
 import { type AliasRecord, collectAliasSpellings } from "./alias-spellings.ts";
 import { isMP4 } from "./audio-properties.ts";
 import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
@@ -45,6 +49,12 @@ export interface HandleState {
    * successful write commits it.
    */
   writtenFields: Map<string, readonly string[] | null>;
+  /**
+   * The last DIIN-representable title/artist write (null = clear). DIIN cannot
+   * carry a non-Latin-1 value or a list, so an excluded final write must still
+   * replay the last representable one or the chunk diverges across backends.
+   */
+  diinIntent: DiinIntent;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -57,6 +67,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
     aliases: new Map(),
     atomEdits: new Map(),
     writtenFields: new Map(),
+    diinIntent: new Map(),
   };
 }
 
@@ -67,6 +78,7 @@ function loadSnapshot(state: HandleState, bytes: Uint8Array): void {
   state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
   state.atomEdits = new Map();
   state.writtenFields.clear();
+  state.diinIntent.clear();
 }
 
 export function markDirty(
@@ -85,6 +97,7 @@ function clearPendingWrites(state: HandleState): void {
   state.dirty.clear();
   state.atomEdits = new Map();
   state.writtenFields.clear();
+  state.diinIntent.clear();
 }
 
 function readSnapshot(state: HandleState): Uint8Array {
@@ -164,7 +177,21 @@ function mp4WrittenState(state: HandleState): Record<string, unknown> {
  */
 function writtenState(state: HandleState): Record<string, unknown> {
   const outgoing: Record<string, unknown> = {};
-  const delta = buildWriteDelta(state.writtenFields, state.aliases);
+  // DIIN's last representable write replays BEFORE the final written values:
+  // when the final title/artist is excluded from DIIN, the physical chunk must
+  // still show the last value it could carry (both backends).
+  const deferred = deferredDiinWrites(
+    state.diinIntent,
+    state.writtenFields,
+  ).map(({ key, values }) => ({
+    key: toTagLibKey(key),
+    values,
+    remove: values.length === 0,
+  }));
+  const delta = [
+    ...deferred,
+    ...buildWriteDelta(state.writtenFields, state.aliases),
+  ];
   if (delta.length > 0) outgoing._delta = delta;
   for (const keys of channelKeys(state)) {
     for (const key of keys) outgoing[key] = state.tagData?.[key];

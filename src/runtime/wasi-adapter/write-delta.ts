@@ -21,8 +21,10 @@ import { toTagLibKey } from "../../constants/properties.ts";
 import { canonicalField } from "../../taglib/mp4-atom-edits.ts";
 import { isControlKey } from "../../utils/control-keys.ts";
 import {
+  ambiguousPairError,
   applyNumericPairOperation,
   isNumericPairField,
+  type NumericPairOptions,
 } from "../../utils/numeric-pair-intent.ts";
 import type { AliasRecord } from "./alias-spellings.ts";
 
@@ -33,6 +35,12 @@ export interface WriteDeltaEntry {
   readonly remove: boolean;
 }
 
+/** The committed written-value record and the components to send live. */
+export interface WrittenRecord {
+  readonly written: Map<string, readonly string[] | null>;
+  readonly pairDelta: ReadonlyMap<string, readonly string[] | null>;
+}
+
 /**
  * Record the values one property write staged.
  *
@@ -40,13 +48,17 @@ export interface WriteDeltaEntry {
  * total components are resolved by the SHARED reducer over the whole logical
  * operation (src/utils/numeric-pair-intent.ts), so key order and backend stop
  * deciding which clear wins; a cleared number still clears the sibling total
- * because the reducer owns the pair, not the individual key. `_`-prefixed keys
- * are write-time directives, never properties.
+ * because the reducer owns the pair, not the individual key.
+ *
+ * The input record is not mutated: an ambiguous pair edit throws before the
+ * caller commits anything, and no partial record can survive a rejected write.
+ * `_`-prefixed keys are write-time directives, never properties.
  */
 export function recordWrittenValues(
-  written: Map<string, readonly string[] | null>,
+  written: ReadonlyMap<string, readonly string[] | null>,
   entries: Readonly<Record<string, readonly string[] | undefined>>,
-): void {
+  options: NumericPairOptions,
+): WrittenRecord {
   const canonical = new Map<string, readonly string[] | undefined>();
   for (const [key, values] of Object.entries(entries)) {
     // Reserved `_`+lowercase directives never cross as properties; `_FOO` is
@@ -54,12 +66,28 @@ export function recordWrittenValues(
     if (isControlKey(key)) continue;
     canonical.set(canonicalField(key), values);
   }
-  applyNumericPairOperation(written, canonical);
+  const fold = applyNumericPairOperation(
+    written,
+    canonical,
+    new Set(),
+    options,
+  );
+  if (fold.ambiguous !== undefined) throw ambiguousPairError(fold.ambiguous);
   for (const [field, values] of canonical) {
     if (isNumericPairField(field)) continue;
     const cleared = values === undefined || values.length === 0;
-    written.set(field, cleared ? null : [...values]);
+    fold.written.set(field, cleared ? null : [...values]);
   }
+  return { written: fold.written, pairDelta: fold.delta };
+}
+
+/** Commit a resolved record into the handle's mutable map. */
+export function commitWrittenValues(
+  written: Map<string, readonly string[] | null>,
+  record: WrittenRecord,
+): void {
+  written.clear();
+  for (const [field, values] of record.written) written.set(field, values);
 }
 
 /** The `_delta` list: written values, then a clear per alias spelling. */

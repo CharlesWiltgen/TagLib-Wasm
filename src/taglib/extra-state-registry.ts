@@ -123,13 +123,7 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
   {
     name: "id3v2Frames",
     copy(target, source) {
-      // Staged-only by design: copying the full raw view would clobber typed
-      // edits on the fresh handle and drag cover-art bytes along (see spec).
-      const staged = source.getStagedId3v2Frames?.();
-      if (!staged) return;
-      for (const [id, bodies] of Object.entries(staged)) {
-        target.setId3v2Frames(id, bodies);
-      }
+      copyStagedRawFrames(target, source);
     },
   },
   {
@@ -159,6 +153,28 @@ export const EXTRA_FIELDS: readonly ExtraField[] = [
     },
   },
 ];
+
+/**
+ * Copy the pending raw ID3v2 frame edits (per-ID replacements/removals).
+ *
+ * A reconstruct must apply these BEFORE any typed property replay: Embind's
+ * fresh target applies eagerly, and its grouped-frame preflight would reject a
+ * typed TIPL/TMCL edit against the original unsupported frame before the raw
+ * removal could be delivered. The registry entry calls the same helper later,
+ * which is idempotent.
+ */
+export function copyStagedRawFrames(
+  target: FileHandle,
+  source: FileHandle,
+): void {
+  // Staged-only by design: copying the full raw view would clobber typed
+  // edits on the fresh handle and drag cover-art bytes along (see spec).
+  const staged = source.getStagedId3v2Frames?.();
+  if (!staged) return;
+  for (const [id, bodies] of Object.entries(staged)) {
+    target.setId3v2Frames(id, bodies);
+  }
+}
 
 /** Copy every registered extra-state field from `source` onto `target`. */
 export function copyExtraState(

@@ -33,9 +33,12 @@ import {
 import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
 import { isControlKey } from "../utils/control-keys.ts";
 import {
+  ambiguousPairError,
   applyNumericPairOperation,
   isNumericPairField,
+  storesCombinedPair,
 } from "../utils/numeric-pair-intent.ts";
+import { deferredDiinWrites, recordDiinIntent } from "../utils/diin-intent.ts";
 import {
   planPropertyWrite,
   type PlannedPropertyWrite,
@@ -106,6 +109,7 @@ interface EmbindAudioPropertiesWrapper {
 /** @internal The raw Embind FileHandle before adaptation. */
 export interface EmbindFileHandle {
   save(): boolean;
+  getFormat(): string;
   saveWithId3Options?(version: number, mode: number): boolean;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
@@ -184,6 +188,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // and a successful save settles it exactly as the WASI handle does.
   let atomEdits: AtomEditLog = new Map();
   const writtenFields = new Map<string, readonly string[] | null>();
+  // DIIN's last representable title/artist write (null = clear), replayed by a
+  // reconstruct before the final written value. See src/utils/diin-intent.ts.
+  const diinIntent = new Map<string, readonly string[] | null>();
   const encoder = new TextEncoder();
 
   /** Atom types from the live freeform list plus pending exact writes. */
@@ -241,6 +248,31 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     plan: PlannedPropertyWrite | undefined;
     pairDelta: Map<string, readonly string[] | null>;
   } => {
+    const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
+    // `_`+lowercase keys are write-time directives (`_mp4ItemNames`), not
+    // fields; `_FOO` is legitimate metadata. The rebuild recomputes the
+    // directives from the changed keys.
+    const canonical = new Map<string, readonly string[] | undefined>();
+    for (const [key, values] of Object.entries(entries)) {
+      if (isControlKey(key)) continue;
+      canonical.set(canonicalField(key), values);
+    }
+    // Non-MP4 number/total pairs go through the SAME ordered reducer as WASI,
+    // so a reconstruction replays the operation's whole pair decision rather
+    // than the last key encountered. MP4's pair rides its exact-atom log.
+    // Resolve it BEFORE any state changes: an ambiguous edit must leave the
+    // tags and the written record exactly as they were.
+    const format = raw.isMP4() ? "MP4" : raw.getFormat();
+    const fold = raw.isMP4()
+      ? undefined
+      : applyNumericPairOperation(writtenFields, canonical, cleared, {
+          read: (field) => raw.getProperties()[toTagLibKey(field)] ?? [],
+          isRawPending: (frameId) => stagedId3v2Frames[frameId] !== undefined,
+          foldsTotal: storesCombinedPair(format),
+        });
+    if (fold?.ambiguous !== undefined) {
+      throw ambiguousPairError(fold.ambiguous);
+    }
     let folded: ReadonlyMap<string, readonly string[] | null>;
     let plan: PlannedPropertyWrite | undefined;
     if (raw.isMP4()) {
@@ -258,27 +290,18 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       folded = planned.folded;
       atomEdits = planned.nextLog;
     }
-    const cleared = clearedPropertyFields(kind, Object.keys(entries), entries);
-    // `_`+lowercase keys are write-time directives (`_mp4ItemNames`), not
-    // fields; `_FOO` is legitimate metadata. The rebuild recomputes the
-    // directives from the changed keys.
-    const canonical = new Map<string, readonly string[] | undefined>();
-    for (const [key, values] of Object.entries(entries)) {
-      if (isControlKey(key)) continue;
-      canonical.set(canonicalField(key), values);
-    }
-    // Non-MP4 number/total pairs go through the SAME ordered reducer as WASI,
-    // so a reconstruction replays the operation's whole pair decision rather
-    // than the last key encountered. MP4's pair rides its exact-atom log.
-    const pairDelta = raw.isMP4()
-      ? new Map<string, readonly string[] | null>()
-      : applyNumericPairOperation(writtenFields, canonical, cleared);
+    const pairDelta =
+      fold?.delta ?? new Map<string, readonly string[] | null>();
+    const nextWritten = new Map(fold?.written ?? writtenFields);
     for (const [field, values] of canonical) {
       if (isNumericPairField(field) && !raw.isMP4()) continue;
       const empty = cleared.has(field) || values === undefined;
-      writtenFields.set(field, empty ? null : [...values]);
+      nextWritten.set(field, empty ? null : [...values]);
     }
-    for (const [field, values] of folded) writtenFields.set(field, values);
+    for (const [field, values] of folded) nextWritten.set(field, values);
+    writtenFields.clear();
+    for (const [field, values] of nextWritten) writtenFields.set(field, values);
+    if (format === "DSDIFF") recordDiinIntent(diinIntent, entries);
     return { plan, pairDelta };
   };
 
@@ -494,6 +517,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       if (ok) {
         atomEdits = new Map();
         writtenFields.clear();
+        diinIntent.clear();
         stagedId3Strip = undefined;
       }
       return ok;
@@ -700,6 +724,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           values === null ? null : [...values],
         ]),
       );
+    },
+    getDeferredTagWrites(): { key: string; values: string[] }[] | undefined {
+      const deferred = deferredDiinWrites(diinIntent, writtenFields);
+      return deferred.length > 0 ? deferred : undefined;
     },
     getAudioProperties(): AudioProperties | null {
       const pw = raw.getAudioProperties();

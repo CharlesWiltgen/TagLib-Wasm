@@ -14,7 +14,7 @@ struct ErrorEntry {
     const char* message;
 };
 
-static const std::array<ErrorEntry, 9> ERROR_MESSAGES = {{
+static const std::array<ErrorEntry, 10> ERROR_MESSAGES = {{
     {TL_SUCCESS, "Success"},
     {TL_ERROR_INVALID_INPUT, "Invalid input: Null pointer or zero size"},
     {TL_ERROR_UNSUPPORTED_FORMAT, "Unsupported audio format"},
@@ -23,6 +23,8 @@ static const std::array<ErrorEntry, 9> ERROR_MESSAGES = {{
     {TL_ERROR_IO_WRITE, "Failed to write file"},
     {TL_ERROR_PARSE_FAILED, "Failed to parse audio file"},
     {TL_ERROR_SERIALIZE_FAILED, "Failed to serialize tag data"},
+    {TL_ERROR_AMBIGUOUS_VALUE,
+     "Ambiguous numeric pair: a total would have to choose between numbers"},
     {TL_ERROR_NOT_IMPLEMENTED, "Feature not yet implemented"},
 }};
 
