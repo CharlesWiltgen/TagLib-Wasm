@@ -23,6 +23,7 @@ const decoder = new TextDecoder();
 
 // The C boundary's enum, mirrored (src/capi/core/taglib_core.h:19-27).
 const TL_ERROR_UNSUPPORTED_FORMAT = -2;
+const TL_ERROR_SAVE_REFUSED = -8;
 
 function readCString(wasi: WasiModule, ptr: number): string | undefined {
   if (ptr === 0) return undefined;
@@ -209,21 +210,17 @@ function saveArgs(
 }
 
 /** The boundary's last error message, when one is published. */
-export function lastWasiErrorMessage(wasi: WasiModule): string | undefined {
+function lastWasiErrorMessage(wasi: WasiModule): string | undefined {
   const ptr = wasi.tl_get_last_error();
   if (ptr === 0) return undefined;
   return readCString(wasi, ptr);
 }
 
-/** Whether a native save error names a specific refusal (not the generic ones). */
-export function isActionableSaveMessage(
-  message: string | undefined,
-): message is string {
-  return (
-    message !== undefined &&
-    message !== "live save: save failed" &&
-    message !== "live save: threw"
-  );
+/** The typed native save outcome: refusal vs failed render. */
+export interface LiveSaveResult {
+  readonly saved: boolean;
+  /** A pre-write refusal message (e.g. unrepresentable ASF order). */
+  readonly refusal?: string;
 }
 
 /** Save the live file in place; `pathMode` decides throw vs false on failure. */
@@ -232,14 +229,18 @@ export function saveLiveFile(
   handle: number,
   options: SaveOptions | undefined,
   pathMode: boolean,
-): boolean {
+): LiveSaveResult {
   const result = wasi.tl_live_save(handle, ...saveArgs(options));
-  if (result === 0) return true;
-  const message = lastWasiErrorMessage(wasi);
-  // A specific refusal (e.g. unrepresentable ASF order) is returned as false
-  // so the handle can publish its message to the caller, on both buffer and
+  if (result === 0) return { saved: true };
+  // A pre-write refusal (e.g. unrepresentable ASF order) leaves the native
+  // handle valid and is surfaced with its message, on both buffer and
   // path-backed saves. Generic failures keep the historical contract.
-  if (isActionableSaveMessage(message)) return false;
+  if (result === TL_ERROR_SAVE_REFUSED) {
+    return {
+      saved: false,
+      refusal: lastWasiErrorMessage(wasi) ?? "Failed to save changes",
+    };
+  }
   if (pathMode) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),
@@ -247,7 +248,7 @@ export function saveLiveFile(
       " (live handle)",
     );
   }
-  return false;
+  return { saved: false };
 }
 
 export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {

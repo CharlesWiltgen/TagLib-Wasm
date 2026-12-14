@@ -1,0 +1,556 @@
+/**
+ * Authority-removal regressions:
+ *
+ * 1. Explicit COMMENT deltas are not rewritten by the retired snapshot-era
+ *    described-COMM echo guard.
+ * 2. The shared native save policy keeps non-MPEG ID3v1 blocks and refuses to
+ *    restore over audio after a FLAC strip.
+ * 3. Track/disc totals belong to the owner that stores the pair (or are
+ *    reconciled against an existing slash-form number on separate fields),
+ *    never synthesized onto secondary owners.
+ * 4. APE-family scalar track/year keep per-field tag-union precedence beside
+ *    the APEv2 alias handling.
+ */
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { TagLib } from "../src/taglib.ts";
+import { readTags } from "../src/simple/tag-operations.ts";
+import { createTempFile, cleanupTempFiles } from "./test-utils.ts";
+import { FIXTURE_PATH } from "./shared-fixtures.ts";
+
+const enc = new TextEncoder();
+const decLatin1 = new TextDecoder("latin1");
+const BACKENDS = ["wasi", "emscripten"] as const;
+type Backend = (typeof BACKENDS)[number];
+
+afterAll(cleanupTempFiles);
+
+// --- byte helpers -----------------------------------------------------------
+
+function cat(...parts: Uint8Array[]): Uint8Array {
+  const size = parts.reduce((total, part) => total + part.length, 0);
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function synchsafe(value: number): Uint8Array {
+  return new Uint8Array([
+    (value >> 21) & 0x7f,
+    (value >> 14) & 0x7f,
+    (value >> 7) & 0x7f,
+    value & 0x7f,
+  ]);
+}
+
+function frame(id: string, body: Uint8Array): Uint8Array {
+  return cat(enc.encode(id), synchsafe(body.length), new Uint8Array(2), body);
+}
+
+function fieldsFrame(id: string, fields: readonly string[]): Uint8Array {
+  const parts: Uint8Array[] = [new Uint8Array([3])];
+  fields.forEach((field, index) => {
+    if (index > 0) parts.push(new Uint8Array([0]));
+    parts.push(enc.encode(field));
+  });
+  return frame(id, cat(...parts));
+}
+
+function textFrame(id: string, value: string): Uint8Array {
+  return fieldsFrame(id, [value]);
+}
+
+function commentFrame(description: string, text: string): Uint8Array {
+  return frame(
+    "COMM",
+    cat(
+      new Uint8Array([3]),
+      enc.encode("eng"),
+      enc.encode(description),
+      new Uint8Array([0]),
+      enc.encode(text),
+    ),
+  );
+}
+
+function id3v2Tag(frames: Uint8Array[]): Uint8Array {
+  const body = cat(...frames);
+  return cat(
+    enc.encode("ID3"),
+    new Uint8Array([4, 0, 0]),
+    synchsafe(body.length),
+    body,
+  );
+}
+
+function apeItem(key: string, value: string): Uint8Array {
+  const bytes = enc.encode(value);
+  const head = new Uint8Array(8);
+  new DataView(head.buffer).setUint32(0, bytes.length, true);
+  return cat(head, enc.encode(key), new Uint8Array([0]), bytes);
+}
+
+function apev2Tag(items: Uint8Array[]): Uint8Array {
+  const body = cat(...items);
+  const footer = new Uint8Array(32);
+  footer.set(enc.encode("APETAGEX"), 0);
+  const view = new DataView(footer.buffer);
+  view.setUint32(8, 2000, true);
+  view.setUint32(12, body.length + 32, true);
+  view.setUint32(16, items.length, true);
+  return cat(body, footer);
+}
+
+interface Id3v1Fields {
+  title?: string;
+  artist?: string;
+  album?: string;
+  year?: string;
+  comment?: string;
+  comment30?: string;
+  genre?: number;
+  track?: number;
+}
+
+function id3v1Tag(fields: Id3v1Fields): Uint8Array {
+  const tag = new Uint8Array(128);
+  tag.set(enc.encode("TAG"), 0);
+  const put = (offset: number, width: number, value: string | undefined) => {
+    if (value !== undefined) {
+      tag.set(enc.encode(value).subarray(0, width), offset);
+    }
+  };
+  put(3, 30, fields.title);
+  put(33, 30, fields.artist);
+  put(63, 30, fields.album);
+  put(93, 4, fields.year);
+  if (fields.comment30 !== undefined) {
+    put(97, 30, fields.comment30);
+  } else {
+    put(97, 28, fields.comment);
+    if (fields.track !== undefined) {
+      tag[125] = 0;
+      tag[126] = fields.track;
+    }
+  }
+  tag[127] = fields.genre ?? 255;
+  return tag;
+}
+
+function id3v1AtEnd(bytes: Uint8Array): Uint8Array | undefined {
+  if (bytes.length < 128) return undefined;
+  const tag = bytes.subarray(bytes.length - 128);
+  return decLatin1.decode(tag.subarray(0, 3)) === "TAG" ? tag : undefined;
+}
+
+function id3v1Track(bytes: Uint8Array): number {
+  const block = id3v1AtEnd(bytes);
+  if (block === undefined) throw new Error("no trailing ID3v1 block");
+  return block[126];
+}
+
+async function mp3With(seed: {
+  id3v2?: Uint8Array[];
+  id3v1?: Uint8Array;
+}): Promise<Uint8Array> {
+  const plain = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+  const tagSize =
+    (plain[6] << 21) | (plain[7] << 14) | (plain[8] << 7) | plain[9];
+  let audio = plain.subarray(10 + tagSize);
+  if (
+    decLatin1.decode(audio.subarray(audio.length - 128, audio.length - 125)) ===
+    "TAG"
+  ) {
+    audio = audio.subarray(0, audio.length - 128);
+  }
+  return cat(
+    seed.id3v2 === undefined ? new Uint8Array(0) : id3v2Tag(seed.id3v2),
+    audio,
+    seed.id3v1 === undefined ? new Uint8Array(0) : seed.id3v1,
+  );
+}
+
+function frameTexts(frames: { data: Uint8Array }[]): string[] {
+  const decoder = new TextDecoder();
+  return frames.map((entry) => {
+    const text = decoder.decode(entry.data);
+    return text.startsWith("\u0003") ? text.slice(1) : text;
+  });
+}
+
+// --- 1. explicit COMMENT delta survives described COMM ----------------------
+
+describe("explicit COMMENT deltas beside described COMM frames", () => {
+  it("MPEG: setComment creates the bare frame and save({id3v1:'remove'}) keeps it", async () => {
+    const described = "00000200 00000200";
+    const seed = await mp3With({
+      id3v2: [textFrame("TIT2", "Song"), commentFrame("iTunNORM", described)],
+      id3v1: id3v1Tag({ title: "Song", comment: "V1C", genre: 17 }),
+    });
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.tag().setComment("V1C");
+        expect(file.save({ id3v1: "remove" })).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(id3v1AtEnd(saved), `${backend}: ID3v1 stripped`).toBeUndefined();
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getProperty("COMMENT"),
+          `${backend}: requested bare COMM`,
+        ).toStrictEqual(["V1C"]);
+        expect(
+          reopened.getProperty("COMMENT:ITUNNORM"),
+          `${backend}: described COMM survives`,
+        ).toStrictEqual([described]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+});
+
+// --- 2. shared native save policy -------------------------------------------
+
+describe("shared native save policy", () => {
+  it("FLAC: stripId3Tags({v1:true}) never restores over a payload that looks like TAG", async () => {
+    const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+    const payload = new Uint8Array(128);
+    payload.set(enc.encode("TAG"), 0);
+    for (let i = 3; i < payload.length; i++) payload[i] = (i * 7) % 256;
+    const seed = cat(
+      flac,
+      payload,
+      id3v1Tag({
+        title: "V1Title",
+        comment30: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+        genre: 17,
+      }),
+    );
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.stripId3Tags({ v1: true });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        saved.subarray(saved.length - 128),
+        `${backend}: the payload block must not be overwritten`,
+      ).toStrictEqual(payload);
+    }
+  });
+
+  it("APE: save({id3v1:'remove'}) is ignored and keeps the v1.0 block byte-identical", async () => {
+    const base = new Uint8Array(
+      await readFile("lib/taglib/tests/data/mac-399.ape"),
+    );
+    const block = id3v1Tag({
+      title: "V1Title",
+      comment30: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+      genre: 17,
+    });
+    const seed = cat(base, apev2Tag([apeItem("COMPOSER", "Old")]), block);
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        expect(file.save({ id3v1: "remove" })).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        saved.subarray(saved.length - 128),
+        `${backend}: non-MPEG ignores save options`,
+      ).toStrictEqual(block);
+    }
+  });
+});
+
+// --- 3. pair/total ownership -------------------------------------------------
+
+describe("pair/total ownership at the storage owner", () => {
+  it("MPEG: TRACKTOTAL-only updates TRCK and leaves ID3v1's track byte alone", async () => {
+    const seed = await mp3With({
+      id3v2: [textFrame("TRCK", "3/10"), textFrame("TIT2", "Song")],
+      id3v1: id3v1Tag({ title: "Song", track: 7, genre: 17 }),
+    });
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKTOTAL: ["12"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        id3v1Track(saved),
+        `${backend}: untouched ID3v1 track byte`,
+      ).toStrictEqual(7);
+      const reopened = await tl.open(saved);
+      try {
+        expect(reopened.properties().trackNumber).toStrictEqual(["3/12"]);
+        expect(reopened.getProperty("TRACKTOTAL")).toBeUndefined();
+        expect(reopened.tag().track).toStrictEqual(3);
+        expect(
+          frameTexts(reopened.getId3v2Frames("TRCK")),
+          `${backend}: raw TRCK frame`,
+        ).toStrictEqual(["3/12"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("MPEG: TRACKTOTAL folds into TRCK and removes a stale TXXX:TRACKTOTAL", async () => {
+    const seed = await mp3With({
+      id3v2: [
+        textFrame("TRCK", "3/10"),
+        fieldsFrame("TXXX", ["TRACKTOTAL", "10"]),
+        textFrame("TIT2", "Song"),
+      ],
+    });
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKTOTAL: ["12"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getProperty("TRACKTOTAL"),
+          `${backend}: stale TXXX:TRACKTOTAL removed`,
+        ).toBeUndefined();
+        expect(reopened.properties().trackNumber).toStrictEqual(["3/12"]);
+        expect(
+          frameTexts(reopened.getId3v2Frames("TXXX")),
+          `${backend}: no TXXX survives`,
+        ).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+      const tmp = await createTempFile(".mp3");
+      try {
+        await writeFile(tmp, saved);
+        const tags = await readTags(tmp);
+        expect(tags.totalTracks, `${backend}: readTags total`).toStrictEqual(
+          12,
+        );
+        expect(tags.track).toStrictEqual(3);
+        expect(tags.trackNumber).toStrictEqual("3/12");
+      } finally {
+        await rm(tmp).catch(() => {});
+      }
+    }
+  });
+
+  it("FLAC: a total update reconciles an existing slash-form number and stays separate", async () => {
+    const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const seedFile = await tlSeed.open(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+    );
+    let seed: Uint8Array;
+    try {
+      seedFile.setProperties({
+        TRACKNUMBER: ["3/12"],
+        DISCNUMBER: ["2/5"],
+      });
+      expect(seedFile.save()).toStrictEqual(true);
+      seed = seedFile.getFileBuffer();
+    } finally {
+      seedFile.dispose();
+    }
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKTOTAL: ["11"], DISCTOTAL: ["6"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend}: track denominator reconciled`,
+        ).toStrictEqual(["3/11"]);
+        expect(reopened.properties().totalTracks).toStrictEqual(["11"]);
+        expect(
+          reopened.properties().discNumber,
+          `${backend}: disc denominator reconciled`,
+        ).toStrictEqual(["2/6"]);
+        expect(reopened.properties().totalDiscs).toStrictEqual(["6"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("MP4: a total-only write reads the live trkn item, not a freeform TRACKNUMBER twin", async () => {
+    const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const seedFile = await tlSeed.open(
+      new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+    );
+    let seed: Uint8Array;
+    try {
+      seedFile.removeMP4Item("trkn");
+      seedFile.setMP4Item("----:com.apple.iTunes:TRACKNUMBER", "7");
+      expect(seedFile.save()).toStrictEqual(true);
+      seed = seedFile.getFileBuffer();
+    } finally {
+      seedFile.dispose();
+    }
+    {
+      const check = await tlSeed.open(seed.slice());
+      try {
+        expect(check.getMP4Item("trkn") || "").toStrictEqual("");
+        expect(
+          check.getMP4Item("----:com.apple.iTunes:TRACKNUMBER"),
+        ).toStrictEqual("7");
+      } finally {
+        check.dispose();
+      }
+    }
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKTOTAL: ["12"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getMP4Item("trkn"),
+          `${backend}: absent trkn pairs as 0/12`,
+        ).toStrictEqual("0/12");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("TrueAudio/WAV: ID3v2 TRCK/TPOS pair updates fold totals", async () => {
+    for (const format of ["tta", "wav"] as const) {
+      const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
+      const seedFile = await tlSeed.open(
+        new Uint8Array(await readFile(FIXTURE_PATH[format])),
+      );
+      let seed: Uint8Array;
+      try {
+        seedFile.setProperties({
+          TRACKNUMBER: ["3/10"],
+          DISCNUMBER: ["1/2"],
+        });
+        expect(seedFile.save(), `${format}: seed save`).toStrictEqual(true);
+        seed = seedFile.getFileBuffer();
+      } finally {
+        seedFile.dispose();
+      }
+      for (const backend of BACKENDS) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.slice());
+        let saved: Uint8Array;
+        try {
+          file.setProperties({
+            TRACKTOTAL: ["12"],
+            DISCTOTAL: ["3"],
+          });
+          expect(file.save(), `${backend}/${format}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          expect(
+            reopened.properties().trackNumber,
+            `${backend}/${format}: TRCK total`,
+          ).toStrictEqual(["3/12"]);
+          expect(
+            reopened.properties().discNumber,
+            `${backend}/${format}: TPOS total`,
+          ).toStrictEqual(["1/3"]);
+          expect(
+            reopened.getProperty("TRACKTOTAL"),
+            `${backend}/${format}: no TXXX:TRACKTOTAL`,
+          ).toBeUndefined();
+          expect(reopened.getProperty("DISCTOTAL")).toBeUndefined();
+        } finally {
+          reopened.dispose();
+        }
+      }
+    }
+  });
+});
+
+// --- 4. APE scalar union fallback -------------------------------------------
+
+describe("APE-family scalar union reads", () => {
+  for (const format of [
+    { name: "APE", path: "lib/taglib/tests/data/mac-399.ape" },
+    { name: "WavPack", path: "lib/taglib/tests/data/click.wv" },
+  ] as const) {
+    it(`${format.name}: APEv2 TITLE + ID3v1 track/year reads 7/1998 on both backends`, async () => {
+      const base = new Uint8Array(await readFile(format.path));
+      const seed = cat(
+        base,
+        apev2Tag([apeItem("TITLE", "OnlyTitle")]),
+        id3v1Tag({ year: "1998", track: 7, genre: 17 }),
+      );
+      for (const backend of BACKENDS) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.slice());
+        try {
+          expect(
+            file.properties().title,
+            `${backend}: APEv2 TITLE`,
+          ).toStrictEqual(["OnlyTitle"]);
+          expect(
+            file.tag().track,
+            `${backend}: scalar track falls back to ID3v1`,
+          ).toStrictEqual(7);
+          expect(
+            file.tag().year,
+            `${backend}: scalar year falls back to ID3v1`,
+          ).toStrictEqual(1998);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+  }
+});

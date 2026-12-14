@@ -72,9 +72,8 @@
 #include "../src/capi/taglib_id3v1_comment.h"
 #include "../src/capi/taglib_id3v2_encoding.h"
 #include "../src/capi/taglib_live_property_delta.h"
+#include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_read_fallbacks.h"
-#include "../src/capi/taglib_intpair.h"
-#include "../src/capi/taglib_asf_multi_value.h"
 #include "../src/capi/taglib_asf_properties.h"
 #include "../src/capi/taglib_mp4_advisory.h"
 #include "../src/capi/taglib_mp4_genre.h"
@@ -853,7 +852,7 @@ public:
     // rendered representation instead of the pre-save in-memory tag. This is
     // the same per-save settlement the WASI backend performs.
     bool reloadAfterSave() {
-        if (!fileRef || !fileRef->file() || !stream) return false;
+        if (!stream) return false;
         std::vector<char> bytes(
             reinterpret_cast<const char*>(stream->bufData()),
             reinterpret_cast<const char*>(stream->bufData()) + stream->bufSize());
@@ -897,125 +896,36 @@ public:
         // Its save path re-reads the source and applies a diff instead.
         if (!fileRef || partial || !stream) return false;
         lastSaveError_.clear();
-        // ID3v1's 30-byte v1.0 comment is re-rendered as v1.1 by any save that
-        // touches the tag, so capture it first and patch it back afterwards.
-        // Only when the comment and track are unchanged since the last save:
-        // changing either legitimately produces the v1.1 layout.
-        // Never capture for an explicit removal: no TAG block may survive to
-        // restore into, and writing the captured bytes would land in audio.
-        const bool removingId3v1 = explicitOptions && id3v1Mode == 2;
-        std::optional<std::array<char, taglib_wasm::kId3v1CommentSize>> comment30;
-        if (stream != nullptr && !removingId3v1 &&
-            id3v1CommentEditable_ &&
-            taglib_wasm::owns_id3v1(fileRef->file())) {
-            const taglib_wasm::Id3CommentTrack pair =
-                taglib_wasm::read_id3v2_comment_track(fileRef->file());
-            if (pair.comment == id3v2Comment_ && pair.track == id3v2Track_) {
-                comment30 = taglib_wasm::capture_id3v1_comment(
-                    std::span<const char>(stream->bufData(), stream->bufSize()));
-            }
+        taglib_live::SaveOptions options;
+        options.id3v2Version = version == 3 ? 3 : 4;
+        options.id3v1Mode =
+            id3v1Mode >= 0 && id3v1Mode <= 2 ? id3v1Mode : 0;
+        options.explicitVersion = explicitOptions;
+        options.explicitId3v1 = explicitOptions;
+        const taglib_live::LiveSaveOutcome outcome =
+            taglib_live::save_live_file(
+                fileRef, options, id3v1CommentEditable_, rawMappedFrameIds,
+                [this]() {
+                    return std::span<const char>(stream->bufData(),
+                                                 stream->bufSize());
+                },
+                [this]() {
+                    return std::span<char>(stream->mutableBufData(),
+                                           stream->bufSize());
+                },
+                [this]() { return reloadAfterSave(); });
+        if (outcome.status == taglib_live::LiveSaveStatus::Saved) {
+            // The reparse turned every raw write into a typed frame, so the
+            // Duplicate-suppression set describes the PREVIOUS save.
+            rawMappedFrameIds.clear();
+            return true;
         }
-        bool saved = false;
-        {
-            // ASF multi-value attributes are rotated by TagLib's render+parse
-            // (ECDO/MLO split); right-rotate before render, restore after save
-            // (taglib-ilrg). Inert for every other format. Twin of
-            // LiveFile::save() in src/capi/taglib_live.cpp.
-            // Scoped so the guard destructs BEFORE reloadAfterSave() frees the
-            // file it holds (taglib-acyi).
-            taglib_wasm::ASFMultiValueRotationGuard asfGuard(fileRef->file());
-            if (asfGuard.failed()) {
-                lastSaveError_ = asfGuard.error();
-                return false;
-            }
-            auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-            if (!mpegFile) {
-                // Save options are MP3-only; every other format keeps its path.
-                saved = fileRef->save();
-            } else if (explicitOptions) {
-                const auto id3Version = version == 3 ? TagLib::ID3v2::v3
-                                                     : TagLib::ID3v2::v4;
-                switch (id3v1Mode) {
-                    case 2:  // remove: strip ID3v1, then write ID3v2 only
-                        mpegFile->strip(TagLib::MPEG::File::ID3v1);
-                        saved = mpegFile->save(
-                            TagLib::MPEG::File::ID3v2,
-                            TagLib::File::StripNone, id3Version,
-                            TagLib::File::DoNotDuplicate);
-                        break;
-                    case 1:  // keep: write ID3v2 only, leave ID3v1/APE alone
-                        saved = mpegFile->save(
-                            TagLib::MPEG::File::ID3v2,
-                            TagLib::File::StripNone, id3Version,
-                            TagLib::File::DoNotDuplicate);
-                        break;
-                    case 0:
-                    default:  // write: sync ID3v1 from ID3v2
-                        if (!rawMappedFrameIds.empty()) {
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::DoNotDuplicate);
-                        } else if (taglib_wasm::id3_duplicate_would_destroy(
-                                       mpegFile)) {
-                            // taglib-9m0w: run the sync losslessly.
-                            taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::DoNotDuplicate);
-                        } else {
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::Duplicate);
-                        }
-                        break;
-                }
-            } else {
-                // taglib-b67 / taglib-9m0w: a raw mapped frame or a hidden
-                // numeric value must not run through the destructive
-                // Duplicate pass — the WASI twin of LiveFile::save.
-                bool skipTagLibDuplicate = !rawMappedFrameIds.empty();
-                if (!skipTagLibDuplicate &&
-                    taglib_wasm::id3_duplicate_would_destroy(mpegFile)) {
-                    // taglib-9m0w: run the sync losslessly rather than skip it.
-                    taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                    skipTagLibDuplicate = true;
-                }
-                saved = skipTagLibDuplicate
-                            ? mpegFile->save(
-                                  TagLib::MPEG::File::AllTags,
-                                  TagLib::File::StripOthers,
-                                  TagLib::ID3v2::v4,
-                                  TagLib::File::DoNotDuplicate)
-                            : fileRef->save();
-            }
-        }
-        if (!saved) {
-            invalidate();
+        if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
+            lastSaveError_ = outcome.message;
             return false;
         }
-        if (comment30.has_value()) {
-            // Checked shared primitive: the saved file must still end with a
-            // TAG block, or the captured comment bytes would overwrite audio.
-            if (stream != nullptr) {
-                taglib_wasm::restore_id3v1_comment(
-                    std::span<char>(stream->mutableBufData(),
-                                    stream->bufSize()),
-                    *comment30);
-            }
-        }
-        if (!reloadAfterSave()) {
-            invalidate();
-            return false;
-        }
-        // The reparse turned every raw write into a typed frame, so the
-        // Duplicate-suppression set describes the PREVIOUS save. Keeping it
-        // made a later unrelated raw write skip the ID3v1 sync again
-        // (WASI's LiveFile::save clears its twin here).
-        rawMappedFrameIds.clear();
-        return true;
+        invalidate();
+        return false;
     }
     
     TagWrapper getTag() {
@@ -1085,19 +995,8 @@ public:
         val obj = val::object();
         
         if (fileRef && fileRef->file()) {
-            TagLib::PropertyMap properties = fileRef->file()->properties();
-            // See merge_id3v1_only_properties(): TagUnion reports ID3v2 alone,
-            // so an ID3v1-only value would otherwise be invisible (taglib-nft5).
-            // Secondary tags (APEv2, RIFF INFO, a Matroska segment title) have
-            // the same problem and are filled first for the union's priority
-            // order (taglib-fs46).
-            taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
-            taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
-            taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
-            // MP4 content advisory: the rtng item is invisible to the
-            // property map; surface it under ITUNESADVISORY (taglib-an30).
-            taglib_wasm::merge_mp4_rtng_advisory(fileRef->file(), properties);
-            
+            const TagLib::PropertyMap properties =
+                taglib_wasm::read_live_properties(fileRef->file());
             for (const auto& prop : properties) {
                 val array = val::array();
                 for (const auto& value : prop.second) {
@@ -1155,17 +1054,6 @@ public:
             writtenKeys.insert(key);
         }
 
-        // Fold a caller's separate TRACKTOTAL/DISCTOTAL into the number field
-        // for formats that store the pair in one frame (ID3v2 TRCK/TPOS).
-        // Without it TagLib stores the total in a non-standard TXXX frame that
-        // ordinary players do not read.
-        if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            TagLib::PropertyMap current = fileRef->file()->properties();
-            taglib_wasm::merge_id3v1_only_properties(fileRef->file(), current);
-            taglib_wasm::carry_written_pair_numbers(current, propMap);
-            taglib_wasm::merge_intpair_properties(propMap);
-        }
-
         taglib_wasm::apply_live_property_delta(fileRef->file(), propMap);
         noteFieldsWritten(writtenKeys);
     }
@@ -1212,11 +1100,8 @@ public:
     std::string getProperty(const std::string& key) const {
         requireValid();
         
-        TagLib::PropertyMap properties = fileRef->file()->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
-        taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
-        taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
-        taglib_wasm::merge_mp4_rtng_advisory(fileRef->file(), properties);
+        const TagLib::PropertyMap properties =
+            taglib_wasm::read_live_properties(fileRef->file());
         TagLib::String tagKey(key, TagLib::String::UTF8);
         
         if (properties.contains(tagKey) && !properties[tagKey].isEmpty()) {
@@ -1252,16 +1137,6 @@ public:
         TagLib::PropertyMap delta;
         delta[TagLib::String(key, TagLib::String::UTF8)] = values;
 
-        // Same fold as setProperties: a single TRACKTOTAL/DISCTOTAL write must
-        // land inside trkn/disk (or TRCK/TPOS), not in a separate freeform
-        // atom/frame. A total-only write pairs with the numerator the file
-        // already has; the native boundary owns that synthesis.
-        if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            TagLib::PropertyMap current = fileRef->file()->properties();
-            taglib_wasm::merge_id3v1_only_properties(fileRef->file(), current);
-            taglib_wasm::carry_written_pair_numbers(current, delta);
-            taglib_wasm::merge_intpair_properties(delta);
-        }
         if (dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr) {
             taglib_wasm::apply_mp4_written_properties(
                 fileRef->file(), delta, {});
@@ -2340,7 +2215,7 @@ unsigned int TagWrapper::year() const {
     // maps to DATE and a physical DATE alias reads too), matching WASI's
     // numeric-mirror read of the same PropertyMap.
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
-        const TagLib::PropertyMap props = file->properties();
+        const TagLib::PropertyMap props = taglib_wasm::read_live_properties(file);
         auto it = props.find("DATE");
         return it != props.end() && !it->second.isEmpty()
                    ? static_cast<unsigned int>(it->second.front().toInt())
@@ -2367,7 +2242,7 @@ unsigned int TagWrapper::track() const {
     // Share APEv2 numeric ownership with the property projection: a physical
     // TRACKNUMBER alias (no TRACK) still reads its number on both backends.
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
-        const TagLib::PropertyMap props = file->properties();
+        const TagLib::PropertyMap props = taglib_wasm::read_live_properties(file);
         auto it = props.find("TRACKNUMBER");
         return it != props.end() && !it->second.isEmpty()
                    ? static_cast<unsigned int>(it->second.front().toInt())

@@ -31,7 +31,6 @@ import type { HandleState } from "./handle-state.ts";
 /** The primitives the engine needs; the live handle implements them. */
 export interface LiveWriteHost {
   isMP4(): boolean;
-  getProperties(): Record<string, string[]>;
   getMP4FreeformItems(): RawMP4FreeformItem[];
   applyMP4PropertyFields(fields: Record<string, string[]>): void;
   applyMP4AtomEdit(
@@ -43,8 +42,6 @@ export interface LiveWriteHost {
   getRawProperties(): Record<string, string[]>;
   /** Replace-style write of a merged non-MP4 PropertyMap. */
   mergeProperties(next: Record<string, string[]>): void;
-  /** The current unsynchronized lyrics (the hidden LYRICS property). */
-  getLyrics(): RawLyrics[];
   /** Typed basic-tag setters, in WASI's order. */
   writeTyped(data: Partial<BasicTagData>): void;
   /** Guard-aware comment write (PropertyMap, typed mirror, guards). */

@@ -22,13 +22,12 @@ import {
 } from "./tag-keys.ts";
 import {
   detachLiveBacking,
-  isActionableSaveMessage,
-  lastWasiErrorMessage,
   openLiveBuffer,
   openLivePath,
   readLiveBuffer,
   readLiveState,
   saveLiveFile,
+  type LiveSaveResult,
 } from "./live-io.ts";
 
 /** The mutable handle state: live handle id + the read projection cache. */
@@ -51,8 +50,8 @@ export interface HandleState {
   sourceBytes?: number;
   /** The project cache predates the live object; refresh before the next read. */
   stale: boolean;
-  /** Structured channels changed since load or the last successful save. */
-  dirty: Set<StructuredChannel>;
+  /** The ratings channel changed since load or the last successful save. */
+  ratingsDirty: boolean;
   /** Exact MP4 atom edits the live write planner still has to apply. */
   atomEdits: AtomEditLog;
   /** A partial handle holds only the concatenated head+tail image. */
@@ -73,7 +72,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
     tagData: null,
     rawProperties: null,
     stale: true,
-    dirty: new Set(),
+    ratingsDirty: false,
     atomEdits: new Map(),
     partial: false,
     detached: false,
@@ -83,7 +82,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
 
 /** Drop the per-save write record after a successful save. */
 function resetWriteState(state: HandleState): void {
-  state.dirty.clear();
+  state.ratingsDirty = false;
   state.atomEdits = new Map();
 }
 
@@ -141,7 +140,7 @@ export function markDirty(
   state: HandleState,
   channel: StructuredChannel,
 ): void {
-  state.dirty.add(channel);
+  if (channel === "ratings") state.ratingsDirty = true;
   state.stale = true;
 }
 
@@ -240,9 +239,9 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
   // A partial handle holds the sparse head+tail image, not the file.
   if (state.live === 0 || state.partial) return false;
   state.lastSaveError = undefined;
-  let saved: boolean;
+  let result: LiveSaveResult;
   try {
-    saved = saveLiveFile(
+    result = saveLiveFile(
       state.wasi,
       state.live,
       options,
@@ -252,13 +251,12 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
     settleFailedSave(state);
     throw error;
   }
-  if (saved) {
+  if (result.saved) {
     resetWriteState(state);
     refresh(state);
     return true;
   }
-  const message = lastWasiErrorMessage(state.wasi);
-  state.lastSaveError = isActionableSaveMessage(message) ? message : undefined;
+  state.lastSaveError = result.refusal;
   settleFailedSave(state);
   return false;
 }

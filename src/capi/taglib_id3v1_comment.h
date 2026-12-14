@@ -9,11 +9,13 @@
  * or the track (both legitimately reshape the tag).
  *
  * The restore is checked, never blind: a save that strips ID3v1 (an explicit
- * `id3v1: "remove"`, or a family of tags TagLib drops) leaves the trailing
- * block gone or replaced, and writing the captured bytes at the old offset
- * would overwrite audio or an APE footer. Both backends therefore restore
- * through `restore_id3v1_comment`, which verifies the saved bytes still end
- * with a TAG block first.
+ * `id3v1: "remove"`, an in-memory strip such as FLAC stripId3Tags, or a tag
+ * TagLib drops) leaves the trailing block gone or replaced, and writing the
+ * captured bytes at the old offset would overwrite audio or an APE footer.
+ * Restore eligibility therefore follows the parsed file's ACTUAL ID3v1 tag
+ * (the live tag object before save and the surviving on-disk block after),
+ * not a format class, and `restore_id3v1_comment` still verifies the saved
+ * bytes end with a TAG block.
  *
  * Shared by the WASI live handle and the Emscripten handle so the rule cannot
  * drift between backends.
@@ -40,18 +42,45 @@
 namespace taglib_wasm {
 
 /**
- * Whether \a file is one of the containers that owns and re-renders an ID3v1
- * tag. MPEG is the historical case; APEv2/MPC/WavPack (and FLAC/TTA) re-render
- * an existing trailing TAG block through the same 28-byte v1.1 layout, so an
- * untouched v1.0 comment would be truncated on any save without the guard.
+ * The file's live ID3v1 tag object. Strip operations clear the parsed tag
+ * pointer (flacfile.cpp:515-521), so a stripped FLAC whose bytes still end in
+ * a TAG block is not eligible for v1.0 comment capture or restore.
  */
-inline bool owns_id3v1(TagLib::File* file) {
-    return dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::APE::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::MPC::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::WavPack::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::FLAC::File*>(file) != nullptr;
+inline bool has_live_id3v1_tag(TagLib::File* file) {
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file))
+        return mpeg->ID3v1Tag(false) != nullptr;
+    if (auto* ape = dynamic_cast<TagLib::APE::File*>(file))
+        return ape->ID3v1Tag(false) != nullptr;
+    if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file))
+        return mpc->ID3v1Tag(false) != nullptr;
+    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file))
+        return wv->ID3v1Tag(false) != nullptr;
+    if (auto* tta = dynamic_cast<TagLib::TrueAudio::File*>(file))
+        return tta->ID3v1Tag(false) != nullptr;
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file))
+        return flac->ID3v1Tag(false) != nullptr;
+    return false;
+}
+
+/**
+ * Whether the parsed file still carries an on-disk ID3v1 block after save.
+ * Save updates the tag location (and clears the tag pointer when stripped),
+ * so this is the actual surviving tag rather than a trailing-bytes guess.
+ */
+inline bool has_saved_id3v1_tag(TagLib::File* file) {
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file))
+        return mpeg->hasID3v1Tag();
+    if (auto* ape = dynamic_cast<TagLib::APE::File*>(file))
+        return ape->hasID3v1Tag();
+    if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file))
+        return mpc->hasID3v1Tag();
+    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file))
+        return wv->hasID3v1Tag();
+    if (auto* tta = dynamic_cast<TagLib::TrueAudio::File*>(file))
+        return tta->hasID3v1Tag();
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file))
+        return flac->hasID3v1Tag();
+    return false;
 }
 
 /** ID3v1's 30-byte v1.0 comment occupies offsets 97..126 of the TAG block. */

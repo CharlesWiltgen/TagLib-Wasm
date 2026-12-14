@@ -264,18 +264,9 @@ inline void merge_id3v1_only_properties(TagLib::File* file,
     fill("TITLE", v1->title());
     fill("ARTIST", v1->artist());
     fill("ALBUM", v1->album());
-    // COMMENT is deliberately merged the same way as every other key, even
-    // though CommentsFrame keys a DESCRIBED frame as "COMMENT:<DESC>" so a file
-    // whose only COMM carries a description reads as commentless here and would
-    // gain a second, bare COMM on write. Suppressing the merge when any COMM
-    // exists was tried (8cb65a0f) and REVERTED: withholding the value from the
-    // map makes MPEG::File::setProperties clear ID3v1's comment, which
-    // duplicate_id3_tags_losslessly then backfills from the described frame —
-    // so a no-op save DESTROYED the ID3v1 comment. The fix lives on the write
-    // side instead: every property-write site wraps setProperties in
-    // capture_id3v2_comment_guard/apply_id3v2_comment_guard below, which
-    // withdraws the frame this merged value would otherwise materialise
-    // (taglib-o3sl).
+    // A file whose only COMM carries a description reads as commentless here
+    // and gains a bare COMMENT key from ID3v1; explicit deltas now touch only
+    // the frames their keys name, so no snapshot-era echo withdrawal is needed.
     fill("COMMENT", v1->comment());
     // A TCON holding a number outside the ID3v1 list reads as GENRE [""] yet
     // carries a value; filling it would let a save overwrite that frame.
@@ -286,127 +277,6 @@ inline void merge_id3v1_only_properties(TagLib::File* file,
     }
 }
 
-
-/*!
- * Whether the file's comment lives in a Xiph comment (Ogg Vorbis, Opus, Speex,
- * Ogg FLAC, FLAC). There the PropertyMap's COMMENT already is the comment, and
- * the typed Tag::setComment mirror must not run: XiphComment::setComment writes
- * DESCRIPTION whenever the file has one, so it overwrote DESCRIPTION with
- * COMMENT's value on every save (xiphcomment.cpp:145-155).
- */
-inline bool has_xiph_comment(TagLib::File* file) {
-    if (!file) return false;
-    if (dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag())) return true;
-    // Any FLAC: FLAC::File::setProperties always writes the Xiph comment
-    // (flacfile.cpp:158-160), and hasXiphComment() only reflects the file as
-    // read, so a FLAC with no comment block yet would still get the mirror.
-    return dynamic_cast<TagLib::FLAC::File*>(file) != nullptr;
-}
-
-/*!
- * State needed to undo a COMM frame that exists only because the property map
- * had to carry ID3v1's comment (taglib-o3sl).
- *
- * When ID3v2's only comment frames are DESCRIBED — the usual iTunes shape —
- * the map has no bare COMMENT key, so merge_id3v1_only_properties fills it from
- * ID3v1. The map must carry it: ID3v1's own comment is written from that same
- * map, and withholding it CLEARS ID3v1, which is why suppressing the merge was
- * tried and reverted. But ID3v2 should not gain a second frame for a value that
- * was never its own, so the frame is removed again afterwards — and only when it
- * is provably that value, never a comment the caller actually set.
- */
-struct Id3v2CommentGuard {
-    bool active = false;
-    TagLib::String id3v1Comment;
-};
-
-inline Id3v2CommentGuard capture_id3v2_comment_guard(TagLib::File* file) {
-    Id3v2CommentGuard guard;
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return guard;
-    const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
-    TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
-    if (!v2 || !v1) return guard;
-    // Only when a described frame exists, no bare frame does, and ID3v1 has a
-    // comment to have been merged in the first place.
-    if (!id3v2_has_described_comment(v2)) return guard;
-    if (id3v2_bare_comment(v2, nullptr)) return guard;
-    if (v1->comment().isEmpty()) return guard;
-    guard.active = true;
-    guard.id3v1Comment = v1->comment();
-    return guard;
-}
-
-inline void apply_id3v2_comment_guard(TagLib::File* file,
-                                      const Id3v2CommentGuard& guard) {
-    if (!guard.active) return;
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return;
-    TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
-    TagLib::String text;
-    if (!id3v2_bare_comment(v2, &text)) return;
-    // A caller who set a DIFFERENT comment gets to keep it; only the value that
-    // came from ID3v1 is withdrawn.
-    if (text != guard.id3v1Comment) return;
-    for (const auto& frame : v2->frameList("COMM")) {
-        auto* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
-        if (comm && comm->description().isEmpty()) {
-            v2->removeFrame(comm);
-            break;
-        }
-    }
-}
-
-/*!
- * State needed to keep a property-map write from clearing ID3v1's genre when
- * ID3v2's TCON is a number outside the ID3v1 list (taglib-nvn5).
- *
- * That TCON reads as genre "" (id3v2_genre_is_hidden above), so the map the
- * read path builds projects GENRE as [""]. MPEG::File::setProperties applies
- * the incoming map to EVERY tag type, so writing that empty string back clears
- * ID3v1's genre byte to 255 — on the WASI backend on every save, because it
- * replays the whole snapshot even when nothing changed.
- *
- * Capture the readable genre before the write and put it back afterwards, but
- * only while ID3v2 still has no readable genre to be authoritative. A real
- * genre write makes TCON visible and keeps its normal authority over ID3v1; an
- * explicit clear removes TCON, so the guard stays out of that too.
- */
-struct Id3v1GenreGuard {
-    bool active = false;
-    TagLib::String genre;
-};
-
-inline Id3v1GenreGuard capture_id3v1_genre_guard(TagLib::File* file) {
-    Id3v1GenreGuard guard;
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return guard;
-    TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
-    if (!v1 || v1->genre().isEmpty()) return guard;
-    if (!id3v2_genre_is_hidden(mpeg->ID3v2Tag())) return guard;
-    guard.active = true;
-    guard.genre = v1->genre();
-    return guard;
-}
-
-inline void apply_id3v1_genre_guard(TagLib::File* file,
-                                    const Id3v1GenreGuard& guard,
-                                    const TagLib::PropertyMap& written) {
-    if (!guard.active) return;
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return;
-    // Only the empty projection is protected. A non-empty genre in the map is
-    // a real edit: TagLib's own rules apply, even when the new value is
-    // another hidden number (otherwise the backends would disagree on
-    // tag().setGenre("201")).
-    if (property_has_value(written, "GENRE")) return;
-    // A visible TCON (a real genre write) or no TCON at all (an explicit
-    // clear) both leave ID3v1 to TagLib's normal rules.
-    if (!id3v2_genre_is_hidden(mpeg->ID3v2Tag())) return;
-    TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag();
-    if (!v1 || v1->genre() == guard.genre) return;
-    v1->setGenre(guard.genre);
-}
 
 }  // namespace taglib_wasm
 

@@ -61,7 +61,6 @@ export class WasiFileHandle implements FileHandle {
     this.state = createHandleState(wasiModule);
     const host: LiveWriteHost = {
       isMP4: () => isMp4(this.state),
-      getProperties: () => props.getProperties(ensureFresh(this.state)),
       getRawProperties: () => {
         ensureFresh(this.state);
         return { ...this.state.rawProperties };
@@ -82,7 +81,6 @@ export class WasiFileHandle implements FileHandle {
         setLiveProperties(this.state.wasi, this.live, next);
         invalidate(this.state);
       },
-      getLyrics: () => fields.getLyrics(ensureFresh(this.state)),
       writeTyped: (data) => {
         for (const [field, value] of Object.entries(data)) {
           if (
@@ -213,7 +211,7 @@ export class WasiFileHandle implements FileHandle {
     const data = this.data;
     const result = props.getProperties(data);
     const rating = mp4.ratingAtomText(data);
-    if (rating !== undefined && this.state.dirty.has("ratings")) {
+    if (rating !== undefined && this.state.ratingsDirty) {
       result.RATING = [rating];
     }
     return result;
@@ -227,7 +225,7 @@ export class WasiFileHandle implements FileHandle {
   getProperty(key: string): string {
     this.checkNotDestroyed();
     const data = this.data;
-    if (key === "RATING" && this.state.dirty.has("ratings")) {
+    if (key === "RATING" && this.state.ratingsDirty) {
       const rating = mp4.ratingAtomText(data);
       if (rating !== undefined) return rating;
     }

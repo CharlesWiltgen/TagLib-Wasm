@@ -19,7 +19,6 @@
 #include "taglib_mp4_atoms.h"
 #include "taglib_mp4_properties.h"
 #include "taglib_mp4_items.h"
-#include "taglib_intpair.h"
 #include "core/taglib_msgpack_safe.h"
 #include "core/taglib_core.h"
 
@@ -591,15 +590,9 @@ tl_error_code apply_live_property_map(TagLib::File* file,
         apply_mp4_written_properties(
             file, propMap, read_mp4_item_names(data.data(), data.size()));
     } else {
-        // A live map is a DELTA (taglib_live_bridge.h): the int-pair fold
-        // still runs, but each named field goes to its physical owner instead
-        // of replacing every tag from the union projection.
-        if (taglib_wasm::uses_intpair_format(file)) {
-            TagLib::PropertyMap current = file->properties();
-            taglib_wasm::merge_id3v1_only_properties(file, current);
-            taglib_wasm::carry_written_pair_numbers(current, propMap);
-            taglib_wasm::merge_intpair_properties(propMap);
-        }
+        // A live map is a DELTA (taglib_live_bridge.h): each named field goes
+        // to its physical owner instead of replacing every tag from the union
+        // projection.
         apply_live_property_delta(file, propMap);
     }
     return TL_SUCCESS;
@@ -632,12 +625,6 @@ tl_error_code apply_live_write_map(TagLib::File* file,
         apply_mp4_written_properties(
             file, propMap, read_mp4_item_names(data.data(), data.size()));
     } else if (!propMap.isEmpty()) {
-        if (taglib_wasm::uses_intpair_format(file)) {
-            TagLib::PropertyMap current = file->properties();
-            taglib_wasm::merge_id3v1_only_properties(file, current);
-            taglib_wasm::carry_written_pair_numbers(current, propMap);
-            taglib_wasm::merge_intpair_properties(propMap);
-        }
         apply_live_property_delta(file, propMap);
     }
 

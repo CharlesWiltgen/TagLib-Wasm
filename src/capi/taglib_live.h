@@ -17,11 +17,11 @@
 #define TAGLIB_LIVE_H
 
 #include "core/taglib_core.h"
+#include "taglib_live_save.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -42,16 +42,6 @@ class VectorStream;
 }
 
 namespace taglib_live {
-
-/** Save controls (ID3 only; ignored by every other format). */
-struct SaveOptions {
-    int id3v2Version = 4;   // 3 or 4
-    int id3v1Mode = 0;      // 0=write, 1=keep, 2=remove
-    bool explicitVersion = false;
-    bool explicitId3v1 = false;
-
-    bool explicitAny() const { return explicitVersion || explicitId3v1; }
-};
 
 class LiveFile {
 public:
@@ -75,8 +65,7 @@ public:
      * Write one Text-protocol key. Basic single-value fields go through their
      * typed Tag setter (never a replace-style PropertyMap write, which would
      * copy the union projection into every secondary tag); DATE/TRACKNUMBER
-     * keep the raw string; a comment keeps the described-COMM guard; MP4 is a
-     * per-field delta.
+     * keep the raw string; MP4 is a per-field delta.
      */
     bool setProperty(const char* key, std::string_view value);
 
@@ -104,9 +93,7 @@ public:
                                   uint8_t** outBuf,
                                   size_t* outSize) const;
 
-    bool save(const SaveOptions& options);
-    /** Why the last save returned false without writing (empty when generic). */
-    const std::string& lastSaveError() const { return lastSaveError_; }
+    LiveSaveOutcome save(const SaveOptions& options);
     /**
      * Copy the open path stream's bytes into a private in-memory vector and
      * switch the handle to it, preserving the cursor. Idempotent; false for a
@@ -139,8 +126,6 @@ private:
     /** The ID3v2 comment/track as last observed by a write. */
     std::string id3v2Comment_;
     unsigned int id3v2Track_ = 0;
-    /** A pre-write refusal (e.g. unrepresentable ASF order), for the caller. */
-    std::string lastSaveError_;
 
     bool mp4_ = false;
     /** False once a write may legitimately re-render the ID3v1 comment/track. */

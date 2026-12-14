@@ -244,12 +244,13 @@ int tl_live_save(int handle, int version, int id3v1Mode, int explicitVersion,
     if (file == nullptr)
         return fail(TL_ERROR_INVALID_INPUT, "live save: bad handle");
     try {
-        if (file->save(saveOptions(version, id3v1Mode, explicitVersion,
-                                   explicitId3v1))) {
-            return 0;
-        }
-        if (!file->lastSaveError().empty()) {
-            return fail(TL_ERROR_IO_WRITE, file->lastSaveError().c_str());
+        const taglib_live::LiveSaveOutcome outcome = file->save(
+            saveOptions(version, id3v1Mode, explicitVersion, explicitId3v1));
+        if (outcome.status == taglib_live::LiveSaveStatus::Saved) return 0;
+        if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
+            return fail(TL_ERROR_SAVE_REFUSED,
+                        outcome.message.empty() ? "live save: refused"
+                                                : outcome.message.c_str());
         }
         return fail(TL_ERROR_IO_WRITE, "live save: save failed");
     } catch (const std::exception&) {

@@ -138,8 +138,7 @@ inline void apply_mp4_written_properties(
     auto* tag = mp4->tag();
     if (props.isEmpty() && extra_names.empty()) return;
 
-    carry_written_pair_numbers(tag->properties(), props);
-    merge_intpair_properties(props);
+    fold_mp4_pair_totals(tag, props);
 
     const auto renames = collect_written_freeform_renames(file, props);
     const TagLib::PropertyMap effective = normalize_advisory_write(file, props);

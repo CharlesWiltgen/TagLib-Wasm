@@ -48,6 +48,7 @@
 
 #include "taglib_asf_delta.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_intpair.h"
 #include "taglib_matroska_delta.h"
 
 #include <apefile.h>
@@ -234,12 +235,19 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     using namespace TagLib::ID3v2;
     if (tag == nullptr) return;
 
+    // Route track/disc totals to the physical TRCK/TPOS frame at this owner
+    // before the generic per-key frame edit; a total-only write never reaches
+    // secondary tags.
+    PropertyMap effective = delta;
+    fold_id3v2_pair_totals(tag, effective);
+    if (effective.isEmpty()) return;
+
     // Mirror Frame::splitProperties using public data only.
     PropertyMap single;
     PropertyMap tipl;
     PropertyMap tmcl;
     const auto& involved = TextIdentificationFrame::involvedPeopleMap();
-    for (const auto& [key, values] : delta) {
+    for (const auto& [key, values] : effective) {
         if (involved.contains(key)) tipl[key] = values;
         else if (key.startsWith(Frame::instrumentPrefix)) tmcl[key] = values;
         else single[key] = values;
@@ -546,6 +554,9 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta)
     // other union member must not be materialized here, and this tag's
     // described/unsupported shapes must survive.
     TagLib::PropertyMap merged = tag->properties();
+    // Separate-field owners (Xiph comment) keep the number and total as
+    // distinct fields, but reconcile an embedded slash denominator.
+    reconcile_separate_pair_totals(delta, merged);
     for (const auto& [key, values] : delta) {
         if (values.isEmpty()) merged.erase(key);
         else merged[key] = values;
@@ -590,15 +601,7 @@ inline void apply_live_property_delta(TagLib::File* file,
         return;
     }
 
-    // The guard must observe the pre-write tags and withdraw only the bare
-    // COMMENT frame that merely echoes ID3v1's value (taglib-o3sl).
-    const auto commentGuard =
-        delta.contains("COMMENT")
-            ? taglib_wasm::capture_id3v2_comment_guard(file)
-            : taglib_wasm::Id3v2CommentGuard{};
-
     std::vector<TagLib::PropertyMap> ownerDeltas(owners.size());
-    bool commentReachedId3v2 = false;
     for (const auto& [key, values] : delta) {
         const bool basic = is_basic_field(key);
         // A hidden numeric TCON projects GENRE as [""]; writing that echo
@@ -614,10 +617,6 @@ inline void apply_live_property_delta(TagLib::File* file,
             if (!basic && index > 0) break;
             if (owner_omits_entry(owners[index], key, values)) continue;
             ownerDeltas[index][key] = values;
-            if (key == "COMMENT" &&
-                dynamic_cast<TagLib::ID3v2::Tag*>(owners[index]) != nullptr) {
-                commentReachedId3v2 = true;
-            }
         }
     }
 
@@ -625,8 +624,6 @@ inline void apply_live_property_delta(TagLib::File* file,
         if (!ownerDeltas[index].isEmpty())
             apply_tag_delta(owners[index], ownerDeltas[index]);
     }
-    if (commentReachedId3v2)
-        taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
 }
 
 } // namespace taglib_wasm

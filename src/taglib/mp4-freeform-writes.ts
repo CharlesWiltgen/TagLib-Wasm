@@ -42,7 +42,6 @@ const encoder = new TextEncoder();
 
 /** What a property write changes in the freeform channel. */
 export interface FreeformEffects {
-  items: RawMP4FreeformItem[];
   /** Atom names the C++ name restore must produce (pending-only spellings). */
   names: string[];
   /** Exact atom edits the write makes; replayed LAST by the save. */
@@ -61,33 +60,6 @@ export interface FreeformWrite {
 
 const atomOf = (item: RawMP4FreeformItem): string =>
   `----:${item.mean}:${item.name}`;
-
-function dropAtom(
-  items: RawMP4FreeformItem[],
-  mean: string,
-  name: string,
-): void {
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].mean === mean && items[i].name === name) items.splice(i, 1);
-  }
-}
-
-function pushText(
-  items: RawMP4FreeformItem[],
-  atom: string,
-  values: readonly string[],
-): void {
-  const parts = splitFreeformAtom(atom);
-  if (parts === undefined) return;
-  for (const value of values) {
-    items.push({
-      mean: parts.mean,
-      name: parts.name,
-      type: 1,
-      value: encoder.encode(value),
-    });
-  }
-}
 
 /** The atom each written freeform field must land on after the write. */
 function fieldTargets(
@@ -170,9 +142,6 @@ function dropOtherSpellings(
   for (const [name, type] of rawNames) {
     if (type !== 1 || name === target) continue;
     if (!atomFields(name, 1).includes(field)) continue;
-    const parts = splitFreeformAtom(name);
-    if (parts === undefined) continue;
-    dropAtom(effects.items, parts.mean, parts.name);
     if (!groups.has(name)) {
       effects.edits.set(name, { key: name, type: 1, values: [] });
     }
@@ -188,8 +157,6 @@ function addTargetAtom(
   if (groups.has(target)) return;
   const parts = splitFreeformAtom(target);
   if (parts === undefined) return;
-  dropAtom(effects.items, parts.mean, parts.name);
-  pushText(effects.items, target, values);
   effects.edits.set(target, {
     key: target,
     type: 1,
@@ -238,22 +205,19 @@ function addCreated(
   }
 }
 
-/** The freeform list a property write leaves behind, plus its atom edits. */
+/** The atom-name restores and exact edits a property write produces. */
 export function freeformAfterWrite(
   next: Record<string, unknown>,
   groups: ReadonlyMap<string, FreeformGroup>,
   write: FreeformWrite,
 ): FreeformEffects {
-  const rawItems = next._mp4Freeform;
-  const effects: FreeformEffects = {
-    items: Array.isArray(rawItems)
-      ? [...(rawItems as RawMP4FreeformItem[])]
-      : [],
-    names: [],
-    edits: new Map(),
-  };
-  const { items, edits } = effects;
-  const rawNames = new Map(items.map((item) => [atomOf(item), item.type]));
+  const rawValues = next._mp4Freeform;
+  const rawItems = Array.isArray(rawValues)
+    ? (rawValues as RawMP4FreeformItem[])
+    : [];
+  const effects: FreeformEffects = { names: [], edits: new Map() };
+  const { edits } = effects;
+  const rawNames = new Map(rawItems.map((item) => [atomOf(item), item.type]));
   const targets = fieldTargets(groups, rawNames, write);
   // The native rtng item owns advisory writes; the freeform atom is only
   // dropped when this write actually names ITUNESADVISORY. An unrelated
@@ -263,19 +227,15 @@ export function freeformAfterWrite(
   );
   for (const [atom, group] of groups) {
     if (!atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
-    const parts = splitFreeformAtom(atom);
-    if (parts === undefined) continue;
+    if (splitFreeformAtom(atom) === undefined) continue;
     if (atom === ADVISORY_ATOM) {
       if (!namesAdvisory) continue;
       // The advisory write removes every freeform ITUNESADVISORY atom.
-      dropAtom(items, parts.mean, parts.name);
       edits.set(atom, { key: atom, type: 1, values: [] });
       continue;
     }
     const replacement = replacementFor(atom, group, write, targets, rawNames);
     if (replacement === undefined) continue;
-    dropAtom(items, parts.mean, parts.name);
-    if (replacement.length > 0) pushText(items, atom, replacement);
     edits.set(atom, {
       key: atom,
       type: 1,

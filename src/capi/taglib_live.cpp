@@ -11,12 +11,8 @@
 
 #include "core/switchable_stream.h"
 #include "core/vector_stream.h"
-#include "taglib_asf_multi_value.h"
-#include "taglib_id3_duplicate.h"
-#include "taglib_id3v1_comment.h"
 #include "taglib_id3v2_encoding.h"
 #include "taglib_id3v2_frames.h"
-#include "taglib_intpair.h"
 #include "taglib_live_bridge.h"
 #include "taglib_live_property_delta.h"
 #include "taglib_mp4_genre.h"
@@ -36,7 +32,6 @@
 #include <tpropertymap.h>
 #include <tstring.h>
 
-#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -86,8 +81,6 @@ bool scalarProperty(const ScalarEntry& entry,
     }
     return false;
 }
-
-constexpr size_t kId3v1CommentSize = taglib_wasm::kId3v1CommentSize;
 
 bool isMp4Bytes(std::span<const char> bytes) {
     return bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
@@ -411,18 +404,9 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
     }
     // A DELTA: one key reaches the physical owner(s) that can hold it, and
     // no other field of any tag is rebuilt. DATE/TRACKNUMBER keep their raw
-    // strings and COMMENT keeps the described-COMM guard in the engine.
+    // strings; pair totals are folded by the owner itself.
     TagLib::PropertyMap map;
     map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
-    if (taglib_wasm::uses_intpair_format(file)) {
-        // A total-only write pairs with the numerator the file already has;
-        // the native boundary owns that synthesis (format-aware: only MPEG /
-        // MP4 share one field). The caller's key alone is notified below.
-        TagLib::PropertyMap live = file->properties();
-        taglib_wasm::merge_id3v1_only_properties(file, live);
-        taglib_wasm::carry_written_pair_numbers(live, map);
-        taglib_wasm::merge_intpair_properties(map);
-    }
     taglib_wasm::apply_live_property_delta(file, map);
     noteFieldsWritten({name});
     return true;
@@ -474,140 +458,21 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
     }
 }
 
-bool LiveFile::save(const SaveOptions& options) {
-    if (!isValid()) return false;
-    lastSaveError_.clear();
-
-    // Save-preservation policy. Both rules exist because TagLib's save is not
-    // byte-preserving on its own; they are the same rules the snapshot model
-    // carried, not additions the live model makes unnecessary.
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(ref_->file());
-    // Never capture for an explicit removal: no TAG block may survive to
-    // restore into, and writing the captured bytes would land in audio.
-    const bool removingId3v1 = options.explicitAny() && options.id3v1Mode == 2;
-    std::optional<std::array<char, kId3v1CommentSize>> comment30;
-    if (taglib_wasm::owns_id3v1(ref_->file()) && id3v1CommentEditable_ &&
-        !removingId3v1) {
-        bool captured = true;
-        const std::span<const char> resident = residentBytes();
-        if (!resident.empty()) {
-            // Memory or detached: the trailer is the resident end.
-            comment30 = taglib_wasm::capture_id3v1_comment(resident);
-        } else {
-            captured = false;
-        }
-        if (!captured) {
-            // An unreadable footer is never a reason to save blind: the
-            // v1.0 comment would be silently truncated by the render, and a
-            // failed read must never become write input. Nothing has been
-            // written yet, so the parsed object is still current: keep it and
-            // let a retry work once the footer is readable.
-            return false;
-        }
-    }
-
-    // ASF multi-value attributes are left-rotated by TagLib's render+parse
-    // (taglib-ilrg); restore the caller's order after the save. The guard
-    // must destruct before the reparse frees the file it references.
-    std::optional<taglib_wasm::ASFMultiValueRotationGuard> asfGuard;
-    asfGuard.emplace(ref_->file());
-    if (asfGuard->failed()) {
-        // No bytes were written: refuse rather than silently reorder.
-        lastSaveError_ = asfGuard->error();
-        asfGuard.reset();
-        return false;
-    }
-    bool saved = false;
-    if (mpeg == nullptr) {
-        saved = ref_->save();
-    } else if (options.explicitAny()) {
-        const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
-                                                       : TagLib::ID3v2::v4;
-        switch (options.id3v1Mode) {
-        case 2:  // remove: strip ID3v1, then write ID3v2 only
-            mpeg->strip(TagLib::MPEG::File::ID3v1);
-            saved = mpeg->save(TagLib::MPEG::File::ID3v2,
-                               TagLib::File::StripNone, version,
-                               TagLib::File::DoNotDuplicate);
-            break;
-        case 1:  // keep: write ID3v2 only, leaving ID3v1/APE untouched
-            saved = mpeg->save(TagLib::MPEG::File::ID3v2,
-                               TagLib::File::StripNone, version,
-                               TagLib::File::DoNotDuplicate);
-            break;
-        case 0:
-        default:  // write: sync ID3v1 from ID3v2
-            if (!rawMappedFrameIds_.empty()) {
-                saved = mpeg->save(TagLib::MPEG::File::AllTags,
-                                   TagLib::File::StripOthers, version,
-                                   TagLib::File::DoNotDuplicate);
-            } else if (taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-                taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
-                saved = mpeg->save(TagLib::MPEG::File::AllTags,
-                                   TagLib::File::StripOthers, version,
-                                   TagLib::File::DoNotDuplicate);
-            } else {
-                saved = mpeg->save(TagLib::MPEG::File::AllTags,
-                                   TagLib::File::StripOthers, version,
-                                   TagLib::File::Duplicate);
-            }
-            break;
-        }
-    } else {
-        // taglib-b67: a raw write to an ID3v1-mapped frame is unreadable to
-        // the typed getters, so ANY sync would clobber it; and taglib-9m0w: a
-        // hidden numeric value is deleted by the pass, so run the sync
-        // losslessly instead.
-        if (!rawMappedFrameIds_.empty() ||
-            taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-            // taglib-9m0w: a hidden numeric value is deleted by the pass, so
-            // run the sync losslessly instead.
-            if (rawMappedFrameIds_.empty())
-                taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
-            saved = mpeg->save(TagLib::MPEG::File::AllTags,
-                               TagLib::File::StripOthers, TagLib::ID3v2::v4,
-                               TagLib::File::DoNotDuplicate);
-        } else {
-            saved = ref_->save();
-        }
-    }
-    asfGuard.reset();
-    if (!saved) {
-        // TagLib may have written part of the file before failing; the parsed
-        // object is not provably current, so it must never be reused.
-        invalidate();
-        return false;
-    }
-
-    // Drop the parsed file before touching the stream it reads from: the
-    // stream is caller-owned and outlives the FileRef.
-    ref_.reset();
-
-    if (comment30.has_value()) {
-        const std::span<char> mutableResident = mutableResidentBytes();
-        if (!mutableResident.empty()) {
-            // Checked shared primitive: the TAG block must still be there.
-            taglib_wasm::restore_id3v1_comment(mutableResident, *comment30);
-        } else {
-            invalidate();
-            return false;
-        }
-    }
-
-    // Upstream MP4::Tag::saveExisting leaves the ilst offset stale, so a
-    // second save on the same object writes at the old location. Reparsing
-    // after every save also gives the handle the state a reopen would: TagLib
-    // may normalize a written value.
-    const bool reparsed = detached_ ? reparseDetached() : reparseBuffer();
-    if (!reparsed) {
-        // A save whose replacement handle cannot be built is not a success.
-        invalidate();
-        return false;
+LiveSaveOutcome LiveFile::save(const SaveOptions& options) {
+    if (!isValid()) return {};
+    auto outcome = save_live_file(
+        ref_, options, id3v1CommentEditable_, rawMappedFrameIds_,
+        [this] { return residentBytes(); },
+        [this] { return mutableResidentBytes(); },
+        [this] { return detached_ ? reparseDetached() : reparseBuffer(); });
+    if (outcome.status != LiveSaveStatus::Saved) {
+        if (outcome.status == LiveSaveStatus::Failed) invalidate();
+        return outcome;
     }
     rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     resetId3Tracking();
-    return true;
+    return outcome;
 }
 
 std::span<const char> LiveFile::buffer() const {

@@ -2,7 +2,7 @@
  * MP4 atom ownership, derived from TagLib (ADR-010 decision 7).
  *
  * `MP4_ATOM_PROPERTY` is the full protected `namePropertyMap()`: 40 standard
- * 4CCs + 32 explicit freeform names, NOT `mp4AtomWireKey`/PROPERTIES. A
+ * 4CCs + 32 explicit freeform names, NOT the PROPERTIES table. A
  * freeform atom is owned only through TagLib's rebuilt name (or its ASCII
  * upper twin) or a taglib-ry0r alias; typed atoms are never owned.
  */

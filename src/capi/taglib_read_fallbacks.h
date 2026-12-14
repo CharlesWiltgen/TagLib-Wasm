@@ -47,7 +47,9 @@
 
 #include <vector>
 
+#include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_mp4_advisory.h"
 
 namespace taglib_wasm {
 
@@ -135,6 +137,11 @@ inline void merge_secondary_tag_fallbacks(TagLib::File* file,
         {"ARTIST", false},
         {"ALBUM", false},
         {"GENRE", true},
+        // Numeric fields follow the union's per-field scalar fallback too, so
+        // an APEv2-only title beside an ID3v1 track/year reports the union's
+        // value on both backends (and scalar mirrors agree with properties()).
+        {"TRACKNUMBER", false},
+        {"DATE", false},
     };
     for (const auto& field : FIELDS) {
         if (field.guardHiddenGenre && genreHidden) continue;
@@ -147,6 +154,18 @@ inline void merge_secondary_tag_fallbacks(TagLib::File* file,
             break;
         }
     }
+}
+
+/** The one native property map projection both backends expose on read. */
+inline TagLib::PropertyMap read_live_properties(TagLib::File* file) {
+    TagLib::PropertyMap props;
+    if (!file) return props;
+    props = file->properties();
+    merge_secondary_tag_fallbacks(file, props);
+    merge_id3v1_only_properties(file, props);
+    merge_asf_unsupported_properties(file, props);
+    merge_mp4_rtng_advisory(file, props);
+    return props;
 }
 
 }  // namespace taglib_wasm
