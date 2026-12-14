@@ -622,6 +622,10 @@ describe("a path outside every preopen", () => {
         await import("../src/runtime/wasi-host-loader.ts");
       const { WasiToTagLibAdapter } =
         await import("../src/runtime/wasi-adapter/adapter.ts");
+      const { toWasiPath } = await import("../src/taglib/open-audio-file.ts");
+      // The virtual path must be the one this platform's host path maps to:
+      // on Windows a host path becomes a drive-prefixed WASI path (/C/...).
+      const mapped = toWasiPath(TEMP_DIR);
       using wasi = await loadWasiHost({
         wasmPath: resolve("build/taglib-wasi.wasm"),
         preopens: { [mapped]: TEMP_DIR },
