@@ -72,6 +72,7 @@
 #include "../src/capi/taglib_id3v2_encoding.h"
 #include "../src/capi/taglib_live_property_delta.h"
 #include "../src/capi/taglib_live_diff.h"
+#include "../src/capi/taglib_live_transfer.h"
 #include "../src/capi/taglib_read_fallbacks.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
@@ -2380,45 +2381,26 @@ public:
     }
 
     /**
-     * The differences from `other` to this handle, as MessagePack: physical
-     * owner + key + values for changed keys only. `other` is the baseline.
+     * Apply the differences from `from` (baseline) to this handle (edited)
+     * directly to `target`. Returns true when any change was applied.
      */
-    val diffWith(FileHandle* other) const {
-        if (!fileRef || !fileRef->file() || other == nullptr ||
-            !other->fileRef || !other->fileRef->file()) {
-            return val::global("Uint8Array").new_(0);
+    bool transferChanges(FileHandle* from, FileHandle* target) {
+        if (!fileRef || !fileRef->file() || from == nullptr ||
+            !from->fileRef || !from->fileRef->file() || target == nullptr ||
+            !target->fileRef || !target->fileRef->file()) {
+            return false;
         }
-        uint8_t* out = nullptr;
-        size_t size = 0;
-        if (taglib_wasm::live_diff::encode_diff(other->fileRef->file(),
-                                                fileRef->file(), &out,
-                                                &size) != TL_SUCCESS) {
-            return val::global("Uint8Array").new_(0);
-        }
-        val result = byteVectorToUint8Array(
-            TagLib::ByteVector(reinterpret_cast<const char*>(out),
-                               static_cast<unsigned int>(size)));
-        std::free(out);
-        return result;
-    }
-
-    /** Apply a diff produced by diffWith to this handle's live file. */
-    bool applyDiff(const val& jsChanges) {
-        if (!fileRef || !fileRef->file()) return false;
-        const TagLib::ByteVector changes = uint8ArrayToByteVector(jsChanges);
+        bool applied = false;
         bool commentTouched = false;
         uint32_t touched = 0;
-        const tl_error_code rc = taglib_wasm::live_diff::apply_diff(
-            fileRef->file(),
-            std::span<const uint8_t>(
-                reinterpret_cast<const uint8_t*>(changes.data()),
-                changes.size()),
-            &commentTouched, &touched);
+        const tl_error_code rc = taglib_wasm::live_diff::transfer_diff(
+            from->fileRef->file(), fileRef->file(),
+            target->fileRef->file(), &applied, &commentTouched, &touched);
         if (rc != TL_SUCCESS) return false;
-        skipDuplicate = true;
-        changedOwners = touched;
-        if (commentTouched) id3v1CommentEditable_ = false;
-        return true;
+        target->skipDuplicate = true;
+        target->changedOwners = touched;
+        if (commentTouched) target->id3v1CommentEditable_ = false;
+        return applied;
     }
 
     // Explicitly destroy all resources
@@ -2438,9 +2420,8 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .constructor<>()
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
         .function("loadPartial", &FileHandle::loadPartial)
-        .function("diffWith", &FileHandle::diffWith,
-                  allow_raw_pointer<arg<1>>())
-        .function("applyDiff", &FileHandle::applyDiff)
+        .function("transferChanges", &FileHandle::transferChanges,
+                  allow_raw_pointer<arg<1>>(), allow_raw_pointer<arg<2>>())
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)

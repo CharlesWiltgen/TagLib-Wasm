@@ -13,6 +13,7 @@
 #include "core/vector_stream.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_live_diff.h"
+#include "taglib_live_transfer.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
 #include "taglib_id3v2_encoding.h"
@@ -758,23 +759,21 @@ std::optional<AudioProps> LiveFile::audioProperties() const {
     return out;
 }
 
-tl_error_code LiveFile::diffWith(const LiveFile& other, uint8_t** outBuf,
-                                 size_t* outSize) const {
-    if (!isValid() || !other.isValid()) return TL_ERROR_INVALID_INPUT;
-    return taglib_wasm::live_diff::encode_diff(
-        other.ref_->file(), ref_->file(), outBuf, outSize);
-}
-
-tl_error_code LiveFile::applyDiff(std::span<const uint8_t> data) {
-    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+tl_error_code LiveFile::transferChanges(const LiveFile& from, LiveFile& target,
+                                        bool* applied) const {
+    if (!isValid() || !from.isValid() || !target.isValid())
+        return TL_ERROR_INVALID_INPUT;
+    bool changed = false;
     bool commentTouched = false;
     uint32_t changedOwners = 0;
-    const tl_error_code rc = taglib_wasm::live_diff::apply_diff(
-        ref_->file(), data, &commentTouched, &changedOwners);
-    if (rc == TL_SUCCESS) changedOwners_ = changedOwners;
+    const tl_error_code rc = taglib_wasm::live_diff::transfer_diff(
+        from.ref_->file(), ref_->file(), target.ref_->file(), &changed,
+        &commentTouched, &changedOwners);
     if (rc != TL_SUCCESS) return rc;
-    skipDuplicate_ = true;
-    if (commentTouched) id3v1CommentEditable_ = false;
+    target.changedOwners_ = changedOwners;
+    target.skipDuplicate_ = true;
+    if (commentTouched) target.id3v1CommentEditable_ = false;
+    if (applied != nullptr) *applied = changed;
     return TL_SUCCESS;
 }
 

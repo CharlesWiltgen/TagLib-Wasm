@@ -240,42 +240,24 @@ export function saveLiveBacking(
 }
 
 /**
- * The differences from `baseline` to `edited` as MessagePack: physical owner +
- * key + values for changed keys only.
+ * Apply the differences from `baseline` to `edited` directly to `target`.
+ * Returns true when a change was applied, false when there was none.
  */
-export function diffLiveHandles(
+export function transferLiveChanges(
   wasi: WasiModule,
   baseline: number,
   edited: number,
-): Uint8Array {
-  using arena = new WasmArena(wasi);
-  const outSize = arena.allocUint32();
-  const ptr = wasi.tl_live_diff(baseline, edited, outSize.ptr);
-  if (ptr === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read tags",
-      " (live diff)",
-    );
-  }
-  return copyOut(wasi, ptr, outSize.readUint32());
-}
-
-/** Apply a diff produced by {@link diffLiveHandles} to `handle`. */
-export function applyLiveDiff(
-  wasi: WasiModule,
-  handle: number,
-  changes: Uint8Array,
-): void {
-  using arena = new WasmArena(wasi);
-  const payload = arena.allocBuffer(changes);
-  if (wasi.tl_live_apply_diff(handle, payload.ptr, payload.size) !== 0) {
+  target: number,
+): boolean {
+  const result = wasi.tl_live_transfer(baseline, edited, target);
+  if (result < 0) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),
       "write tags",
-      " (live diff)",
+      " (live transfer)",
     );
   }
+  return result === 1;
 }
 export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
   using arena = new WasmArena(wasi);

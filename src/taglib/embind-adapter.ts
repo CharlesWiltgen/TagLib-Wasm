@@ -111,10 +111,8 @@ export interface EmbindFileHandle {
   destroy(): void;
   /** Load the concatenated head+tail image of a partial load. */
   loadPartial(buffer: Uint8Array): boolean;
-  /** Differences from `other` to this handle, as MessagePack. */
-  diffWith(other: EmbindFileHandle): Uint8Array;
-  /** Apply a diff produced by diffWith. */
-  applyDiff(changes: Uint8Array): boolean;
+  /** Apply the differences from `from` to this handle directly to `target`. */
+  transferChanges(from: EmbindFileHandle, target: EmbindFileHandle): boolean;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
   getTag(): EmbindTagWrapper;
@@ -384,18 +382,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     loadPartial(buffer: Uint8Array): boolean {
       return raw.loadPartial(buffer);
     },
-    diffWith(other: FileHandle): Uint8Array {
-      const peeled = rawOf.get(other);
-      if (peeled === undefined) {
+    transferChanges(from: FileHandle, target: FileHandle): boolean {
+      const peeledFrom = rawOf.get(from);
+      const peeledTarget = rawOf.get(target);
+      if (peeledFrom === undefined || peeledTarget === undefined) {
         throw new MetadataError(
           "read",
-          "Cannot diff handles from different backends",
+          "Cannot transfer changes between handles from different backends",
         );
       }
-      return raw.diffWith(peeled);
-    },
-    applyDiff(changes: Uint8Array): boolean {
-      return raw.applyDiff(changes);
+      return raw.transferChanges(peeledFrom, peeledTarget);
     },
     setProperties(update: Record<string, string[]>): void {
       if (raw.isMP4()) {

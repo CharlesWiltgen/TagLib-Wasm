@@ -128,35 +128,22 @@ int tl_live_open_path(const char* path) {
     }
 }
 
-uint8_t* tl_live_diff(int handleA, int handleB, size_t* outSize) {
-    const auto* a = liveHandle(handleA);
-    const auto* b = liveHandle(handleB);
-    if (a == nullptr || b == nullptr || outSize == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live diff: bad handle");
-        return nullptr;
-    }
-    uint8_t* out = nullptr;
-    const tl_error_code rc = b->diffWith(*a, &out, outSize);
-    if (rc != TL_SUCCESS) {
-        tl_set_error(rc, "live diff: encoding failed");
-        return nullptr;
-    }
-    return out;
-}
-
-int tl_live_apply_diff(int handle, const uint8_t* data, size_t len) {
-    auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live diff: bad handle");
-    if (data == nullptr || len == 0)
-        return fail(TL_ERROR_INVALID_INPUT, "live diff: empty payload");
+/** Diff handle `from` -> `to` and apply it to `target`: 1 applied, 0 none. */
+int tl_live_transfer(int from, int to, int target) {
+    const auto* baseline = liveHandle(from);
+    const auto* edited = liveHandle(to);
+    auto* file = liveHandle(target);
+    if (baseline == nullptr || edited == nullptr || file == nullptr)
+        return fail(TL_ERROR_INVALID_INPUT, "live transfer: bad handle");
     try {
+        bool applied = false;
         const tl_error_code rc =
-            file->applyDiff(std::span<const uint8_t>(data, len));
-        if (rc != TL_SUCCESS) return fail(rc, "live diff: apply failed");
-        return 0;
+            edited->transferChanges(*baseline, *file, &applied);
+        if (rc != TL_SUCCESS)
+            return fail(rc, "live transfer: apply failed");
+        return applied ? 1 : 0;
     } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live diff: apply threw");
+        return fail(TL_ERROR_PARSE_FAILED, "live transfer: apply threw");
     }
 }
 

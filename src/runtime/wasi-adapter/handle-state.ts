@@ -21,15 +21,14 @@ import {
   type StructuredChannel,
 } from "./tag-keys.ts";
 import {
-  applyLiveDiff,
   detachLiveBacking,
-  diffLiveHandles,
   openLiveBuffer,
   openLivePath,
   readLiveBuffer,
   readLiveState,
   saveLiveBacking,
   saveLiveFile,
+  transferLiveChanges,
 } from "./live-io.ts";
 
 /** The mutable handle state: live handle id + the read projection cache. */
@@ -225,23 +224,27 @@ export function detachBacking(state: HandleState): void {
 }
 
 /**
- * The differences from another live handle to this one, as MessagePack.
- * `baseline` is the handle holding the state `this` was opened from.
+ * Apply the differences from `baseline` to this (edited) handle directly to
+ * `target`. The target's read cache goes stale when a change lands.
  */
-export function diffWith(state: HandleState, baseline: number): Uint8Array {
-  if (state.live === 0) {
-    throw new WasiExecutionError("Cannot diff a closed handle");
+export function transferChanges(
+  state: HandleState,
+  baseline: number,
+  target: HandleState,
+): boolean {
+  if (state.live === 0 || target.live === 0) {
+    throw new WasiExecutionError(
+      "Cannot transfer changes with a closed handle",
+    );
   }
-  return diffLiveHandles(state.wasi, baseline, state.live);
-}
-
-/** Apply a diff produced by {@link diffWith}; the read cache goes stale. */
-export function applyDiff(state: HandleState, changes: Uint8Array): void {
-  if (state.live === 0) {
-    throw new WasiExecutionError("Cannot apply a diff to a closed handle");
-  }
-  applyLiveDiff(state.wasi, state.live, changes);
-  invalidate(state);
+  const applied = transferLiveChanges(
+    state.wasi,
+    baseline,
+    state.live,
+    target.live,
+  );
+  if (applied) invalidate(target);
+  return applied;
 }
 
 /**

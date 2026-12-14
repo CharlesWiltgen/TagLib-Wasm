@@ -12,8 +12,7 @@ import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import type { FileHandle } from "../src/wasm.ts";
 import { FileOperationError } from "../src/errors.ts";
-import { decodeMessagePack } from "../src/msgpack/decoder.ts";
-import { expectDefined, expectRejects } from "./_assert-helpers.ts";
+import { expectRejects } from "./_assert-helpers.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 
 const FIXTURES = join(process.cwd(), "tests/test-files");
@@ -231,49 +230,61 @@ describe("partial save in place", () => {
 
 describe("the native diff of two live handles", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] reports owner + key + values for changed keys only`, async () => {
+    it(`[${backend}] moves changed keys to the target and leaves unchanged keys untouched`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await bytesAt(MP3);
-      const edited = await tl.open(bytes.slice(), { partial: false });
-      const base = await tl.open(bytes.slice(), { partial: false });
+      const seed = await tl.open(bytes.slice(), { partial: false });
+      seed.tag().setTitle("Original Title");
+      seed.tag().setArtist("Original Artist");
+      expect(seed.save()).toStrictEqual(true);
+      const seeded = Uint8Array.from(seed.getFileBuffer());
+      seed.dispose();
+      const edited = await tl.open(seeded.slice(), { partial: false });
+      const base = await tl.open(seeded.slice(), { partial: false });
+      const target = await tl.open(seeded.slice(), { partial: false });
       try {
         edited.tag().setTitle("Diffed Title");
-        const diff = handleOf(edited).diffWith?.(handleOf(base));
-        expect(diff).toBeDefined();
-        const decoded = decodeMessagePack(diff!) as {
-          owner: string;
-          entries: { key: string; values: unknown[] }[];
-        }[];
-        const id3v2 = decoded.find((record) => record.owner === "id3v2");
-        expect(id3v2).toBeDefined();
-        expect(id3v2!.entries.map((entry) => entry.key)).toStrictEqual([
-          "TIT2",
-        ]);
-        const body = id3v2!.entries[0].values[0] as Uint8Array;
-        expect(decodeFrameText(body)).toStrictEqual("Diffed Title");
-        // Unchanged keys are omitted, not reported as equal values.
-        expect(
-          decoded.some((record) =>
-            record.entries.some((entry) => entry.key === "TPE1"),
-          ),
-        ).toStrictEqual(false);
+        const applied = handleOf(edited).transferChanges?.(
+          handleOf(base),
+          handleOf(target),
+        );
+        expect(applied).toStrictEqual(true);
+        expect(target.tag().title).toStrictEqual("Diffed Title");
+        // An unchanged key was not transferred over the target's own value.
+        expect(target.tag().artist).toStrictEqual("Original Artist");
+        expect(target.save()).toStrictEqual(true);
+        const reopened = await tl.open(target.getFileBuffer());
+        try {
+          expect(reopened.tag().title).toStrictEqual("Diffed Title");
+          expect(reopened.tag().artist).toStrictEqual("Original Artist");
+        } finally {
+          reopened.dispose();
+        }
       } finally {
+        target.dispose();
         base.dispose();
         edited.dispose();
       }
     });
 
-    it(`[${backend}] applies a diff to a fresh full handle`, async () => {
+    it(`[${backend}] transfers changes to a fresh full handle and clears an emptied value`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await bytesAt(MP3);
-      const edited = await tl.open(bytes.slice(), { partial: false });
-      const base = await tl.open(bytes.slice(), { partial: false });
-      const fresh = await tl.open(bytes.slice(), { partial: false });
+      const seed = await tl.open(bytes.slice(), { partial: false });
+      seed.tag().setArtist("Original Artist");
+      expect(seed.save()).toStrictEqual(true);
+      const seeded = Uint8Array.from(seed.getFileBuffer());
+      seed.dispose();
+      const edited = await tl.open(seeded.slice(), { partial: false });
+      const base = await tl.open(seeded.slice(), { partial: false });
+      const fresh = await tl.open(seeded.slice(), { partial: false });
       try {
         edited.tag().setArtist("Diffed Artist");
-        const diff = handleOf(edited).diffWith?.(handleOf(base));
-        expectDefined(diff, "the diff must be produced");
-        expect(handleOf(fresh).applyDiff?.(diff)).toStrictEqual(true);
+        const applied = handleOf(edited).transferChanges?.(
+          handleOf(base),
+          handleOf(fresh),
+        );
+        expect(applied).toStrictEqual(true);
         expect(fresh.save()).toStrictEqual(true);
         const saved = fresh.getFileBuffer();
         const reopened = await tl.open(saved);
@@ -282,6 +293,14 @@ describe("the native diff of two live handles", () => {
         } finally {
           reopened.dispose();
         }
+
+        // An emptied value is removed on the target, not left behind.
+        edited.tag().setArtist("");
+        expect(
+          handleOf(edited).transferChanges?.(handleOf(base), handleOf(fresh)),
+        ).toStrictEqual(true);
+        expect(fresh.tag().artist).toStrictEqual("");
+        expect(fresh.properties().artist).toBeUndefined();
       } finally {
         fresh.dispose();
         base.dispose();
@@ -292,25 +311,6 @@ describe("the native diff of two live handles", () => {
 });
 
 // --- MP3 seed helpers -------------------------------------------------------
-
-/** Decode a text frame body by its encoding byte (0/1/2/3). */
-function decodeFrameText(body: Uint8Array): string {
-  const payload = body.subarray(1);
-  switch (body[0]) {
-    case 0:
-      return new TextDecoder("latin1").decode(payload);
-    case 1: {
-      if (payload[0] === 0xff && payload[1] === 0xfe) {
-        return new TextDecoder("utf-16le").decode(payload.subarray(2));
-      }
-      return new TextDecoder("utf-16be").decode(payload);
-    }
-    case 2:
-      return new TextDecoder("utf-16be").decode(payload);
-    default:
-      return new TextDecoder("utf-8").decode(payload);
-  }
-}
 
 function cat(...parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));

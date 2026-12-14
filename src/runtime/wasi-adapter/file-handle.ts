@@ -14,9 +14,7 @@ import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import {
-  applyDiff as applyHandleDiff,
   destroy,
-  diffWith as diffHandles,
   ensureFresh,
   getBuffer,
   type HandleState,
@@ -30,6 +28,7 @@ import {
   markDirty,
   save,
   saveDetached,
+  transferChanges as transferHandleChanges,
 } from "./handle-state.ts";
 import type { StructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
@@ -148,20 +147,17 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
-  diffWith(other: FileHandle): Uint8Array {
+  transferChanges(from: FileHandle, target: FileHandle): boolean {
     this.checkNotDestroyed();
-    if (!(other instanceof WasiFileHandle)) {
+    if (
+      !(from instanceof WasiFileHandle) ||
+      !(target instanceof WasiFileHandle)
+    ) {
       throw new WasiExecutionError(
-        "Cannot diff handles from different backends",
+        "Cannot transfer changes between handles from different backends",
       );
     }
-    return diffHandles(this.state, other.state.live);
-  }
-
-  applyDiff(changes: Uint8Array): boolean {
-    this.checkNotDestroyed();
-    applyHandleDiff(this.state, changes);
-    return true;
+    return transferHandleChanges(this.state, from.state.live, target.state);
   }
 
   /** Copy the path backing into private bytes (save-as prerequisite). */

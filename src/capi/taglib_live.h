@@ -137,19 +137,14 @@ public:
     bool isDetached() const { return detached_; }
 
     /**
-     * The differences between `other` and this handle, in terms of physical
-     * owner + key + values, as MessagePack. Only changed keys are reported;
-     * `other` is the baseline. See taglib_live_diff.h for the wire shape.
+     * Apply the differences from `from` (baseline) to this (edited) handle
+     * directly to `target`. The write is exact: every named owner/key changes
+     * and nothing else does. `applied` reports whether any change was applied.
+     * A successful transfer disables MPEG's Duplicate pass for the target's
+     * next save, because the diff already carries ID3v1's own changes.
      */
-    tl_error_code diffWith(const LiveFile& other, uint8_t** outBuf,
-                           size_t* outSize) const;
-    /**
-     * Apply a diff produced by diffWith to this handle. The write is exact:
-     * every named owner/key changes and nothing else does. A successful apply
-     * disables MPEG's Duplicate pass for the next save, because the diff
-     * already carries ID3v1's own changes.
-     */
-    tl_error_code applyDiff(std::span<const uint8_t> data);
+    tl_error_code transferChanges(const LiveFile& from, LiveFile& target,
+                                  bool* applied) const;
 
     /** The current file bytes (reads the path for a path-backed handle). */
     std::vector<char> buffer() const;

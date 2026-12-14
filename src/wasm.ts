@@ -118,12 +118,11 @@ export interface FileHandle {
    */
   loadPartial?(image: Uint8Array): boolean;
   /**
-   * The differences from `other` to this handle as MessagePack: physical
-   * owner + key + values for changed keys only. `other` is the baseline.
+   * Apply the differences from `from` (baseline) to this (edited) handle
+   * directly to `target`. Returns true when any change was applied, false when
+   * there was nothing to apply.
    */
-  diffWith?(other: FileHandle): Uint8Array;
-  /** Apply a diff produced by diffWith to this handle. */
-  applyDiff?(changes: Uint8Array): boolean;
+  transferChanges?(from: FileHandle, target: FileHandle): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
   /**

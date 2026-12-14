@@ -142,18 +142,11 @@ function renderDiff(
   const base = createHandle(concat(backing.head, backing.tail), true);
   const fresh = createHandle(fullBytes, false);
   try {
-    const changes = edited.diffWith?.(base);
-    if (changes === undefined) {
+    const applied = edited.transferChanges?.(base, fresh);
+    if (applied === undefined) {
       throw new FileOperationError(
         "save",
-        "This build cannot diff live handles. Rebuild the Wasm binary",
-        target,
-      );
-    }
-    if (changes.length > 0 && fresh.applyDiff?.(changes) !== true) {
-      throw new FileOperationError(
-        "save",
-        "Failed to apply the partial-load changes to the source",
+        "This build cannot transfer live-handle changes. Rebuild the Wasm binary",
         target,
       );
     }
