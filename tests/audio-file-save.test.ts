@@ -108,6 +108,41 @@ describe("repeated save() (taglib-acyi)", () => {
   }
 });
 
+describe("rendered-representation settlement", () => {
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] MOD title truncation is reflected by the live handle after save`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
+      );
+      const longTitle = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      let afterSave: string | undefined;
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle(longTitle);
+        expect(file.save()).toStrictEqual(true);
+        afterSave = file.tag().title;
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        const rendered = reopened.tag().title;
+        expect(rendered, `${backend}: rendered 20-byte title`).toStrictEqual(
+          longTitle.slice(0, 20),
+        );
+        expect(
+          afterSave,
+          `${backend}: handle reports the rendered representation`,
+        ).toStrictEqual(rendered);
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
+});
+
 describe("AudioFileImpl.getFileBuffer()", () => {
   it("should return valid buffer after opening a file", async () => {
     const originalBuffer = new Uint8Array(await readFile(FIXTURE_PATH.mp3));

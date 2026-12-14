@@ -14,9 +14,8 @@
  *   slot; otherwise the first non-back picture is kept, and extras are
  *   discarded. Back covers are first-wins. `addPicture(FrontCover)` replaces
  *   the front slot; a BackCover or other type fills its slot only when empty.
- * - Matroska pictures are attachments. Rewriting the attachment list through
- *   `addPicture` regenerates attachment filenames/UIDs (not part of `Picture`),
- *   but every picture's bytes survive.
+ * - Matroska pictures are attachments; `addPicture` appends a new attachment
+ *   and leaves existing attachments (filename/UID included) untouched.
  *
  * Reads are asserted only after reopening the saved bytes. Before `save()`,
  * WASI reports the staged list while Emscripten reports TagLib's normalized
@@ -42,6 +41,91 @@ const TRACKERS: ReadonlyArray<readonly [string, string]> = [
 
 /** A third image whose bytes differ from both shared test pictures. */
 const THIRD_PNG = new Uint8Array([...RED_PNG, 0x00]);
+
+const enc = new TextEncoder();
+
+function containsBytes(hay: Uint8Array, needle: Uint8Array): boolean {
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (hay[i + j] !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
+function u32le(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value, true);
+  return out;
+}
+
+/** Append an APEv2 tag with one binary front-cover item. */
+function withApeFrontCover(bytes: Uint8Array, data: Uint8Array): Uint8Array {
+  const value = cat(enc.encode("Ape Front"), new Uint8Array([0]), data);
+  const key = enc.encode("Cover Art (Front)");
+  const item = cat(
+    u32le(value.length),
+    u32le(2), // binary item
+    key,
+    new Uint8Array([0]),
+    value,
+  );
+  const footer = new Uint8Array(32);
+  footer.set(enc.encode("APETAGEX"), 0);
+  const view = new DataView(footer.buffer);
+  view.setUint32(8, 2000, true);
+  view.setUint32(12, item.length + footer.length, true);
+  view.setUint32(16, 1, true);
+  return cat(bytes, item, footer);
+}
+
+/** The binary payload of the APEv2 "Cover Art (Front)" item, if present. */
+function apeFrontCoverBinary(bytes: Uint8Array): Uint8Array | undefined {
+  let end = bytes.length;
+  if (
+    end >= 128 &&
+    new TextDecoder().decode(bytes.subarray(end - 128, end - 125)) === "TAG"
+  ) {
+    end -= 128;
+  }
+  if (end < 32) return undefined;
+  const footer = bytes.subarray(end - 32, end);
+  if (new TextDecoder().decode(footer.subarray(0, 8)) !== "APETAGEX") {
+    return undefined;
+  }
+  const view = new DataView(
+    footer.buffer,
+    footer.byteOffset,
+    footer.byteLength,
+  );
+  const tagSize = view.getUint32(12, true);
+  const count = view.getUint32(16, true);
+  let at = end - tagSize;
+  const itemsEnd = end - 32;
+  for (let i = 0; i < count && at < itemsEnd; i++) {
+    const itemView = new DataView(
+      bytes.buffer,
+      bytes.byteOffset + at,
+      bytes.byteLength - at,
+    );
+    const valueLength = itemView.getUint32(0, true);
+    const flags = itemView.getUint32(4, true);
+    const keyEnd = bytes.indexOf(0, at + 8);
+    const key = new TextDecoder().decode(bytes.subarray(at + 8, keyEnd));
+    const valueStart = keyEnd + 1;
+    const value = bytes.subarray(valueStart, valueStart + valueLength);
+    if (key.toUpperCase() === "COVER ART (FRONT)" && (flags & 6) === 2) {
+      return value;
+    }
+    at = valueStart + valueLength;
+  }
+  return undefined;
+}
 
 function u32(value: number): Uint8Array {
   return new Uint8Array([
@@ -417,6 +501,76 @@ for (const backend of ["wasi", "emscripten"] as const) {
     );
     expect(added?.mimeType).toStrictEqual("image/png");
     expect(added?.data).toStrictEqual(TEST_PICTURES.frontCover.data);
+  });
+
+  it(`[${backend}] addPicture appends beside a raw APIC UnknownFrame`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const seed = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
+    const rawApic = new Uint8Array([
+      0x03, // UTF-8
+      ...enc.encode("image/png"),
+      0x00, // mime terminator
+      0x03, // front cover
+      0x00, // empty description
+      ...RED_PNG,
+    ]);
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setId3v2Frames("APIC", [rawApic]);
+      file.addPicture(TEST_PICTURES.frontCover);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, rawApic),
+      `${backend}: raw APIC bytes kept`,
+    ).toBe(true);
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getPictures().length,
+        `${backend}: raw and typed APIC both readable`,
+      ).toStrictEqual(2);
+      expect(
+        reopened.getId3v2Frames("APIC").length,
+        `${backend}: both physical APIC frames survive`,
+      ).toStrictEqual(2);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  it(`[${backend}] addPicture on MPEG leaves existing APEv2 artwork untouched`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const base = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
+    const file = await taglib.open(base);
+    let withId3: Uint8Array;
+    try {
+      file.setPictures([TEST_PICTURES.frontCover]);
+      expect(file.save()).toStrictEqual(true);
+      withId3 = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const apeArt = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5]);
+    const seed = withApeFrontCover(withId3, apeArt);
+    const apeBefore = apeFrontCoverBinary(seed);
+    expect(apeBefore !== undefined, `${backend}: seed APE item`).toBe(true);
+
+    const added = await addAndSave(taglib, seed, TEST_PICTURES.backCover);
+    const apeAfter = apeFrontCoverBinary(added);
+    expect(apeAfter, `${backend}: APE item still present`).toBeDefined();
+    expect(
+      containsBytes(apeAfter ?? new Uint8Array(), apeArt),
+      `${backend}: APE artwork still present`,
+    ).toBe(true);
+    expect(
+      sameBytes(apeAfter ?? new Uint8Array(), apeBefore ?? new Uint8Array()),
+      `${backend}: APE front-cover item unchanged`,
+    ).toBe(true);
   });
 
   it(`[${backend}] Matroska addPicture preserves every picture`, async () => {

@@ -260,7 +260,7 @@ uint8_t* tl_live_get_buffer(int handle, size_t* outSize) {
         tl_set_error(TL_ERROR_INVALID_INPUT, "live buffer: bad handle");
         return nullptr;
     }
-    const std::vector<char> bytes = file->buffer();
+    const std::span<const char> bytes = file->buffer();
     if (bytes.empty()) {
         tl_set_error(TL_ERROR_IO_READ, "live buffer: empty");
         return nullptr;

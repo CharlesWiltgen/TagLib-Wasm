@@ -476,6 +476,21 @@ export async function publishFile(
   }
 }
 
+/** Publish bytes in place to an existing file (audio-file utilities). */
+export async function publishExistingFile(
+  target: string,
+  bytes: Uint8Array,
+  identity?: FileIdentity,
+): Promise<void> {
+  await publishFile(
+    target,
+    bytes,
+    identity === undefined
+      ? { kind: "existing" }
+      : { kind: "existing", identity },
+  );
+}
+
 /** Synchronous twin of {@link publishFile}. */
 export function publishFileSync(
   target: string,

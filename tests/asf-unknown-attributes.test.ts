@@ -14,6 +14,255 @@ import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
+const HEADER_EXTENSION_GUID = "b503bf5f2ea9cf118ee300c00c205365";
+const METADATA_LIBRARY_GUID = "941c23449894d149a1411d134e457054";
+const METADATA_GUID = "eacbf8c5af5b77488467aa8c44fa4cca";
+const EXTENDED_CONTENT_DESCRIPTION_GUID = "40a4d0d207e3d21197f000a0c95ea850";
+
+function u16(value: number): Uint8Array {
+  const out = new Uint8Array(2);
+  new DataView(out.buffer).setUint16(0, value, true);
+  return out;
+}
+
+function u32(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value, true);
+  return out;
+}
+
+function u64(value: number): Uint8Array {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, BigInt(value), true);
+  return out;
+}
+
+function hexBytes(hex: string): Uint8Array {
+  return new Uint8Array(
+    hex.match(/.{2}/g)?.map((byte) => Number.parseInt(byte, 16)) ?? [],
+  );
+}
+
+function cat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+/** UTF-16LE with the trailing NUL used by ASF Unicode attributes. */
+function asfUtf16(value: string): Uint8Array {
+  const out = new Uint8Array(value.length * 2 + 2);
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    out[2 * i] = code & 0xff;
+    out[2 * i + 1] = code >>> 8;
+  }
+  return out;
+}
+
+function asfAttribute(
+  name: string,
+  value: string,
+  language: number,
+  stream: number,
+): Uint8Array {
+  const nameData = asfUtf16(name);
+  const valueData = asfUtf16(value);
+  // Metadata Library Object attribute (kind 2).
+  return cat(
+    u16(language),
+    u16(stream),
+    u16(nameData.length),
+    u16(0), // UnicodeType
+    u32(valueData.length),
+    nameData,
+    valueData,
+  );
+}
+
+/**
+ * Seed WMA with a Metadata Library Object carrying stream/language-scoped
+ * attributes: two identical WM/Composer values with different selectors and a
+ * localized WM/Genre.
+ */
+async function wmaWithScopedAttributes(): Promise<Uint8Array> {
+  const base = new Uint8Array(await readFile(FIXTURE_PATH.wma));
+  const view = new DataView(base.buffer, base.byteOffset, base.byteLength);
+  const headerSize = Number(view.getBigUint64(16, true));
+  const count = view.getUint32(24, true);
+  let offset = 30;
+  let extensionOffset = -1;
+  let extensionSize = 0;
+  for (let i = 0; i < count; i++) {
+    const guid = Array.from(base.subarray(offset, offset + 16))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const size = Number(view.getBigUint64(offset + 16, true));
+    if (guid === HEADER_EXTENSION_GUID) {
+      extensionOffset = offset;
+      extensionSize = size;
+      break;
+    }
+    offset += size;
+  }
+  if (extensionOffset < 0) throw new Error("no ASF header extension");
+
+  const attrs = [
+    asfAttribute("WM/Composer", "Alice", 0x0409, 1),
+    asfAttribute("WM/Composer", "Alice", 0x040c, 2),
+    asfAttribute("WM/Genre", "Rock", 0x0407, 0),
+  ];
+  const libraryData = cat(u16(attrs.length), ...attrs);
+  const library = cat(
+    hexBytes(METADATA_LIBRARY_GUID),
+    u64(24 + libraryData.length),
+    libraryData,
+  );
+  const reserved = base.subarray(extensionOffset + 24, extensionOffset + 42);
+  const extensionData = cat(reserved, u32(library.length), library);
+  const newExtension = cat(
+    base.subarray(extensionOffset, extensionOffset + 16),
+    u64(24 + extensionData.length),
+    extensionData,
+  );
+  const delta = newExtension.length - extensionSize;
+  const out = cat(
+    base.subarray(0, extensionOffset),
+    newExtension,
+    base.subarray(extensionOffset + extensionSize),
+  );
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setBigUint64(
+    16,
+    BigInt(headerSize + delta),
+    true,
+  );
+  return out;
+}
+
+interface ParsedAsfAttribute {
+  name: string;
+  value: string;
+  language: number;
+  stream: number;
+}
+
+function readAsfUtf16(
+  bytes: Uint8Array,
+  start: number,
+  length: number,
+): string {
+  let end = start + length;
+  while (end - start >= 2 && bytes[end - 1] === 0 && bytes[end - 2] === 0) {
+    end -= 2;
+  }
+  let text = "";
+  for (let i = start; i + 1 < end; i += 2) {
+    text += String.fromCharCode(bytes[i] | (bytes[i + 1] << 8));
+  }
+  return text;
+}
+
+/** Read ASF attributes physically, including their language/stream selectors. */
+function parseAsfAttributes(bytes: Uint8Array): ParsedAsfAttribute[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerSize = Number(view.getBigUint64(16, true));
+  const count = view.getUint32(24, true);
+  const out: ParsedAsfAttribute[] = [];
+
+  const parseAttributes = (start: number, end: number, kind: 0 | 1 | 2) => {
+    let p = start;
+    const attrCount = view.getUint16(p, true);
+    p += 2;
+    for (let i = 0; i < attrCount && p < end; i++) {
+      let language = 0;
+      let stream = 0;
+      if (kind === 2) {
+        language = view.getUint16(p, true);
+        stream = view.getUint16(p + 2, true);
+        p += 4;
+      } else if (kind === 1) {
+        stream = view.getUint16(p, true);
+        p += 2;
+      }
+      if (kind === 0) {
+        const nameLength = view.getUint16(p, true);
+        p += 2;
+        const name = readAsfUtf16(bytes, p, nameLength);
+        p += nameLength;
+        const type = view.getUint16(p, true);
+        const valueSize = view.getUint16(p + 2, true);
+        p += 4;
+        if (type === 0) {
+          out.push({
+            name,
+            value: readAsfUtf16(bytes, p, valueSize),
+            language,
+            stream,
+          });
+        }
+        p += valueSize;
+      } else {
+        const nameLength = view.getUint16(p, true);
+        const type = view.getUint16(p + 2, true);
+        const valueSize = view.getUint32(p + 4, true);
+        p += 8;
+        const name = readAsfUtf16(bytes, p, nameLength);
+        p += nameLength;
+        if (type === 0) {
+          out.push({
+            name,
+            value: readAsfUtf16(bytes, p, valueSize),
+            language,
+            stream,
+          });
+        }
+        p += valueSize;
+      }
+    }
+  };
+
+  let offset = 30;
+  for (let i = 0; i < count; i++) {
+    const guid = Array.from(bytes.subarray(offset, offset + 16))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const size = Number(view.getBigUint64(offset + 16, true));
+    if (guid === EXTENDED_CONTENT_DESCRIPTION_GUID) {
+      parseAttributes(offset + 24, offset + size, 0);
+    } else if (guid === HEADER_EXTENSION_GUID) {
+      const dataStart = offset + 46;
+      const dataSize = view.getUint32(offset + 42, true);
+      let p = dataStart;
+      while (p + 24 <= dataStart + dataSize) {
+        const childGuid = Array.from(bytes.subarray(p, p + 16))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+        const childSize = Number(view.getBigUint64(p + 16, true));
+        if (childGuid === METADATA_LIBRARY_GUID) {
+          parseAttributes(p + 24, p + childSize, 2);
+        } else if (childGuid === METADATA_GUID) {
+          parseAttributes(p + 24, p + childSize, 1);
+        }
+        p += childSize;
+      }
+    }
+    offset += size;
+    if (offset >= headerSize) break;
+  }
+  return out;
+}
+
+function scopedAttributes(attrs: ParsedAsfAttribute[], name: string): string[] {
+  return attrs
+    .filter((attr) => attr.name.toUpperCase() === name)
+    .map((attr) => `${attr.value}|${attr.language}|${attr.stream}`)
+    .sort();
+}
+
 const BACKENDS = ["wasi", "emscripten"] as const;
 const OTHER: Record<string, "wasi" | "emscripten"> = {
   wasi: "emscripten",
@@ -160,6 +409,73 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       const props = file.properties() as Record<string, string[]>;
       expect(props.AUTHOR).toStrictEqual(["Prince and The Revolution"]);
       file.dispose();
+    });
+
+    it(`[${backend}] unrelated write preserves scoped ASF attributes and their multiplicity`, async () => {
+      const seed = await wmaWithScopedAttributes();
+      const before = parseAsfAttributes(seed);
+      expect(
+        scopedAttributes(before, "WM/COMPOSER"),
+        `${backend}: seed scoped composers`,
+      ).toStrictEqual(["Alice|1033|1", "Alice|1036|2"]);
+      expect(scopedAttributes(before, "WM/GENRE")).toStrictEqual([
+        "R&B|0|0",
+        "Rock|1031|0",
+      ]);
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ ALBUM: ["Unrelated Album"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const attrs = parseAsfAttributes(saved);
+      expect(
+        attrs.filter((attr) => attr.name === "WM/AlbumTitle"),
+        `${backend}: album attribute written`,
+      ).toStrictEqual([
+        {
+          name: "WM/AlbumTitle",
+          value: "Unrelated Album",
+          language: 0,
+          stream: 0,
+        },
+      ]);
+      expect(
+        scopedAttributes(attrs, "WM/COMPOSER"),
+        `${backend}: scoped WM/Composer attributes untouched`,
+      ).toStrictEqual(["Alice|1033|1", "Alice|1036|2"]);
+      expect(
+        scopedAttributes(attrs, "WM/GENRE"),
+        `${backend}: localized WM/Genre untouched`,
+      ).toStrictEqual(["R&B|0|0", "Rock|1031|0"]);
+    });
+
+    it(`[${backend}] clearing one ASF key removes only that key's attributes`, async () => {
+      const seed = await wmaWithScopedAttributes();
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ COMPOSER: [] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const attrs = parseAsfAttributes(saved);
+      expect(
+        scopedAttributes(attrs, "WM/COMPOSER"),
+        `${backend}: all WM/Composer attributes removed`,
+      ).toStrictEqual([]);
+      expect(
+        scopedAttributes(attrs, "WM/GENRE"),
+        `${backend}: localized WM/Genre kept`,
+      ).toStrictEqual(["R&B|0|0", "Rock|1031|0"]);
     });
 
     it(`[${backend}] writing a key with a differently-cased on-disk attribute replaces it, not duplicates`, async () => {

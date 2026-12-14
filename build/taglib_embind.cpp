@@ -844,55 +844,24 @@ public:
                fileRef->file()->isValid();
     }
     
-    // A save settles the handle into the bytes just written.
-    // - MP4 (taglib-acyi): TagLib's tag keeps an atom tree whose `ilst` node
-    //   length is never updated (saveExisting resizes only the ilst's parents),
-    //   so a second save on the same object recomputes a wrong delta, appends a
-    //   `free` padding atom and leaves the moov unparseable.
-    // - MPEG (taglib-6ubi.9): a raw ID3v2 frame write stores an UnknownFrame,
-    //   and the typed reader (complexProperties("PICTURE")) cannot see an APIC
-    //   written that way. addPicture() after a save therefore rebuilt the
-    //   picture list without the raw picture and its replace-all write erased
-    //   it.
-    // Re-parsing the written bytes gives the same state a fresh open gets — the
-    // per-save snapshot model the WASI backend follows. Other formats save
-    // cleanly more than once (measured over every fixture) and have no raw
-    // APIC path, so they are not reparsed. Returns false when the replacement
-    // handle cannot be built: the save must then fail rather than report
-    // success over a stale object.
+    // A save settles the handle into the rendered bytes, for every format.
+    // Re-parsing gives the value a fresh open would read: MP4's atom tree and
+    // MPEG's raw-frame/ID3v1 state are coherent again, and formats whose save
+    // truncates or normalizes a value (e.g. MOD's 20-byte title) report the
+    // rendered representation instead of the pre-save in-memory tag. This is
+    // the same per-save settlement the WASI backend performs.
     bool reloadAfterSave() {
-        if (!fileRef || !fileRef->file()) return false;
-        if (!stream) return false;
-        const bool isMp4 =
-            dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
-        if (!isMp4 &&
-            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) == nullptr) {
-            return true;
-        }
-        // Parse a fresh stream over exactly the bytes just saved. The direct
-        // constructor (not FileRef) is the path that parses: FileRef's content
-        // detection leaves the stream positioned after its probes, and both
-        // formats read from the current position — the load path below falls
-        // back to this same construction for the same reason.
+        if (!fileRef || !fileRef->file() || !stream) return false;
         std::vector<char> bytes(
             reinterpret_cast<const char*>(stream->bufData()),
             reinterpret_cast<const char*>(stream->bufData()) + stream->bufSize());
         auto fresh = std::make_unique<VectorStream>(std::move(bytes));
         fresh->seek(0, TagLib::IOStream::Beginning);
-        std::unique_ptr<TagLib::File> reparsed(
-            isMp4 ? static_cast<TagLib::File*>(
-                        new TagLib::MP4::File(fresh.get()))
-                  : static_cast<TagLib::File*>(
-                        new TagLib::MPEG::File(fresh.get())));
-        if (!reparsed->isValid() || !reparsed->tag()) return false;
-        auto rebuilt = std::make_unique<TagLib::FileRef>(reparsed.release());
-        if (rebuilt->isNull()) return false;
-        // Replace the file first (the old stream is still alive for its
-        // destructor), then the stream it referenced.
-        fileRef = std::move(rebuilt);
+        const std::string format =
+            detectFormat(fresh->bufData(), fresh->bufSize());
+        if (!attach(fresh.get(), format)) return false;
         stream = std::move(fresh);
-        taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-        resetId3Tracking();
+        rawMappedFrameIds.clear();
         return true;
     }
 
@@ -2376,7 +2345,13 @@ unsigned int TagWrapper::track() const {
 void TagWrapper::setTitle(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    tag->setTitle(TagLib::String(value, TagLib::String::UTF8));
+    const TagLib::String text(value, TagLib::String::UTF8);
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        taglib_wasm::apply_matroska_scalar(matroska, "TITLE", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
+    tag->setTitle(text);
     taglib_wasm::force_text_frame_utf8(file, "TIT2");
     if (owner != nullptr) owner->noteTagMutation();
 }
@@ -2384,7 +2359,13 @@ void TagWrapper::setTitle(const std::string& value) {
 void TagWrapper::setArtist(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    tag->setArtist(TagLib::String(value, TagLib::String::UTF8));
+    const TagLib::String text(value, TagLib::String::UTF8);
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        taglib_wasm::apply_matroska_scalar(matroska, "ARTIST", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
+    tag->setArtist(text);
     taglib_wasm::force_text_frame_utf8(file, "TPE1");
     if (owner != nullptr) owner->noteTagMutation();
 }
@@ -2392,7 +2373,13 @@ void TagWrapper::setArtist(const std::string& value) {
 void TagWrapper::setAlbum(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    tag->setAlbum(TagLib::String(value, TagLib::String::UTF8));
+    const TagLib::String text(value, TagLib::String::UTF8);
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        taglib_wasm::apply_matroska_scalar(matroska, "ALBUM", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
+    tag->setAlbum(text);
     taglib_wasm::force_text_frame_utf8(file, "TALB");
     if (owner != nullptr) owner->noteTagMutation();
 }
@@ -2425,7 +2412,13 @@ void TagWrapper::setComment(const std::string& value) {
 void TagWrapper::setGenre(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    tag->setGenre(TagLib::String(value, TagLib::String::UTF8));
+    const TagLib::String text(value, TagLib::String::UTF8);
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        taglib_wasm::apply_matroska_scalar(matroska, "GENRE", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
+    tag->setGenre(text);
     taglib_wasm::force_text_frame_utf8(file, "TCON");
     if (owner != nullptr) owner->noteTagMutation();
 }
@@ -2433,6 +2426,13 @@ void TagWrapper::setGenre(const std::string& value) {
 void TagWrapper::setYear(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        const TagLib::String text =
+            value != 0 ? TagLib::String::number(value) : TagLib::String();
+        taglib_wasm::apply_matroska_scalar(matroska, "DATE", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
     tag->setYear(value);
     taglib_wasm::force_text_frame_utf8(file, "TDRC");
     if (owner != nullptr) owner->noteTagMutation();
@@ -2441,6 +2441,16 @@ void TagWrapper::setYear(unsigned int value) {
 void TagWrapper::setTrack(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        const TagLib::String text =
+            value != 0 ? TagLib::String::number(value) : TagLib::String();
+        taglib_wasm::apply_matroska_scalar(matroska, "TRACKNUMBER", text);
+        if (owner != nullptr) {
+            owner->noteFieldWritten("TRACKNUMBER");
+            owner->noteTagMutation();
+        }
+        return;
+    }
     tag->setTrack(value);
     taglib_wasm::force_text_frame_utf8(file, "TRCK");
     if (owner != nullptr) {

@@ -23,8 +23,9 @@
  *   TrueAudio           -> ID3v2 (creates) + ID3v1 if present
  *   DSDIFF              -> ID3v2 only (dsdifffile.cpp:203-206; never DIIN)
  *   any other format    -> its single tag (file->properties())
- *   ASF                 -> its one tag, through the file projection because
- *                          untranslated attributes live in unsupportedData()
+ *   ASF                 -> per-physical-attribute delta (taglib_asf_delta.h):
+ *                          untouched attributes keep their selectors and
+ *                          multiplicity
  *
  * The first owner is the PRIMARY: non-basic keys have no meaning to a
  * secondary tag, so they go there (and a capable primary is created for them,
@@ -45,7 +46,7 @@
 #ifndef TAGLIB_LIVE_PROPERTY_DELTA_H
 #define TAGLIB_LIVE_PROPERTY_DELTA_H
 
-#include "taglib_asf_properties.h"
+#include "taglib_asf_delta.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_matroska_delta.h"
 
@@ -277,8 +278,17 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         TextIdentificationFrame* frame;
         StringList fields;
         bool changed = false;
+        bool projectable = false;
     };
     std::set<Frame*> removed;
+
+    const auto& involvedMap = TextIdentificationFrame::involvedPeopleMap();
+    auto isKnownTiplRole = [&](const String& role) {
+        for (const auto& [_, physical] : involvedMap) {
+            if (role.upper() == physical.upper()) return true;
+        }
+        return false;
+    };
 
     auto apply_group = [&](const PropertyMap& changes, const char* frameId,
                            bool isTipl) {
@@ -289,18 +299,29 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             // TMCL group must not dereference it here.
             if (removed.count(frame) != 0) continue;
             if (frame->frameID() != frameId) continue;
-            if (auto* text = dynamic_cast<TextIdentificationFrame*>(frame))
-                group.push_back({text, text->fieldList(), false});
+            if (auto* text = dynamic_cast<TextIdentificationFrame*>(frame)) {
+                const StringList fields = text->fieldList();
+                bool projectable = fields.size() % 2 == 0;
+                for (unsigned int i = 0; projectable && i < fields.size();
+                     i += 2) {
+                    projectable = isTipl
+                        ? isKnownTiplRole(fields[i])
+                        : !fields[i].isEmpty();
+                }
+                group.push_back({text, fields, false, projectable});
+            }
         }
 
-        // A new key goes into an existing frame when one exists; it only
-        // needs a created frame when no physical TIPL/TMCL frame is present.
+        // A new key goes into an existing PROJECTABLE frame when one exists;
+        // an unprojectable/odd frame is left untouched and a new valid frame
+        // carries the addition.
         PropertyMap additions;
         for (const auto& [key, values] : changes) {
             const bool clearing = values.isEmpty();
             const String targetRole = isTipl
                 ? involved.value(key)
                 : key.substr(Frame::instrumentPrefix.size());
+            if (targetRole.isEmpty()) continue;
             const String folded = values.toString(",");
             bool matched = false;
             for (auto& entry : group) {
@@ -332,12 +353,17 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
                 }
             }
             if (!clearing && !matched) {
-                if (!group.empty()) {
-                    group.front().fields.append(
-                        isTipl ? targetRole
-                               : key.substr(Frame::instrumentPrefix.size()));
-                    group.front().fields.append(folded);
-                    group.front().changed = true;
+                GroupFrame* target = nullptr;
+                for (auto& entry : group) {
+                    if (entry.projectable) {
+                        target = &entry;
+                        break;
+                    }
+                }
+                if (target != nullptr) {
+                    target->fields.append(targetRole);
+                    target->fields.append(folded);
+                    target->changed = true;
                 } else {
                     additions[key] = values;
                 }
@@ -425,22 +451,17 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta)
     tag->setProperties(merged);
 }
 
-/**
- * Merge \a delta into the file's own projection. Correct only when the file
- * has a single tag (or ASF, whose untranslated attributes exist only there).
- */
+/** Merge \a delta into the file's own projection (single-tag formats). */
 inline void apply_file_delta(TagLib::File* file,
                              const TagLib::PropertyMap& delta)
 {
     if (file == nullptr) return;
     TagLib::PropertyMap merged = file->properties();
-    taglib_wasm::merge_asf_unsupported_properties(file, merged);
     for (const auto& [key, values] : delta) {
         if (values.isEmpty()) merged.erase(key);
         else merged[key] = values;
     }
-    const TagLib::PropertyMap ignored = file->setProperties(merged);
-    taglib_wasm::apply_asf_properties(file, merged, ignored);
+    file->setProperties(merged);
 }
 
 /**
@@ -453,10 +474,11 @@ inline void apply_live_property_delta(TagLib::File* file,
     using namespace property_delta_detail;
     if (file == nullptr || delta.isEmpty()) return;
 
-    // ASF has one tag, and its untranslated attributes are only visible in
-    // the file projection; there is no second tag to protect.
-    if (dynamic_cast<TagLib::ASF::File*>(file) != nullptr) {
-        apply_file_delta(file, delta);
+    // ASF attributes are edited per physical attribute: an unrelated write
+    // must preserve the stream/language selectors and multiplicity of every
+    // untouched attribute.
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        taglib_wasm::apply_asf_delta(asf, delta);
         return;
     }
 

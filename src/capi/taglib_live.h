@@ -110,8 +110,8 @@ public:
      */
     bool detachBacking();
 
-    /** The current file bytes (reads the path for a path-backed handle). */
-    std::vector<char> buffer() const;
+    /** Borrowed view of the resident file bytes (empty for a path-backed handle). */
+    std::span<const char> buffer() const;
 
     /**
      * The read projection of the live object, in the same MessagePack shape

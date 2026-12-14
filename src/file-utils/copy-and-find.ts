@@ -6,8 +6,8 @@ import {
   readCoverArt,
   readPictures,
 } from "../simple/index.ts";
-import { readFileData } from "../utils/file.ts";
-import { writeFileData } from "../utils/write.ts";
+import { readFileData, resolveFileIdentity } from "../utils/file.ts";
+import { publishExistingFile } from "../utils/publish.ts";
 
 /**
  * Copy cover art from one audio file to another
@@ -39,8 +39,9 @@ export async function copyCoverArt(
     if (pictures.length === 0) {
       throw new MetadataError("read", `No pictures found. Path: ${sourcePath}`);
     }
+    const identity = resolveFileIdentity(targetPath);
     const modifiedBuffer = await applyPictures(targetPath, pictures);
-    await writeFileData(targetPath, modifiedBuffer);
+    await publishExistingFile(targetPath, modifiedBuffer, identity);
   } else {
     const coverData = await readCoverArt(sourcePath);
     if (!coverData) {
@@ -54,12 +55,13 @@ export async function copyCoverArt(
     const coverPicture =
       pictures.find((p: Picture) => p.type === "FrontCover") ?? pictures[0];
 
+    const identity = resolveFileIdentity(targetPath);
     const modifiedBuffer = await applyCoverArt(
       targetPath,
       coverData,
       coverPicture.mimeType,
     );
-    await writeFileData(targetPath, modifiedBuffer);
+    await publishExistingFile(targetPath, modifiedBuffer, identity);
   }
 }
 

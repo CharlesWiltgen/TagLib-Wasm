@@ -234,14 +234,19 @@ bool LiveFile::reparseBuffer() {
 bool LiveFile::reparseDetached() {
     auto* memory = pathStream_ != nullptr ? pathStream_->memory() : nullptr;
     if (memory == nullptr) return false;
-    const std::span<const char> bytes(memory->bufData(), memory->bufSize());
-    auto fresh = std::make_unique<taglib_wasm::VectorStream>(bytes);
+    auto fresh = std::make_unique<taglib_wasm::VectorStream>(
+        std::span<const char>(memory->bufData(), memory->bufSize()));
+    pathStream_->replaceMemory(std::move(fresh));
+    auto* replacement = pathStream_->memory();
+    if (replacement == nullptr) return false;
+    const std::span<const char> bytes(replacement->bufData(),
+                                      replacement->bufSize());
+    pathStream_->seek(0, TagLib::IOStream::Beginning);
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(fresh.get(), bytes, &mp4, &ref)) return false;
+    if (!adoptStream(pathStream_.get(), bytes, &mp4, &ref)) return false;
     mp4_ = mp4;
     ref_ = std::move(ref);
-    pathStream_->replaceMemory(std::move(fresh));
     return true;
 }
 
@@ -294,6 +299,33 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
 
     for (const auto& entry : kScalars) {
         if (std::strcmp(field, entry.name) != 0) continue;
+        if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+            const char* key = nullptr;
+            TagLib::String scalarValue = stringValue;
+            if (entry.kind == ScalarKind::Comment)
+                return setProperty("COMMENT", text);
+            if (entry.kind == ScalarKind::Year) {
+                key = "DATE";
+                scalarValue = number != 0 ? TagLib::String::number(number)
+                                          : TagLib::String();
+            } else if (entry.kind == ScalarKind::Track) {
+                key = "TRACKNUMBER";
+                scalarValue = number != 0 ? TagLib::String::number(number)
+                                          : TagLib::String();
+            } else {
+                switch (entry.kind) {
+                case ScalarKind::Title:  key = "TITLE"; break;
+                case ScalarKind::Artist: key = "ARTIST"; break;
+                case ScalarKind::Album:  key = "ALBUM"; break;
+                case ScalarKind::Genre:  key = "GENRE"; break;
+                default: break;
+                }
+            }
+            taglib_wasm::apply_matroska_scalar(matroska, key, scalarValue);
+            if (entry.kind == ScalarKind::Track) id3v1CommentEditable_ = false;
+            noteTagMutation();
+            return true;
+        }
         const char* frame = nullptr;
         switch (entry.kind) {
         case ScalarKind::Title:
@@ -541,16 +573,8 @@ bool LiveFile::save(const SaveOptions& options) {
     return true;
 }
 
-std::vector<char> LiveFile::buffer() const {
-    if (detached_ && pathStream_ != nullptr) {
-        const auto* memory = pathStream_->memory();
-        if (memory == nullptr) return {};
-        return std::vector<char>(memory->bufData(),
-                                 memory->bufData() + memory->bufSize());
-    }
-    if (stream_ == nullptr) return {};
-    return std::vector<char>(stream_->bufData(),
-                             stream_->bufData() + stream_->bufSize());
+std::span<const char> LiveFile::buffer() const {
+    return residentBytes();
 }
 
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {

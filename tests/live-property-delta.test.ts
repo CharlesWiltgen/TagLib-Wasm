@@ -141,7 +141,7 @@ function frameBodies(file: AudioFile, id: string): Uint8Array[] {
 // --- ID3v2 TIPL/TMCL --------------------------------------------------------
 
 describe("ID3v2 TIPL/TMCL pair edits", () => {
-  it("preserves recognised and unrecognised pairs beside the edited role on both backends", async () => {
+  it("leaves an unprojectable TIPL frame untouched and writes a new valid frame", async () => {
     const seed = await mp3With([
       textFrame("TIT2", "Song"),
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "UNKNOWN_ROLE", "Mystery"]),
@@ -160,17 +160,66 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
       const reopened = await taglib.open(saved);
       try {
         const frames = frameBodies(reopened, "TIPL");
-        expect(frames, `${backend}: one TIPL frame`).toHaveLength(1);
+        expect(frames, `${backend}: original plus new TIPL frame`).toHaveLength(
+          2,
+        );
+        const rendered = frames.map((body) => pairs(frameFields(body)));
         expect(
-          pairs(frameFields(frames[0])),
-          `${backend}: TIPL pairs`,
+          rendered,
+          `${backend}: unprojectable frame preserved, new pair in its own frame`,
         ).toStrictEqual([
-          ["PRODUCER", "Alice"],
-          ["UNKNOWN_ROLE", "Mystery"],
-          ["ARRANGER", "Carol"],
+          [
+            ["PRODUCER", "Alice"],
+            ["UNKNOWN_ROLE", "Mystery"],
+          ],
+          [["ARRANGER", "Carol"]],
         ]);
+        expect(
+          reopened.getProperty("ARRANGER"),
+          `${backend}: ARRANGER reads back`,
+        ).toStrictEqual(["Carol"]);
         expect(containsText(saved, "Alice")).toBe(true);
         expect(containsText(saved, "Mystery")).toBe(true);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("creates a separate valid TIPL frame when the existing one has an odd field count", async () => {
+    const seed = await mp3With([
+      fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER"]),
+    ]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ ARRANGER: ["Carol"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const frames = frameBodies(reopened, "TIPL");
+        expect(
+          frames,
+          `${backend}: original odd frame plus new frame`,
+        ).toHaveLength(2);
+        expect(
+          frameFields(frames[0]),
+          `${backend}: odd frame preserved verbatim`,
+        ).toStrictEqual(["PRODUCER", "Alice", "ENGINEER"]);
+        expect(
+          pairs(frameFields(frames[1])),
+          `${backend}: valid ARRANGER frame`,
+        ).toStrictEqual([["ARRANGER", "Carol"]]);
+        expect(
+          reopened.getProperty("ARRANGER"),
+          `${backend}: ARRANGER reads back`,
+        ).toStrictEqual(["Carol"]);
       } finally {
         reopened.dispose();
       }
@@ -453,11 +502,14 @@ interface SimpleTagRecord {
   language: string;
   defaultLanguage: boolean;
   targetTypeValue: number;
+  trackUid: number;
   nameStart: number;
   languageStart: number;
   languageLength: number;
   defaultStart: number;
   defaultLength: number;
+  dataStart: number;
+  dataEnd: number;
 }
 
 const EBML_SEGMENT = 0x18538067;
@@ -470,6 +522,7 @@ const EBML_TAG_STRING = 0x4487;
 const EBML_TAG_LANGUAGE = 0x447a;
 const EBML_TAG_LANGUAGE_DEFAULT = 0x4484;
 const EBML_TARGET_TYPE_VALUE = 0x68ca;
+const EBML_TRACK_UID = 0x63c5;
 
 function parseSimpleTags(buf: Uint8Array): SimpleTagRecord[] {
   const out: SimpleTagRecord[] = [];
@@ -480,6 +533,7 @@ function parseSimpleTags(buf: Uint8Array): SimpleTagRecord[] {
       for (const tag of ebmlChildren(buf, segment.dataStart, segment.dataEnd)) {
         if (tag.id !== EBML_TAG) continue;
         let targetTypeValue = 0;
+        let trackUid = 0;
         const records: SimpleTagRecord[] = [];
         for (const child of ebmlChildren(buf, tag.dataStart, tag.dataEnd)) {
           if (child.id === EBML_TARGETS) {
@@ -494,6 +548,8 @@ function parseSimpleTags(buf: Uint8Array): SimpleTagRecord[] {
                   target.dataStart,
                   target.dataEnd,
                 );
+              } else if (target.id === EBML_TRACK_UID) {
+                trackUid = readUint(buf, target.dataStart, target.dataEnd);
               }
             }
           } else if (child.id === EBML_SIMPLE_TAG) {
@@ -503,11 +559,14 @@ function parseSimpleTags(buf: Uint8Array): SimpleTagRecord[] {
               language: "",
               defaultLanguage: true,
               targetTypeValue,
+              trackUid,
               nameStart: child.dataStart,
               languageStart: child.dataStart,
               languageLength: 0,
               defaultStart: child.dataStart,
               defaultLength: 0,
+              dataStart: child.dataStart,
+              dataEnd: child.dataEnd,
             };
             for (const field of ebmlChildren(
               buf,
@@ -575,6 +634,62 @@ function matroskaSeed(): Promise<Uint8Array> {
     return patched;
   })();
   return matroskaSeedPromise;
+}
+
+/** Minimal one-byte EBML size vint for lengths below 127. */
+function ebmlSize(length: number): Uint8Array {
+  if (length >= 0x7f) throw new Error(`size vint too large: ${length}`);
+  return new Uint8Array([0x80 | length]);
+}
+
+function ebmlString(id: readonly number[], text: string): Uint8Array {
+  const payload = enc.encode(text);
+  return cat(new Uint8Array(id), ebmlSize(payload.length), payload);
+}
+
+/**
+ * Replace the track-UID-scoped DURATION SimpleTag with a TITLE SimpleTag of
+ * the same serialized length, so no parent EBML size changes. The seed then
+ * has both a global French TITLE and a track-scoped TITLE at target 30.
+ */
+async function matroskaUidTitleSeed(): Promise<Uint8Array> {
+  const seed = (await matroskaSeed()).slice();
+  const record = parseSimpleTags(seed).find(
+    (tag) => tag.name === "DURATION" && tag.trackUid !== 0,
+  );
+  if (record === undefined) {
+    throw new Error("seed has no UID-scoped DURATION SimpleTag");
+  }
+  const bodyLength = record.dataEnd - record.dataStart;
+  const name = ebmlString([0x45, 0xa3], "TITLE");
+  const language = ebmlString([0x44, 0x7a], "en");
+  const defaultFlag = cat(
+    new Uint8Array([0x44, 0x84]),
+    ebmlSize(1),
+    new Uint8Array([0]),
+  );
+  const overhead = name.length + language.length + defaultFlag.length + 3;
+  const valueLength = bodyLength - overhead;
+  if (valueLength <= 0) throw new Error("DURATION SimpleTag too small");
+  const value = ("Track UID Title" + ".".repeat(64)).slice(0, valueLength);
+  const valueEl = ebmlString([0x44, 0x87], value);
+  const body = cat(name, valueEl, language, defaultFlag);
+  if (body.length !== bodyLength) {
+    throw new Error(
+      `replacement SimpleTag length ${body.length} != ${bodyLength}`,
+    );
+  }
+  seed.set(body, record.dataStart);
+  return seed;
+}
+
+/** The Matroska seed with the physical SimpleTag name "Composer" (mixed case). */
+async function matroskaMixedCaseSeed(): Promise<Uint8Array> {
+  const seed = (await matroskaSeed()).slice();
+  const record = parseSimpleTags(seed).find((tag) => tag.name === "COMPOSER");
+  if (record === undefined) throw new Error("seed has no COMPOSER SimpleTag");
+  seed.set(enc.encode("Composer"), record.nameStart);
+  return seed;
 }
 
 describe("Matroska physical SimpleTag edits", () => {
@@ -661,6 +776,120 @@ describe("Matroska physical SimpleTag edits", () => {
       expect(title?.defaultLanguage).toStrictEqual(false);
       expect(properties.composer).toBeUndefined();
       expect(properties.title).toStrictEqual(["Titre Français"]);
+    });
+
+    const titleSurfaces: ReadonlyArray<
+      readonly [string, (file: AudioFile) => void]
+    > = [
+      ["setProperty", (file) => file.setProperty("TITLE", "New Global")],
+      ["tag().setTitle", (file) => file.tag().setTitle("New Global")],
+      [
+        "setProperties",
+        (file) => file.setProperties({ TITLE: ["New Global"] }),
+      ],
+    ];
+
+    it(`[${backend}] every TITLE write surface updates the global tag and keeps the UID-scoped TITLE`, async () => {
+      const seed = await matroskaUidTitleSeed();
+      const uidBefore = parseSimpleTags(seed).find(
+        (tag) => tag.name === "TITLE" && tag.trackUid !== 0,
+      );
+      if (uidBefore === undefined) {
+        throw new Error("UID-scoped TITLE missing from seed");
+      }
+      for (const [surface, edit] of titleSurfaces) {
+        const { saved } = await openAndSave(backend, seed, edit);
+        const tags = parseSimpleTags(saved);
+        const uid = tags.filter(
+          (tag) =>
+            tag.name === "TITLE" &&
+            tag.trackUid === uidBefore.trackUid &&
+            tag.trackUid !== 0,
+        );
+        expect(uid, `${backend}/${surface}: UID TITLE kept`).toHaveLength(1);
+        expect(uid[0].value).toStrictEqual(uidBefore.value);
+        expect(uid[0].language).toStrictEqual(uidBefore.language);
+        expect(uid[0].defaultLanguage).toStrictEqual(uidBefore.defaultLanguage);
+        expect(uid[0].targetTypeValue).toStrictEqual(uidBefore.targetTypeValue);
+        const global = tags.filter(
+          (tag) =>
+            tag.name === "TITLE" &&
+            tag.trackUid === 0 &&
+            tag.targetTypeValue === 30,
+        );
+        expect(global, `${backend}/${surface}: one global TITLE`).toHaveLength(
+          1,
+        );
+        expect(global[0].value, `${backend}/${surface}: value`).toStrictEqual(
+          "New Global",
+        );
+        expect(
+          global[0].language,
+          `${backend}/${surface}: French language preserved`,
+        ).toStrictEqual("fra");
+        expect(
+          global[0].defaultLanguage,
+          `${backend}/${surface}: default flag preserved`,
+        ).toStrictEqual(false);
+      }
+    });
+
+    it(`[${backend}] scalar/typed TITLE clears remove only the unqualified global TITLE`, async () => {
+      const seed = await matroskaUidTitleSeed();
+      const clears: ReadonlyArray<
+        readonly [string, (file: AudioFile) => void]
+      > = [
+        ["setProperty", (file) => file.setProperty("TITLE", "")],
+        ["tag().setTitle", (file) => file.tag().setTitle("")],
+      ];
+      for (const [surface, edit] of clears) {
+        const { saved } = await openAndSave(backend, seed, edit);
+        const tags = parseSimpleTags(saved);
+        expect(
+          tags.filter(
+            (tag) =>
+              tag.name === "TITLE" &&
+              tag.trackUid === 0 &&
+              tag.targetTypeValue === 30,
+          ),
+          `${backend}/${surface}: global TITLE cleared`,
+        ).toStrictEqual([]);
+        expect(
+          tags.some((tag) => tag.name === "TITLE" && tag.trackUid !== 0),
+          `${backend}/${surface}: UID TITLE kept`,
+        ).toStrictEqual(true);
+      }
+    });
+
+    it(`[${backend}] mixed-case physical SimpleTag names update and clear through canonical keys`, async () => {
+      const seed = await matroskaMixedCaseSeed();
+      const updated = await openAndSave(backend, seed, (file) =>
+        file.setProperties({ COMPOSER: ["Carol"] }),
+      );
+      expect(
+        updated.properties.composer,
+        `${backend}: mixed-case value reads back`,
+      ).toStrictEqual(["Carol"]);
+      const composers = parseSimpleTags(updated.saved).filter(
+        (tag) => tag.name.toUpperCase() === "COMPOSER",
+      );
+      expect(composers, `${backend}: one physical composer`).toHaveLength(1);
+      expect(
+        composers[0].name,
+        `${backend}: physical spelling preserved on replacement`,
+      ).toStrictEqual("Composer");
+      expect(composers[0].value).toStrictEqual("Carol");
+
+      const cleared = await openAndSave(backend, updated.saved, (file) =>
+        file.setProperties({ COMPOSER: [] }),
+      );
+      expect(
+        parseSimpleTags(cleared.saved).filter(
+          (tag) => tag.name.toUpperCase() === "COMPOSER",
+        ),
+        `${backend}: removeProperty matches mixed-case Composer`,
+      ).toStrictEqual([]);
+      expect(cleared.properties.composer).toBeUndefined();
     });
   }
 });

@@ -12,23 +12,42 @@
  * - `MP4::Tag::setComplexProperties` stores an empty cover list as an empty
  *   `covr` atom instead of removing it. Removing the item keeps
  *   `removePictures()` / `clearTags()` from leaving residue in the file.
+ *
+ * `add_picture` appends to one physical picture owner (never the tag union):
+ * ID3v2 adds a frame without removing raw APIC UnknownFrames; Xiph/FLAC/APE/
+ * Matroska/ASF/MP4 append through their own representation. An unrelated
+ * union member (e.g. APEv2 artwork beside ID3v2) is never rewritten.
  */
 
 #ifndef TAGLIB_WASM_PICTURES_SUPPORT_H
 #define TAGLIB_WASM_PICTURES_SUPPORT_H
 
 #include <apefile.h>
+#include <apetag.h>
+#include <asfattribute.h>
+#include <asffile.h>
+#include <asfpicture.h>
+#include <asftag.h>
+#include <dsdifffile.h>
+#include <flacfile.h>
+#include <flacpicture.h>
 #include <id3v2tag.h>
+#include <matroskaattachedfile.h>
+#include <matroskaattachments.h>
+#include <matroskafile.h>
 #include <mp4file.h>
 #include <mp4tag.h>
 #include <mpcfile.h>
+#include <mpeg/id3v2/frames/attachedpictureframe.h>
 #include <mpegfile.h>
 #include <tfile.h>
 #include <tlist.h>
 #include <tstring.h>
 #include <trueaudiofile.h>
 #include <tvariant.h>
+#include <wavfile.h>
 #include <wavpackfile.h>
+#include <xiphcomment.h>
 
 #include <algorithm>
 #include <cctype>
@@ -108,20 +127,177 @@ inline bool set_pictures(
     return file->setComplexProperties("PICTURE", pictures);
 }
 
-/** Append one picture through the native PICTURE complex-property list.
- *
- * Reading `complexProperties("PICTURE")` carries every format's full native
- * fields (FLAC/Xiph width, height, colorDepth, numColors; APE slot rules;
- * Matroska attachment fileName/uid), then writes them all back with the new
- * entry appended. Rebuilding from the simplified JS Picture would reset those
- * fields to zero on formats that store them. */
-inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
-    if (!file) return false;
-    TagLib::List<TagLib::VariantMap> pictures = file->complexProperties("PICTURE");
-    pictures.append(picture);
-    return set_pictures(file, pictures);
+namespace picture_append_detail {
+
+inline TagLib::String variant_string(const TagLib::VariantMap& picture,
+                                     const char* key) {
+    const auto it = picture.find(key);
+    return it == picture.end() ? TagLib::String() : it->second.toString();
 }
 
-}  // namespace taglib_wasm
+inline TagLib::ByteVector variant_data(const TagLib::VariantMap& picture) {
+    const auto it = picture.find("data");
+    return it == picture.end() ? TagLib::ByteVector()
+                               : it->second.toByteVector();
+}
+
+inline void append_id3v2_picture(TagLib::ID3v2::Tag* tag,
+                                 const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return;
+    auto* frame = new TagLib::ID3v2::AttachedPictureFrame;
+    frame->setPicture(variant_data(picture));
+    frame->setMimeType(variant_string(picture, "mimeType"));
+    frame->setDescription(variant_string(picture, "description"));
+    frame->setType(TagLib::ID3v2::AttachedPictureFrame::typeFromString(
+        variant_string(picture, "pictureType")));
+    tag->addFrame(frame);
+}
+
+inline TagLib::FLAC::Picture* flac_picture_from_variant(
+    const TagLib::VariantMap& picture) {
+    auto* out = new TagLib::FLAC::Picture;
+    out->setData(variant_data(picture));
+    out->setMimeType(variant_string(picture, "mimeType"));
+    out->setDescription(variant_string(picture, "description"));
+    out->setType(TagLib::FLAC::Picture::typeFromString(
+        variant_string(picture, "pictureType")));
+    out->setWidth(picture.value("width").value<int>());
+    out->setHeight(picture.value("height").value<int>());
+    out->setNumColors(picture.value("numColors").value<int>());
+    out->setColorDepth(picture.value("colorDepth").value<int>());
+    return out;
+}
+
+inline bool append_ape_tag_picture(TagLib::APE::Tag* tag,
+                                   const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return false;
+    TagLib::List<TagLib::VariantMap> pictures =
+        tag->complexProperties("PICTURE");
+    pictures.append(picture);
+    return tag->setComplexProperties("PICTURE", pictures);
+}
+
+inline bool append_mp4_tag_picture(TagLib::MP4::Tag* tag,
+                                   const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return false;
+    TagLib::List<TagLib::VariantMap> pictures =
+        tag->complexProperties("PICTURE");
+    pictures.append(picture);
+    return tag->setComplexProperties("PICTURE", pictures);
+}
+
+inline void append_asf_picture(TagLib::ASF::Tag* tag,
+                               const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return;
+    TagLib::ASF::Picture asfPicture;
+    asfPicture.setPicture(variant_data(picture));
+    asfPicture.setMimeType(variant_string(picture, "mimeType"));
+    asfPicture.setDescription(variant_string(picture, "description"));
+    asfPicture.setType(TagLib::ASF::Picture::typeFromString(
+        variant_string(picture, "pictureType")));
+    tag->addAttribute("WM/Picture", TagLib::ASF::Attribute(asfPicture));
+}
+
+inline TagLib::String matroska_file_name(const TagLib::String& mime) {
+    const int slash = mime.rfind('/');
+    TagLib::String ext =
+        slash >= 0 ? mime.substr(slash + 1) : TagLib::String();
+    if (ext == "jpeg") ext = "jpg";
+    if (ext.isEmpty()) ext = "jpg";
+    return "attachment." + ext;
+}
+
+inline void append_matroska_picture(TagLib::Matroska::File* file,
+                                    const TagLib::VariantMap& picture) {
+    TagLib::String mime = variant_string(picture, "mimeType");
+    const TagLib::ByteVector data = variant_data(picture);
+    if (!mime.startsWith("image/")) {
+        mime = data.startsWith("\x89PNG\x0d\x0a\x1a\x0a") ? "image/png"
+                                                          : "image/jpeg";
+    }
+    file->attachments(true)->addAttachedFile(TagLib::Matroska::AttachedFile(
+        data, matroska_file_name(mime), mime, 0,
+        variant_string(picture, "description")));
+}
+
+} // namespace picture_append_detail
+
+/** Append one picture to the physical picture-owning tag, without replacing
+ * any existing typed or raw records on that tag or any other tag. */
+inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
+    using namespace picture_append_detail;
+    if (!file) return false;
+
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        flac->addPicture(flac_picture_from_variant(picture));
+        return true;
+    }
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::File*>(file)) {
+        append_matroska_picture(matroska, picture);
+        return true;
+    }
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file))
+        return append_mp4_tag_picture(mp4->tag(), picture);
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        append_asf_picture(asf->tag(), picture);
+        return true;
+    }
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
+        auto* id3 = mpeg->ID3v2Tag(false);
+        auto* ape = mpeg->APETag(false);
+        if (id3 != nullptr && !id3->frameList("APIC").isEmpty()) {
+            append_id3v2_picture(id3, picture);
+            return true;
+        }
+        if (ape != nullptr && !ape->complexProperties("PICTURE").isEmpty())
+            return append_ape_tag_picture(ape, picture);
+        append_id3v2_picture(mpeg->ID3v2Tag(true), picture);
+        return true;
+    }
+    if (auto* tta = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+        append_id3v2_picture(tta->ID3v2Tag(true), picture);
+        return true;
+    }
+    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file))
+        return append_ape_tag_picture(wv->APETag(true), picture);
+    if (auto* ape = dynamic_cast<TagLib::APE::File*>(file))
+        return append_ape_tag_picture(ape->APETag(true), picture);
+    if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file))
+        return append_ape_tag_picture(mpc->APETag(true), picture);
+    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        auto* id3 = wav->ID3v2Tag();
+        if (id3 == nullptr) return false;
+        append_id3v2_picture(id3, picture);
+        return true;
+    }
+    if (auto* dsd = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        auto* id3 = dsd->ID3v2Tag(true);
+        if (id3 == nullptr) return false;
+        append_id3v2_picture(id3, picture);
+        return true;
+    }
+
+    TagLib::Tag* tag = file->tag();
+    if (tag == nullptr) return false;
+    if (auto* id3 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
+        append_id3v2_picture(id3, picture);
+        return true;
+    }
+    if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(tag)) {
+        xiph->addPicture(flac_picture_from_variant(picture));
+        return true;
+    }
+    if (auto* ape = dynamic_cast<TagLib::APE::Tag*>(tag))
+        return append_ape_tag_picture(ape, picture);
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag))
+        return append_mp4_tag_picture(mp4, picture);
+    if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
+        append_asf_picture(asf, picture);
+        return true;
+    }
+    return false;
+}
+
+} // namespace taglib_wasm
 
 #endif

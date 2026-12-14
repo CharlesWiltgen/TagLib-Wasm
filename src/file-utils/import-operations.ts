@@ -1,6 +1,7 @@
 import type { Picture, PictureType } from "../types.ts";
 import { applyCoverArt, replacePictureByType } from "../simple/index.ts";
-import { readFileData } from "../utils/file.ts";
+import { readFileData, resolveFileIdentity } from "../utils/file.ts";
+import { publishExistingFile } from "../utils/publish.ts";
 import { writeFileData } from "../utils/write.ts";
 import { detectMimeType } from "./mime-detection.ts";
 import { basename } from "../utils/path.ts";
@@ -33,8 +34,9 @@ export async function importCoverArt(
   const imageData = await readFileData(imagePath);
   const mimeType = detectMimeType(imagePath, options.mimeType);
 
+  const identity = resolveFileIdentity(audioPath);
   const modifiedBuffer = await applyCoverArt(audioPath, imageData, mimeType);
-  await writeFileData(audioPath, modifiedBuffer);
+  await publishExistingFile(audioPath, modifiedBuffer, identity);
 }
 
 /**
@@ -81,8 +83,9 @@ export async function importPictureWithType(
       : {}),
   };
 
+  const identity = resolveFileIdentity(audioPath);
   const modifiedBuffer = await replacePictureByType(audioPath, picture);
-  await writeFileData(audioPath, modifiedBuffer);
+  await publishExistingFile(audioPath, modifiedBuffer, identity);
 }
 
 /**

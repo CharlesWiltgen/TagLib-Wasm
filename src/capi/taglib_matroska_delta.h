@@ -117,7 +117,7 @@ inline bool projects_to(const TagLib::Matroska::SimpleTag& tag,
     }
     const TagLib::String projected =
         translate_tag(tag.name(), tag.targetTypeValue());
-    return !projected.isEmpty() && projected == key;
+    return !projected.isEmpty() && projected.upper() == key.upper();
 }
 
 /** A copy of \a tag with only its value replaced (all metadata preserved). */
@@ -168,6 +168,19 @@ inline void apply_matroska_delta(TagLib::Matroska::Tag* tag,
             tag->addSimpleTag(Matroska::SimpleTag(name, values[j], target));
         }
     }
+}
+
+/** Apply one basic-tag scalar write (empty value clears) to \a tag. */
+inline void apply_matroska_scalar(TagLib::Matroska::Tag* tag,
+                                  const char* key,
+                                  const TagLib::String& value) {
+    using namespace TagLib;
+    if (tag == nullptr || key == nullptr || key[0] == '\0') return;
+    PropertyMap delta;
+    StringList values;
+    if (!value.isEmpty()) values.append(value);
+    delta[String(key, String::UTF8)] = values;
+    apply_matroska_delta(tag, delta);
 }
 
 } // namespace taglib_wasm

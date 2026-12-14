@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
   readFile,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -225,4 +227,28 @@ describe("importPictureWithType", () => {
     expectDefined(backCovers[0]);
     expect(backCovers[0].mimeType).toStrictEqual("image/jpeg");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves the destination file mode through transactional publication",
+    async () => {
+      const tempAudio = `${TEMP_DIR}/import-mode.mp3`;
+      const tempImage = `${TEMP_DIR}/test-mode.png`;
+      await copyFile(FIXTURE_PATH.mp3, tempAudio);
+      await chmod(tempAudio, 0o640);
+      await writeFile(
+        tempImage,
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      );
+      const before = await stat(tempAudio);
+
+      await importPictureWithType(tempAudio, tempImage, "FrontCover");
+
+      const info = await stat(tempAudio);
+      expect(info.mode & 0o777).toStrictEqual(0o640);
+      expect(
+        info.ino,
+        "transactional publication replaces the inode atomically",
+      ).not.toStrictEqual(before.ino);
+    },
+  );
 });

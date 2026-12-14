@@ -127,6 +127,56 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       },
     );
 
+    it("no-op save() keeps a path-opened leading-APEv2 MP3 valid after reparse", async () => {
+      const tmpPath = resolve(TEST_FILES_DIR, "../path-save-leading-apev2.mp3");
+      const enc = new TextEncoder();
+      const raw = new Uint8Array(
+        await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+      );
+      const tagSize = (raw[6] << 21) | (raw[7] << 14) | (raw[8] << 7) | raw[9];
+      let audio = raw.subarray(10 + tagSize);
+      if (
+        latin1.decode(
+          audio.subarray(audio.length - 128, audio.length - 125),
+        ) === "TAG"
+      ) {
+        audio = audio.subarray(0, audio.length - 128);
+      }
+      const body = new Uint8Array(4096);
+      const item = new Uint8Array(8 + 5 + 1 + body.length);
+      item.set(enc.encode("Title"), 8);
+      item.set(body, 14);
+      const header = new Uint8Array(32);
+      header.set(enc.encode("APETAGEX"), 0);
+      const view = new DataView(header.buffer);
+      view.setUint32(12, item.length + 32, true);
+      view.setUint32(20, 0x80000000, true);
+      const front = new Uint8Array(header.length + item.length + header.length);
+      front.set(header, 0);
+      front.set(item, header.length);
+      front.set(header, header.length + item.length);
+      await writeFile(tmpPath, new Uint8Array([...front, ...audio]));
+      try {
+        const taglib = await TagLib.initialize();
+        {
+          using file = await taglib.open(tmpPath);
+          expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        }
+        const saved = new Uint8Array(await readFile(tmpPath));
+        expect(
+          latin1.decode(saved.subarray(0, 8)),
+          "leading APEv2 block retained",
+        ).toStrictEqual("APETAGEX");
+        {
+          using file = await taglib.open(tmpPath);
+          expect(file.isValid(), "reopened MP3 valid").toStrictEqual(true);
+          expect(file.getFormat()).toStrictEqual("MP3");
+        }
+      } finally {
+        await rm(tmpPath, { force: true });
+      }
+    });
+
     it("save() writes in-place for path-opened files", async () => {
       const tmpPath = resolve(TEST_FILES_DIR, "../path-save-test.mp3");
       try {
