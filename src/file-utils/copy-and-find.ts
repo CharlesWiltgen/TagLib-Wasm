@@ -92,7 +92,9 @@ async function findCoverFile(
     for (const ext of extensions) {
       const filename = `${name}.${ext}`;
       if (await fileExists(joinHostPath(boundDir, filename))) {
-        return joinHostPath(displayDir, filename);
+        // The returned path keeps the caller's "/"-style spelling (display
+        // path), independent of the platform separator used for I/O.
+        return displayDir === "" ? filename : `${displayDir}/${filename}`;
       }
     }
   }

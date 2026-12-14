@@ -624,7 +624,7 @@ describe("a path outside every preopen", () => {
         await import("../src/runtime/wasi-adapter/adapter.ts");
       using wasi = await loadWasiHost({
         wasmPath: resolve("build/taglib-wasi.wasm"),
-        preopens: { "/mapped": TEMP_DIR },
+        preopens: { [mapped]: TEMP_DIR },
       });
       const adapter = new WasiToTagLibAdapter(wasi);
       (adapter as { isWasi?: boolean }).isWasi = true;
@@ -636,7 +636,7 @@ describe("a path outside every preopen", () => {
         "outside the WASI preopens",
       );
       await expectRejects(
-        () => instance.open("/mapped/junk.mp3"),
+        () => instance.open(join(TEMP_DIR, "junk.mp3")),
         InvalidFormatError,
         "corrupted or in an unsupported format",
       );

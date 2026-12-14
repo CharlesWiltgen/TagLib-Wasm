@@ -5,7 +5,6 @@
 import type { TagLib } from "../taglib.ts";
 import { getTagLib } from "../simple/config.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
-import { joinHostPath } from "../utils/path.ts";
 import { walkDirectory } from "./directory-walker.ts";
 import { processBatch, processFileWithTagLib } from "./file-processors.ts";
 import type {
@@ -113,7 +112,7 @@ export async function scanFolder(
     const displayPath =
       displayRoot === ""
         ? file.relativePath
-        : joinHostPath(displayRoot, file.relativePath);
+        : `${displayRoot.replace(/[\\/]+$/, "")}/${file.relativePath}`;
     files.push({ path: file.path, displayPath });
     fileCount++;
     if (fileCount >= maxFiles) break;
