@@ -850,84 +850,52 @@ the WASI backend speaks MessagePack through `lib/mpack`, and the
 TS side has an encoder/decoder pair in `src/msgpack/` built on the
 `@msgpack/msgpack` runtime dependency — its one runtime dependency.)
 
-### The dual-backend state model (read before adding a feature)
+### The backend state model (read before adding a feature)
 
-The two backends do not merely differ in packaging — they use **different state
-models**, and that difference is the single largest source of subtle bugs in
-this project. Every parity bug found so far is an instance of it.
+Both backends keep **one live parsed TagLib object** as the state — there is no
+JS metadata snapshot and no diff. Reads call TagLib accessors on the live
+object; writes call TagLib setters on the same object; a save asks TagLib to
+save it.
 
-**Emscripten is imperative.** JavaScript holds a live handle to a C++ object.
-A write crosses into C++ immediately, and a subsequent read reflects it:
-
-```ts
-// src/taglib/embind-adapter.ts — setTagData
-setTagData(data) {
-  const tw = raw.getTag();      // live C++ TagWrapper
-  if (data.title !== undefined) tw.setTitle(data.title);  // applied now
-}
-```
-
-**WASI is declarative.** C++ hands JavaScript a MessagePack _snapshot_. Writes
-mutate a JS-side cache; nothing reaches C++ until `save()` sends the written
-state — the fields the caller changed and the structured channels that changed.
-MP4 also gets an exact-atom edit log, applied last:
-
-```ts
-// src/runtime/wasi-adapter/file-handle.ts — setTagData
-setTagData(data) {
-  this.state.tagData = props.setBasicTagData(this.state.tagData, data);
-  // nothing crossed to C++ here; MP4 writes go through mp4.applyBasicWrite
-}
-// ...and only at save() (handle-state.ts):
-writeTagsToWasm(this.wasi, this.state.fileData, writtenState);
-```
-
-**The consequence.** "Write, then ask" can legitimately give different answers
-per backend. Emscripten reports the live object; WASI reports whatever the
-cache or the file says. Neither is wrong — they are different models — but code
-written against one silently misbehaves on the other.
-
-#### Where the abstraction leaks
-
-- **Immediate vs. deferred reads.** The recurring trap:
-  `hasID3v1Tag()` checked a C++ location on Emscripten and a cache field on
-  WASI — same name, different semantics. TagLib 2.3.1 introduced a fresh
-  instance upstream: FLAC's `hasBEXTData()`/`hasiXMLData()` changed from
-  reporting in-memory payload to on-disk block presence, so a read between
-  `setBext()` and `save()` now answers differently.
-- **Asymmetric write paths.** WASI's `apply_propmap`
-  (`src/capi/taglib_write.cpp`) calls `setProperties()` _and then_
-  writes `TITLE`/`ARTIST`/`ALBUM` again through `file->tag()`. The Embind path
-  writes only through the tag. On files carrying two tag types, a double-write
-  through a `TagUnion` can reach tags the other backend never touches.
-- **Write-time directives riding the tag snapshot.** WASI has no side channel,
-  so control flags travel as `_`-prefixed pseudo-tags. `_mp4ChapterStyle` is
-  assembled in `src/runtime/wasi-adapter/structured-fields.ts` and consumed by
-  `taglib_chapters.cpp` (`scan_chapters_map_entry`); `_stripId3` is assembled
-  in the same TS module and consumed by `taglib_id3_strip.cpp`
-  (`scan_id3_strip_entry`). They are filtered from real tag data by allowlists
-  (`src/msgpack/encoder.ts`, `src/runtime/wasi-adapter/tag-keys.ts`).
-  Emscripten needs no equivalent.
-- **Optimistic cache updates.** Because WASI cannot ask C++ mid-session, some
-  writes update the cache to predict what C++ will do. When the prediction is
-  wrong, the backends diverge until save/reopen.
-- **Staging to imitate the other model.** It runs both directions — the
-  Embind adapter keeps a `stagedId3v2Frames` mirror so the imperative side can
-  present deferred-style semantics.
+- **Emscripten**: the handle is an Embind object owning the parsed file over an
+  in-memory `VectorStream`.
+- **WASI**: the handle is an integer id into `src/capi/taglib_live.cpp` —
+  `tl_live_open_buffer` parses an in-memory `VectorStream`; `tl_live_open_path`
+  parses a `FileStream` bound to the path (path mode does not load the whole
+  file). A path-backed full save detaches the bytes through the open stream into
+  a `VectorStream` and saves the same object into them.
+- **Property writes are deltas**: `src/capi/taglib_live_property_delta.h` (shared
+  by both backends) names the fields changed, picks the physical owner(s) from
+  TagLib's own contract, and mutates only those records. Never feed a merged
+  read projection back through replace-style `setProperties` — that destroys
+  unrelated frames/tags across the tag union.
+- **Partial loading** keeps only the header and footer windows in memory. The
+  handle is a live spliced image for reads; every mutation is recorded as the
+  caller's own call (`src/taglib/partial-edits.ts`). A save re-reads the complete
+  source, opens a fresh full handle, replays the recorded calls through
+  TagLib's setters, saves, and publishes atomically. Full handles never replay:
+  they save the live object directly.
+- **Publication** goes through one helper (`src/utils/publish.ts`): source
+  identity (dev/ino/size/mtime) is verified, symlink destinations resolve to
+  their target, hard links are written through the inode, and the bytes land via
+  a mode-preserving temp sibling + rename.
 
 #### Rules when adding or changing an `AudioFile` method
 
-1. Implement it on **both** backends, or make it fail loudly on the one that
-   lacks it. Silent no-ops are how backend-specific bugs hide.
+1. Implement it on **both** backends (share C++ helpers where possible), or make
+   it fail loudly on the one that lacks it. Silent no-ops are how backend-specific
+   bugs hide.
 2. Add a parity test that runs the **same scenario** on both backends —
    `forEachBackend()` / `BackendAdapter` (`tests/backend-adapter.ts`), or
    a loop over `TagLib.initialize({ forceWasmType })`. Without `forceWasmType`
    the detector selects the WASI backend, so such a test is _not_ parity coverage.
 3. Prefer one seed-then-assert scenario looped over both backends, so the test
    can actually fail on divergence.
-4. Decide explicitly whether a read reflects **staged** or **saved** state, and
-   make both backends agree. Most parity bugs are an unexamined answer here.
-5. Update `tests/PARITY-COVERAGE.md`, the per-method × backend matrix.
+4. A write must name only the fields it changes and touch only their physical
+   records; never rebuild a tag from its lossy property projection.
+5. Tests must prove they exercised the intended loading mode (for partial
+   loading, assert the handle really is partial), not just pass on a full load.
+6. Update `tests/PARITY-COVERAGE.md`, the per-method × backend matrix.
 
 #### Regression tests must be observed failing
 
