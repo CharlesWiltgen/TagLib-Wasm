@@ -246,14 +246,16 @@ handle to a fresh full handle, and writes the result. Saving **in place** (no
 file is not in memory.
 
 ```typescript
-// In place: the complete source is re-read, then replaced through a
-// verified temporary sibling
+// File input: the complete source is re-read, then written to the destination
 using file = await taglib.open(fileInput);
 file.tag().setTitle("New Title");
-await file.saveToFile();
-
-// A copy works too: the source is re-read, then written to the destination
 await file.saveToFile("/music/large-edited.mp3");
+
+// Path input (Emscripten backend): in place replaces the source through a
+// verified temporary sibling
+using pathFile = await taglib.open("/music/large.mp3");
+pathFile.tag().setTitle("New Title");
+await pathFile.saveToFile();
 ```
 
 A full (non-partial) save-as always saves the same live object. On a WASI path

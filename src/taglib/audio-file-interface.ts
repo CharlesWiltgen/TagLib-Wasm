@@ -146,7 +146,7 @@ export interface AudioFile {
    * Other formats throw {@link UnsupportedFormatError}.
    *
    * @throws {MetadataError} If the handle holds no file bytes and has no
-   * readable source (a partial handle that has already been saved).
+   * readable source (a partial handle whose source cannot be re-read).
    */
   mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
 

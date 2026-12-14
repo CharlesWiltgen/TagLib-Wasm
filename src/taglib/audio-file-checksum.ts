@@ -70,10 +70,9 @@ const STREAMINFO_WINDOW = 65536;
  * 3. the caller's own bytes are used only when the handle could not have spliced
  *    them, i.e. no path, no blob, and not partial (Uint8Array/ArrayBuffer inputs
  *    have no partial mode by construction);
- * 4. otherwise throw. That last case is real: saving a *partial* File handle drops
- *    both its original source and its partial flag (`AudioFileImpl.savePartialSource`)
- *    while the in-memory bytes stay a spliced image — returning them would hash a
- *    truncated file and label it source: "audio-payload".
+ * 4. otherwise throw. A partial handle with no re-readable source (its source and
+ *    blob are gone) has only a spliced image in memory — returning it would hash
+ *    a truncated file and label it source: "audio-payload".
  *
  * The read is whole-file on purpose: ranges cannot be derived from a spliced
  * image (the MPEG and MP4 walks need every frame and atom), and the digest needs
