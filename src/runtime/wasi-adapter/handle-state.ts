@@ -21,6 +21,7 @@ import {
   type StructuredChannel,
 } from "./tag-keys.ts";
 import {
+  detachLiveBacking,
   openLiveBuffer,
   openLivePath,
   readLiveBuffer,
@@ -56,6 +57,8 @@ export interface HandleState {
   stripId3: { v1: boolean; v2: boolean } | undefined;
   /** A partial handle holds only the concatenated head+tail image. */
   partial: boolean;
+  /** The path backing was copied into private memory (save flow). */
+  detached: boolean;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -70,6 +73,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
     atomEdits: new Map(),
     stripId3: undefined,
     partial: false,
+    detached: false,
   };
 }
 
@@ -166,6 +170,7 @@ export function loadBuffer(
   resetWriteState(state);
   state.filePath = null;
   state.partial = partial;
+  state.detached = false;
   state.sourceBytes = buffer.length;
   state.live = openLiveBuffer(state.wasi, buffer);
   state.stale = true;
@@ -178,10 +183,20 @@ export function loadPath(state: HandleState, path: string): void {
   resetWriteState(state);
   state.filePath = path;
   state.partial = false;
+  state.detached = false;
   delete state.sourceBytes;
   state.live = openLivePath(state.wasi, path);
   state.stale = true;
   refresh(state);
+}
+
+/** Detach a path-backed handle into private bytes, closing the source stream. */
+export function detachBacking(state: HandleState): void {
+  if (state.live === 0) {
+    throw new WasiExecutionError("No live file to detach");
+  }
+  detachLiveBacking(state.wasi, state.live);
+  state.detached = true;
 }
 
 export function isValid(state: HandleState): boolean {
@@ -245,7 +260,11 @@ export function getBuffer(state: HandleState): Uint8Array {
   // Path mode keeps the bytes on disk, matching the previous contract: a
   // pre-save checksum must not copy the whole file out of the guest. A window
   // holds two regions with an opaque middle, never a complete file.
-  if (state.live === 0 || state.partial || state.filePath !== null) {
+  if (
+    state.live === 0 ||
+    state.partial ||
+    (state.filePath !== null && !state.detached)
+  ) {
     return new Uint8Array(0);
   }
   return readLiveBuffer(state.wasi, state.live);
@@ -258,5 +277,6 @@ export function destroy(state: HandleState): void {
   state.rawProperties = null;
   state.filePath = null;
   state.partial = false;
+  state.detached = false;
   state.stale = true;
 }

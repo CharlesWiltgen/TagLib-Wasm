@@ -23,6 +23,7 @@ declare global {
       seek(offset: number, whence: SeekMode): Promise<number>;
       seekSync(offset: number, whence: SeekMode): number;
       truncateSync(len?: number): void;
+      sync?(): Promise<void>;
       close(): Promise<void>;
       stat(): Promise<{ size: number }>;
     };
@@ -30,8 +31,10 @@ declare global {
       read?: boolean;
       write?: boolean;
       create?: boolean;
+      createNew?: boolean;
       truncate?: boolean;
       append?: boolean;
+      mode?: number;
     };
   }
 
@@ -61,12 +64,16 @@ declare global {
     makeTempDir(options?: { dir?: string; prefix?: string }): Promise<string>;
     stat(path: string | URL): Promise<{
       size: number;
+      nlink?: number;
+      mode?: number;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;
     }>;
     statSync(path: string | URL): {
       size: number;
+      nlink?: number;
+      mode?: number;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;

@@ -15,6 +15,7 @@ import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import {
   destroy,
+  detachBacking,
   ensureFresh,
   getBuffer,
   type HandleState,
@@ -136,6 +137,12 @@ export class WasiFileHandle implements FileHandle {
   loadFromPath(path: string): boolean {
     this.checkNotDestroyed();
     loadPath(this.state, path);
+    return true;
+  }
+
+  detachBacking(): boolean {
+    this.checkNotDestroyed();
+    detachBacking(this.state);
     return true;
   }
 

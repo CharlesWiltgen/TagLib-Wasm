@@ -112,6 +112,11 @@ export interface FileHandle {
   loadFromBuffer(data: Uint8Array): boolean;
   loadFromPath?(path: string): boolean;
   /**
+   * WASI path-backed handles only: copy the open path stream's bytes into a
+   * private in-memory vector so the stream closes before publication. Idempotent.
+   */
+  detachBacking?(): boolean;
+  /**
    * Load a partial handle: the concatenated head+tail image a partial load
    * read. The handle is used for reads only; a partial save re-reads the
    * complete source, replays the recorded edits on a fresh full handle, and

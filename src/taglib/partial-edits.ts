@@ -38,6 +38,13 @@ const MUTATORS: ReadonlySet<string> = new Set([
   "stripId3Tags",
 ]);
 
+const rawHandles = new WeakMap<object, WasmFileHandle>();
+
+/** The unrecorded handle behind an edit-recording proxy (or the handle). */
+export function unwrapRecordedHandle(handle: WasmFileHandle): WasmFileHandle {
+  return rawHandles.get(handle) ?? handle;
+}
+
 function cloneValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(cloneValue);
   if (value instanceof Uint8Array) return new Uint8Array(value);
@@ -60,7 +67,7 @@ export function recordEdits(
   handle: WasmFileHandle,
   edits: RecordedEdit[],
 ): WasmFileHandle {
-  return new Proxy(handle, {
+  const proxy = new Proxy(handle, {
     get(target, prop) {
       // Read through the target, not the proxy: private fields and methods
       // that use `this` on the raw handle must see the real object.
@@ -79,6 +86,8 @@ export function recordEdits(
       };
     },
   });
+  rawHandles.set(proxy, handle);
+  return proxy;
 }
 
 /** Replay recorded edits on a fresh full handle. Throws on rejection. */

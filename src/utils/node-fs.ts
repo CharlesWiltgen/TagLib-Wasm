@@ -7,6 +7,7 @@
 export type NodeFsLike = {
   statSync: (path: string) => unknown;
   readFileSync: (path: string) => Uint8Array;
+  realpathSync?: (path: string) => string;
   /** Present on every real node:fs; optional so shape checks stay minimal. */
   writeFileSync?: (path: string, data: Uint8Array) => void;
   renameSync?: (oldPath: string, newPath: string) => void;

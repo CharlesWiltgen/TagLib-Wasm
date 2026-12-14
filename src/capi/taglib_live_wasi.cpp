@@ -128,6 +128,15 @@ int tl_live_open_path(const char* path) {
     }
 }
 
+int tl_live_detach(int handle) {
+    auto* file = liveHandle(handle);
+    if (file == nullptr)
+        return fail(TL_ERROR_INVALID_INPUT, "live detach: bad handle");
+    return file->detachBacking()
+               ? 0
+               : fail(TL_ERROR_IO_READ, "live detach: cannot read the source");
+}
+
 void tl_live_invalidate(int handle) {
     auto* file = liveHandle(handle);
     if (file != nullptr) file->invalidate();

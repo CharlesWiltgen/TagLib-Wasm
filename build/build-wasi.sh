@@ -320,6 +320,7 @@ done
     -Wl,--export=tl_write_tags \
     -Wl,--export=tl_live_open_buffer \
     -Wl,--export=tl_live_open_path \
+    -Wl,--export=tl_live_detach \
     -Wl,--export=tl_live_is_valid \
     -Wl,--export=tl_live_invalidate \
     -Wl,--export=tl_live_is_mp4 \

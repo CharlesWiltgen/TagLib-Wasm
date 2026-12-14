@@ -37,6 +37,7 @@ class FileStream;
 }
 
 namespace taglib_wasm {
+class SwitchableStream;
 class VectorStream;
 }
 
@@ -121,6 +122,12 @@ public:
                                   size_t* outSize) const;
 
     bool save(const SaveOptions& options);
+    /**
+     * Copy the open path stream's bytes into a private in-memory vector and
+     * switch the handle to it, preserving the cursor. Idempotent; false for a
+     * handle that is not path-backed.
+     */
+    bool detachBacking();
 
     /** The current file bytes (reads the path for a path-backed handle). */
     std::vector<char> buffer() const;
@@ -138,6 +145,7 @@ private:
     LiveFile() = default;
     bool adopt(TagLib::File* file);
     bool reparseBuffer();
+    bool reparseDetached();
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
@@ -167,7 +175,8 @@ private:
      * buffer-opened handle) and path (`pathStream_` for a path-opened one).
      */
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
-    std::unique_ptr<TagLib::FileStream> pathStream_;
+    std::unique_ptr<taglib_wasm::SwitchableStream> pathStream_;
+    bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
 };
 

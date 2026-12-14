@@ -42,29 +42,55 @@ export async function getFileSize(path: string): Promise<number> {
   }
 }
 
-/** A file's device/inode identity and hard-link count, where reported. */
+/** A file's identity, version (size + mtime), and hard-link count. */
 export type FileIdentity = {
   readonly dev: number;
   readonly ino: number;
   readonly nlink: number;
+  readonly size: number;
+  readonly mtimeMs: number;
 };
 
 type StatIdentity = {
   dev?: number | null;
   ino?: number | null;
   nlink?: number | null;
+  size?: number | null;
+  mtimeMs?: number | null;
+  mtime?: Date | number | null;
 };
 
+type DenoStat = {
+  statSync(path: string): unknown;
+};
+
+function mtimeMsOf(stat: StatIdentity): number {
+  if (typeof stat.mtimeMs === "number") return stat.mtimeMs;
+  if (stat.mtime instanceof Date) return stat.mtime.getTime();
+  if (typeof stat.mtime === "number") return stat.mtime;
+  return 0;
+}
+
 function statIdentity(path: string): FileIdentity | undefined {
-  const stat = isDeno()
-    ? (Deno.statSync(path) as unknown as StatIdentity)
-    : (getNodeFsSync()?.statSync(path) as StatIdentity | undefined);
+  let stat: StatIdentity | undefined;
+  if (isDeno()) {
+    const deno = (globalThis as { Deno?: unknown }).Deno as DenoStat;
+    stat = deno?.statSync(path) as StatIdentity;
+  } else {
+    stat = getNodeFsSync()?.statSync(path) as StatIdentity | undefined;
+  }
   if (stat === undefined) return undefined;
   const ino = stat.ino;
   // ino 0 means the platform does not report identity (some Windows
   // filesystems); there is nothing to compare then.
   if (typeof ino !== "number" || ino === 0) return undefined;
-  return { dev: stat.dev ?? 0, ino, nlink: stat.nlink ?? 1 };
+  return {
+    dev: stat.dev ?? 0,
+    ino,
+    nlink: typeof stat.nlink === "number" ? stat.nlink : 1,
+    size: typeof stat.size === "number" ? stat.size : 0,
+    mtimeMs: mtimeMsOf(stat),
+  };
 }
 
 /** A path's identity, or undefined when the platform cannot report one. */
@@ -76,7 +102,7 @@ export function resolveFileIdentity(path: string): FileIdentity | undefined {
   }
 }
 
-/** Whether two identities name the same file. */
+/** Whether two identities name the same file (inode). */
 export function sameFileIdentity(
   a: FileIdentity | undefined,
   b: FileIdentity | undefined,
@@ -86,12 +112,52 @@ export function sameFileIdentity(
 }
 
 /**
+ * Whether two snapshots describe the same unchanged file: inode, size and
+ * mtime must all agree. `nlink` is deliberately excluded — creating a hard
+ * link changes the publication policy, not the file's contents.
+ */
+export function sameFileVersion(
+  a: FileIdentity | undefined,
+  b: FileIdentity | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return false;
+  return sameFileIdentity(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+/** A path's canonical location (symlinks resolved), or undefined. */
+export function resolveRealPath(path: string): string | undefined {
+  try {
+    if (isDeno()) {
+      const deno = (globalThis as { Deno?: unknown }).Deno as {
+        realPathSync?: (p: string) => string;
+      };
+      return deno?.realPathSync?.(path);
+    }
+    const fs = getNodeFsSync();
+    return typeof fs?.realpathSync === "function"
+      ? fs.realpathSync(path)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function samePath(a: string, b: string): boolean {
+  if (a === b) return true;
+  const ra = resolveRealPath(a);
+  const rb = resolveRealPath(b);
+  return ra !== undefined && rb !== undefined && ra === rb;
+}
+
+/**
  * How a save destination relates to the file the handle was opened from.
  *
  * A string compare is not identity: `"./x"`, a symlink alias and a hard link
  * all reach the same bytes, and a path that used to name the source can be
  * replaced underneath it. The relation is resolved from the identity captured
- * at open, so "same" means the same inode, not the same spelling.
+ * at open, so "same" means the same inode, not the same spelling. A target
+ * that still names the source but no longer has its open-time version is
+ * "changed" — never treated as a save-as destination.
  *
  * A missing target is "different" (a save-as may create it). A stat failure
  * that is not "missing" is "indeterminate": guessing there could overwrite the
@@ -99,7 +165,11 @@ export function sameFileIdentity(
  */
 export type TargetRelation =
   | { readonly relation: "same"; readonly identity?: FileIdentity }
-  | { readonly relation: "different" }
+  | { readonly relation: "changed"; readonly identity?: FileIdentity }
+  | {
+      readonly relation: "different";
+      readonly identity?: FileIdentity;
+    }
   | { readonly relation: "indeterminate"; readonly reason: string };
 
 function isNotFound(error: unknown): boolean {
@@ -128,19 +198,37 @@ export function resolveTargetRelation(
     }
     return { relation: "different" };
   }
-  if (sourceIdentity !== undefined && identity !== undefined) {
-    return sameFileIdentity(sourceIdentity, identity)
+  const sourceIsTarget =
+    sourcePath !== undefined &&
+    (sourcePath === targetPath || samePath(sourcePath, targetPath));
+  if (
+    sourceIdentity !== undefined &&
+    identity !== undefined &&
+    (sourceIsTarget || sameFileIdentity(sourceIdentity, identity))
+  ) {
+    return sameFileVersion(sourceIdentity, identity)
       ? { relation: "same", identity }
-      : { relation: "different" };
+      : { relation: "changed", identity };
   }
   // Without a reportable identity the spelling is all there is; two different
   // spellings can never be PROVEN to name the same file.
-  if (sourcePath !== undefined && sourcePath === targetPath) {
+  if (sourceIsTarget) {
     return identity !== undefined
       ? { relation: "same", identity }
       : { relation: "same" };
   }
-  return { relation: "different" };
+  return identity !== undefined
+    ? { relation: "different", identity }
+    : { relation: "different" };
+}
+
+/** The one "source changed underneath the handle" error for full saves. */
+export function changedSinceOpenedError(path: string): FileOperationError {
+  return new FileOperationError(
+    "write",
+    `${path} changed since it was opened. Nothing was written`,
+    path,
+  );
 }
 
 /** Read partial file data (header and footer sections). */

@@ -64,7 +64,24 @@ export function createBunIO(): PlatformIO {
       await B.write(path, data);
     },
     stat: async (path) => {
-      return { size: B.file(path).size };
+      const fs = await import("node:fs/promises");
+      const s = await fs.stat(path);
+      return { size: s.size, nlink: s.nlink, mode: s.mode };
+    },
+    realpath: async (path) => {
+      const fs = await import("node:fs/promises");
+      return fs.realpath(path);
+    },
+    writeTempFile: async (path, data, mode) => {
+      const fs = await import("node:fs/promises");
+      const handle = await fs.open(path, "wx", mode);
+      try {
+        await handle.writeFile(data);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fs.chmod(path, mode);
     },
     async *readDir(path) {
       // Dynamic on purpose: node:fs must not enter the browser bundle graph.

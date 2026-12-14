@@ -79,7 +79,22 @@ export function createNodeIO(): PlatformIO {
     stat: async (path) => {
       const fs = await getFs();
       const s = await fs.stat(path);
-      return { size: s.size };
+      return { size: s.size, nlink: s.nlink, mode: s.mode };
+    },
+    realpath: async (path) => {
+      const fs = await getFs();
+      return fs.realpath(path);
+    },
+    writeTempFile: async (path, data, mode) => {
+      const fs = await getFs();
+      const handle = await fs.open(path, "wx", mode);
+      try {
+        await handle.writeFile(data);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fs.chmod(path, mode);
     },
     async *readDir(path) {
       const fs = await getFs();

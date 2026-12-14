@@ -9,6 +9,7 @@
 
 #include "taglib_live.h"
 
+#include "core/switchable_stream.h"
 #include "core/vector_stream.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_id3_duplicate.h"
@@ -134,6 +135,7 @@ void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
     pathStream_.reset();
+    detached_ = false;
     rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     id3v2Comment_.clear();
@@ -170,9 +172,10 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     if (path == nullptr || path[0] == '\0') return nullptr;
     std::unique_ptr<LiveFile> live(new LiveFile());
     // The stream is caller-owned and the FileRef reads its NAME for extension
-    // detection (fileref.cpp:593-614).
-    live->pathStream_ = std::make_unique<TagLib::FileStream>(
-        TagLib::FileName(path));
+    // detection (fileref.cpp:593-614). SwitchableStream keeps the parsed object
+    // stable while a save detaches the delegate into private bytes.
+    live->pathStream_ = std::make_unique<taglib_wasm::SwitchableStream>(
+        std::make_unique<TagLib::FileStream>(TagLib::FileName(path)));
     live->ref_ = std::make_unique<TagLib::FileRef>(live->pathStream_.get());
     if (live->ref_->isNull() || live->ref_->file() == nullptr ||
         !live->ref_->file()->isValid())
@@ -183,12 +186,47 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     return live;
 }
 
+bool LiveFile::detachBacking() {
+    if (pathStream_ == nullptr) return false;
+    if (detached_) return true;
+    // Copy through the OPEN stream, not the path: the stream is bound to the
+    // inode the parsed object describes, while the path may name a replacement.
+    const TagLib::offset_t position = pathStream_->tell();
+    const TagLib::offset_t length = pathStream_->length();
+    if (length <= 0) return false;
+    std::vector<char> bytes(static_cast<size_t>(length));
+    pathStream_->seek(0, TagLib::IOStream::Beginning);
+    size_t got = 0;
+    while (got < bytes.size()) {
+        const TagLib::ByteVector chunk =
+            pathStream_->readBlock(bytes.size() - got);
+        if (chunk.isEmpty()) break;
+        std::memcpy(bytes.data() + got, chunk.data(), chunk.size());
+        got += chunk.size();
+    }
+    pathStream_->seek(position, TagLib::IOStream::Beginning);
+    if (got != bytes.size()) return false;
+    pathStream_->switchToMemory(std::move(bytes));
+    detached_ = true;
+    return true;
+}
+
 std::span<const char> LiveFile::residentBytes() const {
+    if (detached_ && pathStream_ != nullptr) {
+        const auto* memory = pathStream_->memory();
+        if (memory == nullptr) return {};
+        return std::span<const char>(memory->bufData(), memory->bufSize());
+    }
     if (stream_ == nullptr) return {};
     return std::span<const char>(stream_->bufData(), stream_->bufSize());
 }
 
 std::span<char> LiveFile::mutableResidentBytes() {
+    if (detached_ && pathStream_ != nullptr) {
+        auto* memory = pathStream_->memory();
+        if (memory == nullptr) return {};
+        return std::span<char>(memory->mutableBufData(), memory->bufSize());
+    }
     if (stream_ == nullptr) return {};
     return std::span<char>(stream_->mutableBufData(), stream_->bufSize());
 }
@@ -204,6 +242,20 @@ bool LiveFile::reparseBuffer() {
     mp4_ = mp4;
     ref_ = std::move(ref);
     stream_ = std::move(fresh);
+    return true;
+}
+
+bool LiveFile::reparseDetached() {
+    auto* memory = pathStream_ != nullptr ? pathStream_->memory() : nullptr;
+    if (memory == nullptr) return false;
+    const std::span<const char> bytes(memory->bufData(), memory->bufSize());
+    auto fresh = std::make_unique<taglib_wasm::VectorStream>(bytes);
+    bool mp4 = false;
+    std::unique_ptr<TagLib::FileRef> ref;
+    if (!adoptStream(fresh.get(), bytes, &mp4, &ref)) return false;
+    mp4_ = mp4;
+    ref_ = std::move(ref);
+    pathStream_->replaceMemory(std::move(fresh));
     return true;
 }
 
@@ -545,7 +597,7 @@ bool LiveFile::save(const SaveOptions& options) {
     // second save on the same object writes at the old location. Reparsing
     // after every save also gives the handle the state a reopen would: TagLib
     // may normalize a written value.
-    const bool reparsed = reparseBuffer();
+    const bool reparsed = detached_ ? reparseDetached() : reparseBuffer();
     if (!reparsed) {
         // A save whose replacement handle cannot be built is not a success.
         invalidate();
@@ -558,6 +610,12 @@ bool LiveFile::save(const SaveOptions& options) {
 }
 
 std::vector<char> LiveFile::buffer() const {
+    if (detached_ && pathStream_ != nullptr) {
+        const auto* memory = pathStream_->memory();
+        if (memory == nullptr) return {};
+        return std::vector<char>(memory->bufData(),
+                                 memory->bufData() + memory->bufSize());
+    }
     if (stream_ == nullptr) return {};
     return std::vector<char>(stream_->bufData(),
                              stream_->bufData() + stream_->bufSize());

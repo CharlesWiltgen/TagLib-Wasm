@@ -102,13 +102,7 @@ export async function openWasiPath(
   if (!module.isWasi || !module.loadAudioPath) return undefined;
   const fileHandle = await module.loadAudioPath(toWasiPath(input), input);
   const backing = createWasiPathBacking(input);
-  return new AudioFileImpl(
-    module,
-    recordEdits(fileHandle, backing.edits),
-    input,
-    input,
-    backing,
-  );
+  return new AudioFileImpl(module, fileHandle, input, input, backing);
 }
 
 /**
@@ -183,13 +177,7 @@ export async function openFromBuffer(
       );
     }
     const backing = createFullBacking(sourcePath);
-    return new AudioFileImpl(
-      module,
-      recordEdits(fileHandle, backing.edits),
-      sourcePath,
-      input,
-      backing,
-    );
+    return new AudioFileImpl(module, fileHandle, sourcePath, input, backing);
   } catch (error) {
     if (typeof fileHandle.destroy === "function") {
       fileHandle.destroy();

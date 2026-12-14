@@ -11,7 +11,10 @@ import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import { ID3V1_SAVE_MODES } from "../../types/save-options.ts";
-import { UnsupportedFormatError } from "../../errors/classes.ts";
+import {
+  FileOperationError,
+  UnsupportedFormatError,
+} from "../../errors/classes.ts";
 import { WasmArena } from "../wasi-memory.ts";
 import type { WasiModule } from "./types.ts";
 import { throwForErrorCode } from "./wasm-io.ts";
@@ -49,6 +52,16 @@ export function openLiveBuffer(wasi: WasiModule, buffer: Uint8Array): number {
     );
   }
   return handle;
+}
+
+/** Copy a path-backed handle's bytes into private memory (closes the stream). */
+export function detachLiveBacking(wasi: WasiModule, handle: number): void {
+  if (wasi.tl_live_detach(handle) !== 0) {
+    throw new FileOperationError(
+      "write",
+      "Failed to detach the path-backed live file (live handle)",
+    );
+  }
 }
 
 export function openLivePath(wasi: WasiModule, path: string): number {

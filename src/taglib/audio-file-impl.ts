@@ -17,15 +17,18 @@ import {
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import {
+  asSaveError,
   type Backing,
   createFullBacking,
   createPersistence,
+  createSettledFullBacking,
   type Persistence,
+  renderLiveSave,
+  validateFullSaveTarget,
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
-import { renderReplay } from "./partial-save.ts";
-import { resolveFileIdentity } from "../utils/file.ts";
-import { publishSync } from "../utils/sync-fs.ts";
+import { unwrapRecordedHandle } from "./partial-edits.ts";
+import { publishFileSync } from "../utils/publish.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -66,7 +69,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  /** A fresh library-owned handle over bytes — the replay's TagLib object. */
+  /** A fresh library-owned handle over bytes — the partial replay's object. */
   private replayHandle(bytes: Uint8Array, partial: boolean): WasmFileHandle {
     if (this.module.createFileHandle === undefined) {
       throw new FileOperationError(
@@ -84,6 +87,53 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
+  /** Save a path-backed handle by detaching it into private bytes first. */
+  private savePathBacked(
+    handle: WasmFileHandle,
+    options: SaveOptions | undefined,
+    origin: string,
+  ): void {
+    try {
+      if (handle.detachBacking?.() !== true) {
+        throw new Error("The path-backed handle could not be detached");
+      }
+    } catch (error) {
+      throw asSaveError(error, origin);
+    }
+    const rendered = renderLiveSave(handle, options, origin);
+    publishFileSync(origin, rendered);
+    if (handle.loadFromBuffer(rendered) !== true) {
+      throw new FileOperationError(
+        "save",
+        "The file was saved, but the live handle could not be reloaded from the rendered bytes",
+        origin,
+      );
+    }
+  }
+
+  /** In-memory full save (no path destination): false on failure. */
+  private saveBufferInMemory(
+    handle: WasmFileHandle,
+    options: SaveOptions | undefined,
+  ): boolean {
+    let saved: boolean;
+    try {
+      saved = handle.save(options);
+    } catch {
+      handle.invalidate?.();
+      return false;
+    }
+    if (!saved) {
+      handle.invalidate?.();
+      return false;
+    }
+    if (handle.getBuffer().length === 0) {
+      handle.invalidate?.();
+      return false;
+    }
+    return true;
+  }
+
   save(options?: SaveOptions): boolean {
     if (this.backing.kind === "partial") {
       throw new FileOperationError(
@@ -99,12 +149,9 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
 
     const backing = this.backing;
     const origin = backing.originPath;
-    const h = this.handle;
+    validateFullSaveTarget(backing, origin ?? "(in-memory buffer)");
+    const handle = this.handle;
 
-    // The baseline the replay reads: the source bytes the handle was opened
-    // over (a path-backed handle reads its path; a buffer handle still holds
-    // the untouched stream bytes — edits live in TagLib's in-memory objects).
-    let fullBytes: Uint8Array;
     if (backing.pathBacked) {
       if (origin === undefined) {
         throw new FileOperationError(
@@ -112,62 +159,16 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
           "The path-backed handle has no source path",
         );
       }
-      fullBytes = readFileSync(origin);
-    } else {
-      fullBytes = h.getBuffer();
-    }
-    if (fullBytes.length === 0) {
-      throw new FileOperationError(
-        "save",
-        "The handle holds no file bytes",
-        origin,
-      );
-    }
-
-    const target = origin ?? "(in-memory buffer)";
-    let rendered: Uint8Array;
-    try {
-      rendered = renderReplay(
-        backing.edits,
-        (bytes, partial) => this.replayHandle(bytes, partial),
-        fullBytes,
-        options,
-        target,
-      );
-    } catch (error) {
-      // A failed save settles the handle: nothing was published, and the
-      // edits must not keep being served as if they were written.
-      this.handle.invalidate?.();
-      // A path-mode save reported failures by throwing; a buffer handle
-      // reported them as `false`.
-      if (origin !== undefined) throw error;
+      this.savePathBacked(handle, options, origin);
+    } else if (origin !== undefined) {
+      const rendered = renderLiveSave(handle, options, origin);
+      publishFileSync(origin, rendered);
+    } else if (!this.saveBufferInMemory(handle, options)) {
       return false;
     }
 
-    // Settle the handle onto the rendered bytes before publishing. For a
-    // path-backed handle that releases the native FileStream: on Windows an
-    // open destination blocks the rename.
-    if (h.loadFromBuffer(rendered) !== true) {
-      throw new FileOperationError(
-        "save",
-        "The file was saved, but the live handle could not be reloaded from the rendered bytes",
-        target,
-      );
-    }
     if (origin !== undefined) {
-      const nlink = backing.identity?.nlink ?? 1;
-      publishSync(origin, rendered, nlink);
-    }
-    backing.edits.length = 0;
-    if (origin !== undefined) {
-      const identity = resolveFileIdentity(origin);
-      this.backing = {
-        kind: "full",
-        pathBacked: false,
-        edits: backing.edits,
-        originPath: origin,
-        ...(identity !== undefined ? { identity } : {}),
-      };
+      this.backing = createSettledFullBacking(origin);
     }
     return true;
   }
@@ -243,6 +244,11 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
     this.backing = await this.persistence.saveToFile(targetPath, options);
+    // A partial save-as settles to a full buffer backing: future edits mutate
+    // the live object directly, never a retired journal proxy.
+    if (this.backing.kind === "full" && this.fileHandle !== null) {
+      this.fileHandle = unwrapRecordedHandle(this.fileHandle);
+    }
     // taglib-a6c: a pre-save path-mode snapshot must not survive any save
     this.pathModeBuffer = null;
   }

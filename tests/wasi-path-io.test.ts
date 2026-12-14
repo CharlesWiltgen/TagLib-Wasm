@@ -84,43 +84,42 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
     });
 
     // POSIX-only provocation: `chmod(0o200)` makes the path writable but not
-    // readable, which is how a fresh footer read is made to fail after the
-    // save. Windows ignores those bits, so the read succeeds and there is
-    // nothing to abort — the guard still runs on Linux and macOS.
+    // readable after open. The path-backed save detaches through the already
+    // open stream (never a fresh path read), so the footer bytes stay readable
+    // and the v1.0 comment survives; publication preserves the source mode.
     it.skipIf(process.platform === "win32")(
-      "save() aborts without writing when the ID3v1 footer cannot be read",
+      "save() reads the detached open stream and keeps a v1.0 comment",
       async () => {
-        // The v1.0 comment restore used to read the whole file after the save
-        // and write it back with fopen("wb"): a failed read became an empty
-        // write. Now the footer is captured with a bounded read BEFORE the
-        // save, so an unreadable footer must abort with the file untouched.
         const tmpPath = resolve(TEST_FILES_DIR, "../path-save-unreadable.mp3");
         const taglib = await TagLib.initialize();
         try {
-          const seed = withId3v1Comment30(
-            new Uint8Array(
-              await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+          await writeFile(
+            tmpPath,
+            withId3v1Comment30(
+              new Uint8Array(
+                await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+              ),
             ),
           );
-          await writeFile(tmpPath, seed);
           const file = await taglib.open(tmpPath);
           try {
-            file.tag().setTitle("Must Not Persist");
-            // Writable but not readable: TagLib's already-open read/write fd can
-            // still save, while any fresh footer read fails.
+            file.tag().setTitle("Must Persist");
             await chmod(tmpPath, 0o200);
             expect(
               () => file.save(),
-              "the unreadable footer aborts the save",
-            ).toThrow();
+              "the open stream is still readable",
+            ).not.toThrow();
           } finally {
             file.dispose();
           }
           await chmod(tmpPath, 0o600);
+          const saved = new Uint8Array(await readFile(tmpPath));
+          const footer = saved.subarray(saved.length - 128);
+          expect(latin1.decode(footer.subarray(0, 3))).toStrictEqual("TAG");
           expect(
-            new Uint8Array(await readFile(tmpPath)),
-            "no byte of the file may change",
-          ).toStrictEqual(seed);
+            latin1.decode(footer.subarray(97, 97 + 30)),
+            "the v1.0 comment survives the path-mode save",
+          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123");
         } finally {
           await chmod(tmpPath, 0o600).catch(() => undefined);
           await rm(tmpPath, { force: true });

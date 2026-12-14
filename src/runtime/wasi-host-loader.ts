@@ -185,6 +185,7 @@ type LiveOps = Pick<
   WasiModule,
   | "tl_live_open_buffer"
   | "tl_live_open_path"
+  | "tl_live_detach"
   | "tl_live_is_valid"
   | "tl_live_invalidate"
   | "tl_live_is_mp4"
@@ -226,6 +227,8 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       )(bufPtr, len),
     tl_live_open_path: (pathPtr) =>
       liveExport<(p: number) => number>(exports, "tl_live_open_path")(pathPtr),
+    tl_live_detach: (handle) =>
+      liveExport<(h: number) => number>(exports, "tl_live_detach")(handle),
     tl_live_is_valid: (handle) =>
       liveExport<(h: number) => number>(exports, "tl_live_is_valid")(handle),
     tl_live_invalidate: (handle) =>

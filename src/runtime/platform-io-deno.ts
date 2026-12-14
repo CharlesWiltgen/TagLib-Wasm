@@ -50,7 +50,40 @@ export function createDenoIO(): PlatformIO {
     writeFile: (path, data) => D.writeFile(path, data),
     stat: async (path) => {
       const s = await D.stat(path);
-      return { size: s.size };
+      const info: { size: number; nlink?: number; mode?: number } = {
+        size: s.size,
+      };
+      if (typeof s.nlink === "number") info.nlink = s.nlink;
+      if (typeof s.mode === "number") info.mode = s.mode;
+      return info;
+    },
+    realpath: async (path) => {
+      const deno = D as unknown as {
+        realPath: (p: string) => Promise<string>;
+      };
+      return deno.realPath(path);
+    },
+    writeTempFile: async (path, data, mode) => {
+      const file = await D.open(path, {
+        write: true,
+        createNew: true,
+        mode,
+      });
+      try {
+        let offset = 0;
+        while (offset < data.length) {
+          const wrote = await file.write(data.subarray(offset));
+          if (wrote <= 0) throw new Error("Short write");
+          offset += wrote;
+        }
+        await file.sync?.();
+      } finally {
+        await file.close();
+      }
+      const deno = D as unknown as {
+        chmod?: (p: string, m: number) => Promise<void>;
+      };
+      await deno.chmod?.(path, mode);
     },
     async *readDir(path) {
       for await (const entry of D.readDir(path)) {

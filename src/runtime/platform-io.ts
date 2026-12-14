@@ -7,7 +7,14 @@ import { createNodeIO } from "./platform-io-node.ts";
 export type PlatformIO = {
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
-  stat(path: string): Promise<{ size: number }>;
+  stat(path: string): Promise<{ size: number; nlink?: number; mode?: number }>;
+  /** Resolve a symlink destination to its real path, when supported. */
+  realpath?(path: string): Promise<string>;
+  /**
+   * Create a new file exclusively with `mode`, write `data`, fsync, close,
+   * then apply the exact mode (the atomic-publication temp primitive).
+   */
+  writeTempFile?(path: string, data: Uint8Array, mode: number): Promise<void>;
   readDir(
     path: string,
   ): AsyncGenerator<{ name: string; isDirectory: boolean; isFile: boolean }>;
