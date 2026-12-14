@@ -175,6 +175,16 @@ async function saveFull(
     target,
   );
 
+  // Settle the handle onto the rendered bytes before publishing. For a
+  // path-backed handle that releases the native FileStream: on Windows an
+  // open destination blocks the rename.
+  if (h.loadFromBuffer(rendered) !== true) {
+    throw saveError(
+      "The file was saved, but the live handle could not be reloaded from the rendered bytes",
+      target,
+    );
+  }
+
   if (same && backing.originPath !== undefined) {
     const nlink = relation.identity?.nlink ?? backing.identity?.nlink ?? 1;
     if (nlink > 1) {
@@ -187,14 +197,6 @@ async function saveFull(
     await writeFileData(target, rendered);
   }
 
-  // The handle describes the bytes just rendered (the documented settle: a
-  // lossy export reads back normalized).
-  if (h.loadFromBuffer(rendered) !== true) {
-    throw saveError(
-      "The file was saved, but the live handle could not be reloaded from the rendered bytes",
-      target,
-    );
-  }
   backing.edits.length = 0;
   const origin = backing.originPath;
   const identity =

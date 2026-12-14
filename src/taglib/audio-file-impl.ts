@@ -144,17 +144,19 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       return false;
     }
 
-    if (origin !== undefined) {
-      const nlink = backing.identity?.nlink ?? 1;
-      publishSync(origin, rendered, nlink);
-    }
-
+    // Settle the handle onto the rendered bytes before publishing. For a
+    // path-backed handle that releases the native FileStream: on Windows an
+    // open destination blocks the rename.
     if (h.loadFromBuffer(rendered) !== true) {
       throw new FileOperationError(
         "save",
         "The file was saved, but the live handle could not be reloaded from the rendered bytes",
         target,
       );
+    }
+    if (origin !== undefined) {
+      const nlink = backing.identity?.nlink ?? 1;
+      publishSync(origin, rendered, nlink);
     }
     backing.edits.length = 0;
     if (origin !== undefined) {
