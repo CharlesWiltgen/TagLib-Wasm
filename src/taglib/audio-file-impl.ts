@@ -30,7 +30,7 @@ import {
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
 import { unwrapRecordedHandle } from "./partial-edits.ts";
-import { publicationExpectation, publishFileSync } from "../utils/publish.ts";
+import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -165,7 +165,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     const rendered = renderLiveSave(handle, options, origin);
     let committed: FileIdentity;
     try {
-      committed = publishFileSync(origin, rendered, expectation);
+      committed = commitBytesSync(origin, rendered, expectation);
       if (backing.pathBacked && handle.adoptDetachedBacking?.() !== true) {
         throw new FileOperationError(
           "save",

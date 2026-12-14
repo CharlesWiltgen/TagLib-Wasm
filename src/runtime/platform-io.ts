@@ -39,26 +39,6 @@ export type PlatformIO = {
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
   stat(path: string): Promise<PlatformStat>;
-  /** Resolve a symlink destination to its real path, when supported. */
-  realpath?(path: string): Promise<string>;
-  /** Inspector for a path without following a final symlink. */
-  lstat?(path: string): Promise<{ isSymbolicLink?: boolean }>;
-  /**
-   * Create a new file exclusively with `mode`, write `data`, fsync, close,
-   * then apply the exact mode (the atomic-publication temp primitive).
-   */
-  writeTempFile?(path: string, data: Uint8Array, mode: number): Promise<void>;
-  /**
-   * Rewrite an existing file through a descriptor opened WITHOUT truncating:
-   * fstat the descriptor, await `verify` (throw there to abort untouched),
-   * then truncate and write through that same descriptor. Returns the
-   * descriptor's post-write stat. Never re-opens the path after verification.
-   */
-  writeExistingVerified?(
-    path: string,
-    data: Uint8Array,
-    verify: (stat: PlatformStat) => void | Promise<void>,
-  ): Promise<PlatformStat>;
   readDir(
     path: string,
   ): AsyncGenerator<{ name: string; isDirectory: boolean; isFile: boolean }>;

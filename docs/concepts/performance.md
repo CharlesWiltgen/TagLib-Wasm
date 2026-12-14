@@ -243,7 +243,10 @@ windows in memory: `saveToFile()` re-reads the complete source, replays the
 edits recorded on the handle onto a fresh full handle, and writes the result.
 Saving **in place** (no `path`) replaces the source through a verified
 temporary sibling; saving to a **different destination** leaves the source
-untouched. `save()` and `getFileBuffer()` still throw `FileOperationError`
+untouched. The commit is synchronous (no await between the final identity,
+link-count and mode checks and the rename or verified-descriptor write-through),
+and a permission change made before that final check is carried onto the temp
+sibling. `save()` and `getFileBuffer()` still throw `FileOperationError`
 because the middle of the file is not in memory.
 
 ```typescript

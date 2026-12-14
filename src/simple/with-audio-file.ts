@@ -54,6 +54,8 @@ export async function withAudioFileSaveToFile(
 ): Promise<void> {
   return withAudioFile(file, async (audioFile) => {
     fn(audioFile);
-    await audioFile.saveToFile(file);
+    // The handle already owns the source path bound at open; passing the
+    // original relative string again would resolve against a later cwd.
+    await audioFile.saveToFile();
   });
 }

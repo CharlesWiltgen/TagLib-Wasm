@@ -18,7 +18,7 @@ import {
   sameFileVersion,
   type TargetRelation,
 } from "../utils/file.ts";
-import { publicationExpectation, publishFile } from "../utils/publish.ts";
+import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 import { savePartial, type PartialSaveContext } from "./partial-save.ts";
 import type { RecordedEdit } from "./partial-edits.ts";
 
@@ -280,7 +280,7 @@ async function saveFull(
   const rendered = renderLiveSave(h, options, target);
   let committed: FileIdentity;
   try {
-    committed = await publishFile(target, rendered, expectation);
+    committed = commitBytesSync(target, rendered, expectation);
     if (backing.pathBacked && h.adoptDetachedBacking?.() !== true) {
       throw new FileOperationError(
         "save",

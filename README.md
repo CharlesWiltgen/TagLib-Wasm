@@ -619,9 +619,14 @@ A full handle saves in place with `save()` and can write a different path with
 `saveToFile()`. It saves the live TagLib file object directly (a path-backed
 WASI handle detaches into private bytes first), renders it, and writes the
 result — in place through a verified temporary sibling, or to a different
-destination with the source left untouched. A partially loaded handle saves
-with `saveToFile()`: it re-reads the complete source, replays the edits recorded
-on the handle onto a fresh full handle, and publishes the result the same way.
+destination with the source left untouched. The commit step is synchronous: the
+destination is canonicalized with filesystem-faithful realpath, its identity,
+link count and current mode are revalidated immediately before the rename (or
+the verified-descriptor write-through for hard links), and the current mode is
+applied to the temporary file, so no await separates those checks from the
+commit. A partially loaded handle saves with `saveToFile()`: it re-reads the
+complete source, replays the edits recorded on the handle onto a fresh full
+handle, and publishes the result the same way.
 A successful save settles the handle to the rendered bytes using the identity
 the publisher committed; a failure after rendering invalidates the handle, and
 later saves reject until it is reopened. `save()` and `getFileBuffer()` throw

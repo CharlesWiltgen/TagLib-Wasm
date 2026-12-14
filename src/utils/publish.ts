@@ -1,43 +1,42 @@
 /**
- * Transactional file publication, shared by full and partial saves (async and
- * sync).
+ * Transactional file publication, shared by full and partial saves.
  *
- * Policy: resolve a symlink destination to its real path (preserving the link;
- * a dangling symlink is an error, never a new destination), stat the
- * destination fresh and verify the expected identity immediately before
- * commit, write through the inode when it has hard links (non-atomic by
- * design, so both the link and its aliases see the edit), otherwise write a
- * checked temp sibling created with the destination's mode (0600 for a new
- * destination), fsync, close, chmod and stat once more before renaming
- * atomically over the resolved destination. A failure never leaves a temp
- * file behind or truncates the destination for atomic publication; the
- * hard-link write-through is the documented exception (it truncates and
- * rewrites the shared inode through a verified descriptor, non-atomic by
- * design).
+ * The commit itself is synchronous — no `await` separates verification from
+ * the rename/write-through, so JavaScript cannot interleave a replacement:
+ * canonicalize the destination with filesystem-faithful realpath (preserving
+ * the link; a dangling symlink is an error, never a new destination), stat the
+ * destination and verify the expected identity and hard-link count, capture
+ * its mode, write a temp sibling created exclusively with that mode (0600 for
+ * a new destination), fsync, close, verify the temp identity, revalidate the
+ * requested path and destination identity, apply the current mode to the temp,
+ * then rename atomically over the resolved destination (or write through the
+ * verified descriptor when it has hard links — non-atomic by design, so both
+ * the link and its aliases see the edit). A replacement performed by another
+ * process after the final check remains an OS-level race; for absent
+ * destinations the same synchronous stat check is that boundary.
+ *
+ * A failure never leaves a temp file behind or truncates the destination for
+ * atomic publication; the hard-link write-through is the documented exception
+ * (it truncates and rewrites the shared inode through a verified descriptor).
  */
-import {
-  EnvironmentError,
-  errorMessage,
-  FileOperationError,
-} from "../errors.ts";
+import { errorMessage, FileOperationError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
-import { getPlatformIO, type PlatformIO } from "../runtime/platform-io.ts";
 import {
   type FileIdentity,
   sameFileVersion,
   type TargetRelation,
 } from "./file.ts";
-import { getNodeFsSync, type NodeFsLike } from "./node-fs.ts";
+import { getNodeFsSync, type NodeFsLike, nodeRealpathSync } from "./node-fs.ts";
 
 const NEW_FILE_MODE = 0o600;
 
 type StatLike = {
-  nlink?: number | bigint;
-  mode?: number | bigint;
-  dev?: number | bigint;
-  ino?: number | bigint;
-  size?: number | bigint;
-  mtimeMs?: number | bigint;
+  nlink?: number | bigint | null;
+  mode?: number | bigint | null;
+  dev?: number | bigint | null;
+  ino?: number | bigint | null;
+  size?: number | bigint | null;
+  mtimeMs?: number | bigint | null;
 };
 
 type SyncFs = {
@@ -57,7 +56,7 @@ type SyncFs = {
 };
 
 type NodeFs = NodeFsLike & {
-  realpathSync: (path: string) => string;
+  realpathSync: NonNullable<NodeFsLike["realpathSync"]>;
   lstatSync: (path: string) => {
     isSymbolicLink?: boolean | (() => boolean);
   };
@@ -84,7 +83,7 @@ type DenoFileSync = {
 type DenoSync = {
   realPathSync?: (path: string) => string;
   lstatSync?: (path: string) => { isSymbolicLink?: boolean };
-  statSync(path: string): StatLike;
+  statSync(path: string): unknown;
   openSync(path: string, options: unknown): DenoFileSync;
   chmodSync?: (path: string, mode: number) => void;
   renameSync(from: string, to: string): void;
@@ -101,12 +100,12 @@ function isNotFound(error: unknown): boolean {
 }
 
 function modeOf(stat: StatLike): number {
-  if (stat.mode === undefined) return NEW_FILE_MODE;
+  if (stat.mode === undefined || stat.mode === null) return NEW_FILE_MODE;
   return Number(stat.mode) & 0o777;
 }
 
 function nlinkOf(stat: StatLike): number {
-  if (stat.nlink === undefined) return 1;
+  if (stat.nlink === undefined || stat.nlink === null) return 1;
   return Number(stat.nlink);
 }
 
@@ -158,7 +157,13 @@ function nodeSyncFs(): SyncFs | undefined {
   const fs = getNodeFsSync();
   if (!hasNodeSyncFs(fs)) return undefined;
   return {
-    realpath: (p) => fs.realpathSync(p),
+    realpath: (p) => {
+      const resolved = nodeRealpathSync(fs, p);
+      if (resolved === undefined) {
+        throw new Error("node:fs realpathSync is unavailable");
+      }
+      return resolved;
+    },
     lstat: (p) => {
       const info = fs.lstatSync(p);
       const link =
@@ -185,19 +190,19 @@ function nodeSyncFs(): SyncFs | undefined {
 }
 
 type DenoStatInfo = {
-  nlink?: number | bigint;
-  mode?: number | bigint;
+  nlink?: number | null;
+  mode?: number | null;
   dev?: number | null;
   ino?: number | null;
-  size?: number;
+  size?: number | null;
   mtime?: Date | number | null;
-  mtimeMs?: number;
+  mtimeMs?: number | null;
 };
 
 function denoStatLike(info: DenoStatInfo): StatLike {
   return {
-    ...(info.nlink !== undefined ? { nlink: info.nlink } : {}),
-    ...(info.mode !== undefined ? { mode: info.mode } : {}),
+    ...(typeof info.nlink === "number" ? { nlink: info.nlink } : {}),
+    ...(typeof info.mode === "number" ? { mode: info.mode } : {}),
     dev: typeof info.dev === "number" ? info.dev : 0,
     ino: typeof info.ino === "number" ? info.ino : 0,
     size: info.size ?? 0,
@@ -227,7 +232,13 @@ function denoSyncFs(): SyncFs | undefined {
     return file;
   };
   return {
-    realpath: (p) => deno.realPathSync?.(p) ?? p,
+    realpath: (p) => {
+      const real = deno.realPathSync;
+      if (typeof real !== "function") {
+        throw new Error("The runtime cannot resolve real paths synchronously");
+      }
+      return real(p);
+    },
     lstat: (p) => deno.lstatSync?.(p) ?? { isSymbolicLink: false },
     stat: (p) => denoStatLike(deno.statSync(p) as DenoStatInfo),
     openExclusive: (p, mode) => {
@@ -241,11 +252,11 @@ function denoSyncFs(): SyncFs | undefined {
       return fd;
     },
     fstat: (fd) => {
-      const stat = fileFor(fd).statSync;
-      if (typeof stat !== "function") {
+      const file = fileFor(fd);
+      if (typeof file.statSync !== "function") {
         throw new Error("The runtime cannot fstat an open file");
       }
-      return denoStatLike(stat.call(fileFor(fd)) as DenoStatInfo);
+      return denoStatLike(file.statSync() as DenoStatInfo);
     },
     truncate: (fd) => {
       const file = fileFor(fd);
@@ -367,142 +378,6 @@ function checkExpectation(
   }
 }
 
-async function resolvedTarget(io: PlatformIO, target: string): Promise<string> {
-  if (io.realpath === undefined) return target;
-  try {
-    return await io.realpath(target);
-  } catch (error) {
-    if (io.lstat === undefined) {
-      if (isNotFound(error)) return target;
-      throw error;
-    }
-    let link: { isSymbolicLink?: boolean };
-    try {
-      link = await io.lstat(target);
-    } catch (statError) {
-      if (isNotFound(statError) && isNotFound(error)) return target;
-      throw error;
-    }
-    if (link.isSymbolicLink === true) {
-      throw new FileOperationError(
-        "write",
-        `Cannot publish to ${target}: the symlink target cannot be resolved`,
-        target,
-      );
-    }
-    throw error;
-  }
-}
-
-async function statExisting(
-  io: PlatformIO,
-  resolved: string,
-): Promise<StatLike | undefined> {
-  try {
-    return await io.stat(resolved);
-  } catch (error) {
-    if (isNotFound(error)) return undefined;
-    throw error;
-  }
-}
-
-async function ensureResolvedTarget(
-  io: PlatformIO,
-  target: string,
-  resolved: string,
-): Promise<void> {
-  const now = await resolvedTarget(io, target);
-  if (now !== resolved) throw destinationChanged(target);
-}
-
-function ensureResolvedTargetSync(
-  fs: SyncFs,
-  target: string,
-  resolved: string,
-): void {
-  const now = resolvedTargetSync(fs, target);
-  if (now !== resolved) throw destinationChanged(target);
-}
-
-async function writeAtomic(
-  io: PlatformIO,
-  resolved: string,
-  target: string,
-  bytes: Uint8Array,
-  mode: number,
-  expectation: PublishExpectation,
-): Promise<FileIdentity> {
-  const temp = tempPath(resolved);
-  try {
-    if (io.writeTempFile !== undefined) {
-      await io.writeTempFile(temp, bytes, mode);
-    } else {
-      await io.writeFile(temp, bytes);
-    }
-    const tempIdentity = identityFromStat(await statExisting(io, temp));
-    if (tempIdentity === undefined) throw committedIdentityError(target);
-    const current = await statExisting(io, resolved);
-    checkExpectation(expectation, current, target);
-    if (current !== undefined && nlinkOf(current) > 1) {
-      throw hardLinkRaceError(target);
-    }
-    // Last check immediately before the rename: still the same resolved target.
-    await ensureResolvedTarget(io, target, resolved);
-    await io.rename(temp, resolved);
-    // The temp inode becomes the destination inode; never re-stat the path.
-    return tempIdentity;
-  } catch (error) {
-    await io.unlink(temp).catch(() => {});
-    throw error;
-  }
-}
-
-function writeAtomicSync(
-  fs: SyncFs,
-  resolved: string,
-  target: string,
-  bytes: Uint8Array,
-  mode: number,
-  expectation: PublishExpectation,
-): FileIdentity {
-  const temp = tempPath(resolved);
-  let fd: number | undefined;
-  try {
-    fd = fs.openExclusive(temp, mode);
-    fs.write(fd, bytes);
-    fs.fsync(fd);
-    fs.close(fd);
-    fd = undefined;
-    fs.chmod(temp, mode);
-    const tempIdentity = identityFromStat(statExistingSync(fs, temp));
-    if (tempIdentity === undefined) throw committedIdentityError(target);
-    const current = statExistingSync(fs, resolved);
-    checkExpectation(expectation, current, target);
-    if (current !== undefined && nlinkOf(current) > 1) {
-      throw hardLinkRaceError(target);
-    }
-    // Last check immediately before the rename: still the same resolved target.
-    ensureResolvedTargetSync(fs, target, resolved);
-    fs.rename(temp, resolved);
-    // The temp inode becomes the destination inode; never re-stat the path.
-    return tempIdentity;
-  } catch (error) {
-    if (fd !== undefined) {
-      try {
-        fs.close(fd);
-      } catch {
-        // The descriptor was already closed or never usable.
-      }
-    }
-    try {
-      fs.unlink(temp);
-    } catch {
-      // The temp file was never created or is already gone.
-    }
-    throw error;
-  }
-}
-
 function statExistingSync(fs: SyncFs, resolved: string): StatLike | undefined {
   try {
     return fs.stat(resolved);
@@ -534,39 +409,62 @@ function resolvedTargetSync(fs: SyncFs, target: string): string {
   }
 }
 
-async function writeThrough(
-  io: PlatformIO,
+function ensureResolvedTargetSync(
+  fs: SyncFs,
   target: string,
   resolved: string,
-  bytes: Uint8Array,
-  expectation: PublishExpectation,
-  info: StatLike,
-): Promise<FileIdentity> {
-  const expected =
-    (expectation.kind === "existing" ? expectation.identity : undefined) ??
-    identityFromStat(info);
-  if (expected === undefined) throw committedIdentityError(target);
-  if (io.writeExistingVerified === undefined) {
-    throw new FileOperationError(
-      "write",
-      "This runtime cannot verify an existing file's identity before writing through it",
-      target,
-    );
+): void {
+  if (resolvedTargetSync(fs, target) !== resolved) {
+    throw destinationChanged(target);
   }
-  const after = await io.writeExistingVerified(
-    resolved,
-    bytes,
-    async (stat) => {
-      const current = identityFromStat(stat);
-      if (current === undefined || !sameFileVersion(expected, current)) {
-        throw destinationChanged(target);
+}
+
+function writeAtomicSync(
+  fs: SyncFs,
+  resolved: string,
+  target: string,
+  bytes: Uint8Array,
+  mode: number,
+  expectation: PublishExpectation,
+): FileIdentity {
+  const temp = tempPath(resolved);
+  let fd: number | undefined;
+  try {
+    fd = fs.openExclusive(temp, mode);
+    fs.write(fd, bytes);
+    fs.fsync(fd);
+    fs.close(fd);
+    fd = undefined;
+    const tempIdentity = identityFromStat(statExistingSync(fs, temp));
+    if (tempIdentity === undefined) throw committedIdentityError(target);
+    // Revalidate the requested path and destination identity in the same
+    // synchronous step immediately before the rename.
+    ensureResolvedTargetSync(fs, target, resolved);
+    const current = statExistingSync(fs, resolved);
+    checkExpectation(expectation, current, target);
+    if (current !== undefined && nlinkOf(current) > 1) {
+      throw hardLinkRaceError(target);
+    }
+    const finalMode = current !== undefined ? modeOf(current) : mode;
+    fs.chmod(temp, finalMode);
+    fs.rename(temp, resolved);
+    // The temp inode becomes the destination inode; never re-stat the path.
+    return tempIdentity;
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        fs.close(fd);
+      } catch {
+        // The descriptor was already closed or never usable.
       }
-      await ensureResolvedTarget(io, target, resolved);
-    },
-  );
-  const committed = identityFromStat(after);
-  if (committed === undefined) throw committedIdentityError(target);
-  return committed;
+    }
+    try {
+      fs.unlink(temp);
+    } catch {
+      // The temp file was never created or is already gone.
+    }
+    throw error;
+  }
 }
 
 function writeThroughSync(
@@ -584,11 +482,17 @@ function writeThroughSync(
   let fd: number | undefined;
   try {
     fd = fs.openExisting(resolved);
-    const current = identityFromStat(fs.fstat(fd));
-    if (current === undefined || !sameFileVersion(expected, current)) {
+    const opened = identityFromStat(fs.fstat(fd));
+    if (opened === undefined || !sameFileVersion(expected, opened)) {
       throw destinationChanged(target);
     }
+    // The descriptor must still be the destination the requested path names:
+    // comparing only the resolved pathname misses a same-path replacement.
     ensureResolvedTargetSync(fs, target, resolved);
+    const pathIdentity = identityFromStat(statExistingSync(fs, resolved));
+    if (pathIdentity === undefined || !sameFileVersion(opened, pathIdentity)) {
+      throw destinationChanged(target);
+    }
     fs.truncate(fd);
     fs.write(fd, bytes);
     const after = identityFromStat(fs.fstat(fd));
@@ -608,47 +512,8 @@ function writeThroughSync(
   }
 }
 
-/** Publish `bytes` to `target` (atomic rename, or through the inode for links). */
-export async function publishFile(
-  target: string,
-  bytes: Uint8Array,
-  expectation: PublishExpectation,
-): Promise<FileIdentity> {
-  try {
-    const io = getPlatformIO();
-    const resolved = await resolvedTarget(io, target);
-    const info = await statExisting(io, resolved);
-    checkExpectation(expectation, info, target);
-    if (info !== undefined && nlinkOf(info) > 1) {
-      // Hard links share one inode: rename would split them, so the bytes are
-      // written through the verified inode (non-atomic by design).
-      return await writeThrough(io, target, resolved, bytes, expectation, info);
-    }
-    const mode = info !== undefined ? modeOf(info) : NEW_FILE_MODE;
-    return await writeAtomic(io, resolved, target, bytes, mode, expectation);
-  } catch (error) {
-    if (error instanceof EnvironmentError) throw error;
-    throw toWriteError(error, target);
-  }
-}
-
-/** Publish bytes in place to an existing file (audio-file utilities). */
-export async function publishExistingFile(
-  target: string,
-  bytes: Uint8Array,
-  identity?: FileIdentity,
-): Promise<void> {
-  await publishFile(
-    target,
-    bytes,
-    identity === undefined
-      ? { kind: "existing" }
-      : { kind: "existing", identity },
-  );
-}
-
-/** Synchronous twin of {@link publishFile}. */
-export function publishFileSync(
+/** Commit `bytes` to `target` synchronously (atomic rename or write-through). */
+export function commitBytesSync(
   target: string,
   bytes: Uint8Array,
   expectation: PublishExpectation,
@@ -666,7 +531,8 @@ export function publishFileSync(
     const info = statExistingSync(fs, resolved);
     checkExpectation(expectation, info, target);
     if (info !== undefined && nlinkOf(info) > 1) {
-      // Non-atomic write-through: both names keep the shared inode.
+      // Hard links share one inode: rename would split them, so the bytes are
+      // written through the verified inode (non-atomic by design).
       return writeThroughSync(fs, target, resolved, bytes, expectation, info);
     }
     const mode = info !== undefined ? modeOf(info) : NEW_FILE_MODE;
@@ -674,4 +540,19 @@ export function publishFileSync(
   } catch (error) {
     throw toWriteError(error, target);
   }
+}
+
+/** Publish bytes in place to an existing file (audio-file utilities). */
+export async function publishExistingFile(
+  target: string,
+  bytes: Uint8Array,
+  identity?: FileIdentity,
+): Promise<void> {
+  commitBytesSync(
+    target,
+    bytes,
+    identity === undefined
+      ? { kind: "existing" }
+      : { kind: "existing", identity },
+  );
 }

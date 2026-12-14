@@ -11,7 +11,6 @@ import { isDeno } from "../runtime/detector.ts";
 import {
   type FileIdentity,
   isWindowsPlatform,
-  resolveAbsolutePath,
   resolveFileIdentity,
   sameFileVersion,
 } from "../utils/file.ts";
@@ -136,9 +135,9 @@ function needsHostPathResolution(absolute: string): boolean {
 export async function openWasiPath(
   module: TagLibModule,
   input: string,
+  absolute: string,
 ): Promise<AudioFile | undefined> {
   if (!module.isWasi || !module.loadAudioPath) return undefined;
-  const absolute = resolveAbsolutePath(input);
   if (needsHostPathResolution(absolute)) return undefined;
   const identity = resolveFileIdentity(absolute);
   const fileHandle = await module.loadAudioPath(toWasiPath(absolute), input);
@@ -175,7 +174,7 @@ export async function openFromBuffer(
   module: TagLibModule,
   input: UnwrappedAudioInput,
   options: OpenOptions | undefined,
-  sourcePath: string | undefined,
+  boundSource: string | undefined,
   createFileHandle: CreateFileHandle,
 ): Promise<AudioFile> {
   const opts = {
@@ -184,12 +183,8 @@ export async function openFromBuffer(
     maxFooterSize: 128 * 1024,
     ...options,
   };
-  const boundSource =
-    sourcePath !== undefined
-      ? resolveAbsolutePath(sourcePath)
-      : typeof input === "string"
-        ? resolveAbsolutePath(input)
-        : undefined;
+  // The caller binds any string input to an absolute path before the first
+  // await; thread that bound spelling through the read and the backing.
   const readInput = typeof input === "string" ? (boundSource ?? input) : input;
   // Capture the source identity BEFORE reading/parsing, then verify it still
   // matches so the handle never pairs read bytes with another file's identity.

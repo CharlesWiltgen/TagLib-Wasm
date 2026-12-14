@@ -8,6 +8,7 @@ import {
 import { TagLibInitializationError } from "../errors.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { mergeTagUpdates } from "../utils/tag-mapping.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
 import { openFromBuffer, openWasiPath } from "./open-audio-file.ts";
 import { VERSION } from "../version.ts";
 
@@ -51,11 +52,19 @@ export class TagLib {
 
     const createHandle = () => this.module.createFileHandle();
     const actualInput = isNamedAudioInput(input) ? input.data : input;
+    // Bind a string path once, before the first await, so a cwd change while
+    // open is in flight cannot redirect either route.
     const sourcePath =
-      typeof actualInput === "string" ? actualInput : undefined;
+      typeof actualInput === "string"
+        ? resolveAbsolutePath(actualInput)
+        : undefined;
 
-    if (typeof actualInput === "string" && this.module.isWasi) {
-      const opened = await openWasiPath(this.module, actualInput);
+    if (
+      typeof actualInput === "string" &&
+      sourcePath !== undefined &&
+      this.module.isWasi
+    ) {
+      const opened = await openWasiPath(this.module, actualInput, sourcePath);
       if (opened) return opened;
     }
 

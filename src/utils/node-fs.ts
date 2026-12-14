@@ -3,16 +3,37 @@
  * (ESM and CJS), including Electron main processes. See taglib-0b5 / GH #24.
  */
 
+/** Node's JS realpathSync plus the native (realpath(3)) implementation. */
+type NodeRealpathSync = ((path: string) => string) & {
+  native?: (path: string) => string;
+};
+
 /** Structural subset of node:fs used by taglib-wasm's sync call sites. */
 export type NodeFsLike = {
   statSync: (path: string) => unknown;
   readFileSync: (path: string) => Uint8Array;
-  realpathSync?: (path: string) => string;
+  realpathSync?: NodeRealpathSync;
   /** Present on every real node:fs; optional so shape checks stay minimal. */
   writeFileSync?: (path: string, data: Uint8Array) => void;
   renameSync?: (oldPath: string, newPath: string) => void;
   unlinkSync?: (path: string) => void;
 };
+
+/**
+ * Resolve a path with the filesystem's own traversal, never Node's lexical JS
+ * implementation (which collapses `..` before walking symlinks on some
+ * versions and on Bun).
+ */
+export function nodeRealpathSync(
+  fs: NodeFsLike,
+  path: string,
+): string | undefined {
+  const realpath = fs.realpathSync;
+  if (typeof realpath !== "function") return undefined;
+  return typeof realpath.native === "function"
+    ? realpath.native(path)
+    : realpath(path);
+}
 
 type ProcessLike = {
   getBuiltinModule?: (id: string) => unknown;

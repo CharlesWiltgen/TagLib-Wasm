@@ -2164,9 +2164,14 @@ fresh full handle, and writes the result. Saving in place (no `path`) replaces
 the source through a verified temporary sibling; a different destination
 leaves the source untouched. A hard-linked destination is rewritten in place
 through its shared inode via a descriptor whose identity is verified first
-(non-atomic by design). The destination is resolved once and revalidated just
-before commit (a retargeted symlink or a newly added hard link aborts), and a
-WASI path-backed save-as re-checks the source generation after detaching it.
+(non-atomic by design). The commit is one synchronous step: the destination is
+canonicalized with filesystem-faithful realpath, and its identity, link count
+and current mode are revalidated immediately before the rename (or the
+verified-descriptor write-through); the current mode is applied to the temp
+sibling. A retargeted symlink, replaced destination or newly added hard link
+aborts without writing, and no await separates the checks from the commit (an
+external process racing the final OS syscall remains an OS-level race). A WASI
+path-backed save-as re-checks the source generation after detaching it.
 Publication returns the committed identity the handle settles to; a failure
 after rendering invalidates the handle so later saves reject until reopened,
 while a failure before rendering leaves it at its pre-save state. Overlapping

@@ -231,10 +231,12 @@ audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2
 // re-reads the complete source and replays the recorded edits onto a fresh
 // full handle. Both can save in place (verified temporary sibling, or a
 // non-atomic verified-descriptor write-through when the destination has hard
-// links) or to a different destination; the destination resolution, expected
-// identity and link count are revalidated right before commit, publication
-// returns the committed identity the handle settles to, and a failure after
-// rendering invalidates the handle so later saves reject until it is reopened.
+// links) or to a different destination; the commit is one synchronous step
+// (filesystem-faithful realpath, expected identity, link count, current mode,
+// temp write, revalidation, rename/write-through) so JS cannot interleave a
+// replacement, publication returns the committed identity the handle settles
+// to, and a failure after rendering invalidates the handle so later saves
+// reject until it is reopened.
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
@@ -883,19 +885,26 @@ that cache, and it is never sent back as write state.
   source, opens a fresh full handle, replays the recorded calls through
   TagLib's setters, saves, and publishes atomically. Full handles never replay:
   they save the live object directly.
-- **Publication** goes through one helper (`src/utils/publish.ts`): the
-  destination is resolved once (a dangling symlink is an error, never a new
-  destination) and its expected identity and link count are revalidated
-  immediately before commit (a symlink retargeted or a hard link added before
-  commit aborts without writing); hard links are written through the shared
-  inode via a descriptor whose identity is verified before truncating
-  (non-atomic by design), and other bytes land via a mode-preserving temp
-  sibling + rename. Publication returns the committed identity (the temp
-  inode's stat before rename, or the verified descriptor's stat) and callers
-  settle to that identity rather than re-statting the path. A save-as keeps
-  the open-time identity as its generation, so a later `save()` to a source
-  replaced in the meantime rejects. A path-backed save-as also re-checks the
-  source generation after detaching the source stream.
+- **Publication** goes through one synchronous commit (`commitBytesSync` in
+  `src/utils/publish.ts`; async saves only render/read first): the destination
+  is canonicalized with filesystem-faithful realpath (traversal through
+  symlinked directories included; a dangling symlink is an error, never a new
+  destination), its expected identity and link count are verified, its current
+  mode is captured, a checked temp sibling is written and fsynced, and the
+  requested path, destination identity, link count and current mode are
+  revalidated immediately before the rename (a symlink retargeted, destination
+  replaced or hard link added aborts without writing); hard links are written
+  through the shared inode via a descriptor whose identity and pathname
+  identity are verified before truncating (non-atomic by design). No `await`
+  separates those checks from the rename/write-through; a replacement by an
+  external process after the final check remains an OS-level race. Publication
+  returns the committed identity (the temp inode's stat before rename, or the
+  verified descriptor's stat) and callers settle to that identity rather than
+  re-statting the path. A string open path is bound once before the first
+  await, and in-place Simple API writers call `saveToFile()` with no path; a
+  save-as keeps the open-time identity as its generation, so a later `save()`
+  to a source replaced in the meantime rejects. A path-backed save-as also
+  re-checks the source generation after detaching the source stream.
 - **Save failure policy**: once rendering starts, any failure (native save,
   partial fresh render, publication, or settlement/replay) invalidates the live
   handle, and every later `save()`/`saveToFile()` rejects until the file is

@@ -80,48 +80,6 @@ export function createNodeIO(): PlatformIO {
       const fs = await getFs();
       return toPlatformStat(await fs.stat(path));
     },
-    realpath: async (path) => {
-      const fs = await getFs();
-      return fs.realpath(path);
-    },
-    lstat: async (path) => {
-      const fs = await getFs();
-      const s = await fs.lstat(path);
-      return { isSymbolicLink: s.isSymbolicLink() };
-    },
-    writeTempFile: async (path, data, mode) => {
-      const fs = await getFs();
-      const handle = await fs.open(path, "wx", mode);
-      try {
-        await handle.writeFile(data);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await fs.chmod(path, mode);
-    },
-    writeExistingVerified: async (path, data, verify) => {
-      const fs = await getFs();
-      const handle = await fs.open(path, "r+");
-      try {
-        await verify(toPlatformStat(await handle.stat()));
-        await handle.truncate(0);
-        let offset = 0;
-        while (offset < data.length) {
-          const { bytesWritten } = await handle.write(
-            data,
-            offset,
-            data.length - offset,
-            offset,
-          );
-          if (bytesWritten <= 0) throw new Error("Short write");
-          offset += bytesWritten;
-        }
-        return toPlatformStat(await handle.stat());
-      } finally {
-        await handle.close();
-      }
-    },
     async *readDir(path) {
       const fs = await getFs();
       const entries = await fs.readdir(path, { withFileTypes: true });

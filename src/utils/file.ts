@@ -1,7 +1,7 @@
 import { EnvironmentError, FileOperationError } from "../errors.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { isDeno } from "../runtime/detector.ts";
-import { getNodeFsSync } from "./node-fs.ts";
+import { getNodeFsSync, nodeRealpathSync } from "./node-fs.ts";
 
 function currentCwd(): string | undefined {
   if (isDeno()) return Deno.cwd();
@@ -20,8 +20,8 @@ function isAbsolutePath(path: string, windows: boolean): boolean {
   if (!windows) return path.startsWith("/");
   return (
     /^[A-Za-z]:[\\/]/.test(path) ||
-    path.startsWith("\\\\") ||
-    path.startsWith("//")
+    path.startsWith("/") ||
+    path.startsWith("\\")
   );
 }
 
@@ -191,9 +191,7 @@ export function resolveRealPath(path: string): string | undefined {
       return deno?.realPathSync?.(path);
     }
     const fs = getNodeFsSync();
-    return typeof fs?.realpathSync === "function"
-      ? fs.realpathSync(path)
-      : undefined;
+    return fs === null ? undefined : nodeRealpathSync(fs, path);
   } catch {
     return undefined;
   }

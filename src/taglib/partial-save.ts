@@ -18,7 +18,7 @@ import {
   resolveTargetRelation,
   sameFileVersion,
 } from "../utils/file.ts";
-import { publicationExpectation, publishFile } from "../utils/publish.ts";
+import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 import {
   metadataFitsInHeader,
   trailerFitsInFooter,
@@ -301,7 +301,7 @@ export async function savePartial(
     const windows = same
       ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
       : undefined;
-    const committedIdentity = await publishFile(target, rendered, expectation);
+    const committedIdentity = commitBytesSync(target, rendered, expectation);
     // Take the remaining edits after publication completes: edits recorded
     // while the publication was suspended belong to the next batch.
     const remaining = backing.edits.slice(batch.length);
