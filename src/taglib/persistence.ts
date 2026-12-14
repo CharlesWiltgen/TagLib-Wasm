@@ -24,8 +24,6 @@ import type { RecordedEdit } from "./partial-edits.ts";
 
 /** The real layout of the source when a partial load read its windows. */
 export type WindowLayout = {
-  headSize: number;
-  tailStart: number;
   totalSize: number;
 };
 
@@ -143,6 +141,23 @@ function indeterminateError(
 }
 
 /**
+ * Refuse a save when a path-backed source changed since it was opened: the
+ * open stream is bound to an inode, so its bytes cannot be trusted against the
+ * open-time parse even for a save-as. Buffer-backed save-as handles do not
+ * read the source and keep their open-time version as the generation.
+ */
+function assertSourceUnchanged(
+  backing: Extract<Backing, { kind: "full" }>,
+): void {
+  const origin = backing.originPath;
+  if (origin === undefined || backing.identity === undefined) return;
+  const now = resolveFileIdentity(origin);
+  if (now === undefined || !sameFileVersion(backing.identity, now)) {
+    throw changedSinceOpenedError(origin);
+  }
+}
+
+/**
  * Refuse a same-file save when the source changed since it was opened, and
  * refuse an indeterminate destination. Identical on both backends.
  */
@@ -159,19 +174,49 @@ export function validateFullSaveTarget(
     throw changedSinceOpenedError(origin ?? target);
   }
   // A same-file save must see the exact file version captured at open, not
-  // just the same inode. A save-as to another destination does not read or
-  // touch the source, so it keeps the open-time identity as its generation.
+  // just the same inode. A path-backed save-as reads the source stream during
+  // detach, so it must see that same generation too; a buffer-backed save-as
+  // keeps its open-time identity without reading the source.
   if (
-    relation.relation === "same" &&
+    (relation.relation === "same" || backing.pathBacked) &&
     origin !== undefined &&
     backing.identity !== undefined
   ) {
-    const now = resolveFileIdentity(origin);
-    if (now === undefined || !sameFileVersion(backing.identity, now)) {
-      throw changedSinceOpenedError(origin);
-    }
+    assertSourceUnchanged(backing);
   }
   return relation;
+}
+
+/**
+ * Detach a path-backed handle into private bytes, then re-check that the
+ * source still has its open-time generation (a rewrite racing the copy would
+ * otherwise pair old metadata with externally replaced audio).
+ */
+export function detachPathBackedSource(
+  backing: Extract<Backing, { kind: "full" }>,
+  handle: WasmFileHandle,
+  target: string,
+): void {
+  if (backing.originPath === undefined) {
+    throw new FileOperationError(
+      "save",
+      "The path-backed handle has no source path",
+      target,
+    );
+  }
+  try {
+    if (handle.detachBacking?.() !== true) {
+      throw new Error("The path-backed handle could not be detached");
+    }
+  } catch (error) {
+    throw asSaveError(error, target);
+  }
+  try {
+    assertSourceUnchanged(backing);
+  } catch (error) {
+    handle.invalidate?.();
+    throw error;
+  }
 }
 
 /** Wrap a native detach/save failure as a save-operation file error. */
@@ -231,54 +276,37 @@ async function saveFull(
   const inPlace = relation.relation === "same";
   const expectation = publicationExpectation(relation, backing.identity);
   const h = handle();
-  const origin = backing.originPath;
-  if (backing.pathBacked) {
-    if (origin === undefined) {
+  if (backing.pathBacked) detachPathBackedSource(backing, h, target);
+  const rendered = renderLiveSave(h, options, target);
+  let committed: FileIdentity;
+  try {
+    committed = await publishFile(target, rendered, expectation);
+    if (backing.pathBacked && h.adoptDetachedBacking?.() !== true) {
       throw new FileOperationError(
         "save",
-        "The path-backed handle has no source path",
+        "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
         target,
       );
     }
-    try {
-      if (h.detachBacking?.() !== true) {
-        throw new Error("The path-backed handle could not be detached");
-      }
-    } catch (error) {
-      throw asSaveError(error, target);
-    }
-    const rendered = renderLiveSave(h, options, target);
-    try {
-      await publishFile(target, rendered, expectation);
-      if (h.adoptDetachedBacking?.() !== true) {
-        throw new FileOperationError(
-          "save",
-          "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
-          target,
-        );
-      }
-    } catch (error) {
-      h.invalidate?.();
-      throw error;
-    }
-    const identity =
-      inPlace && origin !== undefined
-        ? resolveFileIdentity(origin)
-        : backing.identity;
-    return createSettledFullBacking(origin, identity);
-  }
-  const rendered = renderLiveSave(h, options, target);
-  try {
-    await publishFile(target, rendered, expectation);
   } catch (error) {
     h.invalidate?.();
     throw error;
   }
-  const identity =
-    inPlace && origin !== undefined
-      ? resolveFileIdentity(origin)
-      : backing.identity;
-  return createSettledFullBacking(origin, identity);
+  const identity = inPlace ? committed : backing.identity;
+  return createSettledFullBacking(backing.originPath, identity);
+}
+
+/** Refuse every save once a failed save settled the live handle invalid. */
+export function assertSavableHandle(
+  handle: WasmFileHandle,
+  target?: string,
+): void {
+  if (handle.isValid()) return;
+  throw new FileOperationError(
+    "save",
+    "Cannot save: the file handle is invalid after a failed save. Reopen the file",
+    target,
+  );
 }
 
 export function createPersistence(
@@ -288,6 +316,7 @@ export function createPersistence(
 ): Persistence {
   return {
     async saveToFile(target, options) {
+      assertSavableHandle(handle(), target);
       const current = backing();
       if (current.kind === "partial") {
         const context: PartialSaveContext = {

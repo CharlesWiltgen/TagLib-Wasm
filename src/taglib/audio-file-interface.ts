@@ -126,8 +126,11 @@ export interface AudioFile {
    * file at its source path is rewritten. A successful save settles the handle
    * to the representation TagLib rendered. Once rendering starts, any save
    * failure settles the handle to an invalid state; a failure before rendering
-   * (for example a changed-source rejection) leaves it unchanged. Calling
-   * `save()` while a `saveToFile()` is in flight throws.
+   * (for example a changed-source rejection) leaves it unchanged. Once
+   * invalidated, every later `save()` and `saveToFile()` rejects immediately
+   * until the file is reopened. Calling `save()` while any `saveToFile()` is in
+   * flight throws, and overlapping `saveToFile()` calls are serialized in
+   * order.
    * @param options - MP3/ID3 save controls; ignored for other formats.
    */
   save(options?: SaveOptions): boolean;
@@ -162,26 +165,34 @@ export interface AudioFile {
    * A full handle saves its live file object directly: in place through a
    * verified temporary sibling, or to a different destination with the source
    * untouched; a WASI path-backed handle detaches into private bytes first.
-   * When the destination has hard links, it is written through the shared
-   * inode instead of renamed over (non-atomic by design, so every link sees
-   * the edit). A partially loaded handle re-reads the complete source and
-   * replays the edits recorded on it onto a fresh full handle, then publishes
-   * the result the same way. The source identity captured at open is checked
-   * before publishing, and the destination's expected identity is revalidated
-   * immediately before the write commits. A successful save settles the handle
-   * to the baseline it just wrote (a save-as leaves it describing the rendered
-   * bytes while still keeping the open-time source identity and recording the
-   * source path, so a later `save()` writes the source only if it has not
-   * changed since open); an intentionally lossy export (for example
-   * `{ id3v2Version: 3 }`) therefore reads back normalized.
+   * When the destination has hard links, it is rewritten in place through a
+   * descriptor whose inode identity is verified first instead of being renamed
+   * over (non-atomic by design, so every link sees the edit). A
+   * partially loaded handle re-reads the complete source and replays the edits
+   * recorded on it onto a fresh full handle, then publishes the result the
+   * same way. The source identity captured at open is checked before
+   * publishing (including a path-backed save-as, whose detach reads the source
+   * stream, re-checked after detach); the destination is resolved once and its
+   * expected identity, resolved target and link count are revalidated
+   * immediately before the write commits (a retargeted symlink or a newly
+   * added hard link aborts without writing). Publication returns the committed
+   * file identity, and a successful save settles the handle to it (a save-as
+   * leaves the handle describing the rendered bytes while still keeping the
+   * open-time source identity and recording the source path, so a later
+   * `save()` writes the source only if it has not changed since open); an
+   * intentionally lossy export (for example `{ id3v2Version: 3 }`) therefore
+   * reads back normalized.
    *
-   * Once rendering starts, any failure (including a failed publication) settles
-   * the handle to an invalid state and requires reopening; failures before
-   * rendering (target validation, source re-read, or a partial replay onto a
-   * fresh handle) leave the handle at its pre-save state. Overlapping
-   * `saveToFile()` calls are serialized in order. It throws
-   * {@link FileOperationError} when the source cannot be re-read, changed since
-   * it was opened, or the destination changed before commit.
+   * Once rendering starts, any failure (including a failed partial fresh render
+   * or a failed publication) settles the handle to an invalid state and
+   * requires reopening; an invalid handle rejects every later `save()` and
+   * `saveToFile()` immediately. Failures before rendering (target validation,
+   * source re-read, or applying the recorded edits onto a fresh handle) leave
+   * the handle at its pre-save state. Overlapping `saveToFile()` calls are
+   * serialized in order, and `save()` throws while any `saveToFile()` is in
+   * flight. It throws {@link FileOperationError} when the source cannot be
+   * re-read, changed since it was opened, or the destination changed before
+   * commit.
    *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.

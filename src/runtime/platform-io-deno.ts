@@ -2,7 +2,7 @@
  * Deno PlatformIO provider (taglib-xhie split).
  */
 
-import type { PlatformIO } from "./platform-io.ts";
+import { type PlatformIO, toPlatformStat } from "./platform-io.ts";
 import { readFullFile } from "./platform-io-partial.ts";
 
 /** Deno: seek-backed header/footer splice. */
@@ -43,37 +43,38 @@ async function denoReadPartial(
   }
 }
 
+type DenoStat = {
+  size: number;
+  nlink?: number;
+  mode?: number;
+  dev?: number | null;
+  ino?: number | null;
+  mtime?: Date | null;
+  mtimeMs?: number;
+};
+
+function denoPlatformStat(s: DenoStat) {
+  return toPlatformStat({
+    size: s.size,
+    ...(s.nlink !== undefined ? { nlink: s.nlink } : {}),
+    ...(s.mode !== undefined ? { mode: s.mode } : {}),
+    dev: s.dev ?? 0,
+    ino: s.ino ?? 0,
+    mtimeMs:
+      typeof s.mtimeMs === "number"
+        ? s.mtimeMs
+        : s.mtime instanceof Date
+          ? s.mtime.getTime()
+          : 0,
+  });
+}
+
 export function createDenoIO(): PlatformIO {
   const D = (globalThis as Record<string, unknown>).Deno as typeof Deno;
   return {
     readFile: (path) => D.readFile(path),
     writeFile: (path, data) => D.writeFile(path, data),
-    stat: async (path) => {
-      const s = (await D.stat(path)) as {
-        size: number;
-        nlink?: number;
-        mode?: number;
-        dev?: number | null;
-        ino?: number | null;
-        mtime?: Date | null;
-      };
-      const info: {
-        size: number;
-        nlink?: number;
-        mode?: number;
-        dev: number;
-        ino: number;
-        mtimeMs: number;
-      } = {
-        size: s.size,
-        dev: typeof s.dev === "number" ? s.dev : 0,
-        ino: typeof s.ino === "number" ? s.ino : 0,
-        mtimeMs: s.mtime instanceof Date ? s.mtime.getTime() : 0,
-      };
-      if (typeof s.nlink === "number") info.nlink = s.nlink;
-      if (typeof s.mode === "number") info.mode = s.mode;
-      return info;
-    },
+    stat: async (path) => denoPlatformStat(await D.stat(path)),
     realpath: async (path) => {
       const deno = D as unknown as {
         realPath: (p: string) => Promise<string>;
@@ -108,6 +109,23 @@ export function createDenoIO(): PlatformIO {
         chmod?: (p: string, m: number) => Promise<void>;
       };
       await deno.chmod?.(path, mode);
+    },
+    writeExistingVerified: async (path, data, verify) => {
+      const file = await D.open(path, { read: true, write: true });
+      try {
+        await verify(denoPlatformStat(await file.stat()));
+        file.truncateSync(0);
+        await file.seek(0, D.SeekMode.Start);
+        let offset = 0;
+        while (offset < data.length) {
+          const wrote = await file.write(data.subarray(offset));
+          if (wrote <= 0) throw new Error("Short write");
+          offset += wrote;
+        }
+        return denoPlatformStat(await file.stat());
+      } finally {
+        await file.close();
+      }
     },
     async *readDir(path) {
       for await (const entry of D.readDir(path)) {

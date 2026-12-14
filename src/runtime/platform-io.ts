@@ -4,17 +4,41 @@ import { createBunIO } from "./platform-io-bun.ts";
 import { createDenoIO } from "./platform-io-deno.ts";
 import { createNodeIO } from "./platform-io-node.ts";
 
+export type PlatformStat = {
+  size: number;
+  nlink?: number;
+  mode?: number;
+  dev?: number;
+  ino?: number;
+  mtimeMs?: number;
+};
+
+/** Normalize a runtime stat object to the PlatformIO numeric shape. */
+export function toPlatformStat(info: {
+  size: number;
+  nlink?: number | bigint;
+  mode?: number | bigint;
+  dev?: number | bigint | null;
+  ino?: number | bigint | null;
+  mtimeMs?: number;
+}): PlatformStat {
+  const stat: PlatformStat = { size: info.size };
+  if (info.nlink !== undefined) stat.nlink = Number(info.nlink);
+  if (info.mode !== undefined) stat.mode = Number(info.mode);
+  if (info.dev !== undefined && info.dev !== null) {
+    stat.dev = Number(info.dev);
+  }
+  if (info.ino !== undefined && info.ino !== null) {
+    stat.ino = Number(info.ino);
+  }
+  if (info.mtimeMs !== undefined) stat.mtimeMs = info.mtimeMs;
+  return stat;
+}
+
 export type PlatformIO = {
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
-  stat(path: string): Promise<{
-    size: number;
-    nlink?: number;
-    mode?: number;
-    dev?: number;
-    ino?: number;
-    mtimeMs?: number;
-  }>;
+  stat(path: string): Promise<PlatformStat>;
   /** Resolve a symlink destination to its real path, when supported. */
   realpath?(path: string): Promise<string>;
   /** Inspector for a path without following a final symlink. */
@@ -24,6 +48,17 @@ export type PlatformIO = {
    * then apply the exact mode (the atomic-publication temp primitive).
    */
   writeTempFile?(path: string, data: Uint8Array, mode: number): Promise<void>;
+  /**
+   * Rewrite an existing file through a descriptor opened WITHOUT truncating:
+   * fstat the descriptor, await `verify` (throw there to abort untouched),
+   * then truncate and write through that same descriptor. Returns the
+   * descriptor's post-write stat. Never re-opens the path after verification.
+   */
+  writeExistingVerified?(
+    path: string,
+    data: Uint8Array,
+    verify: (stat: PlatformStat) => void | Promise<void>,
+  ): Promise<PlatformStat>;
   readDir(
     path: string,
   ): AsyncGenerator<{ name: string; isDirectory: boolean; isFile: boolean }>;

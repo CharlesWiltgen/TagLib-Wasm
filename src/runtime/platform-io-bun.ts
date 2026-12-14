@@ -2,7 +2,7 @@
  * Bun PlatformIO provider (taglib-xhie split).
  */
 
-import type { PlatformIO } from "./platform-io.ts";
+import { type PlatformIO, toPlatformStat } from "./platform-io.ts";
 import { readFullFile } from "./platform-io-partial.ts";
 
 type BunFile = {
@@ -65,15 +65,7 @@ export function createBunIO(): PlatformIO {
     },
     stat: async (path) => {
       const fs = await import("node:fs/promises");
-      const s = await fs.stat(path);
-      return {
-        size: s.size,
-        nlink: s.nlink,
-        mode: s.mode,
-        dev: Number(s.dev),
-        ino: Number(s.ino),
-        mtimeMs: s.mtimeMs,
-      };
+      return toPlatformStat(await fs.stat(path));
     },
     realpath: async (path) => {
       const fs = await import("node:fs/promises");
@@ -94,6 +86,28 @@ export function createBunIO(): PlatformIO {
         await handle.close();
       }
       await fs.chmod(path, mode);
+    },
+    writeExistingVerified: async (path, data, verify) => {
+      const fs = await import("node:fs/promises");
+      const handle = await fs.open(path, "r+");
+      try {
+        await verify(toPlatformStat(await handle.stat()));
+        await handle.truncate(0);
+        let offset = 0;
+        while (offset < data.length) {
+          const { bytesWritten } = await handle.write(
+            data,
+            offset,
+            data.length - offset,
+            offset,
+          );
+          if (bytesWritten <= 0) throw new Error("Short write");
+          offset += bytesWritten;
+        }
+        return toPlatformStat(await handle.stat());
+      } finally {
+        await handle.close();
+      }
     },
     async *readDir(path) {
       // Dynamic on purpose: node:fs must not enter the browser bundle graph.

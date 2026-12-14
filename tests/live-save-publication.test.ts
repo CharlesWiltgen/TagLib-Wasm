@@ -22,6 +22,11 @@ import { TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { resolveFileIdentity } from "../src/utils/file.ts";
 import { publishFile, publishFileSync } from "../src/utils/publish.ts";
+import {
+  _resetPlatformIO,
+  _setPlatformIOForTesting,
+  getPlatformIO,
+} from "../src/runtime/platform-io.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import {
   cleanupTempFiles,
@@ -56,6 +61,19 @@ async function titleAt(backend: Backend, path: string): Promise<string> {
   const file = await tl.open(await bytesAt(path), { partial: false });
   try {
     return file.tag().title ?? "";
+  } finally {
+    file.dispose();
+  }
+}
+
+async function mediaChecksumAt(
+  backend: Backend,
+  path: string,
+): Promise<string> {
+  const tl = await TagLib.initialize({ forceWasmType: backend });
+  const file = await tl.open(await bytesAt(path), { partial: false });
+  try {
+    return (await file.mediaChecksum()).hex;
   } finally {
     file.dispose();
   }
@@ -121,40 +139,90 @@ describe("full handle source identity", () => {
     });
   }
 
-  for (const backend of BACKENDS) {
-    it(`[${backend}] keeps the open-time identity after a save-as to a different destination`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const dir = await mkdtemp(join(tmpdir(), "taglib-generation-"));
-      const src = join(dir, "src.mp3");
-      const dst = join(dir, "dst.mp3");
-      await writeFile(src, await bytesAt(MP3));
-      const replacement = await bytesAt(FLAC);
-      const file = await tl.open(src, { partial: false });
-      try {
-        file.tag().setTitle("Saved As");
-        // The source is replaced externally while the handle still has the
-        // original bytes. A save-as to another destination stays allowed, but
-        // it must not adopt the replacement's identity as its own generation.
-        await writeFile(src, replacement);
-        await file.saveToFile(dst);
-        expect(await titleAt(backend, dst)).toStrictEqual("Saved As");
-        expectThrows(
-          () => file.save(),
-          FileOperationError,
-          "changed since it was opened",
-        );
-        await expectRejects(
-          () => file.saveToFile(),
-          FileOperationError,
-          "changed since it was opened",
-        );
-        expect(await bytesAt(src)).toStrictEqual(replacement);
-      } finally {
-        file.dispose();
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-  }
+  it("[emscripten] keeps the open-time identity after a save-as to a different destination", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-generation-"));
+    const src = join(dir, "src.mp3");
+    const dst = join(dir, "dst.mp3");
+    await writeFile(src, await bytesAt(MP3));
+    const replacement = await bytesAt(FLAC);
+    const file = await tl.open(src, { partial: false });
+    try {
+      file.tag().setTitle("Saved As");
+      // The source is replaced externally while the buffer-backed handle
+      // still has the original bytes. A save-as to another destination stays
+      // allowed, but it must not adopt the replacement's identity as its own
+      // generation.
+      await writeFile(src, replacement);
+      await file.saveToFile(dst);
+      expect(await titleAt("emscripten", dst)).toStrictEqual("Saved As");
+      expectThrows(
+        () => file.save(),
+        FileOperationError,
+        "changed since it was opened",
+      );
+      await expectRejects(
+        () => file.saveToFile(),
+        FileOperationError,
+        "changed since it was opened",
+      );
+      expect(await bytesAt(src)).toStrictEqual(replacement);
+    } finally {
+      file.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("[wasi] rejects a path-backed save-as when the source is overwritten in place", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-wasi-saveas-"));
+    const src = join(dir, "src.mp3");
+    const dst = join(dir, "dst.mp3");
+    await writeFile(src, await bytesAt(MP3));
+    const beforeIno = (await stat(src)).ino;
+    const replacement = await bytesAt(FLAC);
+    const file = await wasi.open(src);
+    try {
+      file.tag().setTitle("Stale Path Backing");
+      await writeFile(src, replacement);
+      expect(
+        (await stat(src)).ino,
+        "writeFile truncates the same inode in place",
+      ).toStrictEqual(beforeIno);
+      await expectRejects(
+        () => file.saveToFile(dst),
+        FileOperationError,
+        "changed since it was opened",
+      );
+      expect(await bytesAt(src)).toStrictEqual(replacement);
+      await expectRejects(() => stat(dst), Error);
+    } finally {
+      file.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("[wasi] keeps the original audio payload on a path-backed save-as", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-wasi-payload-"));
+    const src = join(dir, "src.mp3");
+    const dst = join(dir, "dst.mp3");
+    await writeFile(src, await bytesAt(MP3));
+    const originalPayload = await mediaChecksumAt("wasi", src);
+    const file = await wasi.open(src);
+    try {
+      file.tag().setTitle("Payload Preserved");
+      await file.saveToFile(dst);
+    } finally {
+      file.dispose();
+    }
+    try {
+      expect(await mediaChecksumAt("wasi", dst)).toStrictEqual(originalPayload);
+      expect(await mediaChecksumAt("wasi", src)).toStrictEqual(originalPayload);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   for (const backend of BACKENDS) {
     it(`[${backend}] refuses to recreate a source that disappeared`, async () => {
@@ -246,6 +314,7 @@ describe("publication failure and retry", () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-partial-fail-"));
       const bad = join(dir, "missing", "out.mp3");
+      const good = join(dir, "out.mp3");
       const file = await tl.open(
         new File([await bytesAt(MP3)], "src.mp3"),
         WINDOWS,
@@ -259,6 +328,42 @@ describe("publication failure and retry", () => {
         file.tag().setTitle("Lost On Failure");
         await expectRejects(() => file.saveToFile(bad), FileOperationError);
         expect(file.isValid()).toStrictEqual(false);
+        await expectRejects(
+          () => file.saveToFile(good),
+          FileOperationError,
+          "invalid",
+        );
+        expect(file.isValid()).toStrictEqual(false);
+        await expectRejects(() => stat(good), Error);
+      } finally {
+        file.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it(`[${backend}] rejects a queued saveToFile after the first publication fails`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-partial-queued-"));
+      const bad = join(dir, "missing", "out.mp3");
+      const good = join(dir, "queued.mp3");
+      const file = await tl.open(
+        new File([await bytesAt(MP3)], "src.mp3"),
+        WINDOWS,
+      );
+      try {
+        file.tag().setTitle("Queued After Failure");
+        const first = expectRejects(
+          () => file.saveToFile(bad),
+          FileOperationError,
+        );
+        const second = expectRejects(
+          () => file.saveToFile(good),
+          FileOperationError,
+        );
+        await first;
+        await second;
+        expect(file.isValid()).toStrictEqual(false);
+        await expectRejects(() => stat(good), Error);
       } finally {
         file.dispose();
         await rm(dir, { recursive: true, force: true });
@@ -345,6 +450,148 @@ describe.skipIf(process.platform === "win32")(
           expect(await readlink(alias)).toStrictEqual(missing);
           await expectRejects(() => stat(alias), Error);
         } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      });
+    }
+  },
+);
+
+describe.skipIf(process.platform === "win32")(
+  "symlink retargeting and committed identity",
+  () => {
+    it("rejects a symlink retargeted while publication is suspended", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-retarget-"));
+      const targetA = join(dir, "a.mp3");
+      const targetB = join(dir, "b.mp3");
+      const alias = join(dir, "alias.mp3");
+      const originalA = await bytesAt(MP3);
+      const originalB = await bytesAt(FLAC);
+      await writeFile(targetA, originalA);
+      await writeFile(targetB, originalB);
+      await symlink(targetA, alias);
+      const expected = resolveFileIdentity(alias);
+      expect(expected).toBeDefined();
+      const real = getPlatformIO();
+      _setPlatformIOForTesting({
+        ...real,
+        async writeTempFile(path, data, mode) {
+          await real.writeTempFile!(path, data, mode);
+          await rm(alias);
+          await symlink(targetB, alias);
+        },
+      });
+      try {
+        await expectRejects(
+          () =>
+            publishFile(alias, originalA, {
+              kind: "existing",
+              identity: expected!,
+            }),
+          FileOperationError,
+          "changed",
+        );
+      } finally {
+        _resetPlatformIO();
+      }
+      try {
+        expect(await bytesAt(targetA)).toStrictEqual(originalA);
+        expect(await bytesAt(targetB)).toStrictEqual(originalB);
+        expect(await readlink(alias)).toStrictEqual(targetB);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    for (const backend of BACKENDS) {
+      it(`[${backend}] settles in place using the publisher's committed identity`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-settled-"));
+        const targetA = join(dir, "a.mp3");
+        const targetB = join(dir, "b.mp3");
+        const alias = join(dir, "alias.mp3");
+        await writeFile(targetA, await bytesAt(MP3));
+        const replacementB = await bytesAt(FLAC);
+        await writeFile(targetB, replacementB);
+        await symlink(targetA, alias);
+        const file = await tl.open(alias, { partial: false });
+        try {
+          file.tag().setTitle("Publisher Identity");
+          const real = getPlatformIO();
+          const resolvedA = await real.realpath!(targetA);
+          _setPlatformIOForTesting({
+            ...real,
+            async rename(from, to) {
+              await real.rename(from, to);
+              if (to === resolvedA) {
+                await rm(alias);
+                await symlink(targetB, alias);
+              }
+            },
+          });
+          try {
+            await file.saveToFile();
+          } finally {
+            _resetPlatformIO();
+          }
+          expect(await titleAt(backend, targetA)).toStrictEqual(
+            "Publisher Identity",
+          );
+          expect(await bytesAt(targetB)).toStrictEqual(replacementB);
+          expectThrows(
+            () => file.save(),
+            FileOperationError,
+            "changed since it was opened",
+          );
+          await expectRejects(
+            () => file.saveToFile(),
+            FileOperationError,
+            "changed since it was opened",
+          );
+          expect(await bytesAt(targetB)).toStrictEqual(replacementB);
+        } finally {
+          file.dispose();
+          await rm(dir, { recursive: true, force: true });
+        }
+      });
+    }
+
+    for (const backend of BACKENDS) {
+      it(`[${backend}] invalidates the handle when the committed identity cannot be established`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-no-identity-"));
+        const src = join(dir, "src.mp3");
+        const original = await bytesAt(MP3);
+        await writeFile(src, original);
+        const file = await tl.open(src, { partial: false });
+        try {
+          file.tag().setTitle("Unverified Identity");
+          const real = getPlatformIO();
+          _setPlatformIOForTesting({
+            ...real,
+            async stat(path) {
+              const info = await real.stat(path);
+              return path.includes(".taglib-") ? { ...info, ino: 0 } : info;
+            },
+          });
+          try {
+            await expectRejects(
+              () => file.saveToFile(),
+              FileOperationError,
+              "identity",
+            );
+          } finally {
+            _resetPlatformIO();
+          }
+          expect(await bytesAt(src)).toStrictEqual(original);
+          expect(file.isValid()).toStrictEqual(false);
+          await expectRejects(
+            () => file.saveToFile(),
+            FileOperationError,
+            "invalid",
+          );
+        } finally {
+          file.dispose();
           await rm(dir, { recursive: true, force: true });
         }
       });
@@ -654,6 +901,63 @@ describe("partial save-as baseline", () => {
 
 describe("partial edits during an async save", () => {
   for (const backend of BACKENDS) {
+    it(`[${backend}] keeps an edit made while publication is suspended`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dst = await createTempFile(".mp3");
+      const dst2 = await createTempFile(".mp3");
+      const file = await tl.open(
+        new File([await bytesAt(MP3)], "src.mp3"),
+        WINDOWS,
+      );
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.tag().setTitle("Batch Title");
+        const real = getPlatformIO();
+        const gate = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<void>();
+        _setPlatformIOForTesting({
+          ...real,
+          async writeTempFile(path, data, mode) {
+            await real.writeTempFile!(path, data, mode);
+            started.resolve();
+            await gate.promise;
+          },
+        });
+        try {
+          const pending = file.saveToFile(dst);
+          await started.promise;
+          file.tag().setArtist("Late Artist");
+          gate.resolve();
+          await pending;
+        } finally {
+          _resetPlatformIO();
+        }
+        expect(file.tag().title).toStrictEqual("Batch Title");
+        expect(file.tag().artist).toStrictEqual("Late Artist");
+        await file.saveToFile(dst2);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const second = await tl.open(await bytesAt(dst2), {
+          partial: false,
+        });
+        try {
+          expect(second.tag().title).toStrictEqual("Batch Title");
+          expect(second.tag().artist).toStrictEqual("Late Artist");
+        } finally {
+          second.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+        await rm(dst2).catch(() => {});
+      }
+    });
+
     it(`[${backend}] keeps edits made while the save is in flight`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dst = await createTempFile(".mp3");
@@ -699,6 +1003,102 @@ describe("partial edits during an async save", () => {
 // Keep the hard-link import covered by a direct full-handle publication
 // check: linked inodes are written through, never split by rename.
 describe.skipIf(process.platform === "win32")("hard link publication", () => {
+  it("rejects a hard link added during publication", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-link-race-"));
+    const src = join(dir, "src.mp3");
+    const alias = join(dir, "alias.mp3");
+    const original = await bytesAt(MP3);
+    await writeFile(src, original);
+    const file = await tl.open(src, { partial: false });
+    try {
+      file.tag().setTitle("Link Race");
+      const real = getPlatformIO();
+      _setPlatformIOForTesting({
+        ...real,
+        async writeTempFile(path, data, mode) {
+          await real.writeTempFile!(path, data, mode);
+          await link(src, alias);
+        },
+      });
+      try {
+        await expectRejects(
+          () => file.saveToFile(),
+          FileOperationError,
+          "hard link",
+        );
+      } finally {
+        _resetPlatformIO();
+      }
+      expect(file.isValid()).toStrictEqual(false);
+      expect(await bytesAt(src)).toStrictEqual(original);
+      expect((await stat(alias)).ino).toStrictEqual((await stat(src)).ino);
+    } finally {
+      file.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes through the verified descriptor method for hard links", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-link-verified-"));
+    const src = join(dir, "src.mp3");
+    const alias = join(dir, "alias.mp3");
+    await writeFile(src, await bytesAt(MP3));
+    await link(src, alias);
+    const file = await tl.open(src, { partial: false });
+    try {
+      file.tag().setTitle("Verified Descriptor");
+      const real = getPlatformIO();
+      let verified = 0;
+      _setPlatformIOForTesting({
+        ...real,
+        writeFile: async () => {
+          throw new Error("hard-link publication must not reopen by pathname");
+        },
+        async writeExistingVerified(path, data, verify) {
+          verified += 1;
+          return real.writeExistingVerified!(path, data, verify);
+        },
+      });
+      try {
+        await file.saveToFile();
+      } finally {
+        _resetPlatformIO();
+      }
+      expect(verified).toStrictEqual(1);
+      expect(await titleAt("wasi", src)).toStrictEqual("Verified Descriptor");
+      expect(await titleAt("wasi", alias)).toStrictEqual("Verified Descriptor");
+    } finally {
+      file.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("[wasi] writes through a hard-linked destination on sync save()", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-link-sync-"));
+    const src = join(dir, "src.mp3");
+    const alias = join(dir, "alias.mp3");
+    await writeFile(src, await bytesAt(MP3));
+    await link(src, alias);
+    const ino = (await stat(src)).ino;
+    const file = await tl.open(src);
+    try {
+      file.tag().setTitle("Sync Through Link");
+      expect(file.save()).toStrictEqual(true);
+    } finally {
+      file.dispose();
+    }
+    try {
+      expect((await stat(src)).ino).toStrictEqual(ino);
+      expect((await stat(alias)).ino).toStrictEqual(ino);
+      expect(await titleAt("wasi", alias)).toStrictEqual("Sync Through Link");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("[wasi] writes through a hard-linked destination", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "wasi" });
     const dir = await mkdtemp(join(tmpdir(), "taglib-link-"));

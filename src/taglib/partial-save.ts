@@ -65,15 +65,7 @@ function windowsOf(
   const tail = bytes.slice(bytes.length - footerSize);
   if (!metadataFitsInHeader(head, headerSize)) return undefined;
   if (!trailerFitsInFooter(tail, footerSize)) return undefined;
-  return {
-    head,
-    tail,
-    layout: {
-      headSize: headerSize,
-      tailStart: bytes.length - footerSize,
-      totalSize: bytes.length,
-    },
-  };
+  return { head, tail, layout: { totalSize: bytes.length } };
 }
 
 function identityChangedError(origin: string): FileOperationError {
@@ -136,6 +128,7 @@ function renderReplay(
   fullBytes: Uint8Array,
   options: SaveOptions | undefined,
   target: string,
+  liveHandle: WasmFileHandle,
 ): Uint8Array {
   const fresh = createHandle(fullBytes, false);
   try {
@@ -149,18 +142,25 @@ function renderReplay(
         { cause: error },
       );
     }
-    if (!fresh.save(options)) {
-      throw new FileOperationError("save", "Failed to save changes", target);
+    try {
+      if (!fresh.save(options)) {
+        throw new FileOperationError("save", "Failed to save changes", target);
+      }
+      const rendered = fresh.getBuffer();
+      if (rendered.length === 0) {
+        throw new FileOperationError(
+          "save",
+          "Save produced no file bytes",
+          target,
+        );
+      }
+      return rendered;
+    } catch (error) {
+      // Rendering started: a failed fresh render follows the same
+      // invalidate-on-failure policy as a live-handle render.
+      liveHandle.invalidate?.();
+      throw error;
     }
-    const rendered = fresh.getBuffer();
-    if (rendered.length === 0) {
-      throw new FileOperationError(
-        "save",
-        "Save produced no file bytes",
-        target,
-      );
-    }
-    return rendered;
   } finally {
     fresh.destroy();
   }
@@ -188,8 +188,10 @@ function withBaseline(
 type Settlement = {
   readonly windows: Windows | undefined;
   readonly remaining: readonly RecordedEdit[];
+  readonly batchLength: number;
   readonly rendered: Uint8Array;
   readonly inPlace: boolean;
+  readonly committedIdentity: FileIdentity;
 };
 
 /**
@@ -203,8 +205,22 @@ function settleAfterPublish(
   settlement: Settlement,
 ): Backing {
   const { backing, handle, target } = context;
-  const { windows, remaining, rendered, inPlace } = settlement;
+  const {
+    windows,
+    remaining,
+    batchLength,
+    rendered,
+    inPlace,
+    committedIdentity,
+  } = settlement;
   const raw = unwrapRecordedHandle(handle());
+  if (!raw.isValid()) {
+    throw new FileOperationError(
+      "save",
+      "The file was saved, but the live handle is invalid and cannot be reloaded",
+      target,
+    );
+  }
   const loaded =
     windows !== undefined
       ? raw.loadPartial?.(concat(windows.head, windows.tail))
@@ -226,15 +242,11 @@ function settleAfterPublish(
       { cause: error },
     );
   }
-  // Retire the batch only after the transition succeeded; the remaining edits
-  // stay journaled once for a partial settlement.
-  backing.edits.length = 0;
-  backing.edits.push(...remaining);
+  // Retire only the captured batch prefix: edits recorded during publication
+  // remain journaled and were just replayed onto the settled handle.
+  backing.edits.splice(0, batchLength);
   const origin = backing.originPath;
-  const identity =
-    inPlace && origin !== undefined
-      ? resolveFileIdentity(origin)
-      : backing.identity;
+  const identity = inPlace ? committedIdentity : backing.identity;
   if (windows !== undefined) {
     return withBaseline(backing, windows.layout, identity);
   }
@@ -282,20 +294,24 @@ export async function savePartial(
     fullBytes,
     context.options,
     target,
+    context.handle(),
   );
-  // Prepare the settlement before committing publication: once bytes are
-  // rendered, any failure invalidates the live handle.
-  const windows = same
-    ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
-    : undefined;
-  const remaining = backing.edits.slice(batch.length);
+  // Once bytes are rendered, any failure invalidates the live handle.
   try {
-    await publishFile(target, rendered, expectation);
+    const windows = same
+      ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
+      : undefined;
+    const committedIdentity = await publishFile(target, rendered, expectation);
+    // Take the remaining edits after publication completes: edits recorded
+    // while the publication was suspended belong to the next batch.
+    const remaining = backing.edits.slice(batch.length);
     return settleAfterPublish(context, {
       windows,
       remaining,
+      batchLength: batch.length,
       rendered,
       inPlace: same,
+      committedIdentity,
     });
   } catch (error) {
     unwrapRecordedHandle(context.handle()).invalidate?.();

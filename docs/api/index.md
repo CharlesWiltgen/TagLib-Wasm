@@ -2122,7 +2122,10 @@ save(options?: SaveOptions): boolean
 
 Returns `true` if successful. A failed write throws `FileOperationError` — in
 particular when the handle is partially loaded (open with `{ partial: false }`
-or use `saveToFile()`), and when a WASI path-mode write fails.
+or use `saveToFile()`), and when a WASI path-mode write fails. Once rendering
+starts, any save failure invalidates the handle, and every later `save()` or
+`saveToFile()` rejects until the file is reopened. Calling `save()` while any
+`saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2159,10 +2162,15 @@ Loading**: when the file was opened with partial loading enabled, `saveToFile()`
 re-reads the complete source, replays the edits recorded on the handle onto a
 fresh full handle, and writes the result. Saving in place (no `path`) replaces
 the source through a verified temporary sibling; a different destination
-leaves the source untouched. A hard-linked destination is written through the
-shared inode instead (non-atomic by design). A successful save settles the
-handle to the rendered bytes; a failure after rendering invalidates the handle,
-while a failure before rendering leaves it at its pre-save state.
+leaves the source untouched. A hard-linked destination is rewritten in place
+through its shared inode via a descriptor whose identity is verified first
+(non-atomic by design). The destination is resolved once and revalidated just
+before commit (a retargeted symlink or a newly added hard link aborts), and a
+WASI path-backed save-as re-checks the source generation after detaching it.
+Publication returns the committed identity the handle settles to; a failure
+after rendering invalidates the handle so later saves reject until reopened,
+while a failure before rendering leaves it at its pre-save state. Overlapping
+`saveToFile()` calls are serialized in order.
 
 ##### Example
 

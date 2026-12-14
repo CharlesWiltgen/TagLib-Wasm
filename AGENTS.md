@@ -226,12 +226,15 @@ props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains
 audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile())
 audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2.4 + ID3v1 sync
 // saveToFile(): a full handle saves its live TagLib object directly (a WASI
-// path-backed handle detaches into private bytes first); a partial handle
+// path-backed handle detaches into private bytes first and re-checks the
+// source generation after detach, even for a save-as); a partial handle
 // re-reads the complete source and replays the recorded edits onto a fresh
 // full handle. Both can save in place (verified temporary sibling, or a
-// non-atomic inode write-through when the destination has hard links) or to a
-// different destination; a successful save settles the handle to the rendered
-// representation, and a failure after rendering invalidates the handle.
+// non-atomic verified-descriptor write-through when the destination has hard
+// links) or to a different destination; the destination resolution, expected
+// identity and link count are revalidated right before commit, publication
+// returns the committed identity the handle settles to, and a failure after
+// rendering invalidates the handle so later saves reject until it is reopened.
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
@@ -880,19 +883,26 @@ that cache, and it is never sent back as write state.
   source, opens a fresh full handle, replays the recorded calls through
   TagLib's setters, saves, and publishes atomically. Full handles never replay:
   they save the live object directly.
-- **Publication** goes through one helper (`src/utils/publish.ts`): the source
-  identity (dev/ino/size/mtime) captured at open is verified, the destination's
-  expected identity is revalidated immediately before commit, symlink
-  destinations resolve to their target (a dangling symlink is an error, never a
-  new destination), hard links are written through the shared inode
+- **Publication** goes through one helper (`src/utils/publish.ts`): the
+  destination is resolved once (a dangling symlink is an error, never a new
+  destination) and its expected identity and link count are revalidated
+  immediately before commit (a symlink retargeted or a hard link added before
+  commit aborts without writing); hard links are written through the shared
+  inode via a descriptor whose identity is verified before truncating
   (non-atomic by design), and other bytes land via a mode-preserving temp
-  sibling + rename. A save-as keeps the open-time identity as its generation,
-  so a later `save()` to a source replaced in the meantime rejects.
+  sibling + rename. Publication returns the committed identity (the temp
+  inode's stat before rename, or the verified descriptor's stat) and callers
+  settle to that identity rather than re-statting the path. A save-as keeps
+  the open-time identity as its generation, so a later `save()` to a source
+  replaced in the meantime rejects. A path-backed save-as also re-checks the
+  source generation after detaching the source stream.
 - **Save failure policy**: once rendering starts, any failure (native save,
-  publication, or partial settlement/replay) invalidates the live handle;
-  failures before rendering (target validation, source re-read, or the
-  fresh-handle replay for a partial load) leave the live handle at its pre-save
-  state.
+  partial fresh render, publication, or settlement/replay) invalidates the live
+  handle, and every later `save()`/`saveToFile()` rejects until the file is
+  reopened; failures before rendering (target validation, source re-read, or
+  applying the recorded edits onto a fresh handle) leave the live handle at
+  its pre-save state. Overlapping `saveToFile()` calls serialize in order,
+  and `save()` throws while one is in flight.
 
 #### Rules when adding or changing an `AudioFile` method
 

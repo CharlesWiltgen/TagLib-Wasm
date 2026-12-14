@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,6 +18,7 @@ import {
   expect,
   it,
 } from "vite-plus/test";
+import { expectRejects } from "../../tests/_assert-helpers.ts";
 import { cleanupTempFiles, createTempFile } from "../../tests/test-utils.ts";
 import {
   _resetPlatformIO,
@@ -162,6 +172,63 @@ describe("getPlatformIO", () => {
         expect(result).toEqual(data);
       } finally {
         await rm(tmpFile, { force: true });
+      }
+    });
+  });
+
+  describe("writeExistingVerified", () => {
+    it("writes through the verified descriptor after the pathname is replaced", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "platform-io-verified-"));
+      try {
+        const file = join(dir, "file.bin");
+        const alias = join(dir, "alias.bin");
+        const replacement = join(dir, "replacement.bin");
+        await writeFile(file, new Uint8Array([1, 2, 3, 4, 5]));
+        await link(file, alias);
+        const replacementBytes = new Uint8Array([9, 9, 9]);
+        await writeFile(replacement, replacementBytes);
+        const originalIno = (await stat(file)).ino;
+        const update = new Uint8Array([7, 7, 7, 7, 7, 7]);
+        const io = getPlatformIO();
+        expect(typeof io.writeExistingVerified).toStrictEqual("function");
+        let seenIno: number | undefined;
+        const after = await io.writeExistingVerified!(
+          file,
+          update,
+          async (info) => {
+            seenIno = info.ino;
+            await rename(replacement, file);
+          },
+        );
+        expect(seenIno).toStrictEqual(originalIno);
+        expect(after.ino).toStrictEqual(originalIno);
+        expect(new Uint8Array(await readFile(alias))).toStrictEqual(update);
+        expect(new Uint8Array(await readFile(file))).toStrictEqual(
+          replacementBytes,
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("leaves the file untouched when verification fails", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "platform-io-verify-fail-"));
+      try {
+        const file = join(dir, "file.bin");
+        const original = new Uint8Array([1, 2, 3, 4]);
+        await writeFile(file, original);
+        const io = getPlatformIO();
+        await expectRejects(
+          () =>
+            io.writeExistingVerified!(file, new Uint8Array([5, 6]), () => {
+              throw new Error("identity mismatch");
+            }),
+          Error,
+          "identity mismatch",
+        );
+        expect(new Uint8Array(await readFile(file))).toStrictEqual(original);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
       }
     });
   });

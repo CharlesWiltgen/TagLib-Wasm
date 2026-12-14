@@ -9,43 +9,55 @@ function currentCwd(): string | undefined {
   return g.process?.cwd?.();
 }
 
-function normalizeAbsolute(path: string): string {
-  const slashed = path.replaceAll("\\", "/");
-  const isUnc = slashed.startsWith("//");
-  const driveMatch = /^([A-Za-z]:)(\/.*)?$/.exec(slashed);
-  const drive = driveMatch?.[1];
-  const body = drive ? (driveMatch?.[2] ?? "/") : slashed.replace(/^\/+/, "/");
-  const rooted = body.startsWith("/");
-  const out: string[] = [];
-  for (const segment of body.split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment === "..") {
-      if (out.length > 0 && out[out.length - 1] !== "..") out.pop();
-      else if (!rooted) out.push("..");
-      continue;
-    }
-    out.push(segment);
+/** Whether the host path grammar is Windows (drive letters, backslashes). */
+export function isWindowsPlatform(): boolean {
+  if (isDeno()) return Deno.build.os === "windows";
+  const g = globalThis as { process?: { platform?: string } };
+  return g.process?.platform === "win32";
+}
+
+function isAbsolutePath(path: string, windows: boolean): boolean {
+  if (!windows) return path.startsWith("/");
+  return (
+    /^[A-Za-z]:[\\/]/.test(path) ||
+    path.startsWith("\\\\") ||
+    path.startsWith("//")
+  );
+}
+
+function joinCwd(cwd: string, path: string, windows: boolean): string {
+  const separator = windows ? (cwd.includes("\\") ? "\\" : "/") : "/";
+  if (cwd.endsWith("/") || (windows && cwd.endsWith("\\"))) {
+    return `${cwd}${path}`;
   }
-  if (drive) return `${drive}/${out.join("/")}`;
-  const prefix = isUnc ? "//" : rooted ? "/" : "";
-  return prefix + out.join("/");
+  return `${cwd}${separator}${path}`;
 }
 
 /**
- * Bind a path to an absolute, normalized spelling using the current cwd.
- * A handle stores this at open so a later cwd change cannot redirect source
- * verification or publication to another file.
+ * Bind a path to an absolute spelling using the current cwd, without lexical
+ * `..` collapsing or separator rewriting on POSIX: the filesystem resolves
+ * traversal (including symlinked directories) and literal backslashes stay
+ * filename bytes. A handle stores this at open so a later cwd change cannot
+ * redirect source verification or publication to another file.
  */
 export function resolveAbsolutePath(path: string): string {
-  const slashed = path.replaceAll("\\", "/");
-  const absolute = slashed.startsWith("/") || /^[A-Za-z]:/.test(slashed);
-  if (!absolute) {
-    const cwd = currentCwd();
-    if (cwd !== undefined) {
-      return normalizeAbsolute(`${cwd.replace(/[\\/]+$/, "")}/${path}`);
+  const windows = isWindowsPlatform();
+  if (isAbsolutePath(path, windows)) return path;
+  const cwd = currentCwd();
+  if (cwd === undefined) return path;
+  if (windows) {
+    const driveRelative = /^([A-Za-z]):(.*)$/.exec(path);
+    if (driveRelative !== null) {
+      const cwdDrive = /^([A-Za-z]):/.exec(cwd)?.[1];
+      if (cwdDrive?.toLowerCase() === driveRelative[1].toLowerCase()) {
+        return joinCwd(cwd, driveRelative[2].replace(/^[\\/]+/, ""), windows);
+      }
+      // Drive-relative on another drive: let the filesystem resolve it rather
+      // than treating it as a drive-absolute path.
+      return path;
     }
   }
-  return normalizeAbsolute(path);
+  return joinCwd(cwd, path, windows);
 }
 
 /**

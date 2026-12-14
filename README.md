@@ -622,10 +622,12 @@ result — in place through a verified temporary sibling, or to a different
 destination with the source left untouched. A partially loaded handle saves
 with `saveToFile()`: it re-reads the complete source, replays the edits recorded
 on the handle onto a fresh full handle, and publishes the result the same way.
-A successful save settles the handle to the rendered bytes. `save()` and
-`getFileBuffer()` throw `FileOperationError` on a partial handle because only
-its windows are in memory. Partial loading applies when the metadata is
-provably inside the windows (MPEG, FLAC, Ogg, MP4); other files load in full.
+A successful save settles the handle to the rendered bytes using the identity
+the publisher committed; a failure after rendering invalidates the handle, and
+later saves reject until it is reopened. `save()` and `getFileBuffer()` throw
+`FileOperationError` on a partial handle because only its windows are in
+memory. Partial loading applies when the metadata is provably inside the
+windows (MPEG, FLAC, Ogg, MP4); other files load in full.
 
 ### Runtime Optimization Tiers
 
@@ -806,8 +808,9 @@ under every bundler:
   bytes or use `save()`: `getFileBuffer()`
   and `save()` throw `FileOperationError`, so open with `{ partial: false }`
   when you need the edited bytes in memory. A save targeting a hard-linked
-  file writes through the shared inode (non-atomic by design) so every link
-  sees the edit.
+  file is rewritten in place through its shared inode via a descriptor whose
+  identity is verified first (non-atomic by design) so every link sees the
+  edit.
   On Node.js/Deno, a WASI path open seeks through the file instead and ignores
   the window options. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature

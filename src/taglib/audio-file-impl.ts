@@ -16,24 +16,21 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
+import { type FileIdentity, resolveAbsolutePath } from "../utils/file.ts";
 import {
-  asSaveError,
+  assertSavableHandle,
   type Backing,
   createFullBacking,
   createPersistence,
   createSettledFullBacking,
+  detachPathBackedSource,
   type Persistence,
   renderLiveSave,
   validateFullSaveTarget,
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
 import { unwrapRecordedHandle } from "./partial-edits.ts";
-import {
-  type PublishExpectation,
-  publicationExpectation,
-  publishFileSync,
-} from "../utils/publish.ts";
+import { publicationExpectation, publishFileSync } from "../utils/publish.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -98,36 +95,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  /** Save a path-backed handle by detaching it into private bytes first. */
-  private savePathBacked(
-    handle: WasmFileHandle,
-    options: SaveOptions | undefined,
-    origin: string,
-    expectation: PublishExpectation,
-  ): void {
-    try {
-      if (handle.detachBacking?.() !== true) {
-        throw new Error("The path-backed handle could not be detached");
-      }
-    } catch (error) {
-      throw asSaveError(error, origin);
-    }
-    const rendered = renderLiveSave(handle, options, origin);
-    try {
-      publishFileSync(origin, rendered, expectation);
-      if (handle.adoptDetachedBacking?.() !== true) {
-        throw new FileOperationError(
-          "save",
-          "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
-          origin,
-        );
-      }
-    } catch (error) {
-      handle.invalidate?.();
-      throw error;
-    }
-  }
-
   private clearCaches(): void {
     this.cachedAudioProperties = null;
     this.pathModeBuffer = null;
@@ -138,25 +105,26 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     handle: WasmFileHandle,
     options: SaveOptions | undefined,
   ): boolean {
-    let saved: boolean;
     try {
-      saved = handle.save(options);
+      if (!handle.save(options)) {
+        handle.invalidate?.();
+        return false;
+      }
+      if (handle.getBuffer().length === 0) {
+        handle.invalidate?.();
+        return false;
+      }
+      return true;
     } catch {
       handle.invalidate?.();
       return false;
     }
-    if (!saved) {
-      handle.invalidate?.();
-      return false;
-    }
-    if (handle.getBuffer().length === 0) {
-      handle.invalidate?.();
-      return false;
-    }
-    return true;
   }
 
   save(options?: SaveOptions): boolean {
+    if (this.fileHandle !== null) {
+      assertSavableHandle(this.fileHandle, this.sourcePath);
+    }
     if (this.pendingSaves > 0) {
       throw new FileOperationError(
         "save",
@@ -181,32 +149,35 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     const expectation = publicationExpectation(relation, backing.identity);
     const handle = this.handle;
 
-    if (backing.pathBacked) {
-      if (origin === undefined) {
+    if (origin === undefined) {
+      if (backing.pathBacked) {
         throw new FileOperationError(
           "save",
           "The path-backed handle has no source path",
         );
       }
-      this.savePathBacked(handle, options, origin, expectation);
-    } else if (origin !== undefined) {
-      const rendered = renderLiveSave(handle, options, origin);
-      try {
-        publishFileSync(origin, rendered, expectation);
-      } catch (error) {
-        handle.invalidate?.();
-        throw error;
-      }
-    } else if (!this.saveBufferInMemory(handle, options)) {
-      return false;
+      if (!this.saveBufferInMemory(handle, options)) return false;
+      this.clearCaches();
+      return true;
     }
 
-    if (origin !== undefined) {
-      this.backing = createSettledFullBacking(
-        origin,
-        resolveFileIdentity(origin),
-      );
+    if (backing.pathBacked) detachPathBackedSource(backing, handle, origin);
+    const rendered = renderLiveSave(handle, options, origin);
+    let committed: FileIdentity;
+    try {
+      committed = publishFileSync(origin, rendered, expectation);
+      if (backing.pathBacked && handle.adoptDetachedBacking?.() !== true) {
+        throw new FileOperationError(
+          "save",
+          "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
+          origin,
+        );
+      }
+    } catch (error) {
+      handle.invalidate?.();
+      throw error;
     }
+    this.backing = createSettledFullBacking(origin, committed);
     this.clearCaches();
     return true;
   }

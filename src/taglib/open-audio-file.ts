@@ -10,6 +10,7 @@ import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
 import {
   type FileIdentity,
+  isWindowsPlatform,
   resolveAbsolutePath,
   resolveFileIdentity,
   sameFileVersion,
@@ -76,6 +77,12 @@ function trimTrailingSeparators(p: string): string {
 }
 
 function toWasiPath(osPath: string): string {
+  if (!isWindowsPlatform()) {
+    // POSIX: keep separators and traversal untouched — backslash is a
+    // filename byte, and the filesystem resolves `..` through symlinks.
+    return osPath.startsWith("/") ? osPath : `/${osPath}`;
+  }
+
   // Reject UNC paths (\\server\share\...) — not supported in WASI
   if (osPath.startsWith("\\\\") || osPath.startsWith("//")) {
     throw new FileOperationError(
@@ -84,31 +91,37 @@ function toWasiPath(osPath: string): string {
     );
   }
 
-  let p = osPath;
+  let p = osPath.replaceAll("\\", "/");
 
   // Resolve relative paths against CWD
-  if (!p.startsWith("/") && !/^[A-Za-z]:/.test(p)) {
+  if (!p.startsWith("/") && !/^[A-Za-z]:\//.test(p)) {
     const g = globalThis as Record<string, unknown>;
     const cwd = isDeno()
       ? Deno.cwd()
       : (g.process as { cwd(): string })?.cwd?.();
     if (cwd) {
-      p = trimTrailingSeparators(cwd) + "/" + p;
+      p = trimTrailingSeparators(cwd.replaceAll("\\", "/")) + "/" + p;
     }
   }
 
-  // Normalize separators and map drive letter to virtual prefix
-  p = p.replaceAll("\\", "/");
+  // Map drive letter to virtual prefix
   const driveMatch = /^([A-Za-z]):\//.exec(p);
   if (driveMatch) {
     p = `/${driveMatch[1].toUpperCase()}${p.slice(2)}`;
   }
-
-  // Collapse dot segments and ensure leading /
-  p = p.replaceAll("/./", "/").replace(/\/+/g, "/");
   if (!p.startsWith("/")) p = "/" + p;
 
   return p;
+}
+
+/**
+ * The WASI guest's host path resolver rejects `..` segments and rewrites
+ * backslashes, so those POSIX paths take the buffer route and let the host
+ * filesystem resolve them instead.
+ */
+function needsHostPathResolution(absolute: string): boolean {
+  if (absolute.split(/[\\/]/).includes("..")) return true;
+  return !isWindowsPlatform() && absolute.includes("\\");
 }
 
 /**
@@ -126,6 +139,7 @@ export async function openWasiPath(
 ): Promise<AudioFile | undefined> {
   if (!module.isWasi || !module.loadAudioPath) return undefined;
   const absolute = resolveAbsolutePath(input);
+  if (needsHostPathResolution(absolute)) return undefined;
   const identity = resolveFileIdentity(absolute);
   const fileHandle = await module.loadAudioPath(toWasiPath(absolute), input);
   try {
@@ -191,7 +205,7 @@ export async function openFromBuffer(
     : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
   try {
     if (loaded.kind === "window") {
-      const { head, tail, headSize, tailStart, totalSize } = loaded.window;
+      const { head, tail, totalSize } = loaded.window;
       if (fileHandle.loadPartial?.(windowImage(head, tail)) !== true) {
         throw new InvalidFormatError(
           "Failed to load audio file. Its metadata window may be corrupted or in an unsupported format",
@@ -201,7 +215,7 @@ export async function openFromBuffer(
       const backing = createPartialBacking(
         windowSourceOf(input, boundSource),
         boundSource,
-        { headSize, tailStart, totalSize },
+        { totalSize },
         opts.maxHeaderSize,
         opts.maxFooterSize,
         identity,
