@@ -34,8 +34,6 @@ describe("loadAudioData", () => {
   ): void {
     expect(result.kind).toStrictEqual("window");
     if (result.kind !== "window") return;
-    expect(result.window.headSize).toStrictEqual(headerSize);
-    expect(result.window.tailStart).toStrictEqual(content.length - footerSize);
     expect(result.window.totalSize).toStrictEqual(content.length);
     expect(result.window.head).toStrictEqual(content.slice(0, headerSize));
     expect(result.window.tail).toStrictEqual(

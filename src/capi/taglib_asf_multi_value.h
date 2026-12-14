@@ -5,6 +5,9 @@
 #include <asfattribute.h>
 #include <asffile.h>
 #include <asftag.h>
+#include <tbytevector.h>
+
+#include <vector>
 
 namespace taglib_wasm {
 
@@ -12,31 +15,30 @@ namespace taglib_wasm {
  * RAII guard compensating TagLib 2.3.1's ASF multi-value attribute rotation.
  *
  * WHY. ASF::Tag holds multi-value attributes in order, but the file render
- * (asffile.cpp:565-583) splits each attribute: the FIRST value goes into the
- * Extended Content Description Object and the REST into the Metadata Library
- * Object. The header extension parses MLO before ECDO, so parse(render(L))
- * is a LEFT ROTATION by one: [A,B,C] reads back as [B,C,A]. Because the
- * split happens at RENDER time, even a no-op save flips the read order on
- * every write (parse followed by re-render is an involution), so a
- * compensation applied only at setProperties() was not idempotent.
+ * (asffile.cpp:631-683) splits each attribute: the FIRST value eligible for
+ * the Extended Content Description Object goes into ECDO, the FIRST value
+ * eligible for the Metadata Object goes into Metadata, and every remaining
+ * value goes into the Metadata Library Object (MLO). Parsing concatenates the
+ * values in header-object order, so when the header extension (Metadata/MLO)
+ * parses before ECDO, parse(render(L)) rotates L: [A,B,C] reads back as
+ * [B,C,A]. When ECDO precedes the header extension the parse order matches the
+ * render order and no rotation happens.
  *
- * The guard right-rotates a multi-value attribute that TagLib splits across
- * the Extended Content Description and Metadata Library objects immediately
- * before file->save() renders the file, and restores the original lists
- * afterwards, so parse(render(rightRotate(L))) == L. Localized, stream-scoped,
- * GUID and large values render to one object in order and are left alone. That
- * makes both fresh writes and no-op saves round-trip in the caller's order and
- * keeps the on-disk layout stable across repeated saves.
+ * The guard therefore reads the file's own header-object order (including the
+ * objects TagLib::File::save() will create when absent) to learn the actual
+ * parse order of the three buckets, partitions the caller's list exactly as
+ * the serializer will, and reorders the in-memory values just before
+ * `file->save()` renders it. The original lists are restored afterwards, so
+ * parse(render(planned(L))) == L. If a requested order cannot be represented
+ * under the file's bucket parse order (for example a fallback value first
+ * when Metadata/MLO parse before ECDO), the list is left untouched.
  *
- * This is NOT a reversal: a naive reversal would be wrong for three or more
- * values ([A,B,C] would read back as [A,C,B]).
- *
- * Files written by other taggers keep reading exactly as TagLib merges them
- * (MLO first whenever MLO precedes ECDO) — the guard only stabilizes OUR
- * writes and saves. GUARD: tests/multi-value-tags.test.ts asserts exact-order
- * round-trips AND no-op-save stability for wma with 2 and 3 values on both
- * backends. If a TagLib bump ever fixes the render, those tests go red and
- * this guard must be DELETED, not adjusted (taglib-ilrg).
+ * Files written by other taggers keep reading exactly as TagLib merges them —
+ * the guard only stabilizes OUR writes and saves. GUARD:
+ * tests/multi-value-tags.test.ts and tests/asf-physical-records.test.ts assert
+ * exact-order round-trips and consecutive-save stability on both backends. If
+ * a TagLib bump ever fixes the render, those tests go red and this guard must
+ * be DELETED, not adjusted (taglib-ilrg).
  */
 class ASFMultiValueRotationGuard {
 public:
@@ -46,20 +48,17 @@ public:
         if (!asf) return;
         auto* tag = asf->tag();
         if (!tag) return;
+        const std::vector<char> order = parseOrder(file);
+        if (order.empty()) return;
         auto& map = tag->attributeListMap();
         for (auto& [name, attrs] : map) {
-            // TagLib splits a list across the Extended Content Description
-            // (first ECDO-eligible value) and the Metadata Library (the rest)
-            // only when every value is ECDO-eligible; localized, stream-scoped,
-            // GUID and large values stay in the Metadata Library in order.
-            if (!splitsAcrossEcdoAndLibrary(attrs)) continue;
-            m_saved[name] = attrs;
-            TagLib::ASF::Attribute last = attrs.back();
-            TagLib::ASF::AttributeList rotated;
-            rotated.append(last);
-            for (unsigned int i = 0; i + 1 < attrs.size(); i++)
-                rotated.append(attrs[i]);
-            attrs = rotated;
+            if (attrs.size() < 2) continue;
+            const TagLib::ASF::AttributeList original = attrs;
+            TagLib::ASF::AttributeList planned;
+            if (!planRotation(original, order, planned)) continue;
+            if (sameOrder(original, planned)) continue;
+            m_saved[name] = original;
+            attrs = planned;
         }
     }
 
@@ -79,14 +78,254 @@ public:
         delete;
 
 private:
-    static bool splitsAcrossEcdoAndLibrary(
-        const TagLib::ASF::AttributeList& attrs)
+    static const TagLib::ByteVector& ecdoGuid()
     {
-        if (attrs.size() < 2) return false;
-        for (const auto& attr : attrs) {
-            if (attr.type() == TagLib::ASF::Attribute::GuidType) return false;
-            if (attr.dataSize() > 65535) return false;
-            if (attr.language() != 0 || attr.stream() != 0) return false;
+        static const TagLib::ByteVector guid(
+            "\x40\xa4\xd0\xd2\x07\xe3\xd2\x11\x97\xf0\x00\xa0\xc9\x5e\xa8"
+            "\x50",
+            16);
+        return guid;
+    }
+
+    static const TagLib::ByteVector& extensionGuid()
+    {
+        static const TagLib::ByteVector guid(
+            "\xb5\x03\xbf\x5f\x2e\xa9\xcf\x11\x8e\xe3\x00\xc0\x0c\x20\x53"
+            "\x65",
+            16);
+        return guid;
+    }
+
+    static const TagLib::ByteVector& metadataGuid()
+    {
+        static const TagLib::ByteVector guid(
+            "\xea\xcb\xf8\xc5\xaf\x5b\x77\x48\x84\x67\xaa\x8c\x44\xfa\x4c"
+            "\xca",
+            16);
+        return guid;
+    }
+
+    static const TagLib::ByteVector& libraryGuid()
+    {
+        static const TagLib::ByteVector guid(
+            "\x94\x1c\x23\x44\x98\x94\xd1\x49\xa1\x41\x1d\x13\x4e\x45\x70"
+            "\x54",
+            16);
+        return guid;
+    }
+
+    static bool isEcdoEligible(const TagLib::ASF::Attribute& attr)
+    {
+        return attr.type() != TagLib::ASF::Attribute::GuidType &&
+               attr.dataSize() <= 65535 && attr.language() == 0 &&
+               attr.stream() == 0;
+    }
+
+    static bool isMetadataEligible(const TagLib::ASF::Attribute& attr)
+    {
+        return attr.type() != TagLib::ASF::Attribute::GuidType &&
+               attr.dataSize() <= 65535 && attr.language() == 0 &&
+               attr.stream() != 0;
+    }
+
+    /**
+     * The bucket parse order after TagLib::File::save() renders the header.
+     * Each top-level object is visited in its current stream order; missing
+     * ECDO/header-extension objects are appended by save() in that order, and
+     * missing Metadata/Metadata-Library children are appended to the header
+     * extension in that order.
+     */
+    static std::vector<char> parseOrder(TagLib::File* file)
+    {
+        using TagLib::ByteVector;
+        std::vector<char> order;
+        if (file == nullptr) return order;
+        const TagLib::offset_t position = file->tell();
+        auto readAt = [file](TagLib::offset_t offset, size_t length) {
+            file->seek(offset, TagLib::File::Beginning);
+            return file->readBlock(length);
+        };
+
+        const ByteVector header = readAt(0, 30);
+        if (header.size() != 30) {
+            file->seek(position, TagLib::File::Beginning);
+            return order;
+        }
+        const long long headerSize = header.toLongLong(16, false);
+        const unsigned int count = header.toUInt(24, false);
+        if (headerSize < 30 || count > 50000) {
+            file->seek(position, TagLib::File::Beginning);
+            return order;
+        }
+
+        std::vector<char> topLevel;
+        std::vector<char> children;
+        bool hasEcdo = false;
+        bool hasExtension = false;
+        bool hasMetadata = false;
+        bool hasLibrary = false;
+
+        long long offset = 30;
+        for (unsigned int i = 0; i < count && offset + 24 <= headerSize;
+             ++i) {
+            const ByteVector objectHeader = readAt(offset, 24);
+            if (objectHeader.size() != 24) break;
+            const ByteVector guid = objectHeader.mid(0, 16);
+            const long long objectSize = objectHeader.toLongLong(16, false);
+            if (objectSize < 24 || offset + objectSize > headerSize) break;
+            if (guid == ecdoGuid()) {
+                hasEcdo = true;
+                topLevel.push_back('E');
+            } else if (guid == extensionGuid()) {
+                hasExtension = true;
+                topLevel.push_back('H');
+                parseExtensionChildren(readAt, offset, objectSize, children,
+                                       hasMetadata, hasLibrary);
+            }
+            offset += objectSize;
+        }
+
+        if (!hasEcdo) topLevel.push_back('E');
+        if (!hasExtension) topLevel.push_back('H');
+        if (!hasMetadata) children.push_back('M');
+        if (!hasLibrary) children.push_back('L');
+
+        for (char kind : topLevel) {
+            if (kind == 'E') {
+                order.push_back('E');
+            } else {
+                for (char child : children) order.push_back(child);
+            }
+        }
+        file->seek(position, TagLib::File::Beginning);
+        return order;
+    }
+
+    template <typename ReadAt>
+    static void parseExtensionChildren(ReadAt readAt,
+                                       TagLib::offset_t objectOffset,
+                                       long long objectSize,
+                                       std::vector<char>& children,
+                                       bool& hasMetadata, bool& hasLibrary)
+    {
+        using TagLib::ByteVector;
+        if (objectSize < 46) return;
+        const ByteVector extensionHeader = readAt(objectOffset + 24, 22);
+        if (extensionHeader.size() != 22) return;
+        const unsigned int dataSize = extensionHeader.toUInt(18, false);
+        const TagLib::offset_t dataStart = objectOffset + 46;
+        const TagLib::offset_t dataEnd =
+            dataStart + static_cast<TagLib::offset_t>(dataSize);
+        if (dataEnd > objectOffset + objectSize) return;
+        TagLib::offset_t childOffset = dataStart;
+        while (childOffset + 24 <= dataEnd) {
+            const ByteVector childHeader = readAt(childOffset, 24);
+            if (childHeader.size() != 24) break;
+            const ByteVector guid = childHeader.mid(0, 16);
+            const long long childSize = childHeader.toLongLong(16, false);
+            if (childSize < 24 || childOffset + childSize > dataEnd) break;
+            if (guid == metadataGuid()) {
+                hasMetadata = true;
+                children.push_back('M');
+            } else if (guid == libraryGuid()) {
+                hasLibrary = true;
+                children.push_back('L');
+            }
+            childOffset += static_cast<TagLib::offset_t>(childSize);
+        }
+    }
+
+    /**
+     * Choose a rendered order R whose serialized buckets parse back as \a
+     * original. Bucket E holds the first ECDO-eligible value in R, bucket M
+     * the first Metadata-eligible value, and bucket L (MLO) every other value
+     * in R order. Returns false when \a original cannot be represented under
+     * the file's bucket parse order.
+     */
+    static bool planRotation(
+        const TagLib::ASF::AttributeList& original,
+        const std::vector<char>& order,
+        TagLib::ASF::AttributeList& planned)
+    {
+        bool hasEcdoCandidate = false;
+        bool hasMetadataCandidate = false;
+        for (const auto& attr : original) {
+            if (isEcdoEligible(attr)) hasEcdoCandidate = true;
+            if (isMetadataEligible(attr)) hasMetadataCandidate = true;
+        }
+        const size_t n = original.size();
+        const size_t ecdoSize = hasEcdoCandidate ? 1 : 0;
+        const size_t metadataSize = hasMetadataCandidate ? 1 : 0;
+        const size_t librarySize =
+            n - ecdoSize - metadataSize;
+
+        int chosenEcdo = -1;
+        int chosenMetadata = -1;
+        size_t position = 0;
+        for (char bucket : order) {
+            const size_t size = bucket == 'E'   ? ecdoSize
+                                : bucket == 'M' ? metadataSize
+                                                : librarySize;
+            if (size == 0) continue;
+            if (bucket == 'E') {
+                if (position >= n || !isEcdoEligible(original[position]))
+                    return false;
+                chosenEcdo = static_cast<int>(position);
+                ++position;
+            } else if (bucket == 'M') {
+                if (position >= n ||
+                    !isMetadataEligible(original[position]))
+                    return false;
+                chosenMetadata = static_cast<int>(position);
+                ++position;
+            } else {
+                position += size;
+                if (position > n) return false;
+            }
+        }
+        if (position != n) return false;
+
+        if (chosenEcdo >= 0) planned.append(original[chosenEcdo]);
+        if (chosenMetadata >= 0) planned.append(original[chosenMetadata]);
+        for (size_t i = 0; i < n; ++i) {
+            if (static_cast<int>(i) == chosenEcdo ||
+                static_cast<int>(i) == chosenMetadata)
+                continue;
+            planned.append(original[i]);
+        }
+        return true;
+    }
+
+    static bool sameOrder(const TagLib::ASF::AttributeList& a,
+                          const TagLib::ASF::AttributeList& b)
+    {
+        if (a.size() != b.size()) return false;
+        for (unsigned int i = 0; i < a.size(); ++i) {
+            if (a[i].type() != b[i].type() || a[i].stream() != b[i].stream() ||
+                a[i].language() != b[i].language() ||
+                a[i].dataSize() != b[i].dataSize())
+                return false;
+            switch (a[i].type()) {
+            case TagLib::ASF::Attribute::UnicodeType:
+                if (a[i].toString() != b[i].toString()) return false;
+                break;
+            case TagLib::ASF::Attribute::BytesType:
+            case TagLib::ASF::Attribute::GuidType:
+                if (a[i].toByteVector() != b[i].toByteVector()) return false;
+                break;
+            case TagLib::ASF::Attribute::BoolType:
+                if (a[i].toBool() != b[i].toBool()) return false;
+                break;
+            case TagLib::ASF::Attribute::WordType:
+                if (a[i].toUShort() != b[i].toUShort()) return false;
+                break;
+            case TagLib::ASF::Attribute::DWordType:
+                if (a[i].toUInt() != b[i].toUInt()) return false;
+                break;
+            case TagLib::ASF::Attribute::QWordType:
+                if (a[i].toULongLong() != b[i].toULongLong()) return false;
+                break;
+            }
         }
         return true;
     }

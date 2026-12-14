@@ -140,6 +140,25 @@ describe("rendered-representation settlement", () => {
         reopened.dispose();
       }
     });
+
+    it(`[${backend}] a retained tag() facade reads the rendered representation after save`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
+      );
+      const longTitle = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      const retained = file.tag();
+      try {
+        retained.setTitle(longTitle);
+        expect(file.save()).toStrictEqual(true);
+        expect(
+          retained.title,
+          `${backend}: retained facade reports the rendered title`,
+        ).toStrictEqual(longTitle.slice(0, 20));
+      } finally {
+        file.dispose();
+      }
+    });
   }
 });
 

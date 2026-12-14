@@ -15,6 +15,9 @@ const NODE_FS_BROWSER_STUB = `
   export function getNodeFsSync() {
     return null;
   }
+  export function nodeRealpathSync() {
+    return undefined;
+  }
 `;
 
 /**

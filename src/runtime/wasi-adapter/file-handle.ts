@@ -367,11 +367,6 @@ export class WasiFileHandle implements FileHandle {
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void {
     this.checkNotDestroyed();
     stripLiveId3Tags(this.state.wasi, this.live, opts);
-    const prior = this.state.stripId3;
-    this.state.stripId3 = {
-      v1: (prior?.v1 ?? false) || opts.v1,
-      v2: (prior?.v2 ?? false) || opts.v2,
-    };
     invalidate(this.state);
   }
 

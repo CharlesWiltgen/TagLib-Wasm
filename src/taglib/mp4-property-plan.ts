@@ -17,12 +17,7 @@ import {
   type AtomEditLog,
   type PropertyWriteKind,
 } from "./mp4-atom-edits.ts";
-import {
-  atomDerivedField,
-  atomFields,
-  MP4_FREEFORM_PREFIX,
-} from "./mp4-atom-fields.ts";
-import { freeformGroups, type FreeformGroup } from "./mp4-atom-snapshot.ts";
+import { freeformGroups } from "./mp4-atom-snapshot.ts";
 import {
   atomsProducedByWrite,
   freeformAfterWrite,
@@ -30,8 +25,6 @@ import {
   type FreeformEffects,
   type PropertyWriteEntries,
 } from "./mp4-freeform-writes.ts";
-
-const encoder = new TextEncoder();
 
 export interface PropertyWriteSpec {
   readonly kind: PropertyWriteKind;
@@ -77,8 +70,6 @@ function logAfterWrite(
   tagData: Record<string, unknown> | null,
   atomEdits: AtomEditLog,
   spec: PropertyWriteSpec,
-  cleared: ReadonlySet<string>,
-  groups: ReadonlyMap<string, FreeformGroup>,
 ): Map<string, AtomEdit> {
   const types = new Map<string, number>();
   for (const item of (tagData?._mp4Freeform as
@@ -109,21 +100,6 @@ function logAfterWrite(
       values: [],
     });
   }
-  if (spec.kind !== "typedSetter") return log;
-  // ADR-010 decision 2: a typed setter removes only the standard atom. An
-  // unowned text twin of a cleared field is re-asserted so the full-map save
-  // cannot delete it.
-  for (const [atom, group] of groups) {
-    if (group.typed || !atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
-    if (atomFields(atom, 1).length > 0) continue;
-    const derived = atomDerivedField(atom);
-    if (derived === undefined || !cleared.has(derived)) continue;
-    log.set(atom, {
-      key: atom,
-      type: 1,
-      values: group.values.map((value) => encoder.encode(value)),
-    });
-  }
   return log;
 }
 
@@ -141,13 +117,7 @@ export function planPropertyWrite(
   const fields = Object.keys(spec.entries);
   const cleared = clearedPropertyFields(spec.kind, fields, spec.entries);
   const groups = freeformGroups(tagData, atomEdits);
-  let log: AtomEditLog = logAfterWrite(
-    tagData,
-    atomEdits,
-    spec,
-    cleared,
-    groups,
-  );
+  let log: AtomEditLog = logAfterWrite(tagData, atomEdits, spec);
   const effects = freeformAfterWrite(tagData ?? {}, groups, {
     kind: spec.kind,
     fields,

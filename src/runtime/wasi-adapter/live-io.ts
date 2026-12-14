@@ -33,10 +33,12 @@ function readCString(wasi: WasiModule, ptr: number): string | undefined {
 }
 
 function copyOut(wasi: WasiModule, ptr: number, size: number): Uint8Array {
-  const view = new Uint8Array(wasi.memory.buffer);
-  const bytes = new Uint8Array(view.subarray(ptr, ptr + size));
-  wasi.free(ptr);
-  return bytes;
+  try {
+    const view = new Uint8Array(wasi.memory.buffer);
+    return new Uint8Array(view.subarray(ptr, ptr + size));
+  } finally {
+    wasi.free(ptr);
+  }
 }
 
 export function openLiveBuffer(wasi: WasiModule, buffer: Uint8Array): number {

@@ -610,6 +610,7 @@ using file = await taglib.open(fileInput);
 // Editing needs the bytes in memory: turn partial loading off
 using editable = await taglib.open(fileInput, { partial: false });
 editable.tag().setTitle("New Title");
+editable.save();
 const updated = editable.getFileBuffer();
 ```
 

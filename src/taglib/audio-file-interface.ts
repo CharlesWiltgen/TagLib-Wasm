@@ -177,12 +177,15 @@ export interface AudioFile {
    * recorded on it onto a fresh full handle, then publishes the result the
    * same way. The source identity captured at open is checked before
    * publishing (including a path-backed save-as, whose detach reads the source
-   * stream, re-checked after detach); the destination is resolved once and its
+   * stream, re-checked after detach). The destination is resolved once and its
    * expected identity, resolved target and link count are revalidated
    * immediately before the write commits (a retargeted symlink or a newly
-   * added hard link aborts without writing). Publication returns the committed
-   * file identity, and a successful save settles the handle to it (a save-as
-   * leaves the handle describing the rendered bytes while still keeping the
+   * added hard link aborts without writing); no await separates those checks
+   * from the commit, though a replacement made by another process after the
+   * final check remains an OS-level race. Publication returns the committed
+   * file identity (the identity the handle settles to), and a successful save
+   * settles the handle to it (a save-as leaves the handle describing the
+   * rendered bytes while still keeping the
    * open-time source identity and recording the source path, so a later
    * `save()` writes the source only if it has not changed since open); an
    * intentionally lossy export (for example `{ id3v2Version: 3 }`) therefore
@@ -249,14 +252,17 @@ export interface AudioFile {
 
   /**
    * Get all chapter markers, ordered by start time. Empty array if the file
-   * has none. Read from ID3v2 CHAP frames (MP3) or, for MP4, QuickTime chapter
-   * tracks (preferred) or Nero `chpl` atoms.
+   * has none. Read from ID3v2 CHAP frames (MP3 and ADTS/raw AAC) or, for MP4,
+   * QuickTime chapter tracks (preferred) or Nero `chpl` atoms.
    */
   getChapters(): import("../types/chapters.ts").Chapter[];
 
   /**
-   * Replace all chapter markers in the file with `chapters`. Only MP3 (ID3v2
-   * CHAP) and MP4 are supported; other formats throw. See
+   * Replace all chapter markers in the file with `chapters`. Only MP3 and
+   * ADTS/raw AAC (ID3v2 CHAP) and MP4 are supported; other formats throw. On a
+   * partially loaded handle the last chapter of an ID3v2 CHAP write must pass
+   * an explicit `endTimeMs` because the track duration cannot be inferred from
+   * the header/footer windows; otherwise this throws FileOperationError. See
    * {@link import("../types/chapters.ts").SetChaptersOptions} for MP4 options.
    */
   setChapters(
@@ -323,17 +329,21 @@ export interface AudioFile {
   setRating(rating: number, email?: string): void;
 
   /**
-   * Raw ID3v2 frame bodies by frame ID (MP3 only) — the escape hatch for
-   * vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Reads reflect
-   * persisted file state plus staged raw-frame changes; pending typed edits
-   * may not be visible until save (backend-dependent for modeled IDs).
+   * Raw ID3v2 frame bodies by frame ID (MP3/ADTS AAC only) — the escape
+   * hatch for vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Raw
+   * reads reflect persisted state plus pending raw writes, not pending typed
+   * edits; a typed write to the same ID as an existing raw write is silently
+   * ignored until that raw frame is removed or the file is saved (raw writes
+   * always win within a save). Raw writes to an ID3v1-mapped frame ID suspend
+   * the usual ID3v1↔ID3v2 duplicate-sync on save until the raw frame is
+   * removed.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 
   /**
    * Replace ALL frames carrying `id` with the given bodies (per-ID list
    * replace; empty array removes them all). Bytes round-trip verbatim for
-   * IDs TagLib does not model. MP3 only.
+   * IDs TagLib does not model. MP3/ADTS AAC only.
    */
   setId3v2Frames(id: string, data: Uint8Array[]): void;
 

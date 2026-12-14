@@ -163,9 +163,10 @@ Different audio formats have varying levels of picture support:
   BackCover or other type fills its slot only when empty and is discarded when
   occupied. `setPictures()` subjects its whole list to the same two-slot rule
 - **Matroska**: Pictures are attachments; attachments carry no picture type, so
-  every picture reads back as `"Other"`. `addPicture()` rewrites the attachment
-  list: every picture's bytes survive, but attachment filenames and UIDs are
-  regenerated
+  every picture reads back as `"Other"`. `setPictures()` replaces the
+  attachment list; `addPicture()` appends one attachment to the existing list
+  (every picture's bytes survive), assigning the new attachment a generated
+  filename and UID
 
 Formats without a picture-capable tag (MOD, S3M, XM, IT and SHN) reject a
 non-empty `setPictures()`/`addPicture()` with `UnsupportedFormatError` at the

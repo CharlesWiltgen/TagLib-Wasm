@@ -90,24 +90,9 @@ public:
         delegate_ = std::move(memory);
     }
 
-    /**
-     * Replace the delegate with an unrelated stream. Dropping the old
-     * FileStream is what flushes and closes it: the parsed file never owned
-     * the caller-owned stream.
-     */
-    void replaceDelegate(std::unique_ptr<TagLib::IOStream> delegate) {
-        delegate_ = std::move(delegate);
-    }
-
     VectorStream* memory() {
         return dynamic_cast<VectorStream*>(delegate_.get());
     }
-
-    const VectorStream* memory() const {
-        return dynamic_cast<const VectorStream*>(delegate_.get());
-    }
-
-    bool isMemory() const { return memory() != nullptr; }
 
 private:
     std::unique_ptr<TagLib::IOStream> delegate_;

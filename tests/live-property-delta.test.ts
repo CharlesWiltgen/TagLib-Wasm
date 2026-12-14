@@ -506,6 +506,127 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
+  it("treats an all-empty grouped-credit value as a clear, keeping siblings", async () => {
+    const seed = await mp3With([
+      fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER", "Dave"]),
+    ]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ PRODUCER: [""] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const tip = frameBodies(reopened, "TIPL");
+        expect(tip, `${backend}: TIPL frame kept`).toHaveLength(1);
+        expect(
+          pairs(frameFields(tip[0])),
+          `${backend}: empty PRODUCER removes only its pair`,
+        ).toStrictEqual([["ENGINEER", "Dave"]]);
+        expect(
+          reopened.getProperty("PRODUCER"),
+          `${backend}: PRODUCER cleared`,
+        ).toBeUndefined();
+        expect(
+          reopened.getProperty("ENGINEER"),
+          `${backend}: sibling credit survives`,
+        ).toStrictEqual(["Dave"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("does not serialize a malformed pair for an empty new grouped credit", async () => {
+    const seed = await mp3With([fieldsFrame("TIPL", ["PRODUCER", "Alice"])]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ ENGINEER: [""] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const tip = frameBodies(reopened, "TIPL");
+        expect(tip, `${backend}: TIPL frame kept`).toHaveLength(1);
+        expect(
+          pairs(frameFields(tip[0])),
+          `${backend}: existing pair survives unchanged`,
+        ).toStrictEqual([["PRODUCER", "Alice"]]);
+        expect(
+          reopened.getProperty("ENGINEER"),
+          `${backend}: empty new credit not added`,
+        ).toBeUndefined();
+        expect(
+          reopened.getProperty("PRODUCER"),
+          `${backend}: PRODUCER still readable`,
+        ).toStrictEqual(["Alice"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("updates and clears a non-ASCII TMCL instrument by UTF-8 key on both backends", async () => {
+    const key = "PERFORMER:VIOLÃO";
+    const seed = await mp3With([fieldsFrame("TMCL", ["VIOLÃO", "Alice"])]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const first = await taglib.open(seed.slice());
+      let updated: Uint8Array;
+      try {
+        first.setProperties({ [key]: ["Anna"] });
+        expect(first.save()).toStrictEqual(true);
+        updated = first.getFileBuffer();
+      } finally {
+        first.dispose();
+      }
+      const second = await taglib.open(updated);
+      let cleared: Uint8Array;
+      try {
+        expect(
+          second.getProperty(key),
+          `${backend}: non-ASCII instrument updated`,
+        ).toStrictEqual(["Anna"]);
+        const frames = frameBodies(second, "TMCL");
+        expect(frames, `${backend}: one TMCL frame`).toHaveLength(1);
+        expect(
+          pairs(frameFields(frames[0])),
+          `${backend}: updated pair keeps the instrument`,
+        ).toStrictEqual([["VIOLÃO", "Anna"]]);
+        second.setProperties({ [key]: [] });
+        expect(second.save()).toStrictEqual(true);
+        cleared = second.getFileBuffer();
+      } finally {
+        second.dispose();
+      }
+      const reopened = await taglib.open(cleared);
+      try {
+        expect(
+          reopened.getProperty(key),
+          `${backend}: non-ASCII instrument cleared`,
+        ).toBeUndefined();
+        expect(
+          frameBodies(reopened, "TMCL"),
+          `${backend}: emptied TMCL frame removed`,
+        ).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
   it("clears the only TIPL pair and edits TMCL in the same delta without stale frames", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice"]),

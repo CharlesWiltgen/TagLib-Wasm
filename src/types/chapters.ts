@@ -5,9 +5,10 @@
 /**
  * A single chapter / cue marker.
  *
- * Read from ID3v2 `CHAP` frames (MP3), QuickTime chapter tracks, or Nero
- * `chpl` atoms (MP4). On write, MP3 produces ID3v2 CHAP frames; for MP4 the
- * structure(s) written are chosen via {@link SetChaptersOptions.mp4ChapterStyle}.
+ * Read from ID3v2 `CHAP` frames (MP3 and ADTS/raw AAC), QuickTime chapter
+ * tracks, or Nero `chpl` atoms (MP4). On write, MP3 and ADTS/raw AAC produce
+ * ID3v2 CHAP frames; for MP4 the structure(s) written are chosen via
+ * {@link SetChaptersOptions.mp4ChapterStyle}.
  */
 export interface Chapter {
   /** Chapter start, milliseconds from the start of the file. */
@@ -16,6 +17,9 @@ export interface Chapter {
    * Chapter end, milliseconds. Explicit for ID3v2 CHAP frames; inferred for
    * MP4 chapters (the next chapter's start time, or the track duration for the
    * last chapter). `undefined` only when the duration cannot be determined.
+   * On a partially loaded handle, the last chapter of an MP3/AAC write must
+   * provide `endTimeMs`: the duration cannot be inferred from the truncated
+   * header+footer windows, and omitting it throws FileOperationError.
    */
   endTimeMs?: number;
   /** Chapter title. */
@@ -42,7 +46,8 @@ export interface SetChaptersOptions {
    * - `"both"`: both of the above. When there are more than 255 chapters the
    *   QuickTime track gets all of them and the Nero atom gets the first 255.
    *
-   * Ignored for non-MP4 files (MP3 always writes ID3v2 CHAP frames).
+   * Ignored for non-MP4 files (MP3 and ADTS/raw AAC always write ID3v2 CHAP
+   * frames).
    */
   mp4ChapterStyle?: "quicktime" | "nero" | "both";
 }

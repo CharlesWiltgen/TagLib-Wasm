@@ -720,9 +720,8 @@ private:
             id3v1CommentEditable_ = false;
     }
 
-    void noteFieldsWritten(const TagLib::PropertyMap& properties) {
-        for (const auto& entry : properties)
-            noteFieldWritten(std::string(entry.first.to8Bit(true)));
+    void noteFieldsWritten(const std::set<std::string>& keys) {
+        for (const auto& key : keys) noteFieldWritten(key);
         noteTagMutation();
     }
 
@@ -1118,6 +1117,11 @@ public:
         // projection, so an unrelated COMPOSER write overwrote an artist the
         // caller never edited.
         TagLib::PropertyMap propMap;
+        // Record the caller's keys BEFORE the int-pair fold: a total-only
+        // TRACKTOTAL write synthesizes TRACKNUMBER in propMap, and naming that
+        // synthesized key must not count as a TRACKNUMBER edit (WASI records
+        // the same pre-fold set in taglib_write.cpp).
+        std::set<std::string> writtenKeys;
         val keys = val::global("Object").call<val>("keys", properties);
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
@@ -1138,6 +1142,7 @@ public:
             }
             // An empty list is an explicit clear and must reach the delta.
             propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
+            writtenKeys.insert(key);
         }
 
         // Fold a caller's separate TRACKTOTAL/DISCTOTAL into the number field
@@ -1148,8 +1153,8 @@ public:
             taglib_wasm::merge_intpair_properties(propMap);
         }
 
-        noteFieldsWritten(propMap);
         taglib_wasm::apply_live_property_delta(fileRef->file(), propMap);
+        noteFieldsWritten(writtenKeys);
     }
     
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
@@ -2339,7 +2344,19 @@ unsigned int TagWrapper::year() const {
 
 unsigned int TagWrapper::track() const {
     if (owner != nullptr) owner->requireValid();
-    return tag ? tag->track() : 0;
+    if (!tag) return 0;
+    if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
+        // Read from the same property projection WASI uses, so legacy
+        // WM/Track ownership (taglib_asf_properties.h) and the numeric mirror
+        // agree on both backends.
+        TagLib::PropertyMap props = asf->properties();
+        taglib_wasm::merge_asf_unsupported_properties_into(asf, props);
+        auto it = props.find("TRACKNUMBER");
+        if (it != props.end() && !it->second.isEmpty())
+            return static_cast<unsigned int>(it->second.front().toInt());
+        return 0;
+    }
+    return tag->track();
 }
 
 void TagWrapper::setTitle(const std::string& value) {

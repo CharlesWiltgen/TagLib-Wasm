@@ -51,6 +51,7 @@
 #include "taglib_matroska_delta.h"
 
 #include <apefile.h>
+#include <apetag.h>
 #include <asffile.h>
 #include <dsdifffile.h>
 #include <flacfile.h>
@@ -318,12 +319,16 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         // a new valid frame carries a role no projectable frame holds.
         PropertyMap additions;
         for (const auto& [key, values] : changes) {
-            const bool clearing = values.isEmpty();
+            StringList effective;
+            for (const String& value : values) {
+                if (!value.isEmpty()) effective.append(value);
+            }
+            const bool clearing = effective.isEmpty();
             const String targetRole = isTipl
                 ? involved.value(key)
                 : key.substr(Frame::instrumentPrefix.size());
             if (targetRole.isEmpty()) continue;
-            const String folded = values.toString(",");
+            const String folded = effective.toString(",");
             bool matched = false;
             for (auto& entry : group) {
                 if (!entry.projectable) continue;
@@ -367,7 +372,7 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
                     target->fields.append(folded);
                     target->changed = true;
                 } else {
-                    additions[key] = values;
+                    additions[key] = effective;
                 }
             }
         }
@@ -426,6 +431,70 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     }
 }
 
+/**
+ * Apply a delta to one APEv2 tag item-by-item. TagLib's properties() merges
+ * the physical TRACK and TRACKNUMBER spellings into one TRACKNUMBER list and
+ * setProperties() rebuilds every item, losing item flags and collapsing the
+ * aliases. Only the named property's physical item(s) change here; every
+ * other item and its read-only flag stay untouched.
+ */
+inline void apply_ape_delta(TagLib::APE::Tag* tag,
+                            const TagLib::PropertyMap& delta)
+{
+    using namespace TagLib;
+    if (tag == nullptr) return;
+    static constexpr const char* kConversions[][2] = {
+        {"TRACKNUMBER", "TRACK"},
+        {"DATE", "YEAR"},
+        {"ALBUMARTIST", "ALBUM ARTIST"},
+        {"DISCNUMBER", "DISC"},
+        {"REMIXER", "MIXARTIST"},
+        {"RELEASESTATUS", "MUSICBRAINZ_ALBUMSTATUS"},
+        {"RELEASETYPE", "MUSICBRAINZ_ALBUMTYPE"},
+    };
+    for (const auto& [rawKey, values] : delta) {
+        const String propertyKey = rawKey.upper();
+        String target = propertyKey;
+        bool converted = false;
+        for (const auto& [usual, ape] : kConversions) {
+            if (propertyKey == usual) {
+                target = String(ape, String::UTF8);
+                converted = true;
+                break;
+            }
+        }
+        const String targetUpper = target.upper();
+        StringList removeKeys;
+        bool canonicalFound = false;
+        bool canonicalReadOnly = false;
+        bool aliasReadOnly = false;
+        for (const auto& [key, item] : tag->itemListMap()) {
+            const String upper = key.upper();
+            if (upper == targetUpper) {
+                canonicalFound = true;
+                canonicalReadOnly = item.isReadOnly();
+                removeKeys.append(key);
+            } else if (converted && upper == propertyKey) {
+                aliasReadOnly = item.isReadOnly();
+                removeKeys.append(key);
+            }
+        }
+        StringList effective;
+        for (const String& value : values) {
+            if (!value.isEmpty()) effective.append(value);
+        }
+        if (effective.isEmpty()) {
+            for (const String& key : removeKeys) tag->removeItem(key);
+            continue;
+        }
+        if (!APE::Tag::checkKey(target)) continue;
+        for (const String& key : removeKeys) tag->removeItem(key);
+        APE::Item item(target, effective);
+        item.setReadOnly(canonicalFound ? canonicalReadOnly : aliasReadOnly);
+        tag->setItem(target, item);
+    }
+}
+
 /** Merge \a delta into one tag's own map and replace THAT tag only. */
 inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta)
 {
@@ -434,6 +503,12 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta)
     // so frames for other keys keep their identity and payload.
     if (auto* id3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
         apply_id3v2_delta(id3v2, delta);
+        return;
+    }
+    // APEv2 items are physical records with flags: edit only the named
+    // property's item(s) instead of rebuilding the whole tag.
+    if (auto* ape = dynamic_cast<TagLib::APE::Tag*>(tag)) {
+        apply_ape_delta(ape, delta);
         return;
     }
     // Matroska's setProperties() removes and recreates every SimpleTag, which

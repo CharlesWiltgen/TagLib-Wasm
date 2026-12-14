@@ -210,6 +210,8 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
     key[klen] = '\0';
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
 
+    const TagLib::String keyString(std::string(key.data(), klen),
+                                   TagLib::String::UTF8);
     if (should_skip(key.data())) {
         taglib_wasm::discard_value(&reader);
         return TL_SUCCESS;
@@ -229,7 +231,7 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
         // a written field with no values must reach it to remove the atom.
         const char* mapped = map_camel_to_prop(key.data());
         if (mapped) {
-            propMap[mapped] = list;
+            propMap[TagLib::String(mapped, TagLib::String::UTF8)] = list;
         } else {
             // Any non-skipped key reaches the PropertyMap verbatim.
             // Channel/pseudo keys are filtered by should_skip, so
@@ -238,7 +240,7 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
             // round-trip — the old uppercase gate dropped them,
             // which made a no-op save DELETE the attribute
             // (taglib-984r review).
-            propMap[key.data()] = list;
+            propMap[keyString] = list;
         }
         return TL_SUCCESS;
     }
@@ -259,11 +261,12 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
     if (!has_value) return TL_SUCCESS;
 
     if (const char* mapped = map_camel_to_prop(key.data()); mapped) {
-        propMap[mapped] = TagLib::StringList(value);
+        propMap[TagLib::String(mapped, TagLib::String::UTF8)] =
+            TagLib::StringList(value);
     } else {
         // Same verbatim rule as the array branch: should_skip filters
         // channel/pseudo keys, everything else is a real wire name.
-        propMap[key.data()] = TagLib::StringList(value);
+        propMap[keyString] = TagLib::StringList(value);
     }
     return TL_SUCCESS;
 }

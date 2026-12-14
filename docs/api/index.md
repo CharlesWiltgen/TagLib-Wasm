@@ -2114,7 +2114,8 @@ file.getProperty("appleGaplessInfo"); // string[] | undefined
 
 ##### save()
 
-Save changes to the in-memory buffer, or in place for a WASI path open.
+Save changes to the in-memory buffer; a handle opened from a path saves in
+place (on either backend).
 
 ```typescript
 save(options?: SaveOptions): boolean
@@ -2122,7 +2123,7 @@ save(options?: SaveOptions): boolean
 
 Returns `true` if successful. A failed write throws `FileOperationError` — in
 particular when the handle is partially loaded (open with `{ partial: false }`
-or use `saveToFile()`), and when a WASI path-mode write fails. Once rendering
+or use `saveToFile()`), and when a path-mode write fails. Once rendering
 starts, any save failure invalidates the handle, and every later `save()` or
 `saveToFile()` rejects until the file is reopened. Calling `save()` while any
 `saveToFile()` is in flight throws.
@@ -2140,7 +2141,7 @@ starts, any save failure invalidates the handle, and every later `save()` or
 
 **Note**: For a buffer or `File` input this modifies the in-memory
 representation only; write the buffer to disk or use `saveToFile()`. A handle
-opened from a path on the WASI backend writes that file directly.
+opened from a path (on either backend) writes that file directly.
 
 ##### saveToFile()
 

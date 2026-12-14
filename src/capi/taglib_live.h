@@ -90,7 +90,10 @@ public:
      */
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 
-    /** Apply an explicit PropertyMap write (replace semantics; empty clears). */
+    /**
+     * Apply an explicit PropertyMap delta (named keys change; an empty list
+     * clears that key; omitted keys are untouched).
+     */
     tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack);
 
     /** FLAC ID3v1/v2 strip; inert on every other format. */

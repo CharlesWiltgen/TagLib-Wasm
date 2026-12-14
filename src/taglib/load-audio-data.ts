@@ -12,10 +12,6 @@ import {
 export type LoadedWindow = {
   head: Uint8Array;
   tail: Uint8Array;
-  /** Real length of the leading window (end of the editable head). */
-  headSize: number;
-  /** Real offset where the trailing window begins (start of the tail). */
-  tailStart: number;
   /** Real file length; the two windows are separated by an opaque gap. */
   totalSize: number;
 };
@@ -66,8 +62,6 @@ async function loadPartialFile(
     window: {
       head,
       tail,
-      headSize: headerSize,
-      tailStart,
       totalSize: input.size,
     },
   };
@@ -98,8 +92,6 @@ async function loadPartialPath(
         window: {
           head,
           tail,
-          headSize: headerSize,
-          tailStart: fileSize - footerSize,
           totalSize: fileSize,
         },
       };

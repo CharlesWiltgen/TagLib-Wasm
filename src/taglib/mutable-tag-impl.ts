@@ -6,6 +6,11 @@
  * surface: five plain string fields plus the two that are backed by a raw
  * string with a numeric mirror (`date`/`year`, `trackNumber`/`track`), whose
  * write rules are the interesting part.
+ *
+ * Getters follow the live handle on every read. A facade retained across a
+ * `save()` must report the rendered representation (for example MOD's 20-byte
+ * title truncation), and after a failed save settles the handle invalid it
+ * must reject rather than serve a stale snapshot.
  */
 
 import type { BasicTagData } from "../types/tags.ts";
@@ -26,31 +31,26 @@ const TAG_GETTER_FIELDS = [
   "genre",
 ] as const;
 
-type TagState = { data: BasicTagData };
-
-/**
- * Define the read-only surface on a fresh tag object. The getters close over
- * `state.data`, which every setter refreshes from the handle.
- */
-function buildGetters(state: TagState, handle: FileHandle): MutableTag {
+/** Define the read-only surface; every getter reads the current handle. */
+function buildGetters(handle: FileHandle): MutableTag {
   const tag = {} as MutableTag;
   for (const field of TAG_GETTER_FIELDS) {
     Object.defineProperty(tag, field, {
       enumerable: true,
       configurable: true,
-      get: () => state.data[field],
+      get: () => handle.getTagData()[field],
     });
   }
   Object.defineProperties(tag, {
     year: {
       enumerable: true,
       configurable: true,
-      get: () => state.data.year,
+      get: () => handle.getTagData().year,
     },
     track: {
       enumerable: true,
       configurable: true,
-      get: () => state.data.track,
+      get: () => handle.getTagData().track,
     },
     date: {
       enumerable: true,
@@ -126,23 +126,20 @@ function echoesMultiValue(
   );
 }
 
-/** Build the mutable tag facade. Reads re-snapshot after every write. */
+/** Build the mutable tag facade. Reads follow the current handle state. */
 export function buildMutableTag(handle: FileHandle): MutableTag {
-  const state: TagState = { data: handle.getTagData() };
-  const tag = buildGetters(state, handle);
-
-  const refresh = () => {
-    state.data = handle.getTagData();
-    return tag;
-  };
+  // Validate eagerly (an invalidated handle rejects tag()) and build a facade
+  // whose getters read through to the handle after saves and writes.
+  handle.getTagData();
+  const tag = buildGetters(handle);
 
   const setBasic = <K extends keyof BasicTagData>(
     field: K,
     value: BasicTagData[K],
   ) => {
-    if (echoesMultiValue(handle, field, value)) return refresh();
+    if (echoesMultiValue(handle, field, value)) return tag;
     handle.setTagData({ [field]: value });
-    return refresh();
+    return tag;
   };
 
   tag.setTitle = (value) => setBasic("title", value);
@@ -153,11 +150,11 @@ export function buildMutableTag(handle: FileHandle): MutableTag {
   tag.setYear = (value) => setBasic("year", value);
   tag.setTrack = (value, total) => {
     stageTrackWrite(handle, value, total);
-    return refresh();
+    return tag;
   };
   tag.setDate = (value) => {
     stageDateWrite(handle, value);
-    return refresh(); // re-read so `year` reflects the change immediately
+    return tag;
   };
   return tag;
 }

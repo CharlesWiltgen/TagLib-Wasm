@@ -232,7 +232,11 @@ inline void apply_asf_delta(TagLib::ASF::File* file,
     if (tag == nullptr) return;
 
     for (const auto& [rawKey, values] : delta) {
-        const String key = rawKey.upper();
+        String key = rawKey.upper();
+        // Legacy WM/Track is the alias spelling of TRACKNUMBER (see
+        // taglib_asf_properties.h): a write or clear through either name owns
+        // both physical attributes.
+        if (key == "WM/TRACK") key = "TRACKNUMBER";
         if (key == "TITLE" || key == "ARTIST" || key == "COMMENT" ||
             key == "COPYRIGHT") {
             if (key == "TITLE")
@@ -257,6 +261,11 @@ inline void apply_asf_delta(TagLib::ASF::File* file,
             StringList existing;
             case_insensitive_keys(tag, name, existing);
             for (const auto& nameKey : existing) tag->removeItem(nameKey);
+            if (key == "TRACKNUMBER") {
+                StringList legacy;
+                case_insensitive_keys(tag, String("WM/Track"), legacy);
+                for (const auto& nameKey : legacy) tag->removeItem(nameKey);
+            }
             // Same alternate spelling rule: an untranslated raw attribute
             // whose name equals the property key would otherwise reappear
             // once this translated attribute is cleared.

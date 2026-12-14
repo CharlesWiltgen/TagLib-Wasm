@@ -53,8 +53,6 @@ export interface HandleState {
   dirty: Set<StructuredChannel>;
   /** Exact MP4 atom edits the live write planner still has to apply. */
   atomEdits: AtomEditLog;
-  /** FLAC ID3 strip flags requested since load, reflected in the read cache. */
-  stripId3: { v1: boolean; v2: boolean } | undefined;
   /** A partial handle holds only the concatenated head+tail image. */
   partial: boolean;
   /**
@@ -74,7 +72,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
     stale: true,
     dirty: new Set(),
     atomEdits: new Map(),
-    stripId3: undefined,
     partial: false,
     detached: false,
   };
@@ -84,7 +81,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
 function resetWriteState(state: HandleState): void {
   state.dirty.clear();
   state.atomEdits = new Map();
-  state.stripId3 = undefined;
 }
 
 /**
@@ -106,16 +102,6 @@ function refresh(state: HandleState): void {
     readLiveState(state.wasi, state.live, state.sourceBytes),
   );
   const tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
-  const pendingStrip = state.stripId3;
-  if (pendingStrip !== undefined) {
-    const tags = tagData.id3Tags as { v1?: boolean; v2?: boolean } | undefined;
-    if (tags !== undefined) {
-      tagData.id3Tags = {
-        v1: (tags.v1 ?? false) && !pendingStrip.v1,
-        v2: (tags.v2 ?? false) && !pendingStrip.v2,
-      };
-    }
-  }
   const properties: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(raw)) {
     if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;

@@ -573,6 +573,33 @@ for (const backend of BACKENDS) {
 }
 
 describe("cross-backend ID3v1 preservation parity", () => {
+  it("a total-only TRACKTOTAL write preserves the 30-byte ID3v1.0 comment identically on both backends", async () => {
+    const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+    const seed = await mp3With({
+      id3v2: [textFrame("TIT2", "OldTitle")],
+      id3v1: { title: "OldTitle", comment30, genre: 17 },
+    });
+    const blocks = {} as Record<Backend, Uint8Array>;
+    for (const backend of BACKENDS) {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperties({ TRACKTOTAL: ["12"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const block = id3v1AtEnd(file.getFileBuffer());
+        expect(block, `${backend}: ID3v1 block is present`).toBeDefined();
+        blocks[backend] = block!;
+      } finally {
+        file.dispose();
+      }
+    }
+    expect(blocks.wasi).toStrictEqual(blocks.emscripten);
+    expect(
+      id3v1Field(blocks.wasi, 97, 30),
+      "the untouched v1.0 comment survives as 30 bytes",
+    ).toStrictEqual(comment30);
+  });
+
   it("a typed setTrack matching ID3v2 writes identical ID3v1 bytes on both backends", async () => {
     const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const seed = await mp3With({
@@ -619,6 +646,7 @@ for (const backend of BACKENDS) {
         const file = await taglib.open(seed);
         try {
           file.tag().setTitle("Edited");
+          const retained = file.tag();
           file.setChapters([{ startTimeMs: 0, title: "Chapter" }]);
           // Refresh the read cache BEFORE the failing save: the settlement
           // must drop a cache that would otherwise answer every later read.
@@ -634,6 +662,10 @@ for (const backend of BACKENDS) {
           expect(
             () => file.properties(),
             "the stale projection must not be served",
+          ).toThrow();
+          expect(
+            () => retained.title,
+            "a retained tag facade must not serve stale values after invalidation",
           ).toThrow();
           expect(
             () => file.tag().setTitle("Again"),
