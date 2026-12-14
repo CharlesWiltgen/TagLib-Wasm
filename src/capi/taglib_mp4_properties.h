@@ -6,9 +6,11 @@
  * it erases every item whose property is absent from the incoming map — so it
  * cannot be used for a delta: an untouched atom would be rewritten or deleted.
  * This applies exactly the named fields (one item each) and leaves every other
- * atom on the file untouched. Exact freeform deltas (case twins, alias
- * deletions, typed-atom replacements) ride the atom-edit log, which replays
- * after this call.
+ * atom on the file untouched. It also owns the freeform atom rules the write
+ * implies: stale text spellings of a written field are removed (aliases,
+ * case variants, cleared twins), typed atoms are preserved on a clear, and
+ * mixed-case atom names are restored from captured names / caller-supplied
+ * extra names. The live item map + TagLib's ItemFactory are the authority.
  */
 #pragma once
 
@@ -23,22 +25,81 @@
 
 #include <cctype>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "taglib_intpair.h"
 #include "taglib_mp4_advisory.h"
 #include "taglib_mp4_atoms.h"
+#include "taglib_mp4_freeform.h"
 
 namespace taglib_wasm {
 
-/** The bare NAME of a `----:mean:name` atom, uppercased for comparison. */
-inline std::string freeform_name_upper(const std::string& atom) {
-    const size_t colon = atom.rfind(':');
-    std::string name = colon == std::string::npos ? atom : atom.substr(colon + 1);
-    for (char& ch : name) {
-        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+enum class MP4WriteKind { PropertyMap, TypedSetter, Comment };
+
+inline MP4WriteKind mp4_write_kind_from_string(const std::string& kind) {
+    if (kind == "typedSetter") return MP4WriteKind::TypedSetter;
+    if (kind == "comment") return MP4WriteKind::Comment;
+    return MP4WriteKind::PropertyMap;
+}
+
+inline std::string mp4_ascii_upper(std::string value) {
+    for (char& ch : value) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 32);
     }
-    return name;
+    return value;
+}
+
+/**
+ * Resolve the library's read-alias spellings to the canonical TagLib property
+ * key. Only spellings the JS read/write layer resolves belong here; an unknown
+ * atom keeps its own name and stays untouched.
+ */
+inline std::string canonical_mp4_property_key(const std::string& key) {
+    const std::string upper = mp4_ascii_upper(key);
+    static constexpr const char* kAliases[][2] = {
+        {"ALBUM ARTIST", "ALBUMARTIST"},
+        {"ALBUM_ARTIST", "ALBUMARTIST"},
+        {"ORGANIZATION", "LABEL"},
+        {"UPC", "BARCODE"},
+        {"EAN", "BARCODE"},
+        {"GTIN", "BARCODE"},
+        {"TOTALTRACKS", "TRACKTOTAL"},
+        {"TOTALDISCS", "DISCTOTAL"},
+        {"MUSICBRAINZ_ALBUMTYPE", "RELEASETYPE"},
+        {"MUSICBRAINZ ALBUM TYPE", "RELEASETYPE"},
+        {"MUSICBRAINZ_ALBUMSTATUS", "RELEASESTATUS"},
+        {"MUSICBRAINZ ALBUM STATUS", "RELEASESTATUS"},
+        {"CONTENTADVISORY", "ITUNESADVISORY"},
+        {"EXPLICIT", "ITUNESADVISORY"},
+        {"MUSICBRAINZ TRACK ID", "MUSICBRAINZ_TRACKID"},
+        {"MUSICBRAINZ ARTIST ID", "MUSICBRAINZ_ARTISTID"},
+        {"MUSICBRAINZ ALBUM ID", "MUSICBRAINZ_ALBUMID"},
+        {"MUSICBRAINZ ALBUM ARTIST ID", "MUSICBRAINZ_ALBUMARTISTID"},
+        {"MUSICBRAINZ RELEASE GROUP ID", "MUSICBRAINZ_RELEASEGROUPID"},
+        {"MUSICBRAINZ RELEASE TRACK ID", "MUSICBRAINZ_RELEASETRACKID"},
+        {"MUSICBRAINZ WORK ID", "MUSICBRAINZ_WORKID"},
+        {"MUSICBRAINZ ALBUM RELEASE COUNTRY", "RELEASECOUNTRY"},
+        {"ACOUSTID FINGERPRINT", "ACOUSTID_FINGERPRINT"},
+        {"ACOUSTID ID", "ACOUSTID_ID"},
+    };
+    for (const auto& [alias, canonical] : kAliases) {
+        if (upper == alias) return canonical;
+    }
+    return upper;
+}
+
+inline bool is_mp4_alias_spelling(const std::string& key) {
+    return canonical_mp4_property_key(key) != mp4_ascii_upper(key);
+}
+
+/** Effective text-ness matches the read snapshot's freeform type inference. */
+inline bool mp4_is_text_freeform_item(const TagLib::MP4::Item& item) {
+    if (item.type() != TagLib::MP4::Item::Type::StringList) return false;
+    const auto type = item.atomDataType();
+    return type == TagLib::MP4::TypeUTF8 ||
+           type == TagLib::MP4::TypeUndefined;
 }
 
 /**
@@ -101,6 +162,91 @@ collect_written_freeform_renames(TagLib::File* file,
     return renames;
 }
 
+/** One existing Apple text freeform atom and the property field it belongs to. */
+struct MP4TextFreeformAtom {
+    TagLib::String key;
+    std::string field;
+    bool owned;
+};
+
+/**
+ * Remove stale TEXT freeform atoms a property write supersedes:
+ * - a written field removes every owned spelling (alias/case variants);
+ * - a cleared field also removes derived twins on property-map/comment clears
+ *   (typed setters are field-level and leave a twin alone);
+ * - typed atoms are never touched here.
+ */
+inline void clean_written_freeform_atoms(
+    TagLib::MP4::Tag* tag, const TagLib::PropertyMap& effective,
+    TagLib::MP4::ItemFactory const* factory, MP4WriteKind kind) {
+    std::vector<MP4TextFreeformAtom> atoms;
+    for (const auto& [atomKey, item] : tag->itemMap()) {
+        const std::string atom = atomKey.to8Bit(true);
+        if (!atom.starts_with(MP4_FREEFORM_PREFIX)) continue;
+        std::string mean;
+        std::string name;
+        if (!split_mp4_freeform_atom(atom, mean, name)) continue;
+        if (!mp4_is_text_freeform_item(item)) continue;
+        const TagLib::ByteVector atomBytes =
+            TagLib::String(atom, TagLib::String::UTF8)
+                .data(TagLib::String::Latin1);
+        const TagLib::String property = factory->propertyKeyForName(atomBytes);
+        const std::string propertyText = property.to8Bit(true);
+        if (propertyText.empty()) continue;
+        const std::string upper = mp4_ascii_upper(propertyText);
+        const TagLib::ByteVector rebuiltBytes = factory->nameForPropertyKey(
+            TagLib::String(upper, TagLib::String::UTF8));
+        const std::string rebuilt(rebuiltBytes.data(), rebuiltBytes.size());
+        const std::size_t prefixSize =
+            std::string_view(MP4_FREEFORM_PREFIX).size();
+        const std::string upperTwin =
+            std::string(MP4_FREEFORM_PREFIX) +
+            mp4_ascii_upper(atom.substr(prefixSize));
+        const bool owned =
+            atom == rebuilt || rebuilt == upperTwin ||
+            is_mp4_alias_spelling(propertyText) ||
+            is_mp4_alias_spelling(upper);
+        atoms.push_back(
+            {atomKey, canonical_mp4_property_key(upper), owned});
+    }
+
+    struct WrittenField {
+        std::string field;
+        bool cleared;
+    };
+    std::vector<WrittenField> written;
+    for (const auto& [key, values] : effective) {
+        bool cleared = values.isEmpty();
+        if (kind == MP4WriteKind::TypedSetter && !cleared) {
+            cleared = true;
+            for (const auto& value : values) {
+                if (!value.isEmpty()) {
+                    cleared = false;
+                    break;
+                }
+            }
+        }
+        written.push_back(
+            {canonical_mp4_property_key(key.to8Bit(true)), cleared});
+    }
+
+    for (const auto& atom : atoms) {
+        const WrittenField* writtenField = nullptr;
+        for (const auto& candidate : written) {
+            if (candidate.field == atom.field) {
+                writtenField = &candidate;
+                break;
+            }
+        }
+        if (writtenField == nullptr) continue;
+        const bool remove =
+            writtenField->cleared
+                ? (atom.owned || kind != MP4WriteKind::TypedSetter)
+                : atom.owned;
+        if (remove) tag->removeItem(atom.key);
+    }
+}
+
 /** Apply exactly the named property atoms; no replace-style setProperties. */
 inline void write_written_property_atoms(
     TagLib::MP4::Tag* tag, const TagLib::PropertyMap& effective,
@@ -112,16 +258,13 @@ inline void write_written_property_atoms(
         if (values.isEmpty()) {
             // A property clear never removes a TYPED freeform atom: the
             // PropertyMap cannot represent it (taglib-6ubi.19), so only the
-            // string/standard item the property maps to is cleared. An
-            // explicit atom edit (the log) remains the way to remove it.
+            // string/standard item the property maps to is cleared.
             const auto& items = tag->itemMap();
             const auto existing = items.find(atom);
-            if (const bool typedFreeform =
-                    existing != items.end() &&
-                    existing->second.type() !=
-                        TagLib::MP4::Item::Type::StringList &&
-                    atom.to8Bit(true).rfind("----:", 0) == 0;
-                !typedFreeform) {
+            const bool isFreeform =
+                atom.to8Bit(true).rfind("----:", 0) == 0;
+            if (existing == items.end() || !isFreeform ||
+                mp4_is_text_freeform_item(existing->second)) {
                 tag->removeItem(name);
             }
             continue;
@@ -132,7 +275,8 @@ inline void write_written_property_atoms(
 
 inline void apply_mp4_written_properties(
     TagLib::File* file, TagLib::PropertyMap props,
-    const std::vector<std::string>& extra_names) {
+    const std::vector<std::string>& extra_names,
+    MP4WriteKind kind = MP4WriteKind::PropertyMap) {
     auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return;
     auto* tag = mp4->tag();
@@ -143,6 +287,14 @@ inline void apply_mp4_written_properties(
     const auto renames = collect_written_freeform_renames(file, props);
     const TagLib::PropertyMap effective = normalize_advisory_write(file, props);
     auto const* factory = TagLib::MP4::ItemFactory::instance();
+    // The advisory write owns the legacy freeform ITUNESADVISORY atom too: the
+    // native rtng byte is the MP4 representation, so the freeform spelling is
+    // dropped (any type, matching the property-surface advisory contract).
+    if (props.contains("ITUNESADVISORY")) {
+        tag->removeItem(TagLib::String(
+            "----:com.apple.iTunes:ITUNESADVISORY", TagLib::String::UTF8));
+    }
+    clean_written_freeform_atoms(tag, props, factory, kind);
     write_written_property_atoms(tag, effective, factory);
 
     if (props.contains("GENRE")) {

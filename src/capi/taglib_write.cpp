@@ -381,6 +381,16 @@ static std::vector<std::string> read_mp4_item_names(const uint8_t* data, size_t 
     return read_mp4_key_list(data, len, "_mp4ItemNames");
 }
 
+/*! The [kind] directive for the MP4 property writer (defaults to propertyMap). */
+static taglib_wasm::MP4WriteKind read_mp4_write_kind(const uint8_t* data,
+                                                     size_t len)
+{
+    const auto kinds = read_mp4_key_list(data, len, "_mp4WriteKind");
+    return kinds.empty()
+               ? taglib_wasm::MP4WriteKind::PropertyMap
+               : taglib_wasm::mp4_write_kind_from_string(kinds.front());
+}
+
 /*! Read the `key` field of an edit. */
 static tl_error_code read_edit_key(mpack_reader_t& reader, std::string& key) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
@@ -522,11 +532,11 @@ static tl_error_code read_edit_list(
 }
 
 /*!
- * The ordered MP4 atom-edit log (`_mp4AtomEdits`, ADR-010 decision 4): one
- * `[key, type, values]` entry per atom, last write wins. A syntactically
- * malformed payload is TL_ERROR_PARSE_FAILED; a well-formed payload whose
- * entries are not edits is TL_ERROR_INVALID_INPUT. Nothing is applied here —
- * the caller validates the whole vector before replaying any edit.
+ * Exact MP4 atom edits (`_mp4AtomEdits`): one `[key, type, values]` entry per
+ * atom operation, applied in order. A syntactically malformed payload is
+ * TL_ERROR_PARSE_FAILED; a well-formed payload whose entries are not edits is
+ * TL_ERROR_INVALID_INPUT. Nothing is applied here — the caller validates the
+ * whole vector before replaying any edit.
  */
 static tl_error_code read_mp4_atom_edits(
     const uint8_t* data, size_t len,
@@ -588,7 +598,8 @@ tl_error_code apply_live_property_map(TagLib::File* file,
     record_written_keys(propMap, writtenKeys);
     if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
         apply_mp4_written_properties(
-            file, propMap, read_mp4_item_names(data.data(), data.size()));
+            file, propMap, read_mp4_item_names(data.data(), data.size()),
+            read_mp4_write_kind(data.data(), data.size()));
     } else {
         // A live map is a DELTA (taglib_live_bridge.h): each named field goes
         // to its physical owner instead of replacing every tag from the union
@@ -623,7 +634,8 @@ tl_error_code apply_live_write_map(TagLib::File* file,
 
     if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
         apply_mp4_written_properties(
-            file, propMap, read_mp4_item_names(data.data(), data.size()));
+            file, propMap, read_mp4_item_names(data.data(), data.size()),
+            read_mp4_write_kind(data.data(), data.size()));
     } else if (!propMap.isEmpty()) {
         apply_live_property_delta(file, propMap);
     }
@@ -640,8 +652,8 @@ tl_error_code apply_live_write_map(TagLib::File* file,
                                          rawMappedIdsRemoved);
     if (rc != TL_SUCCESS) return rc;
 
-    // The atom-edit log is the last mutation, after every property and
-    // structured channel (ADR-010 decision 4).
+    // Exact atom edits are the last mutation, after every property and
+    // structured channel.
     return taglib_wasm::replay_mp4_atom_edits(file, atomEdits)
                ? TL_SUCCESS
                : TL_ERROR_INVALID_INPUT;

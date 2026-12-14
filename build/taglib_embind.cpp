@@ -1068,6 +1068,7 @@ public:
 
         TagLib::PropertyMap propMap;
         std::vector<std::string> names;
+        auto kind = taglib_wasm::MP4WriteKind::PropertyMap;
         val keys = val::global("Object").call<val>("keys", properties);
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
@@ -1082,6 +1083,13 @@ public:
                 }
                 continue;
             }
+            if (key == "_mp4WriteKind") {
+                if (values.isArray() && values["length"].as<int>() > 0) {
+                    kind = taglib_wasm::mp4_write_kind_from_string(
+                        values[0].as<std::string>());
+                }
+                continue;
+            }
             if (!values.isArray()) continue;
             TagLib::StringList stringList;
             const int valueCount = values["length"].as<int>();
@@ -1093,7 +1101,7 @@ public:
             propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
         }
         taglib_wasm::apply_mp4_written_properties(
-            fileRef->file(), propMap, names);
+            fileRef->file(), propMap, names, kind);
         return true;
     }
 

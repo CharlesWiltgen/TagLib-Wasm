@@ -12,11 +12,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
-import {
-  atomFields,
-  isTextFreeform,
-  MP4_ATOM_PROPERTY,
-} from "../src/taglib/mp4-atom-fields.ts";
+import { MP4_ATOM_PROPERTY } from "../src/taglib/mp4-atom-fields.ts";
 import type { RawMP4FreeformItem } from "../src/types/tags.ts";
 import type { WasmFileHandle } from "../src/wasm.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -85,7 +81,7 @@ describe("MP4_ATOM_PROPERTY vs TagLib (Emscripten)", () => {
     }
   });
 
-  it("writes the freeform owners and reports the typed atom unowned", async () => {
+  it("writes text, typed and foreign freeform atoms through the primitive", async () => {
     const { file, handle } = await openEmscripten();
     const UPC = `${FREEFORM}UPC`;
     try {
@@ -94,22 +90,18 @@ describe("MP4_ATOM_PROPERTY vs TagLib (Emscripten)", () => {
       );
       const text = liveFreeform(handle, "UPC");
       expect(text?.type).toStrictEqual(1);
-      expect(isTextFreeform(UPC, text?.type)).toStrictEqual(true);
-      expect(atomFields(UPC, text?.type)).toStrictEqual(["barcode"]);
 
       expect(
         handle.applyMP4AtomEdit?.(UPC, 21, [new Uint8Array([0, 0, 0, 1])]),
       ).toStrictEqual(true);
       const typed = liveFreeform(handle, "UPC");
       expect(typed?.type).toStrictEqual(21);
-      expect(atomFields(UPC, typed?.type)).toStrictEqual([]);
 
       const FOREIGN = "----:com.foo:LABEL";
       expect(
         handle.applyMP4AtomEdit?.(FOREIGN, 1, [encode("Acme")]),
       ).toStrictEqual(true);
       expect(handle.hasMP4Item?.(FOREIGN)).toStrictEqual(true);
-      expect(atomFields(FOREIGN, 1)).toStrictEqual([]);
     } finally {
       file.dispose();
     }

@@ -1,43 +1,26 @@
 /**
  * The WASI live handle's write engine.
  *
- * It is the same model the Embind adapter runs: a property write is a DELTA
- * for MP4 (written fields plus exact atom edits) and a merged full-map write
- * for every other format. The planner (`planPropertyWrite`) is shared, so the
- * two backends cannot drift on which atoms a write drops, creates or restores.
- *
- * The difference is the backend under it: Embind applies through its C++
- * primitives synchronously, WASI sends the same values to its live handle.
+ * It is the same model the Embind adapter runs: an MP4 property write is a
+ * DELTA the native MP4 property writer applies (the live item map + TagLib's
+ * ItemFactory are the authority), and every other format is a merged full-map
+ * write. Exact MP4 item operations go straight to the native atom verb.
  */
 
-import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
+import type { BasicTagData } from "../../types/tags.ts";
 import type { RawLyrics } from "../../wasm.ts";
-import { MetadataError } from "../../errors/classes.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
-import {
-  canonicalField,
-  propertyWriteDrops,
-  type AtomEditLog,
-  type PropertyWriteKind,
-} from "../../taglib/mp4-atom-edits.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import {
-  planPropertyWrite,
-  type PlannedPropertyWrite,
-} from "../../taglib/mp4-property-plan.ts";
-import { MP4_ITEM_NAMES_KEY } from "../../taglib/mp4-item-names.ts";
-import type { HandleState } from "./handle-state.ts";
+  MP4_ITEM_NAMES_KEY,
+  MP4_WRITE_KIND_KEY,
+  type MP4PropertyWriteKind,
+} from "../../taglib/mp4-item-names.ts";
 
 /** The primitives the engine needs; the live handle implements them. */
 export interface LiveWriteHost {
   isMP4(): boolean;
-  getMP4FreeformItems(): RawMP4FreeformItem[];
   applyMP4PropertyFields(fields: Record<string, string[]>): void;
-  applyMP4AtomEdit(
-    key: string,
-    type: number,
-    values: readonly Uint8Array[],
-  ): boolean;
   /** The file's text properties under their original key spellings. */
   getRawProperties(): Record<string, string[]>;
   /** Replace-style write of a merged non-MP4 PropertyMap. */
@@ -49,30 +32,10 @@ export interface LiveWriteHost {
 }
 
 export interface LiveWriteEngine {
-  recordWrite(
-    entries: Readonly<Record<string, readonly string[] | undefined>>,
-    kind: PropertyWriteKind,
-  ): PlannedPropertyWrite | undefined;
-  applyMp4Write(
-    entries: Readonly<Record<string, readonly string[] | undefined>>,
-    kind: PropertyWriteKind,
-  ): void;
   writeProperty(key: string, value: string): void;
   setTagData(data: Partial<BasicTagData>): void;
   setProperties(update: Record<string, string[]>): void;
   setLyrics(lyrics: RawLyrics[]): void;
-}
-
-/** Atom types from the live freeform list plus pending exact writes. */
-function atomTypes(host: LiveWriteHost, log: AtomEditLog): Map<string, number> {
-  const types = new Map<string, number>();
-  for (const item of host.getMP4FreeformItems()) {
-    types.set(`----:${item.mean}:${item.name}`, item.type);
-  }
-  for (const [key, edit] of log) {
-    if (edit.values.length > 0 || !types.has(key)) types.set(key, edit.type);
-  }
-  return types;
 }
 
 /**
@@ -89,7 +52,9 @@ function mergeProperties(
   update: Record<string, string[]>,
 ): void {
   const delta: Record<string, string[]> = { ...update };
-  const updatedFields = new Set(Object.keys(update).map(canonicalField));
+  const updatedFields = new Set(
+    Object.keys(update).map((field) => fromTagLibKey(toTagLibKey(field))),
+  );
   // The keys this message already writes, as they will reach the C++ map.
   // A projection spelling that encodes to one of them IS that entry (the
   // projection uses wire keys, the update may use camel ones); emitting a
@@ -98,89 +63,31 @@ function mergeProperties(
     Object.keys(update).map((key) => toTagLibKey(key)),
   );
   for (const key of Object.keys(host.getRawProperties())) {
-    if (!updatedFields.has(canonicalField(key))) continue;
+    if (!updatedFields.has(fromTagLibKey(toTagLibKey(key)))) continue;
     if (writtenKeys.has(toTagLibKey(key))) continue;
     delta[key] = [];
   }
   host.mergeProperties(delta);
 }
 
-function assertAtomEdit(edited: boolean, key: string): void {
-  if (!edited) {
-    throw new MetadataError(
-      "write",
-      `MP4 atom "${key}" cannot be represented as a string item`,
-    );
-  }
-}
-
-export function createLiveWriteEngine(
-  host: LiveWriteHost,
-  state: HandleState,
-): LiveWriteEngine {
-  /**
-   * Plan the exact-atom delta without applying it: pending edits the write
-   * supersedes are dropped, and the effects apply last.
-   */
-  const recordWrite = (
-    entries: Readonly<Record<string, readonly string[] | undefined>>,
-    kind: PropertyWriteKind,
-  ): PlannedPropertyWrite | undefined => {
-    if (host.isMP4()) {
-      const plan = planPropertyWrite(
-        { _mp4Freeform: host.getMP4FreeformItems() },
-        state.atomEdits,
-        { kind, entries },
-      );
-      state.atomEdits = plan.log;
-      return plan;
-    }
-    let nextLog = state.atomEdits;
-    if (nextLog.size > 0) {
-      const fields = Object.keys(entries);
-      const drops = propertyWriteDrops(
-        nextLog,
-        { kind, fields },
-        atomTypes(host, nextLog),
-        entries,
-      );
-      if (drops.replaced.size > 0) {
-        const next = new Map(nextLog);
-        for (const atom of drops.replaced) next.delete(atom);
-        nextLog = next;
-      }
-    }
-    state.atomEdits = nextLog;
-    return undefined;
-  };
-
-  /**
-   * Apply one MP4 property delta: the written fields through the per-field
-   * primitive, then the exact atom edits last.
-   */
+export function createLiveWriteEngine(host: LiveWriteHost): LiveWriteEngine {
+  /** Apply one MP4 property delta through the native property writer. */
   const applyMp4Write = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
-    kind: PropertyWriteKind,
+    kind: MP4PropertyWriteKind,
   ): void => {
-    const plan = recordWrite(entries, kind);
     const fields: Record<string, string[]> = {};
     for (const [key, values] of Object.entries(entries)) {
       if (key === MP4_ITEM_NAMES_KEY) continue;
       fields[toTagLibKey(fromTagLibKey(key))] =
         values === undefined ? [] : [...values];
     }
-    const names = new Set<string>([
-      ...(entries[MP4_ITEM_NAMES_KEY] ?? []),
-      ...(plan?.effects.names ?? []),
-    ]);
-    if (names.size > 0) fields[MP4_ITEM_NAMES_KEY] = [...names];
-    host.applyMP4PropertyFields(fields);
-    for (const edit of plan?.effects.edits.values() ?? []) {
-      assertAtomEdit(
-        host.applyMP4AtomEdit(edit.key, edit.type, edit.values),
-        edit.key,
-      );
+    const names = entries[MP4_ITEM_NAMES_KEY];
+    if (names !== undefined && names.length > 0) {
+      fields[MP4_ITEM_NAMES_KEY] = [...names];
     }
+    fields[MP4_WRITE_KIND_KEY] = [kind];
+    host.applyMP4PropertyFields(fields);
   };
 
   const writeProperty = (key: string, value: string): void => {
@@ -192,7 +99,6 @@ export function createLiveWriteEngine(
       applyMp4Write(entries, "propertyMap");
       return;
     }
-    recordWrite(entries, "propertyMap");
     // A typed single-value write, never a replace-style PropertyMap write: the
     // union projection would copy the primary tag's values into every
     // secondary tag (APEv2/ID3v1) on an unrelated edit.
@@ -216,13 +122,12 @@ export function createLiveWriteEngine(
   const setTagData = (data: Partial<BasicTagData>): void => {
     const { entries } = basicTagWriteEntries(data);
     const keys = Object.keys(entries);
-    const kind: PropertyWriteKind =
+    const kind: MP4PropertyWriteKind =
       keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
     if (host.isMP4()) {
       applyMp4Write(entries, kind);
       return;
     }
-    recordWrite(entries, kind);
     host.writeTyped(data);
   };
 
@@ -232,7 +137,6 @@ export function createLiveWriteEngine(
       applyMp4Write(update, "propertyMap");
       return;
     }
-    recordWrite(update, "propertyMap");
     mergeProperties(host, update);
   };
 
@@ -245,13 +149,10 @@ export function createLiveWriteEngine(
       applyMp4Write({ LYRICS: texts }, "propertyMap");
       return;
     }
-    recordWrite({ LYRICS: texts }, "propertyMap");
     mergeProperties(host, { LYRICS: texts });
   };
 
   return {
-    recordWrite,
-    applyMp4Write,
     writeProperty,
     setTagData,
     setProperties,

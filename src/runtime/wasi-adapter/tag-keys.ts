@@ -42,6 +42,8 @@ export const INTERNAL_KEYS = new Set([
   "ixml",
   // Exact MP4 atom names for the write path, not a readable property.
   "_mp4ItemNames",
+  // MP4 property-write kind directive (propertyMap / typedSetter / comment).
+  "_mp4WriteKind",
   // Foreign-mean MP4 atom names to delete at save (taglib-65nm): a write-time
   // directive, never a property.
   "_mp4ItemRemovals",
@@ -49,9 +51,9 @@ export const INTERNAL_KEYS = new Set([
   "_mp4Items",
   "_mp4ItemValues",
   // Typed MP4 freeform values (taglib-gja): the read snapshot's freeform
-  // list. Read state only; writes carry exact atoms via the log.
+  // list. Read state only; exact item writes use _mp4AtomEdits.
   "_mp4Freeform",
-  // The ordered MP4 atom-edit log replayed by C++ as the last save mutation.
+  // Exact MP4 atom edit operations applied by C++.
   "_mp4AtomEdits",
 ]);
 

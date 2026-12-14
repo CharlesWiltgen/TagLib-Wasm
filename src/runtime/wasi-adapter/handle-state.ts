@@ -13,7 +13,6 @@ import { WasiExecutionError } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import { remapKeysFromTagLib } from "../../constants/properties.ts";
-import type { AtomEditLog } from "../../taglib/mp4-atom-edits.ts";
 import {
   AUDIO_KEYS,
   INTERNAL_KEYS,
@@ -52,8 +51,6 @@ export interface HandleState {
   stale: boolean;
   /** The ratings channel changed since load or the last successful save. */
   ratingsDirty: boolean;
-  /** Exact MP4 atom edits the live write planner still has to apply. */
-  atomEdits: AtomEditLog;
   /** A partial handle holds only the concatenated head+tail image. */
   partial: boolean;
   /** The path backing was copied into private memory (save flow); once adopted
@@ -73,7 +70,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
     rawProperties: null,
     stale: true,
     ratingsDirty: false,
-    atomEdits: new Map(),
     partial: false,
     detached: false,
     lastSaveError: undefined,
@@ -83,7 +79,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
 /** Drop the per-save write record after a successful save. */
 function resetWriteState(state: HandleState): void {
   state.ratingsDirty = false;
-  state.atomEdits = new Map();
 }
 
 /**

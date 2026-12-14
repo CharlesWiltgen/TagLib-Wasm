@@ -36,7 +36,6 @@ import * as props from "./property-surface.ts";
 import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
 import { groupByAtom, sameGroup } from "../../taglib/mp4-atom-writes.ts";
-import { withAtomEdit } from "../../taglib/mp4-atom-edits.ts";
 import {
   applyLiveWrite,
   readLiveId3v2Frames,
@@ -65,17 +64,9 @@ export class WasiFileHandle implements FileHandle {
         ensureFresh(this.state);
         return { ...this.state.rawProperties };
       },
-      getMP4FreeformItems: () => mp4.freeformItems(ensureFresh(this.state)),
       applyMP4PropertyFields: (writeFields) => {
         applyLiveWrite(this.state.wasi, this.live, writeFields);
         invalidate(this.state);
-      },
-      applyMP4AtomEdit: (key, type, values) => {
-        applyLiveWrite(this.state.wasi, this.live, {
-          _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
-        });
-        invalidate(this.state);
-        return true;
       },
       mergeProperties: (next) => {
         setLiveProperties(this.state.wasi, this.live, next);
@@ -110,7 +101,7 @@ export class WasiFileHandle implements FileHandle {
         invalidate(this.state);
       },
     };
-    this.writes = createLiveWriteEngine(host, this.state);
+    this.writes = createLiveWriteEngine(host);
   }
 
   private get live(): number {
@@ -262,10 +253,7 @@ export class WasiFileHandle implements FileHandle {
       this.writes.writeProperty("ITUNESADVISORY", "");
       return;
     }
-    const existing = mp4
-      .freeformItems(this.data)
-      .find((item) => `----:${item.mean}:${item.name}` === key);
-    this.applyAtomEdit(key, existing?.type ?? 1, []);
+    this.applyAtomEdit(key, 1, []);
   }
 
   getMP4FreeformItems(): RawMP4FreeformItem[] {
@@ -387,13 +375,6 @@ export class WasiFileHandle implements FileHandle {
       email: entry.email ?? "",
       counter: entry.counter ?? 0,
     }));
-    // The ratings channel is authoritative: a pending RATING atom edit is
-    // dropped and the channel's write mirrors the atom in C++.
-    if (this.state.atomEdits.has("----:com.apple.iTunes:RATING")) {
-      const next = new Map(this.state.atomEdits);
-      next.delete("----:com.apple.iTunes:RATING");
-      this.state.atomEdits = next;
-    }
     applyLiveWrite(this.state.wasi, this.live, { ratings: normalized });
     markDirty(this.state, "ratings");
   }
@@ -439,7 +420,7 @@ export class WasiFileHandle implements FileHandle {
     this.destroyed = true;
   }
 
-  /** Apply one exact atom edit to the live tag, then record it. */
+  /** Apply one exact atom edit to the live tag. */
   private applyAtomEdit(
     key: string,
     type: number,
@@ -447,11 +428,6 @@ export class WasiFileHandle implements FileHandle {
   ): void {
     applyLiveWrite(this.state.wasi, this.live, {
       _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
-    });
-    this.state.atomEdits = withAtomEdit(this.state.atomEdits, {
-      key,
-      type,
-      values,
     });
     invalidate(this.state);
   }

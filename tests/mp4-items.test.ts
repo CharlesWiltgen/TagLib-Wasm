@@ -3549,6 +3549,35 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
+    it(`[${backend}] exact-atom contract: removeProperty and setProperties clear preserve a typed MusicBrainz Track Id twin`, async () => {
+      const seed = await seeded([["MusicBrainz Track Id", 7, APPLE, 21]]);
+      for (const via of ["removeProperty", "setProperties"] as const) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          if (via === "removeProperty") {
+            file.removeProperty("MUSICBRAINZ_TRACKID");
+          } else {
+            file.setProperties({ MUSICBRAINZ_TRACKID: [] });
+          }
+          expect(
+            file
+              .getMP4FreeformItems()
+              .filter((item) => item.name === "MusicBrainz Track Id")
+              .map((item) => ({ type: item.type, value: item.value })),
+            `${backend}: ${via} dropped the typed twin before saving`,
+          ).toStrictEqual([{ type: "integer", value: 7 }]);
+          file.save();
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}: ${via} deleted the typed twin on disk`,
+          ).toStrictEqual(seed.atoms);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
     it(`[${backend}] exact-atom contract: typed setters and lyrics invent no freeform atoms`, async () => {
       const file = await openFixture(backend);
       let bytes: Uint8Array;

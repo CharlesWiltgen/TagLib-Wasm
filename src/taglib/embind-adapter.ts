@@ -17,23 +17,15 @@ import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
 import { BASIC_WIRE_KEYS, basicTagStrings } from "../utils/basic-tag.ts";
 import {
-  canonicalField,
-  propertyWriteDrops,
-  withAtomEdit,
-  type AtomEditLog,
-  type PropertyWriteKind,
-} from "./mp4-atom-edits.ts";
-import {
   basicTagWriteEntries,
   groupByAtom,
-  RATING_ATOM,
   sameGroup,
 } from "./mp4-atom-writes.ts";
-import { MP4_ITEM_NAMES_KEY } from "./mp4-item-names.ts";
 import {
-  planPropertyWrite,
-  type PlannedPropertyWrite,
-} from "./mp4-property-plan.ts";
+  MP4_ITEM_NAMES_KEY,
+  MP4_WRITE_KIND_KEY,
+  type MP4PropertyWriteKind,
+} from "./mp4-item-names.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -187,81 +179,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
 
-  // The live write planner's exact-atom log. Embind applies every write
-  // immediately; the log is what decides which pending edits a later write
-  // supersedes, so it is live state, reset on load and save.
-  let atomEdits: AtomEditLog = new Map();
-  const encoder = new TextEncoder();
-
-  /** Atom types from the live freeform list plus pending exact writes. */
-  const atomTypes = (): Map<string, number> => {
-    const types = new Map<string, number>();
-    for (const item of raw.getMP4FreeformItems()) {
-      types.set(`----:${item.mean}:${item.name}`, item.type);
-    }
-    for (const [key, edit] of atomEdits) {
-      // A removal records the type the atom had when it was removed; the live
-      // list no longer has it, so its own entry is the only type source.
-      if (edit.values.length > 0 || !types.has(key)) types.set(key, edit.type);
-    }
-    return types;
-  };
-
   /**
-   * Record one property-surface write: plan the exact-atom delta and drop the
-   * pending edits it supersedes (the live write applies immediately). Both
-   * backends share this planner.
-   */
-  const planNonMp4Write = (
-    entries: Readonly<Record<string, readonly string[] | undefined>>,
-    kind: PropertyWriteKind,
-  ): AtomEditLog => {
-    let nextLog = atomEdits;
-    if (atomEdits.size > 0) {
-      const fields = Object.keys(entries);
-      const drops = propertyWriteDrops(
-        atomEdits,
-        { kind, fields },
-        atomTypes(),
-        entries,
-      );
-      if (drops.replaced.size > 0) {
-        const next = new Map(atomEdits);
-        for (const atom of drops.replaced) next.delete(atom);
-        nextLog = next;
-      }
-    }
-    return nextLog;
-  };
-
-  const recordWrite = (
-    entries: Readonly<Record<string, readonly string[] | undefined>>,
-    kind: PropertyWriteKind,
-  ): PlannedPropertyWrite | undefined => {
-    if (raw.isMP4()) {
-      // Written fields are the authority and the freeform effects ride the
-      // exact-atom log (taglib-6ubi.22) — the same planner WASI uses.
-      const plan = planPropertyWrite(
-        { _mp4Freeform: raw.getMP4FreeformItems() },
-        atomEdits,
-        { kind, entries },
-      );
-      atomEdits = plan.log;
-      return plan;
-    }
-    atomEdits = planNonMp4Write(entries, kind);
-    return undefined;
-  };
-
-  /**
-   * Apply one MP4 property delta: the written fields through the per-field
-   * primitive, then the exact atom edits last. Nothing else is written.
+   * Apply one MP4 property delta through the native property writer: the live
+   * item map + TagLib's ItemFactory own atom ownership, casing and cleanup.
    */
   const applyMp4Write = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
-    kind: PropertyWriteKind,
+    kind: MP4PropertyWriteKind,
   ): void => {
-    const plan = recordWrite(entries, kind);
     const fields: Record<string, string[]> = {};
     for (const [key, values] of Object.entries(entries)) {
       if (key === MP4_ITEM_NAMES_KEY) continue;
@@ -270,18 +195,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       fields[toTagLibKey(fromTagLibKey(key))] =
         values === undefined ? [] : [...values];
     }
-    const names = new Set<string>([
-      ...(entries[MP4_ITEM_NAMES_KEY] ?? []),
-      ...(plan?.effects.names ?? []),
-    ]);
-    if (names.size > 0) fields[MP4_ITEM_NAMES_KEY] = [...names];
-    raw.applyMP4PropertyFields(fields);
-    for (const edit of plan?.effects.edits.values() ?? []) {
-      assertAtomEdit(
-        raw.applyMP4AtomEdit(edit.key, edit.type, edit.values),
-        edit.key,
-      );
+    const names = entries[MP4_ITEM_NAMES_KEY];
+    if (names !== undefined && names.length > 0) {
+      fields[MP4_ITEM_NAMES_KEY] = [...names];
     }
+    fields[MP4_WRITE_KIND_KEY] = [kind];
+    raw.applyMP4PropertyFields(fields);
   };
 
   // A property write on a non-MP4 format is a delta (see mergeProperties).
@@ -295,7 +214,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       applyMp4Write(update, "propertyMap");
       return;
     }
-    recordWrite(update, "propertyMap");
     // A typed single-value write, never a replace-style PropertyMap write: the
     // merged union projection would copy the primary tag's values into every
     // secondary tag (APEv2/ID3v1) on an unrelated edit. DATE/TRACKNUMBER keep
@@ -328,14 +246,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array): boolean {
-      const loaded = raw.loadFromBuffer(buffer);
-      if (loaded) atomEdits = new Map();
-      return loaded;
+      return raw.loadFromBuffer(buffer);
     },
     loadPartial(buffer: Uint8Array): boolean {
-      const loaded = raw.loadPartial(buffer);
-      if (loaded) atomEdits = new Map();
-      return loaded;
+      return raw.loadPartial(buffer);
     },
     setProperties(update: Record<string, string[]>): void {
       if (Object.keys(update).length === 0) return; // A merge of nothing.
@@ -343,7 +257,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         applyMp4Write(update, "propertyMap");
         return;
       }
-      recordWrite(update, "propertyMap");
       mergeProperties(raw as unknown as RawPropertyMapHandle, update);
     },
     // Through the merge too: Embind's C++ setProperty only adds the key, so an
@@ -357,30 +270,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return;
       }
       assertAtomEdit(raw.setMP4Item(key, value), key);
-      atomEdits = withAtomEdit(atomEdits, {
-        key,
-        type: 1,
-        values: value === "" ? [] : [encoder.encode(value)],
-      });
     },
     removeMP4Item(key: string): void {
       if (key === "rtng") {
         writeProperty("ITUNESADVISORY", "");
         return;
       }
-      // Read the atom before the removal: a later property write asks
-      // atomTypes() whether the removal was a typed atom, and the live list no
-      // longer carries it (Issue 2: a removed twin resurrected after a title
-      // write).
-      const removed = raw
-        .getMP4FreeformItems()
-        .find((item) => `----:${item.mean}:${item.name}` === key);
       assertAtomEdit(raw.removeMP4Item(key), key);
-      atomEdits = withAtomEdit(atomEdits, {
-        key,
-        type: removed?.type ?? atomEdits.get(key)?.type ?? 1,
-        values: [],
-      });
     },
     setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
       // Diff the live list into exact atom edits (taglib-6ubi.22): a
@@ -389,17 +285,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       // they are never named here and the save cannot delete them.
       const previous = groupByAtom(raw.getMP4FreeformItems());
       const next = groupByAtom(items);
-      let log = atomEdits;
       for (const atom of new Set([...previous.keys(), ...next.keys()])) {
         const was = previous.get(atom) ?? [];
         const now = next.get(atom) ?? [];
         if (sameGroup(was, now)) continue;
         const type = now[0]?.type ?? was[0]?.type ?? 1;
         const values = now.map((item) => new Uint8Array(item.value));
-        log = withAtomEdit(log, { key: atom, type, values });
         assertAtomEdit(raw.applyMP4AtomEdit(atom, type, values), atom);
       }
-      atomEdits = log;
     },
     save(options?: SaveOptions): boolean {
       // No options (or an empty object) keeps the historical save path.
@@ -419,9 +312,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
             : ID3V1_SAVE_MODES[options.id3v1],
         );
       }
-      // A successful save settles the pending planner log; a failed one keeps
-      // it so a retry can replay the same edits.
-      if (ok) atomEdits = new Map();
       return ok;
     },
     lastSaveError(): string | undefined {
@@ -455,18 +345,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       };
     },
     setTagData(data: Partial<BasicTagData>) {
-      // The write is recorded in the planner's field delta and, on MP4,
-      // applied through the same per-field primitive as setProperties.
-      // It is never a full-map rewrite (taglib-6ubi.22).
+      // On MP4 the write goes through the same native per-field primitive as
+      // setProperties; it is never a full-map rewrite (taglib-6ubi.22).
       const { entries } = basicTagWriteEntries(data);
       const keys = Object.keys(entries);
-      const kind: PropertyWriteKind =
+      const kind: MP4PropertyWriteKind =
         keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
       if (raw.isMP4()) {
         applyMp4Write(entries, kind);
         return;
       }
-      recordWrite(entries, kind);
 
       const tw = raw.getTag();
       try {
@@ -536,22 +424,15 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         applyMp4Write({ LYRICS: texts }, "propertyMap");
         return;
       }
-      recordWrite({ LYRICS: texts }, "propertyMap");
       // LYRICS only: the C++ write is a DELTA where an omitted key means
       // "unchanged". Re-sending the projection made a clear a no-op and
       // pushed every basic field through the owners of an unrelated edit.
       (raw as unknown as RawPropertyMapHandle).setProperties({ LYRICS: texts });
     },
-    // The ratings channel is authoritative over a pending RATING item edit,
-    // exactly as WASI's setRatings makes it (the write mirrors the atom).
+    // The ratings channel mirrors the RATING atom natively.
     setRatings(
       ratings: { rating: number; email?: string; counter?: number }[],
     ) {
-      if (atomEdits.has(RATING_ATOM)) {
-        const next = new Map(atomEdits);
-        next.delete(RATING_ATOM);
-        atomEdits = next;
-      }
       // The raw Embind class declares setRatings on its C++ prototype only.
       const ratingsHandle = raw as unknown as {
         setRatings(v: typeof ratings): void;

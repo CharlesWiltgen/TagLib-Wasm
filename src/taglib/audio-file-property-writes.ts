@@ -59,21 +59,24 @@ export function setPropertyOnHandle(
   // TRACKNUMBER delta here was unconditional and corrupted APEv2 aliases and
   // ID3v1 comment preservation on total-only writes.
   const nextValue = preserveIntPairTotal(handle, wireKey, value);
-  // Same atom-name channel setProperties uses: without it, a property backed
-  // by a mixed-case MP4 freeform atom is written under TagLib's upper-cased
-  // name on BOTH backends (taglib-bnhl). setProperty has no property-map to
-  // carry the reserved key, so it goes through the dedicated handle call.
-  const atomNames = mp4FreeformAtomNames([wireKey]);
-  if (atomNames.length > 0 && handle.isMP4()) {
-    writeMp4FreeformProperty(handle, wireKey, value, atomNames);
-    return;
-  }
   // The clearing contract: an empty value removes the property. Written as a
   // value, Emscripten keeps an empty item ([""] on MP4/ASF/Matroska, an empty
   // bare COMM that the save-time ID3v1 sync then turns into setComment(""),
-  // which deletes every described COMM frame).
+  // which deletes every described COMM frame). On MP4 this is the same native
+  // property-delta path as setProperties, so a typed freeform twin survives.
   if (nextValue === "") {
     handle.setProperties({ [wireKey]: [] });
+    return;
+  }
+  // Same atom-name channel setProperties uses: without it, a property backed
+  // by a mixed-case MP4 freeform atom is written under TagLib's upper-cased
+  // name on BOTH backends (taglib-bnhl).
+  const atomNames = mp4FreeformAtomNames([wireKey]);
+  if (atomNames.length > 0 && handle.isMP4()) {
+    handle.setProperties({
+      [wireKey]: [nextValue],
+      [MP4_ITEM_NAMES_KEY]: [...atomNames],
+    });
     return;
   }
   handle.setProperty(wireKey, nextValue);
@@ -101,31 +104,4 @@ function preserveIntPairTotal(
   const existing = handle.getProperty(wireKey);
   const slash = existing.indexOf("/");
   return slash === -1 ? value : `${value}${existing.slice(slash)}`;
-}
-
-/**
- * Write a property backed by an exact-case MP4 freeform atom.
- *
- * Clearing contract (taglib-qyw2): an empty value must REMOVE the item. The
- * PropertyMap erase pass computes freeform item names from the property table
- * (upper-cased "ITUNNORM") and misses the restored exact-case atom on disk
- * (taglib-bnhl), so the exact name is removed immediately, before the map
- * erase. The propmap then carries [wireKey]: [], which both backends' merge
- * removes, so nothing re-creates the atom.
- */
-function writeMp4FreeformProperty(
-  handle: WasmFileHandle,
-  wireKey: string,
-  value: string,
-  atomNames: readonly string[],
-): void {
-  if (value === "") {
-    for (const name of atomNames) handle.removeMP4Item(name);
-    handle.setProperties({ [wireKey]: [] });
-    return;
-  }
-  handle.setProperties({
-    [wireKey]: [value],
-    [MP4_ITEM_NAMES_KEY]: [...atomNames],
-  });
 }

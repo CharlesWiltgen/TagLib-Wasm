@@ -1,15 +1,11 @@
 /**
- * Shared MP4 write helpers used by both backends (ADR-010): the raw freeform
- * group diff a list write records, the RATING atom the rating channel mirrors,
- * and the property entries a typed `tag()` setter records.
+ * Shared MP4 write helpers used by both backends: the raw freeform group diff
+ * a list write records and the property entries a typed `tag()` setter writes.
  *
  * Everything here is pure; the backends keep their own state and write paths.
  */
 
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
-
-/** The RATING freeform atom the ratings channel writes. */
-export const RATING_ATOM = "----:com.apple.iTunes:RATING";
 
 /** Group raw freeform items by their full `----:mean:name` atom key. */
 export function groupByAtom(
