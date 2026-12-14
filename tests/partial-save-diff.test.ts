@@ -1,19 +1,19 @@
 /**
- * Partial saves as a native diff of two live handles.
- *
- * A partial handle holds the concatenated head+tail image and never saves it.
- * A save re-reads the complete source, opens a fresh live handle over it, and
- * applies only the difference between the original image and the edited handle,
- * computed from each tag's own collection.
+ * Partial saves: a partial handle records the caller's edits and never saves
+ * its concatenated head+tail image. A save re-reads the complete source, opens
+ * a fresh live handle over it, replays the recorded edits, and saves that.
  */
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
-import type { FileHandle } from "../src/wasm.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { expectRejects } from "./_assert-helpers.ts";
-import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
+import {
+  cleanupTempFiles,
+  createTempFile,
+  TEST_PICTURES,
+} from "./test-utils.ts";
 
 const FIXTURES = join(process.cwd(), "tests/test-files");
 const MP3 = join(FIXTURES, "mp3/kiss-snippet.mp3");
@@ -44,11 +44,6 @@ type Backend = "wasi" | "emscripten";
 const BACKENDS: readonly Backend[] = ["wasi", "emscripten"];
 
 afterAll(cleanupTempFiles);
-
-/** The protected getter is the only route to the internal handle in tests. */
-function handleOf(file: unknown): FileHandle {
-  return (file as { handle: FileHandle }).handle;
-}
 
 async function titleAt(path: string): Promise<string | undefined> {
   const tl = await TagLib.initialize({ forceWasmType: "wasi" });
@@ -87,6 +82,42 @@ const FORMATS = [
   { name: "Ogg", format: "ogg", windows: OGG_WINDOWS, ext: ".ogg" },
   { name: "MP4", format: "m4a", windows: MP4_WINDOWS, ext: ".m4a" },
 ] as const;
+
+describe("partial save replays recorded edits", () => {
+  for (const { name, format, windows, ext } of FORMATS) {
+    for (const backend of BACKENDS) {
+      it(`[${backend}] ${name}: replays an added picture to the destination`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const source = await seedBytes(format);
+        const dst = await createTempFile(ext);
+        try {
+          const file = await tl.open(new File([source], `src${ext}`), windows);
+          try {
+            file.addPicture(TEST_PICTURES.frontCover);
+            await file.saveToFile(dst);
+          } finally {
+            file.dispose();
+          }
+          const reopened = await tl.open(new Uint8Array(await readFile(dst)), {
+            partial: false,
+          });
+          try {
+            const pictures = reopened.getPictures();
+            expect(pictures).toHaveLength(1);
+            expect(pictures[0].mimeType).toStrictEqual("image/png");
+            expect(pictures[0].data).toStrictEqual(
+              TEST_PICTURES.frontCover.data,
+            );
+          } finally {
+            reopened.dispose();
+          }
+        } finally {
+          await rm(dst).catch(() => {});
+        }
+      });
+    }
+  }
+});
 
 describe("partial save-as to a different destination", () => {
   for (const { name, format, windows, ext } of FORMATS) {
@@ -170,7 +201,7 @@ describe("partial save in place", () => {
     }
   });
 
-  it("[emscripten] leaves an untouched owner byte-identical", async () => {
+  it("[emscripten] leaves an untouched owner's items intact", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seed = await mp3WithApeAndId3v1();
     const path = await createTempFile(".mp3");
@@ -189,7 +220,13 @@ describe("partial save in place", () => {
         file.dispose();
       }
       const saved = await bytesAt(path);
-      expect(apeTagBytes(saved)).toStrictEqual(apeBefore);
+      const apeAfter = apeTagBytes(saved);
+      // The item payload is untouched; TagLib's own save normalizes the
+      // footer's "header present" flag bit, as it does for a full-handle save.
+      expect(apeAfter.subarray(0, apeAfter.length - 32)).toStrictEqual(
+        apeBefore.subarray(0, apeBefore.length - 32),
+      );
+      expect(apeAfter.length).toStrictEqual(apeBefore.length);
       expect(saved.subarray(saved.length - 128)).toStrictEqual(v1Before);
       const reopened = await tl.open(new Uint8Array(saved), { partial: false });
       const composer = reopened.getProperty("COMPOSER");
@@ -226,88 +263,6 @@ describe("partial save in place", () => {
       await rm(path).catch(() => {});
     }
   });
-});
-
-describe("the native diff of two live handles", () => {
-  for (const backend of BACKENDS) {
-    it(`[${backend}] moves changed keys to the target and leaves unchanged keys untouched`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const bytes = await bytesAt(MP3);
-      const seed = await tl.open(bytes.slice(), { partial: false });
-      seed.tag().setTitle("Original Title");
-      seed.tag().setArtist("Original Artist");
-      expect(seed.save()).toStrictEqual(true);
-      const seeded = Uint8Array.from(seed.getFileBuffer());
-      seed.dispose();
-      const edited = await tl.open(seeded.slice(), { partial: false });
-      const base = await tl.open(seeded.slice(), { partial: false });
-      const target = await tl.open(seeded.slice(), { partial: false });
-      try {
-        edited.tag().setTitle("Diffed Title");
-        const applied = handleOf(edited).transferChanges?.(
-          handleOf(base),
-          handleOf(target),
-        );
-        expect(applied).toStrictEqual(true);
-        expect(target.tag().title).toStrictEqual("Diffed Title");
-        // An unchanged key was not transferred over the target's own value.
-        expect(target.tag().artist).toStrictEqual("Original Artist");
-        expect(target.save()).toStrictEqual(true);
-        const reopened = await tl.open(target.getFileBuffer());
-        try {
-          expect(reopened.tag().title).toStrictEqual("Diffed Title");
-          expect(reopened.tag().artist).toStrictEqual("Original Artist");
-        } finally {
-          reopened.dispose();
-        }
-      } finally {
-        target.dispose();
-        base.dispose();
-        edited.dispose();
-      }
-    });
-
-    it(`[${backend}] transfers changes to a fresh full handle and clears an emptied value`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const bytes = await bytesAt(MP3);
-      const seed = await tl.open(bytes.slice(), { partial: false });
-      seed.tag().setArtist("Original Artist");
-      expect(seed.save()).toStrictEqual(true);
-      const seeded = Uint8Array.from(seed.getFileBuffer());
-      seed.dispose();
-      const edited = await tl.open(seeded.slice(), { partial: false });
-      const base = await tl.open(seeded.slice(), { partial: false });
-      const fresh = await tl.open(seeded.slice(), { partial: false });
-      try {
-        edited.tag().setArtist("Diffed Artist");
-        const applied = handleOf(edited).transferChanges?.(
-          handleOf(base),
-          handleOf(fresh),
-        );
-        expect(applied).toStrictEqual(true);
-        expect(fresh.save()).toStrictEqual(true);
-        const saved = fresh.getFileBuffer();
-        const reopened = await tl.open(saved);
-        try {
-          expect(reopened.tag().artist).toStrictEqual("Diffed Artist");
-        } finally {
-          reopened.dispose();
-        }
-
-        // An emptied value is removed on the target, not left behind.
-        edited.tag().setArtist("");
-        expect(
-          handleOf(edited).transferChanges?.(handleOf(base), handleOf(fresh)),
-        ).toStrictEqual(true);
-        expect(fresh.tag().artist).toStrictEqual("");
-        expect(fresh.properties().artist).toBeUndefined();
-      } finally {
-        fresh.dispose();
-        base.dispose();
-        edited.dispose();
-      }
-    });
-  }
 });
 
 // --- MP3 seed helpers -------------------------------------------------------

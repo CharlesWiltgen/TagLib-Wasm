@@ -22,6 +22,7 @@ import {
   resolveTargetRelation,
 } from "../utils/file.ts";
 import { savePartial, type PartialSaveContext } from "./partial-save.ts";
+import type { RecordedEdit } from "./partial-edits.ts";
 
 /** The real layout of the source when a partial load read its windows. */
 export type WindowLayout = {
@@ -53,6 +54,8 @@ export type Backing =
       /** The window sizes the load requested; reused when settling. */
       readonly maxHeaderSize: number;
       readonly maxFooterSize: number;
+      /** Mutating calls made on this partial handle, replayed on save. */
+      readonly edits: RecordedEdit[];
     };
 
 export interface Persistence {
@@ -90,7 +93,7 @@ export function createPartialBacking(
   tail: Uint8Array,
   maxHeaderSize: number,
   maxFooterSize: number,
-): Backing {
+): Extract<Backing, { kind: "partial" }> {
   const identity = originPath ? resolveFileIdentity(originPath) : undefined;
   return {
     kind: "partial",
@@ -100,6 +103,7 @@ export function createPartialBacking(
     tail,
     maxHeaderSize,
     maxFooterSize,
+    edits: [],
     ...(originPath !== undefined ? { originPath } : {}),
     ...(identity !== undefined ? { identity } : {}),
   };

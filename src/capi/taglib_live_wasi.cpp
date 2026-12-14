@@ -128,25 +128,6 @@ int tl_live_open_path(const char* path) {
     }
 }
 
-/** Diff handle `from` -> `to` and apply it to `target`: 1 applied, 0 none. */
-int tl_live_transfer(int from, int to, int target) {
-    const auto* baseline = liveHandle(from);
-    const auto* edited = liveHandle(to);
-    auto* file = liveHandle(target);
-    if (baseline == nullptr || edited == nullptr || file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live transfer: bad handle");
-    try {
-        bool applied = false;
-        const tl_error_code rc =
-            edited->transferChanges(*baseline, *file, &applied);
-        if (rc != TL_SUCCESS)
-            return fail(rc, "live transfer: apply failed");
-        return applied ? 1 : 0;
-    } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live transfer: apply threw");
-    }
-}
-
 int tl_live_detach(int handle) {
     auto* file = liveHandle(handle);
     if (file == nullptr)

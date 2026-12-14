@@ -12,8 +12,6 @@
 #include "core/switchable_stream.h"
 #include "core/vector_stream.h"
 #include "taglib_asf_multi_value.h"
-#include "taglib_live_diff.h"
-#include "taglib_live_transfer.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
 #include "taglib_id3v2_encoding.h"
@@ -165,8 +163,6 @@ void LiveFile::invalidate() {
     stream_.reset();
     pathStream_.reset();
     detached_ = false;
-    skipDuplicate_ = false;
-    changedOwners_ = 0;
     rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     id3v2Comment_.clear();
@@ -532,20 +528,6 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
     }
 }
 
-/** The MPEG tag mask matching the owners an applied diff named. */
-int LiveFile::diffSaveMask() const {
-    int mask = 0;
-    if (changedOwners_ & taglib_wasm::live_diff::kTouchedId3v2)
-        mask |= TagLib::MPEG::File::ID3v2;
-    if (changedOwners_ & taglib_wasm::live_diff::kTouchedId3v1)
-        mask |= TagLib::MPEG::File::ID3v1;
-    if (changedOwners_ & taglib_wasm::live_diff::kTouchedApe)
-        mask |= TagLib::MPEG::File::APE;
-    // A diff that named no MPEG tag (a file-level record only) still must not
-    // be a no-op save; the safest faithful write is the text owner.
-    return mask != 0 ? mask : TagLib::MPEG::File::ID3v2;
-}
-
 bool LiveFile::save(const SaveOptions& options) { return save(options, true); }
 
 bool LiveFile::saveToBacking(const SaveOptions& options) {
@@ -613,10 +595,7 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
             break;
         case 0:
         default:  // write: sync ID3v1 from ID3v2
-            if (skipDuplicate_) {
-                saved = mpeg->save(diffSaveMask(), TagLib::File::StripNone,
-                                   version, TagLib::File::DoNotDuplicate);
-            } else if (!rawMappedFrameIds_.empty()) {
+            if (!rawMappedFrameIds_.empty()) {
                 saved = mpeg->save(TagLib::MPEG::File::AllTags,
                                    TagLib::File::StripOthers, version,
                                    TagLib::File::DoNotDuplicate);
@@ -633,20 +612,12 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
             break;
         }
     } else {
-        // Three reasons to suppress TagLib's Duplicate pass, and one to narrow
-        // the write; they are not interchangeable:
-        //  - a diff apply owns the write: save exactly the physical owners it
-        //    named, so an untouched tag's bytes are left in place rather than
-        //    re-rendered, and the Duplicate pass must stand down because the
-        //    diff already carries ID3v1's own changes;
-        //  - taglib-b67: a raw write to an ID3v1-mapped frame is unreadable to
-        //    the typed getters, so ANY sync would clobber it;
-        if (skipDuplicate_) {
-            saved = mpeg->save(diffSaveMask(), TagLib::File::StripNone,
-                               TagLib::ID3v2::v4,
-                               TagLib::File::DoNotDuplicate);
-        } else if (!rawMappedFrameIds_.empty() ||
-                   taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+        // taglib-b67: a raw write to an ID3v1-mapped frame is unreadable to
+        // the typed getters, so ANY sync would clobber it; and taglib-9m0w: a
+        // hidden numeric value is deleted by the pass, so run the sync
+        // losslessly instead.
+        if (!rawMappedFrameIds_.empty() ||
+            taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
             // taglib-9m0w: a hidden numeric value is deleted by the pass, so
             // run the sync losslessly instead.
             if (rawMappedFrameIds_.empty())
@@ -725,8 +696,6 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
         return false;
     }
     rawMappedFrameIds_.clear();
-    skipDuplicate_ = false;
-    changedOwners_ = 0;
     id3v1CommentEditable_ = true;
     resetId3Tracking();
     return true;
@@ -757,24 +726,6 @@ std::optional<AudioProps> LiveFile::audioProperties() const {
     out.sampleRate = props->sampleRate();
     out.channels = props->channels();
     return out;
-}
-
-tl_error_code LiveFile::transferChanges(const LiveFile& from, LiveFile& target,
-                                        bool* applied) const {
-    if (!isValid() || !from.isValid() || !target.isValid())
-        return TL_ERROR_INVALID_INPUT;
-    bool changed = false;
-    bool commentTouched = false;
-    uint32_t changedOwners = 0;
-    const tl_error_code rc = taglib_wasm::live_diff::transfer_diff(
-        from.ref_->file(), ref_->file(), target.ref_->file(), &changed,
-        &commentTouched, &changedOwners);
-    if (rc != TL_SUCCESS) return rc;
-    target.changedOwners_ = changedOwners;
-    target.skipDuplicate_ = true;
-    if (commentTouched) target.id3v1CommentEditable_ = false;
-    if (applied != nullptr) *applied = changed;
-    return TL_SUCCESS;
 }
 
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {

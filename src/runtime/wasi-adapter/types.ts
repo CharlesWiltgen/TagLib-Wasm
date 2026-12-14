@@ -60,12 +60,6 @@ export interface WasiModule {
   // live object; writes apply immediately; save calls File::save().
   tl_live_open_buffer(bufPtr: number, len: number): number;
   tl_live_open_path(pathPtr: number): number;
-  /**
-   * Apply the differences from `from` (baseline) to `to` (edited) directly to
-   * `target`. Returns 1 when a change was applied, 0 when none, negative on
-   * failure (code via tl_get_last_error_code).
-   */
-  tl_live_transfer(from: number, to: number, target: number): number;
   tl_live_detach(handle: number): number;
   tl_live_is_valid(handle: number): number;
   tl_live_is_mp4(handle: number): number;

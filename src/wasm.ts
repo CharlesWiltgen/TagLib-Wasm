@@ -114,15 +114,10 @@ export interface FileHandle {
   /**
    * Load a partial handle: the concatenated head+tail image a partial load
    * read. The handle is used for reads only; a partial save re-reads the
-   * complete source and applies a diff to a fresh full handle.
+   * complete source, replays the recorded edits on a fresh full handle, and
+   * saves that.
    */
   loadPartial?(image: Uint8Array): boolean;
-  /**
-   * Apply the differences from `from` (baseline) to this (edited) handle
-   * directly to `target`. Returns true when any change was applied, false when
-   * there was nothing to apply.
-   */
-  transferChanges?(from: FileHandle, target: FileHandle): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
   /**

@@ -71,8 +71,6 @@
 #include "../src/capi/taglib_id3v1_comment.h"
 #include "../src/capi/taglib_id3v2_encoding.h"
 #include "../src/capi/taglib_live_property_delta.h"
-#include "../src/capi/taglib_live_diff.h"
-#include "../src/capi/taglib_live_transfer.h"
 #include "../src/capi/taglib_read_fallbacks.h"
 #include "../src/capi/taglib_intpair.h"
 #include "../src/capi/taglib_asf_multi_value.h"
@@ -730,26 +728,8 @@ private:
     // remains under that ID, so unrelated raw writes (PRIV, RGAD, ...) and
     // fully-removed raw writes don't disable normal ID3v1/ID3v2 sync.
     std::set<std::string> rawMappedFrameIds;
-    // A diff apply owns the whole metadata difference, so MPEG's Duplicate
-    // pass must stand down for the next save (it would re-derive unnamed
-    // values). Cleared per save, twin of LiveFile::skipDuplicate_.
-    bool skipDuplicate = false;
-    /** Physical owners the applied diff named; MPEG saves only those tags. */
-    uint32_t changedOwners = 0;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
-
-    /** The MPEG tag mask matching the owners an applied diff named. */
-    int diffSaveMask() const {
-        int mask = 0;
-        if (changedOwners & taglib_wasm::live_diff::kTouchedId3v2)
-            mask |= TagLib::MPEG::File::ID3v2;
-        if (changedOwners & taglib_wasm::live_diff::kTouchedId3v1)
-            mask |= TagLib::MPEG::File::ID3v1;
-        if (changedOwners & taglib_wasm::live_diff::kTouchedApe)
-            mask |= TagLib::MPEG::File::APE;
-        return mask != 0 ? mask : TagLib::MPEG::File::ID3v2;
-    }
     // The ID3v2 comment/track as last observed by a save. A change since then
     // legitimately re-renders ID3v1's 30-byte v1.0 comment as v1.1, so the
     // restore stands down (taglib_id3v1_comment.h).
@@ -858,8 +838,6 @@ public:
         // A plain buffer load is never a partial image; a settle after a
         // partial save uses this route when the windows no longer fit.
         partial = false;
-        skipDuplicate = false;
-        changedOwners = 0;
         rawMappedFrameIds.clear();
         try {
             unsigned int length = jsBuffer["length"].as<unsigned int>();
@@ -964,8 +942,6 @@ public:
         fileRef.reset();
         stream.reset();
         rawMappedFrameIds.clear();
-        skipDuplicate = false;
-        changedOwners = 0;
         partial = false;
         id3v2Comment_.clear();
         id3v2Track_ = 0;
@@ -1032,12 +1008,7 @@ public:
                         break;
                     case 0:
                     default:  // write: sync ID3v1 from ID3v2
-                        if (skipDuplicate) {
-                            saved = mpegFile->save(
-                                diffSaveMask(), TagLib::File::StripNone,
-                                id3Version,
-                                TagLib::File::DoNotDuplicate);
-                        } else if (!rawMappedFrameIds.empty()) {
+                        if (!rawMappedFrameIds.empty()) {
                             saved = mpegFile->save(
                                 TagLib::MPEG::File::AllTags,
                                 TagLib::File::StripOthers, id3Version,
@@ -1059,33 +1030,23 @@ public:
                         break;
                 }
             } else {
-                // Two separate reasons to suppress MPEG::File's default
-                // Duplicate sync, handled in this order because they are not
-                // interchangeable — see save_preserving_id3() in
-                // src/capi/taglib_write.cpp, the WASI twin.
-                if (skipDuplicate) {
-                    // Save exactly the owners the diff named: an untouched
-                    // tag is left byte-identical instead of being re-rendered.
-                    saved = mpegFile->save(diffSaveMask(),
-                                           TagLib::File::StripNone,
-                                           TagLib::ID3v2::v4,
-                                           TagLib::File::DoNotDuplicate);
-                } else {
-                    bool skipTagLibDuplicate = !rawMappedFrameIds.empty();
-                    if (!skipTagLibDuplicate &&
-                        taglib_wasm::id3_duplicate_would_destroy(mpegFile)) {
-                        // taglib-9m0w: run the sync losslessly rather than skip it.
-                        taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                        skipTagLibDuplicate = true;
-                    }
-                    saved = skipTagLibDuplicate
-                                ? mpegFile->save(
-                                      TagLib::MPEG::File::AllTags,
-                                      TagLib::File::StripOthers,
-                                      TagLib::ID3v2::v4,
-                                      TagLib::File::DoNotDuplicate)
-                                : fileRef->save();
+                // taglib-b67 / taglib-9m0w: a raw mapped frame or a hidden
+                // numeric value must not run through the destructive
+                // Duplicate pass — the WASI twin of LiveFile::save.
+                bool skipTagLibDuplicate = !rawMappedFrameIds.empty();
+                if (!skipTagLibDuplicate &&
+                    taglib_wasm::id3_duplicate_would_destroy(mpegFile)) {
+                    // taglib-9m0w: run the sync losslessly rather than skip it.
+                    taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
+                    skipTagLibDuplicate = true;
                 }
+                saved = skipTagLibDuplicate
+                            ? mpegFile->save(
+                                  TagLib::MPEG::File::AllTags,
+                                  TagLib::File::StripOthers,
+                                  TagLib::ID3v2::v4,
+                                  TagLib::File::DoNotDuplicate)
+                            : fileRef->save();
             }
         }
         if (!saved) {
@@ -1111,8 +1072,6 @@ public:
         // made a later unrelated raw write skip the ID3v1 sync again
         // (WASI's LiveFile::save clears its twin here).
         rawMappedFrameIds.clear();
-        skipDuplicate = false;
-        changedOwners = 0;
         return true;
     }
     
@@ -2380,29 +2339,6 @@ public:
         setId3v2Frames(id, val::array());
     }
 
-    /**
-     * Apply the differences from `from` (baseline) to this handle (edited)
-     * directly to `target`. Returns true when any change was applied.
-     */
-    bool transferChanges(FileHandle* from, FileHandle* target) {
-        if (!fileRef || !fileRef->file() || from == nullptr ||
-            !from->fileRef || !from->fileRef->file() || target == nullptr ||
-            !target->fileRef || !target->fileRef->file()) {
-            return false;
-        }
-        bool applied = false;
-        bool commentTouched = false;
-        uint32_t touched = 0;
-        const tl_error_code rc = taglib_wasm::live_diff::transfer_diff(
-            from->fileRef->file(), fileRef->file(),
-            target->fileRef->file(), &applied, &commentTouched, &touched);
-        if (rc != TL_SUCCESS) return false;
-        target->skipDuplicate = true;
-        target->changedOwners = touched;
-        if (commentTouched) target->id3v1CommentEditable_ = false;
-        return applied;
-    }
-
     // Explicitly destroy all resources
     void destroy() {
         // Reset unique_ptrs to release memory immediately. fileRef owns the
@@ -2420,8 +2356,6 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .constructor<>()
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
         .function("loadPartial", &FileHandle::loadPartial)
-        .function("transferChanges", &FileHandle::transferChanges,
-                  allow_raw_pointer<arg<1>>(), allow_raw_pointer<arg<2>>())
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)

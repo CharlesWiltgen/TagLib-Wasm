@@ -1,11 +1,11 @@
 /**
- * Partial-save orchestration: re-read the complete source, apply the native
- * diff between the stored original image and the edited handle to a fresh full
- * handle, save that, and settle the edited handle to the rendered result.
+ * Partial-save orchestration: re-read the complete source, replay the
+ * mutating calls made on the partial handle against a fresh full handle, save
+ * that, and settle the edited handle to the rendered result.
  *
- * The stored head+tail bytes are the diff baseline, so only values the caller
- * actually changed are written. A destination that differs from the source is
- * allowed: the source is read whole, so no byte is ever invented.
+ * The recorded calls are the caller's own edits, so only what they changed is
+ * written. A destination that differs from the source is allowed: the source
+ * is read whole, so no byte is ever invented.
  */
 import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
@@ -25,6 +25,7 @@ import {
 } from "./metadata-extent.ts";
 import type { Backing, WindowLayout } from "./persistence.ts";
 import { sourceReadError } from "./open-handle.ts";
+import { replayEdits } from "./partial-edits.ts";
 
 type PartialBacking = Extract<Backing, { kind: "partial" }>;
 
@@ -130,24 +131,24 @@ function verifySize(backing: PartialBacking, bytes: Uint8Array): void {
 }
 
 /**
- * Diff the edited handle against the stored image, apply that difference to a
- * fresh full handle, save it, and return the bytes it rendered.
+ * Replay the recorded edits on a fresh full handle, save it, and return the
+ * bytes it rendered.
  */
-function renderDiff(
+function renderReplay(
   context: PartialSaveContext,
   fullBytes: Uint8Array,
 ): Uint8Array {
   const { backing, target, createHandle } = context;
-  const edited = context.handle();
-  const base = createHandle(concat(backing.head, backing.tail), true);
   const fresh = createHandle(fullBytes, false);
   try {
-    const applied = edited.transferChanges?.(base, fresh);
-    if (applied === undefined) {
+    try {
+      replayEdits(fresh, backing.edits);
+    } catch (error) {
       throw new FileOperationError(
         "save",
-        "This build cannot transfer live-handle changes. Rebuild the Wasm binary",
+        `Cannot apply the recorded edits: ${errorMessage(error)}`,
         target,
+        { cause: error },
       );
     }
     if (!fresh.save(context.options)) {
@@ -163,7 +164,6 @@ function renderDiff(
     }
     return rendered;
   } finally {
-    base.destroy();
     fresh.destroy();
   }
 }
@@ -214,6 +214,7 @@ function withBaseline(backing: PartialBacking, windows: Windows): Backing {
     tail: windows.tail,
     maxHeaderSize: backing.maxHeaderSize,
     maxFooterSize: backing.maxFooterSize,
+    edits: backing.edits,
     ...(backing.originPath !== undefined
       ? { originPath: backing.originPath }
       : {}),
@@ -306,9 +307,10 @@ export async function savePartial(
   const fullBytes = await readSource(backing, target);
   verifySize(backing, fullBytes);
 
-  const rendered = renderDiff(context, fullBytes);
-  const windows = settleHandle(context, rendered);
+  const rendered = renderReplay(context, fullBytes);
   if (same && origin !== undefined) await publishInPlace(origin, rendered);
   else await writeFileData(target, rendered);
+  const windows = settleHandle(context, rendered);
+  if (same) backing.edits.length = 0;
   return rebase(backing, windows, same);
 }

@@ -239,26 +239,6 @@ export function saveLiveBacking(
   return false;
 }
 
-/**
- * Apply the differences from `baseline` to `edited` directly to `target`.
- * Returns true when a change was applied, false when there was none.
- */
-export function transferLiveChanges(
-  wasi: WasiModule,
-  baseline: number,
-  edited: number,
-  target: number,
-): boolean {
-  const result = wasi.tl_live_transfer(baseline, edited, target);
-  if (result < 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "write tags",
-      " (live transfer)",
-    );
-  }
-  return result === 1;
-}
 export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
   using arena = new WasmArena(wasi);
   const outSize = arena.allocUint32();

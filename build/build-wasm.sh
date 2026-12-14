@@ -98,10 +98,10 @@ echo "🔗 Compiling Wasm module with Embind..."
 # DYNAMIC_EXECUTION=0: Embind otherwise builds method invokers with
 # `new Function`, and workerd also rejects code generation from strings. The
 # fallback invoker in libembind.js keeps the same API without eval.
-# The shared diff engine (src/capi/taglib_live_diff.h) serializes through
-# mpack, so the Emscripten build links the same C MessagePack library the WASI
-# build does. The C sources are compiled separately: emcc rejects the C++
-# standard flag on a C translation unit.
+# The metadata read helpers serialize through mpack, so the Emscripten build
+# links the same C MessagePack library the WASI build does. The C sources are
+# compiled separately: emcc rejects the C++ standard flag on a C translation
+# unit.
 MPACK_EMBUILD="$BUILD_DIR/mpack-emscripten"
 mkdir -p "$MPACK_EMBUILD"
 for mpack_src in mpack-common mpack-expect mpack-node mpack-platform \

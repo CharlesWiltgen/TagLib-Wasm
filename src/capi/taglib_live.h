@@ -136,16 +136,6 @@ public:
     /** Whether the backing is private bytes (buffer or detached path). */
     bool isDetached() const { return detached_; }
 
-    /**
-     * Apply the differences from `from` (baseline) to this (edited) handle
-     * directly to `target`. The write is exact: every named owner/key changes
-     * and nothing else does. `applied` reports whether any change was applied.
-     * A successful transfer disables MPEG's Duplicate pass for the target's
-     * next save, because the diff already carries ID3v1's own changes.
-     */
-    tl_error_code transferChanges(const LiveFile& from, LiveFile& target,
-                                  bool* applied) const;
-
     /** The current file bytes (reads the path for a path-backed handle). */
     std::vector<char> buffer() const;
 
@@ -162,8 +152,6 @@ private:
     LiveFile() = default;
     bool adopt(TagLib::File* file);
     bool save(const SaveOptions& options, bool publish);
-    /** The MPEG tag mask matching the owners an applied diff named. */
-    int diffSaveMask() const;
     bool reparseBuffer();
     bool reparsePath();
     bool reparseDetached();
@@ -199,14 +187,6 @@ private:
      * removed frame no longer disables the normal ID3v1/ID3v2 sync.
      */
     std::set<std::string> rawMappedFrameIds_;
-    /**
-     * A diff apply owns the whole metadata difference, so MPEG's Duplicate
-     * pass (which resyncs ID3v1 from typed ID3v2 getters) must stand down:
-     * it would re-derive values the diff never named. Cleared per save.
-     */
-    bool skipDuplicate_ = false;
-    /** Physical owners the applied diff named; MPEG saves only those tags. */
-    uint32_t changedOwners_ = 0;
     std::string path_;
     /**
      * Two mutually exclusive backings: buffer bytes (`stream_` for a

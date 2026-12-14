@@ -28,7 +28,6 @@ import {
   markDirty,
   save,
   saveDetached,
-  transferChanges as transferHandleChanges,
 } from "./handle-state.ts";
 import type { StructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
@@ -145,19 +144,6 @@ export class WasiFileHandle implements FileHandle {
     this.checkNotDestroyed();
     loadBuffer(this.state, image, true);
     return true;
-  }
-
-  transferChanges(from: FileHandle, target: FileHandle): boolean {
-    this.checkNotDestroyed();
-    if (
-      !(from instanceof WasiFileHandle) ||
-      !(target instanceof WasiFileHandle)
-    ) {
-      throw new WasiExecutionError(
-        "Cannot transfer changes between handles from different backends",
-      );
-    }
-    return transferHandleChanges(this.state, from.state.live, target.state);
   }
 
   /** Copy the path backing into private bytes (save-as prerequisite). */

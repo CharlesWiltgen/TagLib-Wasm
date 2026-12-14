@@ -11,6 +11,7 @@ import { isDeno } from "../runtime/detector.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
 import { loadAudioData } from "./load-audio-data.ts";
+import { recordEdits } from "./partial-edits.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
 import {
   createFullBacking,
@@ -155,20 +156,21 @@ export async function openFromBuffer(
           totalSize,
         );
       }
+      const backing = createPartialBacking(
+        windowSourceOf(input),
+        sourcePath,
+        { headSize, tailStart, totalSize },
+        head,
+        tail,
+        opts.maxHeaderSize,
+        opts.maxFooterSize,
+      );
       return new AudioFileImpl(
         module,
-        fileHandle,
+        recordEdits(fileHandle, backing.edits),
         sourcePath,
         input,
-        createPartialBacking(
-          windowSourceOf(input),
-          sourcePath,
-          { headSize, tailStart, totalSize },
-          head,
-          tail,
-          opts.maxHeaderSize,
-          opts.maxFooterSize,
-        ),
+        backing,
       );
     }
     const uint8Array = callerOwnedCopy(input, loaded.data);

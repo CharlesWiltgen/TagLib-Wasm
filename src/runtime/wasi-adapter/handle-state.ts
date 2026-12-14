@@ -28,7 +28,6 @@ import {
   readLiveState,
   saveLiveBacking,
   saveLiveFile,
-  transferLiveChanges,
 } from "./live-io.ts";
 
 /** The mutable handle state: live handle id + the read projection cache. */
@@ -221,30 +220,6 @@ export function detachBacking(state: HandleState): void {
   detachLiveBacking(state.wasi, state.live);
   // The origin path stays the default destination; only the bytes moved.
   state.detached = true;
-}
-
-/**
- * Apply the differences from `baseline` to this (edited) handle directly to
- * `target`. The target's read cache goes stale when a change lands.
- */
-export function transferChanges(
-  state: HandleState,
-  baseline: number,
-  target: HandleState,
-): boolean {
-  if (state.live === 0 || target.live === 0) {
-    throw new WasiExecutionError(
-      "Cannot transfer changes with a closed handle",
-    );
-  }
-  const applied = transferLiveChanges(
-    state.wasi,
-    baseline,
-    state.live,
-    target.live,
-  );
-  if (applied) invalidate(target);
-  return applied;
 }
 
 /**
