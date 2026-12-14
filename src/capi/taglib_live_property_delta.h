@@ -312,9 +312,10 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             }
         }
 
-        // A new key goes into an existing PROJECTABLE frame when one exists;
-        // an unprojectable/odd frame is left untouched and a new valid frame
-        // carries the addition.
+        // Only a PROJECTABLE frame (even pairs of known roles/instruments)
+        // is readable through the property API, so only its pairs are
+        // matched and edited. Unprojectable/odd frames are left untouched;
+        // a new valid frame carries a role no projectable frame holds.
         PropertyMap additions;
         for (const auto& [key, values] : changes) {
             const bool clearing = values.isEmpty();
@@ -325,6 +326,7 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             const String folded = values.toString(",");
             bool matched = false;
             for (auto& entry : group) {
+                if (!entry.projectable) continue;
                 const StringList& fields = entry.fields;
                 StringList next;
                 const unsigned int pairs = fields.size() / 2;

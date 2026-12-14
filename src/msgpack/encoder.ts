@@ -28,22 +28,10 @@ export const PASSTHROUGH_KEYS = new Set([
   "bextData",
   "ixml",
   "id3Tags",
-  "_stripId3",
   // Exact MP4 atom names — must reach C++ verbatim, not via toTagLibKey.
   "_mp4ItemNames",
-  // Foreign-mean MP4 atom names to delete at save (taglib-65nm).
-  "_mp4ItemRemovals",
-  // Exact-name raw MP4 item writes (taglib-5y0s): the PropertyMap cannot
-  // express an unmapped 4CC, so the save applies these through setItem().
-  "_mp4ItemValues",
-  // Read-only raw item map from the snapshot; an `_`+lowercase key the C++
-  // decoder skips, carried so it cannot be remapped into a property.
-  "_mp4Items",
   // The MP4 atom-edit log: `[key, type, values]` tuples, never remapped.
   "_mp4AtomEdits",
-  // Save-time ID3 controls (taglib-oxav): pseudo-tags the C++ write parses.
-  "_id3v2Version",
-  "_id3v1Mode",
 ]);
 
 const MSGPACK_ENCODE_OPTIONS: EncoderOptions = {

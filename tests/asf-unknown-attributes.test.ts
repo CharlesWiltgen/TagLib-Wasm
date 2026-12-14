@@ -89,7 +89,9 @@ function asfAttribute(
  * attributes: two identical WM/Composer values with different selectors and a
  * localized WM/Genre.
  */
-async function wmaWithScopedAttributes(): Promise<Uint8Array> {
+async function wmaWithLibraryAttributes(
+  attrs: Uint8Array[],
+): Promise<Uint8Array> {
   const base = new Uint8Array(await readFile(FIXTURE_PATH.wma));
   const view = new DataView(base.buffer, base.byteOffset, base.byteLength);
   const headerSize = Number(view.getBigUint64(16, true));
@@ -111,11 +113,6 @@ async function wmaWithScopedAttributes(): Promise<Uint8Array> {
   }
   if (extensionOffset < 0) throw new Error("no ASF header extension");
 
-  const attrs = [
-    asfAttribute("WM/Composer", "Alice", 0x0409, 1),
-    asfAttribute("WM/Composer", "Alice", 0x040c, 2),
-    asfAttribute("WM/Genre", "Rock", 0x0407, 0),
-  ];
   const libraryData = cat(u16(attrs.length), ...attrs);
   const library = cat(
     hexBytes(METADATA_LIBRARY_GUID),
@@ -141,6 +138,19 @@ async function wmaWithScopedAttributes(): Promise<Uint8Array> {
     true,
   );
   return out;
+}
+
+/**
+ * Seed WMA with a Metadata Library Object carrying stream/language-scoped
+ * attributes: two identical WM/Composer values with different selectors and a
+ * localized WM/Genre.
+ */
+function wmaWithScopedAttributes(): Promise<Uint8Array> {
+  return wmaWithLibraryAttributes([
+    asfAttribute("WM/Composer", "Alice", 0x0409, 1),
+    asfAttribute("WM/Composer", "Alice", 0x040c, 2),
+    asfAttribute("WM/Genre", "Rock", 0x0407, 0),
+  ]);
 }
 
 interface ParsedAsfAttribute {
@@ -261,6 +271,16 @@ function scopedAttributes(attrs: ParsedAsfAttribute[], name: string): string[] {
     .filter((attr) => attr.name.toUpperCase() === name)
     .map((attr) => `${attr.value}|${attr.language}|${attr.stream}`)
     .sort();
+}
+
+/** The physical attributes for \a name in file order (unsorted). */
+function orderedAttributes(
+  attrs: ParsedAsfAttribute[],
+  name: string,
+): string[] {
+  return attrs
+    .filter((attr) => attr.name.toUpperCase() === name)
+    .map((attr) => `${attr.value}|${attr.language}|${attr.stream}`);
 }
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -517,6 +537,166 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       const props = reopened.properties() as Record<string, string[]>;
       expect(props.replayGainTrackGain).toStrictEqual(["-9.99 dB"]);
       reopened.dispose();
+    });
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] localized multi-value attributes keep order across unrelated and no-op saves`, async () => {
+      const seed = await wmaWithLibraryAttributes([
+        asfAttribute("WM/Composer", "Alice", 0x0409, 0),
+        asfAttribute("WM/Composer", "Bob", 0x040c, 0),
+      ]);
+      const expected = ["Alice|1033|0", "Bob|1036|0"];
+      expect(
+        orderedAttributes(parseAsfAttributes(seed), "WM/COMPOSER"),
+        `${backend}: seed physical order`,
+      ).toStrictEqual(expected);
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let once: Uint8Array;
+      try {
+        file.setProperties({ ALBUM: ["Unrelated Album"] });
+        expect(file.save()).toStrictEqual(true);
+        once = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        orderedAttributes(parseAsfAttributes(once), "WM/COMPOSER"),
+        `${backend}: physical order after unrelated write`,
+      ).toStrictEqual(expected);
+
+      const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
+      const reopened = await tlR.open(once);
+      let twice: Uint8Array;
+      try {
+        expect(
+          reopened.getProperty("COMPOSER"),
+          `${backend}: public order after unrelated write`,
+        ).toStrictEqual(["Alice", "Bob"]);
+        expect(reopened.save(), `${backend}: no-op save`).toStrictEqual(true);
+        twice = reopened.getFileBuffer();
+      } finally {
+        reopened.dispose();
+      }
+      expect(
+        orderedAttributes(parseAsfAttributes(twice), "WM/COMPOSER"),
+        `${backend}: physical order after no-op save`,
+      ).toStrictEqual(expected);
+
+      const tlFinal = await TagLib.initialize({ forceWasmType: backend });
+      const final = await tlFinal.open(twice);
+      try {
+        expect(
+          final.getProperty("COMPOSER"),
+          `${backend}: public order after no-op save`,
+        ).toStrictEqual(["Alice", "Bob"]);
+      } finally {
+        final.dispose();
+      }
+    });
+
+    it(`[${backend}] tag().setTitle("") also clears a raw lowercase title attribute`, async () => {
+      const seed = await wmaWithLibraryAttributes([
+        asfAttribute("title", "Raw Stale", 0, 0),
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle("");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        parseAsfAttributes(saved).filter(
+          (attr) => attr.name.toUpperCase() === "TITLE",
+        ),
+        `${backend}: raw title attribute removed`,
+      ).toStrictEqual([]);
+
+      const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
+      const reopened = await tlR.open(saved);
+      try {
+        expect(reopened.tag().title, `${backend}: title cleared`).toStrictEqual(
+          "",
+        );
+        const props = reopened.properties() as Record<string, string[]>;
+        expect(
+          Object.keys(props).filter((key) => key.toUpperCase() === "TITLE"),
+          `${backend}: no stale title resurfaces`,
+        ).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] tag().setGenre replaces a differently-cased raw attribute`, async () => {
+      const seed = await wmaWithLibraryAttributes([
+        asfAttribute("wm/genre", "Raw Rock", 0, 0),
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setGenre("New");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const genreAttrs = parseAsfAttributes(saved).filter(
+        (attr) => attr.name.toUpperCase() === "WM/GENRE",
+      );
+      expect(
+        genreAttrs,
+        `${backend}: single canonical genre attribute`,
+      ).toStrictEqual([
+        { name: "WM/Genre", value: "New", language: 0, stream: 0 },
+      ]);
+
+      const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
+      const reopened = await tlR.open(saved);
+      try {
+        expect(
+          reopened.getProperty("GENRE"),
+          `${backend}: genre reads back`,
+        ).toStrictEqual(["New"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] boolean ASF attribute round-trips TRUE and FALSE`, async () => {
+      const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
+      for (const [input, expected] of [
+        ["TRUE", "1"],
+        ["FALSE", "0"],
+      ] as const) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(src.slice());
+        let saved: Uint8Array;
+        try {
+          file.setProperty("ISVBR", input);
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
+        const reopened = await tlR.open(saved);
+        try {
+          expect(
+            reopened.getProperty("ISVBR"),
+            `${backend}: ISVBR ${input}`,
+          ).toStrictEqual([expected]);
+        } finally {
+          reopened.dispose();
+        }
+      }
     });
   }
 });

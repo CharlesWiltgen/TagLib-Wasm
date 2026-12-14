@@ -573,6 +573,97 @@ for (const backend of ["wasi", "emscripten"] as const) {
     ).toBe(true);
   });
 
+  it(`[${backend}] addPicture on MPEG with APE-only artwork writes ID3v2 for keep and remove`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const base = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
+    const apeArt = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6, 5]);
+    const seed = withApeFrontCover(base, apeArt);
+    const apeBefore = apeFrontCoverBinary(seed);
+    expect(apeBefore, `${backend}: seed APE item`).toBeDefined();
+
+    for (const id3v1 of ["keep", "remove"] as const) {
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.addPicture(TEST_PICTURES.backCover);
+        expect(file.save({ id3v1 }), `${backend} ${id3v1}: save`).toStrictEqual(
+          true,
+        );
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        sameBytes(
+          apeFrontCoverBinary(saved) ?? new Uint8Array(),
+          apeBefore ?? new Uint8Array(),
+        ),
+        `${backend} ${id3v1}: APE front-cover item untouched`,
+      ).toBe(true);
+      const reopened = await taglib.open(saved.slice());
+      try {
+        expect(
+          reopened.getId3v2Frames("APIC").length,
+          `${backend} ${id3v1}: ID3v2 APIC written`,
+        ).toStrictEqual(1);
+        const pictures = reopened.getPictures();
+        expect(
+          pictures.map((picture) => picture.description),
+          `${backend} ${id3v1}: saved picture`,
+        ).toStrictEqual([TEST_PICTURES.backCover.description]);
+        expect(
+          pictures[0]?.data,
+          `${backend} ${id3v1}: picture bytes`,
+        ).toStrictEqual(BLUE_JPEG);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it(`[${backend}] addPicture(FrontCover) on MPEG writes ID3v2 and keeps the APE slot`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const base = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
+    const apeArt = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 4, 3, 2, 1, 0]);
+    const seed = withApeFrontCover(base, apeArt);
+    const apeBefore = apeFrontCoverBinary(seed);
+    expect(apeBefore, `${backend}: seed APE item`).toBeDefined();
+
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      file.addPicture(TEST_PICTURES.frontCover);
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      sameBytes(
+        apeFrontCoverBinary(saved) ?? new Uint8Array(),
+        apeBefore ?? new Uint8Array(),
+      ),
+      `${backend}: APE front-cover slot untouched`,
+    ).toBe(true);
+    const reopened = await taglib.open(saved.slice());
+    try {
+      expect(
+        reopened.getId3v2Frames("APIC").length,
+        `${backend}: ID3v2 APIC written`,
+      ).toStrictEqual(1);
+      const pictures = reopened.getPictures();
+      expect(
+        pictures.map((picture) => picture.description),
+        `${backend}: new front kept`,
+      ).toStrictEqual([TEST_PICTURES.frontCover.description]);
+      expect(pictures[0]?.data, `${backend}: new front bytes`).toStrictEqual(
+        RED_PNG,
+      );
+    } finally {
+      reopened.dispose();
+    }
+  });
+
   it(`[${backend}] Matroska addPicture preserves every picture`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const seeded = await seedPictures(

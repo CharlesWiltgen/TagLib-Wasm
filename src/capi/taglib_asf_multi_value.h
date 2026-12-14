@@ -2,6 +2,7 @@
 #define TAGLIB_ASF_MULTI_VALUE_H
 
 #include <tfile.h>
+#include <asfattribute.h>
 #include <asffile.h>
 #include <asftag.h>
 
@@ -19,11 +20,13 @@ namespace taglib_wasm {
  * every write (parse followed by re-render is an involution), so a
  * compensation applied only at setProperties() was not idempotent.
  *
- * The guard right-rotates every multi-value attribute immediately before
- * file->save() renders the file, and restores the original lists afterwards,
- * so parse(render(rightRotate(L))) == L. That makes both fresh writes and
- * no-op saves round-trip in the caller's order and keeps the on-disk layout
- * stable across repeated saves.
+ * The guard right-rotates a multi-value attribute that TagLib splits across
+ * the Extended Content Description and Metadata Library objects immediately
+ * before file->save() renders the file, and restores the original lists
+ * afterwards, so parse(render(rightRotate(L))) == L. Localized, stream-scoped,
+ * GUID and large values render to one object in order and are left alone. That
+ * makes both fresh writes and no-op saves round-trip in the caller's order and
+ * keeps the on-disk layout stable across repeated saves.
  *
  * This is NOT a reversal: a naive reversal would be wrong for three or more
  * values ([A,B,C] would read back as [A,C,B]).
@@ -45,7 +48,11 @@ public:
         if (!tag) return;
         auto& map = tag->attributeListMap();
         for (auto& [name, attrs] : map) {
-            if (attrs.size() < 2) continue;
+            // TagLib splits a list across the Extended Content Description
+            // (first ECDO-eligible value) and the Metadata Library (the rest)
+            // only when every value is ECDO-eligible; localized, stream-scoped,
+            // GUID and large values stay in the Metadata Library in order.
+            if (!splitsAcrossEcdoAndLibrary(attrs)) continue;
             m_saved[name] = attrs;
             TagLib::ASF::Attribute last = attrs.back();
             TagLib::ASF::AttributeList rotated;
@@ -72,6 +79,18 @@ public:
         delete;
 
 private:
+    static bool splitsAcrossEcdoAndLibrary(
+        const TagLib::ASF::AttributeList& attrs)
+    {
+        if (attrs.size() < 2) return false;
+        for (const auto& attr : attrs) {
+            if (attr.type() == TagLib::ASF::Attribute::GuidType) return false;
+            if (attr.dataSize() > 65535) return false;
+            if (attr.language() != 0 || attr.stream() != 0) return false;
+        }
+        return true;
+    }
+
     TagLib::File* m_file;
     TagLib::Map<TagLib::String, TagLib::ASF::AttributeList> m_saved;
 };

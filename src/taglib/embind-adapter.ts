@@ -149,21 +149,6 @@ const PAIR_RAW_KEY: Readonly<Record<string, string>> = {
 };
 
 /**
- * The BasicTagData field a canonical property key names, when it has one.
- * `year`/`track` canonicalize to DATE/TRACKNUMBER, so a property write of those
- * keys is the later operation over an earlier typed setter.
- */
-const BASIC_FIELD_OF_PROPERTY: Readonly<Record<string, keyof BasicTagData>> = {
-  title: "title",
-  artist: "artist",
-  album: "album",
-  comment: "comment",
-  genre: "genre",
-  date: "year",
-  trackNumber: "track",
-};
-
-/**
  * Send one non-MP4 property write as a DELTA: the named keys change, every
  * other spelling of an updated field is removed, and untouched fields never
  * ride the message. MP4 property writes do not come through here — they use

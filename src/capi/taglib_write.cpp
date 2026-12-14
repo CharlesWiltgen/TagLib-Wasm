@@ -15,7 +15,6 @@
 #include "taglib_chapters.h"
 #include "taglib_synchronized.h"
 #include "taglib_bwf.h"
-#include "taglib_id3_strip.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_mp4_atoms.h"
 #include "taglib_mp4_properties.h"
@@ -64,7 +63,7 @@ static bool should_skip(const char* key) {
     // under a mangled name. Never a property, whatever its case.
     if (strncmp(key, "----:", 5) == 0) return true;
     // Write-time directives ride `_`-prefixed pseudo-keys (_mp4ChapterStyle,
-    // _stripId3, _mp4ItemNames, ...); never properties. Narrow to the
+    // _mp4ItemNames, ...); never properties. Narrow to the
     // `_`+lowercase convention those keys use, so a legitimate user property
     // like an all-uppercase "_FOO" still round-trips (taglib-984r review).
     if (key[0] == '_' && key[1] >= 'a' && key[1] <= 'z') return true;
@@ -380,117 +379,6 @@ static std::vector<std::string> read_mp4_item_names(const uint8_t* data, size_t 
     return read_mp4_key_list(data, len, "_mp4ItemNames");
 }
 
-/*! Foreign-mean atom deletions queued by removeMP4Item (taglib-65nm). */
-static std::vector<std::string> read_mp4_item_removals(const uint8_t* data, size_t len)
-{
-    return read_mp4_key_list(data, len, "_mp4ItemRemovals");
-}
-
-/*! Read one `{atomName: stringValue}` map into \a values. */
-static void read_mp4_item_entries(
-    mpack_reader_t& reader, std::vector<taglib_wasm::MP4ItemValue>& values) {
-    const uint32_t count = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return;
-
-    for (uint32_t j = 0; j < count; j++) {
-        const uint32_t nlen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return;
-        std::array<char, 64> name{};
-        if (nlen >= name.size()) {
-            mpack_skip_bytes(&reader, nlen);
-            mpack_done_str(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) return;
-            taglib_wasm::discard_value(&reader);
-            continue;
-        }
-        mpack_read_bytes(&reader, name.data(), nlen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return;
-        name[nlen] = '\0';
-
-        const uint32_t vlen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return;
-        if (!taglib_wasm::msgpack_has_remaining(&reader, vlen)) {
-            taglib_wasm::msgpack_flag_malformed(&reader);
-            return;
-        }
-        std::string value;
-        if (vlen < 4096) {
-            std::array<char, 4096> buf{};
-            mpack_read_bytes(&reader, buf.data(), vlen);
-            mpack_done_str(&reader);
-            buf[vlen] = '\0';
-            value.assign(buf.data(), vlen);
-        } else if (vlen <= MAX_STRING_VALUE_LEN) {
-            // Same cap as the property decoder: a long raw item (lyrics,
-            // for example) must not be dropped silently.
-            auto* heap = static_cast<char*>(malloc(vlen + 1));
-            if (!heap) return;
-            mpack_read_bytes(&reader, heap, vlen);
-            mpack_done_str(&reader);
-            heap[vlen] = '\0';
-            value.assign(heap, vlen);
-            free(heap);
-        } else {
-            // The value is a string, fully consumed by skip+done_str; a
-            // discard here would eat the NEXT entry's key and misalign the
-            // whole map (taglib-5y0s review). Drop this entry only.
-            mpack_skip_bytes(&reader, vlen);
-            mpack_done_str(&reader);
-            continue;
-        }
-        if (mpack_reader_error(&reader) != mpack_ok) return;
-        values.emplace_back(name.data(), std::move(value), std::string());
-    }
-    mpack_done_map(&reader);
-}
-
-/*!
- * Exact-name raw MP4 item writes (`_mp4ItemValues`, taglib-5y0s): one entry
- * per atom name. The PropertyMap cannot express an unmapped 4CC — TagLib files
- * it as an Apple freeform twin — so the save applies these through setItem().
- */
-static std::vector<taglib_wasm::MP4ItemValue>
-read_mp4_item_values(const uint8_t* data, size_t len) {
-    std::vector<taglib_wasm::MP4ItemValue> values;
-    mpack_reader_t reader;
-    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    const uint32_t map_count = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) {
-        mpack_reader_destroy(&reader);
-        return values;
-    }
-    for (uint32_t i = 0; i < map_count; i++) {
-        const uint32_t klen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) {
-            mpack_reader_destroy(&reader);
-            return values;
-        }
-        std::array<char, 64> key{};
-        if (klen >= key.size()) {
-            mpack_skip_bytes(&reader, klen);
-            mpack_done_str(&reader);
-            taglib_wasm::discard_value(&reader);
-            continue;
-        }
-        mpack_read_bytes(&reader, key.data(), klen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) {
-            mpack_reader_destroy(&reader);
-            return values;
-        }
-        key[klen] = '\0';
-        if (strcmp(key.data(), "_mp4ItemValues") != 0) {
-            taglib_wasm::discard_value(&reader);
-            continue;
-        }
-        read_mp4_item_entries(reader, values);
-        break;
-    }
-    mpack_reader_destroy(&reader);
-    return values;
-}
-
 /*! Read the `key` field of an edit. */
 static tl_error_code read_edit_key(mpack_reader_t& reader, std::string& key) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
@@ -734,11 +622,6 @@ tl_error_code apply_live_write_map(TagLib::File* file,
         return rc;
     }
 
-    // Exact-item removals, exact-item writes, then the property surface.
-    apply_mp4_item_removals(file,
-                            read_mp4_item_removals(data.data(), data.size()));
-    apply_mp4_item_values(file,
-                          read_mp4_item_values(data.data(), data.size()), nullptr);
     if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
         apply_mp4_written_properties(
             file, propMap, read_mp4_item_names(data.data(), data.size()));
@@ -751,8 +634,6 @@ tl_error_code apply_live_write_map(TagLib::File* file,
     if (rc == TL_SUCCESS) rc = apply_chapters_from_msgpack(file, data);
     if (rc == TL_SUCCESS) rc = apply_synchronized_from_msgpack(file, data);
     if (rc == TL_SUCCESS) rc = apply_bwf_from_msgpack(file, data);
-    if (rc == TL_SUCCESS)
-        rc = apply_id3_strip_from_msgpack(file, data.data(), data.size());
     if (rc != TL_SUCCESS) return rc;
 
     rc = apply_id3v2_frames_from_msgpack(file, data.data(), data.size(),

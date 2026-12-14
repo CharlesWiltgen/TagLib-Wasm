@@ -61,6 +61,32 @@ constexpr ScalarEntry kScalars[] = {
     {"track", ScalarKind::Track},
 };
 
+bool scalarProperty(const ScalarEntry& entry,
+                    const TagLib::String& stringValue,
+                    unsigned int number,
+                    const char*& key,
+                    TagLib::String& value) {
+    value = stringValue;
+    switch (entry.kind) {
+    case ScalarKind::Title:  key = "TITLE"; return true;
+    case ScalarKind::Artist: key = "ARTIST"; return true;
+    case ScalarKind::Album:  key = "ALBUM"; return true;
+    case ScalarKind::Genre:  key = "GENRE"; return true;
+    case ScalarKind::Year:
+        key = "DATE";
+        value = number != 0 ? TagLib::String::number(number)
+                            : TagLib::String();
+        return true;
+    case ScalarKind::Track:
+        key = "TRACKNUMBER";
+        value = number != 0 ? TagLib::String::number(number)
+                            : TagLib::String();
+        return true;
+    case ScalarKind::Comment: break;
+    }
+    return false;
+}
+
 constexpr size_t kId3v1CommentSize = taglib_wasm::kId3v1CommentSize;
 
 bool isMp4Bytes(std::span<const char> bytes) {
@@ -134,6 +160,7 @@ void LiveFile::invalidate() {
     stream_.reset();
     pathStream_.reset();
     detached_ = false;
+    mp4_ = false;
     rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     id3v2Comment_.clear();
@@ -299,29 +326,22 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
 
     for (const auto& entry : kScalars) {
         if (std::strcmp(field, entry.name) != 0) continue;
+        if (entry.kind == ScalarKind::Comment)
+            return setProperty("COMMENT", text);
         if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
             const char* key = nullptr;
-            TagLib::String scalarValue = stringValue;
-            if (entry.kind == ScalarKind::Comment)
-                return setProperty("COMMENT", text);
-            if (entry.kind == ScalarKind::Year) {
-                key = "DATE";
-                scalarValue = number != 0 ? TagLib::String::number(number)
-                                          : TagLib::String();
-            } else if (entry.kind == ScalarKind::Track) {
-                key = "TRACKNUMBER";
-                scalarValue = number != 0 ? TagLib::String::number(number)
-                                          : TagLib::String();
-            } else {
-                switch (entry.kind) {
-                case ScalarKind::Title:  key = "TITLE"; break;
-                case ScalarKind::Artist: key = "ARTIST"; break;
-                case ScalarKind::Album:  key = "ALBUM"; break;
-                case ScalarKind::Genre:  key = "GENRE"; break;
-                default: break;
-                }
-            }
+            TagLib::String scalarValue;
+            scalarProperty(entry, stringValue, number, key, scalarValue);
             taglib_wasm::apply_matroska_scalar(matroska, key, scalarValue);
+            if (entry.kind == ScalarKind::Track) id3v1CommentEditable_ = false;
+            noteTagMutation();
+            return true;
+        }
+        if (auto* asf = dynamic_cast<TagLib::ASF::File*>(ref_->file())) {
+            const char* key = nullptr;
+            TagLib::String scalarValue;
+            scalarProperty(entry, stringValue, number, key, scalarValue);
+            taglib_wasm::apply_asf_scalar(asf, key, scalarValue);
             if (entry.kind == ScalarKind::Track) id3v1CommentEditable_ = false;
             noteTagMutation();
             return true;

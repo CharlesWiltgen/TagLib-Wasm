@@ -160,7 +160,7 @@ inline TagLib::ASF::Attribute attribute_from_value(AttributeType type,
         return Attribute(static_cast<unsigned long long>(value.toULongLong()));
     case Attribute::BoolType:
         return Attribute(!value.isEmpty() && value != "0" &&
-                         value.upper() != "TRUE");
+                         value.upper() != "FALSE");
     case Attribute::GuidType: {
         TagLib::ByteVector data;
         TagLib::String hex;
@@ -297,6 +297,20 @@ inline void apply_asf_delta(TagLib::ASF::File* file,
         for (unsigned int i = 1; i < textKeys.size(); ++i)
             tag->removeItem(textKeys[i]);
     }
+}
+
+/** Apply one basic-tag scalar write (empty value clears) to \a file. */
+inline void apply_asf_scalar(TagLib::ASF::File* file,
+                             const char* key,
+                             const TagLib::String& value)
+{
+    using namespace TagLib;
+    if (file == nullptr || key == nullptr || key[0] == '\0') return;
+    PropertyMap delta;
+    StringList values;
+    if (!value.isEmpty()) values.append(value);
+    delta[String(key, String::UTF8)] = values;
+    apply_asf_delta(file, delta);
 }
 
 } // namespace taglib_wasm

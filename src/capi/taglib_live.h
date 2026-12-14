@@ -83,8 +83,7 @@ public:
     /**
      * Apply a MessagePack map of the same shape the snapshot save used:
      * properties (camel or wire keys) plus the structured channels and the
-     * write-time directives (`_mp4ItemNames`, `_mp4ItemRemovals`,
-     * `_mp4ItemValues`, `_mp4AtomEdits`, `_id3v2Version`, `_id3v1Mode`).
+     * write-time directives (`_mp4ItemNames`, `_mp4AtomEdits`).
      *
      * Unlike the snapshot save this applies only what the map names. The
      * caller sends one operation's value at a time.

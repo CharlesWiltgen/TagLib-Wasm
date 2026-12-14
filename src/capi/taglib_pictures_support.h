@@ -171,10 +171,34 @@ inline TagLib::FLAC::Picture* flac_picture_from_variant(
 inline bool append_ape_tag_picture(TagLib::APE::Tag* tag,
                                    const TagLib::VariantMap& picture) {
     if (tag == nullptr) return false;
-    TagLib::List<TagLib::VariantMap> pictures =
-        tag->complexProperties("PICTURE");
-    pictures.append(picture);
-    return tag->setComplexProperties("PICTURE", pictures);
+    const TagLib::String frontKey("COVER ART (FRONT)");
+    const TagLib::String backKey("COVER ART (BACK)");
+    const TagLib::String type = variant_string(picture, "pictureType");
+    const auto& items = tag->itemListMap();
+    TagLib::String key;
+    if (type == "Back Cover") {
+        // Back covers are first-wins; never disturb the front slot.
+        if (items.contains(backKey)) return true;
+        key = backKey;
+    } else if (type == "Front Cover") {
+        // A FrontCover wins the front slot; never disturb the back slot.
+        key = frontKey;
+    } else {
+        // Other types fill the front slot only when empty.
+        if (items.contains(frontKey)) return true;
+        key = frontKey;
+    }
+    const TagLib::ByteVector data =
+        variant_string(picture, "description")
+            .data(TagLib::String::UTF8)
+            .append('\0')
+            .append(variant_data(picture));
+    TagLib::APE::Item item;
+    item.setType(TagLib::APE::Item::Binary);
+    item.setBinaryData(data);
+    item.setKey(key);
+    tag->setItem(key, item);
+    return true;
 }
 
 inline bool append_mp4_tag_picture(TagLib::MP4::Tag* tag,
@@ -243,14 +267,8 @@ inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
         return true;
     }
     if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
-        auto* id3 = mpeg->ID3v2Tag(false);
-        auto* ape = mpeg->APETag(false);
-        if (id3 != nullptr && !id3->frameList("APIC").isEmpty()) {
-            append_id3v2_picture(id3, picture);
-            return true;
-        }
-        if (ape != nullptr && !ape->complexProperties("PICTURE").isEmpty())
-            return append_ape_tag_picture(ape, picture);
+        // MPEG's picture owner is ID3v2, created when absent; an APEv2 tag
+        // beside it is never the write target.
         append_id3v2_picture(mpeg->ID3v2Tag(true), picture);
         return true;
     }

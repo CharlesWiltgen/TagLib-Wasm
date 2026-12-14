@@ -226,6 +226,165 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
+  it("replaces a role in an unprojectable TIPL frame with a new readable frame", async () => {
+    const seed = await mp3With([
+      fieldsFrame("TIPL", ["PRODUCER", "Alice", "UNKNOWN_ROLE", "Mystery"]),
+    ]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ PRODUCER: ["Carol"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const frames = frameBodies(reopened, "TIPL");
+        expect(frames, `${backend}: original plus new frame`).toHaveLength(2);
+        const rendered = frames.map((body) => pairs(frameFields(body)));
+        expect(
+          rendered[0],
+          `${backend}: unprojectable frame untouched`,
+        ).toStrictEqual([
+          ["PRODUCER", "Alice"],
+          ["UNKNOWN_ROLE", "Mystery"],
+        ]);
+        expect(
+          rendered[1],
+          `${backend}: readable replacement pair`,
+        ).toStrictEqual([["PRODUCER", "Carol"]]);
+        expect(
+          reopened.getProperty("PRODUCER"),
+          `${backend}: replacement reads via the property API`,
+        ).toStrictEqual(["Carol"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("replaces a role in an odd-length TIPL frame with a new readable frame", async () => {
+    const seed = await mp3With([
+      fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER"]),
+    ]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ PRODUCER: ["Carol"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const frames = frameBodies(reopened, "TIPL");
+        expect(frames, `${backend}: odd frame plus new frame`).toHaveLength(2);
+        expect(
+          frameFields(frames[0]),
+          `${backend}: odd frame untouched`,
+        ).toStrictEqual(["PRODUCER", "Alice", "ENGINEER"]);
+        expect(
+          pairs(frameFields(frames[1])),
+          `${backend}: readable replacement pair`,
+        ).toStrictEqual([["PRODUCER", "Carol"]]);
+        expect(
+          reopened.getProperty("PRODUCER"),
+          `${backend}: replacement reads via the property API`,
+        ).toStrictEqual(["Carol"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("updates the projectable copy instead of an unreadable TIPL namesake", async () => {
+    const seed = await mp3With([
+      fieldsFrame("TIPL", ["PRODUCER", "Alice"]),
+      fieldsFrame("TIPL", ["PRODUCER", "Bob", "UNKNOWN_ROLE", "Mystery"]),
+    ]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ PRODUCER: ["Carol"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const frames = frameBodies(reopened, "TIPL");
+        expect(frames, `${backend}: both TIPL frames`).toHaveLength(2);
+        const rendered = frames.map((body) => pairs(frameFields(body)));
+        expect(
+          rendered[0],
+          `${backend}: projectable frame updated`,
+        ).toStrictEqual([["PRODUCER", "Carol"]]);
+        expect(
+          rendered[1],
+          `${backend}: unprojectable frame untouched`,
+        ).toStrictEqual([
+          ["PRODUCER", "Bob"],
+          ["UNKNOWN_ROLE", "Mystery"],
+        ]);
+        expect(
+          reopened.getProperty("PRODUCER"),
+          `${backend}: only the readable value surfaces`,
+        ).toStrictEqual(["Carol"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("replaces an instrument in an unprojectable TMCL frame with a new readable frame", async () => {
+    // TagLib drops empty chunks when parsing fields, so a frame with an empty
+    // instrument parses as the three-field odd frame below and is unreadable.
+    const seed = await mp3With([
+      fieldsFrame("TMCL", ["Guitar", "Alice", "", "Bob"]),
+    ]);
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ "PERFORMER:GUITAR": ["Carol"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const frames = frameBodies(reopened, "TMCL");
+        expect(frames, `${backend}: original plus new frame`).toHaveLength(2);
+        expect(
+          frameFields(frames[0]),
+          `${backend}: unprojectable frame untouched`,
+        ).toStrictEqual(["Guitar", "Alice", "Bob"]);
+        expect(
+          pairs(frameFields(frames[1])),
+          `${backend}: readable replacement pair`,
+        ).toStrictEqual([["GUITAR", "Carol"]]);
+        expect(
+          reopened.getProperty("PERFORMER:GUITAR"),
+          `${backend}: replacement reads via the property API`,
+        ).toStrictEqual(["Carol"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
   it("keeps duplicate roles in two TIPL frames instead of overwriting each other", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice"]),

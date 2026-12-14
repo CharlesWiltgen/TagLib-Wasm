@@ -2351,6 +2351,11 @@ void TagWrapper::setTitle(const std::string& value) {
         if (owner != nullptr) owner->noteTagMutation();
         return;
     }
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        taglib_wasm::apply_asf_scalar(asf, "TITLE", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
     tag->setTitle(text);
     taglib_wasm::force_text_frame_utf8(file, "TIT2");
     if (owner != nullptr) owner->noteTagMutation();
@@ -2365,6 +2370,11 @@ void TagWrapper::setArtist(const std::string& value) {
         if (owner != nullptr) owner->noteTagMutation();
         return;
     }
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        taglib_wasm::apply_asf_scalar(asf, "ARTIST", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
     tag->setArtist(text);
     taglib_wasm::force_text_frame_utf8(file, "TPE1");
     if (owner != nullptr) owner->noteTagMutation();
@@ -2376,6 +2386,11 @@ void TagWrapper::setAlbum(const std::string& value) {
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "ALBUM", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        taglib_wasm::apply_asf_scalar(asf, "ALBUM", text);
         if (owner != nullptr) owner->noteTagMutation();
         return;
     }
@@ -2418,6 +2433,11 @@ void TagWrapper::setGenre(const std::string& value) {
         if (owner != nullptr) owner->noteTagMutation();
         return;
     }
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        taglib_wasm::apply_asf_scalar(asf, "GENRE", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
     tag->setGenre(text);
     taglib_wasm::force_text_frame_utf8(file, "TCON");
     if (owner != nullptr) owner->noteTagMutation();
@@ -2426,10 +2446,15 @@ void TagWrapper::setGenre(const std::string& value) {
 void TagWrapper::setYear(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    const TagLib::String text =
+        value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
-        const TagLib::String text =
-            value != 0 ? TagLib::String::number(value) : TagLib::String();
         taglib_wasm::apply_matroska_scalar(matroska, "DATE", text);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        taglib_wasm::apply_asf_scalar(asf, "DATE", text);
         if (owner != nullptr) owner->noteTagMutation();
         return;
     }
@@ -2441,10 +2466,18 @@ void TagWrapper::setYear(unsigned int value) {
 void TagWrapper::setTrack(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    const TagLib::String text =
+        value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
-        const TagLib::String text =
-            value != 0 ? TagLib::String::number(value) : TagLib::String();
         taglib_wasm::apply_matroska_scalar(matroska, "TRACKNUMBER", text);
+        if (owner != nullptr) {
+            owner->noteFieldWritten("TRACKNUMBER");
+            owner->noteTagMutation();
+        }
+        return;
+    }
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        taglib_wasm::apply_asf_scalar(asf, "TRACKNUMBER", text);
         if (owner != nullptr) {
             owner->noteFieldWritten("TRACKNUMBER");
             owner->noteTagMutation();

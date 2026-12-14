@@ -83,6 +83,11 @@ export interface AudioFile {
    * Equivalent to `setProperty(key, "")` — the empty-string clearing contract,
    * made explicit (taglib-qyw2). On both backends an empty write removes the
    * property from the file on save.
+   *
+   * Only the format's property-map owner tags are cleared: a value stored only
+   * in a tag outside that set (for example an APEv2-only artist in an MPEG
+   * file, or an embedded ID3 tag in FLAC) can still appear in the `tag()`/union
+   * view (taglib-addh).
    */
   removeProperty(key: string): void;
 
