@@ -100,7 +100,12 @@ export function encodeTagData(tagData: ExtendedTag): Uint8Array {
         remapped[toTagLibKey(key)] = value;
       }
     }
-    return encode(cleanObject(remapped), MSGPACK_ENCODE_OPTIONS);
+    const cleaned = cleanObject(remapped) as Record<string, unknown>;
+    // An empty iXML string is the explicit clear; cleanObject drops empty
+    // strings, which left the WASI write map without the key and retained the
+    // original chunk while Emscripten cleared it.
+    if (remapped.ixml === "") cleaned.ixml = "";
+    return encode(cleaned, MSGPACK_ENCODE_OPTIONS);
   } catch (error) {
     throw new MetadataError(
       "write",

@@ -64,6 +64,46 @@ async function reopened(
 const plainOf = (fmt: "wav" | "flac") =>
   fmt === "wav" ? FILES.plainWav : FILES.plainFlac;
 
+const decLatin1 = new TextDecoder("latin1");
+
+/** Ids of the top-level chunks in a RIFF/WAVE image. */
+function riffChunkIds(bytes: Uint8Array): string[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ids: string[] = [];
+  let at = 12;
+  while (at + 8 <= bytes.length) {
+    ids.push(decLatin1.decode(bytes.subarray(at, at + 4)));
+    const size = view.getUint32(at + 4, true);
+    at += 8 + size + (size % 2);
+  }
+  return ids;
+}
+
+/** Whether a FLAC image still carries the APPLICATION/riff/iXML block. */
+function flacHasIxmlBlock(bytes: Uint8Array): boolean {
+  if (bytes.length < 4 || decLatin1.decode(bytes.subarray(0, 4)) !== "fLaC")
+    return false;
+  let at = 4;
+  while (at + 4 <= bytes.length) {
+    const header = bytes[at];
+    const isLast = (header & 0x80) !== 0;
+    const type = header & 0x7f;
+    const length = (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
+    const payload = bytes.subarray(at + 4, at + 4 + length);
+    if (
+      type === 2 &&
+      payload.length >= 8 &&
+      decLatin1.decode(payload.subarray(0, 4)) === "riff" &&
+      decLatin1.decode(payload.subarray(4, 8)) === "iXML"
+    ) {
+      return true;
+    }
+    at += 4 + length;
+    if (isLast) break;
+  }
+  return false;
+}
+
 for (const backend of BACKENDS) {
   for (const fmt of ["wav", "flac"] as const) {
     const F = fmt.toUpperCase();
@@ -127,6 +167,33 @@ for (const backend of BACKENDS) {
       }
     });
 
+    it(`[${backend}] ${F}: setBextData/setIxml read back before and after save`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const bext = new Uint8Array(602).fill(7);
+      const xml = "<BWFXML><TEST>live</TEST></BWFXML>";
+      const f = await taglib.open(new Uint8Array(await readFile(plainOf(fmt))));
+      let saved: Uint8Array;
+      try {
+        f.setIxml(xml);
+        expect(f.getIxml(), "live iXML before save").toStrictEqual(xml);
+        f.setBextData(bext);
+        expect(f.getBextData(), "live bext before save").toStrictEqual(bext);
+        expect(f.save()).toStrictEqual(true);
+        expect(f.getIxml(), "iXML after save").toStrictEqual(xml);
+        expect(f.getBextData(), "bext after save").toStrictEqual(bext);
+        saved = f.getFileBuffer();
+      } finally {
+        f.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        expect(reopened.getIxml(), "iXML after reopen").toStrictEqual(xml);
+        expect(reopened.getBextData(), "bext after reopen").toStrictEqual(bext);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`[${backend}] ${F}: a plain file has no bext/iXML`, async () => {
       const f = await open(backend, plainOf(fmt));
       try {
@@ -187,5 +254,44 @@ for (const backend of BACKENDS) {
     } finally {
       f.dispose();
     }
+  });
+}
+
+for (const fmt of ["wav", "flac"] as const) {
+  const F = fmt.toUpperCase();
+  it(`${F}: setIxml("") clears the chunk identically on both backends`, async () => {
+    const outcomes = {} as Record<
+      (typeof BACKENDS)[number],
+      { readback: string | undefined; hasIxml: boolean; saved: Uint8Array }
+    >;
+    for (const backend of BACKENDS) {
+      const f = await open(backend, FILES[fmt]);
+      try {
+        expect(f.getIxml(), "fixture has iXML").toBeDefined();
+        f.setIxml("");
+        expect(
+          f.getIxml(),
+          `${backend}: the clear is visible before save`,
+        ).toStrictEqual(undefined);
+        expect(f.save()).toStrictEqual(true);
+        const saved = f.getFileBuffer();
+        outcomes[backend] = {
+          readback: f.getIxml(),
+          hasIxml:
+            fmt === "wav"
+              ? riffChunkIds(saved).includes("iXML")
+              : flacHasIxmlBlock(saved),
+          saved,
+        };
+      } finally {
+        f.dispose();
+      }
+    }
+    expect(outcomes.wasi.readback).toStrictEqual(outcomes.emscripten.readback);
+    expect(outcomes.wasi.hasIxml, "the iXML chunk is gone").toStrictEqual(
+      false,
+    );
+    expect(outcomes.emscripten.hasIxml).toStrictEqual(outcomes.wasi.hasIxml);
+    expect(outcomes.wasi.saved).toStrictEqual(outcomes.emscripten.saved);
   });
 }

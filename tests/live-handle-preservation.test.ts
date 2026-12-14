@@ -19,6 +19,8 @@ import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
 import { InvalidFormatError } from "../src/errors.ts";
 import { supportsExnref } from "../src/runtime/detector.ts";
+import { recordEdits, type RecordedEdit } from "../src/taglib/partial-edits.ts";
+import type { TagLibModule, WasmFileHandle } from "../src/wasm.ts";
 import { expectRejects } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -570,43 +572,110 @@ for (const backend of BACKENDS) {
   });
 }
 
+describe("cross-backend ID3v1 preservation parity", () => {
+  it("a typed setTrack matching ID3v2 writes identical ID3v1 bytes on both backends", async () => {
+    const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+    const seed = await mp3With({
+      id3v2: [textFrame("TRCK", "5"), textFrame("TIT2", "OldTitle")],
+      id3v1: { title: "OldTitle", comment30, genre: 17 },
+    });
+    const before = id3v1AtEnd(seed);
+    expect(before?.[125], "seed is v1.0 (no NUL in the comment)").not.toBe(0);
+    const blocks = {} as Record<Backend, Uint8Array>;
+    for (const backend of BACKENDS) {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglibs[backend].open(seed);
+      try {
+        file.tag().setTrack(5);
+        expect(file.save()).toStrictEqual(true);
+        const block = id3v1AtEnd(file.getFileBuffer());
+        expect(block, `${backend}: ID3v1 block is present`).toBeDefined();
+        blocks[backend] = block!;
+      } finally {
+        file.dispose();
+      }
+    }
+    expect(blocks.wasi).toStrictEqual(blocks.emscripten);
+    // The named TRACKNUMBER edit legitimately reshapes the 30-byte v1.0
+    // comment into the v1.1 28+NUL+track layout, exactly as WASI already did.
+    expect(blocks.wasi[125], "v1.1 comment terminator").toStrictEqual(0);
+    expect(blocks.wasi[126], "v1.1 track byte").toStrictEqual(5);
+    expect(blocks.wasi[127], "ID3v1 genre is preserved").toStrictEqual(17);
+  });
+});
+
 // Native settlement drops the parsed file after a failed save. The JS side
 // must drop the projection with it: a cached read or a scalar setter that
 // still "works" is editing a file that no longer exists in the module.
-describe.skipIf(!supportsExnref())("failed-save settlement [wasi]", () => {
-  it("invalidates the cached projection and propagates setter failures", async () => {
-    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
-    const seed = zeroMovieDuration(
-      new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
-    );
-    const file = await taglib.open(seed);
-    try {
-      file.tag().setTitle("Edited");
-      file.setChapters([{ startTimeMs: 0, title: "Chapter" }]);
-      // Refresh the read cache BEFORE the failing save: the settlement must
-      // drop a cache that would otherwise answer every later read.
-      expect(
-        file.properties().title,
-        "the cache is current before the save",
-      ).toStrictEqual(["Edited"]);
-      expect(
-        file.save(),
-        "the QuickTime chapter write fails on a zero-duration movie",
-      ).toStrictEqual(false);
-      expect(file.isValid()).toStrictEqual(false);
-      expect(
-        () => file.properties(),
-        "the stale projection must not be served",
-      ).toThrow();
-      expect(
-        () => file.tag().setTitle("Again"),
-        "a setter on the invalidated handle must fail loudly",
-      ).toThrow();
-    } finally {
-      file.dispose();
-    }
-  });
-});
+for (const backend of BACKENDS) {
+  describe.skipIf(!supportsExnref())(
+    `failed-save settlement [${backend}]`,
+    () => {
+      it("invalidates the cached projection and propagates setter failures", async () => {
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        const seed = zeroMovieDuration(
+          new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+        );
+        const file = await taglib.open(seed);
+        try {
+          file.tag().setTitle("Edited");
+          file.setChapters([{ startTimeMs: 0, title: "Chapter" }]);
+          // Refresh the read cache BEFORE the failing save: the settlement
+          // must drop a cache that would otherwise answer every later read.
+          expect(
+            file.properties().title,
+            "the cache is current before the save",
+          ).toStrictEqual(["Edited"]);
+          expect(
+            file.save(),
+            "the QuickTime chapter write fails on a zero-duration movie",
+          ).toStrictEqual(false);
+          expect(file.isValid()).toStrictEqual(false);
+          expect(
+            () => file.properties(),
+            "the stale projection must not be served",
+          ).toThrow();
+          expect(
+            () => file.tag().setTitle("Again"),
+            "a setter on the invalidated handle must fail loudly",
+          ).toThrow();
+          expect(
+            () => file.setProperty("ARTIST", "Again"),
+            "a direct property write on the invalidated handle must fail",
+          ).toThrow();
+        } finally {
+          file.dispose();
+        }
+      });
+
+      it("does not record a rejected partial edit", async () => {
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        // TagLib keeps its module private on the instance; the raw handle
+        // factory is needed here to wrap a handle directly in the recorder.
+        const internal = taglib as unknown as { module: TagLibModule };
+        const module = internal.module;
+        const handle = module.createFileHandle() as unknown as WasmFileHandle;
+        const seed = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+        expect(handle.loadFromBuffer(seed)).toStrictEqual(true);
+        const edits: RecordedEdit[] = [];
+        const recorded = recordEdits(handle, edits);
+        try {
+          handle.invalidate?.();
+          expect(
+            () => recorded.setProperty("TITLE", "After invalidation"),
+            `${backend}: rejected edit must throw, not return void`,
+          ).toThrow();
+          expect(
+            edits,
+            `${backend}: the rejected operation is not journaled`,
+          ).toStrictEqual([]);
+        } finally {
+          handle.destroy();
+        }
+      });
+    },
+  );
+}
 
 describe.skipIf(!supportsExnref())("live handle open errors [wasi]", () => {
   it("keeps the native open failure instead of overwriting it with a bad handle", async () => {

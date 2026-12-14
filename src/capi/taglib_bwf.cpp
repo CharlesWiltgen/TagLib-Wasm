@@ -23,29 +23,28 @@ bool is_bwf_file(TagLib::File* file) {
 }
 
 bool get_bext(TagLib::File* file, TagLib::ByteVector* out) {
+    // Read the live data accessor, not hasBEXTData(): the has* flag describes
+    // the on-disk chunk and stays stale until save, so a set-then-read returned
+    // undefined. Empty data means absent, matching the render/clear behavior.
     if (auto const* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
-        if (!wav->hasBEXTData()) return false;
         *out = wav->BEXTData();
-        return true;
+        return !out->isEmpty();
     }
     if (auto const* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
-        if (!flac->hasBEXTData()) return false;
         *out = flac->BEXTData();
-        return true;
+        return !out->isEmpty();
     }
     return false;
 }
 
 bool get_ixml(TagLib::File* file, TagLib::String* out) {
     if (auto const* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
-        if (!wav->hasiXMLData()) return false;
         *out = wav->iXMLData();
-        return true;
+        return !out->isEmpty();
     }
     if (auto const* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
-        if (!flac->hasiXMLData()) return false;
         *out = flac->iXMLData();
-        return true;
+        return !out->isEmpty();
     }
     return false;
 }
