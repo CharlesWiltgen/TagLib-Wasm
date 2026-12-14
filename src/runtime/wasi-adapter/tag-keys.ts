@@ -49,7 +49,7 @@ export const INTERNAL_KEYS = new Set([
   "_mp4Items",
   "_mp4ItemValues",
   // Typed MP4 freeform values (taglib-gja): the read snapshot's freeform
-  // list. Read/rebuild state only; saves carry exact atoms via the log.
+  // list. Read state only; writes carry exact atoms via the log.
   "_mp4Freeform",
   // The ordered MP4 atom-edit log replayed by C++ as the last save mutation.
   "_mp4AtomEdits",
@@ -82,11 +82,11 @@ export function preserveEmptyValues(
 }
 
 /**
- * Structured channels the C++ save rebuilds from the snapshot, with the wire
- * keys each one owns. The snapshot cannot represent everything a file holds
- * (picture dimensions, CHAP sub-frames, a Nero chpl atom, a 0-100 Xiph
- * rating), so a channel the caller did not change must not be sent: C++ leaves
- * a channel whose key is absent untouched.
+ * Structured channels the C++ write applies from the argument map, with the
+ * wire keys each one owns. The read projection cannot represent everything a
+ * file holds (picture dimensions, CHAP sub-frames, a Nero chpl atom, a 0-100
+ * Xiph rating), so a channel the caller did not change must not be sent: C++
+ * leaves a channel whose key is absent untouched.
  */
 export const CHANNEL_KEYS = {
   pictures: ["pictures"],

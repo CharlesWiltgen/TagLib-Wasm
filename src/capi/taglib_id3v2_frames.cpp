@@ -1,10 +1,7 @@
 #include "taglib_id3v2_frames.h"
-#include "taglib_shim.h"
 #include "core/taglib_msgpack_safe.h"
-#include "core/vector_stream.h"
 
 #include <tfile.h>
-#include <fileref.h>
 #include <tbytevector.h>
 #include <mpeg/mpegfile.h>
 #include <mpeg/id3v2/id3v2tag.h>
@@ -261,30 +258,4 @@ tl_error_code apply_id3v2_frames_from_msgpack(
     mpack_error_t error = mpack_reader_destroy(&reader);
     if (!found) return TL_SUCCESS;
     return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
-}
-
-// C entry for taglib_boundary.c — opens the file itself (FileRef handles
-// both path and in-memory stream modes), so taglib_write.cpp stays untouched
-// on the read side.
-extern "C" tl_error_code taglib_read_id3v2_frames_shim(
-    const char* path, const uint8_t* buf, size_t len,
-    const char* id_filter, uint8_t** out_buf, size_t* out_size)
-{
-    try {
-        if (path) {
-            TagLib::FileRef ref(path);
-            if (ref.isNull()) return TL_ERROR_IO_READ;
-            return read_id3v2_frames_to_msgpack(
-                ref.file(), id_filter, out_buf, out_size);
-        }
-        if (!buf || len == 0) return TL_ERROR_INVALID_INPUT;
-        taglib_wasm::VectorStream stream(
-            std::span<const char>(reinterpret_cast<const char*>(buf), len));
-        TagLib::FileRef ref(&stream);
-        if (ref.isNull()) return TL_ERROR_PARSE_FAILED;
-        return read_id3v2_frames_to_msgpack(
-            ref.file(), id_filter, out_buf, out_size);
-    } catch (...) {
-        return TL_ERROR_PARSE_FAILED;
-    }
 }

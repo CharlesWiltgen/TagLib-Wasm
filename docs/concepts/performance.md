@@ -237,13 +237,14 @@ themselves.
 
 ### Smart Save Behavior
 
-A partial handle keeps only the metadata windows in memory. `saveToFile()`
-re-reads the complete source, transfers the values you changed from the edited
-handle to a fresh full handle, and writes the result. Saving **in place** (no
-`path`) replaces the source through a verified temporary sibling; saving to a
-**different destination** leaves the source untouched. `save()` and
-`getFileBuffer()` still throw `FileOperationError` because the middle of the
-file is not in memory.
+A full handle saves its live TagLib object directly (a path-backed WASI handle
+detaches into private bytes first). A partial handle keeps only the metadata
+windows in memory: `saveToFile()` re-reads the complete source, replays the
+edits recorded on the handle onto a fresh full handle, and writes the result.
+Saving **in place** (no `path`) replaces the source through a verified
+temporary sibling; saving to a **different destination** leaves the source
+untouched. `save()` and `getFileBuffer()` still throw `FileOperationError`
+because the middle of the file is not in memory.
 
 ```typescript
 // File input: the complete source is re-read, then written to the destination
@@ -258,11 +259,11 @@ pathFile.tag().setTitle("New Title");
 await pathFile.saveToFile();
 ```
 
-Every save replays the edits you made onto a fresh handle opened over the full
-source and lets TagLib render the result — a save-as never modifies the source
-as a side effect. After any successful save the handle reports the
-representation it just wrote; an intentionally lossy export (for example
-`{ id3v2Version: 3 }`) therefore reads back normalized.
+A full save renders the live object; a partial save replays the recorded edits
+onto a fresh full handle opened over the complete source. A save-as never
+modifies the source as a side effect. After any successful save the handle
+reports the representation it just wrote; an intentionally lossy export (for
+example `{ id3v2Version: 3 }`) therefore reads back normalized.
 
 ### Best Practices
 

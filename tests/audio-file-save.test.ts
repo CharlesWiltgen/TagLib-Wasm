@@ -568,7 +568,7 @@ describe("AudioFileImpl.saveToFile()", () => {
   });
 
   // A WASI save-as saves the same live object into private bytes, so lyrics
-  // ride the ordinary LYRICS property rather than a reconstruct copy.
+  // ride the ordinary LYRICS property.
   it("[wasi] lyrics survive a save-as (taglib-gq9)", async () => {
     const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
     const srcPath = await createTempFile(".mp3");
@@ -632,8 +632,7 @@ describe("AudioFileImpl.saveToFile()", () => {
     }
   });
 
-  // Regression: the save-as reconstruct must preserve the user's MP4 chapter
-  // style (it derives it from RawChapter.source, stamped by setChapters) rather
+  // Regression: the save-as must preserve the user's MP4 chapter style rather
   // than silently downgrading nero/both to quicktime.
   it("[wasi] save-as preserves MP4 chapters and their nero style", async () => {
     const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
@@ -686,8 +685,8 @@ describe("AudioFileImpl.saveToFile()", () => {
 });
 
 // Parity: taglib-0iq — the Emscripten full-load saveToFile path (open a full
-// buffer -> edit -> saveToFile(target)) had no dedicated test; only the
-// partial-load reconstruct and the WASI path-mode "save as" were covered.
+// buffer -> edit -> saveToFile(target)) had no dedicated test; only partial-load
+// saves and the WASI path-mode "save as" were covered.
 describe("AudioFileImpl.saveToFile() full-load (taglib-0iq)", () => {
   it("[emscripten] writes a full-load edit to the target path", async () => {
     const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
@@ -900,10 +899,30 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
-  // A save-as now saves the SAME live object (path-backed through private
-  // bytes on WASI; buffer-backed on Emscripten), so an untouched channel is
-  // never re-applied and cannot be damaged.
-  for (const via of ["path-mode save-as", "full-load save-as"] as const) {
+  // A save-as saves the SAME live object (path-backed through private bytes on
+  // WASI; buffer-backed on Emscripten) or, for a partial handle, replays its
+  // recorded edits onto a fresh full handle, so an untouched channel is never
+  // damaged.
+  const SAVE_AS_VIAS = [
+    "path-mode save-as",
+    "full-load save-as",
+    "partial-load save",
+  ] as const;
+  const openSaveAs = async (
+    via: (typeof SAVE_AS_VIAS)[number],
+    tl: TagLib,
+    seeded: Uint8Array,
+    sourcePath: string,
+  ) => {
+    if (via === "path-mode save-as") return tl.open(sourcePath);
+    if (via === "full-load save-as") return tl.open(seeded.slice());
+    return tl.open(new File([seeded.slice()], "seeded.flac"), {
+      partial: true,
+      maxHeaderSize: 4096,
+      maxFooterSize: 1024,
+    });
+  };
+  for (const via of SAVE_AS_VIAS) {
     it(`a ${via} keeps untouched FLAC picture dimensions on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -912,12 +931,16 @@ describe("save() leaves untouched structured channels intact", () => {
       await writeFile(sourcePath, seeded);
       for (const backend of BACKENDS) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file =
-          via === "path-mode save-as"
-            ? await tl.open(sourcePath)
-            : await tl.open(seeded.slice());
+        const file = await openSaveAs(via, tl, seeded, sourcePath);
         const targetPath = await createTempFile(".flac");
         try {
+          if (via === "partial-load save") {
+            expectThrows(
+              () => file.getFileBuffer(),
+              FileOperationError,
+              "partially loaded",
+            );
+          }
           file.tag().setTitle("title only");
           await file.saveToFile(targetPath);
         } finally {
@@ -932,7 +955,7 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
-  for (const via of ["path-mode save-as", "full-load save-as"] as const) {
+  for (const via of SAVE_AS_VIAS) {
     it(`a ${via} carries a picture the caller added on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -941,12 +964,16 @@ describe("save() leaves untouched structured channels intact", () => {
       await writeFile(sourcePath, seeded);
       for (const backend of BACKENDS) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file =
-          via === "path-mode save-as"
-            ? await tl.open(sourcePath)
-            : await tl.open(seeded.slice());
+        const file = await openSaveAs(via, tl, seeded, sourcePath);
         const targetPath = await createTempFile(".flac");
         try {
+          if (via === "partial-load save") {
+            expectThrows(
+              () => file.getFileBuffer(),
+              FileOperationError,
+              "partially loaded",
+            );
+          }
           file.addPicture(TEST_PICTURES.frontCover);
           await file.saveToFile(targetPath);
         } finally {
@@ -1014,7 +1041,7 @@ describe("save() leaves untouched structured channels intact", () => {
 
   // A save-as must carry an explicit removePictures(): the live object holds
   // the clear, and no untouched channel is re-applied over it.
-  for (const via of ["path-mode save-as", "full-load save-as"] as const) {
+  for (const via of SAVE_AS_VIAS) {
     it(`a ${via} carries removePictures() on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -1023,12 +1050,16 @@ describe("save() leaves untouched structured channels intact", () => {
       await writeFile(sourcePath, seeded);
       for (const backend of BACKENDS) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file =
-          via === "path-mode save-as"
-            ? await tl.open(sourcePath)
-            : await tl.open(seeded.slice());
+        const file = await openSaveAs(via, tl, seeded, sourcePath);
         const targetPath = await createTempFile(".flac");
         try {
+          if (via === "partial-load save") {
+            expectThrows(
+              () => file.getFileBuffer(),
+              FileOperationError,
+              "partially loaded",
+            );
+          }
           file.removePictures();
           await file.saveToFile(targetPath);
         } finally {

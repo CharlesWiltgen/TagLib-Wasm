@@ -90,8 +90,9 @@ export class TagLib {
     input: AudioFileInput,
     fn: (file: AudioFile) => void | Promise<void>,
   ): Promise<void | Uint8Array> {
-    // A path is saved back through saveToFile(), which rebuilds a partial load
-    // from disk; any other input returns its bytes, so it must load in full.
+    // A path is saved back through saveToFile(), which re-reads and replays a
+    // partial load from disk; any other input returns its bytes, so it must
+    // load in full.
     const file = await this.open(
       input,
       typeof input === "string" ? undefined : { partial: false },
@@ -139,9 +140,9 @@ export class TagLib {
     destPath: string,
     tags: Partial<TagInput>,
   ): Promise<void> {
-    // The destination is a different file, so a partial source could not be
-    // published there: open it whole.
-    const file = await this.open(sourcePath, { partial: false });
+    // A partial source can save-as to a different destination: saveToFile
+    // re-reads the complete source and replays the recorded edits.
+    const file = await this.open(sourcePath);
     try {
       mergeTagUpdates(file, tags);
       await file.saveToFile(destPath);

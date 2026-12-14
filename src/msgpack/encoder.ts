@@ -13,8 +13,8 @@ import { isShadowedNumericMirror } from "../utils/mirror-fields.ts";
 
 /**
  * Structured (non-text-property) keys carried verbatim through the msgpack
- * boundary. The reconstruct registry (`extra-state-registry.ts`) must cover the
- * data fields here; `extra-state-registry.test.ts` enforces that cross-check.
+ * boundary so the C++ decoder routes them to their channel instead of the
+ * PropertyMap.
  */
 export const PASSTHROUGH_KEYS = new Set([
   "pictures",

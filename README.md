@@ -616,14 +616,16 @@ const updated = editable.getFileBuffer();
 A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
 seeks through the file for its tags and ignores `partial` and the window sizes.
 A full handle saves in place with `save()` and can write a different path with
-`saveToFile()`. Every save replays the edits you made onto a fresh handle
-opened over the full source, lets TagLib render it, and writes the result — in
-place through a verified temporary sibling, or to a different destination with
-the source left untouched. A partially loaded handle saves with `saveToFile()`:
-it re-reads the complete source the same way. `save()` and `getFileBuffer()`
-throw `FileOperationError` on a partial handle because only its windows are in
-memory. Partial loading applies when the metadata is provably inside the
-windows (MPEG, FLAC, Ogg, MP4); other files load in full.
+`saveToFile()`. It saves the live TagLib file object directly (a path-backed
+WASI handle detaches into private bytes first), renders it, and writes the
+result — in place through a verified temporary sibling, or to a different
+destination with the source left untouched. A partially loaded handle saves
+with `saveToFile()`: it re-reads the complete source, replays the edits recorded
+on the handle onto a fresh full handle, and publishes the result the same way.
+A successful save settles the handle to the rendered bytes. `save()` and
+`getFileBuffer()` throw `FileOperationError` on a partial handle because only
+its windows are in memory. Partial loading applies when the metadata is
+provably inside the windows (MPEG, FLAC, Ogg, MP4); other files load in full.
 
 ### Runtime Optimization Tiers
 
@@ -799,8 +801,9 @@ under every bundler:
   header/footer window through `File.slice()`, falling back to the whole file
   when the metadata overruns that window or the format's metadata cannot be
   proven to fit. A partially loaded handle saves with `saveToFile()` (in place
-  or to a different destination: the complete source is re-read to build the
-  result), but cannot hand back its bytes or use `save()`: `getFileBuffer()`
+  or to a different destination: the complete source is re-read and the
+  recorded edits replayed onto a fresh full handle), but cannot hand back its
+  bytes or use `save()`: `getFileBuffer()`
   and `save()` throw `FileOperationError`, so open with `{ partial: false }`
   when you need the edited bytes in memory. An in-place save requires a source
   with a single hard link.

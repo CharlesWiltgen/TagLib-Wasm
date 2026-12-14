@@ -946,7 +946,7 @@ public:
             // ASF multi-value attributes are rotated by TagLib's render+parse
             // (ECDO/MLO split); right-rotate before render, restore after save
             // (taglib-ilrg). Inert for every other format. Twin of
-            // save_preserving_id3() in src/capi/taglib_write.cpp.
+            // LiveFile::save() in src/capi/taglib_live.cpp.
             // Scoped so the guard destructs BEFORE reloadAfterSave() frees the
             // file it holds (taglib-acyi).
             taglib_wasm::ASFMultiValueRotationGuard asfGuard(fileRef->file());

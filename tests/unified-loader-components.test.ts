@@ -25,7 +25,6 @@ const createMockWasiExports = (
   free: (ptr: number) => {},
   ...(includeFileOps && {
     tl_read_tags: () => 0,
-    tl_write_tags: () => 0,
   }),
 });
 

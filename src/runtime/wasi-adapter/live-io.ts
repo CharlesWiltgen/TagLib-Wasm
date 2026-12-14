@@ -232,7 +232,7 @@ export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
   if (ptr === 0) {
     // A buffer-backed handle's extraction cannot be empty on success: the C
     // side reports a genuine failure (allocation, empty vector) here. Turning
-    // that into an empty array let saveViaFreshHandle write zero bytes and
+    // that into an empty array would let a caller publish zero bytes and
     // truncate an existing destination. Path-backed handles never reach this
     // call — their empty sentinel is returned by handle-state's getBuffer.
     throwForErrorCode(

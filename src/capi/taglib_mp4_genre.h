@@ -39,10 +39,9 @@
  * cannot.
  *
  * Load-time is sufficient on BOTH backends, verified rather than assumed:
- *   - WASI: the MessagePack snapshot this hand-out encodes is also the write
- *     model (src/runtime/wasi-adapter/handle-state.ts save() -> taglib_write.cpp
- *     apply_propmap -> setProperties), so a corrected item rides the save for
- *     free — tl_write_tags, both from buffer and from path.
+ *   - WASI: LiveFile runs the same rule when it adopts its parsed file, so the
+ *     corrected item is what the live read projection reports and what the
+ *     live save renders.
  *   - Emscripten: the in-memory tag IS the model every write renders from
  *     (build/taglib_embind.cpp FileHandle::save), so writing the item across at
  *     load fixes tag().genre, properties(), getMP4Item("©gen") and the save in

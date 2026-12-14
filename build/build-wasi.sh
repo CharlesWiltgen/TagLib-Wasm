@@ -231,7 +231,7 @@ CAPI_SOURCES=(
     "$SRC_DIR/taglib_boundary.c"           # Pure C boundary (no exceptions) - WASI exports
     "$SRC_DIR/taglib_shim_common.cpp"     # Shared PropertyMap field map + file factory
     "$SRC_DIR/taglib_read.cpp"            # Read half: TagLib -> MessagePack snapshot
-    "$SRC_DIR/taglib_write.cpp"           # Write half: MessagePack -> TagLib save
+    "$SRC_DIR/taglib_write.cpp"           # Live write-map decoders/appliers
     "$SRC_DIR/taglib_pictures.cpp"        # C++ picture encode/decode via complexProperties
     "$SRC_DIR/taglib_ratings.cpp"         # C++ rating encode/decode via format-specific APIs
     "$SRC_DIR/taglib_chapters.cpp"        # C++ chapter encode/decode via ID3v2 CHAP frames
@@ -316,8 +316,6 @@ done
     -o "$DIST_DIR/taglib-wasi.wasm" \
     -Wl,--export=tl_read_tags \
     -Wl,--export=tl_read_tags_ex \
-    -Wl,--export=tl_read_id3v2_frames \
-    -Wl,--export=tl_write_tags \
     -Wl,--export=tl_live_open_buffer \
     -Wl,--export=tl_live_open_path \
     -Wl,--export=tl_live_detach \
@@ -326,18 +324,14 @@ done
     -Wl,--export=tl_live_is_mp4 \
     -Wl,--export=tl_live_dispose \
     -Wl,--export=tl_live_handle_count \
-    -Wl,--export=tl_live_get_scalar \
     -Wl,--export=tl_live_set_scalar \
-    -Wl,--export=tl_live_set_property \
     -Wl,--export=tl_live_get_state \
     -Wl,--export=tl_live_apply_write \
     -Wl,--export=tl_live_set_properties \
-    -Wl,--export=tl_live_set_lyrics \
     -Wl,--export=tl_live_get_id3v2_frames \
     -Wl,--export=tl_live_strip_id3 \
     -Wl,--export=tl_live_save \
     -Wl,--export=tl_live_get_buffer \
-    -Wl,--export=tl_live_get_audio_properties \
     -Wl,--export=tl_free \
     -Wl,--export=tl_malloc \
     -Wl,--export=tl_version \
@@ -421,28 +415,22 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
   "exports": [
     "tl_read_tags",
     "tl_read_tags_ex",
-    "tl_read_id3v2_frames",
-    "tl_write_tags",
     "tl_live_open_buffer",
     "tl_live_open_path",
+    "tl_live_detach",
     "tl_live_is_valid",
+    "tl_live_invalidate",
     "tl_live_is_mp4",
     "tl_live_dispose",
     "tl_live_handle_count",
-    "tl_live_get_scalar",
     "tl_live_set_scalar",
-    "tl_live_set_property",
     "tl_live_get_state",
     "tl_live_apply_write",
     "tl_live_set_properties",
-    "tl_live_set_lyrics",
     "tl_live_get_id3v2_frames",
     "tl_live_strip_id3",
     "tl_live_save",
-    "tl_live_save_detached",
-    "tl_live_detach",
     "tl_live_get_buffer",
-    "tl_live_get_audio_properties",
     "tl_free",
     "tl_malloc",
     "tl_version",
@@ -454,7 +442,9 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_detect_format",
     "tl_format_name",
     "malloc",
-    "free"
+    "free",
+    "__heap_base",
+    "__data_end"
   ],
   "memory": {
     "initial": 16777216,

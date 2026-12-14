@@ -80,8 +80,8 @@ function inferEndTimeMs(
 
 /**
  * Formats with no picture-capable tag. The public surface rejects a non-empty
- * write before either backend sees it, so Emscripten and WASI throw at the same
- * call and WASI cannot stage a picture list that every later save replays.
+ * write before either backend sees it, so Emscripten and WASI throw at the
+ * same call and no picture write reaches the backend.
  */
 const PICTURE_UNSUPPORTED_FORMATS: Readonly<Record<string, true>> = {
   MOD: true,
@@ -181,8 +181,8 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     assertPartialChapterEnd(sorted, partial, this.sourcePath);
     const trackEndMs = partial ? undefined : this.audioProperties()?.durationMs;
     const style = options?.mp4ChapterStyle ?? "quicktime";
-    // Stamp the target container so a later save-as reconstruct recovers the
-    // style from RawChapter.source (the registry derives it from there).
+    // Stamp the target container on each chapter so the live handle reports
+    // the requested chapter source.
     const source = fmt === "MP4" ? style : "id3";
     const raw: RawChapter[] = sorted.map((c, i) => ({
       ...(c.id !== undefined ? { id: c.id } : {}),

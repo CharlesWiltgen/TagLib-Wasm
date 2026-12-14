@@ -8,7 +8,11 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { FileOperationError } from "../src/errors.ts";
-import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
+import {
+  cleanupTempFiles,
+  createTempFile,
+  TEST_PICTURES,
+} from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
 import { join } from "node:path";
 
@@ -466,9 +470,53 @@ describe("a spliced partial image never escapes as the file", () => {
       });
     });
 
-    // A partially loaded handle can only be published over its own source, so
-    // the only repeated-save case is an in-place one. It must keep taking the
-    // audio from that source and must not replay a removal.
+    // A later save must rebuild from this file's own source: rebuilding from
+    // the previous target pulled in whatever audio that path held by then.
+    it(`[${backend}] a later saveToFile() never takes audio from an earlier target`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const mine = largeMp3();
+      const other = largeMp3(TARGET_BYTES + 200_000);
+      const first = await createTempFile(".mp3");
+      const second = await createTempFile(".mp3");
+      const file = await tl.open(new File([mine.slice()], "mine.mp3"));
+      try {
+        file.tag().setTitle("first");
+        await file.saveToFile(first);
+        await writeFile(first, other);
+        file.tag().setTitle("second");
+        await file.saveToFile(second);
+      } finally {
+        file.dispose();
+      }
+      const saved = new Uint8Array(await readFile(second));
+      expect(audioPayload(saved)).toStrictEqual(audioPayload(mine));
+    });
+
+    it(`[${backend}] a removal after an earlier partial saveToFile() stays removed`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const target = await createTempFile(".mp3");
+      const file = await tl.open(new File([largeMp3().slice()], "big.mp3"));
+      try {
+        file.setProperties({ mood: ["Transient"] });
+        file.addPicture(TEST_PICTURES.frontCover);
+        await file.saveToFile(target);
+        file.setProperties({ mood: [] });
+        file.removePictures();
+        await file.saveToFile(target);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(new Uint8Array(await readFile(target)), {
+        partial: false,
+      });
+      const result = {
+        mood: reopened.properties().mood,
+        pictures: reopened.getPictures().length,
+      };
+      reopened.dispose();
+      expect(result).toStrictEqual({ mood: undefined, pictures: 0 });
+    });
+
     // An in-place save makes the source hold the handle's state, so a key added
     // before it and removed after it must be removed by the next save.
     // WASI opens a path in path mode, never partially: its half is a BASELINE.

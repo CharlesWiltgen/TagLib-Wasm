@@ -526,10 +526,10 @@ for (const backend of BACKENDS) {
  * was caught only by probing a path the tests did not reach.
  */
 for (const backend of BACKENDS) {
-  it(`[${backend}] saveToFile preserves freeform atom casing (reconstruct path)`, async () => {
-    // The casing fix lived in the C++ write path; the saveToFile reconstruct
-    // rebuilds the property map at the FileHandle layer, below the site that
-    // supplies atom names, so casing silently reverted for save-as only.
+  it(`[${backend}] saveToFile preserves freeform atom casing`, async () => {
+    // The casing fix lived in the C++ write path; an older saveToFile rebuild
+    // re-supplied the property map below the site that names atoms, so casing
+    // silently reverted for save-as only.
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const src = tempFile(".m4a");
     const dst = tempFile(".m4a");

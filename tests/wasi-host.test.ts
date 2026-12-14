@@ -13,7 +13,6 @@ import { join, resolve } from "node:path";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
-import { encodeTagData } from "../src/msgpack/encoder.ts";
 import type { ExtendedTag } from "../src/types.ts";
 
 type RawTag = Record<string, unknown>;
@@ -127,57 +126,20 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         preopens: { "/tmp": tempDir },
       });
 
-      // Write new tags
-      {
-        using arena = new WasmArena(wasi);
-        const pathAlloc = arena.allocString("/tmp/test-write.flac");
-        const tags = { title: "New Title" } as unknown as ExtendedTag;
-        const tagBytes = encodeTagData(tags);
-        const tagBuf = arena.allocBuffer(tagBytes);
-        const outSizePtr = arena.allocUint32();
-
-        const result = wasi.tl_write_tags(
-          pathAlloc.ptr,
-          0,
-          0,
-          tagBuf.ptr,
-          tagBuf.size,
-          0,
-          outSizePtr.ptr,
-        );
-        expect(result, "Write should succeed (return 0)").toStrictEqual(0);
-      }
+      writeTagsWasi(wasi, "/tmp/test-write.flac", {
+        title: "New Title",
+      } as unknown as ExtendedTag);
 
       // Re-instantiate to read back (fresh file handles)
       using wasi2 = await loadWasiHost({
         wasmPath: WASM_PATH,
         preopens: { "/tmp": tempDir },
       });
-
-      // Read tags back and verify
-      {
-        using arena = new WasmArena(wasi2);
-        const pathAlloc = arena.allocString("/tmp/test-write.flac");
-        const outSizePtr = arena.allocUint32();
-
-        const resultPtr = wasi2.tl_read_tags(
-          pathAlloc.ptr,
-          0,
-          0,
-          outSizePtr.ptr,
-        );
-        expect(
-          resultPtr,
-          "Read-back should return valid pointer",
-        ).toBeGreaterThan(0);
-
-        const outSize = outSizePtr.readUint32();
-        const u8 = new Uint8Array(wasi2.memory.buffer);
-        const readTags = decodeTagData(
-          new Uint8Array(u8.slice(resultPtr, resultPtr + outSize)),
-        ) as unknown as RawTag;
-        expect(readTags.title).toStrictEqual("New Title");
-      }
+      const readTags = readTagsViaPath(
+        wasi2,
+        "/tmp/test-write.flac",
+      ) as unknown as RawTag;
+      expect(readTags.title).toStrictEqual("New Title");
     } finally {
       await rm(tempDir, { recursive: true });
     }

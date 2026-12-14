@@ -24,8 +24,9 @@
  * read is the write plus one projection: ~36–55 µs read half (native
  * projection 17 µs + MessagePack decode 5 µs + JS remap 9 µs + surface), and
  * the MP3 comment write adds ~40 µs of full-map apply. Reads never parse the
- * file; every save parses it once (the post-save re-parse). The ~130 µs figure
- * in the live-handle report is a write+read pair, not a read.
+ * file; a save renders the live object and reparses the rendered bytes once.
+ * The ~130 µs figure in the live-handle report is a write+read pair, not a
+ * read.
  */
 
 import {
@@ -46,7 +47,6 @@ import {
   openLivePath,
   readLiveState,
   saveLiveFile,
-  writeLiveProperty,
   writeLiveScalar,
 } from "../../src/runtime/wasi-adapter/live-io.ts";
 import { decodeMessagePack } from "../../src/msgpack/decoder.ts";
@@ -251,7 +251,7 @@ async function benchInternals(fixture: Fixture): Promise<void> {
       const titleWrite: number[] = [];
       for (let i = 0; i < CHANGE_N; i++) {
         commentWrite.push(
-          measure(() => writeLiveProperty(wasi, handle, "COMMENT", `c${i}`)),
+          measure(() => writeLiveScalar(wasi, handle, "comment", `c${i}`)),
         );
         titleWrite.push(
           measure(() => writeLiveScalar(wasi, handle, "title", `t${i}`)),
@@ -262,7 +262,7 @@ async function benchInternals(fixture: Fixture): Promise<void> {
       console.log(row("tl_live_get_state (native)", stats(nativeRead)));
       console.log(row("msgpack decode (JS)", stats(jsDecode)));
       console.log(row("remap+property build (JS)", stats(jsProject)));
-      console.log(row("tl_live_set_property COMMENT", stats(commentWrite)));
+      console.log(row("tl_live_set_scalar comment", stats(commentWrite)));
       console.log(row("tl_live_set_scalar title", stats(titleWrite)));
     } finally {
       wasi.tl_live_dispose(handle);

@@ -20,10 +20,7 @@ import {
   type AtomEditLog,
   type PropertyWriteKind,
 } from "../../taglib/mp4-atom-edits.ts";
-import {
-  basicTagWriteEntries,
-  foldedPairWrites,
-} from "../../taglib/mp4-atom-writes.ts";
+import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
 import {
   planPropertyWrite,
   type PlannedPropertyWrite,
@@ -138,36 +135,32 @@ export function createLiveWriteEngine(
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
   ): PlannedPropertyWrite | undefined => {
-    let folded: ReadonlyMap<string, readonly string[] | null>;
-    let plan: PlannedPropertyWrite | undefined;
     if (host.isMP4()) {
-      plan = planPropertyWrite(
+      const plan = planPropertyWrite(
         { _mp4Freeform: host.getMP4FreeformItems() },
         state.atomEdits,
         { kind, entries },
       );
       state.atomEdits = plan.log;
-      folded = plan.folded;
-    } else {
-      let nextLog = state.atomEdits;
-      if (nextLog.size > 0) {
-        const fields = Object.keys(entries);
-        const drops = propertyWriteDrops(
-          nextLog,
-          { kind, fields },
-          atomTypes(host, nextLog),
-          entries,
-        );
-        if (drops.replaced.size > 0) {
-          const next = new Map(nextLog);
-          for (const atom of drops.replaced) next.delete(atom);
-          nextLog = next;
-        }
-      }
-      folded = foldedPairWrites(state.atomEdits, nextLog, entries);
-      state.atomEdits = nextLog;
+      return plan;
     }
-    return plan;
+    let nextLog = state.atomEdits;
+    if (nextLog.size > 0) {
+      const fields = Object.keys(entries);
+      const drops = propertyWriteDrops(
+        nextLog,
+        { kind, fields },
+        atomTypes(host, nextLog),
+        entries,
+      );
+      if (drops.replaced.size > 0) {
+        const next = new Map(nextLog);
+        for (const atom of drops.replaced) next.delete(atom);
+        nextLog = next;
+      }
+    }
+    state.atomEdits = nextLog;
+    return undefined;
   };
 
   /**

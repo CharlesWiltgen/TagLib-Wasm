@@ -176,10 +176,7 @@ function createMetadataOps(
   };
 }
 
-type IoOps = Pick<
-  WasiModule,
-  "tl_read_tags" | "tl_read_id3v2_frames" | "tl_write_tags" | "tl_detect_format"
->;
+type IoOps = Pick<WasiModule, "tl_read_tags" | "tl_detect_format">;
 
 type LiveOps = Pick<
   WasiModule,
@@ -191,18 +188,14 @@ type LiveOps = Pick<
   | "tl_live_is_mp4"
   | "tl_live_dispose"
   | "tl_live_handle_count"
-  | "tl_live_get_scalar"
   | "tl_live_set_scalar"
-  | "tl_live_set_property"
   | "tl_live_get_state"
   | "tl_live_apply_write"
   | "tl_live_set_properties"
-  | "tl_live_set_lyrics"
   | "tl_live_get_id3v2_frames"
   | "tl_live_strip_id3"
   | "tl_live_save"
   | "tl_live_get_buffer"
-  | "tl_live_get_audio_properties"
 >;
 
 /** The live handle table. Absent exports mean a binary built before the live
@@ -239,21 +232,11 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       liveExport<(h: number) => void>(exports, "tl_live_dispose")(handle),
     tl_live_handle_count: () =>
       liveExport<() => number>(exports, "tl_live_handle_count")(),
-    tl_live_get_scalar: (handle, fieldPtr) =>
-      liveExport<(h: number, f: number) => number>(
-        exports,
-        "tl_live_get_scalar",
-      )(handle, fieldPtr),
     tl_live_set_scalar: (handle, fieldPtr, valuePtr, valueLen) =>
       liveExport<(h: number, f: number, v: number, l: number) => number>(
         exports,
         "tl_live_set_scalar",
       )(handle, fieldPtr, valuePtr, valueLen),
-    tl_live_set_property: (handle, keyPtr, valuePtr, valueLen) =>
-      liveExport<(h: number, k: number, v: number, l: number) => number>(
-        exports,
-        "tl_live_set_property",
-      )(handle, keyPtr, valuePtr, valueLen),
     tl_live_get_state: (handle, outSizePtr) =>
       liveExport<(h: number, o: number) => number>(
         exports,
@@ -268,11 +251,6 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       liveExport<(h: number, d: number, l: number) => number>(
         exports,
         "tl_live_set_properties",
-      )(handle, dataPtr, len),
-    tl_live_set_lyrics: (handle, dataPtr, len) =>
-      liveExport<(h: number, d: number, l: number) => number>(
-        exports,
-        "tl_live_set_lyrics",
       )(handle, dataPtr, len),
     tl_live_get_id3v2_frames: (handle, idPtr, outSizePtr) =>
       liveExport<(h: number, i: number, o: number) => number>(
@@ -305,22 +283,6 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_get_buffer",
       )(handle, outSizePtr),
-    tl_live_get_audio_properties: (
-      handle,
-      lengthMsPtr,
-      bitratePtr,
-      sampleRatePtr,
-      channelsPtr,
-    ) =>
-      liveExport<
-        (h: number, l: number, b: number, s: number, c: number) => number
-      >(exports, "tl_live_get_audio_properties")(
-        handle,
-        lengthMsPtr,
-        bitratePtr,
-        sampleRatePtr,
-        channelsPtr,
-      ),
   };
 }
 
@@ -335,28 +297,6 @@ function createIoOps(exports: WebAssembly.Exports): IoOps {
           o: number,
         ) => number
       )(pathPtr, bufPtr, len, outSizePtr),
-    tl_read_id3v2_frames: (pathPtr, bufPtr, len, idPtr, outSizePtr) =>
-      (
-        exports.tl_read_id3v2_frames as (
-          p: number,
-          b: number,
-          l: number,
-          i: number,
-          o: number,
-        ) => number
-      )(pathPtr, bufPtr, len, idPtr, outSizePtr),
-    tl_write_tags: (pathPtr, bufPtr, len, tagsPtr, tagsSz, outPtr, outSzPtr) =>
-      (
-        exports.tl_write_tags as (
-          p: number,
-          b: number,
-          l: number,
-          t: number,
-          ts: number,
-          o: number,
-          os: number,
-        ) => number
-      )(pathPtr, bufPtr, len, tagsPtr, tagsSz, outPtr, outSzPtr),
     tl_detect_format: (bufPtr, len) =>
       (exports.tl_detect_format as (b: number, l: number) => number)(
         bufPtr,

@@ -1,10 +1,10 @@
 /**
  * Open a library-owned live handle over bytes.
  *
- * Both persistence paths need handles over bytes they hold (the complete
- * source, the stored head+tail image) — not the user's current handle. WASI
- * raw handles are already library-owned; Embind handles are wrapped here, the
- * single boundary that brands them (taglib-0te).
+ * A partial save replays its recorded edits onto a fresh full handle over the
+ * complete source — not the user's current handle. WASI raw handles are
+ * already library-owned; Embind handles are wrapped here, the single boundary
+ * that brands them (taglib-0te).
  */
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";

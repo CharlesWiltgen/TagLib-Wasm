@@ -36,8 +36,7 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
  * Apply a MessagePack PropertyMap DELTA: the map names the fields the caller
  * wrote, and each is applied to its physical owner while every other field —
  * including a same-named field of a secondary tag — stays unchanged. An empty
- * map writes nothing (the batch save path keeps its replace-style
- * `apply_propmap`). Structured channels are not touched.
+ * map writes nothing. Structured channels are not touched.
  *
  * `writtenKeys` (may be NULL) receives the named keys upper-cased, so the
  * live handle can tell an explicit clear (a field it must treat as edited)

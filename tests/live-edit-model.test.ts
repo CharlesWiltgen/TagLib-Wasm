@@ -1,7 +1,8 @@
 /**
- * Live edit-model reconstruction: a save-as / partial rebuild replays what the
- * caller WROTE, never the read projection. Replaying the projection rewrote
- * fields nobody edited (a title edit overwrote APEv2's and ID3v1's artist) and
+ * Live edit-model reconstruction: a partial save replays the recorded
+ * mutating calls the caller WROTE, never the read projection; full save-as
+ * saves the live object directly. Replaying the projection rewrote fields
+ * nobody edited (a title edit overwrote APEv2's and ID3v1's artist) and
  * dropped write intent the read cannot represent (a FLAC strip, an MP4
  * `"both"` chapter style, and a same-file destination's identity).
  */
@@ -181,12 +182,14 @@ async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
 }
 
 /**
- * Open one backend's isolation copy. A partial handle can only be published
- * over its own source, so the partial via saves in place there; the path-mode
- * via saves to a separate destination and proves the detach path.
+ * Open one backend's isolation copy. The partial via saves in place over its
+ * own source; the path-mode via saves to a separate destination and proves the
+ * detach path.
  *
  * The partial via uses a File input: WASI path opens take the path-mode
  * shortcut and never splice, so a path input would quietly test a full load.
+ * Every partial via asserts the handle really is partial before returning, so
+ * a fixture or window change cannot silently turn these into full-load tests.
  */
 async function openVia(
   backend: Backend,
@@ -197,11 +200,17 @@ async function openVia(
   const taglib = await TagLib.initialize({ forceWasmType: backend });
   if (via === "path-mode save-as") return taglib.open(sourcePath);
   const bytes = new Uint8Array(await readFile(sourcePath));
-  return taglib.open(new File([bytes], sourcePath), {
+  const file = await taglib.open(new File([bytes], sourcePath), {
     partial: true,
     maxHeaderSize: 4096,
     maxFooterSize: footerSize,
   });
+  expectThrows(
+    () => file.getFileBuffer(),
+    FileOperationError,
+    "partially loaded",
+  );
+  return file;
 }
 
 // --- reproduction tests -----------------------------------------------------
@@ -687,13 +696,6 @@ for (const via of VIAS) {
         const out = join(dir, `${backend}-out.m4a`);
         const target = via === "in-place partial save" ? work : out;
         try {
-          if (via === "in-place partial save") {
-            expectThrows(
-              () => file.getFileBuffer(),
-              FileOperationError,
-              "partially loaded",
-            );
-          }
           file.setChapters(
             [{ startTimeMs: 0, endTimeMs: 1000, title: "Intro" }],
             { mp4ChapterStyle: "both" },
@@ -727,7 +729,7 @@ for (const via of VIAS) {
 }
 
 // A raw removal followed by a typed write is TWO operations in that order.
-// The save-as / partial rebuild replays the written state, so it must not
+// A partial save replays the recorded operations in order, so it must not
 // re-apply the superseded removal after the title that replaced it — that
 // order loses the title on the destination even though the live handle has it.
 for (const via of VIAS) {

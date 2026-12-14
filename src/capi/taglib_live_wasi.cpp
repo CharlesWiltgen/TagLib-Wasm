@@ -11,8 +11,6 @@
 
 #include "core/taglib_core.h"
 
-#include <mpack/mpack.h>
-
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -69,29 +67,6 @@ taglib_live::SaveOptions saveOptions(int version, int id3v1Mode,
     options.explicitVersion = explicitVersion != 0;
     options.explicitId3v1 = explicitId3v1 != 0;
     return options;
-}
-
-/** Decode a MessagePack array of strings (the LYRICS PropertyMap value). */
-bool decodeStringArray(const uint8_t* data, size_t len,
-                       std::vector<std::string>& out) {
-    mpack_reader_t reader;
-    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    const uint32_t count = mpack_expect_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) {
-        mpack_reader_destroy(&reader);
-        return false;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t size = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        std::string text(size, '\0');
-        mpack_read_bytes(&reader, text.data(), size);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) break;
-        out.push_back(std::move(text));
-    }
-    mpack_done_array(&reader);
-    return mpack_reader_destroy(&reader) == mpack_ok;
 }
 
 } // namespace
@@ -166,24 +141,6 @@ int tl_live_handle_count() {
     return count;
 }
 
-char* tl_live_get_scalar(int handle, const char* field) {
-    const auto* file = liveHandle(handle);
-    if (file == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live get: bad handle");
-        return nullptr;
-    }
-    const auto value = file->scalar(field);
-    if (!value.has_value()) return nullptr;
-    auto* out = static_cast<char*>(std::malloc(value->size() + 1));
-    if (out == nullptr) {
-        tl_set_error(TL_ERROR_MEMORY_ALLOCATION, "live get: allocation failed");
-        return nullptr;
-    }
-    std::memcpy(out, value->data(), value->size());
-    out[value->size()] = '\0';
-    return out;
-}
-
 /*!
  * Values are length-delimited, never NUL-terminated: a tag value may legitimately
  * contain an embedded NUL (a single-string multi-value like "Pop\0Rock"), and a
@@ -199,18 +156,6 @@ int tl_live_set_scalar(int handle, const char* field, const char* value,
                                        value == nullptr ? 0 : valueLen))
                ? 0
                : fail(TL_ERROR_INVALID_INPUT, "live set: unknown field");
-}
-
-int tl_live_set_property(int handle, const char* key, const char* value,
-                         size_t valueLen) {
-    auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live property: bad handle");
-    return file->setProperty(
-               key, std::string_view(value == nullptr ? "" : value,
-                                     value == nullptr ? 0 : valueLen))
-               ? 0
-               : fail(TL_ERROR_INVALID_INPUT, "live property: write failed");
 }
 
 uint8_t* tl_live_get_state(int handle, size_t* outSize) {
@@ -266,20 +211,6 @@ int tl_live_set_properties(int handle, const uint8_t* data, size_t len) {
     } catch (const std::exception&) {
         return fail(TL_ERROR_PARSE_FAILED, "live properties: apply threw");
     }
-}
-
-int tl_live_set_lyrics(int handle, const uint8_t* data, size_t len) {
-    auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live lyrics: bad handle");
-    if (data == nullptr || len == 0)
-        return fail(TL_ERROR_INVALID_INPUT, "live lyrics: empty payload");
-    std::vector<std::string> texts;
-    if (!decodeStringArray(data, len, texts))
-        return fail(TL_ERROR_INVALID_INPUT, "live lyrics: bad payload");
-    return file->setLyrics(texts)
-               ? 0
-               : fail(TL_ERROR_IO_WRITE, "live lyrics: write failed");
 }
 
 uint8_t* tl_live_get_id3v2_frames(int handle, const char* id,
@@ -342,21 +273,6 @@ uint8_t* tl_live_get_buffer(int handle, size_t* outSize) {
     std::memcpy(copy, bytes.data(), bytes.size());
     *outSize = bytes.size();
     return copy;
-}
-
-int tl_live_get_audio_properties(int handle, uint32_t* lengthMs, int* bitrate,
-                                 int* sampleRate, int* channels) {
-    const auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live audio: bad handle");
-    const auto props = file->audioProperties();
-    if (!props.has_value())
-        return fail(TL_ERROR_UNSUPPORTED_FORMAT, "live audio: no properties");
-    if (lengthMs != nullptr) *lengthMs = props->lengthMs;
-    if (bitrate != nullptr) *bitrate = props->bitrate;
-    if (sampleRate != nullptr) *sampleRate = props->sampleRate;
-    if (channels != nullptr) *channels = props->channels;
-    return 0;
 }
 
 } // extern "C"

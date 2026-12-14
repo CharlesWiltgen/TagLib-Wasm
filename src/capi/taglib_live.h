@@ -53,20 +53,6 @@ struct SaveOptions {
     bool explicitAny() const { return explicitVersion || explicitId3v1; }
 };
 
-struct AudioProps {
-    uint32_t lengthMs = 0;
-    int bitrate = 0;
-    int sampleRate = 0;
-    int channels = 0;
-};
-
-/** One property-map / item-map entry. `type` is the MP4 item type (0 else). */
-struct NamedValues {
-    std::string key;
-    std::vector<std::string> values;
-    int type = 0;
-};
-
 class LiveFile {
 public:
     /** Parse the bytes into a live file object (content detection). */
@@ -82,8 +68,6 @@ public:
     void invalidate();
     bool isMp4() const { return mp4_; }
 
-    /** A basic tag field as UTF-8; nullopt when the file has no tag/value. */
-    std::optional<std::string> scalar(const char* field) const;
     /** Write a basic tag field; an empty value clears it. */
     bool setScalar(const char* field, std::string_view value);
 
@@ -107,11 +91,8 @@ public:
      */
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 
-    /** Write the LYRICS property (text-only; TagLib has no complex lyrics). */
     /** Apply an explicit PropertyMap write (replace semantics; empty clears). */
     tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack);
-
-    bool setLyrics(const std::vector<std::string>& texts);
 
     /** FLAC ID3v1/v2 strip; inert on every other format. */
     bool stripId3Tags(bool v1, bool v2);
@@ -132,8 +113,6 @@ public:
     /** The current file bytes (reads the path for a path-backed handle). */
     std::vector<char> buffer() const;
 
-    std::optional<AudioProps> audioProperties() const;
-
     /**
      * The read projection of the live object, in the same MessagePack shape
      * the WASI read boundary emits. Generated on every call from TagLib
@@ -143,13 +122,11 @@ public:
 
 private:
     LiveFile() = default;
-    bool adopt(TagLib::File* file);
     bool reparseBuffer();
     bool reparseDetached();
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
-    bool applyWriteMapUnchecked(const uint8_t* data, size_t len);
     void noteTagMutation();
     /** Note property fields an operation named, then the value comparison. */
     void noteFieldsWritten(const std::set<std::string>& keys);

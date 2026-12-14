@@ -23,7 +23,6 @@ import {
   MP4_FREEFORM_PREFIX,
 } from "./mp4-atom-fields.ts";
 import { freeformGroups, type FreeformGroup } from "./mp4-atom-snapshot.ts";
-import { foldedPairWrites } from "./mp4-atom-writes.ts";
 import {
   atomsProducedByWrite,
   freeformAfterWrite,
@@ -42,8 +41,6 @@ export interface PropertyWriteSpec {
 /** Everything one property write changes, computed from the pre-write state. */
 export interface PlannedPropertyWrite {
   readonly log: AtomEditLog;
-  readonly folded: Map<string, readonly string[] | null>;
-  readonly cleared: Set<string>;
   readonly effects: FreeformEffects;
 }
 
@@ -151,9 +148,6 @@ export function planPropertyWrite(
     cleared,
     groups,
   );
-  // A total write drops the pending pair edit; keep the folded raw pair so a
-  // rebuild does not replay the total against the file's original pair (I1).
-  const folded = foldedPairWrites(atomEdits, log, spec.entries);
   const effects = freeformAfterWrite(tagData ?? {}, groups, {
     kind: spec.kind,
     fields,
@@ -162,5 +156,5 @@ export function planPropertyWrite(
     values: valuesByField(spec.entries),
   });
   for (const edit of effects.edits.values()) log = withAtomEdit(log, edit);
-  return { log, folded, cleared, effects };
+  return { log, effects };
 }

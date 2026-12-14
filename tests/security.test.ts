@@ -41,7 +41,7 @@ describe.skipIf(!HAS_WASM)("Security - WASI Path Traversal", () => {
     expect(result, "should reject path traversal").toStrictEqual(0);
   });
 
-  it("should reject write to path outside preopens", async () => {
+  it("should reject opening a live path outside preopens", async () => {
     using wasi = await loadWasiHost({
       wasmPath: WASM_PATH,
       preopens: { "/test": TEST_FILES_DIR_PATH },
@@ -49,23 +49,9 @@ describe.skipIf(!HAS_WASM)("Security - WASI Path Traversal", () => {
 
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/outside/file.mp3");
-    const tagBuf = arena.allocBuffer(new Uint8Array([0x80]));
-    const outSizePtr = arena.allocUint32();
 
-    const result = wasi.tl_write_tags(
-      pathAlloc.ptr,
-      0,
-      0,
-      tagBuf.ptr,
-      tagBuf.size,
-      0,
-      outSizePtr.ptr,
-    );
-    // Non-zero = error (write failed), or zero but no output
-    expect(
-      (result === 0 && outSizePtr.readUint32() === 0) || result !== 0,
-      "should fail to write outside preopens",
-    ).toStrictEqual(true);
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
+    expect(handle, "should fail to open outside preopens").toStrictEqual(0);
   });
 });
 

@@ -79,7 +79,7 @@ function windowsOf(
 function identityChangedError(origin: string): FileOperationError {
   return new FileOperationError(
     "write",
-    `Cannot save a partially loaded file: ${origin} changed since it was opened, and combining the new file with the loaded regions would mix unrelated bytes. Reopen it with { partial: false } and save again`,
+    `Cannot save a partially loaded file: ${origin} changed since it was opened, and replaying edits recorded against the old bytes would change this different file. Reopen it with { partial: false } and save again`,
     origin,
   );
 }
@@ -127,7 +127,7 @@ function verifyIdentity(backing: PartialBacking): void {
   }
 }
 
-/** Refuse a source whose length changed, before any diff is computed. */
+/** Refuse a source whose length changed, before any replay is applied. */
 function verifySize(backing: PartialBacking, bytes: Uint8Array): void {
   const origin = backing.originPath;
   if (origin === undefined || bytes.length === backing.layout.totalSize) return;

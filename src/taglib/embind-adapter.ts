@@ -18,7 +18,6 @@ import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
 import { BASIC_WIRE_KEYS, basicTagStrings } from "../utils/basic-tag.ts";
 import {
   canonicalField,
-  clearedPropertyFields,
   propertyWriteDrops,
   withAtomEdit,
   type AtomEditLog,
@@ -26,7 +25,6 @@ import {
 } from "./mp4-atom-edits.ts";
 import {
   basicTagWriteEntries,
-  foldedPairWrites,
   groupByAtom,
   RATING_ATOM,
   sameGroup,
@@ -109,6 +107,7 @@ export interface EmbindFileHandle {
   delete(): void;
   /** Releases the parsed file and stream (the object stays until delete). */
   destroy(): void;
+  loadFromBuffer(buffer: Uint8Array): boolean;
   /** Load the concatenated head+tail image of a partial load. */
   loadPartial(buffer: Uint8Array): boolean;
   save(): boolean;
@@ -176,7 +175,7 @@ const BASIC_FIELD_OF_PROPERTY: Readonly<Record<string, keyof BasicTagData>> = {
  * into each field's physical owner (`taglib_live_property_delta.h`), so an
  * omitted key must stay omitted. An update key still removes EVERY other
  * spelling of its field first (decision taglib-ry0r), so a canonical update
- * replaces an aliased field and a raw-spelled one from a rebuild still
+ * replaces an aliased field and a raw-spelled one from a prior write still
  * matches. Removal runs before any write, so an update carrying two spellings
  * keeps both.
  */
@@ -202,13 +201,6 @@ function mergeProperties(
   raw.setProperties(delta);
 }
 
-/**
- * The Proxy is the public face; the native diff needs the raw object behind
- * the OTHER handle, which Embind cannot unwrap from a Proxy itself. Module
- * scoped because two handles are always two wrap calls.
- */
-const rawOf = new WeakMap<object, EmbindFileHandle>();
-
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
@@ -217,7 +209,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   // The live write planner's exact-atom log. Embind applies every write
   // immediately; the log is what decides which pending edits a later write
-  // supersedes, so it is live state, not a reconstruct record.
+  // supersedes, so it is live state, reset on load and save.
   let atomEdits: AtomEditLog = new Map();
   const encoder = new TextEncoder();
 
@@ -236,18 +228,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   };
 
   /**
-   * Record one property-surface write: plan the exact-atom delta, drop the
-   * pending edits it supersedes (the live write will apply immediately), and
-   * keep the written value even when equal to the read. A rebuild replays the
-   * written values and the log, so both backends share one model.
+   * Record one property-surface write: plan the exact-atom delta and drop the
+   * pending edits it supersedes (the live write applies immediately). Both
+   * backends share this planner.
    */
   const planNonMp4Write = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
-  ): {
-    folded: ReadonlyMap<string, readonly string[] | null>;
-    nextLog: AtomEditLog;
-  } => {
+  ): AtomEditLog => {
     let nextLog = atomEdits;
     if (atomEdits.size > 0) {
       const fields = Object.keys(entries);
@@ -263,36 +251,26 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         nextLog = next;
       }
     }
-    // A total write drops the pending pair edit; keep the folded raw pair so
-    // a rebuild does not replay the total against the file's original pair.
-    const folded = foldedPairWrites(atomEdits, nextLog, entries);
-    return { folded, nextLog };
+    return nextLog;
   };
 
   const recordWrite = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: PropertyWriteKind,
   ): PlannedPropertyWrite | undefined => {
-    let folded: ReadonlyMap<string, readonly string[] | null>;
-    let plan: PlannedPropertyWrite | undefined;
     if (raw.isMP4()) {
       // Written fields are the authority and the freeform effects ride the
       // exact-atom log (taglib-6ubi.22) — the same planner WASI uses.
-      plan = planPropertyWrite(
+      const plan = planPropertyWrite(
         { _mp4Freeform: raw.getMP4FreeformItems() },
         atomEdits,
         { kind, entries },
       );
       atomEdits = plan.log;
-      folded = plan.folded;
-    } else {
-      const planned = planNonMp4Write(entries, kind);
-      folded = planned.folded;
-      atomEdits = planned.nextLog;
+      return plan;
     }
-    void folded;
-    void clearedPropertyFields(kind, Object.keys(entries), entries);
-    return plan;
+    atomEdits = planNonMp4Write(entries, kind);
+    return undefined;
   };
 
   /**
@@ -377,8 +355,15 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   };
 
   const overrides: Record<string, unknown> = {
+    loadFromBuffer(buffer: Uint8Array): boolean {
+      const loaded = raw.loadFromBuffer(buffer);
+      if (loaded) atomEdits = new Map();
+      return loaded;
+    },
     loadPartial(buffer: Uint8Array): boolean {
-      return raw.loadPartial(buffer);
+      const loaded = raw.loadPartial(buffer);
+      if (loaded) atomEdits = new Map();
+      return loaded;
     },
     setProperties(update: Record<string, string[]>): void {
       if (Object.keys(update).length === 0) return; // A merge of nothing.
@@ -492,8 +477,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       };
     },
     setTagData(data: Partial<BasicTagData>) {
-      // The write is recorded as written fields (a rebuild replays it) and, on
-      // MP4, applied through the same per-field primitive as setProperties.
+      // The write is recorded in the planner's field delta and, on MP4,
+      // applied through the same per-field primitive as setProperties.
       // It is never a full-map rewrite (taglib-6ubi.22).
       const { entries } = basicTagWriteEntries(data);
       const keys = Object.keys(entries);
@@ -706,6 +691,5 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return callable;
     },
   }) as unknown as WasmFileHandle;
-  rawOf.set(proxy, raw);
   return proxy;
 }

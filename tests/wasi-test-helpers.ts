@@ -2,7 +2,7 @@
  * @fileoverview Shared helpers for WASI host tests and benchmarks.
  */
 
-import { statSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
 import { encodeTagData } from "../src/msgpack/encoder.ts";
@@ -134,6 +134,7 @@ export function readTagsViaBuffer(
   );
 }
 
+/** Apply the tag map and save through the live handle path exports. */
 export function writeTagsWasi(
   wasi: WasiModule,
   virtualPath: string,
@@ -141,22 +142,50 @@ export function writeTagsWasi(
 ): void {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(virtualPath);
-  const tagBytes = encodeTagData(tags);
-  const tagBuf = arena.allocBuffer(tagBytes);
-  const outSizePtr = arena.allocUint32();
-
-  const result = wasi.tl_write_tags(
-    pathAlloc.ptr,
-    0,
-    0,
-    tagBuf.ptr,
-    tagBuf.size,
-    0,
-    outSizePtr.ptr,
-  );
-  if (result !== 0) {
-    const errPtr = wasi.tl_get_last_error();
-    const errMsg = readCString(wasi.memory, errPtr);
-    throw new Error(`tl_write_tags failed for ${virtualPath}: ${errMsg}`);
+  const handle = wasi.tl_live_open_path(pathAlloc.ptr);
+  if (handle === 0) {
+    const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+    throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
+  }
+  try {
+    const tagBytes = encodeTagData(tags);
+    const tagBuf = arena.allocBuffer(tagBytes);
+    if (wasi.tl_live_apply_write(handle, tagBuf.ptr, tagBuf.size) !== 0) {
+      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      throw new Error(
+        `tl_live_apply_write failed for ${virtualPath}: ${errMsg}`,
+      );
+    }
+    // Path-backed live handles save into private bytes after detach; publish
+    // the rendered bytes back to the virtual path the way the adapter does.
+    if (wasi.tl_live_detach(handle) !== 0) {
+      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      throw new Error(`tl_live_detach failed for ${virtualPath}: ${errMsg}`);
+    }
+    if (wasi.tl_live_save(handle, 4, 0, 0, 0) !== 0) {
+      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      throw new Error(`tl_live_save failed for ${virtualPath}: ${errMsg}`);
+    }
+    const outSizePtr = arena.allocUint32();
+    const bufPtr = wasi.tl_live_get_buffer(handle, outSizePtr.ptr);
+    if (bufPtr === 0) {
+      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      throw new Error(
+        `tl_live_get_buffer failed for ${virtualPath}: ${errMsg}`,
+      );
+    }
+    const size = outSizePtr.readUint32();
+    const bytes = new Uint8Array(wasi.memory.buffer).slice(
+      bufPtr,
+      bufPtr + size,
+    );
+    wasi.free(bufPtr);
+    const hostPath = wasi.hostPathFor(virtualPath);
+    if (hostPath === undefined) {
+      throw new Error(`writeTagsWasi: no host path for ${virtualPath}`);
+    }
+    writeFileSync(hostPath, bytes);
+  } finally {
+    wasi.tl_live_dispose(handle);
   }
 }

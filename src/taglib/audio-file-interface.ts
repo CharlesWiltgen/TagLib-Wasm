@@ -157,15 +157,19 @@ export interface AudioFile {
   /**
    * Save all changes to a file on disk.
    *
-   * The edits you made are replayed onto a fresh handle opened over the full
-   * source and TagLib renders the result: in place through a verified
-   * temporary sibling (through the original inode when the file has hard
-   * links), or to a different destination with the source untouched. A
-   * partially loaded handle re-reads the complete source the same way. A
-   * successful save settles the handle to the representation it just wrote;
-   * an intentionally lossy export (for example `{ id3v2Version: 3 }`)
-   * therefore reads back normalized. It throws {@link FileOperationError}
-   * when the source cannot be re-read or changed since it was opened.
+   * A full handle saves its live file object directly: in place through a
+   * verified temporary sibling (through the original inode when the file has
+   * hard links), or to a different destination with the source untouched; a
+   * WASI path-backed handle detaches into private bytes first. A partially
+   * loaded handle re-reads the complete source and replays the edits recorded
+   * on it onto a fresh full handle, then publishes the result the same way.
+   * The source identity captured at open is checked before publishing. A
+   * successful save settles the handle to the baseline it just wrote (a
+   * save-as leaves it describing the rendered bytes while still recording the
+   * source path, so a later `save()` writes the source); an intentionally
+   * lossy export (for example `{ id3v2Version: 3 }`) therefore reads back
+   * normalized. It throws {@link FileOperationError} when the source cannot
+   * be re-read or changed since it was opened.
    *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.

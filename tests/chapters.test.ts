@@ -333,9 +333,9 @@ for (const backend of BACKENDS) {
   });
 }
 
-// The WASI path-mode save-as rebuilds the file through a fresh handle
-// (`saveViaFreshHandle`). Only WASI has that reconstruct for a full source.
-it('[wasi] MP4 "both" survives a save-as reconstruct', async () => {
+// A WASI path-mode save-as detaches the source into private bytes and saves
+// the SAME live object, so the requested chapter style rides the live write.
+it('[wasi] MP4 "both" survives a save-as', async () => {
   const many = Array.from({ length: 300 }, (_, i) => ({
     startTimeMs: i * 10,
     title: `c${i}`,
@@ -349,12 +349,12 @@ it('[wasi] MP4 "both" survives a save-as reconstruct', async () => {
     const file = await taglib.open(source); // WASI path mode
     try {
       file.setChapters(many, { mp4ChapterStyle: "both" });
-      await file.saveToFile(target); // full-file reconstruct
+      await file.saveToFile(target); // detach + same live save
     } finally {
       file.dispose();
     }
     const out = new Uint8Array(await readFile(target));
-    // The reconstruct must carry the requested style: inferring it from the
+    // The save must carry the requested style: inferring it from the
     // QuickTime-first read ("both" reads back as "quicktime") clears Nero.
     expect(neroChpl(out)).toStrictEqual({
       count: 255,

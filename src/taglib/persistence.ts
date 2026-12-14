@@ -45,7 +45,7 @@ export type Backing =
       identity?: FileIdentity;
       /** The real layout the stored head+tail image was read from. */
       layout: WindowLayout;
-      /** The original image, kept as the diff baseline. */
+      /** The original image, kept as the partial baseline. */
       head: Uint8Array;
       tail: Uint8Array;
       /** The window sizes the load requested; reused when settling. */

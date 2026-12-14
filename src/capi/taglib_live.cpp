@@ -61,8 +61,6 @@ constexpr ScalarEntry kScalars[] = {
     {"track", ScalarKind::Track},
 };
 
-std::string toUtf8(const TagLib::String& s) { return s.to8Bit(true); }
-
 constexpr size_t kId3v1CommentSize = taglib_wasm::kId3v1CommentSize;
 
 bool isMp4Bytes(std::span<const char> bytes) {
@@ -140,18 +138,6 @@ void LiveFile::invalidate() {
     id3v1CommentEditable_ = true;
     id3v2Comment_.clear();
     id3v2Track_ = 0;
-}
-
-bool LiveFile::adopt(TagLib::File* file) {
-    if (file == nullptr) return false;
-    if (!file->isValid()) {
-        delete file;
-        return false;
-    }
-    taglib_wasm::resolve_mp4_genre_precedence(file);
-    ref_ = std::make_unique<TagLib::FileRef>(file);
-    mp4_ = dynamic_cast<TagLib::MP4::File*>(ref_->file()) != nullptr;
-    return true;
 }
 
 std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
@@ -296,39 +282,6 @@ void LiveFile::noteFieldsWritten(const std::set<std::string>& keys) {
     noteTagMutation();
 }
 
-std::optional<std::string> LiveFile::scalar(const char* field) const {
-    if (field == nullptr || !isValid()) return std::nullopt;
-    TagLib::Tag* tag = ref_->tag();
-    if (tag == nullptr) return std::nullopt;
-
-    for (const auto& entry : kScalars) {
-        if (std::strcmp(field, entry.name) != 0) continue;
-        switch (entry.kind) {
-        case ScalarKind::Title:
-            return toUtf8(tag->title());
-        case ScalarKind::Artist:
-            return toUtf8(tag->artist());
-        case ScalarKind::Album:
-            return toUtf8(tag->album());
-        case ScalarKind::Comment:
-            return toUtf8(tag->comment());
-        case ScalarKind::Genre:
-            return toUtf8(tag->genre());
-        case ScalarKind::Year: {
-            const unsigned int year = tag->year();
-            if (year == 0) return std::nullopt;
-            return std::to_string(year);
-        }
-        case ScalarKind::Track: {
-            const unsigned int track = tag->track();
-            if (track == 0) return std::nullopt;
-            return std::to_string(track);
-        }
-        }
-    }
-    return std::nullopt;
-}
-
 bool LiveFile::setScalar(const char* field, std::string_view value) {
     if (field == nullptr || !isValid()) return false;
     TagLib::Tag* tag = ref_->tag();
@@ -436,27 +389,6 @@ tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
                                              &writtenKeys);
     noteFieldsWritten(writtenKeys);
     return rc;
-}
-
-bool LiveFile::setLyrics(const std::vector<std::string>& texts) {
-    if (!isValid()) return false;
-    TagLib::StringList values;
-    for (const auto& text : texts)
-        values.append(TagLib::String(text, TagLib::String::UTF8));
-    TagLib::File* file = ref_->file();
-    if (mp4_) {
-        TagLib::PropertyMap map;
-        map[TagLib::String("LYRICS")] = values;
-        taglib_wasm::apply_mp4_written_properties(file, map, {});
-    } else {
-        // LYRICS only: a clear is an empty list, and the engine erases the
-        // key from the owner that can hold it.
-        TagLib::PropertyMap map;
-        map[TagLib::String("LYRICS")] = values;
-        taglib_wasm::apply_live_property_delta(file, map);
-    }
-    noteTagMutation();
-    return true;
 }
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {
@@ -619,18 +551,6 @@ std::vector<char> LiveFile::buffer() const {
     if (stream_ == nullptr) return {};
     return std::vector<char>(stream_->bufData(),
                              stream_->bufData() + stream_->bufSize());
-}
-
-std::optional<AudioProps> LiveFile::audioProperties() const {
-    if (!isValid()) return std::nullopt;
-    TagLib::AudioProperties* props = ref_->file()->audioProperties();
-    if (props == nullptr) return std::nullopt;
-    AudioProps out;
-    out.lengthMs = static_cast<uint32_t>(props->lengthInMilliseconds());
-    out.bitrate = props->bitrate();
-    out.sampleRate = props->sampleRate();
-    out.channels = props->channels();
-    return out;
 }
 
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {

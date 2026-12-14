@@ -995,8 +995,9 @@ interface OpenOptions {
 WASI path open is seek-based and ignores it. A partially loaded handle cannot
 `save()` or `getFileBuffer()` (both throw `FileOperationError`) because only its
 header and footer windows are in memory: use `saveToFile()` (in place or to a
-different destination — the complete source is re-read to build the result), or
-open with `{ partial: false }` when you need the bytes in memory. Partial
+different destination — the complete source is re-read and the recorded edits
+replayed onto a fresh full handle), or open with `{ partial: false }` when you
+need the bytes in memory. Partial
 loading applies when the format's metadata is provably inside the windows
 (MPEG, FLAC, Ogg, MP4); other files load in full.
 
@@ -2153,11 +2154,13 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 - `options` (optional): MP3/ID3 save controls — see `SaveOptions` under
   `save()`; ignored for other formats.
 
-**Smart Save for Partial Loading**: When the file was opened with partial
-loading enabled, `saveToFile()` re-reads the complete source, transfers the
-values you changed to a fresh full handle, and writes the result. Saving in
-place (no `path`) replaces the source through a verified temporary sibling; a
-different destination leaves the source untouched.
+A full handle saves its live TagLib object directly. **Smart Save for Partial
+Loading**: when the file was opened with partial loading enabled, `saveToFile()`
+re-reads the complete source, replays the edits recorded on the handle onto a
+fresh full handle, and writes the result. Saving in place (no `path`) replaces
+the source through a verified temporary sibling; a different destination
+leaves the source untouched. A successful save settles the handle to the
+rendered bytes.
 
 ##### Example
 

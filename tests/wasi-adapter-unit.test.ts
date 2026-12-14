@@ -357,7 +357,7 @@ describe("WasiFileHandle", () => {
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
     // A null extraction is a native failure, not an empty file: returning []
-    // let a reconstruct write zero bytes over an existing destination.
+    // let a save write zero bytes over an existing destination.
     expectThrows(() => fh.getBuffer(), WasmMemoryError, "error code -3");
   });
 
@@ -922,7 +922,6 @@ function createMockWasiModule(): WasiModule {
     free: (_ptr: number) => {},
     tl_version: () => "2.1.0",
     tl_read_tags: () => 0,
-    tl_write_tags: () => 0,
     tl_get_last_error_code: () => 0,
     tl_live_open_buffer: (bufPtr: number, len: number) => {
       const buffer = new Uint8Array(memory.buffer).slice(bufPtr, bufPtr + len);
@@ -954,19 +953,6 @@ function createMockWasiModule(): WasiModule {
       handles.delete(handle);
     },
     tl_live_handle_count: () => handles.size,
-    tl_live_get_scalar: (handle: number, fieldPtr: number) => {
-      const entry = handles.get(handle);
-      if (entry === undefined) return 0;
-      const field = readCString(memory, fieldPtr);
-      const value = entry.snapshot[field];
-      if (typeof value !== "string" && typeof value !== "number") return 0;
-      const text = String(value);
-      if (text === "") return 0;
-      const ptr = mock.malloc(text.length + 1);
-      new Uint8Array(memory.buffer).set(new TextEncoder().encode(text), ptr);
-      new Uint8Array(memory.buffer)[ptr + text.length] = 0;
-      return ptr;
-    },
     tl_live_set_scalar: (
       handle: number,
       fieldPtr: number,
@@ -1022,15 +1008,6 @@ function createMockWasiModule(): WasiModule {
       }
       return 0;
     },
-    tl_live_set_lyrics: (handle: number, dataPtr: number, len: number) => {
-      const entry = handles.get(handle);
-      if (entry === undefined) return -1;
-      const texts = decode(
-        new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
-      ) as string[];
-      entry.snapshot.lyrics = texts.length > 0 ? texts : undefined;
-      return 0;
-    },
     tl_live_get_id3v2_frames: (
       handle: number,
       _idPtr: number,
@@ -1046,13 +1023,11 @@ function createMockWasiModule(): WasiModule {
       return 0;
     },
     tl_live_save: () => 0,
-    tl_live_save_as: () => 0,
     tl_live_get_buffer: (handle: number, outSizePtr: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return 0;
       return writeOut(mock as unknown as WasiModule, entry.buffer, outSizePtr);
     },
-    tl_live_get_audio_properties: () => 0,
   };
   return mock as unknown as WasiModule;
 }

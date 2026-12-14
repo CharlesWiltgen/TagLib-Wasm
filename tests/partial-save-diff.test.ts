@@ -8,7 +8,7 @@ import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import {
   cleanupTempFiles,
   createTempFile,
@@ -59,6 +59,26 @@ async function bytesAt(path: string): Promise<Uint8Array<ArrayBuffer>> {
   return Uint8Array.from(await readFile(path));
 }
 
+/** The MPEG frames between the ID3v2 header and any ID3v1 trailer. */
+function mp3AudioPayload(bytes: Uint8Array): Uint8Array {
+  let start = 0;
+  if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    const size =
+      ((bytes[6] & 0x7f) << 21) |
+      ((bytes[7] & 0x7f) << 14) |
+      ((bytes[8] & 0x7f) << 7) |
+      (bytes[9] & 0x7f);
+    start = 10 + size;
+  }
+  const v1 = bytes.length - 128;
+  const hasV1 =
+    v1 >= 0 &&
+    bytes[v1] === 0x54 &&
+    bytes[v1 + 1] === 0x41 &&
+    bytes[v1 + 2] === 0x47;
+  return bytes.subarray(start, hasV1 ? v1 : bytes.length);
+}
+
 /** A format's fixture bytes; MP4 is seed-ed so the partial window has a tag. */
 async function seedBytes(format: "mp3" | "flac" | "ogg" | "m4a") {
   if (format !== "m4a") {
@@ -93,6 +113,11 @@ describe("partial save replays recorded edits", () => {
         try {
           const file = await tl.open(new File([source], `src${ext}`), windows);
           try {
+            expectThrows(
+              () => file.getFileBuffer(),
+              FileOperationError,
+              "partially loaded",
+            );
             file.addPicture(TEST_PICTURES.frontCover);
             await file.saveToFile(dst);
           } finally {
@@ -125,29 +150,40 @@ describe("partial save-as to a different destination", () => {
       it(`[${backend}] ${name}: writes the destination and leaves the source untouched`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const source = await seedBytes(format);
-        const sourceCopy = source.slice();
+        const sourcePath = await createTempFile(ext);
+        await writeFile(sourcePath, source);
         const dst = await createTempFile(ext);
         try {
-          const file = await tl.open(new File([source], `src${ext}`), windows);
+          const file = await tl.open(sourcePath, windows);
           try {
+            if (backend === "emscripten") {
+              expectThrows(
+                () => file.getFileBuffer(),
+                FileOperationError,
+                "partially loaded",
+              );
+            }
             file.tag().setTitle("Save As Title");
             await file.saveToFile(dst);
           } finally {
             file.dispose();
           }
           expect(await titleAt(dst)).toStrictEqual("Save As Title");
+          expect(
+            await bytesAt(sourcePath),
+            "the real source path must stay untouched",
+          ).toStrictEqual(source);
         } finally {
           await rm(dst).catch(() => {});
+          await rm(sourcePath).catch(() => {});
         }
-        // The File source is the caller's bytes; nothing may rewrite them.
-        expect(source).toStrictEqual(sourceCopy);
       });
     }
   }
 });
 
 describe("partial save in place", () => {
-  it("[emscripten] MPEG: title edit lands in the source and keeps the audio", async () => {
+  it("[emscripten] MPEG: title edits land in the source and keep the audio", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
     const path = await createTempFile(".mp3");
     const original = await bytesAt(MP3);
@@ -157,20 +193,19 @@ describe("partial save in place", () => {
       try {
         file.tag().setTitle("In Place Title");
         await file.saveToFile();
+        expect(await titleAt(path)).toStrictEqual("In Place Title");
+        // A second in-place save on the SAME settled handle must start from
+        // the rendered state, not a stale image.
+        file.tag().setTitle("Second Title");
+        await file.saveToFile();
       } finally {
         file.dispose();
       }
-      expect(await titleAt(path)).toStrictEqual("In Place Title");
-
-      // A second in-place save starts from the settled file, not a stale image.
-      const second = await tl.open(path, WINDOWS);
-      try {
-        second.tag().setTitle("Second Title");
-        await second.saveToFile();
-      } finally {
-        second.dispose();
-      }
       expect(await titleAt(path)).toStrictEqual("Second Title");
+      expect(
+        mp3AudioPayload(await bytesAt(path)),
+        "the audio payload must survive both saves",
+      ).toStrictEqual(mp3AudioPayload(original));
     } finally {
       await rm(path).catch(() => {});
     }

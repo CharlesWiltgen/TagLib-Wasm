@@ -1,7 +1,7 @@
 /**
- * The persistence boundary: a save is the edited live object, never a
- * description of its edits. Full save-as detaches into private bytes; a
- * partial handle publishes only what it can actually produce.
+ * The persistence boundary: a full handle saves its live object (detaching a
+ * path-backed WASI handle into private bytes first); a partial handle re-reads
+ * the complete source and replays its recorded edits onto a fresh full handle.
  */
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { link, readFile, rm, stat, writeFile } from "node:fs/promises";

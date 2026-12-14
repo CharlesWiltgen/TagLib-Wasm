@@ -1,10 +1,10 @@
 # Cross-Backend Parity Coverage
 
-taglib-wasm ships **two Wasm backends** with fundamentally different state
-models — **Emscripten** (Embind, stateful imperative method calls on a C++
-`FileHandle`) and **WASI** (declarative MessagePack snapshots). Any feature can
-drift between them in subtle ways, and such drift is only caught by tests that
-exercise BOTH backends through the same scenario (e.g. `taglib-y91`,
+taglib-wasm ships **two Wasm backends** — **Emscripten** (Embind, stateful
+imperative method calls on a C++ `FileHandle`) and **WASI** (a live handle over
+the parsed TagLib file, reached through MessagePack argument verbs). Any
+feature can drift between them in subtle ways, and such drift is only caught by
+tests that exercise BOTH backends through the same scenario (e.g. `taglib-y91`,
 `taglib-nc5`, the `bitrateMode`-in-`properties()` leak).
 
 This table inventories per-method backend coverage for the public `AudioFile`
@@ -59,7 +59,7 @@ WASI adapter layer.
 | `tag()` write           |  ✓   |     ✓      |   ✓    | basic-tags, BackendAdapter.writeTags; setTrack keeps the total (eq3), explicit pair and denominator clear (ix1s); MP4 setGenre wins (lna2); setComment keeps described COMM (6ubi.2); mp4-items: typed-setter clears are field-level (a typed standard-field twin survives, C1) and setTrack after an item edit keeps the pair; a multi-value write-back of the first value is an echo and does not collapse, while `setProperties` with a one-element list is the deliberate collapse (6ubi.14) |
 | `save`                  |  ✓   |     ✓      |   ✓    | audio-file-save, all `forEachBackend` suites; MPEG ID3v1 sync must not delete a TRCK/TDRC narrowing to 0 (9m0w); MP4 genre precedence (lna2); MP3 `id3v2Version`/`id3v1` save options (oxav); untouched channels kept on save/save-as (21pu)                                                                                                                                                                                                                                                     |
 | `getFileBuffer`         |  ✓   |     ✓      |   ✓    | audio-file-save loops both; 0sv read-failure throws (WASI) vs in-memory (EM)                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `saveToFile`            |  ✓   |     ✓      |   ✓    | audio-file-parity-gaps (path save-as target + no-path error on both); backend-specific paths: EM full-load (0iq) + EM partial + WASI save-as; mp4-items: MP4 rebuild replays item edits, folded pairs and written values (6ubi.21)                                                                                                                                                                                                                                                               |
+| `saveToFile`            |  ✓   |     ✓      |   ✓    | audio-file-parity-gaps (path save-as target + no-path error on both); backend-specific paths: EM full-load (0iq) + EM partial + WASI save-as; mp4-items: MP4 partial save replays item edits, folded pairs and written values (6ubi.21)                                                                                                                                                                                                                                                          |
 | `getPictures`           |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both; picture-formats loops both across WAV, Opus, Ogg FLAC, AIFF, ASF, WavPack, TTA, Matroska and DSF, an ID3v1-only TTA/WavPack, and a foreign ffmpeg APIC in AIFF; MP4 covr→FrontCover (cvr, WASI boundary maps missing pictureType for MP4); picture-fidelity preserves a 70 KB description and 308-byte MIME on both (ks6s)                                                                                                                                       |
 | `setPictures`           |  ✓   |     ✓      |   ✓    | picture-api 1dr loops both (replace round-trip); picture-formats loops both across the nine formats this test covers and the ID3v1-only tag-creation cases (taglib-6ubi.3); picture-fidelity loops both for image/jpg normalization, a 70 KB description / 308-byte MIME, and the tracker UnsupportedFormatError (3ji2, ks6s)                                                                                                                                                                    |
 | `addPicture`            |  ✓   |     ✓      |   ✓    | audio-file-save nc5 loops both; picture-fidelity loops both for the APEv2 slot rules (FrontCover replaces; BackCover and other types fill only an empty slot) and Matroska attachment preservation (3ji2)                                                                                                                                                                                                                                                                                        |
@@ -144,7 +144,7 @@ suite's `beforeAll` — it pins the backend and asserts the loaded one
 3. ~~**`saveToFile` Emscripten full-load path.**~~ **RESOLVED (taglib-0iq).** No
    bug — the Emscripten full-load `saveToFile(target)` path now has a dedicated
    test in `audio-file-save.test.ts`. (Paths remain backend-specific by design:
-   EM full-load, EM partial reconstruct, WASI path-mode save-as.)
+   EM full-load, EM partial save-as, WASI path-mode save-as.)
 4. ~~**`getRating`/`setRating` (singular) on WASI.**~~ **RESOLVED (taglib-86z).**
    No bug — `setRating`→`getRating` round-trips to the identical value on both
    backends. Covered by `rating-api.test.ts` (loops both backends).
