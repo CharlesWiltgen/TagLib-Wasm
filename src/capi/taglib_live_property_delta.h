@@ -55,6 +55,15 @@
 #include <id3v1tag.h>
 #include <id3v2tag.h>
 #include <mpcfile.h>
+#include <mpeg/id3v2/id3v2framefactory.h>
+#include <mpeg/id3v2/frames/chapterframe.h>
+#include <mpeg/id3v2/frames/commentsframe.h>
+#include <mpeg/id3v2/frames/podcastframe.h>
+#include <mpeg/id3v2/frames/tableofcontentsframe.h>
+#include <mpeg/id3v2/frames/textidentificationframe.h>
+#include <mpeg/id3v2/frames/uniquefileidentifierframe.h>
+#include <mpeg/id3v2/frames/unsynchronizedlyricsframe.h>
+#include <mpeg/id3v2/frames/urllinkframe.h>
 #include <mpegfile.h>
 #include <tag.h>
 #include <tfile.h>
@@ -64,6 +73,7 @@
 #include <wavpackfile.h>
 
 #include <cstddef>
+#include <set>
 #include <vector>
 
 namespace taglib_wasm {
@@ -184,13 +194,142 @@ inline std::vector<TagLib::Tag*> live_property_owners(TagLib::File* file)
     return owners;
 }
 
+/** A frame's own property projection, via its public concrete override. */
+inline TagLib::PropertyMap frame_properties(TagLib::ID3v2::Frame* frame)
+{
+    using namespace TagLib::ID3v2;
+    if (auto* f = dynamic_cast<PodcastFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<ChapterFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<TableOfContentsFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<CommentsFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<UserTextIdentificationFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<TextIdentificationFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<UserUrlLinkFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<UrlLinkFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<UnsynchronizedLyricsFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<UniqueFileIdentifierFrame*>(frame))
+        return f->asProperties();
+    return {};
+}
+
+/**
+ * Apply \a delta to ID3v2 by touching only frames whose property keys the
+ * delta names. Calling Tag::setProperties on the tag's merged map would
+ * compare every frame against the merged projection (e.g. two language COMM
+ * frames project to one two-value COMMENT list) and delete the frames that
+ * disagree — an unrelated COMPOSER write would destroy multilingual comments.
+ */
+inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
+                              const TagLib::PropertyMap& delta)
+{
+    using namespace TagLib;
+    using namespace TagLib::ID3v2;
+    if (tag == nullptr) return;
+
+    // Mirror Frame::splitProperties using public data only.
+    PropertyMap single;
+    PropertyMap tipl;
+    PropertyMap tmcl;
+    const auto& involved = TextIdentificationFrame::involvedPeopleMap();
+    for (const auto& [key, values] : delta) {
+        if (involved.contains(key)) tipl[key] = values;
+        else if (key.startsWith(Frame::instrumentPrefix)) tmcl[key] = values;
+        else single[key] = values;
+    }
+
+    // Never copy tag->frameList(): its List has autoDelete set, so the copy's
+    // destructor would delete frames the tag still owns. Hold raw pointers.
+    std::vector<Frame*> frames;
+    for (auto* frame : tag->frameList()) frames.push_back(frame);
+
+    std::vector<Frame*> tiplFrames;
+    std::vector<Frame*> tmclFrames;
+    std::set<Frame*> grouped;
+    for (auto* frame : frames) {
+        if (frame->frameID() == "TIPL") {
+            tiplFrames.push_back(frame);
+            grouped.insert(frame);
+        } else if (frame->frameID() == "TMCL") {
+            tmclFrames.push_back(frame);
+            grouped.insert(frame);
+        }
+    }
+
+    auto apply_group = [&](std::vector<Frame*>& group,
+                           const PropertyMap& changes, bool isTipl) {
+        if (changes.isEmpty()) return;
+        PropertyMap merged;
+        for (auto* frame : group) {
+            if (auto* text = dynamic_cast<TextIdentificationFrame*>(frame)) {
+                for (const auto& [key, values] : text->asProperties())
+                    merged[key] = values;
+            }
+        }
+        for (const auto& [key, values] : changes) {
+            if (values.isEmpty()) merged.erase(key);
+            else merged[key] = values;
+        }
+        for (auto* frame : group) tag->removeFrame(frame);
+        group.clear();
+        if (merged.isEmpty()) return;
+        auto* created = isTipl
+            ? TextIdentificationFrame::createTIPLFrame(merged)
+            : TextIdentificationFrame::createTMCLFrame(merged);
+        if (created != nullptr) tag->addFrame(created);
+    };
+    apply_group(tiplFrames, tipl, true);
+    apply_group(tmclFrames, tmcl, false);
+
+    PropertyMap remaining = single;
+    for (auto* frame : frames) {
+        // Group frames were removed by apply_group (dangling here) or are
+        // handled above; never dereference them.
+        if (grouped.count(frame) != 0) continue;
+        const PropertyMap frameProps = frame_properties(frame);
+        if (frameProps.isEmpty()) continue;
+        bool touched = false;
+        for (const auto& [key, _] : frameProps) {
+            if (single.contains(key)) {
+                touched = true;
+                break;
+            }
+        }
+        if (!touched) continue;
+        // TagLib consumes a map entry on the first matching frame; a second
+        // frame projecting the same key is removed (e.g. two DATE frames).
+        if (remaining.contains(frameProps)) {
+            remaining.erase(frameProps);
+            continue;
+        }
+        tag->removeFrame(frame);
+    }
+
+    for (const auto& [key, values] : remaining) {
+        if (values.isEmpty()) continue;
+        Frame* created =
+            FrameFactory::instance()->createFrameForProperty(key, values);
+        if (created != nullptr) tag->addFrame(created);
+    }
+}
+
 /** Merge \a delta into one tag's own map and replace THAT tag only. */
 inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta)
 {
     if (tag == nullptr) return;
+    // ID3v2 is a frame list, not a map: apply only the keys the delta names
+    // so frames for other keys keep their identity and payload.
+    if (auto* id3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
+        apply_id3v2_delta(id3v2, delta);
+        return;
+    }
     // The tag's own projection, never the file's: values that live in some
     // other union member must not be materialized here, and this tag's
-    // described/unsupported shapes (COMMENT:desc, a hidden TCON) must survive.
+    // described/unsupported shapes must survive.
     TagLib::PropertyMap merged = tag->properties();
     for (const auto& [key, values] : delta) {
         if (values.isEmpty()) merged.erase(key);

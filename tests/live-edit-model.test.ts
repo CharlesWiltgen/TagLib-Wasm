@@ -293,6 +293,62 @@ it("a non-basic property write leaves APEv2's and ID3v1's artists intact on both
   }
 });
 
+// An unrelated property write must not rewrite other frames: two bare COMM
+// frames in different languages both project to COMMENT, so a whole-map
+// setProperties replace would drop frames that disagree with the merged list.
+it("a property write leaves multilingual COMM frames intact on both backends", async () => {
+  const comm = (lang: string, text: string) =>
+    frame(
+      "COMM",
+      cat(
+        new Uint8Array([3]),
+        enc.encode(lang),
+        new Uint8Array([0]),
+        enc.encode(text),
+      ),
+    );
+  const seed = await mp3With({
+    id3v2: [
+      textFrame("TIT2", "V2Title"),
+      comm("eng", "Hello"),
+      comm("fra", "Bonjour"),
+    ],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ COMPOSER: ["Only V2"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, enc.encode("Hello")),
+      `${backend}: eng comment survives`,
+    ).toBe(true);
+    expect(
+      containsBytes(saved, enc.encode("Bonjour")),
+      `${backend}: fra comment survives`,
+    ).toBe(true);
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getId3v2Frames("COMM"),
+        `${backend}: both COMM frames survive`,
+      ).toHaveLength(2);
+      expect(
+        reopened.getProperty("COMPOSER"),
+        `${backend}: COMPOSER`,
+      ).toStrictEqual(["Only V2"]);
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 /** The concatenated text bodies of every frame `id` on a reopened file. */
 function frameTexts(
   file: { getId3v2Frames(id: string): { data: Uint8Array }[] },
