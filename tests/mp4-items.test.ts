@@ -2753,20 +2753,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     },
   ];
 
-  /**
-   * Remaining `taglib-6ubi.22` exclusions, out of the item API's scope:
-   * `tag()`/`properties()` twin-only reads (a freeform twin answering for a
-   * standard atom it does not own) and a staged total followed by a
-   * property-map number clear (WASI folds it to `0/total`; Emscripten removes
-   * the pair). The data-loss classes — plain-save canonicalization, the
-   * full-map folds and the Emscripten data-less `©nam` — are fixed by the
-   * written-fields delta and asserted below. The property-based alphabet never
-   * performs the remaining two; the I5 case is skipped on WASI below.
-   */
-  const KNOWN_6UBI_22: Readonly<Record<string, true>> = {
-    "staged total + property-map number clear": true,
-  };
-
   for (const backend of BACKENDS) {
     for (const contractCase of CASES) {
       const {
@@ -3659,11 +3645,20 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     }
   });
 
-  if (KNOWN_6UBI_22["staged total + property-map number clear"]) {
-    it.skip("[wasi] exact-atom contract: a staged total plus a property-map number clear (taglib-6ubi.22)", () => {
-      // Pre-existing: WASI folds the staged total back as 0/12.
-    });
-  }
+  it(`[wasi] exact-atom contract: a staged total plus a property-map number clear leaves no pair`, async () => {
+    const file = await openFixture("wasi");
+    try {
+      file.setProperties({ totalTracks: ["12"] });
+      file.setProperties({ trackNumber: [] });
+      file.save();
+      expect(
+        freeformAtomsOnDisk(file.getFileBuffer()),
+        "the staged total survived the number clear",
+      ).toStrictEqual(withDelta(FIXTURE_ATOMS, { trkn: null }));
+    } finally {
+      file.dispose();
+    }
+  });
 
   // -----------------------------------------------------------------------
   // taglib-6ubi.22 data-loss classes. `freeformAtomsOnDisk` is the oracle
@@ -4594,9 +4589,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // -----------------------------------------------------------------------
   // Task 3 property-based interleavings (ADR-010 Review Focus 1/3).
   //
-  // A fixed seed and an alphabet that keeps the remaining `KNOWN_6UBI_22`
-  // exclusions out: the fixed seed never performs a staged-total number clear
-  // or a twin-only read. The exhaustive pair sweep DOES run
+  // A fixed seed and an alphabet that keeps the remaining `taglib-6ubi.22`
+  // exclusion out: the fixed seed never performs a twin-only read. The
+  // exhaustive pair sweep DOES run
   // `tag().setComment("")`, which is a field-level write on both backends, and
   // compares the full atom list and pre-save read == reopen there. Each
   // per-run assertion compares the whole editable read pre-save == reopen and

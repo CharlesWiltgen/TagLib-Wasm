@@ -33,10 +33,10 @@
 namespace TagLib {
 class File;
 class FileRef;
+class FileStream;
 }
 
 namespace taglib_wasm {
-class SwitchableStream;
 class VectorStream;
 }
 
@@ -79,7 +79,6 @@ public:
     bool isValid() const;
     /** Drop the parsed file: only a failed save settles the handle this way. */
     void invalidate();
-    bool fromPath() const { return fromPath_; }
     bool isMp4() const { return mp4_; }
 
     /** A basic tag field as UTF-8; nullopt when the file has no tag/value. */
@@ -139,7 +138,6 @@ private:
     LiveFile() = default;
     bool adopt(TagLib::File* file);
     bool reparseBuffer();
-    bool reparsePath();
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
@@ -153,7 +151,6 @@ private:
     std::string id3v2Comment_;
     unsigned int id3v2Track_ = 0;
 
-    bool fromPath_ = false;
     bool mp4_ = false;
     /** False once a write may legitimately re-render the ID3v1 comment/track. */
     bool id3v1CommentEditable_ = true;
@@ -165,13 +162,12 @@ private:
      * removed frame no longer disables the normal ID3v1/ID3v2 sync.
      */
     std::set<std::string> rawMappedFrameIds_;
-    std::string path_;
     /**
      * Two mutually exclusive backings: buffer bytes (`stream_` for a
-     * buffer-opened handle) and path (`pathStream_` delegates to FileStream).
+     * buffer-opened handle) and path (`pathStream_` for a path-opened one).
      */
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
-    std::unique_ptr<taglib_wasm::SwitchableStream> pathStream_;
+    std::unique_ptr<TagLib::FileStream> pathStream_;
     std::unique_ptr<TagLib::FileRef> ref_;
 };
 

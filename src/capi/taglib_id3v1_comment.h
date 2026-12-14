@@ -13,9 +13,7 @@
  * block gone or replaced, and writing the captured bytes at the old offset
  * would overwrite audio or an APE footer. Both backends therefore restore
  * through `restore_id3v1_comment`, which verifies the saved bytes still end
- * with a TAG block first. The path-backed handle patches through a bounded
- * read/write stdio stream: never a whole-file read, never a truncating
- * `fopen("wb")`, and every seek/read/write/flush failure is reported.
+ * with a TAG block first.
  *
  * Shared by the WASI live handle and the Emscripten handle so the rule cannot
  * drift between backends.
@@ -25,7 +23,6 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -105,80 +102,6 @@ inline bool restore_id3v1_comment(std::span<char> saved,
     if (std::memcmp(block, "TAG", 3) != 0) return false;
     std::memcpy(block + kId3v1CommentOffset, region.data(), kId3v1CommentSize);
     return true;
-}
-
-/**
- * Capture the trailing TAG block through a bounded stdio read. Returns false
- * on any open/seek/read/close failure; `out` stays empty when the file has no
- * v1.0 comment. Never reads the whole file for a 128-byte footer.
- */
-inline bool capture_id3v1_comment_path(const char* path,
-                                       std::optional<Id3v1Comment>& out) {
-    out.reset();
-    std::FILE* file = std::fopen(path, "rb");
-    if (file == nullptr) return false;
-
-    bool ok = true;
-    long size = -1;
-    if (std::fseek(file, 0, SEEK_END) != 0) {
-        ok = false;
-    } else if ((size = std::ftell(file)) < 0) {
-        ok = false;
-    } else if (size >= static_cast<long>(kId3v1BlockSize)) {
-        std::array<char, kId3v1BlockSize> block{};
-        if (std::fseek(file, size - static_cast<long>(kId3v1BlockSize),
-                       SEEK_SET) != 0 ||
-            std::fread(block.data(), 1, block.size(), file) != block.size()) {
-            ok = false;
-        } else {
-            out = parse_id3v1_comment(block);
-        }
-    }
-    if (std::fclose(file) != 0) ok = false;
-    return ok;
-}
-
-/**
- * Restore the captured comment in place through a checked read/write stdio
- * stream. The file is opened "r+b" (never a truncating "wb"), the trailing
- * TAG block is verified before its 30 comment bytes are written, and every
- * seek/read/write/flush/close failure returns false. A saved file without a
- * trailing TAG block (ID3v1 was removed) is not a failure: there is nothing
- * to restore, so no byte is written.
- */
-inline bool restore_id3v1_comment_path(const char* path,
-                                       const Id3v1Comment& region) {
-    std::FILE* file = std::fopen(path, "r+b");
-    if (file == nullptr) return false;
-
-    bool ok = true;
-    long size = -1;
-    if (std::fseek(file, 0, SEEK_END) != 0) {
-        ok = false;
-    } else if ((size = std::ftell(file)) < 0) {
-        ok = false;
-    } else if (size >= static_cast<long>(kId3v1BlockSize)) {
-        std::array<char, kId3v1BlockSize> block{};
-        if (std::fseek(file, size - static_cast<long>(kId3v1BlockSize),
-                       SEEK_SET) != 0 ||
-            std::fread(block.data(), 1, block.size(), file) != block.size()) {
-            ok = false;
-        } else if (restore_id3v1_comment(
-                       std::span<char>(block.data(), block.size()), region)) {
-            // A TAG block is present: write back only the 30 comment bytes.
-            if (std::fseek(file,
-                           size - static_cast<long>(kId3v1BlockSize) +
-                               static_cast<long>(kId3v1CommentOffset),
-                           SEEK_SET) != 0 ||
-                std::fwrite(block.data() + kId3v1CommentOffset, 1,
-                            kId3v1CommentSize, file) != kId3v1CommentSize) {
-                ok = false;
-            }
-        }
-    }
-    if (ok && std::fflush(file) != 0) ok = false;
-    if (std::fclose(file) != 0) ok = false;
-    return ok;
 }
 
 } // namespace taglib_wasm
