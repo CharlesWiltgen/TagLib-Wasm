@@ -431,12 +431,25 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     }
 }
 
+/** Whether \a file is one of the APEv2-owning containers. */
+inline bool is_ape_family(TagLib::File* file)
+{
+    return dynamic_cast<TagLib::APE::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::MPC::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::WavPack::File*>(file) != nullptr;
+}
+
 /**
  * Apply a delta to one APEv2 tag item-by-item. TagLib's properties() merges
  * the physical TRACK and TRACKNUMBER spellings into one TRACKNUMBER list and
  * setProperties() rebuilds every item, losing item flags and collapsing the
  * aliases. Only the named property's physical item(s) change here; every
  * other item and its read-only flag stay untouched.
+ *
+ * The logical delta is resolved once before any mutation: DATE converts to the
+ * physical YEAR item, so a canonical non-empty DATE write supersedes an
+ * accompanying legacy YEAR clear (the typed surface emits DATE + YEAR:[]).
+ * Applying the YEAR:[] entry afterwards would delete the date just written.
  */
 inline void apply_ape_delta(TagLib::APE::Tag* tag,
                             const TagLib::PropertyMap& delta)
@@ -452,8 +465,20 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
         {"RELEASESTATUS", "MUSICBRAINZ_ALBUMSTATUS"},
         {"RELEASETYPE", "MUSICBRAINZ_ALBUMTYPE"},
     };
+    bool dateWritten = false;
+    for (const auto& [rawKey, values] : delta) {
+        if (rawKey.upper() != "DATE") continue;
+        for (const auto& value : values) {
+            if (!value.isEmpty()) {
+                dateWritten = true;
+                break;
+            }
+        }
+        if (dateWritten) break;
+    }
     for (const auto& [rawKey, values] : delta) {
         const String propertyKey = rawKey.upper();
+        if (dateWritten && propertyKey == "YEAR") continue;
         String target = propertyKey;
         bool converted = false;
         for (const auto& [usual, ape] : kConversions) {

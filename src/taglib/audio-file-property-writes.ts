@@ -33,30 +33,8 @@ export function setPropertiesOnHandle(
       translated[wireKey] = emptyTotal ? [] : values;
     }
   }
-  pairTotalsWithExistingNumbers(handle, translated);
   appendMp4AtomNames(translated);
   handle.setProperties(translated);
-}
-
-/**
- * A total-only write pairs with the number the file already has: without the
- * numerator, the int-pair fold would keep the old denominator. A pair in the
- * same map still wins (the w53y read-modify-write rule).
- */
-function pairTotalsWithExistingNumbers(
-  handle: WasmFileHandle,
-  translated: Record<string, string[]>,
-): void {
-  for (const [totalKey, rawKey] of [
-    ["TRACKTOTAL", "TRACKNUMBER"],
-    ["DISCTOTAL", "DISCNUMBER"],
-  ] as const) {
-    const totals = translated[totalKey];
-    if (totals === undefined || totals.every((v) => v === "")) continue;
-    if (translated[rawKey] !== undefined) continue;
-    const numerator = handle.getProperty(rawKey).split("/")[0];
-    if (numerator !== "") translated[rawKey] = [numerator];
-  }
 }
 
 /**
@@ -76,21 +54,10 @@ export function setPropertyOnHandle(
 ): void {
   // Alias wire keys normalize to canonical, matching setProperties (taglib-7ru2).
   const wireKey = toTagLibKey(fromTagLibKey(key));
-  if ((wireKey === "TRACKTOTAL" || wireKey === "DISCTOTAL") && value === "") {
-    clearTotal(handle, wireKey);
-    return;
-  }
-  if (wireKey === "TRACKTOTAL" || wireKey === "DISCTOTAL") {
-    // An explicit total replaces a denominator the pair value already states;
-    // the int-pair fold would otherwise keep the pair's own denominator and
-    // silently ignore the write.
-    const rawKey = wireKey === "TRACKTOTAL" ? "TRACKNUMBER" : "DISCNUMBER";
-    const current = handle.getProperty(rawKey);
-    const slash = current.indexOf("/");
-    if (slash !== -1) {
-      handle.setProperty(rawKey, current.slice(0, slash));
-    }
-  }
+  // The int-pair numerator/denominator fold is the native boundary's job
+  // (format-aware: only MPEG/MP4 store the pair in one field). Synthesizing a
+  // TRACKNUMBER delta here was unconditional and corrupted APEv2 aliases and
+  // ID3v1 comment preservation on total-only writes.
   const nextValue = preserveIntPairTotal(handle, wireKey, value);
   // Same atom-name channel setProperties uses: without it, a property backed
   // by a mixed-case MP4 freeform atom is written under TagLib's upper-cased
@@ -110,15 +77,6 @@ export function setPropertyOnHandle(
     return;
   }
   handle.setProperty(wireKey, nextValue);
-}
-
-/**
- * An empty total is a clear, not an "n/" value. Route it through the map so
- * the int-pair fold never sees a one-element [""] list (Emscripten appended
- * the empty string and produced "3/"; WASI dropped it).
- */
-function clearTotal(handle: WasmFileHandle, wireKey: string): void {
-  handle.setProperties({ [wireKey]: [] });
 }
 
 /**

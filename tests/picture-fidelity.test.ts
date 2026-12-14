@@ -530,14 +530,26 @@ for (const backend of ["wasi", "emscripten"] as const) {
     ).toBe(true);
     const reopened = await taglib.open(saved);
     try {
+      const pictures = reopened.getPictures();
       expect(
-        reopened.getPictures().length,
+        pictures.length,
         `${backend}: raw and typed APIC both readable`,
       ).toStrictEqual(2);
       expect(
         reopened.getId3v2Frames("APIC").length,
         `${backend}: both physical APIC frames survive`,
       ).toStrictEqual(2);
+      const added = pictures.find(
+        (p) => p.description === TEST_PICTURES.frontCover.description,
+      );
+      expect(
+        added?.mimeType,
+        `${backend}: the new APIC carries the added picture MIME`,
+      ).toStrictEqual(TEST_PICTURES.frontCover.mimeType);
+      expect(
+        added?.data,
+        `${backend}: the new APIC carries the added picture bytes`,
+      ).toStrictEqual(TEST_PICTURES.frontCover.data);
     } finally {
       reopened.dispose();
     }

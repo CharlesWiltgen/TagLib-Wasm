@@ -60,21 +60,6 @@ inline std::string freeform_name_upper(const std::string& atom) {
  * `_mp4ItemNames` directive): a new atom's casing cannot be captured from the
  * file.
  */
-/** Carry a total-only write's missing numerator from the file's current pair. */
-inline void carry_written_pair_numbers(TagLib::MP4::Tag* tag,
-                                       TagLib::PropertyMap& props) {
-    const TagLib::PropertyMap current = tag->properties();
-    auto carryPair = [&](const char* numberKey, const char* totalKey) {
-        if (!props.contains(totalKey) || props.contains(numberKey)) return;
-        auto const it = current.find(numberKey);
-        if (it != current.end() && !it->second.isEmpty()) {
-            props[numberKey] = TagLib::StringList(it->second.front());
-        }
-    };
-    carryPair("TRACKNUMBER", "TRACKTOTAL");
-    carryPair("DISCNUMBER", "DISCTOTAL");
-}
-
 /** The written freeform atoms whose mixed-case spelling must be restored. */
 inline std::vector<std::pair<std::string, std::string>>
 collect_written_freeform_renames(TagLib::File* file,
@@ -153,7 +138,7 @@ inline void apply_mp4_written_properties(
     auto* tag = mp4->tag();
     if (props.isEmpty() && extra_names.empty()) return;
 
-    carry_written_pair_numbers(tag, props);
+    carry_written_pair_numbers(tag->properties(), props);
     merge_intpair_properties(props);
 
     const auto renames = collect_written_freeform_renames(file, props);

@@ -208,6 +208,24 @@ function saveArgs(
   ];
 }
 
+/** The boundary's last error message, when one is published. */
+export function lastWasiErrorMessage(wasi: WasiModule): string | undefined {
+  const ptr = wasi.tl_get_last_error();
+  if (ptr === 0) return undefined;
+  return readCString(wasi, ptr);
+}
+
+/** Whether a native save error names a specific refusal (not the generic ones). */
+export function isActionableSaveMessage(
+  message: string | undefined,
+): message is string {
+  return (
+    message !== undefined &&
+    message !== "live save: save failed" &&
+    message !== "live save: threw"
+  );
+}
+
 /** Save the live file in place; `pathMode` decides throw vs false on failure. */
 export function saveLiveFile(
   wasi: WasiModule,
@@ -217,6 +235,11 @@ export function saveLiveFile(
 ): boolean {
   const result = wasi.tl_live_save(handle, ...saveArgs(options));
   if (result === 0) return true;
+  const message = lastWasiErrorMessage(wasi);
+  // A specific refusal (e.g. unrepresentable ASF order) is returned as false
+  // so the handle can publish its message to the caller, on both buffer and
+  // path-backed saves. Generic failures keep the historical contract.
+  if (isActionableSaveMessage(message)) return false;
   if (pathMode) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),

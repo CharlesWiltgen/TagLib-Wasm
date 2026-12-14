@@ -28,11 +28,31 @@
 #include <span>
 #include <string>
 
+#include <apefile.h>
+#include <flacfile.h>
 #include <id3v2tag.h>
+#include <mpcfile.h>
 #include <mpegfile.h>
 #include <tfile.h>
+#include <trueaudiofile.h>
+#include <wavpackfile.h>
 
 namespace taglib_wasm {
+
+/**
+ * Whether \a file is one of the containers that owns and re-renders an ID3v1
+ * tag. MPEG is the historical case; APEv2/MPC/WavPack (and FLAC/TTA) re-render
+ * an existing trailing TAG block through the same 28-byte v1.1 layout, so an
+ * untouched v1.0 comment would be truncated on any save without the guard.
+ */
+inline bool owns_id3v1(TagLib::File* file) {
+    return dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::APE::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::MPC::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::WavPack::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::FLAC::File*>(file) != nullptr;
+}
 
 /** ID3v1's 30-byte v1.0 comment occupies offsets 97..126 of the TAG block. */
 inline constexpr size_t kId3v1CommentOffset = 97;

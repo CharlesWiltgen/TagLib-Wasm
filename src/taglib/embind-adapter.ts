@@ -112,6 +112,7 @@ export interface EmbindFileHandle {
   loadPartial(buffer: Uint8Array): boolean;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
+  lastSaveError?(): string;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4Item(key: string): string;
@@ -141,12 +142,6 @@ type RawPropertyMapHandle = {
 
 /** The field a property key names, whatever its spelling (ALBUM ARTIST -> ALBUMARTIST). */
 const fieldOf = (key: string): string => toTagLibKey(fromTagLibKey(key));
-
-/** The raw numerator each total field pairs with in the int-pair fold. */
-const PAIR_RAW_KEY: Readonly<Record<string, string>> = {
-  TRACKTOTAL: "TRACKNUMBER",
-  DISCTOTAL: "DISCNUMBER",
-};
 
 /**
  * Send one non-MP4 property write as a DELTA: the named keys change, every
@@ -296,14 +291,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     const update: Record<string, string[]> = {
       [wireKey]: value === "" ? [] : [value],
     };
-    // A total-only write must carry the numerator it pairs with: without it
-    // the int-pair fold has nothing to keep and writes "0/total".
-    const rawKey = PAIR_RAW_KEY[wireKey];
-    if (rawKey !== undefined && value !== "") {
-      const current = (raw as unknown as RawPropertyMapHandle).getProperties();
-      const numerator = (current[rawKey]?.[0] ?? "").split("/")[0];
-      if (numerator !== "") update[rawKey] = [numerator];
-    }
     if (raw.isMP4()) {
       applyMp4Write(update, "propertyMap");
       return;
@@ -436,6 +423,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       // it so a retry can replay the same edits.
       if (ok) atomEdits = new Map();
       return ok;
+    },
+    lastSaveError(): string | undefined {
+      const message = raw.lastSaveError?.();
+      return typeof message === "string" && message.length > 0
+        ? message
+        : undefined;
     },
     getTagData(): BasicTagData {
       const tw = raw.getTag();

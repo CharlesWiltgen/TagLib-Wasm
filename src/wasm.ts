@@ -131,6 +131,8 @@ export interface FileHandle {
   loadPartial?(image: Uint8Array): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
+  /** A pre-write refusal recorded by the last failed save, if any. */
+  lastSaveError?(): string | undefined;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: Record<string, string[]>): void;

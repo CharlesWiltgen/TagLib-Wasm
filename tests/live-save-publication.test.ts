@@ -1099,6 +1099,7 @@ type PatchableNodeFs = {
   fsyncSync: (fd: number) => void;
   openSync: (path: string, flags: string, mode?: number) => number;
   renameSync: (from: string, to: string) => void;
+  linkSync: (from: string, to: string) => void;
   statSync: (path: string) => unknown;
   realpathSync: ((path: string) => string) & {
     native?: (path: string) => string;
@@ -1156,67 +1157,111 @@ describe("synchronous publication commit", () => {
       }
     });
 
-    it(`[${backend}] adopts a mode restriction applied during synchronous publication`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const dir = await mkdtemp(join(tmpdir(), "taglib-mode-race-sync-"));
-      const src = join(dir, "src.mp3");
-      await writeFile(src, await bytesAt(MP3));
-      const file = await tl.open(src, { partial: false });
-      const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-      const originalFsync = fs.fsyncSync;
-      let changed = false;
-      fs.fsyncSync = (fd: number) => {
-        originalFsync(fd);
-        if (!changed) {
-          changed = true;
-          chmodSync(src, 0o600);
+    it.skipIf(process.platform === "win32")(
+      `[${backend}] adopts a mode restriction applied during synchronous publication`,
+      async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-mode-race-sync-"));
+        const src = join(dir, "src.mp3");
+        await writeFile(src, await bytesAt(MP3));
+        const file = await tl.open(src, { partial: false });
+        const fs = getNodeFsSync() as unknown as PatchableNodeFs;
+        const originalFsync = fs.fsyncSync;
+        let changed = false;
+        fs.fsyncSync = (fd: number) => {
+          originalFsync(fd);
+          if (!changed) {
+            changed = true;
+            chmodSync(src, 0o600);
+          }
+        };
+        try {
+          file.tag().setTitle("Mode Race Sync");
+          expect(file.save()).toStrictEqual(true);
+          expect(changed).toStrictEqual(true);
+        } finally {
+          fs.fsyncSync = originalFsync;
+          file.dispose();
         }
-      };
-      try {
-        file.tag().setTitle("Mode Race Sync");
-        expect(file.save()).toStrictEqual(true);
-        expect(changed).toStrictEqual(true);
-      } finally {
-        fs.fsyncSync = originalFsync;
-        file.dispose();
-      }
-      try {
-        expect((await stat(src)).mode & 0o777).toStrictEqual(0o600);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
+        try {
+          expect((await stat(src)).mode & 0o777).toStrictEqual(0o600);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      },
+    );
 
-    it(`[${backend}] adopts a mode restriction applied during async saveToFile`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const dir = await mkdtemp(join(tmpdir(), "taglib-mode-race-async-"));
-      const src = join(dir, "src.mp3");
-      await writeFile(src, await bytesAt(MP3));
-      const file = await tl.open(src, { partial: false });
-      const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-      const originalFsync = fs.fsyncSync;
-      let changed = false;
-      fs.fsyncSync = (fd: number) => {
-        originalFsync(fd);
-        if (!changed) {
-          changed = true;
-          chmodSync(src, 0o600);
+    it.skipIf(process.platform === "win32")(
+      `[${backend}] adopts a mode restriction applied during async saveToFile`,
+      async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-mode-race-async-"));
+        const src = join(dir, "src.mp3");
+        await writeFile(src, await bytesAt(MP3));
+        const file = await tl.open(src, { partial: false });
+        const fs = getNodeFsSync() as unknown as PatchableNodeFs;
+        const originalFsync = fs.fsyncSync;
+        let changed = false;
+        fs.fsyncSync = (fd: number) => {
+          originalFsync(fd);
+          if (!changed) {
+            changed = true;
+            chmodSync(src, 0o600);
+          }
+        };
+        try {
+          file.tag().setTitle("Mode Race Async");
+          await file.saveToFile();
+          expect(changed).toStrictEqual(true);
+        } finally {
+          fs.fsyncSync = originalFsync;
+          file.dispose();
         }
-      };
-      try {
-        file.tag().setTitle("Mode Race Async");
-        await file.saveToFile();
-        expect(changed).toStrictEqual(true);
-      } finally {
-        fs.fsyncSync = originalFsync;
-        file.dispose();
-      }
-      try {
-        expect((await stat(src)).mode & 0o777).toStrictEqual(0o600);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
+        try {
+          expect((await stat(src)).mode & 0o777).toStrictEqual(0o600);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      `[${backend}] refuses an absent destination that appears at the no-replace publish link`,
+      async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-absent-link-race-"));
+        const target = join(dir, "out.mp3");
+        const appeared = await bytesAt(MP3);
+        const file = await tl.open(await bytesAt(MP3), { partial: false });
+        const fs = getNodeFsSync() as unknown as PatchableNodeFs;
+        const originalLink = fs.linkSync;
+        let injected = false;
+        fs.linkSync = (from: string, to: string) => {
+          if (!injected) {
+            injected = true;
+            writeFileSync(target, appeared);
+          }
+          originalLink(from, to);
+        };
+        try {
+          file.tag().setTitle("Must Not Overwrite");
+          await expectRejects(
+            () => file.saveToFile(target),
+            FileOperationError,
+            "changed before the save could be committed",
+          );
+          expect(injected).toStrictEqual(true);
+        } finally {
+          fs.linkSync = originalLink;
+          file.dispose();
+        }
+        try {
+          expect(await bytesAt(target)).toStrictEqual(appeared);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      },
+    );
 
     it(`[${backend}] rejects an absent destination that appears during async saveToFile`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });

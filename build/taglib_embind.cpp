@@ -684,6 +684,9 @@ private:
     // leave ID3v2's value unchanged (it was already empty), so comparing the
     // pair alone cannot see it and the old footer would come back.
     bool id3v1CommentEditable_ = true;
+    // A pre-write refusal (e.g. unrepresentable ASF order), read after a failed
+    // save so the JS layer can surface a clear error instead of a silent reorder.
+    std::string lastSaveError_;
 
     friend class TagWrapper;
 
@@ -887,10 +890,13 @@ public:
         return save_with_id3_options(version, id3v1Mode, true);
     }
 
+    std::string lastSaveError() const { return lastSaveError_; }
+
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
         // A partial handle holds the sparse head+tail image, not the file.
         // Its save path re-reads the source and applies a diff instead.
         if (!fileRef || partial || !stream) return false;
+        lastSaveError_.clear();
         // ID3v1's 30-byte v1.0 comment is re-rendered as v1.1 by any save that
         // touches the tag, so capture it first and patch it back afterwards.
         // Only when the comment and track are unchanged since the last save:
@@ -901,7 +907,7 @@ public:
         std::optional<std::array<char, taglib_wasm::kId3v1CommentSize>> comment30;
         if (stream != nullptr && !removingId3v1 &&
             id3v1CommentEditable_ &&
-            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) != nullptr) {
+            taglib_wasm::owns_id3v1(fileRef->file())) {
             const taglib_wasm::Id3CommentTrack pair =
                 taglib_wasm::read_id3v2_comment_track(fileRef->file());
             if (pair.comment == id3v2Comment_ && pair.track == id3v2Track_) {
@@ -918,6 +924,10 @@ public:
             // Scoped so the guard destructs BEFORE reloadAfterSave() frees the
             // file it holds (taglib-acyi).
             taglib_wasm::ASFMultiValueRotationGuard asfGuard(fileRef->file());
+            if (asfGuard.failed()) {
+                lastSaveError_ = asfGuard.error();
+                return false;
+            }
             auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
             if (!mpegFile) {
                 // Save options are MP3-only; every other format keeps its path.
@@ -1150,6 +1160,9 @@ public:
         // Without it TagLib stores the total in a non-standard TXXX frame that
         // ordinary players do not read.
         if (taglib_wasm::uses_intpair_format(fileRef->file())) {
+            TagLib::PropertyMap current = fileRef->file()->properties();
+            taglib_wasm::merge_id3v1_only_properties(fileRef->file(), current);
+            taglib_wasm::carry_written_pair_numbers(current, propMap);
             taglib_wasm::merge_intpair_properties(propMap);
         }
 
@@ -1241,16 +1254,12 @@ public:
 
         // Same fold as setProperties: a single TRACKTOTAL/DISCTOTAL write must
         // land inside trkn/disk (or TRCK/TPOS), not in a separate freeform
-        // atom/frame. A total-only write needs the numerator it pairs with.
+        // atom/frame. A total-only write pairs with the numerator the file
+        // already has; the native boundary owns that synthesis.
         if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            const TagLib::String name(key, TagLib::String::UTF8);
-            if (name == "TRACKTOTAL" || name == "DISCTOTAL") {
-                const char* rawKey =
-                    name == "TRACKTOTAL" ? "TRACKNUMBER" : "DISCNUMBER";
-                const TagLib::PropertyMap live = fileRef->file()->properties();
-                auto numerator = live.find(rawKey);
-                if (numerator != live.end()) delta[rawKey] = numerator->second;
-            }
+            TagLib::PropertyMap current = fileRef->file()->properties();
+            taglib_wasm::merge_id3v1_only_properties(fileRef->file(), current);
+            taglib_wasm::carry_written_pair_numbers(current, delta);
             taglib_wasm::merge_intpair_properties(delta);
         }
         if (dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr) {
@@ -2327,6 +2336,16 @@ std::string TagWrapper::genre() const {
 unsigned int TagWrapper::year() const {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return 0;
+    // APEv2's numeric year is owned by the property projection (physical YEAR
+    // maps to DATE and a physical DATE alias reads too), matching WASI's
+    // numeric-mirror read of the same PropertyMap.
+    if (file != nullptr && taglib_wasm::is_ape_family(file)) {
+        const TagLib::PropertyMap props = file->properties();
+        auto it = props.find("DATE");
+        return it != props.end() && !it->second.isEmpty()
+                   ? static_cast<unsigned int>(it->second.front().toInt())
+                   : 0;
+    }
     unsigned int y = tag->year();
     if (y != 0) return y;
     TagLib::PropertyMap props = tag->properties();
@@ -2345,6 +2364,15 @@ unsigned int TagWrapper::year() const {
 unsigned int TagWrapper::track() const {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return 0;
+    // Share APEv2 numeric ownership with the property projection: a physical
+    // TRACKNUMBER alias (no TRACK) still reads its number on both backends.
+    if (file != nullptr && taglib_wasm::is_ape_family(file)) {
+        const TagLib::PropertyMap props = file->properties();
+        auto it = props.find("TRACKNUMBER");
+        return it != props.end() && !it->second.isEmpty()
+                   ? static_cast<unsigned int>(it->second.front().toInt())
+                   : 0;
+    }
     if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
         // Read from the same property projection WASI uses, so legacy
         // WM/Track ownership (taglib_asf_properties.h) and the numeric mirror
@@ -2465,6 +2493,17 @@ void TagWrapper::setYear(unsigned int value) {
     if (!tag) return;
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
+    if (file != nullptr && taglib_wasm::is_ape_family(file)) {
+        // Same property delta as a DATE write: owns physical YEAR + DATE alias
+        // (zero clears both) so the scalar and property surfaces cannot drift.
+        TagLib::PropertyMap delta;
+        TagLib::StringList values;
+        if (!text.isEmpty()) values.append(text);
+        delta["DATE"] = values;
+        taglib_wasm::apply_live_property_delta(file, delta);
+        if (owner != nullptr) owner->noteTagMutation();
+        return;
+    }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "DATE", text);
         if (owner != nullptr) owner->noteTagMutation();
@@ -2485,6 +2524,20 @@ void TagWrapper::setTrack(unsigned int value) {
     if (!tag) return;
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
+    if (file != nullptr && taglib_wasm::is_ape_family(file)) {
+        // APEv2 numeric ownership: remove both TRACK and TRACKNUMBER, write
+        // the canonical TRACK (or clear both for zero).
+        TagLib::PropertyMap delta;
+        TagLib::StringList values;
+        if (!text.isEmpty()) values.append(text);
+        delta["TRACKNUMBER"] = values;
+        taglib_wasm::apply_live_property_delta(file, delta);
+        if (owner != nullptr) {
+            owner->noteFieldWritten("TRACKNUMBER");
+            owner->noteTagMutation();
+        }
+        return;
+    }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "TRACKNUMBER", text);
         if (owner != nullptr) {
@@ -2520,6 +2573,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
+        .function("lastSaveError", &FileHandle::lastSaveError)
         .function("invalidate", &FileHandle::invalidate)
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)

@@ -9,6 +9,7 @@ import type {
 import { FileOperationError, MetadataError } from "../errors.ts";
 
 import { mergeTagUpdates, readExtendedTag } from "../utils/tag-mapping.ts";
+import { bindPath, resolveAbsolutePath } from "../utils/file.ts";
 import { getTagLib } from "./config.ts";
 import {
   withAudioFile,
@@ -30,7 +31,7 @@ export async function readTags(
   file: AudioFileInput,
   options: { includeProperties?: string[] } = {},
 ): Promise<ExtendedTag> {
-  return withAudioFile(file, (audioFile) =>
+  return withAudioFile(bindPath(file), (audioFile) =>
     readExtendedTag(audioFile, options.includeProperties),
   );
 }
@@ -53,7 +54,7 @@ export async function applyTags(
   file: AudioFileInput,
   tags: Partial<TagInput>,
 ): Promise<Uint8Array> {
-  return withAudioFileSave(file, (audioFile) => {
+  return withAudioFileSave(bindPath(file), (audioFile) => {
     mergeTagUpdates(audioFile, tags);
   });
 }
@@ -80,7 +81,7 @@ export async function applyTagsToFile(
     );
   }
 
-  await withAudioFileSaveToFile(file, (audioFile) => {
+  await withAudioFileSaveToFile(resolveAbsolutePath(file), (audioFile) => {
     mergeTagUpdates(audioFile, tags);
   });
 }
@@ -97,7 +98,7 @@ export async function applyTagsToFile(
 export async function readProperties(
   file: AudioFileInput,
 ): Promise<AudioProperties> {
-  return withAudioFile(file, (audioFile) => {
+  return withAudioFile(bindPath(file), (audioFile) => {
     const props = audioFile.audioProperties();
     if (!props) {
       throw new MetadataError(
@@ -118,8 +119,9 @@ export async function readProperties(
  */
 export async function isValidAudioFile(file: AudioFileInput): Promise<boolean> {
   try {
+    const bound = bindPath(file);
     const taglib = await getTagLib();
-    const audioFile = await taglib.open(file);
+    const audioFile = await taglib.open(bound);
     try {
       return audioFile.isValid();
     } finally {
@@ -140,8 +142,9 @@ export async function isValidAudioFile(file: AudioFileInput): Promise<boolean> {
 export async function readFormat(
   file: AudioFileInput,
 ): Promise<FileType | undefined> {
+  const bound = bindPath(file);
   const taglib = await getTagLib();
-  const audioFile = await taglib.open(file);
+  const audioFile = await taglib.open(bound);
   try {
     if (!audioFile.isValid()) {
       return undefined;
@@ -165,7 +168,7 @@ export async function readFormat(
  * @throws {FileOperationError} If saving the modified metadata fails
  */
 export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
-  return withAudioFileSave(file, (audioFile) => {
+  return withAudioFileSave(bindPath(file), (audioFile) => {
     // Clear every writable text property. An empty value list removes the key on
     // both backends, whose setProperties merges (taglib-nc5). properties()
     // already excludes audio/derived props, structured fields, and lyrics, so

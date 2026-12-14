@@ -328,6 +328,19 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
         if (std::strcmp(field, entry.name) != 0) continue;
         if (entry.kind == ScalarKind::Comment)
             return setProperty("COMMENT", text);
+        // APEv2's scalar track/year share the property ownership: the property
+        // delta removes BOTH the canonical item (TRACK/YEAR) and its alias
+        // (TRACKNUMBER/DATE) and writes the canonical one. Using the typed
+        // Tag::setTrack/setYear here left an alias-only track behind (getter 0,
+        // clear leaving TRACKNUMBER). Route through that one authority.
+        if (taglib_wasm::is_ape_family(ref_->file()) &&
+            (entry.kind == ScalarKind::Track || entry.kind == ScalarKind::Year)) {
+            const char* key =
+                entry.kind == ScalarKind::Track ? "TRACKNUMBER" : "DATE";
+            const std::string next =
+                number != 0 ? std::to_string(number) : std::string();
+            return setProperty(key, next);
+        }
         if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
             const char* key = nullptr;
             TagLib::String scalarValue;
@@ -402,16 +415,12 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
     TagLib::PropertyMap map;
     map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
     if (taglib_wasm::uses_intpair_format(file)) {
-        // A total-only write needs the numerator it pairs with, exactly as
-        // the adapter's engine supplies it; without one the fold writes
-        // "0/total".
-        if (name == "TRACKTOTAL" || name == "DISCTOTAL") {
-            const char* rawKey =
-                name == "TRACKTOTAL" ? "TRACKNUMBER" : "DISCNUMBER";
-            const TagLib::PropertyMap live = file->properties();
-            auto numerator = live.find(rawKey);
-            if (numerator != live.end()) map[rawKey] = numerator->second;
-        }
+        // A total-only write pairs with the numerator the file already has;
+        // the native boundary owns that synthesis (format-aware: only MPEG /
+        // MP4 share one field). The caller's key alone is notified below.
+        TagLib::PropertyMap live = file->properties();
+        taglib_wasm::merge_id3v1_only_properties(file, live);
+        taglib_wasm::carry_written_pair_numbers(live, map);
         taglib_wasm::merge_intpair_properties(map);
     }
     taglib_wasm::apply_live_property_delta(file, map);
@@ -467,6 +476,7 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
 
 bool LiveFile::save(const SaveOptions& options) {
     if (!isValid()) return false;
+    lastSaveError_.clear();
 
     // Save-preservation policy. Both rules exist because TagLib's save is not
     // byte-preserving on its own; they are the same rules the snapshot model
@@ -476,7 +486,8 @@ bool LiveFile::save(const SaveOptions& options) {
     // restore into, and writing the captured bytes would land in audio.
     const bool removingId3v1 = options.explicitAny() && options.id3v1Mode == 2;
     std::optional<std::array<char, kId3v1CommentSize>> comment30;
-    if (mpeg != nullptr && id3v1CommentEditable_ && !removingId3v1) {
+    if (taglib_wasm::owns_id3v1(ref_->file()) && id3v1CommentEditable_ &&
+        !removingId3v1) {
         bool captured = true;
         const std::span<const char> resident = residentBytes();
         if (!resident.empty()) {
@@ -500,6 +511,12 @@ bool LiveFile::save(const SaveOptions& options) {
     // must destruct before the reparse frees the file it references.
     std::optional<taglib_wasm::ASFMultiValueRotationGuard> asfGuard;
     asfGuard.emplace(ref_->file());
+    if (asfGuard->failed()) {
+        // No bytes were written: refuse rather than silently reorder.
+        lastSaveError_ = asfGuard->error();
+        asfGuard.reset();
+        return false;
+    }
     bool saved = false;
     if (mpeg == nullptr) {
         saved = ref_->save();

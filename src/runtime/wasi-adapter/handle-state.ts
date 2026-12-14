@@ -22,6 +22,8 @@ import {
 } from "./tag-keys.ts";
 import {
   detachLiveBacking,
+  isActionableSaveMessage,
+  lastWasiErrorMessage,
   openLiveBuffer,
   openLivePath,
   readLiveBuffer,
@@ -55,11 +57,12 @@ export interface HandleState {
   atomEdits: AtomEditLog;
   /** A partial handle holds only the concatenated head+tail image. */
   partial: boolean;
-  /**
-   * The path backing was copied into private memory (save flow); once adopted
+  /** The path backing was copied into private memory (save flow); once adopted
    * after a save, `filePath` is cleared and the handle is buffer-backed.
    */
   detached: boolean;
+  /** A pre-write refusal recorded by the last failed save, if any. */
+  lastSaveError: string | undefined;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -74,6 +77,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
     atomEdits: new Map(),
     partial: false,
     detached: false,
+    lastSaveError: undefined,
   };
 }
 
@@ -235,6 +239,7 @@ export function invalidateHandle(state: HandleState): void {
 export function save(state: HandleState, options?: SaveOptions): boolean {
   // A partial handle holds the sparse head+tail image, not the file.
   if (state.live === 0 || state.partial) return false;
+  state.lastSaveError = undefined;
   let saved: boolean;
   try {
     saved = saveLiveFile(
@@ -252,6 +257,8 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
     refresh(state);
     return true;
   }
+  const message = lastWasiErrorMessage(state.wasi);
+  state.lastSaveError = isActionableSaveMessage(message) ? message : undefined;
   settleFailedSave(state);
   return false;
 }

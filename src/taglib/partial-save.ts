@@ -144,7 +144,11 @@ function renderReplay(
     }
     try {
       if (!fresh.save(options)) {
-        throw new FileOperationError("save", "Failed to save changes", target);
+        throw new FileOperationError(
+          "save",
+          fresh.lastSaveError?.() ?? "Failed to save changes",
+          target,
+        );
       }
       const rendered = fresh.getBuffer();
       if (rendered.length === 0) {

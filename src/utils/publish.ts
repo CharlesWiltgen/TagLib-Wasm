@@ -52,6 +52,7 @@ type SyncFs = {
   close(fd: number): void;
   chmod(path: string, mode: number): void;
   rename(from: string, to: string): void;
+  link(from: string, to: string): void;
   unlink(path: string): void;
 };
 
@@ -68,6 +69,7 @@ type NodeFs = NodeFsLike & {
   closeSync: (fd: number) => void;
   chmodSync: (path: string, mode: number) => void;
   renameSync: (oldPath: string, newPath: string) => void;
+  linkSync: (existingPath: string, newPath: string) => void;
   unlinkSync: (path: string) => void;
 };
 
@@ -88,6 +90,7 @@ type DenoSync = {
   chmodSync?: (path: string, mode: number) => void;
   renameSync(from: string, to: string): void;
   removeSync(path: string): void;
+  linkSync?: (existingPath: string, newPath: string) => void;
 };
 
 function isNotFound(error: unknown): boolean {
@@ -96,6 +99,15 @@ function isNotFound(error: unknown): boolean {
     code === "ENOENT" ||
     (error instanceof Error &&
       (error.name === "NotFound" || error.name === "NotFoundError"))
+  );
+}
+
+function isAlreadyExists(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return (
+    code === "EEXIST" ||
+    (error instanceof Error &&
+      (error.name === "AlreadyExists" || error.name === "Exists"))
   );
 }
 
@@ -137,6 +149,7 @@ function hasNodeSyncFs(fs: NodeFsLike | null): fs is NodeFs {
     "closeSync",
     "chmodSync",
     "renameSync",
+    "linkSync",
     "unlinkSync",
   ].every((name) => typeof methods[name] === "function");
 }
@@ -185,6 +198,7 @@ function nodeSyncFs(): SyncFs | undefined {
     close: (fd) => fs.closeSync(fd),
     chmod: (p, mode) => fs.chmodSync(p, mode),
     rename: (a, b) => fs.renameSync(a, b),
+    link: (a, b) => fs.linkSync(a, b),
     unlink: (p) => fs.unlinkSync(p),
   };
 }
@@ -283,6 +297,12 @@ function denoSyncFs(): SyncFs | undefined {
     },
     chmod: (p, mode) => deno.chmodSync?.(p, mode),
     rename: (a, b) => deno.renameSync(a, b),
+    link: (a, b) => {
+      if (typeof deno.linkSync !== "function") {
+        throw new Error("The runtime cannot link files synchronously");
+      }
+      deno.linkSync(a, b);
+    },
     unlink: (p) => deno.removeSync(p),
   };
 }
@@ -294,7 +314,12 @@ function syncFs(): SyncFs | undefined {
 /** Publication must know what it is replacing: an existing identity or absence. */
 export type PublishExpectation =
   | { readonly kind: "absent" }
-  | { readonly kind: "existing"; readonly identity?: FileIdentity };
+  | {
+      readonly kind: "existing";
+      readonly identity?: FileIdentity;
+      /** Expected hard-link strategy captured at validation. */
+      readonly linked?: boolean;
+    };
 
 export function publicationExpectation(
   relation: TargetRelation,
@@ -302,17 +327,23 @@ export function publicationExpectation(
 ): PublishExpectation {
   if (relation.relation === "same") {
     const identity = sourceIdentity ?? relation.identity;
-    return identity === undefined
-      ? { kind: "existing" }
-      : { kind: "existing", identity };
+    const observed = relation.identity ?? sourceIdentity;
+    return {
+      kind: "existing",
+      linked: observed === undefined ? false : observed.nlink > 1,
+      ...(identity !== undefined ? { identity } : {}),
+    };
   }
   if (
     (relation.relation === "different" || relation.relation === "changed") &&
     relation.exists
   ) {
-    return relation.identity === undefined
-      ? { kind: "existing" }
-      : { kind: "existing", identity: relation.identity };
+    const identity = relation.identity;
+    return {
+      kind: "existing",
+      linked: identity === undefined ? false : identity.nlink > 1,
+      ...(identity !== undefined ? { identity } : {}),
+    };
   }
   return { kind: "absent" };
 }
@@ -358,6 +389,21 @@ function committedIdentityError(target: string): FileOperationError {
   );
 }
 
+function checkLinkedStrategy(
+  expectation: PublishExpectation,
+  linked: boolean,
+  target: string,
+): void {
+  if (expectation.kind !== "existing") return;
+  if (expectation.linked === undefined || expectation.linked === linked) return;
+  if (linked) throw hardLinkRaceError(target);
+  throw new FileOperationError(
+    "write",
+    `${target} changed before the save could be committed: it no longer has hard links. Nothing was written`,
+    target,
+  );
+}
+
 function checkExpectation(
   expectation: PublishExpectation,
   info: StatLike | undefined,
@@ -368,6 +414,7 @@ function checkExpectation(
     return;
   }
   if (info === undefined) throw destinationChanged(target);
+  checkLinkedStrategy(expectation, nlinkOf(info) > 1, target);
   if (expectation.identity === undefined) return;
   const current = identityFromStat(info);
   if (
@@ -387,6 +434,36 @@ function statExistingSync(fs: SyncFs, resolved: string): StatLike | undefined {
   }
 }
 
+/** Canonicalize a missing leaf through its parent directory. */
+function resolvedMissingTargetSync(fs: SyncFs, target: string): string {
+  const slash = Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\"));
+  let parent: string;
+  let leaf: string;
+  if (slash < 0) {
+    parent = ".";
+    leaf = target;
+  } else if (slash === 0) {
+    parent = target.slice(0, 1);
+    leaf = target.slice(1);
+  } else {
+    parent = target.slice(0, slash);
+    if (/^[A-Za-z]:$/.test(parent)) parent = target.slice(0, slash + 1);
+    leaf = target.slice(slash + 1);
+  }
+  if (leaf === "") return target;
+  let realParent: string;
+  try {
+    realParent = fs.realpath(parent);
+  } catch {
+    return target;
+  }
+  const separator = target.includes("\\") && !target.includes("/") ? "\\" : "/";
+  if (realParent.endsWith("/") || realParent.endsWith("\\")) {
+    return `${realParent}${leaf}`;
+  }
+  return `${realParent}${separator}${leaf}`;
+}
+
 function resolvedTargetSync(fs: SyncFs, target: string): string {
   try {
     return fs.realpath(target);
@@ -395,7 +472,9 @@ function resolvedTargetSync(fs: SyncFs, target: string): string {
     try {
       link = fs.lstat(target);
     } catch (statError) {
-      if (isNotFound(statError) && isNotFound(error)) return target;
+      if (isNotFound(statError) && isNotFound(error)) {
+        return resolvedMissingTargetSync(fs, target);
+      }
       throw error;
     }
     if (link.isSymbolicLink === true) {
@@ -447,7 +526,23 @@ function writeAtomicSync(
     }
     const finalMode = current !== undefined ? modeOf(current) : mode;
     fs.chmod(temp, finalMode);
-    fs.rename(temp, resolved);
+    if (expectation.kind === "absent") {
+      // No-replace publication: link() fails EEXIST if the destination
+      // appeared after the check, unlike rename() which would overwrite it.
+      try {
+        fs.link(temp, resolved);
+      } catch (linkError) {
+        if (isAlreadyExists(linkError)) throw destinationChanged(target);
+        throw linkError;
+      }
+      try {
+        fs.unlink(temp);
+      } catch {
+        // The committed destination already owns the inode.
+      }
+    } else {
+      fs.rename(temp, resolved);
+    }
     // The temp inode becomes the destination inode; never re-stat the path.
     return tempIdentity;
   } catch (error) {
@@ -486,6 +581,7 @@ function writeThroughSync(
     if (opened === undefined || !sameFileVersion(expected, opened)) {
       throw destinationChanged(target);
     }
+    checkLinkedStrategy(expectation, opened.nlink > 1, target);
     // The descriptor must still be the destination the requested path names:
     // comparing only the resolved pathname misses a same-path replacement.
     ensureResolvedTargetSync(fs, target, resolved);
@@ -553,6 +649,6 @@ export async function publishExistingFile(
     bytes,
     identity === undefined
       ? { kind: "existing" }
-      : { kind: "existing", identity },
+      : { kind: "existing", identity, linked: identity.nlink > 1 },
   );
 }

@@ -16,21 +16,17 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { type FileIdentity, resolveAbsolutePath } from "../utils/file.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
 import {
   assertSavableHandle,
   type Backing,
+  commitFullSave,
   createFullBacking,
   createPersistence,
-  createSettledFullBacking,
-  detachPathBackedSource,
   type Persistence,
-  renderLiveSave,
-  validateFullSaveTarget,
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
 import { unwrapRecordedHandle } from "./partial-edits.ts";
-import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -105,20 +101,33 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     handle: WasmFileHandle,
     options: SaveOptions | undefined,
   ): boolean {
+    let saved = false;
     try {
-      if (!handle.save(options)) {
-        handle.invalidate?.();
-        return false;
+      saved = handle.save(options);
+    } catch (error) {
+      handle.invalidate?.();
+      if (error instanceof FileOperationError) throw error;
+      return false;
+    }
+    if (!saved) {
+      const refusal = handle.lastSaveError?.();
+      if (refusal !== undefined) {
+        if (!handle.isValid()) handle.invalidate?.();
+        throw new FileOperationError("save", refusal, this.sourcePath);
       }
+      handle.invalidate?.();
+      return false;
+    }
+    try {
       if (handle.getBuffer().length === 0) {
         handle.invalidate?.();
         return false;
       }
-      return true;
     } catch {
       handle.invalidate?.();
       return false;
     }
+    return true;
   }
 
   save(options?: SaveOptions): boolean {
@@ -142,11 +151,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     this.clearCaches();
     const backing = this.backing;
     const origin = backing.originPath;
-    const relation = validateFullSaveTarget(
-      backing,
-      origin ?? "(in-memory buffer)",
-    );
-    const expectation = publicationExpectation(relation, backing.identity);
     const handle = this.handle;
 
     if (origin === undefined) {
@@ -156,28 +160,14 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
           "The path-backed handle has no source path",
         );
       }
+      // An in-memory save has no filesystem destination: never stat or
+      // validate a bogus "(in-memory buffer)" path.
       if (!this.saveBufferInMemory(handle, options)) return false;
       this.clearCaches();
       return true;
     }
 
-    if (backing.pathBacked) detachPathBackedSource(backing, handle, origin);
-    const rendered = renderLiveSave(handle, options, origin);
-    let committed: FileIdentity;
-    try {
-      committed = commitBytesSync(origin, rendered, expectation);
-      if (backing.pathBacked && handle.adoptDetachedBacking?.() !== true) {
-        throw new FileOperationError(
-          "save",
-          "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
-          origin,
-        );
-      }
-    } catch (error) {
-      handle.invalidate?.();
-      throw error;
-    }
-    this.backing = createSettledFullBacking(origin, committed);
+    this.backing = commitFullSave(handle, backing, origin, options);
     this.clearCaches();
     return true;
   }

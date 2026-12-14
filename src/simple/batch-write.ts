@@ -6,6 +6,7 @@
 import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
 import { mergeTagUpdatesInto } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
@@ -47,10 +48,28 @@ function entryPath(entry: WriteEntry): string {
  * results. Saves write in place: a file that fails during its save may be left
  * partially written.
  */
+type BoundWriteEntry = {
+  readonly displayPath: string;
+  readonly boundPath: string;
+  readonly entry: WriteEntry;
+};
+
+/** Bind every entry's path at the public entry, before the first await. */
+function bindWriteEntries(entries: WriteEntry[]): BoundWriteEntry[] {
+  return entries.map((entry) => {
+    const displayPath = entryPath(entry);
+    return {
+      displayPath,
+      boundPath: resolveAbsolutePath(displayPath),
+      entry,
+    };
+  });
+}
+
 async function executeWriteBatch(
-  entries: WriteEntry[],
+  entries: BoundWriteEntry[],
   options: BatchOptions,
-  writer: (path: string) => Promise<void>,
+  writer: (entry: BoundWriteEntry) => Promise<void>,
 ): Promise<BatchResult<void>> {
   if (entries.length === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
@@ -73,9 +92,9 @@ async function executeWriteBatch(
     const chunk = entries.slice(i, i + concurrency);
     const chunkPromises = chunk.map(async (entry, idx) => {
       const index = i + idx;
-      const path = entryPath(entry);
+      const path = entry.displayPath;
       try {
-        await writer(path);
+        await writer(entry);
         items[index] = { status: "ok", path, data: undefined };
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
@@ -112,10 +131,11 @@ export async function writeTagsBatch(
   updates: WriteTagUpdate[],
   options: BatchOptions = {},
 ): Promise<BatchResult<void>> {
+  const bound = bindWriteEntries(updates);
   const byPath = new Map(updates.map((u) => [u.path, u]));
-  return executeWriteBatch(updates, options, (path) =>
-    withAudioFileSaveToFile(path, (audioFile) => {
-      const update = byPath.get(path)!;
+  return executeWriteBatch(bound, options, ({ boundPath, displayPath }) =>
+    withAudioFileSaveToFile(boundPath, (audioFile) => {
+      const update = byPath.get(displayPath)!;
       const merged =
         update.tags !== undefined
           ? mergeTagUpdatesInto(audioFile.properties(), update.tags)
@@ -157,7 +177,14 @@ export async function editTagsBatch(
   mutator: (audioFile: AudioFile, path: string) => void,
   options: BatchOptions = {},
 ): Promise<BatchResult<void>> {
-  return executeWriteBatch(files, options, (path) =>
-    withAudioFileSaveToFile(path, (audioFile) => mutator(audioFile, path)),
+  const bound = files.map((path) => ({
+    displayPath: path,
+    boundPath: resolveAbsolutePath(path),
+    entry: path,
+  }));
+  return executeWriteBatch(bound, options, ({ boundPath, displayPath }) =>
+    withAudioFileSaveToFile(boundPath, (audioFile) =>
+      mutator(audioFile, displayPath),
+    ),
   );
 }

@@ -168,6 +168,11 @@ export class WasiFileHandle implements FileHandle {
     return save(this.state, options);
   }
 
+  lastSaveError(): string | undefined {
+    this.checkNotDestroyed();
+    return this.state.lastSaveError;
+  }
+
   getBuffer(): Uint8Array {
     this.checkNotDestroyed();
     return getBuffer(this.state);

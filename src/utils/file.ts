@@ -16,15 +16,6 @@ export function isWindowsPlatform(): boolean {
   return g.process?.platform === "win32";
 }
 
-function isAbsolutePath(path: string, windows: boolean): boolean {
-  if (!windows) return path.startsWith("/");
-  return (
-    /^[A-Za-z]:[\\/]/.test(path) ||
-    path.startsWith("/") ||
-    path.startsWith("\\")
-  );
-}
-
 function joinCwd(cwd: string, path: string, windows: boolean): string {
   const separator = windows ? (cwd.includes("\\") ? "\\" : "/") : "/";
   if (cwd.endsWith("/") || (windows && cwd.endsWith("\\"))) {
@@ -33,31 +24,69 @@ function joinCwd(cwd: string, path: string, windows: boolean): string {
   return `${cwd}${separator}${path}`;
 }
 
+function cwdDriveOf(cwd: string | undefined): string | undefined {
+  if (cwd === undefined) return undefined;
+  const drive = /^([A-Za-z]):/.exec(cwd)?.[1];
+  return drive === undefined ? undefined : drive.toUpperCase();
+}
+
+/** The platform-dependent path context; injectable so Windows shapes are testable. */
+export type PathPlatform = {
+  readonly windows: boolean;
+  readonly cwd?: string;
+};
+
 /**
  * Bind a path to an absolute spelling using the current cwd, without lexical
  * `..` collapsing or separator rewriting on POSIX: the filesystem resolves
  * traversal (including symlinked directories) and literal backslashes stay
- * filename bytes. A handle stores this at open so a later cwd change cannot
+ * filename bytes. On Windows every host-path form is bound to a fully
+ * qualified drive path before it can become a WASI virtual path: a rooted
+ * path such as `/music/song.mp3` belongs to the CURRENT drive (not a drive
+ * named "music"), and `C:foo.mp3` is relative to that drive's current
+ * directory. A handle stores this at open so a later cwd change cannot
  * redirect source verification or publication to another file.
  */
-export function resolveAbsolutePath(path: string): string {
-  const windows = isWindowsPlatform();
-  if (isAbsolutePath(path, windows)) return path;
-  const cwd = currentCwd();
-  if (cwd === undefined) return path;
-  if (windows) {
-    const driveRelative = /^([A-Za-z]):(.*)$/.exec(path);
-    if (driveRelative !== null) {
-      const cwdDrive = /^([A-Za-z]):/.exec(cwd)?.[1];
-      if (cwdDrive?.toLowerCase() === driveRelative[1].toLowerCase()) {
-        return joinCwd(cwd, driveRelative[2].replace(/^[\\/]+/, ""), windows);
-      }
-      // Drive-relative on another drive: let the filesystem resolve it rather
-      // than treating it as a drive-absolute path.
+export function resolveAbsolutePath(
+  path: string,
+  platform?: PathPlatform,
+): string {
+  const windows = platform?.windows ?? isWindowsPlatform();
+  const cwd =
+    platform !== undefined && "cwd" in platform ? platform.cwd : currentCwd();
+  if (!windows) {
+    if (path.startsWith("/")) return path;
+    if (cwd === undefined) return path;
+    return joinCwd(cwd, path, false);
+  }
+  // Drive-absolute (`C:\foo`, `C:/foo`) is already fully qualified.
+  if (/^[A-Za-z]:[\\/]/.test(path)) return path;
+  // UNC paths are rejected by the WASI path converter; leave the shape intact.
+  if (path.startsWith("\\\\") || path.startsWith("//")) return path;
+  // Rooted without a drive (`\foo` or `/foo`): rooted on the current drive.
+  if (path.startsWith("\\") || path.startsWith("/")) {
+    const drive = cwdDriveOf(cwd);
+    return drive === undefined ? path : `${drive}:${path}`;
+  }
+  const driveRelative = /^([A-Za-z]):(.*)$/.exec(path);
+  if (driveRelative !== null) {
+    if (cwd === undefined) return path;
+    const cwdDrive = cwdDriveOf(cwd);
+    if (cwdDrive !== driveRelative[1].toUpperCase()) {
+      // A different drive's current directory is only known to the host
+      // filesystem; leave it unbound so the caller takes the buffer route.
       return path;
     }
+    const rest = driveRelative[2].replace(/^[\\/]+/, "");
+    return rest === "" ? cwd : joinCwd(cwd, rest, true);
   }
-  return joinCwd(cwd, path, windows);
+  if (cwd === undefined) return path;
+  return joinCwd(cwd, path, true);
+}
+
+/** Bind a string filesystem argument at a public operation's entry. */
+export function bindPath<T>(input: T): T {
+  return (typeof input === "string" ? resolveAbsolutePath(input) : input) as T;
 }
 
 /**

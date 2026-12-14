@@ -580,15 +580,18 @@ describe("cross-backend ID3v1 preservation parity", () => {
       id3v1: { title: "OldTitle", comment30, genre: 17 },
     });
     const blocks = {} as Record<Backend, Uint8Array>;
+    const savedBytes = {} as Record<Backend, Uint8Array>;
     for (const backend of BACKENDS) {
       taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
       const file = await taglibs[backend].open(seed.slice());
       try {
         file.setProperties({ TRACKTOTAL: ["12"] });
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
-        const block = id3v1AtEnd(file.getFileBuffer());
+        const bytes = file.getFileBuffer();
+        const block = id3v1AtEnd(bytes);
         expect(block, `${backend}: ID3v1 block is present`).toBeDefined();
         blocks[backend] = block!;
+        savedBytes[backend] = bytes.slice();
       } finally {
         file.dispose();
       }
@@ -598,6 +601,53 @@ describe("cross-backend ID3v1 preservation parity", () => {
       id3v1Field(blocks.wasi, 97, 30),
       "the untouched v1.0 comment survives as 30 bytes",
     ).toStrictEqual(comment30);
+    // The total-only write must actually have persisted (not just preserved
+    // the comment): no numerator existed, so the pair encodes as 0/12.
+    for (const backend of BACKENDS) {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const reopened = await taglibs[backend].open(savedBytes[backend]);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend}: total persisted into the combined track field`,
+        ).toStrictEqual(["0/12"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("a TRACKTOTAL write over TRCK 0/10 keeps the numerator and v1.0 comment", async () => {
+    const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+    const seed = await mp3With({
+      id3v2: [textFrame("TRCK", "0/10"), textFrame("TIT2", "OldTitle")],
+      id3v1: { title: "OldTitle", comment30, genre: 17 },
+    });
+    for (const backend of BACKENDS) {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglibs[backend].open(seed.slice());
+      let block: Uint8Array | undefined;
+      try {
+        file.setProperties({ TRACKTOTAL: ["12"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const props = file.properties();
+        expect(
+          props.trackNumber,
+          `${backend}: total persisted with the existing numerator`,
+        ).toStrictEqual(["0/12"]);
+        block = id3v1AtEnd(file.getFileBuffer());
+      } finally {
+        file.dispose();
+      }
+      expect(block, `${backend}: ID3v1 block present`).toBeDefined();
+      expect(block?.length, `${backend}: full 128-byte block`).toStrictEqual(
+        128,
+      );
+      expect(
+        id3v1Field(block, 97, 30),
+        `${backend}: v1.0 comment preserved`,
+      ).toStrictEqual(comment30);
+    }
   });
 
   it("a typed setTrack matching ID3v2 writes identical ID3v1 bytes on both backends", async () => {

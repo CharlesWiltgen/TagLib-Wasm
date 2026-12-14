@@ -243,8 +243,17 @@ export function renderLiveSave(
     throw asSaveError(error, target);
   }
   if (!saved) {
-    handle.invalidate?.();
-    throw new FileOperationError("save", "Failed to save changes", target);
+    const refusal = handle.lastSaveError?.();
+    // A named refusal (e.g. unrepresentable ASF order) is decided before any
+    // byte is written; leave the still-valid handle intact so the caller can
+    // inspect it. A generic failure may have written part of the file and
+    // settles the handle invalid.
+    if (refusal === undefined || !handle.isValid()) handle.invalidate?.();
+    throw new FileOperationError(
+      "save",
+      refusal ?? "Failed to save changes",
+      target,
+    );
   }
   let rendered: Uint8Array;
   try {
@@ -261,21 +270,19 @@ export function renderLiveSave(
 }
 
 /**
- * Save a full handle directly. A buffer-backed handle renders its own live
- * object; a path-backed handle detaches into private bytes first so the source
- * stream is closed before publication and the destination rename never races
- * an open stream (Windows).
+ * The one synchronous full-save coordinator shared by save() and saveToFile():
+ * validate, detach (path-backed), render, publish transactionally, adopt the
+ * detached backing, and return the settled backing.
  */
-async function saveFull(
-  handle: () => WasmFileHandle,
+export function commitFullSave(
+  h: WasmFileHandle,
   backing: Extract<Backing, { kind: "full" }>,
   target: string,
   options: SaveOptions | undefined,
-): Promise<Backing> {
+): Backing {
   const relation = validateFullSaveTarget(backing, target);
   const inPlace = relation.relation === "same";
   const expectation = publicationExpectation(relation, backing.identity);
-  const h = handle();
   if (backing.pathBacked) detachPathBackedSource(backing, h, target);
   const rendered = renderLiveSave(h, options, target);
   let committed: FileIdentity;
@@ -294,6 +301,21 @@ async function saveFull(
   }
   const identity = inPlace ? committed : backing.identity;
   return createSettledFullBacking(backing.originPath, identity);
+}
+
+/**
+ * Save a full handle directly. A buffer-backed handle renders its own live
+ * object; a path-backed handle detaches into private bytes first so the source
+ * stream is closed before publication and the destination rename never races
+ * an open stream (Windows).
+ */
+async function saveFull(
+  handle: () => WasmFileHandle,
+  backing: Extract<Backing, { kind: "full" }>,
+  target: string,
+  options: SaveOptions | undefined,
+): Promise<Backing> {
+  return commitFullSave(handle(), backing, target, options);
 }
 
 /** Refuse every save once a failed save settled the live handle invalid. */

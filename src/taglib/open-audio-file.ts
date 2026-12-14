@@ -7,10 +7,11 @@ import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
-import { isDeno } from "../runtime/detector.ts";
 import {
   type FileIdentity,
   isWindowsPlatform,
+  type PathPlatform,
+  resolveAbsolutePath,
   resolveFileIdentity,
   sameFileVersion,
 } from "../utils/file.ts";
@@ -64,43 +65,31 @@ function windowImage(head: Uint8Array, tail: Uint8Array): Uint8Array {
   return image;
 }
 
-/** Drop trailing `/` or `\` separators without an end-anchored regex (S8786). */
-function trimTrailingSeparators(p: string): string {
-  let end = p.length;
-  while (end > 0) {
-    const c = p.charAt(end - 1);
-    if (c !== "/" && c !== "\\") break;
-    end--;
-  }
-  return p.slice(0, end);
-}
-
-function toWasiPath(osPath: string): string {
-  if (!isWindowsPlatform()) {
+export function toWasiPath(osPath: string, platform?: PathPlatform): string {
+  // Bind EVERY host-path shape to a fully qualified path BEFORE converting:
+  // on Windows `/C/song.mp3` is rooted on the current drive (D:\C\song.mp3),
+  // not drive C:, while `/music/song.mp3` is D:\music\song.mp3.
+  const bound = resolveAbsolutePath(osPath, platform);
+  const windows = platform?.windows ?? isWindowsPlatform();
+  if (!windows) {
     // POSIX: keep separators and traversal untouched — backslash is a
     // filename byte, and the filesystem resolves `..` through symlinks.
-    return osPath.startsWith("/") ? osPath : `/${osPath}`;
+    return bound.startsWith("/") ? bound : `/${bound}`;
   }
 
   // Reject UNC paths (\\server\share\...) — not supported in WASI
-  if (osPath.startsWith("\\\\") || osPath.startsWith("//")) {
+  if (bound.startsWith("\\\\") || bound.startsWith("//")) {
     throw new FileOperationError(
       "read",
       `UNC paths are not supported. Path: ${osPath}`,
     );
   }
 
-  let p = osPath.replaceAll("\\", "/");
-
-  // Resolve relative paths against CWD
+  let p = bound.replaceAll("\\", "/");
   if (!p.startsWith("/") && !/^[A-Za-z]:\//.test(p)) {
-    const g = globalThis as Record<string, unknown>;
-    const cwd = isDeno()
-      ? Deno.cwd()
-      : (g.process as { cwd(): string })?.cwd?.();
-    if (cwd) {
-      p = trimTrailingSeparators(cwd.replaceAll("\\", "/")) + "/" + p;
-    }
+    // An unbound drive-relative path (another drive's cwd): the caller must
+    // take the buffer route rather than guessing a host path here.
+    return osPath;
   }
 
   // Map drive letter to virtual prefix
@@ -120,7 +109,13 @@ function toWasiPath(osPath: string): string {
  */
 function needsHostPathResolution(absolute: string): boolean {
   if (absolute.split(/[\\/]/).includes("..")) return true;
-  return !isWindowsPlatform() && absolute.includes("\\");
+  if (!isWindowsPlatform()) return absolute.includes("\\");
+  // UNC paths keep the converter's explicit rejection.
+  if (absolute.startsWith("\\\\") || absolute.startsWith("//")) return false;
+  // An unbound Windows shape (another drive's relative path) cannot be mapped
+  // to a WASI virtual path safely: let the host filesystem open it through
+  // the buffer route.
+  return !/^[A-Za-z]:[\\/]/.test(absolute);
 }
 
 /**
@@ -138,17 +133,18 @@ export async function openWasiPath(
   absolute: string,
 ): Promise<AudioFile | undefined> {
   if (!module.isWasi || !module.loadAudioPath) return undefined;
-  if (needsHostPathResolution(absolute)) return undefined;
-  const identity = resolveFileIdentity(absolute);
-  const fileHandle = await module.loadAudioPath(toWasiPath(absolute), input);
+  const bound = resolveAbsolutePath(absolute);
+  if (needsHostPathResolution(bound)) return undefined;
+  const identity = resolveFileIdentity(bound);
+  const fileHandle = await module.loadAudioPath(toWasiPath(bound), input);
   try {
-    verifyCapturedIdentity(absolute, identity);
+    verifyCapturedIdentity(bound, identity);
   } catch (error) {
     fileHandle.destroy?.();
     throw error;
   }
-  const backing = createWasiPathBacking(absolute, identity);
-  return new AudioFileImpl(module, fileHandle, absolute, input, backing);
+  const backing = createWasiPathBacking(bound, identity);
+  return new AudioFileImpl(module, fileHandle, bound, input, backing);
 }
 
 /**

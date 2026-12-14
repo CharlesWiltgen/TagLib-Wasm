@@ -1,4 +1,5 @@
 import type { AudioFileInput, Picture, PictureType } from "../types.ts";
+import { bindPath } from "../utils/file.ts";
 import { withAudioFile, withAudioFileSave } from "./with-audio-file.ts";
 
 /**
@@ -10,7 +11,7 @@ import { withAudioFile, withAudioFileSave } from "./with-audio-file.ts";
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
  */
 export async function readPictures(file: AudioFileInput): Promise<Picture[]> {
-  return withAudioFile(file, (audioFile) => audioFile.getPictures());
+  return withAudioFile(bindPath(file), (audioFile) => audioFile.getPictures());
 }
 
 /**
@@ -31,7 +32,7 @@ export async function applyPictures(
   file: AudioFileInput,
   pictures: Picture[],
 ): Promise<Uint8Array> {
-  return withAudioFileSave(file, (audioFile) => {
+  return withAudioFileSave(bindPath(file), (audioFile) => {
     audioFile.setPictures(pictures);
   });
 }
@@ -54,7 +55,7 @@ export async function addPicture(
   file: AudioFileInput,
   picture: Picture,
 ): Promise<Uint8Array> {
-  return withAudioFileSave(file, (audioFile) => {
+  return withAudioFileSave(bindPath(file), (audioFile) => {
     audioFile.addPicture(picture);
   });
 }
@@ -69,7 +70,7 @@ export async function addPicture(
  * @throws {FileOperationError} If saving the modified file fails
  */
 export async function clearPictures(file: AudioFileInput): Promise<Uint8Array> {
-  return applyPictures(file, []);
+  return applyPictures(bindPath(file), []);
 }
 
 /**
@@ -83,7 +84,7 @@ export async function clearPictures(file: AudioFileInput): Promise<Uint8Array> {
 export async function readCoverArt(
   file: AudioFileInput,
 ): Promise<Uint8Array | undefined> {
-  const pictures = await readPictures(file);
+  const pictures = await readPictures(bindPath(file));
   if (pictures.length === 0) {
     return undefined;
   }
@@ -119,7 +120,7 @@ export async function applyCoverArt(
     type: "FrontCover",
     description: "Front Cover",
   };
-  return applyPictures(file, [picture]);
+  return applyPictures(bindPath(file), [picture]);
 }
 
 /**
@@ -151,7 +152,8 @@ export async function replacePictureByType(
   file: AudioFileInput,
   newPicture: Picture,
 ): Promise<Uint8Array> {
-  const pictures = await readPictures(file);
+  const bound = bindPath(file);
+  const pictures = await readPictures(bound);
 
   const filteredPictures = pictures.filter(
     (pic) => pic.type !== newPicture.type,
@@ -159,7 +161,7 @@ export async function replacePictureByType(
 
   filteredPictures.push(newPicture);
 
-  return applyPictures(file, filteredPictures);
+  return applyPictures(bound, filteredPictures);
 }
 
 /**
@@ -178,7 +180,7 @@ export async function readPictureMetadata(file: AudioFileInput): Promise<
     size: number;
   }>
 > {
-  const pictures = await readPictures(file);
+  const pictures = await readPictures(bindPath(file));
   return pictures.map((pic) => ({
     type: pic.type,
     mimeType: pic.mimeType,

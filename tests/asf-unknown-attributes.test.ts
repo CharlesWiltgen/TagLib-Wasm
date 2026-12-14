@@ -195,8 +195,10 @@ function parseAsfAttributes(bytes: Uint8Array): ParsedAsfAttribute[] {
         stream = view.getUint16(p + 2, true);
         p += 4;
       } else if (kind === 1) {
-        stream = view.getUint16(p, true);
-        p += 2;
+        // Metadata Object: reserved word, then the stream word
+        // (pinned asfattribute.cpp:188-197).
+        stream = view.getUint16(p + 2, true);
+        p += 4;
       }
       if (kind === 0) {
         const nameLength = view.getUint16(p, true);

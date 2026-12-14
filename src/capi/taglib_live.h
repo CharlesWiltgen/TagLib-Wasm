@@ -105,6 +105,8 @@ public:
                                   size_t* outSize) const;
 
     bool save(const SaveOptions& options);
+    /** Why the last save returned false without writing (empty when generic). */
+    const std::string& lastSaveError() const { return lastSaveError_; }
     /**
      * Copy the open path stream's bytes into a private in-memory vector and
      * switch the handle to it, preserving the cursor. Idempotent; false for a
@@ -137,6 +139,8 @@ private:
     /** The ID3v2 comment/track as last observed by a write. */
     std::string id3v2Comment_;
     unsigned int id3v2Track_ = 0;
+    /** A pre-write refusal (e.g. unrepresentable ASF order), for the caller. */
+    std::string lastSaveError_;
 
     bool mp4_ = false;
     /** False once a write may legitimately re-render the ID3v1 comment/track. */

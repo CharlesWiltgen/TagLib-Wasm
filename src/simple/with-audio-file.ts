@@ -1,7 +1,7 @@
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
-import { readFileData } from "../utils/file.ts";
+import { bindPath, readFileData, resolveAbsolutePath } from "../utils/file.ts";
 import { getTagLib } from "./config.ts";
 
 export async function withAudioFile<T>(
@@ -9,8 +9,11 @@ export async function withAudioFile<T>(
   fn: (audioFile: AudioFile) => T | Promise<T>,
   options?: OpenOptions,
 ): Promise<T> {
+  // Bind before the first await (including initialization): a cwd change while
+  // getTagLib() is pending must not redirect the open to another file.
+  const bound = bindPath(file);
   const taglib = await getTagLib();
-  const audioFile = await taglib.open(file, options);
+  const audioFile = await taglib.open(bound, options);
   try {
     if (!audioFile.isValid()) {
       throw new InvalidFormatError(
@@ -31,7 +34,8 @@ export async function withAudioFileSave(
   // promise the modified buffer and nothing else, while a path-mode handle
   // saves in place and rewrites the caller's file. The disk surfaces are
   // applyTagsToFile and the batch writers.
-  const input = typeof file === "string" ? await readFileData(file) : file;
+  const bound = bindPath(file);
+  const input = typeof bound === "string" ? await readFileData(bound) : bound;
   return withAudioFile(
     input,
     (audioFile) => {
@@ -52,7 +56,8 @@ export async function withAudioFileSaveToFile(
   file: string,
   fn: (audioFile: AudioFile) => void,
 ): Promise<void> {
-  return withAudioFile(file, async (audioFile) => {
+  const bound = resolveAbsolutePath(file);
+  return withAudioFile(bound, async (audioFile) => {
     fn(audioFile);
     // The handle already owns the source path bound at open; passing the
     // original relative string again would resolve against a later cwd.

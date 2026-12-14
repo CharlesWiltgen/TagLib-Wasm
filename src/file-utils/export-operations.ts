@@ -1,6 +1,7 @@
 import { MetadataError } from "../errors/classes.ts";
 import type { Picture, PictureType } from "../types.ts";
 import { readCoverArt, readPictures } from "../simple/index.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
 import { writeFileData } from "../utils/write.ts";
 import { generatePictureFilename } from "./mime-detection.ts";
 import { joinPath as join } from "../utils/path.ts";
@@ -26,12 +27,14 @@ export async function exportCoverArt(
   audioPath: string,
   imagePath: string,
 ): Promise<void> {
-  const coverData = await readCoverArt(audioPath);
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const coverData = await readCoverArt(boundAudio);
   if (!coverData) {
     throw new MetadataError("read", `No cover art found. Path: ${audioPath}`);
   }
 
-  await writeFileData(imagePath, coverData);
+  await writeFileData(boundImage, coverData);
 }
 
 /**
@@ -58,7 +61,9 @@ export async function exportPictureByType(
   imagePath: string,
   type: PictureType,
 ): Promise<void> {
-  const pictures = await readPictures(audioPath);
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const pictures = await readPictures(boundAudio);
   const picture = pictures.find((pic: Picture) => pic.type === type);
 
   if (!picture) {
@@ -68,7 +73,7 @@ export async function exportPictureByType(
     );
   }
 
-  await writeFileData(imagePath, picture.data);
+  await writeFileData(boundImage, picture.data);
 }
 
 /**
@@ -95,7 +100,9 @@ export async function exportAllPictures(
     nameFormat?: (picture: Picture, index: number) => string;
   } = {},
 ): Promise<string[]> {
-  const pictures = await readPictures(audioPath);
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundDir = resolveAbsolutePath(outputDir);
+  const pictures = await readPictures(boundAudio);
   const exportedPaths: string[] = [];
 
   for (let i = 0; i < pictures.length; i++) {
@@ -104,9 +111,8 @@ export async function exportAllPictures(
       ? options.nameFormat(picture, i)
       : generatePictureFilename(picture, i);
 
-    const fullPath = join(outputDir, filename);
-    await writeFileData(fullPath, picture.data);
-    exportedPaths.push(fullPath);
+    await writeFileData(join(boundDir, filename), picture.data);
+    exportedPaths.push(join(outputDir, filename));
   }
 
   return exportedPaths;

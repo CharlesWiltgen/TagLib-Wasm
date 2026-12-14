@@ -11,6 +11,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
+import { FileOperationError } from "../src/errors.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -226,8 +228,10 @@ function parseAttributes(bytes: Uint8Array): PhysicalAttribute[] {
         stream = view.getUint16(p + 2, true);
         p += 4;
       } else if (kind === 1) {
-        stream = view.getUint16(p, true);
-        p += 2;
+        // Metadata Object: reserved word, then the stream word
+        // (pinned asfattribute.cpp:188-197).
+        stream = view.getUint16(p + 2, true);
+        p += 4;
       }
       if (kind === 0) {
         const nameLength = view.getUint16(p, true);
@@ -381,6 +385,45 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
         ).toStrictEqual(["Alice", "Bob", "Carol"]);
       } finally {
         reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] refuses an unrepresentable mixed two-entry order instead of reordering`, async () => {
+      const base = await loadWma();
+      // Header extension precedes ECDO (the fixture order) and the Metadata
+      // Library holds a mixed pair: Alice is ECDO-eligible, Bob is
+      // language-scoped (library-only), so no render order parses back to
+      // ["Alice", "Bob"].
+      const seed = rebuildWma(base, {
+        extension: extensionObject([
+          objectBlock(
+            LIBRARY_GUID,
+            cat(
+              u16(2),
+              libraryAttribute("X-CUSTOM-TAG", "Alice"),
+              libraryAttribute("X-CUSTOM-TAG", "Bob", { language: 1036 }),
+            ),
+          ),
+        ]),
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let savedBefore: Uint8Array;
+      try {
+        expect(
+          propertyValues(file, "X-CUSTOM-TAG"),
+          `${backend}: seed logical order`,
+        ).toStrictEqual(["Alice", "Bob"]);
+        savedBefore = file.getFileBuffer();
+        expectThrows(
+          () => file.save(),
+          FileOperationError,
+          "order of the multi-value ASF attribute",
+        );
+        // Nothing was written: the handle still holds the original bytes.
+        expect(file.getFileBuffer()).toStrictEqual(savedBefore);
+      } finally {
+        file.dispose();
       }
     });
 

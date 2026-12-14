@@ -102,13 +102,15 @@ export class TagLib {
     // A path is saved back through saveToFile(), which re-reads and replays a
     // partial load from disk; any other input returns its bytes, so it must
     // load in full.
+    const bound =
+      typeof input === "string" ? resolveAbsolutePath(input) : input;
     const file = await this.open(
-      input,
-      typeof input === "string" ? undefined : { partial: false },
+      bound,
+      typeof bound === "string" ? undefined : { partial: false },
     );
     try {
       await fn(file);
-      if (typeof input === "string") {
+      if (typeof bound === "string") {
         await file.saveToFile();
       } else {
         file.save();
@@ -127,7 +129,8 @@ export class TagLib {
    * @throws {FileOperationError} If saving to disk fails.
    */
   async updateFile(path: string, tags: Partial<TagInput>): Promise<void> {
-    const file = await this.open(path);
+    const bound = resolveAbsolutePath(path);
+    const file = await this.open(bound);
     try {
       mergeTagUpdates(file, tags);
       await file.saveToFile();
@@ -149,12 +152,16 @@ export class TagLib {
     destPath: string,
     tags: Partial<TagInput>,
   ): Promise<void> {
+    // Bind BOTH paths before the first await: the destination resolved after
+    // the source await would otherwise follow a cwd change to another file.
+    const boundSource = resolveAbsolutePath(sourcePath);
+    const boundDest = resolveAbsolutePath(destPath);
     // A partial source can save-as to a different destination: saveToFile
     // re-reads the complete source and replays the recorded edits.
-    const file = await this.open(sourcePath);
+    const file = await this.open(boundSource);
     try {
       mergeTagUpdates(file, tags);
-      await file.saveToFile(destPath);
+      await file.saveToFile(boundDest);
     } finally {
       file.dispose();
     }

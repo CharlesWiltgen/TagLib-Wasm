@@ -78,12 +78,6 @@ function atomTypes(host: LiveWriteHost, log: AtomEditLog): Map<string, number> {
   return types;
 }
 
-/** The raw numerator each total field pairs with in the int-pair fold. */
-const PAIR_RAW_KEY: Readonly<Record<string, string>> = {
-  TRACKTOTAL: "TRACKNUMBER",
-  DISCTOTAL: "DISCNUMBER",
-};
-
 /**
  * Apply one non-MP4 property delta: the named keys change, and every OTHER
  * spelling of an updated field is removed first (taglib-ry0r/7ru2) so an alias
@@ -197,14 +191,6 @@ export function createLiveWriteEngine(
     const entries: Record<string, string[]> = {
       [wireKey]: value === "" ? [] : [value],
     };
-    // A total-only write must carry the numerator it pairs with: without it
-    // the int-pair fold has nothing to keep and writes "0/total" (the
-    // setProperties facade does the same before calling the handle).
-    const rawKey = PAIR_RAW_KEY[wireKey];
-    if (rawKey !== undefined && value !== "") {
-      const numerator = (host.getProperties()[rawKey]?.[0] ?? "").split("/")[0];
-      if (numerator !== "") entries[rawKey] = [numerator];
-    }
     if (host.isMP4()) {
       applyMp4Write(entries, "propertyMap");
       return;

@@ -30,22 +30,15 @@ function reconcilePair(
     return;
   }
 
-  // A typed total replaces a denominator the file already states. The raw value
-  // must go out as the numerator alone, or the int-pair fold (MP3/MP4) keeps
-  // the pair's own denominator and the typed total is silently ignored. A raw
-  // pair supplied in the SAME call still wins (handled above).
+  // A total-only write is NOT paired here: the browser-side surface must not
+  // synthesize TRACKNUMBER/DISCNUMBER from the read projection (that removed
+  // APEv2 aliases and disabled ID3v1 comment preservation). The format-aware
+  // native boundary carries the numerator only where the pair is coupled into
+  // one field (MPEG/MP4, taglib_intpair.h).
   if (
     input[totalKey] !== undefined &&
     input[rawKey as keyof TagInput] === undefined
   ) {
-    const existing = currentProps[rawKey]?.[0];
-    const numerator =
-      input[numericKey] !== undefined
-        ? String(input[numericKey])
-        : existing?.split("/")[0];
-    if (numerator !== undefined && numerator !== "") {
-      newProps[rawKey] = [numerator];
-    }
     return;
   }
 

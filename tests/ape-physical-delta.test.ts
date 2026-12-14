@@ -9,7 +9,8 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
-import { TagLib } from "../src/taglib.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
+import { mergeTagUpdates } from "../src/utils/tag-mapping.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 const enc = new TextEncoder();
@@ -17,6 +18,11 @@ const enc = new TextEncoder();
 const FORMATS = [
   { name: "APE", path: "lib/taglib/tests/data/mac-399.ape" },
   { name: "WavPack", path: "lib/taglib/tests/data/click.wv" },
+] as const;
+
+const ALL_APE_FORMATS = [
+  ...FORMATS,
+  { name: "MPC", path: "lib/taglib/tests/data/click.mpc" },
 ] as const;
 
 function cat(...parts: Uint8Array[]): Uint8Array {
@@ -81,7 +87,7 @@ function parseApeItems(bytes: Uint8Array): PhysicalApeItem[] {
       break;
     }
   }
-  if (footer < 0) throw new Error("saved file has no APEv2 footer");
+  if (footer < 0) return [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tagSize = view.getUint32(footer + 12, true);
   const count = view.getUint32(footer + 16, true);
@@ -117,9 +123,107 @@ async function seed(formatPath: string): Promise<Uint8Array> {
   );
 }
 
+async function seedItems(
+  formatPath: string,
+  items: Uint8Array[],
+): Promise<Uint8Array> {
+  const base = new Uint8Array(await readFile(formatPath));
+  return cat(base, apev2Tag(items));
+}
+
+describe("APEv2 typed DATE/YEAR writes", () => {
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      it(`[${backend}] ${format.name}: typed year persists after save/reopen`, async () => {
+        const src = await seedItems(format.path, []);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(src);
+        let saved: Uint8Array;
+        try {
+          mergeTagUpdates(file, { year: 2026 });
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          expect(
+            reopened.properties().date,
+            `${backend}/${format.name}: date erased by the legacy YEAR clear`,
+          ).toStrictEqual(["2026"]);
+          expect(reopened.tag().year).toStrictEqual(2026);
+        } finally {
+          reopened.dispose();
+        }
+      });
+
+      it(`[${backend}] ${format.name}: full-precision date persists after save/reopen`, async () => {
+        const src = await seedItems(format.path, []);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(src);
+        let saved: Uint8Array;
+        try {
+          mergeTagUpdates(file, { date: "2024-06-15" });
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          expect(
+            reopened.properties().date,
+            `${backend}/${format.name}: full date lost`,
+          ).toStrictEqual(["2024-06-15"]);
+          expect(reopened.tag().year).toStrictEqual(2024);
+        } finally {
+          reopened.dispose();
+        }
+      });
+    }
+  }
+});
+
 describe("APEv2 physical text delta", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMATS) {
+      it(`[${backend}] ${format.name}: total-only write keeps TRACK/TRACKNUMBER and persists the total`, async () => {
+        for (const via of ["setProperties", "typed"] as const) {
+          const src = await seed(format.path);
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(src);
+          let saved: Uint8Array;
+          try {
+            if (via === "setProperties") {
+              file.setProperties({ TRACKTOTAL: ["12"] });
+            } else {
+              mergeTagUpdates(file, { totalTracks: 12 });
+            }
+            expect(file.save()).toStrictEqual(true);
+            saved = file.getFileBuffer();
+          } finally {
+            file.dispose();
+          }
+          expect(
+            itemOf(saved, "TRACK"),
+            `${backend}/${format.name}/${via}: canonical TRACK kept`,
+          ).toStrictEqual({ key: "TRACK", value: "5", flags: 1 });
+          expect(
+            itemOf(saved, "TRACKNUMBER"),
+            `${backend}/${format.name}/${via}: TRACKNUMBER alias survived the total write`,
+          ).toStrictEqual({ key: "TRACKNUMBER", value: "6", flags: 0 });
+          const reopened = await tl.open(saved);
+          try {
+            expect(
+              reopened.properties().totalTracks,
+              `${backend}/${format.name}/${via}: total persisted`,
+            ).toStrictEqual(["12"]);
+          } finally {
+            reopened.dispose();
+          }
+        }
+      });
       it(`[${backend}] ${format.name}: unrelated COMPOSER write keeps TRACK + TRACKNUMBER and item flags`, async () => {
         const src = await seed(format.path);
         const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -196,6 +300,149 @@ describe("APEv2 physical text delta", () => {
           itemOf(saved, "COMPOSER"),
           `${backend}/${format.name}: unrelated COMPOSER item kept with flag`,
         ).toStrictEqual({ key: "COMPOSER", value: "Old", flags: 1 });
+      });
+    }
+  }
+});
+
+function id3v1Block(comment30: string, track = 0, genre = 17): Uint8Array {
+  const block = new Uint8Array(128);
+  block.set(enc.encode("TAG"), 0);
+  block.set(enc.encode("OldTitle").subarray(0, 30), 3);
+  block.set(enc.encode(comment30).subarray(0, 30), 97);
+  block[126] = track;
+  block[127] = genre;
+  return block;
+}
+
+type TrackMutation = {
+  name: string;
+  apply: (file: AudioFile) => void;
+  expect: "clear" | "nine";
+};
+
+const TRACK_MUTATIONS: TrackMutation[] = [
+  {
+    name: "tag().setTrack(0)",
+    apply: (file) => void file.tag().setTrack(0),
+    expect: "clear",
+  },
+  {
+    name: "tag().setTrack(9)",
+    apply: (file) => void file.tag().setTrack(9),
+    expect: "nine",
+  },
+  {
+    name: "setProperty('TRACKNUMBER','')",
+    apply: (file) => file.setProperty("TRACKNUMBER", ""),
+    expect: "clear",
+  },
+  {
+    name: "removeProperty('TRACKNUMBER')",
+    apply: (file) => file.removeProperty("TRACKNUMBER"),
+    expect: "clear",
+  },
+  {
+    name: "setProperty('TRACKNUMBER','9')",
+    apply: (file) => file.setProperty("TRACKNUMBER", "9"),
+    expect: "nine",
+  },
+  {
+    name: "setProperties({TRACKNUMBER:[]})",
+    apply: (file) => file.setProperties({ TRACKNUMBER: [] }),
+    expect: "clear",
+  },
+  {
+    name: "setProperties({TRACKNUMBER:['9']})",
+    apply: (file) => file.setProperties({ TRACKNUMBER: ["9"] }),
+    expect: "nine",
+  },
+];
+
+describe("APEv2 scalar track ownership", () => {
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      for (const seedKind of ["alias-only", "canonical+alias"] as const) {
+        const seedBody =
+          seedKind === "alias-only"
+            ? [apeItem("TRACKNUMBER", "6")]
+            : [apeItem("TRACK", "5", true), apeItem("TRACKNUMBER", "6")];
+
+        it(`[${backend}] ${format.name}: scalar getter agrees (${seedKind})`, async () => {
+          const seedBytes = await seedItems(format.path, seedBody);
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(seedBytes);
+          try {
+            expect(
+              file.tag().track,
+              `${backend} ${seedKind} scalar track`,
+            ).toStrictEqual(seedKind === "alias-only" ? 6 : 5);
+          } finally {
+            file.dispose();
+          }
+        });
+
+        for (const mutation of TRACK_MUTATIONS) {
+          it(`[${backend}] ${format.name}: ${mutation.name} (${seedKind})`, async () => {
+            const seedBytes = await seedItems(format.path, seedBody);
+            const tl = await TagLib.initialize({ forceWasmType: backend });
+            const file = await tl.open(seedBytes);
+            let saved: Uint8Array;
+            try {
+              mutation.apply(file);
+              expect(file.save()).toStrictEqual(true);
+              saved = file.getFileBuffer();
+            } finally {
+              file.dispose();
+            }
+            if (mutation.expect === "clear") {
+              expect(itemOf(saved, "TRACK")).toBeUndefined();
+              expect(itemOf(saved, "TRACKNUMBER")).toBeUndefined();
+            } else {
+              expect(itemOf(saved, "TRACK")?.key).toStrictEqual("TRACK");
+              expect(itemOf(saved, "TRACK")?.value).toStrictEqual("9");
+              expect(itemOf(saved, "TRACKNUMBER")).toBeUndefined();
+              const reopened = await tl.open(saved);
+              try {
+                expect(reopened.tag().track).toStrictEqual(9);
+              } finally {
+                reopened.dispose();
+              }
+            }
+          });
+        }
+      }
+    }
+  }
+});
+
+describe("APEv2 ID3v1 v1.0 comment preservation", () => {
+  const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      it(`[${backend}] ${format.name}: unrelated property edit keeps the 30-byte comment`, async () => {
+        const base = new Uint8Array(await readFile(format.path));
+        const seedBytes = cat(
+          base,
+          apev2Tag([apeItem("COMPOSER", "Old")]),
+          id3v1Block(comment30),
+        );
+        const expectedTail = id3v1Block(comment30);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seedBytes);
+        let saved: Uint8Array;
+        try {
+          file.setProperties({ COMPOSER: ["New"] });
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        expect(
+          saved.subarray(saved.length - 128),
+          `${backend}/${format.name}: untouched ID3v1 block stays byte-identical`,
+        ).toStrictEqual(expectedTail);
       });
     }
   }

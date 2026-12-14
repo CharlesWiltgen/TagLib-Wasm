@@ -8,6 +8,11 @@ import { link, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
+import {
+  _resetPlatformIO,
+  _setPlatformIOForTesting,
+  getPlatformIO,
+} from "../src/runtime/platform-io.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 
@@ -244,6 +249,11 @@ describe("partial handles", () => {
     try {
       const ino = (await stat(path)).ino;
       const file = await emsc.open(path, SMALL_WINDOWS);
+      expectThrows(
+        () => file.getFileBuffer(),
+        FileOperationError,
+        "partially loaded",
+      );
       file.tag().setTitle("hard link write");
       await file.saveToFile();
       file.dispose();
@@ -255,6 +265,51 @@ describe("partial handles", () => {
       expect(await titleAt(alias)).toStrictEqual("hard link write");
       expect(await mediaSha("wasi", path)).toStrictEqual(before);
     } finally {
+      await rm(alias).catch(() => {});
+      await rm(path).catch(() => {});
+    }
+  });
+
+  it("[emscripten] aborts when the destination gains a hard link during a partial save", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".mp3");
+    const alias = `${path}.alias.mp3`;
+    const original = new Uint8Array(await readFile(MP3));
+    await writeFile(path, original);
+    const real = getPlatformIO();
+    let linked = false;
+    try {
+      _setPlatformIOForTesting({
+        ...real,
+        async readFile(p) {
+          const data = await real.readFile(p);
+          if (!linked) {
+            linked = true;
+            await link(path, alias);
+          }
+          return data;
+        },
+      });
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.tag().setTitle("Hard Link Mid Save");
+        await expectRejects(
+          () => file.saveToFile(),
+          FileOperationError,
+          "hard link",
+        );
+      } finally {
+        file.dispose();
+      }
+      expect(linked).toStrictEqual(true);
+      expect(new Uint8Array(await readFile(path))).toStrictEqual(original);
+    } finally {
+      _resetPlatformIO();
       await rm(alias).catch(() => {});
       await rm(path).catch(() => {});
     }

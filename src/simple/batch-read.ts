@@ -8,6 +8,7 @@ import type { AudioDynamics } from "../folder-api/types.ts";
 import type { AudioFileInput, AudioProperties, ExtendedTag } from "../types.ts";
 import { isNamedAudioInput } from "../types/audio-formats.ts";
 import { InvalidFormatError } from "../errors.ts";
+import { bindPath } from "../utils/file.ts";
 import { readExtendedTag } from "../utils/tag-mapping.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -22,13 +23,12 @@ function fileNameFor(file: AudioFileInput, index: number): string {
 
 /** Open, validate, and process one file; the error item is the catch result. */
 async function processBatchFile<T>(
-  file: AudioFileInput,
-  index: number,
+  bound: { readonly file: AudioFileInput; readonly fileName: string },
   taglib: TagLib,
   processor: (audioFile: AudioFile) => T,
   continueOnError: boolean,
 ): Promise<BatchItem<T>> {
-  const fileName = fileNameFor(file, index);
+  const { file, fileName } = bound;
   try {
     const audioFile = await taglib.open(file);
     try {
@@ -62,18 +62,23 @@ async function executeBatch<T>(
     signal,
   } = options;
   const items: BatchItem<T>[] = [];
+  // Bind every string path before initialization (the first await), keeping
+  // each file's original display spelling for results and progress.
+  const bound = files.map((file, index) => ({
+    file: bindPath(file),
+    fileName: fileNameFor(file, index),
+  }));
   const taglib = await getTagLib();
   let processed = 0;
-  const total = files.length;
+  const total = bound.length;
 
-  for (let i = 0; i < files.length; i += concurrency) {
+  for (let i = 0; i < bound.length; i += concurrency) {
     signal?.throwIfAborted();
-    const chunk = files.slice(i, i + concurrency);
+    const chunk = bound.slice(i, i + concurrency);
     await Promise.all(
-      chunk.map(async (file, idx) => {
+      chunk.map(async (entry, idx) => {
         const item = await processBatchFile(
-          file,
-          i + idx,
+          entry,
           taglib,
           processor,
           continueOnError,
@@ -162,8 +167,9 @@ export async function readMetadata(
   file: AudioFileInput,
   options: { includeProperties?: string[] } = {},
 ): Promise<FileMetadata> {
+  const bound = bindPath(file);
   const taglib = await getTagLib();
-  const audioFile = await taglib.open(file);
+  const audioFile = await taglib.open(bound);
   try {
     if (!audioFile.isValid()) {
       let name: string;

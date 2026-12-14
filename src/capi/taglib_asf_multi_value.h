@@ -7,6 +7,7 @@
 #include <asftag.h>
 #include <tbytevector.h>
 
+#include <string>
 #include <vector>
 
 namespace taglib_wasm {
@@ -55,12 +56,30 @@ public:
             if (attrs.size() < 2) continue;
             const TagLib::ASF::AttributeList original = attrs;
             TagLib::ASF::AttributeList planned;
-            if (!planRotation(original, order, planned)) continue;
+            if (!planRotation(original, order, planned)) {
+                // The serializer cannot produce a render order that parses
+                // back to the caller's list under this file's header-object
+                // order. Refuse the save instead of silently reordering it.
+                if (m_error_.empty()) {
+                    const std::string attr = name.to8Bit(true);
+                    m_error_ =
+                        "Cannot preserve the order of the multi-value ASF "
+                        "attribute \"" +
+                        attr +
+                        "\": this file's header object order cannot represent "
+                        "the list; nothing was written";
+                }
+                continue;
+            }
             if (sameOrder(original, planned)) continue;
             m_saved[name] = original;
             attrs = planned;
         }
     }
+
+    /** True when the planner could not represent an attribute's order. */
+    bool failed() const { return !m_error_.empty(); }
+    const std::string& error() const { return m_error_; }
 
     ~ASFMultiValueRotationGuard()
     {
@@ -332,6 +351,7 @@ private:
 
     TagLib::File* m_file;
     TagLib::Map<TagLib::String, TagLib::ASF::AttributeList> m_saved;
+    std::string m_error_;
 };
 
 } // namespace taglib_wasm

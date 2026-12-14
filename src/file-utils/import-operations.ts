@@ -1,6 +1,10 @@
 import type { Picture, PictureType } from "../types.ts";
 import { applyCoverArt, replacePictureByType } from "../simple/index.ts";
-import { readFileData, resolveFileIdentity } from "../utils/file.ts";
+import {
+  readFileData,
+  resolveAbsolutePath,
+  resolveFileIdentity,
+} from "../utils/file.ts";
 import { publishExistingFile } from "../utils/publish.ts";
 import { writeFileData } from "../utils/write.ts";
 import { detectMimeType } from "./mime-detection.ts";
@@ -31,12 +35,16 @@ export async function importCoverArt(
     description?: string;
   } = {},
 ): Promise<void> {
-  const imageData = await readFileData(imagePath);
-  const mimeType = detectMimeType(imagePath, options.mimeType);
+  // Bind both paths and capture the destination identity before the first
+  // await so a cwd change while the image is read cannot redirect the edit.
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const identity = resolveFileIdentity(boundAudio);
+  const imageData = await readFileData(boundImage);
+  const mimeType = detectMimeType(boundImage, options.mimeType);
 
-  const identity = resolveFileIdentity(audioPath);
-  const modifiedBuffer = await applyCoverArt(audioPath, imageData, mimeType);
-  await publishExistingFile(audioPath, modifiedBuffer, identity);
+  const modifiedBuffer = await applyCoverArt(boundAudio, imageData, mimeType);
+  await publishExistingFile(boundAudio, modifiedBuffer, identity);
 }
 
 /**
@@ -71,8 +79,11 @@ export async function importPictureWithType(
     description?: string;
   } = {},
 ): Promise<void> {
-  const imageData = await readFileData(imagePath);
-  const mimeType = detectMimeType(imagePath, options.mimeType);
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const identity = resolveFileIdentity(boundAudio);
+  const imageData = await readFileData(boundImage);
+  const mimeType = detectMimeType(boundImage, options.mimeType);
 
   const picture: Picture = {
     mimeType,
@@ -83,9 +94,8 @@ export async function importPictureWithType(
       : {}),
   };
 
-  const identity = resolveFileIdentity(audioPath);
-  const modifiedBuffer = await replacePictureByType(audioPath, picture);
-  await publishExistingFile(audioPath, modifiedBuffer, identity);
+  const modifiedBuffer = await replacePictureByType(boundAudio, picture);
+  await publishExistingFile(boundAudio, modifiedBuffer, identity);
 }
 
 /**
@@ -112,8 +122,9 @@ export async function loadPictureFromFile(
     description?: string;
   } = {},
 ): Promise<Picture> {
-  const data = await readFileData(imagePath);
-  const mimeType = detectMimeType(imagePath, options.mimeType);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const data = await readFileData(boundImage);
+  const mimeType = detectMimeType(boundImage, options.mimeType);
 
   return {
     mimeType,
@@ -142,5 +153,5 @@ export async function savePictureToFile(
   picture: Picture,
   imagePath: string,
 ): Promise<void> {
-  await writeFileData(imagePath, picture.data);
+  await writeFileData(resolveAbsolutePath(imagePath), picture.data);
 }

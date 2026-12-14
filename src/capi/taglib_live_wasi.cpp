@@ -244,10 +244,14 @@ int tl_live_save(int handle, int version, int id3v1Mode, int explicitVersion,
     if (file == nullptr)
         return fail(TL_ERROR_INVALID_INPUT, "live save: bad handle");
     try {
-        return file->save(saveOptions(version, id3v1Mode, explicitVersion,
-                                      explicitId3v1))
-                   ? 0
-                   : fail(TL_ERROR_IO_WRITE, "live save: save failed");
+        if (file->save(saveOptions(version, id3v1Mode, explicitVersion,
+                                   explicitId3v1))) {
+            return 0;
+        }
+        if (!file->lastSaveError().empty()) {
+            return fail(TL_ERROR_IO_WRITE, file->lastSaveError().c_str());
+        }
+        return fail(TL_ERROR_IO_WRITE, "live save: save failed");
     } catch (const std::exception&) {
         return fail(TL_ERROR_PARSE_FAILED, "live save: threw");
     }

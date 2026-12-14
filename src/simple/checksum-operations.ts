@@ -3,6 +3,7 @@ import type {
   MediaChecksum,
   MediaChecksumOptions,
 } from "../taglib/audio-file-checksum.ts";
+import { bindPath } from "../utils/file.ts";
 import { withAudioFile } from "./with-audio-file.ts";
 
 /**
@@ -30,5 +31,7 @@ export async function readMediaChecksum(
   file: AudioFileInput,
   options?: MediaChecksumOptions,
 ): Promise<MediaChecksum> {
-  return withAudioFile(file, (audioFile) => audioFile.mediaChecksum(options));
+  return withAudioFile(bindPath(file), (audioFile) =>
+    audioFile.mediaChecksum(options),
+  );
 }

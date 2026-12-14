@@ -24,7 +24,14 @@ import {
   _setPlatformIOForTesting,
   getPlatformIO,
 } from "../src/runtime/platform-io.ts";
-import { applyTagsToFile } from "../src/simple.ts";
+import {
+  applyTags,
+  applyTagsToFile,
+  editTagsBatch,
+  readTags,
+  writeTagsBatch,
+} from "../src/simple.ts";
+import { toWasiPath } from "../src/taglib/open-audio-file.ts";
 import { resolveAbsolutePath } from "../src/utils/file.ts";
 import { expectRejects } from "./_assert-helpers.ts";
 
@@ -196,6 +203,39 @@ describe.skipIf(process.platform === "win32")("POSIX path resolution", () => {
   }
 });
 
+describe("Windows path resolution", () => {
+  it("binds current-drive-rooted forms to the current drive", () => {
+    const platform = { windows: true, cwd: "D:\\work\\dir" };
+    expect(resolveAbsolutePath("/C/song.mp3", platform)).toStrictEqual(
+      "D:/C/song.mp3",
+    );
+    expect(resolveAbsolutePath("/music/song.mp3", platform)).toStrictEqual(
+      "D:/music/song.mp3",
+    );
+    expect(resolveAbsolutePath("\\music\\song.mp3", platform)).toStrictEqual(
+      "D:\\music\\song.mp3",
+    );
+    expect(toWasiPath("/C/song.mp3", platform)).toStrictEqual("/D/C/song.mp3");
+    expect(toWasiPath("/music/song.mp3", platform)).toStrictEqual(
+      "/D/music/song.mp3",
+    );
+  });
+
+  it("binds same-drive drive-relative paths and leaves other-drive forms unbound", () => {
+    expect(
+      resolveAbsolutePath("C:foo.mp3", { windows: true, cwd: "C:\\work" }),
+    ).toStrictEqual("C:\\work\\foo.mp3");
+    expect(
+      toWasiPath("C:foo.mp3", { windows: true, cwd: "C:\\work" }),
+    ).toStrictEqual("/C/work/foo.mp3");
+    const otherDrive = { windows: true, cwd: "D:\\work" };
+    expect(resolveAbsolutePath("C:foo.mp3", otherDrive)).toStrictEqual(
+      "C:foo.mp3",
+    );
+    expect(toWasiPath("C:foo.mp3", otherDrive)).toStrictEqual("C:foo.mp3");
+  });
+});
+
 describe.skipIf(process.platform === "win32")(
   "path binding across async boundaries",
   () => {
@@ -227,6 +267,113 @@ describe.skipIf(process.platform === "win32")(
         }
       });
     }
+
+    it("binds relative applyTagsToFile/readTags/applyTags paths before init resolves", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-path-cwd-simple-"));
+      const oldDir = join(dir, "old");
+      const newDir = join(dir, "new");
+      await mkdir(oldDir, { recursive: true });
+      await mkdir(newDir, { recursive: true });
+      const oldSong = join(oldDir, "song.mp3");
+      const newSong = join(newDir, "song.mp3");
+      await writeFile(oldSong, await titledMp3("Old Song"));
+      await writeFile(newSong, await titledMp3("New Song"));
+      try {
+        process.chdir(oldDir);
+        const pendingWrite = applyTagsToFile("song.mp3", {
+          title: "Bound Edit",
+        });
+        process.chdir(newDir);
+        await pendingWrite;
+        expect(await titleAt("wasi", oldSong)).toStrictEqual("Bound Edit");
+        expect(await titleAt("wasi", newSong)).toStrictEqual("New Song");
+
+        process.chdir(oldDir);
+        const pendingRead = readTags("song.mp3");
+        process.chdir(newDir);
+        const tags = await pendingRead;
+        expect(tags.title).toStrictEqual(["Bound Edit"]);
+
+        process.chdir(oldDir);
+        const pendingApply = applyTags("song.mp3", { genre: "Bound Genre" });
+        process.chdir(newDir);
+        const modified = await pendingApply;
+        expect((await readTags(modified)).genre).toStrictEqual(["Bound Genre"]);
+        expect(await titleAt("wasi", oldSong)).toStrictEqual("Bound Edit");
+        expect(await titleAt("wasi", newSong)).toStrictEqual("New Song");
+      } finally {
+        process.chdir(cwd);
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("binds relative batch-writer paths before awaiting init", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-path-cwd-batch-"));
+      const oldDir = join(dir, "old");
+      const newDir = join(dir, "new");
+      await mkdir(oldDir, { recursive: true });
+      await mkdir(newDir, { recursive: true });
+      const oldSong = join(oldDir, "song.mp3");
+      const newSong = join(newDir, "song.mp3");
+      await writeFile(oldSong, await titledMp3("Old Batch"));
+      await writeFile(newSong, await titledMp3("New Batch"));
+      try {
+        process.chdir(oldDir);
+        const pending = writeTagsBatch([
+          { path: "song.mp3", tags: { title: "Batch Edit" } },
+        ]);
+        process.chdir(newDir);
+        const result = await pending;
+        expect(result.items[0]?.status).toStrictEqual("ok");
+        expect(result.items[0]?.path).toStrictEqual("song.mp3");
+        expect(await titleAt("wasi", oldSong)).toStrictEqual("Batch Edit");
+        expect(await titleAt("wasi", newSong)).toStrictEqual("New Batch");
+
+        process.chdir(oldDir);
+        const edited = editTagsBatch(["song.mp3"], (file, path) => {
+          expect(path).toStrictEqual("song.mp3");
+          file.tag().setTitle("Edited Batch");
+        });
+        process.chdir(newDir);
+        const editResult = await edited;
+        expect(editResult.items[0]?.path).toStrictEqual("song.mp3");
+        expect(await titleAt("wasi", oldSong)).toStrictEqual("Edited Batch");
+        expect(await titleAt("wasi", newSong)).toStrictEqual("New Batch");
+      } finally {
+        process.chdir(cwd);
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("binds copyWithTags source and destination before awaiting source open", async () => {
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-path-cwd-copy-"));
+      const oldDir = join(dir, "old");
+      const newDir = join(dir, "new");
+      await mkdir(oldDir, { recursive: true });
+      await mkdir(newDir, { recursive: true });
+      const oldSong = join(oldDir, "song.mp3");
+      const newSong = join(newDir, "song.mp3");
+      const newCopy = join(newDir, "copy.mp3");
+      await writeFile(oldSong, await titledMp3("Copy Source"));
+      await writeFile(newSong, await titledMp3("Other Song"));
+      await writeFile(newCopy, await titledMp3("Other Copy"));
+      try {
+        process.chdir(oldDir);
+        const pending = tl.copyWithTags("song.mp3", "copy.mp3", {
+          title: "Copied Title",
+        });
+        process.chdir(newDir);
+        await pending;
+        const oldCopy = join(oldDir, "copy.mp3");
+        expect(await titleAt("wasi", oldCopy)).toStrictEqual("Copied Title");
+        expect(await titleAt("wasi", oldSong)).toStrictEqual("Copy Source");
+        expect(await titleAt("wasi", newCopy)).toStrictEqual("Other Copy");
+      } finally {
+        process.chdir(cwd);
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
 
     it("binds a relative Simple API writer path before awaiting open", async () => {
       const dir = await mkdtemp(join(tmpdir(), "taglib-path-cwd-simple-"));

@@ -6,7 +6,11 @@ import {
   readCoverArt,
   readPictures,
 } from "../simple/index.ts";
-import { readFileData, resolveFileIdentity } from "../utils/file.ts";
+import {
+  readFileData,
+  resolveAbsolutePath,
+  resolveFileIdentity,
+} from "../utils/file.ts";
 import { publishExistingFile } from "../utils/publish.ts";
 
 /**
@@ -34,16 +38,20 @@ export async function copyCoverArt(
     copyAll?: boolean;
   } = {},
 ): Promise<void> {
+  // Bind both filesystem arguments before the first await; keep the original
+  // spellings for error reporting.
+  const boundSource = resolveAbsolutePath(sourcePath);
+  const boundTarget = resolveAbsolutePath(targetPath);
+  const identity = resolveFileIdentity(boundTarget);
   if (options.copyAll) {
-    const pictures = await readPictures(sourcePath);
+    const pictures = await readPictures(boundSource);
     if (pictures.length === 0) {
       throw new MetadataError("read", `No pictures found. Path: ${sourcePath}`);
     }
-    const identity = resolveFileIdentity(targetPath);
-    const modifiedBuffer = await applyPictures(targetPath, pictures);
-    await publishExistingFile(targetPath, modifiedBuffer, identity);
+    const modifiedBuffer = await applyPictures(boundTarget, pictures);
+    await publishExistingFile(boundTarget, modifiedBuffer, identity);
   } else {
-    const coverData = await readCoverArt(sourcePath);
+    const coverData = await readCoverArt(boundSource);
     if (!coverData) {
       throw new MetadataError(
         "read",
@@ -51,17 +59,16 @@ export async function copyCoverArt(
       );
     }
 
-    const pictures = await readPictures(sourcePath);
+    const pictures = await readPictures(boundSource);
     const coverPicture =
       pictures.find((p: Picture) => p.type === "FrontCover") ?? pictures[0];
 
-    const identity = resolveFileIdentity(targetPath);
     const modifiedBuffer = await applyCoverArt(
-      targetPath,
+      boundTarget,
       coverData,
       coverPicture.mimeType,
     );
-    await publishExistingFile(targetPath, modifiedBuffer, identity);
+    await publishExistingFile(boundTarget, modifiedBuffer, identity);
   }
 }
 
@@ -75,15 +82,15 @@ async function fileExists(path: string): Promise<boolean> {
 }
 
 async function findCoverFile(
-  dir: string,
+  displayDir: string,
+  boundDir: string,
   names: string[],
   extensions: string[],
 ): Promise<string | undefined> {
   for (const name of names) {
     for (const ext of extensions) {
-      const path = `${dir}${name}.${ext}`;
-      if (await fileExists(path)) {
-        return path;
+      if (await fileExists(`${boundDir}${name}.${ext}`)) {
+        return `${displayDir}${name}.${ext}`;
       }
     }
   }
@@ -112,28 +119,43 @@ export async function findCoverArtFiles(audioPath: string): Promise<{
   folder?: string;
   [key: string]: string | undefined;
 }> {
-  const dir = audioPath.substring(0, audioPath.lastIndexOf("/") + 1);
+  const bound = resolveAbsolutePath(audioPath);
+  const displaySlash = Math.max(
+    audioPath.lastIndexOf("/"),
+    audioPath.lastIndexOf("\\"),
+  );
+  const displayDir =
+    displaySlash === -1 ? "" : audioPath.slice(0, displaySlash + 1);
+  const boundSlash = Math.max(bound.lastIndexOf("/"), bound.lastIndexOf("\\"));
+  const boundDir = boundSlash === -1 ? "" : bound.slice(0, boundSlash + 1);
   const extensions = ["jpg", "jpeg", "png", "gif", "webp"];
   const found: Record<string, string> = {};
 
   const frontPath = await findCoverFile(
-    dir,
+    displayDir,
+    boundDir,
     ["cover", "front", "Cover", "Front"],
     extensions,
   );
   if (frontPath) found.front = frontPath;
 
-  const folderPath = await findCoverFile(dir, ["folder", "Folder"], extensions);
+  const folderPath = await findCoverFile(
+    displayDir,
+    boundDir,
+    ["folder", "Folder"],
+    extensions,
+  );
   if (folderPath) found.folder = folderPath;
 
   const otherNames = ["album", "artwork", "Album", "Artwork"];
   for (const name of otherNames) {
-    const path = await findCoverFile(dir, [name], extensions);
+    const path = await findCoverFile(displayDir, boundDir, [name], extensions);
     if (path) found[name.toLowerCase()] = path;
   }
 
   const backPath = await findCoverFile(
-    dir,
+    displayDir,
+    boundDir,
     ["back", "Back", "back-cover", "Back-Cover"],
     extensions,
   );
