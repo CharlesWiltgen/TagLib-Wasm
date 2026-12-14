@@ -47,6 +47,7 @@
 
 #include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_matroska_delta.h"
 
 #include <apefile.h>
 #include <asffile.h>
@@ -247,49 +248,129 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     std::vector<Frame*> frames;
     for (auto* frame : tag->frameList()) frames.push_back(frame);
 
-    std::vector<Frame*> tiplFrames;
-    std::vector<Frame*> tmclFrames;
-    std::set<Frame*> grouped;
+    // TIPL/TMCL frames are edited by pair and never through the single-key
+    // loop. A raw UnknownFrame with either ID is deliberately not a
+    // TextIdentificationFrame: leave it untouched.
+    std::set<Frame*> skip;
     for (auto* frame : frames) {
-        if (frame->frameID() == "TIPL") {
-            tiplFrames.push_back(frame);
-            grouped.insert(frame);
-        } else if (frame->frameID() == "TMCL") {
-            tmclFrames.push_back(frame);
-            grouped.insert(frame);
+        if (frame->frameID() == "TIPL" || frame->frameID() == "TMCL")
+            skip.insert(frame);
+    }
+
+    // TXXX frames are an alternate physical spelling of a grouped key (e.g.
+    // TXXX description "PRODUCER" projects to PRODUCER). TagLib's own
+    // PropertyMap write removes them for set and clear; collect them before
+    // any frame is deleted so the other scans stay valid.
+    std::vector<Frame*> txxxToRemove;
+    for (auto* frame : frames) {
+        auto* user = dynamic_cast<UserTextIdentificationFrame*>(frame);
+        if (user == nullptr) continue;
+        const String key =
+            UserTextIdentificationFrame::txxxToKey(user->description());
+        if (tipl.contains(key) || tmcl.contains(key)) {
+            skip.insert(frame);
+            txxxToRemove.push_back(frame);
         }
     }
 
-    auto apply_group = [&](std::vector<Frame*>& group,
-                           const PropertyMap& changes, bool isTipl) {
+    struct GroupFrame {
+        TextIdentificationFrame* frame;
+        StringList fields;
+        bool changed = false;
+    };
+    std::set<Frame*> removed;
+
+    auto apply_group = [&](const PropertyMap& changes, const char* frameId,
+                           bool isTipl) {
         if (changes.isEmpty()) return;
-        PropertyMap merged;
-        for (auto* frame : group) {
-            if (auto* text = dynamic_cast<TextIdentificationFrame*>(frame)) {
-                for (const auto& [key, values] : text->asProperties())
-                    merged[key] = values;
+        std::vector<GroupFrame> group;
+        for (auto* frame : frames) {
+            // The TIPL group runs first and may remove an emptied frame; the
+            // TMCL group must not dereference it here.
+            if (removed.count(frame) != 0) continue;
+            if (frame->frameID() != frameId) continue;
+            if (auto* text = dynamic_cast<TextIdentificationFrame*>(frame))
+                group.push_back({text, text->fieldList(), false});
+        }
+
+        // A new key goes into an existing frame when one exists; it only
+        // needs a created frame when no physical TIPL/TMCL frame is present.
+        PropertyMap additions;
+        for (const auto& [key, values] : changes) {
+            const bool clearing = values.isEmpty();
+            const String targetRole = isTipl
+                ? involved.value(key)
+                : key.substr(Frame::instrumentPrefix.size());
+            const String folded = values.toString(",");
+            bool matched = false;
+            for (auto& entry : group) {
+                const StringList& fields = entry.fields;
+                StringList next;
+                const unsigned int pairs = fields.size() / 2;
+                bool touched = false;
+                for (unsigned int i = 0; i < pairs; ++i) {
+                    const String& role = fields[2 * i];
+                    if (role.upper() != targetRole.upper()) {
+                        next.append(role);
+                        next.append(fields[2 * i + 1]);
+                        continue;
+                    }
+                    touched = true;
+                    if (clearing) continue;
+                    if (!matched) {
+                        // Keep the original role spelling; replace only the
+                        // value of the first matching pair.
+                        next.append(role);
+                        next.append(folded);
+                        matched = true;
+                    }
+                }
+                if (fields.size() % 2 != 0) next.append(fields.back());
+                if (touched) {
+                    entry.fields = next;
+                    entry.changed = true;
+                }
+            }
+            if (!clearing && !matched) {
+                if (!group.empty()) {
+                    group.front().fields.append(
+                        isTipl ? targetRole
+                               : key.substr(Frame::instrumentPrefix.size()));
+                    group.front().fields.append(folded);
+                    group.front().changed = true;
+                } else {
+                    additions[key] = values;
+                }
             }
         }
-        for (const auto& [key, values] : changes) {
-            if (values.isEmpty()) merged.erase(key);
-            else merged[key] = values;
+
+        for (auto& entry : group) {
+            if (!entry.changed) continue;
+            if (entry.fields.isEmpty()) {
+                tag->removeFrame(entry.frame);
+                removed.insert(entry.frame);
+            } else {
+                entry.frame->setText(entry.fields);
+            }
         }
-        for (auto* frame : group) tag->removeFrame(frame);
-        group.clear();
-        if (merged.isEmpty()) return;
-        auto* created = isTipl
-            ? TextIdentificationFrame::createTIPLFrame(merged)
-            : TextIdentificationFrame::createTMCLFrame(merged);
-        if (created != nullptr) tag->addFrame(created);
+        if (!additions.isEmpty()) {
+            Frame* created = isTipl
+                ? static_cast<Frame*>(
+                      TextIdentificationFrame::createTIPLFrame(additions))
+                : static_cast<Frame*>(
+                      TextIdentificationFrame::createTMCLFrame(additions));
+            if (created != nullptr) tag->addFrame(created);
+        }
     };
-    apply_group(tiplFrames, tipl, true);
-    apply_group(tmclFrames, tmcl, false);
+    apply_group(tipl, "TIPL", true);
+    apply_group(tmcl, "TMCL", false);
+    for (auto* frame : txxxToRemove) tag->removeFrame(frame);
 
     PropertyMap remaining = single;
     for (auto* frame : frames) {
-        // Group frames were removed by apply_group (dangling here) or are
-        // handled above; never dereference them.
-        if (grouped.count(frame) != 0) continue;
+        // Group frames and removed TXXX alternates are handled above; never
+        // dereference them here.
+        if (skip.count(frame) != 0) continue;
         const PropertyMap frameProps = frame_properties(frame);
         if (frameProps.isEmpty()) continue;
         bool touched = false;
@@ -325,6 +406,12 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta)
     // so frames for other keys keep their identity and payload.
     if (auto* id3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
         apply_id3v2_delta(id3v2, delta);
+        return;
+    }
+    // Matroska's setProperties() removes and recreates every SimpleTag, which
+    // drops language/default-language/target-UID metadata of untouched tags.
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        apply_matroska_delta(matroska, delta);
         return;
     }
     // The tag's own projection, never the file's: values that live in some

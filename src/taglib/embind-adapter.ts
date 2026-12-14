@@ -381,6 +381,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return raw.loadPartial(buffer);
     },
     setProperties(update: Record<string, string[]>): void {
+      if (Object.keys(update).length === 0) return; // A merge of nothing.
       if (raw.isMP4()) {
         applyMp4Write(update, "propertyMap");
         return;

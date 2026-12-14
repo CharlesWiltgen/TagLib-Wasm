@@ -13,6 +13,7 @@
 import type { RawMP4FreeformItem } from "../types/tags.ts";
 import {
   type AtomEdit,
+  canonicalField,
   writtenKeyForTypedAtom,
   type PropertyWriteKind,
 } from "./mp4-atom-edits.ts";
@@ -254,11 +255,18 @@ export function freeformAfterWrite(
   const { items, edits } = effects;
   const rawNames = new Map(items.map((item) => [atomOf(item), item.type]));
   const targets = fieldTargets(groups, rawNames, write);
+  // The native rtng item owns advisory writes; the freeform atom is only
+  // dropped when this write actually names ITUNESADVISORY. An unrelated
+  // property write (or the empty map) must not delete a third-party atom.
+  const namesAdvisory = write.fields.some(
+    (field) => canonicalField(field) === "itunesAdvisory",
+  );
   for (const [atom, group] of groups) {
     if (!atom.startsWith(MP4_FREEFORM_PREFIX)) continue;
     const parts = splitFreeformAtom(atom);
     if (parts === undefined) continue;
     if (atom === ADVISORY_ATOM) {
+      if (!namesAdvisory) continue;
       // The advisory write removes every freeform ITUNESADVISORY atom.
       dropAtom(items, parts.mean, parts.name);
       edits.set(atom, { key: atom, type: 1, values: [] });
