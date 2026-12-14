@@ -77,6 +77,8 @@ public:
     LiveFile& operator=(const LiveFile&) = delete;
 
     bool isValid() const;
+    /** Drop the parsed file: only a failed save settles the handle this way. */
+    void invalidate();
     bool fromPath() const { return fromPath_; }
     bool isMp4() const { return mp4_; }
 
@@ -120,21 +122,6 @@ public:
                                   size_t* outSize) const;
 
     bool save(const SaveOptions& options);
-    /**
-     * Save the current state into the handle's private backing without
-     * publishing it to the origin path. A buffer handle already writes into
-     * private bytes; a path handle detaches its backing first, so the same
-     * edited FileRef is saved and the source is never touched.
-     */
-    bool saveToBacking(const SaveOptions& options);
-    /**
-     * Copy the source's complete bytes into a private writable stream and
-     * switch the handle to it, preserving the cursor. Idempotent; false for a
-     * handle that is not path-backed.
-     */
-    bool detachBacking();
-    /** Whether the backing is private bytes (buffer or detached path). */
-    bool isDetached() const { return detached_; }
 
     /** The current file bytes (reads the path for a path-backed handle). */
     std::vector<char> buffer() const;
@@ -151,20 +138,11 @@ public:
 private:
     LiveFile() = default;
     bool adopt(TagLib::File* file);
-    bool save(const SaveOptions& options, bool publish);
     bool reparseBuffer();
     bool reparsePath();
-    bool reparseDetached();
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
-    /**
-     * Settlement for a failed save. TagLib may have written part of the file
-     * before returning false (MP4 saves tag data before chapters), so the
-     * parsed object is never provably current: drop it and the stream, which
-     * makes every later verb fail instead of replaying a stale tree.
-     */
-    void invalidate();
     bool applyWriteMapUnchecked(const uint8_t* data, size_t len);
     void noteTagMutation();
     /** Note property fields an operation named, then the value comparison. */
@@ -190,12 +168,10 @@ private:
     std::string path_;
     /**
      * Two mutually exclusive backings: buffer bytes (`stream_` for a
-     * buffer-opened handle) and path (`pathStream_` delegates to FileStream
-     * until a save-as detaches it to private bytes).
+     * buffer-opened handle) and path (`pathStream_` delegates to FileStream).
      */
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
     std::unique_ptr<taglib_wasm::SwitchableStream> pathStream_;
-    bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
 };
 

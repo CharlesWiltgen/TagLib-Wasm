@@ -120,13 +120,6 @@ export interface FileHandle {
   loadPartial?(image: Uint8Array): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): boolean;
-  /**
-   * WASI path mode: copy the source's complete bytes into a private stream and
-   * switch the handle to it, so a save-as never touches the source.
-   */
-  detachBacking?(): boolean;
-  /** Save into the private backing without publishing to the origin path. */
-  saveDetached?(options?: SaveOptions): boolean;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: Record<string, string[]>): void;
@@ -185,6 +178,8 @@ export interface FileHandle {
   hasId3Tags(): { v1: boolean; v2: boolean };
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
   destroy(): void;
+  /** Drop the parsed file: only a failed save settles the handle this way. */
+  invalidate?(): void;
 }
 
 /**

@@ -7,6 +7,10 @@
 export type NodeFsLike = {
   statSync: (path: string) => unknown;
   readFileSync: (path: string) => Uint8Array;
+  /** Present on every real node:fs; optional so shape checks stay minimal. */
+  writeFileSync?: (path: string, data: Uint8Array) => void;
+  renameSync?: (oldPath: string, newPath: string) => void;
+  unlinkSync?: (path: string) => void;
 };
 
 type ProcessLike = {

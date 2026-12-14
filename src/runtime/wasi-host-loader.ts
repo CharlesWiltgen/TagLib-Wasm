@@ -185,8 +185,8 @@ type LiveOps = Pick<
   WasiModule,
   | "tl_live_open_buffer"
   | "tl_live_open_path"
-  | "tl_live_detach"
   | "tl_live_is_valid"
+  | "tl_live_invalidate"
   | "tl_live_is_mp4"
   | "tl_live_dispose"
   | "tl_live_handle_count"
@@ -200,7 +200,6 @@ type LiveOps = Pick<
   | "tl_live_get_id3v2_frames"
   | "tl_live_strip_id3"
   | "tl_live_save"
-  | "tl_live_save_detached"
   | "tl_live_get_buffer"
   | "tl_live_get_audio_properties"
 >;
@@ -227,10 +226,10 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       )(bufPtr, len),
     tl_live_open_path: (pathPtr) =>
       liveExport<(p: number) => number>(exports, "tl_live_open_path")(pathPtr),
-    tl_live_detach: (handle) =>
-      liveExport<(h: number) => number>(exports, "tl_live_detach")(handle),
     tl_live_is_valid: (handle) =>
       liveExport<(h: number) => number>(exports, "tl_live_is_valid")(handle),
+    tl_live_invalidate: (handle) =>
+      liveExport<(h: number) => void>(exports, "tl_live_invalidate")(handle),
     tl_live_is_mp4: (handle) =>
       liveExport<(h: number) => number>(exports, "tl_live_is_mp4")(handle),
     tl_live_dispose: (handle) =>
@@ -292,22 +291,6 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       liveExport<
         (h: number, v: number, m: number, ev: number, ei: number) => number
       >(exports, "tl_live_save")(
-        handle,
-        version,
-        id3v1Mode,
-        explicitVersion,
-        explicitId3v1,
-      ),
-    tl_live_save_detached: (
-      handle,
-      version,
-      id3v1Mode,
-      explicitVersion,
-      explicitId3v1,
-    ) =>
-      liveExport<
-        (h: number, v: number, m: number, ev: number, ei: number) => number
-      >(exports, "tl_live_save_detached")(
         handle,
         version,
         id3v1Mode,

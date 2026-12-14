@@ -121,7 +121,11 @@ export interface AudioFile {
   setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
 
   /**
-   * Save all changes to the in-memory buffer.
+   * Save all changes. For a buffer-opened handle the modified bytes are written
+   * in memory (read them with `getFileBuffer()`); for a path-opened handle the
+   * file at its source path is rewritten. A successful save settles the handle
+   * to the representation TagLib rendered; a failed one settles the handle to
+   * an invalid state.
    * @param options - MP3/ID3 save controls; ignored for other formats.
    */
   save(options?: SaveOptions): boolean;
@@ -153,17 +157,14 @@ export interface AudioFile {
   /**
    * Save all changes to a file on disk.
    *
-   * The same live object is saved for every destination: a buffer-backed
-   * handle writes the bytes it produced, and a WASI path-backed handle
-   * detaches the untouched source into private bytes before saving there, so
-   * the source is never saved first. A successful save settles the handle to
-   * the representation it just wrote; an intentionally lossy export (for
-   * example `{ id3v2Version: 3 }`) therefore reads back normalized.
-   *
-   * A partially loaded handle re-reads the complete source, transfers the
-   * values you changed to a fresh full handle, and writes the result — in
-   * place (through a verified temporary sibling) or to a different
-   * destination with the source untouched. It throws {@link FileOperationError}
+   * The edits you made are replayed onto a fresh handle opened over the full
+   * source and TagLib renders the result: in place through a verified
+   * temporary sibling (through the original inode when the file has hard
+   * links), or to a different destination with the source untouched. A
+   * partially loaded handle re-reads the complete source the same way. A
+   * successful save settles the handle to the representation it just wrote;
+   * an intentionally lossy export (for example `{ id3v2Version: 3 }`)
+   * therefore reads back normalized. It throws {@link FileOperationError}
    * when the source cannot be re-read or changed since it was opened.
    *
    * @param path - Optional file path. If not provided, saves to the original path.

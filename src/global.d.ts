@@ -42,6 +42,9 @@ declare global {
     test(name: string, fn: () => void | Promise<void>): void;
     readFile(path: string | URL): Promise<Uint8Array>;
     readFileSync(path: string | URL): Uint8Array;
+    writeFileSync(path: string | URL, data: Uint8Array): void;
+    renameSync(oldPath: string | URL, newPath: string | URL): void;
+    removeSync(path: string | URL): void;
     writeFile(path: string | URL, data: Uint8Array): Promise<void>;
     writeTextFile(path: string | URL, data: string): Promise<void>;
     remove(

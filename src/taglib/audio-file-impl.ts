@@ -23,6 +23,9 @@ import {
   type Persistence,
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
+import { renderReplay } from "./partial-save.ts";
+import { resolveFileIdentity } from "../utils/file.ts";
+import { publishSync } from "../utils/sync-fs.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -59,22 +62,25 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     this.persistence = createPersistence(
       () => this.handle,
       () => this.backing,
-      (bytes, partial) => {
-        if (this.module.createFileHandle === undefined) {
-          throw new FileOperationError(
-            "read",
-            "TagLib module not properly initialized: createFileHandle not found",
-          );
-        }
-        // The WASI adapter's factory reads its module off `this`, so call it
-        // through the member expression rather than a detached reference.
-        return createBufferHandle(
-          this.module,
-          () => this.module.createFileHandle(),
-          bytes,
-          partial,
-        );
-      },
+      (bytes, partial) => this.replayHandle(bytes, partial),
+    );
+  }
+
+  /** A fresh library-owned handle over bytes — the replay's TagLib object. */
+  private replayHandle(bytes: Uint8Array, partial: boolean): WasmFileHandle {
+    if (this.module.createFileHandle === undefined) {
+      throw new FileOperationError(
+        "read",
+        "TagLib module not properly initialized: createFileHandle not found",
+      );
+    }
+    // The WASI adapter's factory reads its module off `this`, so call it
+    // through the member expression rather than a detached reference.
+    return createBufferHandle(
+      this.module,
+      () => this.module.createFileHandle(),
+      bytes,
+      partial,
     );
   }
 
@@ -90,7 +96,78 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // taglib-a6c: drop the path-mode cache — save() rewrites the file on
     // disk, so a pre-save snapshot would be served as stale post-save data
     this.pathModeBuffer = null;
-    return this.handle.save(options);
+
+    const backing = this.backing;
+    const origin = backing.originPath;
+    const h = this.handle;
+
+    // The baseline the replay reads: the source bytes the handle was opened
+    // over (a path-backed handle reads its path; a buffer handle still holds
+    // the untouched stream bytes — edits live in TagLib's in-memory objects).
+    let fullBytes: Uint8Array;
+    if (backing.pathBacked) {
+      if (origin === undefined) {
+        throw new FileOperationError(
+          "save",
+          "The path-backed handle has no source path",
+        );
+      }
+      fullBytes = readFileSync(origin);
+    } else {
+      fullBytes = h.getBuffer();
+    }
+    if (fullBytes.length === 0) {
+      throw new FileOperationError(
+        "save",
+        "The handle holds no file bytes",
+        origin,
+      );
+    }
+
+    const target = origin ?? "(in-memory buffer)";
+    let rendered: Uint8Array;
+    try {
+      rendered = renderReplay(
+        backing.edits,
+        (bytes, partial) => this.replayHandle(bytes, partial),
+        fullBytes,
+        options,
+        target,
+      );
+    } catch (error) {
+      // A failed save settles the handle: nothing was published, and the
+      // edits must not keep being served as if they were written.
+      this.handle.invalidate?.();
+      // A path-mode save reported failures by throwing; a buffer handle
+      // reported them as `false`.
+      if (origin !== undefined) throw error;
+      return false;
+    }
+
+    if (origin !== undefined) {
+      const nlink = backing.identity?.nlink ?? 1;
+      publishSync(origin, rendered, nlink);
+    }
+
+    if (h.loadFromBuffer(rendered) !== true) {
+      throw new FileOperationError(
+        "save",
+        "The file was saved, but the live handle could not be reloaded from the rendered bytes",
+        target,
+      );
+    }
+    backing.edits.length = 0;
+    if (origin !== undefined) {
+      const identity = resolveFileIdentity(origin);
+      this.backing = {
+        kind: "full",
+        pathBacked: false,
+        edits: backing.edits,
+        originPath: origin,
+        ...(identity !== undefined ? { identity } : {}),
+      };
+    }
+    return true;
   }
 
   getFileBuffer(): Uint8Array {

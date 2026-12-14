@@ -321,6 +321,7 @@ done
     -Wl,--export=tl_live_open_buffer \
     -Wl,--export=tl_live_open_path \
     -Wl,--export=tl_live_is_valid \
+    -Wl,--export=tl_live_invalidate \
     -Wl,--export=tl_live_is_mp4 \
     -Wl,--export=tl_live_dispose \
     -Wl,--export=tl_live_handle_count \
@@ -334,8 +335,6 @@ done
     -Wl,--export=tl_live_get_id3v2_frames \
     -Wl,--export=tl_live_strip_id3 \
     -Wl,--export=tl_live_save \
-    -Wl,--export=tl_live_save_detached \
-    -Wl,--export=tl_live_detach \
     -Wl,--export=tl_live_get_buffer \
     -Wl,--export=tl_live_get_audio_properties \
     -Wl,--export=tl_free \

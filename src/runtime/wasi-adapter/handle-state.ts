@@ -21,12 +21,10 @@ import {
   type StructuredChannel,
 } from "./tag-keys.ts";
 import {
-  detachLiveBacking,
   openLiveBuffer,
   openLivePath,
   readLiveBuffer,
   readLiveState,
-  saveLiveBacking,
   saveLiveFile,
 } from "./live-io.ts";
 
@@ -58,8 +56,6 @@ export interface HandleState {
   stripId3: { v1: boolean; v2: boolean } | undefined;
   /** A partial handle holds only the concatenated head+tail image. */
   partial: boolean;
-  /** The path backing was detached into private bytes (save-as). */
-  detached: boolean;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -74,7 +70,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
     atomEdits: new Map(),
     stripId3: undefined,
     partial: false,
-    detached: false,
   };
 }
 
@@ -171,7 +166,6 @@ export function loadBuffer(
   resetWriteState(state);
   state.filePath = null;
   state.partial = partial;
-  state.detached = false;
   state.sourceBytes = buffer.length;
   state.live = openLiveBuffer(state.wasi, buffer);
   state.stale = true;
@@ -184,7 +178,6 @@ export function loadPath(state: HandleState, path: string): void {
   resetWriteState(state);
   state.filePath = path;
   state.partial = false;
-  state.detached = false;
   delete state.sourceBytes;
   state.live = openLivePath(state.wasi, path);
   state.stale = true;
@@ -215,36 +208,13 @@ function settleFailedSave(state: HandleState): void {
   resetWriteState(state);
 }
 
-/** Copy a path-backed source into private bytes (a save-as prerequisite). */
-export function detachBacking(state: HandleState): void {
-  detachLiveBacking(state.wasi, state.live);
-  // The origin path stays the default destination; only the bytes moved.
-  state.detached = true;
-}
-
 /**
- * Save into the private backing without publishing. Used by save-as after
- * detaching, so the source file is never saved first.
+ * Drop the parsed file after a failed save: the native object is invalid and
+ * the projection and write records describe it no longer.
  */
-export function saveDetached(
-  state: HandleState,
-  options?: SaveOptions,
-): boolean {
-  if (state.live === 0 || state.partial) return false;
-  let saved: boolean;
-  try {
-    saved = saveLiveBacking(state.wasi, state.live, options);
-  } catch (error) {
-    settleFailedSave(state);
-    throw error;
-  }
-  if (saved) {
-    resetWriteState(state);
-    refresh(state);
-    return true;
-  }
+export function invalidateHandle(state: HandleState): void {
+  if (state.live !== 0) state.wasi.tl_live_invalidate(state.live);
   settleFailedSave(state);
-  return false;
 }
 
 export function save(state: HandleState, options?: SaveOptions): boolean {
@@ -275,11 +245,7 @@ export function getBuffer(state: HandleState): Uint8Array {
   // Path mode keeps the bytes on disk, matching the previous contract: a
   // pre-save checksum must not copy the whole file out of the guest. A window
   // holds two regions with an opaque middle, never a complete file.
-  if (
-    state.live === 0 ||
-    state.partial ||
-    (state.filePath !== null && !state.detached)
-  ) {
+  if (state.live === 0 || state.partial || state.filePath !== null) {
     return new Uint8Array(0);
   }
   return readLiveBuffer(state.wasi, state.live);
@@ -292,6 +258,5 @@ export function destroy(state: HandleState): void {
   state.rawProperties = null;
   state.filePath = null;
   state.partial = false;
-  state.detached = false;
   state.stale = true;
 }

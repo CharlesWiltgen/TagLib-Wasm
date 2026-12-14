@@ -616,14 +616,14 @@ const updated = editable.getFileBuffer();
 A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
 seeks through the file for its tags and ignores `partial` and the window sizes.
 A full handle saves in place with `save()` and can write a different path with
-`saveToFile()`; on WASI a save-as detaches the untouched source into private
-bytes first. A partially loaded handle saves with `saveToFile()`: it re-reads
-the complete source, transfers the values you changed to a fresh full handle,
-and writes the result — in place through a verified temporary sibling, or to a
-different destination with the source left untouched. `save()` and
-`getFileBuffer()` throw `FileOperationError` on a partial handle because only
-its windows are in memory. Partial loading applies when the metadata is
-provably inside the windows (MPEG, FLAC, Ogg, MP4); other files load in full.
+`saveToFile()`. Every save replays the edits you made onto a fresh handle
+opened over the full source, lets TagLib render it, and writes the result — in
+place through a verified temporary sibling, or to a different destination with
+the source left untouched. A partially loaded handle saves with `saveToFile()`:
+it re-reads the complete source the same way. `save()` and `getFileBuffer()`
+throw `FileOperationError` on a partial handle because only its windows are in
+memory. Partial loading applies when the metadata is provably inside the
+windows (MPEG, FLAC, Ogg, MP4); other files load in full.
 
 ### Runtime Optimization Tiers
 

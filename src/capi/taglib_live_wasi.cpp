@@ -128,13 +128,9 @@ int tl_live_open_path(const char* path) {
     }
 }
 
-int tl_live_detach(int handle) {
+void tl_live_invalidate(int handle) {
     auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live detach: bad handle");
-    return file->detachBacking()
-               ? 0
-               : fail(TL_ERROR_IO_READ, "live detach: cannot read the source");
+    if (file != nullptr) file->invalidate();
 }
 
 int tl_live_is_valid(int handle) {
@@ -314,21 +310,6 @@ int tl_live_save(int handle, int version, int id3v1Mode, int explicitVersion,
                    : fail(TL_ERROR_IO_WRITE, "live save: save failed");
     } catch (const std::exception&) {
         return fail(TL_ERROR_PARSE_FAILED, "live save: threw");
-    }
-}
-
-int tl_live_save_detached(int handle, int version, int id3v1Mode,
-                          int explicitVersion, int explicitId3v1) {
-    auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live save backing: bad handle");
-    try {
-        return file->saveToBacking(saveOptions(version, id3v1Mode,
-                                               explicitVersion, explicitId3v1))
-                   ? 0
-                   : fail(TL_ERROR_IO_WRITE, "live save backing failed");
-    } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live save backing: threw");
     }
 }
 

@@ -2359,6 +2359,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
+        .function("invalidate", &FileHandle::invalidate)
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setProperties", &FileHandle::setProperties)

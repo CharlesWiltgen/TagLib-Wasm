@@ -19,15 +19,14 @@ import {
   getBuffer,
   type HandleState,
   createHandleState,
-  detachBacking,
   invalidate,
+  invalidateHandle,
   isMp4,
   isValid,
   loadBuffer,
   loadPath,
   markDirty,
   save,
-  saveDetached,
 } from "./handle-state.ts";
 import type { StructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
@@ -144,20 +143,6 @@ export class WasiFileHandle implements FileHandle {
     this.checkNotDestroyed();
     loadBuffer(this.state, image, true);
     return true;
-  }
-
-  /** Copy the path backing into private bytes (save-as prerequisite). */
-  detachBacking(): boolean {
-    this.checkNotDestroyed();
-    if (this.state.live === 0) return false;
-    detachBacking(this.state);
-    return true;
-  }
-
-  /** Save into the private backing without publishing to the origin path. */
-  saveDetached(options?: SaveOptions): boolean {
-    this.checkNotDestroyed();
-    return saveDetached(this.state, options);
   }
 
   isValid(): boolean {
@@ -430,6 +415,10 @@ export class WasiFileHandle implements FileHandle {
   removeId3v2Frames(id: string): void {
     this.checkNotDestroyed();
     this.setId3v2Frames(id, []);
+  }
+
+  invalidate(): void {
+    invalidateHandle(this.state);
   }
 
   destroy(): void {

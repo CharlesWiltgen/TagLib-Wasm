@@ -1,16 +1,11 @@
 /**
  * The persistence boundary: the one capability a live handle binds at open.
  *
- * A save is "save the edited object", never "transfer these edits". For a full
- * handle the object's own bytes are the file: a buffer-backed handle saves and
- * hands its bytes to the destination, a path-backed handle saves in place, and
- * a save-as first detaches the untouched source into private bytes and saves
- * the SAME FileRef into them.
- *
- * A partial handle holds only the source's head and tail. Its save re-reads the
- * complete source, diffs the edited object against the stored original image,
- * and applies that difference to a fresh handle over the complete file; see
- * partial-save.ts.
+ * A save replays the caller's own edits onto a fresh TagLib handle opened over
+ * the full source, lets TagLib render it, and publishes the rendered bytes.
+ * Full and partial handles share that path; only how the source bytes are
+ * read differs (a buffer handle still holds them untouched; a path or partial
+ * handle re-reads its source). See partial-save.ts.
  */
 import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
@@ -18,11 +13,18 @@ import { FileOperationError } from "../errors.ts";
 import { writeFileData } from "../utils/write.ts";
 import {
   type FileIdentity,
+  readFileData,
   resolveFileIdentity,
   resolveTargetRelation,
 } from "../utils/file.ts";
-import { savePartial, type PartialSaveContext } from "./partial-save.ts";
+import {
+  publishInPlace,
+  renderReplay,
+  savePartial,
+  type PartialSaveContext,
+} from "./partial-save.ts";
 import type { RecordedEdit } from "./partial-edits.ts";
+import { sourceReadError } from "./open-handle.ts";
 
 /** The real layout of the source when a partial load read its windows. */
 export type WindowLayout = {
@@ -36,9 +38,11 @@ export type Backing =
   | {
       readonly kind: "full";
       readonly originPath?: string;
-      readonly identity?: FileIdentity;
+      identity?: FileIdentity;
       /** The live FileRef writes through a stream bound to a real path. */
       readonly pathBacked: boolean;
+      /** Mutating calls made on this handle, replayed on save. */
+      readonly edits: RecordedEdit[];
     }
   | {
       readonly kind: "partial";
@@ -72,6 +76,7 @@ function fullBacking(originPath: string | undefined, pathBacked: boolean) {
   return {
     kind: "full" as const,
     pathBacked,
+    edits: [] as RecordedEdit[],
     ...(originPath !== undefined ? { originPath } : {}),
     ...(identity !== undefined ? { identity } : {}),
   };
@@ -114,17 +119,19 @@ function saveError(message: string, path: string): FileOperationError {
 }
 
 /**
- * Both backends settle after a save: the handle is reparsed from the bytes it
- * just rendered. That is the documented consequence for an intentionally
- * lossy export (for example ID3v2.3): later reads report the normalized
- * on-disk representation, not the pre-save in-memory values.
+ * Save the recorded edits: a fresh TagLib handle parses the source, the edits
+ * the caller made are replayed through TagLib's setters, TagLib renders the
+ * result, and the handle settles on those bytes. Every backend and every
+ * destination share this path; a path destination that is the source is
+ * replaced atomically (or written in place when it has hard links).
  */
 async function saveFull(
   handle: () => WasmFileHandle,
   backing: Extract<Backing, { kind: "full" }>,
   target: string,
   options: SaveOptions | undefined,
-): Promise<void> {
+  createHandle: (bytes: Uint8Array, partial: boolean) => WasmFileHandle,
+): Promise<Backing> {
   const relation = resolveTargetRelation(
     backing.originPath,
     backing.identity,
@@ -140,37 +147,65 @@ async function saveFull(
   const same = relation.relation === "same";
   const h = handle();
 
-  if (backing.pathBacked && !same) {
-    // Detach the source's complete bytes into a private stream, then save the
-    // same edited object into it. The source is never saved, only read.
-    if (h.detachBacking?.() !== true) {
-      throw saveError(
-        "This build cannot detach a path backing. Rebuild build/taglib-wasi.wasm",
-        target,
-      );
+  // The baseline the replay reads: the source bytes the handle was opened
+  // over. A path-backed handle reads its path; a buffer handle still holds
+  // the untouched stream bytes (edits live in TagLib's in-memory objects).
+  let fullBytes: Uint8Array;
+  if (backing.pathBacked) {
+    if (backing.originPath === undefined) {
+      throw saveError("The path-backed handle has no source path", target);
     }
-    if (h.saveDetached?.(options) !== true) {
-      throw saveError("Failed to save changes to private bytes", target);
+    try {
+      fullBytes = await readFileData(backing.originPath);
+    } catch (error) {
+      throw sourceReadError(target, error);
     }
-    const bytes = h.getBuffer();
-    if (bytes.length === 0) {
-      throw saveError("Save produced no file bytes", target);
+  } else {
+    fullBytes = h.getBuffer();
+    if (fullBytes.length === 0) {
+      throw saveError("The handle holds no file bytes", target);
     }
-    await writeFileData(target, bytes);
-    return;
   }
 
-  if (!h.save(options)) {
-    throw saveError("Failed to save changes", target);
+  const rendered = renderReplay(
+    backing.edits,
+    createHandle,
+    fullBytes,
+    options,
+    target,
+  );
+
+  if (same && backing.originPath !== undefined) {
+    const nlink = relation.identity?.nlink ?? backing.identity?.nlink ?? 1;
+    if (nlink > 1) {
+      // An atomic rename would split the hard links; write through the inode.
+      await writeFileData(backing.originPath, rendered);
+    } else {
+      await publishInPlace(backing.originPath, rendered);
+    }
+  } else {
+    await writeFileData(target, rendered);
   }
-  // A path-backed in-place save already wrote through its stream; every other
-  // full backing must publish the bytes it just produced.
-  if (backing.pathBacked && same) return;
-  const bytes = h.getBuffer();
-  if (bytes.length === 0) {
-    throw saveError("Save produced no file bytes", target);
+
+  // The handle describes the bytes just rendered (the documented settle: a
+  // lossy export reads back normalized).
+  if (h.loadFromBuffer(rendered) !== true) {
+    throw saveError(
+      "The file was saved, but the live handle could not be reloaded from the rendered bytes",
+      target,
+    );
   }
-  await writeFileData(target, bytes);
+  backing.edits.length = 0;
+  const origin = backing.originPath;
+  const identity =
+    origin !== undefined ? resolveFileIdentity(origin) : undefined;
+  return {
+    kind: "full",
+    pathBacked: false,
+    edits: backing.edits,
+    ...(origin !== undefined ? { originPath: origin } : {}),
+    ...(identity !== undefined ? { identity } : {}),
+  };
 }
 
 export function createPersistence(
@@ -191,8 +226,7 @@ export function createPersistence(
         };
         return await savePartial(context);
       }
-      await saveFull(handle, current, target, options);
-      return current;
+      return await saveFull(handle, current, target, options, createHandle);
     },
   };
 }

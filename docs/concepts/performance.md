@@ -258,10 +258,10 @@ pathFile.tag().setTitle("New Title");
 await pathFile.saveToFile();
 ```
 
-A full (non-partial) save-as always saves the same live object. On a WASI path
-open the untouched source is detached into private bytes first, so the source
-is never saved as a side effect. After any successful save the handle reports
-the representation it just wrote; an intentionally lossy export (for example
+Every save replays the edits you made onto a fresh handle opened over the full
+source and lets TagLib render the result — a save-as never modifies the source
+as a side effect. After any successful save the handle reports the
+representation it just wrote; an intentionally lossy export (for example
 `{ id3v2Version: 3 }`) therefore reads back normalized.
 
 ### Best Practices

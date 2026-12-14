@@ -25,7 +25,7 @@ import {
 } from "./metadata-extent.ts";
 import type { Backing, WindowLayout } from "./persistence.ts";
 import { sourceReadError } from "./open-handle.ts";
-import { replayEdits } from "./partial-edits.ts";
+import { type RecordedEdit, replayEdits } from "./partial-edits.ts";
 
 type PartialBacking = Extract<Backing, { kind: "partial" }>;
 
@@ -132,17 +132,21 @@ function verifySize(backing: PartialBacking, bytes: Uint8Array): void {
 
 /**
  * Replay the recorded edits on a fresh full handle, save it, and return the
- * bytes it rendered.
+ * bytes it rendered. Every save — full or partial — goes through this: the
+ * source bytes are parsed fresh, the caller's own edits are replayed through
+ * TagLib's setters, and TagLib renders the result.
  */
-function renderReplay(
-  context: PartialSaveContext,
+export function renderReplay(
+  edits: readonly RecordedEdit[],
+  createHandle: (bytes: Uint8Array, partial: boolean) => WasmFileHandle,
   fullBytes: Uint8Array,
+  options: SaveOptions | undefined,
+  target: string,
 ): Uint8Array {
-  const { backing, target, createHandle } = context;
   const fresh = createHandle(fullBytes, false);
   try {
     try {
-      replayEdits(fresh, backing.edits);
+      replayEdits(fresh, edits);
     } catch (error) {
       throw new FileOperationError(
         "save",
@@ -151,7 +155,7 @@ function renderReplay(
         { cause: error },
       );
     }
-    if (!fresh.save(context.options)) {
+    if (!fresh.save(options)) {
       throw new FileOperationError("save", "Failed to save changes", target);
     }
     const rendered = fresh.getBuffer();
@@ -169,7 +173,7 @@ function renderReplay(
 }
 
 /** Replace the source atomically: a verified temporary sibling, then rename. */
-async function publishInPlace(
+export async function publishInPlace(
   origin: string,
   bytes: Uint8Array,
 ): Promise<void> {
@@ -264,6 +268,7 @@ function rebase(
     return {
       kind: "full",
       pathBacked: false,
+      edits: backing.edits,
       ...(origin !== undefined ? { originPath: origin } : {}),
       ...(identity !== undefined ? { identity } : {}),
     };
@@ -307,7 +312,13 @@ export async function savePartial(
   const fullBytes = await readSource(backing, target);
   verifySize(backing, fullBytes);
 
-  const rendered = renderReplay(context, fullBytes);
+  const rendered = renderReplay(
+    backing.edits,
+    context.createHandle,
+    fullBytes,
+    context.options,
+    target,
+  );
   if (same && origin !== undefined) await publishInPlace(origin, rendered);
   else await writeFileData(target, rendered);
   const windows = settleHandle(context, rendered);

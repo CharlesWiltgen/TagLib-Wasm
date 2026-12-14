@@ -65,16 +65,6 @@ std::string toUtf8(const TagLib::String& s) { return s.to8Bit(true); }
 
 constexpr size_t kId3v1CommentSize = taglib_wasm::kId3v1CommentSize;
 
-bool writePathBytes(const char* path, const std::vector<char>& bytes) {
-    // A zero-byte write is never success: the destination would be truncated.
-    if (bytes.empty()) return false;
-    std::FILE* file = std::fopen(path, "wb");
-    if (file == nullptr) return false;
-    const size_t wrote = std::fwrite(bytes.data(), 1, bytes.size(), file);
-    const bool flushed = std::fflush(file) == 0;
-    return std::fclose(file) == 0 && flushed && wrote == bytes.size();
-}
-
 /** Read the whole file into memory; empty vector on failure. */
 std::vector<char> readPathBytes(const char* path) {
     std::vector<char> out;
@@ -162,7 +152,6 @@ void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
     pathStream_.reset();
-    detached_ = false;
     rawMappedFrameIds_.clear();
     id3v1CommentEditable_ = true;
     id3v2Comment_.clear();
@@ -216,52 +205,7 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     return live;
 }
 
-bool LiveFile::detachBacking() {
-    if (!fromPath_) return false;
-    if (detached_) return true;
-    if (pathStream_ == nullptr) return false;
-    // Copy through the OPEN stream, not the path: the stream is bound to the
-    // inode the parsed object describes, while the path may name a replacement.
-    const TagLib::offset_t position = pathStream_->tell();
-    const TagLib::offset_t length = pathStream_->length();
-    if (length <= 0) return false;
-    std::vector<char> bytes(static_cast<size_t>(length));
-    pathStream_->seek(0, TagLib::IOStream::Beginning);
-    size_t got = 0;
-    while (got < bytes.size()) {
-        const TagLib::ByteVector chunk =
-            pathStream_->readBlock(bytes.size() - got);
-        if (chunk.isEmpty()) break;
-        std::memcpy(bytes.data() + got, chunk.data(), chunk.size());
-        got += chunk.size();
-    }
-    pathStream_->seek(position, TagLib::IOStream::Beginning);
-    if (got != bytes.size()) return false;
-    pathStream_->switchToMemory(std::move(bytes));
-    detached_ = true;
-    return true;
-}
-
-bool LiveFile::reparseDetached() {
-    auto* memory = pathStream_ != nullptr ? pathStream_->memory() : nullptr;
-    if (memory == nullptr) return false;
-    const std::span<const char> bytes(memory->bufData(), memory->bufSize());
-    auto fresh = std::make_unique<taglib_wasm::VectorStream>(bytes);
-    bool mp4 = false;
-    std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(fresh.get(), bytes, &mp4, &ref)) return false;
-    mp4_ = mp4;
-    ref_ = std::move(ref);
-    pathStream_->replaceMemory(std::move(fresh));
-    return true;
-}
-
 std::span<const char> LiveFile::residentBytes() const {
-    if (detached_ && pathStream_ != nullptr) {
-        const auto* memory = pathStream_->memory();
-        if (memory == nullptr) return {};
-        return std::span<const char>(memory->bufData(), memory->bufSize());
-    }
     if (!fromPath_ && stream_ != nullptr) {
         return std::span<const char>(stream_->bufData(), stream_->bufSize());
     }
@@ -269,11 +213,6 @@ std::span<const char> LiveFile::residentBytes() const {
 }
 
 std::span<char> LiveFile::mutableResidentBytes() {
-    if (detached_ && pathStream_ != nullptr) {
-        auto* memory = pathStream_->memory();
-        if (memory == nullptr) return {};
-        return std::span<char>(memory->mutableBufData(), memory->bufSize());
-    }
     if (!fromPath_ && stream_ != nullptr) {
         return std::span<char>(stream_->mutableBufData(), stream_->bufSize());
     }
@@ -528,16 +467,7 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
     }
 }
 
-bool LiveFile::save(const SaveOptions& options) { return save(options, true); }
-
-bool LiveFile::saveToBacking(const SaveOptions& options) {
-    // A buffer handle already writes into private bytes; a path handle must
-    // detach first so the source is never saved, only read for its bytes.
-    if (fromPath_ && !detached_ && !detachBacking()) return false;
-    return save(options, false);
-}
-
-bool LiveFile::save(const SaveOptions& options, bool publish) {
+bool LiveFile::save(const SaveOptions& options) {
     if (!isValid()) return false;
 
     // Save-preservation policy. Both rules exist because TagLib's save is not
@@ -647,7 +577,7 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
     // before anything reads or patches the path. Emscripten's buffer handle
     // has the same lifetime rule even though a VectorStream needs no flush.
     ref_.reset();
-    if (fromPath_ && !detached_ && pathStream_ != nullptr) {
+    if (fromPath_ && pathStream_ != nullptr) {
         pathStream_->replaceDelegate(std::make_unique<TagLib::FileStream>(
             TagLib::FileName(path_.c_str())));
     }
@@ -668,24 +598,12 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
         }
     }
 
-    // A detached path backing is private: an ordinary save publishes it to the
-    // origin, while a save-as publishes the requested destination through its
-    // caller. The bytes are complete and settled either way.
-    if (detached_ && publish) {
-        if (!writePathBytes(path_.c_str(), buffer())) {
-            invalidate();
-            return false;
-        }
-    }
-
     // Upstream MP4::Tag::saveExisting leaves the ilst offset stale, so a
     // second save on the same object writes at the old location. Reparsing
     // after every save also gives the handle the state a reopen would: TagLib
     // may normalize a written value, and path mode must see the disk.
     bool reparsed = false;
-    if (detached_) {
-        reparsed = reparseDetached();
-    } else if (fromPath_) {
+    if (fromPath_) {
         reparsed = reparsePath();
     } else {
         reparsed = reparseBuffer();
@@ -702,14 +620,6 @@ bool LiveFile::save(const SaveOptions& options, bool publish) {
 }
 
 std::vector<char> LiveFile::buffer() const {
-    // A detached backing outlives the parsed object by design: the publish
-    // step runs after ref_ is released so the written bytes are complete.
-    if (detached_ && pathStream_ != nullptr) {
-        const auto* memory = pathStream_->memory();
-        if (memory == nullptr) return {};
-        return std::vector<char>(memory->bufData(),
-                                 memory->bufData() + memory->bufSize());
-    }
     if (fromPath_) return readPathBytes(path_.c_str());
     if (stream_ == nullptr) return {};
     return std::vector<char>(stream_->bufData(),

@@ -51,17 +51,6 @@ export function openLiveBuffer(wasi: WasiModule, buffer: Uint8Array): number {
   return handle;
 }
 
-/** Copy a path-backed backing into private bytes (save-as prerequisite). */
-export function detachLiveBacking(wasi: WasiModule, handle: number): void {
-  if (wasi.tl_live_detach(handle) !== 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read",
-      " (detach the live backing)",
-    );
-  }
-}
-
 export function openLivePath(wasi: WasiModule, path: string): number {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(path);
@@ -220,22 +209,6 @@ export function saveLiveFile(
       " (live handle)",
     );
   }
-  return false;
-}
-
-/** Save into the private backing without publishing to the origin path. */
-export function saveLiveBacking(
-  wasi: WasiModule,
-  handle: number,
-  options: SaveOptions | undefined,
-): boolean {
-  const result = wasi.tl_live_save_detached(handle, ...saveArgs(options));
-  if (result === 0) return true;
-  throwForErrorCode(
-    wasi.tl_get_last_error_code(),
-    "write tags",
-    " (live handle backing)",
-  );
   return false;
 }
 
