@@ -237,26 +237,23 @@ themselves.
 
 ### Smart Save Behavior
 
-A partial handle is an editable head, an opaque gap and an editable tail. It
-saves **in place**: the file's metadata regions are rendered, the bytes in
-between are copied unchanged, and the result replaces the source through a
-verified temporary sibling. `save()` and `getFileBuffer()` still throw
-`FileOperationError`.
-
-A different destination is refused: reproducing the file elsewhere would need
-the audio bytes the handle deliberately never loaded. Open with
-`{ partial: false }` to save a copy.
+A partial handle keeps only the metadata windows in memory. `saveToFile()`
+re-reads the complete source, transfers the values you changed from the edited
+handle to a fresh full handle, and writes the result. Saving **in place** (no
+`path`) replaces the source through a verified temporary sibling; saving to a
+**different destination** leaves the source untouched. `save()` and
+`getFileBuffer()` still throw `FileOperationError` because the middle of the
+file is not in memory.
 
 ```typescript
-// In place: the middle of the file is preserved byte for byte
-using file = await taglib.open("/music/large.mp3", { partial: true });
+// In place: the complete source is re-read, then replaced through a
+// verified temporary sibling
+using file = await taglib.open(fileInput);
 file.tag().setTitle("New Title");
-await file.saveToFile(); // same source only
+await file.saveToFile();
 
-// A copy needs the bytes in memory
-using editable = await taglib.open("/music/large.mp3", { partial: false });
-editable.tag().setTitle("New Title");
-await editable.saveToFile("/music/large-edited.mp3");
+// A copy works too: the source is re-read, then written to the destination
+await file.saveToFile("/music/large-edited.mp3");
 ```
 
 A full (non-partial) save-as always saves the same live object. On a WASI path
@@ -271,30 +268,31 @@ the representation it just wrote; an intentionally lossy export (for example
    default; there is nothing to switch on.
 2. **Budget the window, not the file**: with the defaults the memory cost is
    about 1.1MB for any file size.
-3. **Reopen in full for a copy**: a partial handle saves in place, but
-   `save()` and `getFileBuffer()` throw and a different destination is
-   refused, so use `{ partial: false }` when you need the bytes.
+3. **Use `saveToFile()` for partial handles**: it re-reads the complete source
+   and writes the result. `save()` and `getFileBuffer()` throw when only the
+   windows are in memory, so use `{ partial: false }` when you need the bytes.
 
 Files no larger than the windows load in full and never become partial.
 
 ### Limitations
 
-1. **In-place saves only**: a partial handle publishes over its own source; a
-   copy needs a full reopen. A source with extra hard links is refused rather
-   than split by the atomic replacement.
+1. **In-place save refuses hard links**: replacing the source atomically would
+   split a hard-linked file, so an in-place `saveToFile()` on a source with
+   extra links is refused; save to a different destination or reopen with
+   `{ partial: false }`.
 2. **Not for streaming**: requires random access to the file.
-3. **Format dependent**: partial saves are proven for MPEG audio (MP3/ADTS AAC)
-   and native FLAC. A format whose metadata sits outside the windows — or whose
-   writer can reach through the gap, such as MP4 or Ogg — falls back to a full
-   read.
+3. **Format dependent**: partial loading applies when a container walker can
+   prove the metadata sits inside the windows (MPEG, FLAC, Ogg, MP4). A file
+   whose metadata overruns the windows, or an unknown format, is read in full.
 
 ### Error Handling
 
 Opening never throws because partial loading is unsupported — a file that does
-not fit the windows, or whose format cannot be saved partially, is read in full.
-The failures are on the handle: `save()` and `getFileBuffer()` throw
+not fit the windows, or whose format is not recognised, is read in full. The
+failures are on the handle: `save()` and `getFileBuffer()` throw
 `FileOperationError` for a partially loaded file, and `saveToFile()` throws when
-the destination is not the source or the source changed since it was opened.
+the source is no longer readable, has changed since it was opened, or (for an
+in-place save) has hard links.
 
 ```typescript
 import { FileOperationError } from "taglib-wasm";

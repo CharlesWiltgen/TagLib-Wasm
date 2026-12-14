@@ -617,11 +617,13 @@ A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
 seeks through the file for its tags and ignores `partial` and the window sizes.
 A full handle saves in place with `save()` and can write a different path with
 `saveToFile()`; on WASI a save-as detaches the untouched source into private
-bytes first. A partially loaded handle saves only **in place** with
-`saveToFile()`: a different destination would need the audio bytes it never
-loaded, so it is refused. `save()` and `getFileBuffer()` throw
-`FileOperationError` on a partial handle. Partial saves are proven for MPEG
-audio and native FLAC; other formats load in full.
+bytes first. A partially loaded handle saves with `saveToFile()`: it re-reads
+the complete source, transfers the values you changed to a fresh full handle,
+and writes the result — in place through a verified temporary sibling, or to a
+different destination with the source left untouched. `save()` and
+`getFileBuffer()` throw `FileOperationError` on a partial handle because only
+its windows are in memory. Partial loading applies when the metadata is
+provably inside the windows (MPEG, FLAC, Ogg, MP4); other files load in full.
 
 ### Runtime Optimization Tiers
 
@@ -795,12 +797,13 @@ under every bundler:
 
 - **Memory Usage (browsers)** – By default a `File` reads only the
   header/footer window through `File.slice()`, falling back to the whole file
-  when the metadata overruns that window or the format cannot be saved
-  partially (MPEG and native FLAC can). A partially loaded handle saves in
-  place with `saveToFile()` but cannot hand back its bytes or write a different
-  destination: `getFileBuffer()` and `save()` throw `FileOperationError`, and a
-  different destination is refused, so open with `{ partial: false }` when you
-  need the edited bytes in memory or a copy.
+  when the metadata overruns that window or the format's metadata cannot be
+  proven to fit. A partially loaded handle saves with `saveToFile()` (in place
+  or to a different destination: the complete source is re-read to build the
+  result), but cannot hand back its bytes or use `save()`: `getFileBuffer()`
+  and `save()` throw `FileOperationError`, so open with `{ partial: false }`
+  when you need the edited bytes in memory. An in-place save requires a source
+  with a single hard link.
   On Node.js/Deno, a WASI path open seeks through the file instead and ignores
   the window options. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature

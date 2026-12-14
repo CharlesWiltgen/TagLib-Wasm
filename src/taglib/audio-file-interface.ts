@@ -160,10 +160,11 @@ export interface AudioFile {
    * the representation it just wrote; an intentionally lossy export (for
    * example `{ id3v2Version: 3 }`) therefore reads back normalized.
    *
-   * A partially loaded handle can only be published over its own source: a
-   * different destination requires the audio bytes that were never loaded and
-   * throws {@link FileOperationError}. Saving in place preserves the opaque
-   * middle byte for byte.
+   * A partially loaded handle re-reads the complete source, transfers the
+   * values you changed to a fresh full handle, and writes the result — in
+   * place (through a verified temporary sibling) or to a different
+   * destination with the source untouched. It throws {@link FileOperationError}
+   * when the source cannot be re-read or changed since it was opened.
    *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.

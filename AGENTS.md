@@ -223,10 +223,12 @@ props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains
 // LAME stream ReplayGain is separate from tag-level REPLAYGAIN_* properties.
 
 // Save
-audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile() in place)
+audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile())
 audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2.4 + ID3v1 sync
 // saveToFile(): a full handle can write a different path (WASI detaches the
-// source into private bytes first); a partial handle saves in place only.
+// source into private bytes first); a partial handle re-reads the complete
+// source and can save in place (verified temporary sibling) or to a different
+// destination.
 // Both read back the rendered representation after a save.
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
 

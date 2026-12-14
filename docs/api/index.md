@@ -993,11 +993,12 @@ interface OpenOptions {
 
 `partial` affects a `File` input and a path opened on the Emscripten backend; a
 WASI path open is seek-based and ignores it. A partially loaded handle cannot
-`save()` or `getFileBuffer()` (both throw `FileOperationError`): use
-`saveToFile()` **in place**, or open with `{ partial: false }` when you need the
-bytes or a copy. A different destination is refused because the audio between
-the windows was never loaded. Partial saves are proven for MPEG audio and native
-FLAC; other formats load in full.
+`save()` or `getFileBuffer()` (both throw `FileOperationError`) because only its
+header and footer windows are in memory: use `saveToFile()` (in place or to a
+different destination — the complete source is re-read to build the result), or
+open with `{ partial: false }` when you need the bytes in memory. Partial
+loading applies when the format's metadata is provably inside the windows
+(MPEG, FLAC, Ogg, MP4); other files load in full.
 
 ##### Returns
 
@@ -2120,7 +2121,7 @@ save(options?: SaveOptions): boolean
 
 Returns `true` if successful. A failed write throws `FileOperationError` — in
 particular when the handle is partially loaded (open with `{ partial: false }`
-or use `saveToFile()` in place), and when a WASI path-mode write fails.
+or use `saveToFile()`), and when a WASI path-mode write fails.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2153,9 +2154,10 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
   `save()`; ignored for other formats.
 
 **Smart Save for Partial Loading**: When the file was opened with partial
-loading enabled, `saveToFile()` automatically loads the complete file before
-saving, ensuring all audio data is preserved while applying your metadata
-changes.
+loading enabled, `saveToFile()` re-reads the complete source, transfers the
+values you changed to a fresh full handle, and writes the result. Saving in
+place (no `path`) replaces the source through a verified temporary sibling; a
+different destination leaves the source untouched.
 
 ##### Example
 

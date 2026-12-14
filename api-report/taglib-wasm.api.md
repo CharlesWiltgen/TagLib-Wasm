@@ -146,7 +146,8 @@ export interface AudioFile {
 // @internal
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // Warning: (ae-forgotten-export) The symbol "WasmFileHandle" needs to be exported by the entry point index.d.ts
-    constructor(module: TagLibModule, fileHandle: WasmFileHandle, sourcePath?: string, originalSource?: string | Uint8Array | ArrayBuffer | File, isPartiallyLoaded?: boolean, partialLoadOptions?: OpenOptions);
+    // Warning: (ae-forgotten-export) The symbol "Backing" needs to be exported by the entry point index.d.ts
+    constructor(module: TagLibModule, fileHandle: WasmFileHandle, sourcePath?: string, originalSource?: string | Uint8Array | ArrayBuffer | File, backing?: Backing);
     // (undocumented)
     getFileBuffer(): Uint8Array;
     // (undocumented)
