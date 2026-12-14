@@ -8,6 +8,12 @@ import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
+import {
+  type FileIdentity,
+  resolveAbsolutePath,
+  resolveFileIdentity,
+  sameFileVersion,
+} from "../utils/file.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
 import { loadAudioData } from "./load-audio-data.ts";
@@ -24,10 +30,29 @@ type UnwrappedAudioInput = Exclude<AudioFileInput, NamedAudioInput>;
 
 /** The original source a partial window was read from, when it can produce
  * the opaque middle on a later save. */
-function windowSourceOf(input: UnwrappedAudioInput): string | File | undefined {
-  if (typeof input === "string") return input;
+function windowSourceOf(
+  input: UnwrappedAudioInput,
+  sourcePath: string | undefined,
+): string | File | undefined {
+  if (typeof input === "string") return sourcePath ?? input;
   if (typeof File !== "undefined" && input instanceof File) return input;
   return undefined;
+}
+
+/** Reject a source that changed between identity capture and the read/parse. */
+function verifyCapturedIdentity(
+  path: string,
+  identity: FileIdentity | undefined,
+): void {
+  if (identity === undefined) return;
+  const now = resolveFileIdentity(path);
+  if (now === undefined || !sameFileVersion(identity, now)) {
+    throw new FileOperationError(
+      "read",
+      `${path} changed while it was being read`,
+      path,
+    );
+  }
 }
 
 /** The concatenated head+tail image a partial handle reads; never a file. */
@@ -100,9 +125,17 @@ export async function openWasiPath(
   input: string,
 ): Promise<AudioFile | undefined> {
   if (!module.isWasi || !module.loadAudioPath) return undefined;
-  const fileHandle = await module.loadAudioPath(toWasiPath(input), input);
-  const backing = createWasiPathBacking(input);
-  return new AudioFileImpl(module, fileHandle, input, input, backing);
+  const absolute = resolveAbsolutePath(input);
+  const identity = resolveFileIdentity(absolute);
+  const fileHandle = await module.loadAudioPath(toWasiPath(absolute), input);
+  try {
+    verifyCapturedIdentity(absolute, identity);
+  } catch (error) {
+    fileHandle.destroy?.();
+    throw error;
+  }
+  const backing = createWasiPathBacking(absolute, identity);
+  return new AudioFileImpl(module, fileHandle, absolute, input, backing);
 }
 
 /**
@@ -137,7 +170,21 @@ export async function openFromBuffer(
     maxFooterSize: 128 * 1024,
     ...options,
   };
-  const loaded = await loadAudioData(input, opts);
+  const boundSource =
+    sourcePath !== undefined
+      ? resolveAbsolutePath(sourcePath)
+      : typeof input === "string"
+        ? resolveAbsolutePath(input)
+        : undefined;
+  const readInput = typeof input === "string" ? (boundSource ?? input) : input;
+  // Capture the source identity BEFORE reading/parsing, then verify it still
+  // matches so the handle never pairs read bytes with another file's identity.
+  const identity =
+    boundSource !== undefined ? resolveFileIdentity(boundSource) : undefined;
+  const loaded = await loadAudioData(readInput, opts);
+  if (boundSource !== undefined) {
+    verifyCapturedIdentity(boundSource, identity);
+  }
   const rawHandle = createFileHandle();
   const fileHandle: WasmFileHandle = module.isWasi
     ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
@@ -152,18 +199,17 @@ export async function openFromBuffer(
         );
       }
       const backing = createPartialBacking(
-        windowSourceOf(input),
-        sourcePath,
+        windowSourceOf(input, boundSource),
+        boundSource,
         { headSize, tailStart, totalSize },
-        head,
-        tail,
         opts.maxHeaderSize,
         opts.maxFooterSize,
+        identity,
       );
       return new AudioFileImpl(
         module,
         recordEdits(fileHandle, backing.edits),
-        sourcePath,
+        boundSource,
         input,
         backing,
       );
@@ -176,8 +222,8 @@ export async function openFromBuffer(
         uint8Array.byteLength,
       );
     }
-    const backing = createFullBacking(sourcePath);
-    return new AudioFileImpl(module, fileHandle, sourcePath, input, backing);
+    const backing = createFullBacking(boundSource, identity);
+    return new AudioFileImpl(module, fileHandle, boundSource, input, backing);
   } catch (error) {
     if (typeof fileHandle.destroy === "function") {
       fileHandle.destroy();

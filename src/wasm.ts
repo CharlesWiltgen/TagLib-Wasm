@@ -117,6 +117,12 @@ export interface FileHandle {
    */
   detachBacking?(): boolean;
   /**
+   * WASI detached saves only: keep the already-reparsed detached native object
+   * as buffer-backed (clear path mode without reloading, preserving edits made
+   * while an async save was in flight).
+   */
+  adoptDetachedBacking?(): boolean;
+  /**
    * Load a partial handle: the concatenated head+tail image a partial load
    * read. The handle is used for reads only; a partial save re-reads the
    * complete source, replays the recorded edits on a fresh full handle, and

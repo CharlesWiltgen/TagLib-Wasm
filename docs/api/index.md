@@ -2159,8 +2159,10 @@ Loading**: when the file was opened with partial loading enabled, `saveToFile()`
 re-reads the complete source, replays the edits recorded on the handle onto a
 fresh full handle, and writes the result. Saving in place (no `path`) replaces
 the source through a verified temporary sibling; a different destination
-leaves the source untouched. A successful save settles the handle to the
-rendered bytes.
+leaves the source untouched. A hard-linked destination is written through the
+shared inode instead (non-atomic by design). A successful save settles the
+handle to the rendered bytes; a failure after rendering invalidates the handle,
+while a failure before rendering leaves it at its pre-save state.
 
 ##### Example
 

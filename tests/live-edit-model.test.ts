@@ -20,8 +20,8 @@ const enc = new TextEncoder();
 const decLatin1 = new TextDecoder("latin1");
 const BACKENDS = ["wasi", "emscripten"] as const;
 type Backend = (typeof BACKENDS)[number];
-type Via = "path-mode save-as" | "in-place partial save";
-const VIAS: readonly Via[] = ["path-mode save-as", "in-place partial save"];
+type Via = "path-mode save-as" | "partial save-as";
+const VIAS: readonly Via[] = ["path-mode save-as", "partial save-as"];
 
 // --- byte helpers -----------------------------------------------------------
 
@@ -182,12 +182,12 @@ async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
 }
 
 /**
- * Open one backend's isolation copy. The partial via saves in place over its
- * own source; the path-mode via saves to a separate destination and proves the
- * detach path.
+ * Open one backend's isolation copy. Both vias save-as to a destination path:
+ * the path-mode via proves the detach path; the partial via opens a File (so
+ * WASI does not take the path-mode shortcut) and saves to the original path,
+ * which is still a save-as because the handle's source is the File, not that
+ * path.
  *
- * The partial via uses a File input: WASI path opens take the path-mode
- * shortcut and never splice, so a path input would quietly test a full load.
  * Every partial via asserts the handle really is partial before returning, so
  * a fixture or window change cannot silently turn these into full-load tests.
  */
@@ -235,7 +235,7 @@ for (const via of VIAS) {
         await writeFile(work, seed);
         const file = await openVia(backend, via, work, 1024);
         const out = join(dir, `${backend}-out.mp3`);
-        const target = via === "in-place partial save" ? work : out;
+        const target = via === "partial save-as" ? work : out;
         try {
           file.tag().setTitle("NewTitle");
           await file.saveToFile(target);
@@ -653,7 +653,7 @@ for (const via of VIAS) {
         await writeFile(work, seed);
         const file = await openVia(backend, via, work, 1024);
         const out = join(dir, `${backend}-out.flac`);
-        const target = via === "in-place partial save" ? work : out;
+        const target = via === "partial save-as" ? work : out;
         try {
           file.stripId3Tags({ v1: false, v2: true });
           expect(
@@ -694,7 +694,7 @@ for (const via of VIAS) {
         await writeFile(work, seed);
         const file = await openVia(backend, via, work, 4096);
         const out = join(dir, `${backend}-out.m4a`);
-        const target = via === "in-place partial save" ? work : out;
+        const target = via === "partial save-as" ? work : out;
         try {
           file.setChapters(
             [{ startTimeMs: 0, endTimeMs: 1000, title: "Intro" }],
@@ -718,6 +718,7 @@ for (const via of VIAS) {
             1,
           );
           expect(chapters[0].title).toStrictEqual("Intro");
+          expect(chapters[0].source).toStrictEqual("quicktime");
         } finally {
           reopened.dispose();
         }
@@ -743,7 +744,7 @@ for (const via of VIAS) {
         await writeFile(work, seed);
         const file = await openVia(backend, via, work, 1024);
         const out = join(dir, `${backend}-out.mp3`);
-        const target = via === "in-place partial save" ? work : out;
+        const target = via === "partial save-as" ? work : out;
         try {
           file.removeId3v2Frames("TIT2");
           file.tag().setTitle("Replacement");

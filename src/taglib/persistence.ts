@@ -16,8 +16,9 @@ import {
   resolveFileIdentity,
   resolveTargetRelation,
   sameFileVersion,
+  type TargetRelation,
 } from "../utils/file.ts";
-import { publishFile } from "../utils/publish.ts";
+import { publicationExpectation, publishFile } from "../utils/publish.ts";
 import { savePartial, type PartialSaveContext } from "./partial-save.ts";
 import type { RecordedEdit } from "./partial-edits.ts";
 
@@ -45,9 +46,6 @@ export type Backing =
       identity?: FileIdentity;
       /** The real layout the stored head+tail image was read from. */
       layout: WindowLayout;
-      /** The original image, kept as the partial baseline. */
-      head: Uint8Array;
-      tail: Uint8Array;
       /** The window sizes the load requested; reused when settling. */
       readonly maxHeaderSize: number;
       readonly maxFooterSize: number;
@@ -67,52 +65,69 @@ export interface Persistence {
 function fullBacking(
   originPath: string | undefined,
   pathBacked: boolean,
+  identity?: FileIdentity,
 ): Extract<Backing, { kind: "full" }> {
-  const identity = originPath ? resolveFileIdentity(originPath) : undefined;
+  const captured =
+    identity ?? (originPath ? resolveFileIdentity(originPath) : undefined);
   return {
     kind: "full",
     pathBacked,
     ...(originPath !== undefined ? { originPath } : {}),
-    ...(identity !== undefined ? { identity } : {}),
+    ...(captured !== undefined ? { identity: captured } : {}),
   };
 }
 
-export function createFullBacking(sourcePath: string | undefined): Backing {
-  return fullBacking(sourcePath, false);
+export function createFullBacking(
+  sourcePath: string | undefined,
+  identity?: FileIdentity,
+): Backing {
+  return fullBacking(sourcePath, false, identity);
 }
 
-export function createWasiPathBacking(sourcePath: string): Backing {
-  return fullBacking(sourcePath, true);
+export function createWasiPathBacking(
+  sourcePath: string,
+  identity?: FileIdentity,
+): Backing {
+  return fullBacking(sourcePath, true, identity);
 }
 
-/** The full backing a handle describes after a save published its bytes. */
+/**
+ * The full backing a handle describes after a save published its bytes. The
+ * identity is the caller's: an in-place save refreshes it to the version it
+ * just wrote, while a save-as keeps the generation captured at open so a
+ * later `save()` to a source replaced in the meantime still rejects.
+ */
 export function createSettledFullBacking(
   originPath: string | undefined,
+  identity?: FileIdentity,
 ): Extract<Backing, { kind: "full" }> {
-  return fullBacking(originPath, false);
+  return {
+    kind: "full",
+    pathBacked: false,
+    ...(originPath !== undefined ? { originPath } : {}),
+    ...(identity !== undefined ? { identity } : {}),
+  };
 }
 
 export function createPartialBacking(
   source: string | File | undefined,
   originPath: string | undefined,
   layout: WindowLayout,
-  head: Uint8Array,
-  tail: Uint8Array,
   maxHeaderSize: number,
   maxFooterSize: number,
+  identity?: FileIdentity,
 ): Extract<Backing, { kind: "partial" }> {
-  const identity = originPath ? resolveFileIdentity(originPath) : undefined;
+  const captured =
+    identity ?? (originPath ? resolveFileIdentity(originPath) : undefined);
   return {
     kind: "partial",
     source,
     layout,
-    head,
-    tail,
     maxHeaderSize,
     maxFooterSize,
     edits: [],
     ...(originPath !== undefined ? { originPath } : {}),
-    ...(identity !== undefined ? { identity } : {}),
+    ...(captured !== undefined ? { identity: captured } : {}),
   };
 }
 
@@ -134,7 +149,7 @@ function indeterminateError(
 export function validateFullSaveTarget(
   backing: Extract<Backing, { kind: "full" }>,
   target: string,
-): void {
+): TargetRelation {
   const origin = backing.originPath;
   const relation = resolveTargetRelation(origin, backing.identity, target);
   if (relation.relation === "indeterminate") {
@@ -143,15 +158,20 @@ export function validateFullSaveTarget(
   if (relation.relation === "changed") {
     throw changedSinceOpenedError(origin ?? target);
   }
-  // A same-file save (or a path-backed detach, which copies the source stream)
-  // must see the exact file version captured at open, not just the same inode.
-  const mustVerify = relation.relation === "same" || backing.pathBacked;
-  if (mustVerify && origin !== undefined && backing.identity !== undefined) {
+  // A same-file save must see the exact file version captured at open, not
+  // just the same inode. A save-as to another destination does not read or
+  // touch the source, so it keeps the open-time identity as its generation.
+  if (
+    relation.relation === "same" &&
+    origin !== undefined &&
+    backing.identity !== undefined
+  ) {
     const now = resolveFileIdentity(origin);
     if (now === undefined || !sameFileVersion(backing.identity, now)) {
       throw changedSinceOpenedError(origin);
     }
   }
+  return relation;
 }
 
 /** Wrap a native detach/save failure as a save-operation file error. */
@@ -185,9 +205,11 @@ export function renderLiveSave(
   try {
     rendered = handle.getBuffer();
   } catch (error) {
+    handle.invalidate?.();
     throw asSaveError(error, target);
   }
   if (rendered.length === 0) {
+    handle.invalidate?.();
     throw new FileOperationError("save", "Save produced no file bytes", target);
   }
   return rendered;
@@ -205,7 +227,9 @@ async function saveFull(
   target: string,
   options: SaveOptions | undefined,
 ): Promise<Backing> {
-  validateFullSaveTarget(backing, target);
+  const relation = validateFullSaveTarget(backing, target);
+  const inPlace = relation.relation === "same";
+  const expectation = publicationExpectation(relation, backing.identity);
   const h = handle();
   const origin = backing.originPath;
   if (backing.pathBacked) {
@@ -224,19 +248,37 @@ async function saveFull(
       throw asSaveError(error, target);
     }
     const rendered = renderLiveSave(h, options, target);
-    await publishFile(target, rendered);
-    if (h.loadFromBuffer(rendered) !== true) {
-      throw new FileOperationError(
-        "save",
-        "The file was saved, but the live handle could not be reloaded from the rendered bytes",
-        target,
-      );
+    try {
+      await publishFile(target, rendered, expectation);
+      if (h.adoptDetachedBacking?.() !== true) {
+        throw new FileOperationError(
+          "save",
+          "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
+          target,
+        );
+      }
+    } catch (error) {
+      h.invalidate?.();
+      throw error;
     }
-    return createSettledFullBacking(origin);
+    const identity =
+      inPlace && origin !== undefined
+        ? resolveFileIdentity(origin)
+        : backing.identity;
+    return createSettledFullBacking(origin, identity);
   }
   const rendered = renderLiveSave(h, options, target);
-  await publishFile(target, rendered);
-  return createSettledFullBacking(origin);
+  try {
+    await publishFile(target, rendered, expectation);
+  } catch (error) {
+    h.invalidate?.();
+    throw error;
+  }
+  const identity =
+    inPlace && origin !== undefined
+      ? resolveFileIdentity(origin)
+      : backing.identity;
+  return createSettledFullBacking(origin, identity);
 }
 
 export function createPersistence(

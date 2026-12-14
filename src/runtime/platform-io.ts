@@ -7,9 +7,18 @@ import { createNodeIO } from "./platform-io-node.ts";
 export type PlatformIO = {
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
-  stat(path: string): Promise<{ size: number; nlink?: number; mode?: number }>;
+  stat(path: string): Promise<{
+    size: number;
+    nlink?: number;
+    mode?: number;
+    dev?: number;
+    ino?: number;
+    mtimeMs?: number;
+  }>;
   /** Resolve a symlink destination to its real path, when supported. */
   realpath?(path: string): Promise<string>;
+  /** Inspector for a path without following a final symlink. */
+  lstat?(path: string): Promise<{ isSymbolicLink?: boolean }>;
   /**
    * Create a new file exclusively with `mode`, write `data`, fsync, close,
    * then apply the exact mode (the atomic-publication temp primitive).

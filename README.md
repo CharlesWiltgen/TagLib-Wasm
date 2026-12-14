@@ -805,8 +805,9 @@ under every bundler:
   recorded edits replayed onto a fresh full handle), but cannot hand back its
   bytes or use `save()`: `getFileBuffer()`
   and `save()` throw `FileOperationError`, so open with `{ partial: false }`
-  when you need the edited bytes in memory. An in-place save requires a source
-  with a single hard link.
+  when you need the edited bytes in memory. A save targeting a hard-linked
+  file writes through the shared inode (non-atomic by design) so every link
+  sees the edit.
   On Node.js/Deno, a WASI path open seeks through the file instead and ignores
   the window options. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature

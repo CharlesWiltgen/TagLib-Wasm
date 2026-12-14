@@ -179,13 +179,13 @@ GIF and BMP; every other MIME type reads back as `"image/"`.
 
 ### Staged vs saved reads
 
-`getPictures()` before `save()` is not contractual: WASI returns the staged
-list, while Emscripten returns TagLib's normalized view. Read pictures after
-reopening the saved bytes when the MIME type, picture type or description
-matters. Storage normalizes per format: APEv2 has no MIME field and keeps at
-most a front and a back picture; Matroska attachments carry no picture type;
-MP4 `covr` carries no type or description and supports only the four MIME types
-above.
+`getPictures()` before `save()` is not contractual: it reports the live TagLib
+object's view (WASI projects the live object, Emscripten returns TagLib's
+normalized view). Read pictures after reopening the saved bytes when the MIME
+type, picture type or description matters. Storage normalizes per format: APEv2
+has no MIME field and keeps at most a front and a back picture; Matroska
+attachments carry no picture type; MP4 `covr` carries no type or description
+and supports only the four MIME types above.
 
 ## Example: Album Art Manager
 

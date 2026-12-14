@@ -124,8 +124,10 @@ export interface AudioFile {
    * Save all changes. For a buffer-opened handle the modified bytes are written
    * in memory (read them with `getFileBuffer()`); for a path-opened handle the
    * file at its source path is rewritten. A successful save settles the handle
-   * to the representation TagLib rendered; a failed one settles the handle to
-   * an invalid state.
+   * to the representation TagLib rendered. Once rendering starts, any save
+   * failure settles the handle to an invalid state; a failure before rendering
+   * (for example a changed-source rejection) leaves it unchanged. Calling
+   * `save()` while a `saveToFile()` is in flight throws.
    * @param options - MP3/ID3 save controls; ignored for other formats.
    */
   save(options?: SaveOptions): boolean;
@@ -158,18 +160,28 @@ export interface AudioFile {
    * Save all changes to a file on disk.
    *
    * A full handle saves its live file object directly: in place through a
-   * verified temporary sibling (through the original inode when the file has
-   * hard links), or to a different destination with the source untouched; a
-   * WASI path-backed handle detaches into private bytes first. A partially
-   * loaded handle re-reads the complete source and replays the edits recorded
-   * on it onto a fresh full handle, then publishes the result the same way.
-   * The source identity captured at open is checked before publishing. A
-   * successful save settles the handle to the baseline it just wrote (a
-   * save-as leaves it describing the rendered bytes while still recording the
-   * source path, so a later `save()` writes the source); an intentionally
-   * lossy export (for example `{ id3v2Version: 3 }`) therefore reads back
-   * normalized. It throws {@link FileOperationError} when the source cannot
-   * be re-read or changed since it was opened.
+   * verified temporary sibling, or to a different destination with the source
+   * untouched; a WASI path-backed handle detaches into private bytes first.
+   * When the destination has hard links, it is written through the shared
+   * inode instead of renamed over (non-atomic by design, so every link sees
+   * the edit). A partially loaded handle re-reads the complete source and
+   * replays the edits recorded on it onto a fresh full handle, then publishes
+   * the result the same way. The source identity captured at open is checked
+   * before publishing, and the destination's expected identity is revalidated
+   * immediately before the write commits. A successful save settles the handle
+   * to the baseline it just wrote (a save-as leaves it describing the rendered
+   * bytes while still keeping the open-time source identity and recording the
+   * source path, so a later `save()` writes the source only if it has not
+   * changed since open); an intentionally lossy export (for example
+   * `{ id3v2Version: 3 }`) therefore reads back normalized.
+   *
+   * Once rendering starts, any failure (including a failed publication) settles
+   * the handle to an invalid state and requires reopening; failures before
+   * rendering (target validation, source re-read, or a partial replay onto a
+   * fresh handle) leave the handle at its pre-save state. Overlapping
+   * `saveToFile()` calls are serialized in order. It throws
+   * {@link FileOperationError} when the source cannot be re-read, changed since
+   * it was opened, or the destination changed before commit.
    *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.
@@ -182,9 +194,10 @@ export interface AudioFile {
   /**
    * Get all pictures/cover art from the audio file.
    *
-   * Before `save()` this reports the backend's view, not the on-disk state:
-   * WASI returns the staged list and Emscripten returns TagLib's normalized
-   * view. Only values read after reopening the saved bytes are contractual.
+   * Before `save()` this reports the live TagLib object's view, not the
+   * on-disk state (WASI projects the live object, Emscripten returns TagLib's
+   * normalized view). Only values read after reopening the saved bytes are
+   * contractual.
    * Storage normalizes per format: APEv2 has no MIME field (reads back
    * `application/octet-stream`) and keeps at most a front and a back picture;
    * Matroska attachments have no picture type (reads back `Other`); MP4 `covr`

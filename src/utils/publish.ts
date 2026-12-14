@@ -2,12 +2,15 @@
  * Transactional file publication, shared by full and partial saves (async and
  * sync).
  *
- * Policy: resolve a symlink destination to its real path (preserving the link),
- * stat the destination fresh, write through the inode when it has hard links,
- * otherwise write a checked temp sibling created with the destination's mode
- * (0600 for a new destination), fsync, close, chmod and rename atomically over
- * the resolved destination. A failure never leaves a temp file behind or
- * truncates the destination first.
+ * Policy: resolve a symlink destination to its real path (preserving the link;
+ * a dangling symlink is an error, never a new destination), stat the
+ * destination fresh and verify the expected identity immediately before
+ * commit, write through the inode when it has hard links (non-atomic by
+ * design, so both the link and its aliases see the edit), otherwise write a
+ * checked temp sibling created with the destination's mode (0600 for a new
+ * destination), fsync, close, chmod and stat once more before renaming
+ * atomically over the resolved destination. A failure never leaves a temp
+ * file behind or truncates the destination first.
  */
 import {
   EnvironmentError,
@@ -16,15 +19,28 @@ import {
 } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
 import { getPlatformIO, type PlatformIO } from "../runtime/platform-io.ts";
+import {
+  type FileIdentity,
+  sameFileVersion,
+  type TargetRelation,
+} from "./file.ts";
 import { getNodeFsSync, type NodeFsLike } from "./node-fs.ts";
 import { writeFileData } from "./write.ts";
 
 const NEW_FILE_MODE = 0o600;
 
-type StatLike = { nlink?: number | bigint; mode?: number | bigint };
+type StatLike = {
+  nlink?: number | bigint;
+  mode?: number | bigint;
+  dev?: number | bigint;
+  ino?: number | bigint;
+  size?: number | bigint;
+  mtimeMs?: number | bigint;
+};
 
 type SyncFs = {
   realpath(path: string): string;
+  lstat(path: string): { isSymbolicLink?: boolean };
   stat(path: string): StatLike;
   openExclusive(path: string, mode: number): number;
   write(fd: number, data: Uint8Array): void;
@@ -38,6 +54,9 @@ type SyncFs = {
 
 type NodeFs = NodeFsLike & {
   realpathSync: (path: string) => string;
+  lstatSync: (path: string) => {
+    isSymbolicLink?: boolean | (() => boolean);
+  };
   openSync: (path: string, flags: string, mode?: number) => number;
   writeSync: (fd: number, data: Uint8Array) => number;
   fsyncSync: (fd: number) => void;
@@ -57,6 +76,7 @@ type DenoFileSync = {
 
 type DenoSync = {
   realPathSync?: (path: string) => string;
+  lstatSync?: (path: string) => { isSymbolicLink?: boolean };
   statSync(path: string): StatLike;
   openSync(path: string, options: unknown): DenoFileSync;
   chmodSync?: (path: string, mode: number) => void;
@@ -103,6 +123,7 @@ function hasNodeSyncFs(fs: NodeFsLike | null): fs is NodeFs {
   const methods: Record<string, unknown> = fs;
   return [
     "realpathSync",
+    "lstatSync",
     "openSync",
     "writeSync",
     "fsyncSync",
@@ -131,6 +152,14 @@ function nodeSyncFs(): SyncFs | undefined {
   if (!hasNodeSyncFs(fs)) return undefined;
   return {
     realpath: (p) => fs.realpathSync(p),
+    lstat: (p) => {
+      const info = fs.lstatSync(p);
+      const link =
+        typeof info.isSymbolicLink === "function"
+          ? info.isSymbolicLink()
+          : info.isSymbolicLink === true;
+      return { isSymbolicLink: link };
+    },
     stat: (p) => {
       const info = fs.statSync(p) as StatLike;
       return info;
@@ -157,7 +186,33 @@ function denoSyncFs(): SyncFs | undefined {
   let nextFd = 1e6;
   return {
     realpath: (p) => deno.realPathSync?.(p) ?? p,
-    stat: (p) => deno.statSync(p),
+    lstat: (p) => deno.lstatSync?.(p) ?? { isSymbolicLink: false },
+    stat: (p) => {
+      const info = deno.statSync(p) as {
+        nlink?: number | bigint;
+        mode?: number | bigint;
+        dev?: number | null;
+        ino?: number | null;
+        size?: number;
+        mtime?: Date | number | null;
+        mtimeMs?: number;
+      };
+      return {
+        ...(info.nlink !== undefined ? { nlink: info.nlink } : {}),
+        ...(info.mode !== undefined ? { mode: info.mode } : {}),
+        dev: typeof info.dev === "number" ? info.dev : 0,
+        ino: typeof info.ino === "number" ? info.ino : 0,
+        size: info.size ?? 0,
+        mtimeMs:
+          typeof info.mtimeMs === "number"
+            ? info.mtimeMs
+            : info.mtime instanceof Date
+              ? info.mtime.getTime()
+              : typeof info.mtime === "number"
+                ? info.mtime
+                : 0,
+      };
+    },
     openExclusive: (p, mode) => {
       const fd = nextFd++;
       files.set(fd, deno.openSync(p, { write: true, createNew: true, mode }));
@@ -192,12 +247,101 @@ function syncFs(): SyncFs | undefined {
   return isDeno() ? denoSyncFs() : nodeSyncFs();
 }
 
+/** Publication must know what it is replacing: an existing identity or absence. */
+export type PublishExpectation =
+  | { readonly kind: "absent" }
+  | { readonly kind: "existing"; readonly identity?: FileIdentity };
+
+export function publicationExpectation(
+  relation: TargetRelation,
+  sourceIdentity?: FileIdentity,
+): PublishExpectation {
+  if (relation.relation === "same") {
+    const identity = sourceIdentity ?? relation.identity;
+    return identity === undefined
+      ? { kind: "existing" }
+      : { kind: "existing", identity };
+  }
+  if (
+    (relation.relation === "different" || relation.relation === "changed") &&
+    relation.exists
+  ) {
+    return relation.identity === undefined
+      ? { kind: "existing" }
+      : { kind: "existing", identity: relation.identity };
+  }
+  return { kind: "absent" };
+}
+
+function identityFromStat(
+  info: StatLike | undefined,
+): FileIdentity | undefined {
+  if (info === undefined) return undefined;
+  const ino = Number(info.ino);
+  if (!Number.isFinite(ino) || ino === 0) return undefined;
+  const dev = Number(info.dev ?? 0);
+  if (!Number.isFinite(dev)) return undefined;
+  return {
+    dev,
+    ino,
+    nlink: nlinkOf(info),
+    size: Number(info.size ?? 0),
+    mtimeMs: Number(info.mtimeMs ?? 0),
+  };
+}
+
+function destinationChanged(target: string): FileOperationError {
+  return new FileOperationError(
+    "write",
+    `${target} changed before the save could be committed. Nothing was written`,
+    target,
+  );
+}
+
+function checkExpectation(
+  expectation: PublishExpectation,
+  info: StatLike | undefined,
+  target: string,
+): void {
+  if (expectation.kind === "absent") {
+    if (info !== undefined) throw destinationChanged(target);
+    return;
+  }
+  if (info === undefined) throw destinationChanged(target);
+  if (expectation.identity === undefined) return;
+  const current = identityFromStat(info);
+  if (
+    current === undefined ||
+    !sameFileVersion(expectation.identity, current)
+  ) {
+    throw destinationChanged(target);
+  }
+}
+
 async function resolvedTarget(io: PlatformIO, target: string): Promise<string> {
   if (io.realpath === undefined) return target;
   try {
     return await io.realpath(target);
-  } catch {
-    return target;
+  } catch (error) {
+    if (io.lstat === undefined) {
+      if (isNotFound(error)) return target;
+      throw error;
+    }
+    let link: { isSymbolicLink?: boolean };
+    try {
+      link = await io.lstat(target);
+    } catch (statError) {
+      if (isNotFound(statError) && isNotFound(error)) return target;
+      throw error;
+    }
+    if (link.isSymbolicLink === true) {
+      throw new FileOperationError(
+        "write",
+        `Cannot publish to ${target}: the symlink target cannot be resolved`,
+        target,
+      );
+    }
+    throw error;
   }
 }
 
@@ -218,6 +362,7 @@ async function writeAtomic(
   resolved: string,
   bytes: Uint8Array,
   mode: number,
+  verify: () => Promise<void>,
 ): Promise<void> {
   const temp = tempPath(resolved);
   try {
@@ -226,6 +371,7 @@ async function writeAtomic(
     } else {
       await io.writeFile(temp, bytes);
     }
+    await verify();
     await io.rename(temp, resolved);
   } catch (error) {
     await io.unlink(temp).catch(() => {});
@@ -238,6 +384,7 @@ function writeAtomicSync(
   resolved: string,
   bytes: Uint8Array,
   mode: number,
+  verify: () => void,
 ): void {
   const temp = tempPath(resolved);
   let fd: number | undefined;
@@ -248,6 +395,7 @@ function writeAtomicSync(
     fs.close(fd);
     fd = undefined;
     fs.chmod(temp, mode);
+    verify();
     fs.rename(temp, resolved);
   } catch (error) {
     if (fd !== undefined) {
@@ -278,8 +426,22 @@ function statExistingSync(fs: SyncFs, resolved: string): StatLike | undefined {
 function resolvedTargetSync(fs: SyncFs, target: string): string {
   try {
     return fs.realpath(target);
-  } catch {
-    return target;
+  } catch (error) {
+    let link: { isSymbolicLink?: boolean };
+    try {
+      link = fs.lstat(target);
+    } catch (statError) {
+      if (isNotFound(statError) && isNotFound(error)) return target;
+      throw error;
+    }
+    if (link.isSymbolicLink === true) {
+      throw new FileOperationError(
+        "write",
+        `Cannot publish to ${target}: the symlink target cannot be resolved`,
+        target,
+      );
+    }
+    throw error;
   }
 }
 
@@ -287,17 +449,27 @@ function resolvedTargetSync(fs: SyncFs, target: string): string {
 export async function publishFile(
   target: string,
   bytes: Uint8Array,
+  expectation: PublishExpectation,
 ): Promise<void> {
   try {
     const io = getPlatformIO();
     const resolved = await resolvedTarget(io, target);
-    const info = await statExisting(io, resolved);
+    let info = await statExisting(io, resolved);
+    checkExpectation(expectation, info, target);
     if (info !== undefined && nlinkOf(info) > 1) {
+      // Hard links share one inode: rename would split them, so the bytes are
+      // written through the inode (non-atomic by design). Revalidate the
+      // inode immediately before writing.
+      info = await statExisting(io, resolved);
+      checkExpectation(expectation, info, target);
       await writeFileData(resolved, bytes);
       return;
     }
     const mode = info !== undefined ? modeOf(info) : NEW_FILE_MODE;
-    await writeAtomic(io, resolved, bytes, mode);
+    await writeAtomic(io, resolved, bytes, mode, async () => {
+      const current = await statExisting(io, resolved);
+      checkExpectation(expectation, current, target);
+    });
   } catch (error) {
     if (error instanceof EnvironmentError) throw error;
     throw toWriteError(error, target);
@@ -305,7 +477,11 @@ export async function publishFile(
 }
 
 /** Synchronous twin of {@link publishFile}. */
-export function publishFileSync(target: string, bytes: Uint8Array): void {
+export function publishFileSync(
+  target: string,
+  bytes: Uint8Array,
+  expectation: PublishExpectation,
+): void {
   const fs = syncFs();
   if (fs === undefined) {
     throw new FileOperationError(
@@ -316,13 +492,20 @@ export function publishFileSync(target: string, bytes: Uint8Array): void {
   }
   try {
     const resolved = resolvedTargetSync(fs, target);
-    const info = statExistingSync(fs, resolved);
+    let info = statExistingSync(fs, resolved);
+    checkExpectation(expectation, info, target);
     if (info !== undefined && nlinkOf(info) > 1) {
+      // Non-atomic write-through: both names keep the shared inode.
+      info = statExistingSync(fs, resolved);
+      checkExpectation(expectation, info, target);
       fs.writeExisting(resolved, bytes);
       return;
     }
     const mode = info !== undefined ? modeOf(info) : NEW_FILE_MODE;
-    writeAtomicSync(fs, resolved, bytes, mode);
+    writeAtomicSync(fs, resolved, bytes, mode, () => {
+      const current = statExistingSync(fs, resolved);
+      checkExpectation(expectation, current, target);
+    });
   } catch (error) {
     throw toWriteError(error, target);
   }

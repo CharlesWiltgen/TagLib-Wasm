@@ -16,6 +16,7 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
+import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
 import {
   asSaveError,
   type Backing,
@@ -28,7 +29,11 @@ import {
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
 import { unwrapRecordedHandle } from "./partial-edits.ts";
-import { publishFileSync } from "../utils/publish.ts";
+import {
+  type PublishExpectation,
+  publicationExpectation,
+  publishFileSync,
+} from "../utils/publish.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -52,6 +57,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
   private backing: Backing;
   private readonly persistence: Persistence;
+  private saveTail: Promise<void> | null = null;
+  private pendingSaves = 0;
 
   constructor(
     module: TagLibModule,
@@ -96,6 +103,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     handle: WasmFileHandle,
     options: SaveOptions | undefined,
     origin: string,
+    expectation: PublishExpectation,
   ): void {
     try {
       if (handle.detachBacking?.() !== true) {
@@ -105,14 +113,24 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       throw asSaveError(error, origin);
     }
     const rendered = renderLiveSave(handle, options, origin);
-    publishFileSync(origin, rendered);
-    if (handle.loadFromBuffer(rendered) !== true) {
-      throw new FileOperationError(
-        "save",
-        "The file was saved, but the live handle could not be reloaded from the rendered bytes",
-        origin,
-      );
+    try {
+      publishFileSync(origin, rendered, expectation);
+      if (handle.adoptDetachedBacking?.() !== true) {
+        throw new FileOperationError(
+          "save",
+          "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
+          origin,
+        );
+      }
+    } catch (error) {
+      handle.invalidate?.();
+      throw error;
     }
+  }
+
+  private clearCaches(): void {
+    this.cachedAudioProperties = null;
+    this.pathModeBuffer = null;
   }
 
   /** In-memory full save (no path destination): false on failure. */
@@ -139,6 +157,13 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   save(options?: SaveOptions): boolean {
+    if (this.pendingSaves > 0) {
+      throw new FileOperationError(
+        "save",
+        "Cannot call save() while saveToFile() is in progress",
+        this.sourcePath,
+      );
+    }
     if (this.backing.kind === "partial") {
       throw new FileOperationError(
         "save",
@@ -146,14 +171,14 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
 
-    this.cachedAudioProperties = null;
-    // taglib-a6c: drop the path-mode cache — save() rewrites the file on
-    // disk, so a pre-save snapshot would be served as stale post-save data
-    this.pathModeBuffer = null;
-
+    this.clearCaches();
     const backing = this.backing;
     const origin = backing.originPath;
-    validateFullSaveTarget(backing, origin ?? "(in-memory buffer)");
+    const relation = validateFullSaveTarget(
+      backing,
+      origin ?? "(in-memory buffer)",
+    );
+    const expectation = publicationExpectation(relation, backing.identity);
     const handle = this.handle;
 
     if (backing.pathBacked) {
@@ -163,17 +188,26 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
           "The path-backed handle has no source path",
         );
       }
-      this.savePathBacked(handle, options, origin);
+      this.savePathBacked(handle, options, origin, expectation);
     } else if (origin !== undefined) {
       const rendered = renderLiveSave(handle, options, origin);
-      publishFileSync(origin, rendered);
+      try {
+        publishFileSync(origin, rendered, expectation);
+      } catch (error) {
+        handle.invalidate?.();
+        throw error;
+      }
     } else if (!this.saveBufferInMemory(handle, options)) {
       return false;
     }
 
     if (origin !== undefined) {
-      this.backing = createSettledFullBacking(origin);
+      this.backing = createSettledFullBacking(
+        origin,
+        resolveFileIdentity(origin),
+      );
     }
+    this.clearCaches();
     return true;
   }
 
@@ -239,21 +273,43 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
+  private async performSaveToFile(
+    targetPath: string,
+    options: SaveOptions | undefined,
+  ): Promise<void> {
+    this.clearCaches();
+    try {
+      const next = await this.persistence.saveToFile(targetPath, options);
+      this.backing = next;
+      // A partial save-as settles to a full buffer backing: future edits
+      // mutate the live object directly, never a retired journal proxy.
+      if (next.kind === "full" && this.fileHandle !== null) {
+        this.fileHandle = unwrapRecordedHandle(this.fileHandle);
+      }
+    } finally {
+      this.clearCaches();
+    }
+  }
+
   async saveToFile(path?: string, options?: SaveOptions): Promise<void> {
-    const targetPath = path ?? this.sourcePath;
-    if (!targetPath) {
+    const source = path ?? this.sourcePath;
+    if (!source) {
       throw new FileOperationError(
         "save",
         "No file path available. Provide a path or open the file from a path",
       );
     }
-    this.backing = await this.persistence.saveToFile(targetPath, options);
-    // A partial save-as settles to a full buffer backing: future edits mutate
-    // the live object directly, never a retired journal proxy.
-    if (this.backing.kind === "full" && this.fileHandle !== null) {
-      this.fileHandle = unwrapRecordedHandle(this.fileHandle);
+    const targetPath = resolveAbsolutePath(source);
+    this.pendingSaves++;
+    const run = () => this.performSaveToFile(targetPath, options);
+    const previous = this.saveTail;
+    const current = previous === null ? run() : previous.then(run, run);
+    this.saveTail = current;
+    try {
+      await current;
+    } finally {
+      this.pendingSaves--;
+      if (this.saveTail === current) this.saveTail = null;
     }
-    // taglib-a6c: a pre-save path-mode snapshot must not survive any save
-    this.pathModeBuffer = null;
   }
 }

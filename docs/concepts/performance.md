@@ -279,10 +279,10 @@ Files no larger than the windows load in full and never become partial.
 
 ### Limitations
 
-1. **In-place save refuses hard links**: replacing the source atomically would
-   split a hard-linked file, so an in-place `saveToFile()` on a source with
-   extra links is refused; save to a different destination or reopen with
-   `{ partial: false }`.
+1. **Hard links are written through**: replacing a hard-linked file atomically
+   would split its links, so a save targeting a source with extra links writes
+   through the shared inode instead. That preserves every link but is
+   non-atomic by design.
 2. **Not for streaming**: requires random access to the file.
 3. **Format dependent**: partial loading applies when a container walker can
    prove the metadata sits inside the windows (MPEG, FLAC, Ogg, MP4). A file
@@ -294,8 +294,10 @@ Opening never throws because partial loading is unsupported — a file that does
 not fit the windows, or whose format is not recognised, is read in full. The
 failures are on the handle: `save()` and `getFileBuffer()` throw
 `FileOperationError` for a partially loaded file, and `saveToFile()` throws when
-the source is no longer readable, has changed since it was opened, or (for an
-in-place save) has hard links.
+the source is no longer readable, has changed since it was opened, or the
+destination changed before the write could commit. Once rendering starts, a
+failed save invalidates the handle and you must reopen it; failures before
+rendering leave the handle unchanged.
 
 ```typescript
 import { FileOperationError } from "taglib-wasm";

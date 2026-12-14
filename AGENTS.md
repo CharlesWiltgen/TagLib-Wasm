@@ -228,9 +228,10 @@ audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2
 // saveToFile(): a full handle saves its live TagLib object directly (a WASI
 // path-backed handle detaches into private bytes first); a partial handle
 // re-reads the complete source and replays the recorded edits onto a fresh
-// full handle. Both can save in place (verified temporary sibling) or to a
+// full handle. Both can save in place (verified temporary sibling, or a
+// non-atomic inode write-through when the destination has hard links) or to a
 // different destination; a successful save settles the handle to the rendered
-// representation.
+// representation, and a failure after rendering invalidates the handle.
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
@@ -853,9 +854,11 @@ TS side has an encoder/decoder pair in `src/msgpack/` built on the
 ### The backend state model (read before adding a feature)
 
 Both backends keep **one live parsed TagLib object** as the state — there is no
-JS metadata snapshot and no diff. Reads call TagLib accessors on the live
-object; writes call TagLib setters on the same object; a save asks TagLib to
-save it.
+write snapshot and no diff. Reads call TagLib accessors on the live object;
+writes call TagLib setters on the same object; a save asks TagLib to save it.
+The WASI adapter caches the decoded read projection (`tagData` /
+`rawProperties`) so repeated reads avoid re-encoding; every write invalidates
+that cache, and it is never sent back as write state.
 
 - **Emscripten**: the handle is an Embind object owning the parsed file over an
   in-memory `VectorStream`.
@@ -863,7 +866,9 @@ save it.
   `tl_live_open_buffer` parses an in-memory `VectorStream`; `tl_live_open_path`
   parses a `FileStream` bound to the path (path mode does not load the whole
   file). A path-backed full save detaches the bytes through the open stream into
-  a `VectorStream` and saves the same object into them.
+  a `VectorStream`, saves the same object into them, and keeps that reparsed
+  detached object as a buffer-backed handle (clearing path mode without
+  reloading, so edits made while an async save was in flight survive).
 - **Property writes are deltas**: `src/capi/taglib_live_property_delta.h` (shared
   by both backends) names the fields changed, picks the physical owner(s) from
   TagLib's own contract, and mutates only those records. Never feed a merged
@@ -875,10 +880,19 @@ save it.
   source, opens a fresh full handle, replays the recorded calls through
   TagLib's setters, saves, and publishes atomically. Full handles never replay:
   they save the live object directly.
-- **Publication** goes through one helper (`src/utils/publish.ts`): source
-  identity (dev/ino/size/mtime) is verified, symlink destinations resolve to
-  their target, hard links are written through the inode, and the bytes land via
-  a mode-preserving temp sibling + rename.
+- **Publication** goes through one helper (`src/utils/publish.ts`): the source
+  identity (dev/ino/size/mtime) captured at open is verified, the destination's
+  expected identity is revalidated immediately before commit, symlink
+  destinations resolve to their target (a dangling symlink is an error, never a
+  new destination), hard links are written through the shared inode
+  (non-atomic by design), and other bytes land via a mode-preserving temp
+  sibling + rename. A save-as keeps the open-time identity as its generation,
+  so a later `save()` to a source replaced in the meantime rejects.
+- **Save failure policy**: once rendering starts, any failure (native save,
+  publication, or partial settlement/replay) invalidates the live handle;
+  failures before rendering (target validation, source re-read, or the
+  fresh-handle replay for a partial load) leave the live handle at its pre-save
+  state.
 
 #### Rules when adding or changing an `AudioFile` method
 

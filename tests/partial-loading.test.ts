@@ -480,6 +480,11 @@ describe("a spliced partial image never escapes as the file", () => {
       const second = await createTempFile(".mp3");
       const file = await tl.open(new File([mine.slice()], "mine.mp3"));
       try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
         file.tag().setTitle("first");
         await file.saveToFile(first);
         await writeFile(first, other);
@@ -497,6 +502,11 @@ describe("a spliced partial image never escapes as the file", () => {
       const target = await createTempFile(".mp3");
       const file = await tl.open(new File([largeMp3().slice()], "big.mp3"));
       try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
         file.setProperties({ mood: ["Transient"] });
         file.addPicture(TEST_PICTURES.frontCover);
         await file.saveToFile(target);
@@ -627,6 +637,44 @@ describe("partial handles never infer chapter geometry from the spliced image", 
           expect(reopened.getChapters().map((c) => c.title)).toStrictEqual([
             "Updated",
             "Second",
+          ]);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+      }
+    });
+
+    it(`[${backend}] partial MP4 accepts setChapters without a last chapter end`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const base = new Uint8Array(readFileSync(ALAC));
+      const padded = new Uint8Array(base.length + 8192);
+      padded.set(base, 0);
+      padded.set(freeAtom(8192), base.length);
+      const dst = await createTempFile(".m4a");
+      const file = await tl.open(new File([padded], "plain.m4a"), {
+        ...MP4_WINDOWS,
+        maxFooterSize: 4096,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.setChapters([{ startTimeMs: 0, title: "Intro" }]);
+        await file.saveToFile(dst);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(new Uint8Array(await readFile(dst)), {
+          partial: false,
+        });
+        try {
+          expect(reopened.getChapters().map((c) => c.title)).toStrictEqual([
+            "Intro",
           ]);
         } finally {
           reopened.dispose();

@@ -20,6 +20,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
+import { resolveFileIdentity } from "../src/utils/file.ts";
+import { publishFile, publishFileSync } from "../src/utils/publish.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import {
   cleanupTempFiles,
@@ -29,6 +31,10 @@ import {
 
 const MP3 = join(process.cwd(), "tests/test-files/mp3/kiss-snippet.mp3");
 const FLAC = join(process.cwd(), "tests/test-files/flac/kiss-snippet.flac");
+const NO_XING_MP3 = join(
+  process.cwd(),
+  "tests/test-files/mp3/bitrate-mode/no-xing.mp3",
+);
 const WINDOWS = {
   partial: true,
   maxHeaderSize: 4096,
@@ -115,6 +121,64 @@ describe("full handle source identity", () => {
     });
   }
 
+  for (const backend of BACKENDS) {
+    it(`[${backend}] keeps the open-time identity after a save-as to a different destination`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-generation-"));
+      const src = join(dir, "src.mp3");
+      const dst = join(dir, "dst.mp3");
+      await writeFile(src, await bytesAt(MP3));
+      const replacement = await bytesAt(FLAC);
+      const file = await tl.open(src, { partial: false });
+      try {
+        file.tag().setTitle("Saved As");
+        // The source is replaced externally while the handle still has the
+        // original bytes. A save-as to another destination stays allowed, but
+        // it must not adopt the replacement's identity as its own generation.
+        await writeFile(src, replacement);
+        await file.saveToFile(dst);
+        expect(await titleAt(backend, dst)).toStrictEqual("Saved As");
+        expectThrows(
+          () => file.save(),
+          FileOperationError,
+          "changed since it was opened",
+        );
+        await expectRejects(
+          () => file.saveToFile(),
+          FileOperationError,
+          "changed since it was opened",
+        );
+        expect(await bytesAt(src)).toStrictEqual(replacement);
+      } finally {
+        file.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] refuses to recreate a source that disappeared`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-missing-"));
+      const src = join(dir, "src.mp3");
+      await writeFile(src, await bytesAt(MP3));
+      const file = await tl.open(src, { partial: false });
+      try {
+        file.tag().setTitle("Recreated?");
+        await rm(src);
+        await expectRejects(
+          () => file.saveToFile(),
+          FileOperationError,
+          "changed since it was opened",
+        );
+        await expectRejects(() => stat(src), Error);
+      } finally {
+        file.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("[emscripten] detects a same-inode modification by size/version", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
     const path = await createTempFile(".mp3");
@@ -143,7 +207,7 @@ describe("full handle source identity", () => {
 
 describe("publication failure and retry", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] retries a failed publication without applying the picture twice`, async () => {
+    it(`[${backend}] invalidates the handle after a failed publication and recovers on reopen`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-publish-"));
       const bad = join(dir, "missing", "out.mp3");
@@ -152,19 +216,72 @@ describe("publication failure and retry", () => {
       try {
         file.addPicture(TEST_PICTURES.frontCover);
         await expectRejects(() => file.saveToFile(bad), FileOperationError);
-        expect(file.getPictures()).toHaveLength(1);
-        await file.saveToFile(good);
-        expect(file.getPictures()).toHaveLength(1);
-        const reopened = await tl.open(await bytesAt(good), {
-          partial: false,
-        });
+        expect(
+          file.isValid(),
+          "the live object was rendered before publication failed",
+        ).toStrictEqual(false);
+        await expectRejects(() => file.saveToFile(good), FileOperationError);
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(await bytesAt(MP3), { partial: false });
+      try {
+        reopened.addPicture(TEST_PICTURES.frontCover);
+        await reopened.saveToFile(good);
+        const saved = await tl.open(await bytesAt(good), { partial: false });
         try {
-          const pictures = reopened.getPictures();
+          const pictures = saved.getPictures();
           expect(pictures).toHaveLength(1);
           expect(pictures[0].data).toStrictEqual(TEST_PICTURES.frontCover.data);
         } finally {
-          reopened.dispose();
+          saved.dispose();
         }
+      } finally {
+        reopened.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it(`[${backend}] invalidates a partial handle when publication fails after render`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-partial-fail-"));
+      const bad = join(dir, "missing", "out.mp3");
+      const file = await tl.open(
+        new File([await bytesAt(MP3)], "src.mp3"),
+        WINDOWS,
+      );
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.tag().setTitle("Lost On Failure");
+        await expectRejects(() => file.saveToFile(bad), FileOperationError);
+        expect(file.isValid()).toStrictEqual(false);
+      } finally {
+        file.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it(`[${backend}] invalidates the handle when a lossy render cannot be published`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-lossy-fail-"));
+      const bad = join(dir, "missing", "out.mp3");
+      const good = join(dir, "out.mp3");
+      const file = await tl.open(withId3v1(await bytesAt(MP3)), {
+        partial: false,
+      });
+      try {
+        // Rendering `{ id3v1: "remove" }` mutates the live object before the
+        // publication fails; the handle must settle to an invalid state.
+        await expectRejects(
+          () => file.saveToFile(bad, { id3v1: "remove" }),
+          FileOperationError,
+        );
+        expect(file.isValid()).toStrictEqual(false);
+        await expectRejects(() => file.saveToFile(good), FileOperationError);
       } finally {
         file.dispose();
         await rm(dir, { recursive: true, force: true });
@@ -195,6 +312,284 @@ describe.skipIf(process.platform === "win32")("symlink publication", () => {
         expect(await titleAt(backend, original)).toStrictEqual("Via Symlink");
       } finally {
         await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe.skipIf(process.platform === "win32")(
+  "dangling symlink destination",
+  () => {
+    for (const backend of BACKENDS) {
+      it(`[${backend}] refuses to replace a dangling symlink`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-dangling-"));
+        const src = join(dir, "src.mp3");
+        const missing = join(dir, "missing.mp3");
+        const alias = join(dir, "alias.mp3");
+        await writeFile(src, await bytesAt(MP3));
+        await symlink(missing, alias);
+        const file = await tl.open(src, { partial: false });
+        try {
+          file.tag().setTitle("Dangling");
+          await expectRejects(
+            () => file.saveToFile(alias),
+            FileOperationError,
+            "symlink",
+          );
+        } finally {
+          file.dispose();
+        }
+        try {
+          expect((await lstat(alias)).isSymbolicLink()).toStrictEqual(true);
+          expect(await readlink(alias)).toStrictEqual(missing);
+          await expectRejects(() => stat(alias), Error);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      });
+    }
+  },
+);
+
+describe("publication expected identity", () => {
+  it("rejects a destination that changed after validation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-expect-"));
+    try {
+      const target = join(dir, "out.mp3");
+      await writeFile(target, await bytesAt(MP3));
+      const expected = resolveFileIdentity(target);
+      expect(expected).toBeDefined();
+      const replacement = await bytesAt(FLAC);
+      await writeFile(target, replacement);
+      const bytes = await bytesAt(MP3);
+      const expectation = {
+        kind: "existing" as const,
+        identity: expected!,
+      };
+      await expectRejects(
+        () => publishFile(target, bytes, expectation),
+        FileOperationError,
+        "changed",
+      );
+      expect(await bytesAt(target)).toStrictEqual(replacement);
+      expectThrows(
+        () => publishFileSync(target, bytes, expectation),
+        FileOperationError,
+        "changed",
+      );
+      expect(await bytesAt(target)).toStrictEqual(replacement);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "never replaces a dangling symlink",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-dangling-sync-"));
+      try {
+        const missing = join(dir, "missing.mp3");
+        const alias = join(dir, "alias.mp3");
+        await symlink(missing, alias);
+        const bytes = await bytesAt(MP3);
+        await expectRejects(
+          () => publishFile(alias, bytes, { kind: "absent" }),
+          FileOperationError,
+          "symlink",
+        );
+        expectThrows(
+          () => publishFileSync(alias, bytes, { kind: "absent" }),
+          FileOperationError,
+          "symlink",
+        );
+        expect((await lstat(alias)).isSymbolicLink()).toStrictEqual(true);
+        expect(await readlink(alias)).toStrictEqual(missing);
+        await expectRejects(() => stat(alias), Error);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rejects creating a destination that appeared after validation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-expect-absent-"));
+    try {
+      const target = join(dir, "out.mp3");
+      const original = await bytesAt(MP3);
+      await writeFile(target, original);
+      const bytes = await bytesAt(FLAC);
+      await expectRejects(
+        () => publishFile(target, bytes, { kind: "absent" }),
+        FileOperationError,
+        "changed",
+      );
+      expect(await bytesAt(target)).toStrictEqual(original);
+      expectThrows(
+        () => publishFileSync(target, bytes, { kind: "absent" }),
+        FileOperationError,
+        "changed",
+      );
+      expect(await bytesAt(target)).toStrictEqual(original);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("WASI path save in-flight state", () => {
+  it("[wasi] retains edits made while a detached path save is in flight", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-wasi-flight-"));
+    const src = join(dir, "src.mp3");
+    const dst = join(dir, "dst.mp3");
+    const dst2 = join(dir, "dst2.mp3");
+    await writeFile(src, await bytesAt(MP3));
+    const file = await wasi.open(src);
+    try {
+      file.tag().setTitle("First");
+      const pending = file.saveToFile(dst);
+      file.tag().setArtist("Second");
+      await pending;
+      expect(file.tag().title).toStrictEqual("First");
+      expect(file.tag().artist).toStrictEqual("Second");
+      await file.saveToFile(dst2);
+    } finally {
+      file.dispose();
+    }
+    try {
+      const first = await wasi.open(await bytesAt(dst), { partial: false });
+      try {
+        expect(first.tag().title).toStrictEqual("First");
+      } finally {
+        first.dispose();
+      }
+      const second = await wasi.open(await bytesAt(dst2), {
+        partial: false,
+      });
+      try {
+        expect(second.tag().title).toStrictEqual("First");
+        expect(second.tag().artist).toStrictEqual("Second");
+      } finally {
+        second.dispose();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("[wasi] serializes overlapping saveToFile calls in order", async () => {
+    const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-wasi-overlap-"));
+    const src = join(dir, "src.mp3");
+    const dst1 = join(dir, "dst1.mp3");
+    const dst2 = join(dir, "dst2.mp3");
+    await writeFile(src, await bytesAt(MP3));
+    const file = await wasi.open(src);
+    try {
+      file.tag().setTitle("First");
+      const first = file.saveToFile(dst1);
+      file.tag().setTitle("Second");
+      const second = file.saveToFile(dst2);
+      await Promise.all([first, second]);
+      expect(file.tag().title).toStrictEqual("Second");
+    } finally {
+      file.dispose();
+    }
+    try {
+      const a = await wasi.open(await bytesAt(dst1), { partial: false });
+      try {
+        expect(a.tag().title).toStrictEqual("First");
+      } finally {
+        a.dispose();
+      }
+      const b = await wasi.open(await bytesAt(dst2), { partial: false });
+      try {
+        expect(b.tag().title).toStrictEqual("Second");
+      } finally {
+        b.dispose();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] rejects a sync save() while saveToFile() is in flight`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-sync-flight-"));
+      const src = join(dir, "src.mp3");
+      const dst = join(dir, "dst.mp3");
+      await writeFile(src, await bytesAt(MP3));
+      const file = await tl.open(src, { partial: false });
+      try {
+        file.tag().setTitle("Async");
+        const pending = file.saveToFile(dst);
+        expectThrows(() => file.save(), FileOperationError, "saveToFile");
+        await pending;
+        expect(await titleAt(backend, dst)).toStrictEqual("Async");
+        file.tag().setTitle("Sync");
+        expect(file.save()).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+      try {
+        expect(await titleAt(backend, src)).toStrictEqual("Sync");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe("cached audio properties after promotion", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] recomputes duration after a partial save-as promotes to full`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await bytesAt(NO_XING_MP3);
+      const full = await tl.open(seed.slice(), { partial: false });
+      const fullDuration = full.audioProperties()?.durationMs;
+      full.dispose();
+      const dst = await createTempFile(".mp3");
+      const file = await tl.open(new File([seed.slice()], "no-xing.mp3"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      let partialDuration: number | undefined;
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        partialDuration = file.audioProperties()?.durationMs;
+        expect(partialDuration).not.toStrictEqual(fullDuration);
+        file.tag().setTitle("Promoted");
+        await file.saveToFile(dst);
+        file.setChapters([
+          { startTimeMs: 0, title: "Intro" },
+          { startTimeMs: 1000, title: "Outro" },
+        ]);
+        await file.saveToFile(dst);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(await bytesAt(dst), {
+          partial: false,
+        });
+        try {
+          const expectedEnd = reopened.audioProperties()?.durationMs;
+          const chapters = reopened.getChapters();
+          expect(chapters).toHaveLength(2);
+          expect(chapters[1].endTimeMs).toStrictEqual(expectedEnd);
+          expect(chapters[1].endTimeMs).not.toStrictEqual(partialDuration);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
       }
     });
   }

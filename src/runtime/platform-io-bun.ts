@@ -66,11 +66,23 @@ export function createBunIO(): PlatformIO {
     stat: async (path) => {
       const fs = await import("node:fs/promises");
       const s = await fs.stat(path);
-      return { size: s.size, nlink: s.nlink, mode: s.mode };
+      return {
+        size: s.size,
+        nlink: s.nlink,
+        mode: s.mode,
+        dev: Number(s.dev),
+        ino: Number(s.ino),
+        mtimeMs: s.mtimeMs,
+      };
     },
     realpath: async (path) => {
       const fs = await import("node:fs/promises");
       return fs.realpath(path);
+    },
+    lstat: async (path) => {
+      const fs = await import("node:fs/promises");
+      const s = await fs.lstat(path);
+      return { isSymbolicLink: s.isSymbolicLink() };
     },
     writeTempFile: async (path, data, mode) => {
       const fs = await import("node:fs/promises");

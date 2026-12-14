@@ -14,6 +14,7 @@ import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import {
+  adoptDetached,
   destroy,
   detachBacking,
   ensureFresh,
@@ -144,6 +145,11 @@ export class WasiFileHandle implements FileHandle {
     this.checkNotDestroyed();
     detachBacking(this.state);
     return true;
+  }
+
+  adoptDetachedBacking(): boolean {
+    this.checkNotDestroyed();
+    return adoptDetached(this.state);
   }
 
   loadPartial(image: Uint8Array): boolean {

@@ -3,6 +3,51 @@ import { getPlatformIO } from "../runtime/platform-io.ts";
 import { isDeno } from "../runtime/detector.ts";
 import { getNodeFsSync } from "./node-fs.ts";
 
+function currentCwd(): string | undefined {
+  if (isDeno()) return Deno.cwd();
+  const g = globalThis as { process?: { cwd?: () => string } };
+  return g.process?.cwd?.();
+}
+
+function normalizeAbsolute(path: string): string {
+  const slashed = path.replaceAll("\\", "/");
+  const isUnc = slashed.startsWith("//");
+  const driveMatch = /^([A-Za-z]:)(\/.*)?$/.exec(slashed);
+  const drive = driveMatch?.[1];
+  const body = drive ? (driveMatch?.[2] ?? "/") : slashed.replace(/^\/+/, "/");
+  const rooted = body.startsWith("/");
+  const out: string[] = [];
+  for (const segment of body.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (out.length > 0 && out[out.length - 1] !== "..") out.pop();
+      else if (!rooted) out.push("..");
+      continue;
+    }
+    out.push(segment);
+  }
+  if (drive) return `${drive}/${out.join("/")}`;
+  const prefix = isUnc ? "//" : rooted ? "/" : "";
+  return prefix + out.join("/");
+}
+
+/**
+ * Bind a path to an absolute, normalized spelling using the current cwd.
+ * A handle stores this at open so a later cwd change cannot redirect source
+ * verification or publication to another file.
+ */
+export function resolveAbsolutePath(path: string): string {
+  const slashed = path.replaceAll("\\", "/");
+  const absolute = slashed.startsWith("/") || /^[A-Za-z]:/.test(slashed);
+  if (!absolute) {
+    const cwd = currentCwd();
+    if (cwd !== undefined) {
+      return normalizeAbsolute(`${cwd.replace(/[\\/]+$/, "")}/${path}`);
+    }
+  }
+  return normalizeAbsolute(path);
+}
+
 /**
  * Read a file's data from various sources.
  * Supports file paths (Node.js/Deno/Bun), buffers, and File objects (browser).
@@ -164,11 +209,20 @@ function samePath(a: string, b: string): boolean {
  * source while the live handle keeps the old inode's offsets.
  */
 export type TargetRelation =
-  | { readonly relation: "same"; readonly identity?: FileIdentity }
-  | { readonly relation: "changed"; readonly identity?: FileIdentity }
+  | {
+      readonly relation: "same";
+      readonly identity?: FileIdentity;
+      exists: true;
+    }
+  | {
+      readonly relation: "changed";
+      readonly identity?: FileIdentity;
+      exists: boolean;
+    }
   | {
       readonly relation: "different";
       readonly identity?: FileIdentity;
+      exists: boolean;
     }
   | { readonly relation: "indeterminate"; readonly reason: string };
 
@@ -181,45 +235,66 @@ function isNotFound(error: unknown): boolean {
   );
 }
 
+type PathProbe =
+  | { readonly exists: false }
+  | { readonly exists: true; readonly identity?: FileIdentity };
+
+function probePath(path: string): PathProbe {
+  try {
+    const identity = statIdentity(path);
+    return identity !== undefined
+      ? { exists: true, identity }
+      : { exists: true };
+  } catch (error) {
+    if (isNotFound(error)) return { exists: false };
+    throw error;
+  }
+}
+
 export function resolveTargetRelation(
   sourcePath: string | undefined,
   sourceIdentity: FileIdentity | undefined,
   targetPath: string,
 ): TargetRelation {
-  let identity: FileIdentity | undefined;
+  let probe: PathProbe;
   try {
-    identity = statIdentity(targetPath);
+    probe = probePath(targetPath);
   } catch (error) {
-    if (!isNotFound(error)) {
-      return {
-        relation: "indeterminate",
-        reason: error instanceof Error ? error.message : String(error),
-      };
-    }
-    return { relation: "different" };
+    return {
+      relation: "indeterminate",
+      reason: error instanceof Error ? error.message : String(error),
+    };
   }
   const sourceIsTarget =
     sourcePath !== undefined &&
     (sourcePath === targetPath || samePath(sourcePath, targetPath));
+  if (!probe.exists) {
+    // A missing path that still names the source is a disappeared source, not
+    // a save-as destination: both backends reject it the same way.
+    return sourceIsTarget
+      ? { relation: "changed", exists: false }
+      : { relation: "different", exists: false };
+  }
+  const identity = probe.identity;
   if (
     sourceIdentity !== undefined &&
     identity !== undefined &&
     (sourceIsTarget || sameFileIdentity(sourceIdentity, identity))
   ) {
     return sameFileVersion(sourceIdentity, identity)
-      ? { relation: "same", identity }
-      : { relation: "changed", identity };
+      ? { relation: "same", identity, exists: true }
+      : { relation: "changed", identity, exists: true };
   }
   // Without a reportable identity the spelling is all there is; two different
   // spellings can never be PROVEN to name the same file.
   if (sourceIsTarget) {
     return identity !== undefined
-      ? { relation: "same", identity }
-      : { relation: "same" };
+      ? { relation: "same", identity, exists: true }
+      : { relation: "same", exists: true };
   }
   return identity !== undefined
-    ? { relation: "different", identity }
-    : { relation: "different" };
+    ? { relation: "different", identity, exists: true }
+    : { relation: "different", exists: true };
 }
 
 /** The one "source changed underneath the handle" error for full saves. */

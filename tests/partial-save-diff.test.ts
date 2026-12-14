@@ -272,7 +272,7 @@ describe("partial save in place", () => {
     }
   });
 
-  it("[emscripten] refuses an unreadable source loudly and touches nothing", async () => {
+  it("[emscripten] refuses a moved source loudly and touches nothing", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
     const path = await createTempFile(".mp3");
     const moved = `${path}.moved.mp3`;
@@ -286,8 +286,13 @@ describe("partial save in place", () => {
         await expectRejects(
           () => file.saveToFile(),
           FileOperationError,
-          "could not be re-read",
+          "changed since it was opened",
         );
+        expect(
+          file.isValid(),
+          "a failure before rendering keeps the live handle coherent",
+        ).toStrictEqual(true);
+        expect(file.tag().title).toStrictEqual("Never Written");
       } finally {
         file.dispose();
       }

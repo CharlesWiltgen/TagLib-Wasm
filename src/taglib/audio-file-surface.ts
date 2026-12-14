@@ -178,7 +178,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     }
     const partial = this.isPartiallyLoaded();
     const sorted = sortChapters(chapters);
-    assertPartialChapterEnd(sorted, partial, this.sourcePath);
+    // Only ID3v2 CHAP serializes the inferred end time. MP4 writers use only
+    // the title and start time, so a partial MP4 does not need a last end.
+    const serializesEnd = fmt === "MP3" || fmt === "AAC";
+    assertPartialChapterEnd(sorted, partial && serializesEnd, this.sourcePath);
     const trackEndMs = partial ? undefined : this.audioProperties()?.durationMs;
     const style = options?.mp4ChapterStyle ?? "quicktime";
     // Stamp the target container on each chapter so the live handle reports

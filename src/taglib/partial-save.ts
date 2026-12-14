@@ -18,7 +18,7 @@ import {
   resolveTargetRelation,
   sameFileVersion,
 } from "../utils/file.ts";
-import { publishFile } from "../utils/publish.ts";
+import { publicationExpectation, publishFile } from "../utils/publish.ts";
 import {
   metadataFitsInHeader,
   trailerFitsInFooter,
@@ -84,18 +84,6 @@ function identityChangedError(origin: string): FileOperationError {
   );
 }
 
-function sameFileError(
-  origin: string,
-  identity: FileIdentity | undefined,
-): FileOperationError {
-  const links = identity?.nlink ?? 1;
-  return new FileOperationError(
-    "write",
-    `Cannot save a partially loaded file in place: ${origin} has ${links} hard links, and replacing it atomically would split them. Reopen it with { partial: false } to write through the original inode`,
-    origin,
-  );
-}
-
 async function readSource(
   backing: PartialBacking,
   target: string,
@@ -114,14 +102,17 @@ async function readSource(
   }
 }
 
-/** Refuse a moved/replaced or modified source before reading into a handle. */
-function verifyIdentity(backing: PartialBacking): void {
+/** Refuse a moved/replaced or modified source before/after reading a handle. */
+function verifyIdentity(backing: PartialBacking, allowMissing = true): void {
   const origin = backing.originPath;
   if (origin === undefined || backing.identity === undefined) return;
   const now = resolveFileIdentity(origin);
-  // A missing source is reported by the read itself ("could not be re-read");
-  // only a file that still exists but differs is "changed".
-  if (now === undefined) return;
+  if (now === undefined) {
+    // Before the read, a missing source is reported by the read itself
+    // ("could not be re-read"). After it, a vanished source is a change.
+    if (allowMissing) return;
+    throw identityChangedError(origin);
+  }
   if (!sameFileVersion(backing.identity, now)) {
     throw identityChangedError(origin);
   }
@@ -177,15 +168,13 @@ function renderReplay(
 
 function withBaseline(
   backing: PartialBacking,
-  windows: Windows,
+  layout: WindowLayout,
   identity: FileIdentity | undefined,
 ): Backing {
   return {
     kind: "partial",
     source: backing.source,
-    layout: windows.layout,
-    head: windows.head,
-    tail: windows.tail,
+    layout,
     maxHeaderSize: backing.maxHeaderSize,
     maxFooterSize: backing.maxFooterSize,
     edits: backing.edits,
@@ -196,26 +185,30 @@ function withBaseline(
   };
 }
 
+type Settlement = {
+  readonly windows: Windows | undefined;
+  readonly remaining: readonly RecordedEdit[];
+  readonly rendered: Uint8Array;
+  readonly inPlace: boolean;
+};
+
 /**
  * Settle the edited handle onto the bytes just published. Edits recorded while
  * the async save was in flight follow the retired batch: they are replayed onto
- * the settled handle (and kept in the journal for a partial settlement).
+ * the settled handle, and the retired batch leaves the journal only once the
+ * transition has succeeded. A failure here invalidates the live handle.
  */
 function settleAfterPublish(
   context: PartialSaveContext,
-  batchLength: number,
-  rendered: Uint8Array,
-  same: boolean,
+  settlement: Settlement,
 ): Backing {
   const { backing, handle, target } = context;
-  const windows = same
-    ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
-    : undefined;
-  const h = handle();
+  const { windows, remaining, rendered, inPlace } = settlement;
+  const raw = unwrapRecordedHandle(handle());
   const loaded =
     windows !== undefined
-      ? h.loadPartial?.(concat(windows.head, windows.tail))
-      : h.loadFromBuffer(rendered);
+      ? raw.loadPartial?.(concat(windows.head, windows.tail))
+      : raw.loadFromBuffer(rendered);
   if (loaded !== true) {
     throw new FileOperationError(
       "save",
@@ -223,17 +216,28 @@ function settleAfterPublish(
       target,
     );
   }
-  const remaining = backing.edits.slice(batchLength);
+  try {
+    replayEdits(raw, remaining);
+  } catch (error) {
+    throw new FileOperationError(
+      "save",
+      `The file was saved, but the edits recorded during the save could not be re-applied: ${errorMessage(error)}`,
+      target,
+      { cause: error },
+    );
+  }
+  // Retire the batch only after the transition succeeded; the remaining edits
+  // stay journaled once for a partial settlement.
   backing.edits.length = 0;
+  backing.edits.push(...remaining);
   const origin = backing.originPath;
   const identity =
-    origin !== undefined ? resolveFileIdentity(origin) : undefined;
+    inPlace && origin !== undefined
+      ? resolveFileIdentity(origin)
+      : backing.identity;
   if (windows !== undefined) {
-    // Replaying through the proxy records the remaining edits again, once.
-    replayEdits(h, remaining);
-    return withBaseline(backing, windows, identity);
+    return withBaseline(backing, windows.layout, identity);
   }
-  replayEdits(unwrapRecordedHandle(h), remaining);
   return {
     kind: "full",
     pathBacked: false,
@@ -247,10 +251,7 @@ export async function savePartial(
 ): Promise<Backing> {
   const { backing, target } = context;
   const origin = backing.originPath;
-  const relation =
-    origin !== undefined
-      ? resolveTargetRelation(origin, backing.identity, target)
-      : ({ relation: "different" } as const);
+  const relation = resolveTargetRelation(origin, backing.identity, target);
   if (relation.relation === "indeterminate") {
     throw new FileOperationError(
       "write",
@@ -262,17 +263,7 @@ export async function savePartial(
     throw identityChangedError(origin ?? target);
   }
   const same = relation.relation === "same";
-  if (same) {
-    // An atomic replacement would split a hard-linked source; refuse before
-    // any read or write. The hard links must be discovered from a real stat.
-    const nlink = relation.identity?.nlink ?? backing.identity?.nlink ?? 1;
-    if (nlink > 1) {
-      throw sameFileError(
-        origin ?? target,
-        relation.identity ?? backing.identity,
-      );
-    }
-  }
+  const expectation = publicationExpectation(relation, backing.identity);
 
   // A moved or replaced source is refused loudly, before any mutation.
   verifyIdentity(backing);
@@ -280,6 +271,9 @@ export async function savePartial(
   // in flight belong to the next save.
   const batch = backing.edits.slice();
   const fullBytes = await readSource(backing, target);
+  // The source could be replaced while the async re-read was pending; verify
+  // it again before replaying recorded edits onto its bytes.
+  verifyIdentity(backing, false);
   verifySize(backing, fullBytes);
 
   const rendered = renderReplay(
@@ -289,6 +283,22 @@ export async function savePartial(
     context.options,
     target,
   );
-  await publishFile(target, rendered);
-  return settleAfterPublish(context, batch.length, rendered, same);
+  // Prepare the settlement before committing publication: once bytes are
+  // rendered, any failure invalidates the live handle.
+  const windows = same
+    ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
+    : undefined;
+  const remaining = backing.edits.slice(batch.length);
+  try {
+    await publishFile(target, rendered, expectation);
+    return settleAfterPublish(context, {
+      windows,
+      remaining,
+      rendered,
+      inPlace: same,
+    });
+  } catch (error) {
+    unwrapRecordedHandle(context.handle()).invalidate?.();
+    throw error;
+  }
 }

@@ -49,9 +49,26 @@ export function createDenoIO(): PlatformIO {
     readFile: (path) => D.readFile(path),
     writeFile: (path, data) => D.writeFile(path, data),
     stat: async (path) => {
-      const s = await D.stat(path);
-      const info: { size: number; nlink?: number; mode?: number } = {
+      const s = (await D.stat(path)) as {
+        size: number;
+        nlink?: number;
+        mode?: number;
+        dev?: number | null;
+        ino?: number | null;
+        mtime?: Date | null;
+      };
+      const info: {
+        size: number;
+        nlink?: number;
+        mode?: number;
+        dev: number;
+        ino: number;
+        mtimeMs: number;
+      } = {
         size: s.size,
+        dev: typeof s.dev === "number" ? s.dev : 0,
+        ino: typeof s.ino === "number" ? s.ino : 0,
+        mtimeMs: s.mtime instanceof Date ? s.mtime.getTime() : 0,
       };
       if (typeof s.nlink === "number") info.nlink = s.nlink;
       if (typeof s.mode === "number") info.mode = s.mode;
@@ -62,6 +79,13 @@ export function createDenoIO(): PlatformIO {
         realPath: (p: string) => Promise<string>;
       };
       return deno.realPath(path);
+    },
+    lstat: async (path) => {
+      const deno = D as unknown as {
+        lstat: (p: string) => Promise<{ isSymbolicLink?: boolean }>;
+      };
+      const s = await deno.lstat(path);
+      return { isSymbolicLink: s.isSymbolicLink === true };
     },
     writeTempFile: async (path, data, mode) => {
       const file = await D.open(path, {

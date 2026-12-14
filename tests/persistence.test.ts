@@ -234,27 +234,26 @@ describe("partial handles", () => {
     }
   });
 
-  it("[emscripten] refuses to split a hard link on an in-place save", async () => {
+  it("[emscripten] writes through a hard link on an in-place partial save", async () => {
     const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
     const path = await createTempFile(".mp3");
     const alias = `${path}.alias.mp3`;
     await writeFile(path, new Uint8Array(await readFile(MP3)));
     await link(path, alias);
-    const original = new Uint8Array(await readFile(path));
+    const before = await mediaSha("wasi", path);
     try {
+      const ino = (await stat(path)).ino;
       const file = await emsc.open(path, SMALL_WINDOWS);
-      file.tag().setTitle("split?");
-      const error = await expectRejects(
-        () => file.saveToFile(),
-        FileOperationError,
-        "hard link",
-      );
-      expect(error.message).toContain("{ partial: false }");
+      file.tag().setTitle("hard link write");
+      await file.saveToFile();
       file.dispose();
-      // Rejected loudly, not silently split: both names still see one inode
-      // and neither file was rewritten.
-      expect((await stat(path)).ino).toStrictEqual((await stat(alias)).ino);
-      expect(new Uint8Array(await readFile(path))).toStrictEqual(original);
+      // The shared inode is written through (non-atomic): both names see the
+      // edit and the audio payload is unchanged.
+      expect((await stat(path)).ino).toStrictEqual(ino);
+      expect((await stat(alias)).ino).toStrictEqual(ino);
+      expect(await titleAt(path)).toStrictEqual("hard link write");
+      expect(await titleAt(alias)).toStrictEqual("hard link write");
+      expect(await mediaSha("wasi", path)).toStrictEqual(before);
     } finally {
       await rm(alias).catch(() => {});
       await rm(path).catch(() => {});

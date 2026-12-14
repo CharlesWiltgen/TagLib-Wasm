@@ -57,7 +57,10 @@ export interface HandleState {
   stripId3: { v1: boolean; v2: boolean } | undefined;
   /** A partial handle holds only the concatenated head+tail image. */
   partial: boolean;
-  /** The path backing was copied into private memory (save flow). */
+  /**
+   * The path backing was copied into private memory (save flow); once adopted
+   * after a save, `filePath` is cleared and the handle is buffer-backed.
+   */
   detached: boolean;
 }
 
@@ -197,6 +200,17 @@ export function detachBacking(state: HandleState): void {
   }
   detachLiveBacking(state.wasi, state.live);
   state.detached = true;
+}
+
+/**
+ * After a detached path save the native object was reparsed in place by its
+ * save. Keep it (never reload it) and classify the handle as buffer-backed so
+ * edits made while the save was in flight survive.
+ */
+export function adoptDetached(state: HandleState): boolean {
+  if (state.live === 0 || !state.detached) return false;
+  state.filePath = null;
+  return true;
 }
 
 export function isValid(state: HandleState): boolean {

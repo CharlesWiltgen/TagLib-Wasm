@@ -67,9 +67,8 @@ file.save();
 
 `setSynchronizedLyrics()` replaces **all** SYLT frames (`[]` clears them).
 `setEventTimingCodes()` replaces the tag's single ETCO frame; `null` removes it.
-Writes are staged until `save()` on the WASI backend; the Emscripten backend
-applies them to the open handle immediately. Both backends require `save()` to
-persist them, as with the other `AudioFile` setters.
+Both backends apply the write to the live TagLib object immediately; `save()` is
+still required to persist it to the file, as with the other `AudioFile` setters.
 
 ## Types
 
