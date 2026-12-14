@@ -290,7 +290,9 @@ export class WasiFileHandle implements FileHandle {
 
   addPicture(picture: RawPicture): void {
     this.checkNotDestroyed();
-    this.setPictures([...this.getPictures(), picture]);
+    // Append through the native picture list, never getPictures() + replace:
+    // the JS projection omits FLAC/Xiph dimensions, depth and palette fields.
+    this.applyStructured("pictures", { _addPicture: picture });
   }
 
   removePictures(): void {

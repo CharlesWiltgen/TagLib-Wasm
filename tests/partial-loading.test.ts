@@ -238,7 +238,9 @@ describe("Partial Loading", () => {
         maxHeaderSize: 10 * 1024,
         maxFooterSize: 5 * 1024,
       });
-      file.setChapters([{ startTimeMs: 0, title: "Intro", id: "ch1" }]);
+      file.setChapters([
+        { startTimeMs: 0, endTimeMs: 1000, title: "Intro", id: "ch1" },
+      ]);
       file.setRatings([{ rating: 0.8, email: "a@b.c", counter: 3 }]);
       await file.saveToFile();
       file.dispose();
@@ -489,6 +491,167 @@ describe("a spliced partial image never escapes as the file", () => {
       const mood = reopened.properties().mood;
       reopened.dispose();
       expect(mood).toBeUndefined();
+    });
+  }
+});
+
+// Geometry-dependent chapter state must never be computed from the spliced
+// head+tail image: QuickTime chapter text lives at absolute offsets in an EOF
+// mdat, and MPEG duration is derived from the truncated frame chain.
+describe("partial handles never infer chapter geometry from the spliced image", () => {
+  const BACKENDS = ["wasi", "emscripten"] as const;
+  const MP3 = join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
+  const ALAC = join(TEST_FILES_DIR, "mp4/alac.m4a");
+  const MP3_WINDOWS = {
+    partial: true,
+    maxHeaderSize: 10 * 1024,
+    maxFooterSize: 5 * 1024,
+  } as const;
+  const MP4_WINDOWS = {
+    partial: true,
+    maxHeaderSize: 4096,
+    maxFooterSize: 1024,
+  } as const;
+
+  function freeAtom(totalSize: number): Uint8Array {
+    const atom = new Uint8Array(totalSize);
+    new DataView(atom.buffer).setUint32(0, totalSize);
+    atom.set(new TextEncoder().encode("free"), 4);
+    return atom;
+  }
+
+  /** A faststart MP4 (moov in the header) with a real QuickTime chapter track. */
+  async function faststartQuickTimeChapters(): Promise<Uint8Array> {
+    const base = new Uint8Array(readFileSync(ALAC));
+    const padded = new Uint8Array(base.length + 8192);
+    padded.set(base, 0);
+    padded.set(freeAtom(8192), base.length);
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const seed = await tl.open(padded, { partial: false });
+    try {
+      seed.setChapters(
+        [
+          { startTimeMs: 0, title: "Intro" },
+          { startTimeMs: 1000, title: "Chapter 1" },
+        ],
+        { mp4ChapterStyle: "quicktime" },
+      );
+      expect(seed.save(), "seed save").toStrictEqual(true);
+      return seed.getFileBuffer();
+    } finally {
+      seed.dispose();
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] loads a faststart MP4 with QuickTime chapters fully when partial is requested`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await faststartQuickTimeChapters();
+      expect(seed.length > 4096 + 1024).toStrictEqual(true);
+      const file = await tl.open(
+        new File([new Uint8Array(seed)], "chapters-qt-faststart.m4a"),
+        MP4_WINDOWS,
+      );
+      const dst = await createTempFile(".m4a");
+      try {
+        // A partial handle refuses getFileBuffer; a full load returns the bytes.
+        expect(
+          file.getFileBuffer().length,
+          "QuickTime chapters must force a full load",
+        ).toStrictEqual(seed.length);
+        expect(
+          file.getChapters().map((c) => c.title),
+          "chapters readable",
+        ).toStrictEqual(["Intro", "Chapter 1"]);
+        file.setChapters([
+          { startTimeMs: 0, title: "Updated" },
+          { startTimeMs: 1500, title: "Second" },
+        ]);
+        await file.saveToFile(dst);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(new Uint8Array(await readFile(dst)), {
+          partial: false,
+        });
+        try {
+          expect(reopened.getChapters().map((c) => c.title)).toStrictEqual([
+            "Updated",
+            "Second",
+          ]);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+      }
+    });
+
+    it(`[${backend}] partial MP3 rejects an omitted last chapter end`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new File([new Uint8Array(await readFile(MP3))], "kiss.mp3"),
+        MP3_WINDOWS,
+      );
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        expectThrows(
+          () => file.setChapters([{ startTimeMs: 0, title: "Intro" }]),
+          FileOperationError,
+          "endTimeMs",
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] partial MP3 persists an explicit last chapter end`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dst = await createTempFile(".mp3");
+      const file = await tl.open(
+        new File([new Uint8Array(await readFile(MP3))], "kiss.mp3"),
+        MP3_WINDOWS,
+      );
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.setChapters([
+          { startTimeMs: 0, title: "Intro" },
+          { startTimeMs: 2000, endTimeMs: 4321, title: "Outro" },
+        ]);
+        await file.saveToFile(dst);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(new Uint8Array(await readFile(dst)), {
+          partial: false,
+        });
+        try {
+          const chapters = reopened.getChapters();
+          expect(chapters.map((c) => c.title)).toStrictEqual([
+            "Intro",
+            "Outro",
+          ]);
+          expect(chapters[0].endTimeMs, "interior end").toStrictEqual(2000);
+          expect(
+            chapters[1].endTimeMs,
+            "explicit last end persists",
+          ).toStrictEqual(4321);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+      }
     });
   }
 });

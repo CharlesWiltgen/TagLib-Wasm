@@ -43,6 +43,121 @@ const TRACKERS: ReadonlyArray<readonly [string, string]> = [
 /** A third image whose bytes differ from both shared test pictures. */
 const THIRD_PNG = new Uint8Array([...RED_PNG, 0x00]);
 
+function u32(value: number): Uint8Array {
+  return new Uint8Array([
+    (value >>> 24) & 0xff,
+    (value >>> 16) & 0xff,
+    (value >>> 8) & 0xff,
+    value & 0xff,
+  ]);
+}
+
+function cat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+interface FlacPictureBlock {
+  readonly type: number;
+  readonly mimeType: string;
+  readonly description: string;
+  readonly width: number;
+  readonly height: number;
+  readonly colorDepth: number;
+  readonly numColors: number;
+  readonly data: Uint8Array;
+}
+
+/** Parse every METADATA_BLOCK_PICTURE from saved FLAC bytes. */
+function flacPictureBlocks(bytes: Uint8Array): FlacPictureBlock[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  const blocks: FlacPictureBlock[] = [];
+  let pos = 4; // after "fLaC"
+  while (pos + 4 <= bytes.length) {
+    const header = bytes[pos];
+    const type = header & 0x7f;
+    const last = (header & 0x80) !== 0;
+    const length =
+      (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3];
+    const start = pos + 4;
+    const end = start + length;
+    if (end > bytes.length) break;
+    if (type === 6) {
+      let at = start;
+      const next = () => {
+        const value = view.getUint32(at);
+        at += 4;
+        return value;
+      };
+      const pictureType = next();
+      const mimeLength = next();
+      const mimeType = decoder.decode(bytes.subarray(at, at + mimeLength));
+      at += mimeLength;
+      const descriptionLength = next();
+      const description = decoder.decode(
+        bytes.subarray(at, at + descriptionLength),
+      );
+      at += descriptionLength;
+      const width = next();
+      const height = next();
+      const colorDepth = next();
+      const numColors = next();
+      const dataLength = next();
+      blocks.push({
+        type: pictureType,
+        mimeType,
+        description,
+        width,
+        height,
+        colorDepth,
+        numColors,
+        data: bytes.slice(at, at + dataLength),
+      });
+    }
+    pos = end;
+    if (last) break;
+  }
+  return blocks;
+}
+
+/** Insert a FLAC PICTURE block with explicit geometry and palette fields. */
+function flacWithGeometryPicture(flac: Uint8Array): Uint8Array {
+  const mime = new TextEncoder().encode("image/png");
+  const description = new TextEncoder().encode("Preserved cover");
+  const body = cat(
+    u32(3),
+    u32(mime.length),
+    mime,
+    u32(description.length),
+    description,
+    u32(600),
+    u32(400),
+    u32(24),
+    u32(256),
+    u32(RED_PNG.length),
+    RED_PNG,
+  );
+  const header = new Uint8Array([
+    6,
+    (body.length >>> 16) & 0xff,
+    (body.length >>> 8) & 0xff,
+    body.length & 0xff,
+  ]);
+  const streamInfoEnd = 4 + 4 + 34;
+  return cat(
+    flac.subarray(0, streamInfoEnd),
+    header,
+    body,
+    flac.subarray(streamInfoEnd),
+  );
+}
+
 async function reread(taglib: TagLib, bytes: Uint8Array): Promise<Picture[]> {
   const file = await taglib.open(bytes);
   try {
@@ -270,6 +385,38 @@ for (const backend of ["wasi", "emscripten"] as const) {
       afterReplace[0].data,
       "set types: first non-back wins",
     ).toStrictEqual(THIRD_PNG);
+  });
+
+  it(`[${backend}] FLAC addPicture preserves existing picture geometry`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const seed = flacWithGeometryPicture(
+      new Uint8Array(readFileSync("tests/test-files/flac/kiss-snippet.flac")),
+    );
+    const before = flacPictureBlocks(seed);
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({
+      type: 3,
+      mimeType: "image/png",
+      description: "Preserved cover",
+      width: 600,
+      height: 400,
+      colorDepth: 24,
+      numColors: 256,
+    });
+
+    const saved = await addAndSave(taglib, seed, TEST_PICTURES.frontCover);
+    const after = flacPictureBlocks(saved);
+    expect(after, "both pictures present").toHaveLength(2);
+    const preserved = after.find((p) => p.description === "Preserved cover");
+    expect(
+      preserved,
+      "existing picture block preserved verbatim",
+    ).toStrictEqual(before[0]);
+    const added = after.find(
+      (p) => p.description === TEST_PICTURES.frontCover.description,
+    );
+    expect(added?.mimeType).toStrictEqual("image/png");
+    expect(added?.data).toStrictEqual(TEST_PICTURES.frontCover.data);
   });
 
   it(`[${backend}] Matroska addPicture preserves every picture`, async () => {

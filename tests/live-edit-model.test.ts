@@ -11,6 +11,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
+import { FileOperationError } from "../src/errors.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const enc = new TextEncoder();
@@ -182,6 +184,9 @@ async function flacWithPrependedId3(frames: Uint8Array[]): Promise<Uint8Array> {
  * Open one backend's isolation copy. A partial handle can only be published
  * over its own source, so the partial via saves in place there; the path-mode
  * via saves to a separate destination and proves the detach path.
+ *
+ * The partial via uses a File input: WASI path opens take the path-mode
+ * shortcut and never splice, so a path input would quietly test a full load.
  */
 async function openVia(
   backend: Backend,
@@ -191,7 +196,8 @@ async function openVia(
 ) {
   const taglib = await TagLib.initialize({ forceWasmType: backend });
   if (via === "path-mode save-as") return taglib.open(sourcePath);
-  return taglib.open(sourcePath, {
+  const bytes = new Uint8Array(await readFile(sourcePath));
+  return taglib.open(new File([bytes], sourcePath), {
     partial: true,
     maxHeaderSize: 4096,
     maxFooterSize: footerSize,
@@ -663,7 +669,15 @@ for (const via of VIAS) {
 
 for (const via of VIAS) {
   it(`${via}: an MP4 "both" chapter style survives the rebuild on both backends`, async () => {
-    const seed = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+    // alac.m4a is faststart (moov in the header); a trailing free atom makes
+    // it big enough that the partial windows actually splice it.
+    const base = new Uint8Array(
+      await readFile("tests/test-files/mp4/alac.m4a"),
+    );
+    const pad = new Uint8Array(8192);
+    new DataView(pad.buffer).setUint32(0, 8192);
+    pad.set(enc.encode("free"), 4);
+    const seed = cat(base, pad);
     const dir = await mkdtemp(join(tmpdir(), "taglib-edit-model-"));
     try {
       for (const backend of BACKENDS) {
@@ -673,9 +687,17 @@ for (const via of VIAS) {
         const out = join(dir, `${backend}-out.m4a`);
         const target = via === "in-place partial save" ? work : out;
         try {
-          file.setChapters([{ startTimeMs: 0, title: "Intro" }], {
-            mp4ChapterStyle: "both",
-          });
+          if (via === "in-place partial save") {
+            expectThrows(
+              () => file.getFileBuffer(),
+              FileOperationError,
+              "partially loaded",
+            );
+          }
+          file.setChapters(
+            [{ startTimeMs: 0, endTimeMs: 1000, title: "Intro" }],
+            { mp4ChapterStyle: "both" },
+          );
           await file.saveToFile(target);
         } finally {
           file.dispose();

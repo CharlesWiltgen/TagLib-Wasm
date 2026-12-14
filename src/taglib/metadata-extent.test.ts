@@ -60,6 +60,13 @@ function atom(type: string, payloadLength: number): Uint8Array {
   return b;
 }
 
+/** One MP4 box with a payload, for building nested atom trees. */
+function box(type: string, payload: Uint8Array): Uint8Array {
+  const out = atom(type, payload.length);
+  out.set(payload, 8);
+  return out;
+}
+
 const LIMIT = 1024;
 
 describe("metadataFitsInHeader", () => {
@@ -128,6 +135,35 @@ describe("metadataFitsInHeader", () => {
     // an offset TagLib will not find it at.
     const mp4 = concat(atom("ftyp", 16), atom("mdat", LIMIT * 4));
     expect(metadataFitsInHeader(mp4, LIMIT)).toStrictEqual(false);
+  });
+
+  it("rejects MP4 whose moov carries a QuickTime chapter track reference", () => {
+    // QuickTime chapter text lives in an mdat at EOF with absolute sample
+    // offsets, so a faststart file with only moov in the header window loses
+    // its chapters when spliced.
+    const trak = box(
+      "trak",
+      concat(
+        box("tkhd", new Uint8Array(80)),
+        box("tref", box("chap", new Uint8Array(4))),
+      ),
+    );
+    const mp4 = concat(
+      box("ftyp", new Uint8Array(16)),
+      box("moov", concat(box("mvhd", new Uint8Array(100)), trak)),
+      box("mdat", new Uint8Array(64)),
+    );
+    expect(metadataFitsInHeader(mp4, LIMIT)).toStrictEqual(false);
+  });
+
+  it("accepts MP4 whose track references are not chapters", () => {
+    const trak = box("trak", box("tref", box("tmcd", new Uint8Array(4))));
+    const mp4 = concat(
+      box("ftyp", new Uint8Array(16)),
+      box("moov", concat(box("mvhd", new Uint8Array(100)), trak)),
+      box("mdat", new Uint8Array(64)),
+    );
+    expect(metadataFitsInHeader(mp4, LIMIT)).toStrictEqual(true);
   });
 
   it("accepts Ogg once the comment header packet completes", () => {

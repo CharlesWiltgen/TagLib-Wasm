@@ -866,6 +866,11 @@ function applyWriteMap(
       next._mp4Items = items;
     } else if (key === "LYRICS") {
       next.lyrics = value;
+    } else if (key === "_addPicture") {
+      const existing: readonly unknown[] = Array.isArray(next.pictures)
+        ? next.pictures
+        : [];
+      next.pictures = [...existing, value];
     } else if (
       key === "pictures" ||
       key === "ratings" ||

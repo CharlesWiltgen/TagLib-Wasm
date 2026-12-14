@@ -31,7 +31,11 @@ import {
   assertMp3,
   toPublicFrame,
 } from "./id3v2-frames.ts";
-import { SUPPORTED_FORMATS, UnsupportedFormatError } from "../errors.ts";
+import {
+  FileOperationError,
+  SUPPORTED_FORMATS,
+  UnsupportedFormatError,
+} from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
 
@@ -46,6 +50,21 @@ function sortChapters<T extends { startTimeMs: number }>(
   list: readonly T[],
 ): T[] {
   return [...list].sort((a, b) => a.startTimeMs - b.startTimeMs);
+}
+
+function assertPartialChapterEnd(
+  sorted: readonly { startTimeMs: number; endTimeMs?: number }[],
+  partial: boolean,
+  path: string | undefined,
+): void {
+  if (!partial) return;
+  const last = sorted[sorted.length - 1];
+  if (last === undefined || last.endTimeMs !== undefined) return;
+  throw new FileOperationError(
+    "write",
+    "Cannot infer the last chapter's end time on a partially loaded file: its duration is not available from the truncated head+tail image. Pass endTimeMs for the last chapter, or reopen with { partial: false }",
+    path,
+  );
 }
 
 function inferEndTimeMs(
@@ -85,6 +104,8 @@ function assertPicturesSupported(format: string): void {
 
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
+  /** True when the handle holds only the partial head+tail windows. */
+  protected abstract isPartiallyLoaded(): boolean;
   getPictures(): Picture[] {
     const picturesArray = this.handle.getPictures();
     return picturesArray.map((pic) => ({
@@ -155,8 +176,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         operation: "setChapters",
       });
     }
+    const partial = this.isPartiallyLoaded();
     const sorted = sortChapters(chapters);
-    const trackEndMs = this.audioProperties()?.durationMs;
+    assertPartialChapterEnd(sorted, partial, this.sourcePath);
+    const trackEndMs = partial ? undefined : this.audioProperties()?.durationMs;
     const style = options?.mp4ChapterStyle ?? "quicktime";
     // Stamp the target container so a later save-as reconstruct recovers the
     // style from RawChapter.source (the registry derives it from there).

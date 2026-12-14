@@ -108,6 +108,20 @@ inline bool set_pictures(
     return file->setComplexProperties("PICTURE", pictures);
 }
 
+/** Append one picture through the native PICTURE complex-property list.
+ *
+ * Reading `complexProperties("PICTURE")` carries every format's full native
+ * fields (FLAC/Xiph width, height, colorDepth, numColors; APE slot rules;
+ * Matroska attachment fileName/uid), then writes them all back with the new
+ * entry appended. Rebuilding from the simplified JS Picture would reset those
+ * fields to zero on formats that store them. */
+inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
+    if (!file) return false;
+    TagLib::List<TagLib::VariantMap> pictures = file->complexProperties("PICTURE");
+    pictures.append(picture);
+    return set_pictures(file, pictures);
+}
+
 }  // namespace taglib_wasm
 
 #endif

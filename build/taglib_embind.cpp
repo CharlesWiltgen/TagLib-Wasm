@@ -1618,6 +1618,19 @@ public:
         return pictures;
     }
 
+    static TagLib::VariantMap pictureEntryFromVal(const val& picture) {
+        TagLib::VariantMap entry;
+        entry["data"] = uint8ArrayToByteVector(picture["data"]);
+        entry["mimeType"] = taglib_wasm::normalize_picture_mime(
+            TagLib::String(picture["mimeType"].as<std::string>(),
+                           TagLib::String::UTF8));
+        entry["description"] = TagLib::String(
+            picture["description"].as<std::string>(), TagLib::String::UTF8);
+        entry["pictureType"] = TagLib::Utils::pictureTypeToString(
+            picture["type"].as<int>());
+        return entry;
+    }
+
     // Set pictures in the audio file (replace all existing). TagLib's generic
     // setter removes the format's existing pictures and writes the new list.
     // The public surface rejects formats with no picture-capable tag before
@@ -1629,34 +1642,17 @@ public:
         const int length = pictures["length"].as<int>();
 
         for (int i = 0; i < length; i++) {
-            val picture = pictures[i];
-            TagLib::VariantMap entry;
-            entry["data"] = uint8ArrayToByteVector(picture["data"]);
-            entry["mimeType"] = taglib_wasm::normalize_picture_mime(
-                TagLib::String(picture["mimeType"].as<std::string>(),
-                               TagLib::String::UTF8));
-            entry["description"] = TagLib::String(
-                picture["description"].as<std::string>(), TagLib::String::UTF8);
-            entry["pictureType"] = TagLib::Utils::pictureTypeToString(
-                picture["type"].as<int>());
-            entries.append(entry);
+            entries.append(pictureEntryFromVal(pictures[i]));
         }
 
         taglib_wasm::set_pictures(fileRef->file(), entries);
     }
 
-    // Add a single picture to the audio file
+    // Append one picture through the native picture collection, preserving
+    // every field of the pictures already stored (FLAC dimensions/palette etc).
     void addPicture(const val& picture) {
         if (!fileRef || !fileRef->file()) return;
-
-        // Get existing pictures
-        val existingPictures = getPictures();
-
-        // Add the new picture
-        existingPictures.call<void>("push", picture);
-
-        // Set all pictures
-        setPictures(existingPictures);
+        taglib_wasm::add_picture(fileRef->file(), pictureEntryFromVal(picture));
     }
 
     // Remove all pictures from the audio file. An empty list has nothing to

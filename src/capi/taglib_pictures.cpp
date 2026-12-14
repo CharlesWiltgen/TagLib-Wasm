@@ -220,8 +220,7 @@ static PictureParse parse_picture_entry(mpack_reader_t* reader,
     return Ok;
 }
 
-static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
-                           const ParsedPicture& parsed) {
+static TagLib::VariantMap picture_variant(const ParsedPicture& parsed) {
     TagLib::VariantMap picture;
     picture["data"] = parsed.data;
     picture["mimeType"] =
@@ -229,7 +228,29 @@ static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
     picture["pictureType"] = TagLib::String(
         picture_type_to_string(parsed.type), TagLib::String::UTF8);
     picture["description"] = parsed.description;
-    pictures.append(picture);
+    return picture;
+}
+
+static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
+                           const ParsedPicture& parsed) {
+    pictures.append(picture_variant(parsed));
+}
+
+static tl_error_code parse_add_picture(mpack_reader_t* reader,
+                                       TagLib::File* file) {
+    if (mpack_peek_tag(reader).type != mpack_type_map) {
+        taglib_wasm::discard_value(reader);
+        return TL_SUCCESS;
+    }
+    const uint32_t fields = mpack_expect_map(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    ParsedPicture parsed;
+    if (parse_picture_entry(reader, fields, parsed) != Ok) {
+        return TL_ERROR_PARSE_FAILED;
+    }
+    taglib_wasm::add_picture(file, picture_variant(parsed));
+    return TL_SUCCESS;
 }
 
 static tl_error_code parse_picture_array(mpack_reader_t* reader,
@@ -289,6 +310,15 @@ tl_error_code apply_pictures_from_msgpack(
         mpack_done_str(&reader);
         key[klen] = '\0';
 
+        if (std::strcmp(key.data(), "_addPicture") == 0) {
+            found = true;
+            if (tl_error_code result = parse_add_picture(&reader, file);
+                result != TL_SUCCESS) {
+                mpack_reader_destroy(&reader);
+                return result;
+            }
+            continue;
+        }
         if (std::strcmp(key.data(), "pictures") != 0) {
             taglib_wasm::discard_value(&reader);
             continue;
