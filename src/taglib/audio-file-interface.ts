@@ -131,7 +131,9 @@ export interface AudioFile {
    * file at its source path is rewritten. A successful save settles the handle
    * to the representation TagLib rendered. Once rendering starts, any save
    * failure settles the handle to an invalid state; a failure before rendering
-   * (for example a changed-source rejection) leaves it unchanged. Once
+   * (for example a changed-source rejection) leaves it unchanged. A named
+   * pre-write refusal (for example saving an ASF file whose attribute order
+   * cannot be represented) leaves the handle valid and unchanged. Once
    * invalidated, every later `save()` and `saveToFile()` rejects immediately
    * until the file is reopened. Calling `save()` while any `saveToFile()` is in
    * flight throws, and overlapping `saveToFile()` calls are serialized in
@@ -142,8 +144,10 @@ export interface AudioFile {
 
   /**
    * Get the current file data as a buffer, including any modifications.
-   * @throws {FileOperationError} If the data lives on disk (WASI path mode)
-   * and cannot be read back — never returns an empty buffer on failure.
+   * @throws {FileOperationError} If the handle is partially loaded (only its
+   * header/footer windows are in memory), or if the data lives on disk (WASI
+   * path mode) and cannot be read back — never returns an empty buffer on
+   * failure.
    */
   getFileBuffer(): Uint8Array;
 
@@ -172,17 +176,21 @@ export interface AudioFile {
    * untouched; a WASI path-backed handle detaches into private bytes first.
    * When the destination has hard links, it is rewritten in place through a
    * descriptor whose inode identity is verified first instead of being renamed
-   * over (non-atomic by design, so every link sees the edit). A
+   * over (non-atomic by design: a failure partway through can leave partial
+   * bytes visible through every link). An absent destination is published with
+   * a no-replace hard link, so a file that appears at the destination before
+   * the link commits aborts the save without being overwritten. A
    * partially loaded handle re-reads the complete source and replays the edits
    * recorded on it onto a fresh full handle, then publishes the result the
    * same way. The source identity captured at open is checked before
    * publishing (including a path-backed save-as, whose detach reads the source
    * stream, re-checked after detach). The destination is resolved once and its
-   * expected identity, resolved target and link count are revalidated
-   * immediately before the write commits (a retargeted symlink or a newly
-   * added hard link aborts without writing); no await separates those checks
-   * from the commit, though a replacement made by another process after the
-   * final check remains an OS-level race. Publication returns the committed
+   * expected identity, resolved target, parent directory and exact link count
+   * are revalidated immediately before the write commits (a retargeted
+   * symlink, replaced destination or changed hard-link count aborts without
+   * writing); no await separates those checks from the commit, though a
+   * replacement made by another process after the final check remains an
+   * OS-level race. Publication returns the committed
    * file identity (the identity the handle settles to), and a successful save
    * settles the handle to it (a save-as leaves the handle describing the
    * rendered bytes while still keeping the
@@ -196,11 +204,15 @@ export interface AudioFile {
    * requires reopening; an invalid handle rejects every later `save()` and
    * `saveToFile()` immediately. Failures before rendering (target validation,
    * source re-read, or applying the recorded edits onto a fresh handle) leave
-   * the handle at its pre-save state. Overlapping `saveToFile()` calls are
-   * serialized in order, and `save()` throws while any `saveToFile()` is in
-   * flight. It throws {@link FileOperationError} when the source cannot be
-   * re-read, changed since it was opened, or the destination changed before
-   * commit.
+   * the handle at its pre-save state, except a source-generation mismatch
+   * detected after a path-backed handle detaches: the detached stream is no
+   * longer trusted, so the handle is invalidated. A named pre-write refusal
+   * (for example saving an ASF file whose attribute order cannot be
+   * represented) also leaves the handle valid and unchanged. Overlapping
+   * `saveToFile()` calls are serialized in order, and `save()` throws while any
+   * `saveToFile()` is in flight. It throws {@link FileOperationError} when the
+   * source cannot be re-read, changed since it was opened, or the destination
+   * changed before commit.
    *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.
@@ -331,12 +343,12 @@ export interface AudioFile {
   /**
    * Raw ID3v2 frame bodies by frame ID (MP3/ADTS AAC only) — the escape
    * hatch for vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Raw
-   * reads reflect persisted state plus pending raw writes, not pending typed
-   * edits; a typed write to the same ID as an existing raw write is silently
-   * ignored until that raw frame is removed or the file is saved (raw writes
-   * always win within a save). Raw writes to an ID3v1-mapped frame ID suspend
-   * the usual ID3v1↔ID3v2 duplicate-sync on save until the raw frame is
-   * removed.
+   * reads report the live tag, including pending typed edits and pending raw
+   * writes, identically on both backends; a typed write to the same ID as an
+   * existing raw write is silently ignored within a save (raw writes always
+   * win) until that raw frame is removed or the file is saved. Raw writes to an
+   * ID3v1-mapped frame ID suspend the usual ID3v1↔ID3v2 duplicate-sync on save
+   * until the raw frame is removed.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 

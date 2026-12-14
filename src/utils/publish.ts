@@ -23,10 +23,12 @@ import { errorMessage, FileOperationError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
 import {
   type FileIdentity,
+  sameFileIdentity,
   sameFileVersion,
   type TargetRelation,
 } from "./file.ts";
 import { getNodeFsSync, type NodeFsLike, nodeRealpathSync } from "./node-fs.ts";
+import { joinHostPath, splitHostPath } from "./path.ts";
 
 const NEW_FILE_MODE = 0o600;
 
@@ -313,24 +315,62 @@ function syncFs(): SyncFs | undefined {
 
 /** Publication must know what it is replacing: an existing identity or absence. */
 export type PublishExpectation =
-  | { readonly kind: "absent" }
+  | {
+      readonly kind: "absent";
+      /** Canonical parent directory captured at validation, when resolvable. */
+      readonly parent?: string;
+      /** Canonical destination spelling captured at validation. */
+      readonly resolved?: string;
+      /** Parent directory identity captured at validation. */
+      readonly parentIdentity?: FileIdentity;
+      /** Why validation could not capture a canonical parent. */
+      readonly indeterminate?: string;
+    }
   | {
       readonly kind: "existing";
       readonly identity?: FileIdentity;
-      /** Expected hard-link strategy captured at validation. */
-      readonly linked?: boolean;
+      /** Expected hard-link count captured at validation. */
+      readonly nlink?: number;
     };
+
+function captureAbsentExpectation(target: string): PublishExpectation {
+  const fs = syncFs();
+  if (fs === undefined) return { kind: "absent" };
+  const { parent, leaf } = splitHostPath(target);
+  if (leaf === "") {
+    return {
+      kind: "absent",
+      indeterminate: "the destination path has no file name",
+    };
+  }
+  const parentPath = parent === "" ? "." : parent;
+  try {
+    const resolvedParent = fs.realpath(parentPath);
+    const parentIdentity = identityFromStat(
+      statExistingSync(fs, resolvedParent),
+    );
+    return {
+      kind: "absent",
+      parent: resolvedParent,
+      resolved: joinHostPath(resolvedParent, leaf),
+      ...(parentIdentity !== undefined ? { parentIdentity } : {}),
+    };
+  } catch (error) {
+    return { kind: "absent", indeterminate: errorMessage(error) };
+  }
+}
 
 export function publicationExpectation(
   relation: TargetRelation,
-  sourceIdentity?: FileIdentity,
+  sourceIdentity: FileIdentity | undefined,
+  target: string,
 ): PublishExpectation {
   if (relation.relation === "same") {
     const identity = sourceIdentity ?? relation.identity;
     const observed = relation.identity ?? sourceIdentity;
     return {
       kind: "existing",
-      linked: observed === undefined ? false : observed.nlink > 1,
+      nlink: observed !== undefined ? observed.nlink : 1,
       ...(identity !== undefined ? { identity } : {}),
     };
   }
@@ -341,11 +381,11 @@ export function publicationExpectation(
     const identity = relation.identity;
     return {
       kind: "existing",
-      linked: identity === undefined ? false : identity.nlink > 1,
+      nlink: identity !== undefined ? identity.nlink : 1,
       ...(identity !== undefined ? { identity } : {}),
     };
   }
-  return { kind: "absent" };
+  return captureAbsentExpectation(target);
 }
 
 function identityFromStat(
@@ -376,7 +416,15 @@ function destinationChanged(target: string): FileOperationError {
 function hardLinkRaceError(target: string): FileOperationError {
   return new FileOperationError(
     "write",
-    `${target} changed before the save could be committed: it now has hard links. Nothing was written`,
+    `${target} changed before the save could be committed: it now has more hard links. Nothing was written`,
+    target,
+  );
+}
+
+function hardLinkRemovedError(target: string): FileOperationError {
+  return new FileOperationError(
+    "write",
+    `${target} changed before the save could be committed: it no longer has hard links. Nothing was written`,
     target,
   );
 }
@@ -389,19 +437,57 @@ function committedIdentityError(target: string): FileOperationError {
   );
 }
 
-function checkLinkedStrategy(
+function expectedLinkCount(
   expectation: PublishExpectation,
-  linked: boolean,
+): number | undefined {
+  if (expectation.kind !== "existing") return undefined;
+  return expectation.nlink ?? expectation.identity?.nlink;
+}
+
+function checkLinkCount(
+  expected: number | undefined,
+  current: number,
   target: string,
 ): void {
-  if (expectation.kind !== "existing") return;
-  if (expectation.linked === undefined || expectation.linked === linked) return;
-  if (linked) throw hardLinkRaceError(target);
-  throw new FileOperationError(
+  if (expected === undefined || expected === current) return;
+  if (current > expected) throw hardLinkRaceError(target);
+  throw hardLinkRemovedError(target);
+}
+
+function indeterminateDestinationError(
+  target: string,
+  reason: string,
+): FileOperationError {
+  return new FileOperationError(
     "write",
-    `${target} changed before the save could be committed: it no longer has hard links. Nothing was written`,
+    `Cannot publish to ${target}: its parent directory cannot be resolved (${reason}). Nothing was written`,
     target,
   );
+}
+
+function checkAbsentExpectation(
+  fs: SyncFs,
+  expectation: PublishExpectation,
+  resolved: string | undefined,
+  target: string,
+): void {
+  if (expectation.kind !== "absent") return;
+  if (expectation.indeterminate !== undefined) {
+    throw indeterminateDestinationError(target, expectation.indeterminate);
+  }
+  if (resolved === undefined || expectation.resolved === undefined) return;
+  if (resolved !== expectation.resolved) throw destinationChanged(target);
+  if (expectation.parentIdentity === undefined) return;
+  const parent =
+    expectation.parent ?? splitHostPath(expectation.resolved).parent;
+  const parentPath = parent === "" ? "." : parent;
+  const currentParent = identityFromStat(statExistingSync(fs, parentPath));
+  if (
+    currentParent === undefined ||
+    !sameFileIdentity(expectation.parentIdentity, currentParent)
+  ) {
+    throw destinationChanged(target);
+  }
 }
 
 function checkExpectation(
@@ -414,7 +500,7 @@ function checkExpectation(
     return;
   }
   if (info === undefined) throw destinationChanged(target);
-  checkLinkedStrategy(expectation, nlinkOf(info) > 1, target);
+  checkLinkCount(expectedLinkCount(expectation), nlinkOf(info), target);
   if (expectation.identity === undefined) return;
   const current = identityFromStat(info);
   if (
@@ -436,32 +522,22 @@ function statExistingSync(fs: SyncFs, resolved: string): StatLike | undefined {
 
 /** Canonicalize a missing leaf through its parent directory. */
 function resolvedMissingTargetSync(fs: SyncFs, target: string): string {
-  const slash = Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\"));
-  let parent: string;
-  let leaf: string;
-  if (slash < 0) {
-    parent = ".";
-    leaf = target;
-  } else if (slash === 0) {
-    parent = target.slice(0, 1);
-    leaf = target.slice(1);
-  } else {
-    parent = target.slice(0, slash);
-    if (/^[A-Za-z]:$/.test(parent)) parent = target.slice(0, slash + 1);
-    leaf = target.slice(slash + 1);
+  const { parent, leaf } = splitHostPath(target);
+  if (leaf === "") {
+    throw new FileOperationError(
+      "write",
+      `Cannot publish to ${target}: the destination path has no file name. Nothing was written`,
+      target,
+    );
   }
-  if (leaf === "") return target;
+  const parentPath = parent === "" ? "." : parent;
   let realParent: string;
   try {
-    realParent = fs.realpath(parent);
-  } catch {
-    return target;
+    realParent = fs.realpath(parentPath);
+  } catch (error) {
+    throw indeterminateDestinationError(target, errorMessage(error));
   }
-  const separator = target.includes("\\") && !target.includes("/") ? "\\" : "/";
-  if (realParent.endsWith("/") || realParent.endsWith("\\")) {
-    return `${realParent}${leaf}`;
-  }
-  return `${realParent}${separator}${leaf}`;
+  return joinHostPath(realParent, leaf);
 }
 
 function resolvedTargetSync(fs: SyncFs, target: string): string {
@@ -492,10 +568,12 @@ function ensureResolvedTargetSync(
   fs: SyncFs,
   target: string,
   resolved: string,
+  expectation: PublishExpectation,
 ): void {
   if (resolvedTargetSync(fs, target) !== resolved) {
     throw destinationChanged(target);
   }
+  checkAbsentExpectation(fs, expectation, resolved, target);
 }
 
 function writeAtomicSync(
@@ -518,7 +596,7 @@ function writeAtomicSync(
     if (tempIdentity === undefined) throw committedIdentityError(target);
     // Revalidate the requested path and destination identity in the same
     // synchronous step immediately before the rename.
-    ensureResolvedTargetSync(fs, target, resolved);
+    ensureResolvedTargetSync(fs, target, resolved, expectation);
     const current = statExistingSync(fs, resolved);
     checkExpectation(expectation, current, target);
     if (current !== undefined && nlinkOf(current) > 1) {
@@ -581,14 +659,19 @@ function writeThroughSync(
     if (opened === undefined || !sameFileVersion(expected, opened)) {
       throw destinationChanged(target);
     }
-    checkLinkedStrategy(expectation, opened.nlink > 1, target);
+    checkLinkCount(
+      expectedLinkCount(expectation) ?? expected.nlink,
+      opened.nlink,
+      target,
+    );
     // The descriptor must still be the destination the requested path names:
     // comparing only the resolved pathname misses a same-path replacement.
-    ensureResolvedTargetSync(fs, target, resolved);
+    ensureResolvedTargetSync(fs, target, resolved, expectation);
     const pathIdentity = identityFromStat(statExistingSync(fs, resolved));
     if (pathIdentity === undefined || !sameFileVersion(opened, pathIdentity)) {
       throw destinationChanged(target);
     }
+    checkLinkCount(opened.nlink, pathIdentity.nlink, target);
     fs.truncate(fd);
     fs.write(fd, bytes);
     const after = identityFromStat(fs.fstat(fd));
@@ -623,7 +706,9 @@ export function commitBytesSync(
     );
   }
   try {
+    checkAbsentExpectation(fs, expectation, undefined, target);
     const resolved = resolvedTargetSync(fs, target);
+    checkAbsentExpectation(fs, expectation, resolved, target);
     const info = statExistingSync(fs, resolved);
     checkExpectation(expectation, info, target);
     if (info !== undefined && nlinkOf(info) > 1) {
@@ -649,6 +734,6 @@ export async function publishExistingFile(
     bytes,
     identity === undefined
       ? { kind: "existing" }
-      : { kind: "existing", identity, linked: identity.nlink > 1 },
+      : { kind: "existing", identity, nlink: identity.nlink },
   );
 }

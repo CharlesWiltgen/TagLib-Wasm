@@ -220,6 +220,52 @@ describe("Partial Loading", () => {
     file.dispose();
   });
 
+  const NO_XING = join(TEST_FILES_DIR, "mp3/bitrate-mode/no-xing.mp3");
+
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] loads a large CBR MP3 without Xing fully under partial options`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const bytes = new Uint8Array(await readFile(NO_XING));
+      const full = await taglib.open(bytes, { partial: false });
+      const fullDuration = full.audioProperties()?.durationMs;
+      full.dispose();
+      const file = await taglib.open(new File([bytes], "no-xing.mp3"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.audioProperties()?.durationMs).toStrictEqual(fullDuration);
+        // Without a declared frame count the spliced image has synthetic
+        // geometry, so the producer must have loaded the complete file.
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
+  it("[emscripten] loads a CBR MP3 without Xing fully from a path", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const bytes = new Uint8Array(await readFile(NO_XING));
+    const path = await createTempFile(".mp3");
+    await writeFile(path, bytes);
+    try {
+      const file = await taglib.open(path, {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+      } finally {
+        file.dispose();
+      }
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+
   // Regression: taglib-upg — the partial-load saveToFile branch dropped chapters
   // and ratings. WASI path-opens never partial-load (they use path-mode), so this
   // is exercised on Emscripten, where partial loading actually engages.

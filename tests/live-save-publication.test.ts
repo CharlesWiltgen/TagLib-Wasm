@@ -15,6 +15,7 @@ import {
   chmod,
   link,
   lstat,
+  mkdir,
   mkdtemp,
   readFile,
   readlink,
@@ -30,6 +31,11 @@ import { FileOperationError } from "../src/errors.ts";
 import { resolveFileIdentity, resolveRealPath } from "../src/utils/file.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import { commitBytesSync } from "../src/utils/publish.ts";
+import {
+  _resetPlatformIO,
+  _setPlatformIOForTesting,
+  getPlatformIO,
+} from "../src/runtime/platform-io.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import {
   cleanupTempFiles,
@@ -39,10 +45,6 @@ import {
 
 const MP3 = join(process.cwd(), "tests/test-files/mp3/kiss-snippet.mp3");
 const FLAC = join(process.cwd(), "tests/test-files/flac/kiss-snippet.flac");
-const NO_XING_MP3 = join(
-  process.cwd(),
-  "tests/test-files/mp3/bitrate-mode/no-xing.mp3",
-);
 const WINDOWS = {
   partial: true,
   maxHeaderSize: 4096,
@@ -669,6 +671,81 @@ describe("publication expected identity", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("refuses an absent destination whose parent cannot be resolved", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-expect-parent-"));
+    try {
+      const target = join(dir, "missing", "out.mp3");
+      const bytes = await bytesAt(MP3);
+      expectThrows(
+        () => commitBytesSync(target, bytes, { kind: "absent" }),
+        FileOperationError,
+        "parent directory cannot be resolved",
+      );
+      await expectRejects(() => stat(join(dir, "missing")), Error);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses an absent destination whose symlinked parent is retargeted during a partial save",
+    async () => {
+      const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-expect-parent-link-"));
+      const parentA = join(dir, "a");
+      const parentB = join(dir, "b");
+      const linkParent = join(dir, "link");
+      await mkdir(parentA);
+      await mkdir(parentB);
+      await symlink(parentA, linkParent);
+      const source = join(dir, "src.mp3");
+      await writeFile(source, await bytesAt(MP3));
+      const target = join(linkParent, "out.mp3");
+      const real = getPlatformIO();
+      let moved = false;
+      try {
+        _setPlatformIOForTesting({
+          ...real,
+          async readFile(path) {
+            const data = await real.readFile(path);
+            if (!moved) {
+              moved = true;
+              await rm(linkParent);
+              await symlink(parentB, linkParent);
+            }
+            return data;
+          },
+        });
+        const file = await tl.open(source, {
+          partial: true,
+          maxHeaderSize: 4096,
+          maxFooterSize: 1024,
+        });
+        try {
+          expectThrows(
+            () => file.getFileBuffer(),
+            FileOperationError,
+            "partially loaded",
+          );
+          file.tag().setTitle("Parent Retargeted");
+          await expectRejects(
+            () => file.saveToFile(target),
+            FileOperationError,
+            "changed before the save could be committed",
+          );
+        } finally {
+          file.dispose();
+        }
+        expect(moved).toStrictEqual(true);
+        await expectRejects(() => stat(join(parentA, "out.mp3")), Error);
+        await expectRejects(() => stat(join(parentB, "out.mp3")), Error);
+      } finally {
+        _resetPlatformIO();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("WASI path save in-flight state", () => {
@@ -778,27 +855,25 @@ describe("WASI path save in-flight state", () => {
 
 describe("cached audio properties after promotion", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] recomputes duration after a partial save-as promotes to full`, async () => {
+    it(`[${backend}] reports truthful duration and keeps chapter inference after a partial save-as promotes to full`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const seed = await bytesAt(NO_XING_MP3);
+      const seed = await bytesAt(MP3);
       const full = await tl.open(seed.slice(), { partial: false });
       const fullDuration = full.audioProperties()?.durationMs;
       full.dispose();
       const dst = await createTempFile(".mp3");
-      const file = await tl.open(new File([seed.slice()], "no-xing.mp3"), {
+      const file = await tl.open(new File([seed.slice()], "kiss.mp3"), {
         partial: true,
         maxHeaderSize: 4096,
         maxFooterSize: 1024,
       });
-      let partialDuration: number | undefined;
       try {
         expectThrows(
           () => file.getFileBuffer(),
           FileOperationError,
           "partially loaded",
         );
-        partialDuration = file.audioProperties()?.durationMs;
-        expect(partialDuration).not.toStrictEqual(fullDuration);
+        expect(file.audioProperties()?.durationMs).toStrictEqual(fullDuration);
         file.tag().setTitle("Promoted");
         await file.saveToFile(dst);
         file.setChapters([
@@ -818,7 +893,6 @@ describe("cached audio properties after promotion", () => {
           const chapters = reopened.getChapters();
           expect(chapters).toHaveLength(2);
           expect(chapters[1].endTimeMs).toStrictEqual(expectedEnd);
-          expect(chapters[1].endTimeMs).not.toStrictEqual(partialDuration);
         } finally {
           reopened.dispose();
         }
@@ -1067,6 +1141,52 @@ describe.skipIf(process.platform === "win32")("hard link publication", () => {
       expect(await titleAt("wasi", alias)).toStrictEqual("Sync Through Link");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a hard-link count change before write-through reaches the inode", async () => {
+    for (const change of ["added", "removed"] as const) {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-link-count-"));
+      const src = join(dir, "src.mp3");
+      const alias = join(dir, "alias.mp3");
+      const extra = join(dir, "extra.mp3");
+      const original = await bytesAt(MP3);
+      await writeFile(src, original);
+      await link(src, alias);
+      const expected = resolveFileIdentity(src);
+      expect(expected).toBeDefined();
+      const resolvedSrc = resolveRealPath(src);
+      const fs = getNodeFsSync() as unknown as PatchableNodeFs;
+      const originalStat = fs.statSync;
+      let stats = 0;
+      fs.statSync = (path: string) => {
+        if (path === src || path === resolvedSrc) {
+          stats += 1;
+          if (stats === 2) {
+            if (change === "added") linkSync(src, extra);
+            else rmSync(alias);
+          }
+        }
+        return originalStat(path);
+      };
+      try {
+        expectThrows(
+          () =>
+            commitBytesSync(src, Uint8Array.from([9, 9, 9]), {
+              kind: "existing",
+              identity: expected!,
+            }),
+          FileOperationError,
+          "hard link",
+        );
+        expect(await bytesAt(src)).toStrictEqual(original);
+      } finally {
+        fs.statSync = originalStat;
+        await rm(alias).catch(() => {});
+        await rm(extra).catch(() => {});
+        await rm(src).catch(() => {});
+        await rm(dir).catch(() => {});
+      }
     }
   });
 

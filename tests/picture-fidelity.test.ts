@@ -583,6 +583,29 @@ for (const backend of ["wasi", "emscripten"] as const) {
       sameBytes(apeAfter ?? new Uint8Array(), apeBefore ?? new Uint8Array()),
       `${backend}: APE front-cover item unchanged`,
     ).toBe(true);
+    const reopened = await taglib.open(added.slice());
+    try {
+      expect(
+        reopened.getId3v2Frames("APIC").length,
+        `${backend}: existing and newly added APIC frames`,
+      ).toStrictEqual(2);
+      const compare = (a: string | undefined, b: string | undefined) =>
+        (a ?? "").localeCompare(b ?? "");
+      expect(
+        reopened
+          .getPictures()
+          .map((picture) => picture.description)
+          .sort(compare),
+        `${backend}: both ID3v2 pictures readable`,
+      ).toStrictEqual(
+        [
+          TEST_PICTURES.frontCover.description,
+          TEST_PICTURES.backCover.description,
+        ].sort(compare),
+      );
+    } finally {
+      reopened.dispose();
+    }
   });
 
   it(`[${backend}] addPicture on MPEG with APE-only artwork writes ID3v2 for keep and remove`, async () => {

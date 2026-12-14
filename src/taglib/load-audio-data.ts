@@ -5,6 +5,7 @@ import {
 } from "../utils/file.ts";
 import {
   metadataFitsInHeader,
+  partialGeometryAvailable,
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
 
@@ -50,6 +51,10 @@ async function loadPartialFile(
   // Metadata must provably end inside the header window; otherwise the tag is
   // cut mid-structure and TagLib parses whatever the splice lands there.
   if (!metadataFitsInHeader(head, headerSize)) return loadFull(input);
+  // The splice also hides the middle from duration/bitrate measurement; a
+  // format whose header does not declare its geometry would report synthetic
+  // audio properties, so read it in full instead.
+  if (!partialGeometryAvailable(head)) return loadFull(input);
 
   const tailStart = Math.max(0, input.size - footerSize);
   const tail = new Uint8Array(await input.slice(tailStart).arrayBuffer());
@@ -85,6 +90,7 @@ async function loadPartialPath(
     // (taglib-f5hp).
     if (
       metadataFitsInHeader(head, headerSize) &&
+      partialGeometryAvailable(head) &&
       trailerFitsInFooter(tail, footerSize)
     ) {
       return {

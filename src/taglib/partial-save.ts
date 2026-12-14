@@ -21,6 +21,7 @@ import {
 import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 import {
   metadataFitsInHeader,
+  partialGeometryAvailable,
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
 import type { Backing, WindowLayout } from "./persistence.ts";
@@ -64,6 +65,7 @@ function windowsOf(
   const head = bytes.slice(0, headerSize);
   const tail = bytes.slice(bytes.length - footerSize);
   if (!metadataFitsInHeader(head, headerSize)) return undefined;
+  if (!partialGeometryAvailable(head)) return undefined;
   if (!trailerFitsInFooter(tail, footerSize)) return undefined;
   return { head, tail, layout: { totalSize: bytes.length } };
 }
@@ -279,7 +281,11 @@ export async function savePartial(
     throw identityChangedError(origin ?? target);
   }
   const same = relation.relation === "same";
-  const expectation = publicationExpectation(relation, backing.identity);
+  const expectation = publicationExpectation(
+    relation,
+    backing.identity,
+    target,
+  );
 
   // A moved or replaced source is refused loudly, before any mutation.
   verifyIdentity(backing);

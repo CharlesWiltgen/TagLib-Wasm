@@ -2,26 +2,12 @@ import { EnvironmentError, FileOperationError } from "../errors.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { isDeno } from "../runtime/detector.ts";
 import { getNodeFsSync, nodeRealpathSync } from "./node-fs.ts";
+import { isWindowsPlatform, joinHostPath, type PathPlatform } from "./path.ts";
 
 function currentCwd(): string | undefined {
   if (isDeno()) return Deno.cwd();
   const g = globalThis as { process?: { cwd?: () => string } };
   return g.process?.cwd?.();
-}
-
-/** Whether the host path grammar is Windows (drive letters, backslashes). */
-export function isWindowsPlatform(): boolean {
-  if (isDeno()) return Deno.build.os === "windows";
-  const g = globalThis as { process?: { platform?: string } };
-  return g.process?.platform === "win32";
-}
-
-function joinCwd(cwd: string, path: string, windows: boolean): string {
-  const separator = windows ? (cwd.includes("\\") ? "\\" : "/") : "/";
-  if (cwd.endsWith("/") || (windows && cwd.endsWith("\\"))) {
-    return `${cwd}${path}`;
-  }
-  return `${cwd}${separator}${path}`;
 }
 
 function cwdDriveOf(cwd: string | undefined): string | undefined {
@@ -30,11 +16,16 @@ function cwdDriveOf(cwd: string | undefined): string | undefined {
   return drive === undefined ? undefined : drive.toUpperCase();
 }
 
-/** The platform-dependent path context; injectable so Windows shapes are testable. */
-export type PathPlatform = {
-  readonly windows: boolean;
-  readonly cwd?: string;
-};
+function unresolvableWindowsPath(
+  path: string,
+  reason: string,
+): FileOperationError {
+  return new FileOperationError(
+    "read",
+    `Cannot bind relative path: ${reason}. Use a fully qualified path`,
+    path,
+  );
+}
 
 /**
  * Bind a path to an absolute spelling using the current cwd, without lexical
@@ -44,8 +35,10 @@ export type PathPlatform = {
  * qualified drive path before it can become a WASI virtual path: a rooted
  * path such as `/music/song.mp3` belongs to the CURRENT drive (not a drive
  * named "music"), and `C:foo.mp3` is relative to that drive's current
- * directory. A handle stores this at open so a later cwd change cannot
- * redirect source verification or publication to another file.
+ * directory. Drive-relative forms whose drive differs from cwd cannot be
+ * resolved without the host filesystem, so they are rejected rather than left
+ * unbound across an await. A handle stores this at open so a later cwd change
+ * cannot redirect source verification or publication to another file.
  */
 export function resolveAbsolutePath(
   path: string,
@@ -57,7 +50,7 @@ export function resolveAbsolutePath(
   if (!windows) {
     if (path.startsWith("/")) return path;
     if (cwd === undefined) return path;
-    return joinCwd(cwd, path, false);
+    return joinHostPath(cwd, path, platform);
   }
   // Drive-absolute (`C:\foo`, `C:/foo`) is already fully qualified.
   if (/^[A-Za-z]:[\\/]/.test(path)) return path;
@@ -66,22 +59,40 @@ export function resolveAbsolutePath(
   // Rooted without a drive (`\foo` or `/foo`): rooted on the current drive.
   if (path.startsWith("\\") || path.startsWith("/")) {
     const drive = cwdDriveOf(cwd);
-    return drive === undefined ? path : `${drive}:${path}`;
+    if (drive === undefined) {
+      throw unresolvableWindowsPath(
+        path,
+        "the current directory has no drive to anchor a rooted path",
+      );
+    }
+    return `${drive}:${path}`;
   }
   const driveRelative = /^([A-Za-z]):(.*)$/.exec(path);
   if (driveRelative !== null) {
-    if (cwd === undefined) return path;
+    const drive = driveRelative[1].toUpperCase();
     const cwdDrive = cwdDriveOf(cwd);
-    if (cwdDrive !== driveRelative[1].toUpperCase()) {
-      // A different drive's current directory is only known to the host
-      // filesystem; leave it unbound so the caller takes the buffer route.
-      return path;
+    if (cwd === undefined || cwdDrive === undefined) {
+      throw unresolvableWindowsPath(
+        path,
+        `there is no current directory for drive ${drive}:`,
+      );
+    }
+    if (cwdDrive !== drive) {
+      throw unresolvableWindowsPath(
+        path,
+        `the path is on drive ${drive}: but the current directory is on drive ${cwdDrive}:`,
+      );
     }
     const rest = driveRelative[2].replace(/^[\\/]+/, "");
-    return rest === "" ? cwd : joinCwd(cwd, rest, true);
+    return rest === "" ? cwd : joinHostPath(cwd, rest, platform);
   }
-  if (cwd === undefined) return path;
-  return joinCwd(cwd, path, true);
+  if (cwd === undefined) {
+    throw unresolvableWindowsPath(
+      path,
+      "there is no current directory to resolve a relative path",
+    );
+  }
+  return joinHostPath(cwd, path, platform);
 }
 
 /** Bind a string filesystem argument at a public operation's entry. */

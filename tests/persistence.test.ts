@@ -270,6 +270,56 @@ describe("partial handles", () => {
     }
   });
 
+  it("[emscripten] aborts when an already-linked destination gains another hard link during a partial save", async () => {
+    const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const path = await createTempFile(".mp3");
+    const alias = `${path}.alias.mp3`;
+    const extra = `${path}.extra.mp3`;
+    const original = new Uint8Array(await readFile(MP3));
+    await writeFile(path, original);
+    await link(path, alias);
+    const real = getPlatformIO();
+    let linked = false;
+    try {
+      _setPlatformIOForTesting({
+        ...real,
+        async readFile(p) {
+          const data = await real.readFile(p);
+          if (!linked) {
+            linked = true;
+            await link(path, extra);
+          }
+          return data;
+        },
+      });
+      const file = await emsc.open(path, SMALL_WINDOWS);
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.tag().setTitle("Third Link Mid Save");
+        await expectRejects(
+          () => file.saveToFile(),
+          FileOperationError,
+          "hard link",
+        );
+      } finally {
+        file.dispose();
+      }
+      expect(linked).toStrictEqual(true);
+      expect(new Uint8Array(await readFile(path))).toStrictEqual(original);
+      expect(new Uint8Array(await readFile(alias))).toStrictEqual(original);
+      expect(new Uint8Array(await readFile(extra))).toStrictEqual(original);
+    } finally {
+      _resetPlatformIO();
+      await rm(extra).catch(() => {});
+      await rm(alias).catch(() => {});
+      await rm(path).catch(() => {});
+    }
+  });
+
   it("[emscripten] aborts when the destination gains a hard link during a partial save", async () => {
     const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
     const path = await createTempFile(".mp3");

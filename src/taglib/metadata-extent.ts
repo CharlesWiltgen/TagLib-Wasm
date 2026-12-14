@@ -24,7 +24,11 @@
 
 import { id3v2End } from "./metadata-extent-id3.ts";
 import { flacEnd } from "./metadata-extent-flac.ts";
-import { isMpegFrameSync } from "./metadata-extent-mpeg.ts";
+import {
+  isMpegFrameSync,
+  mpegFrameLength,
+  mpegGeometryEstablished,
+} from "./metadata-extent-mpeg.ts";
 import { mp4MoovEnd } from "./metadata-extent-mp4.ts";
 import { oggMetadataEnd } from "./metadata-extent-ogg.ts";
 import { startsWith } from "./metadata-extent-util.ts";
@@ -112,6 +116,27 @@ export function metadataFitsInHeader(
   // silently reopening this whole defect class.
   if (end === undefined || end > header.length) return false;
   return end <= limit;
+}
+
+/**
+ * True when the header window carries enough declared geometry for a partial
+ * load to report truthful audio properties. FLAC (STREAMINFO), MP4 (moov /
+ * mdhd) and Ogg keep their timing metadata in the header or tail; MPEG has no
+ * such declaration unless the first frame carries a Xing/Info/VBRI header
+ * declaring frames and size. Without it TagLib derives duration from the first
+ * and last frame offsets of the spliced head+tail image — synthetic geometry —
+ * so the caller must load the file in full.
+ */
+export function partialGeometryAvailable(header: Uint8Array): boolean {
+  const start = startsWith(header, "ID3") ? id3v2End(header) : 0;
+  if (start === undefined || start >= header.length) return false;
+  if (startsWith(header, "fLaC", start)) return true;
+  if (startsWith(header, "ftyp", start + 4)) return true;
+  if (startsWith(header, "OggS", start)) return true;
+  if (mpegFrameLength(header, start) > 0 || isMpegFrameSync(header, start)) {
+    return mpegGeometryEstablished(header, start);
+  }
+  return false;
 }
 
 /** APE tag size at `at`, or undefined when no APE footer starts there. */

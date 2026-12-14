@@ -10,12 +10,12 @@ import type {
 } from "./types.ts";
 import { mapPropertiesToExtendedTag } from "../utils/tag-mapping.ts";
 
-export async function processBatch<T>(
-  files: string[],
-  processor: (path: string) => Promise<T>,
+export async function processBatch<Input, Result>(
+  files: readonly Input[],
+  processor: (file: Input) => Promise<Result>,
   concurrency: number,
-): Promise<T[]> {
-  const results: T[] = [];
+): Promise<Result[]> {
+  const results: Result[] = [];
 
   for (let i = 0; i < files.length; i += concurrency) {
     const chunk = files.slice(i, i + concurrency);

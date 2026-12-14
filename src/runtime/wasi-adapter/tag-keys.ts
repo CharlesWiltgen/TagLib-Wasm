@@ -44,12 +44,8 @@ export const INTERNAL_KEYS = new Set([
   "_mp4ItemNames",
   // MP4 property-write kind directive (propertyMap / typedSetter / comment).
   "_mp4WriteKind",
-  // Foreign-mean MP4 atom names to delete at save (taglib-65nm): a write-time
-  // directive, never a property.
-  "_mp4ItemRemovals",
   // Exact-name raw MP4 items (taglib-5y0s): a read map and a write directive.
   "_mp4Items",
-  "_mp4ItemValues",
   // Typed MP4 freeform values (taglib-gja): the read snapshot's freeform
   // list. Read state only; exact item writes use _mp4AtomEdits.
   "_mp4Freeform",

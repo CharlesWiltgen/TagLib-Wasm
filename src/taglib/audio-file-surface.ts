@@ -147,7 +147,11 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   getChapters(): Chapter[] {
     const sorted = sortChapters(this.handle.getChapters());
-    const trackEndMs = this.audioProperties()?.durationMs;
+    // Never infer a last-chapter end from a partial handle's audio properties:
+    // geometry derived from windows is not the complete track.
+    const trackEndMs = this.isPartiallyLoaded()
+      ? undefined
+      : this.audioProperties()?.durationMs;
     return sorted.map((c, i) => {
       const endTimeMs = inferEndTimeMs(sorted, i, trackEndMs);
       return {

@@ -11,6 +11,7 @@ import {
   resolveAbsolutePath,
   resolveFileIdentity,
 } from "../utils/file.ts";
+import { joinHostPath, splitHostPath } from "../utils/path.ts";
 import { publishExistingFile } from "../utils/publish.ts";
 
 /**
@@ -89,8 +90,9 @@ async function findCoverFile(
 ): Promise<string | undefined> {
   for (const name of names) {
     for (const ext of extensions) {
-      if (await fileExists(`${boundDir}${name}.${ext}`)) {
-        return `${displayDir}${name}.${ext}`;
+      const filename = `${name}.${ext}`;
+      if (await fileExists(joinHostPath(boundDir, filename))) {
+        return joinHostPath(displayDir, filename);
       }
     }
   }
@@ -120,14 +122,8 @@ export async function findCoverArtFiles(audioPath: string): Promise<{
   [key: string]: string | undefined;
 }> {
   const bound = resolveAbsolutePath(audioPath);
-  const displaySlash = Math.max(
-    audioPath.lastIndexOf("/"),
-    audioPath.lastIndexOf("\\"),
-  );
-  const displayDir =
-    displaySlash === -1 ? "" : audioPath.slice(0, displaySlash + 1);
-  const boundSlash = Math.max(bound.lastIndexOf("/"), bound.lastIndexOf("\\"));
-  const boundDir = boundSlash === -1 ? "" : bound.slice(0, boundSlash + 1);
+  const displayDir = splitHostPath(audioPath).parent;
+  const boundDir = splitHostPath(bound).parent;
   const extensions = ["jpg", "jpeg", "png", "gif", "webp"];
   const found: Record<string, string> = {};
 

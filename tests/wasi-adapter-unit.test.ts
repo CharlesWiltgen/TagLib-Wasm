@@ -848,22 +848,6 @@ function applyWriteMap(
   for (const [key, value] of Object.entries(data)) {
     if (key === "_mp4AtomEdits") {
       applyAtomEdits(next, value);
-    } else if (key === "_mp4ItemValues") {
-      const items = {
-        ...(next._mp4Items as Record<string, unknown> | undefined),
-      };
-      for (const [name, text] of Object.entries(
-        value as Record<string, string>,
-      )) {
-        items[name] = { value: String(text) };
-      }
-      next._mp4Items = items;
-    } else if (key === "_mp4ItemRemovals") {
-      const items = {
-        ...(next._mp4Items as Record<string, unknown> | undefined),
-      };
-      for (const name of value as string[]) delete items[name];
-      next._mp4Items = items;
     } else if (key === "LYRICS") {
       next.lyrics = value;
     } else if (key === "_addPicture") {

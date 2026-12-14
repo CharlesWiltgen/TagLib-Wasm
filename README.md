@@ -437,11 +437,11 @@ file.save();
 encoding. Bytes round-trip verbatim for frames TagLib does not model. For
 TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only
 after `save()`, which re-reads the handle from the bytes it wrote; bytes may be
-normalized by that save or a later one; and raw reads reflect persisted state
-plus pending raw writes — not pending typed edits (backend-dependent). A typed
-write to the same ID as an existing raw write is silently ignored until that
-raw frame is removed or the file is saved — raw writes always win within a
-save. Frames with
+normalized by that save or a later one; and raw reads report the live tag,
+including pending typed edits and pending raw writes, identically on both
+backends. A typed write to the same ID as an existing raw write is silently
+ignored within a save — raw writes always win — until that raw frame is removed
+or the file is saved. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `flags` exists on the returned frames for forward compatibility, but
 reads never populate it today — TagLib always blanks header flags when
@@ -599,9 +599,10 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 ### Smart Partial Loading
 
 Reading a large `File` loads only the header and footer windows by default
-(1 MiB at the start, 128 KiB at the end); a file whose metadata overruns them
-falls back to a full read. For a 500MB file that means roughly 1.1MB of file
-data in memory instead of 500MB.
+(1 MiB at the start, 128 KiB at the end); a file whose metadata overruns them,
+or whose audio geometry is not declared in the header (an MPEG file without a
+Xing/Info/VBRI header), falls back to a full read. For a 500MB file that means
+roughly 1.1MB of file data in memory instead of 500MB.
 
 ```typescript
 // Read-only: only the header/footer window is read from the File
@@ -615,7 +616,9 @@ const updated = editable.getFileBuffer();
 ```
 
 A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
-seeks through the file for its tags and ignores `partial` and the window sizes.
+seeks through the file for its tags and ignores `partial` and the window sizes
+unless the path takes the host-buffer fallback (for example a POSIX path with
+`..` or a backslash), where the partial windows do apply.
 A full handle saves in place with `save()` and can write a different path with
 `saveToFile()`. It saves the live TagLib file object directly (a path-backed
 WASI handle detaches into private bytes first), renders it, and writes the
@@ -633,7 +636,8 @@ the publisher committed; a failure after rendering invalidates the handle, and
 later saves reject until it is reopened. `save()` and `getFileBuffer()` throw
 `FileOperationError` on a partial handle because only its windows are in
 memory. Partial loading applies when the metadata is provably inside the
-windows (MPEG, FLAC, Ogg, MP4); other files load in full.
+windows and its audio geometry is established (MPEG with a Xing/Info/VBRI
+header, FLAC, Ogg, MP4); other files load in full.
 
 ### Runtime Optimization Tiers
 
@@ -646,7 +650,8 @@ taglib-wasm auto-selects the fastest available backend — no configuration need
 
 On Node.js, Bun, and Deno you get WASI automatically — nothing to configure.
 A WASI path open is already seek-based, so the `partial` window options apply
-to a `File` and to path opens on the Emscripten backend; see the
+to a `File` and to path opens on the Emscripten backend (and to a WASI path that
+falls back to host-buffer I/O); see the
 [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 
 ### Bundle Size and Tree-Shaking
@@ -818,7 +823,9 @@ under every bundler:
   identity is verified first (non-atomic by design) so every link sees the
   edit.
   On Node.js/Deno, a WASI path open seeks through the file instead and ignores
-  the window options. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
+  the window options unless the path takes the host-buffer fallback (for
+  example a POSIX path with `..` or a backslash). See the
+  [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
   mitigates this)
 

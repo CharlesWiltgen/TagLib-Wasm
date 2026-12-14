@@ -215,6 +215,7 @@ console.log(file.tag().title);
 // Editing needs the bytes in memory
 using editable = await taglib.open(fileInput, { partial: false });
 editable.tag().setTitle("New Title");
+editable.save();
 const updated = editable.getFileBuffer();
 ```
 
@@ -225,7 +226,9 @@ The window applies to:
 - **Browser `File`**: `File.slice()` reads the two windows
 - **A path on the Emscripten backend**: one ranged read covers both windows
 - **A path on WASI** (Node.js, Bun, Deno): the handle seeks through the file for
-  its tags instead; `partial` and the window sizes are ignored
+  its tags instead; `partial` and the window sizes are ignored unless the path
+  takes the host-buffer fallback (for example a POSIX path with `..` or a
+  backslash), where the partial windows apply
 - **Buffers and `ArrayBuffer`s**: always loaded in full, so there is no benefit
 
 ### What the Window Saves
@@ -289,8 +292,10 @@ Files no larger than the windows load in full and never become partial.
    hard link added just before a rename commit is refused instead.
 2. **Not for streaming**: requires random access to the file.
 3. **Format dependent**: partial loading applies when a container walker can
-   prove the metadata sits inside the windows (MPEG, FLAC, Ogg, MP4). A file
-   whose metadata overruns the windows, or an unknown format, is read in full.
+   prove the metadata sits inside the windows and the header declares the audio
+   geometry (MPEG with a Xing/Info/VBRI header, FLAC, Ogg, MP4). A file whose
+   metadata overruns the windows, an MPEG without a declared frame count, or an
+   unknown format is read in full.
 
 ### Error Handling
 
@@ -315,6 +320,7 @@ try {
     // Partial load: reopen in full to edit in memory
     using full = await taglib.open(fileInput, { partial: false });
     full.tag().setTitle("New Title");
+    full.save();
     const updated = full.getFileBuffer();
   }
 }

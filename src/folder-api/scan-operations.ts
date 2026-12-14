@@ -4,6 +4,8 @@
 
 import type { TagLib } from "../taglib.ts";
 import { getTagLib } from "../simple/config.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
+import { joinHostPath } from "../utils/path.ts";
 import { walkDirectory } from "./directory-walker.ts";
 import { processBatch, processFileWithTagLib } from "./file-processors.ts";
 import type {
@@ -13,9 +15,14 @@ import type {
   ScanProcessOptions,
 } from "./types.ts";
 
+type ScanFile = {
+  readonly path: string;
+  readonly displayPath: string;
+};
+
 async function scanWithTagLib(
   taglib: TagLib,
-  filePaths: string[],
+  files: readonly ScanFile[],
   opts: ScanProcessOptions,
 ): Promise<FolderScanItem[]> {
   const { includeProperties, continueOnError, onProgress, totalFound, signal } =
@@ -23,24 +30,29 @@ async function scanWithTagLib(
   const items: FolderScanItem[] = [];
   const progress = { count: 0 };
 
-  const processor = async (filePath: string): Promise<FolderScanItem> => {
+  const processor = async (file: ScanFile): Promise<FolderScanItem> => {
+    const report =
+      onProgress === undefined
+        ? undefined
+        : (processed: number, total: number, _current: string) =>
+            onProgress(processed, total, file.displayPath);
     try {
       const metadata = await processFileWithTagLib(
-        filePath,
+        file.path,
         taglib,
         includeProperties,
-        onProgress,
+        report,
         progress,
         totalFound,
       );
-      return { status: "ok", ...metadata };
+      return { status: "ok", ...metadata, path: file.displayPath };
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
 
       if (continueOnError) {
         const current = ++progress.count;
-        onProgress?.(current, totalFound, filePath);
-        return { status: "error", path: filePath, error: err };
+        onProgress?.(current, totalFound, file.displayPath);
+        return { status: "error", path: file.displayPath, error: err };
       } else {
         throw err;
       }
@@ -49,9 +61,9 @@ async function scanWithTagLib(
 
   const concurrency = 4;
   const batchSize = concurrency * 10;
-  for (let i = 0; i < filePaths.length; i += batchSize) {
+  for (let i = 0; i < files.length; i += batchSize) {
     signal?.throwIfAborted();
-    const batch = filePaths.slice(i, Math.min(i + batchSize, filePaths.length));
+    const batch = files.slice(i, Math.min(i + batchSize, files.length));
     const batchResults = await processBatch(batch, processor, concurrency);
     items.push(...batchResults);
   }
@@ -80,6 +92,10 @@ export async function scanFolder(
   folderPath: string,
   options: FolderScanOptions = {},
 ): Promise<FolderScanResult> {
+  // Bind the scan root before the first await; keep the caller's spelling for
+  // display paths and export metadata.
+  const displayRoot = folderPath;
+  const boundRoot = resolveAbsolutePath(folderPath);
   const startTime = Date.now();
   const {
     maxFiles = Infinity,
@@ -89,17 +105,21 @@ export async function scanFolder(
     signal,
   } = options;
 
-  const filePaths: string[] = [];
+  const files: ScanFile[] = [];
 
   let fileCount = 0;
-  for await (const filePath of walkDirectory(folderPath, options)) {
+  for await (const file of walkDirectory(boundRoot, options)) {
     signal?.throwIfAborted();
-    filePaths.push(filePath);
+    const displayPath =
+      displayRoot === ""
+        ? file.relativePath
+        : joinHostPath(displayRoot, file.relativePath);
+    files.push({ path: file.path, displayPath });
     fileCount++;
     if (fileCount >= maxFiles) break;
   }
 
-  const totalFound = filePaths.length;
+  const totalFound = files.length;
 
   const taglib = await getTagLib();
 
@@ -111,7 +131,7 @@ export async function scanFolder(
     ...(signal !== undefined ? { signal } : {}),
   };
 
-  const items = await scanWithTagLib(taglib, filePaths, processOpts);
+  const items = await scanWithTagLib(taglib, files, processOpts);
 
   return {
     items,

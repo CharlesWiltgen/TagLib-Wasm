@@ -309,8 +309,16 @@ function id3v1Block(comment30: string, track = 0, genre = 17): Uint8Array {
   const block = new Uint8Array(128);
   block.set(enc.encode("TAG"), 0);
   block.set(enc.encode("OldTitle").subarray(0, 30), 3);
-  block.set(enc.encode(comment30).subarray(0, 30), 97);
-  block[126] = track;
+  // ID3v1.0 carries a 30-byte comment through byte 126. A non-zero track
+  // makes the block ID3v1.1: 28 comment bytes, a zero separator, then the
+  // track byte at 126 — never overwrite the 30th comment byte with 0.
+  if (track === 0) {
+    block.set(enc.encode(comment30).subarray(0, 30), 97);
+  } else {
+    block.set(enc.encode(comment30).subarray(0, 28), 97);
+    block[125] = 0;
+    block[126] = track;
+  }
   block[127] = genre;
   return block;
 }

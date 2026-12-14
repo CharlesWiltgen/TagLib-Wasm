@@ -992,14 +992,17 @@ interface OpenOptions {
 ```
 
 `partial` affects a `File` input and a path opened on the Emscripten backend; a
-WASI path open is seek-based and ignores it. A partially loaded handle cannot
-`save()` or `getFileBuffer()` (both throw `FileOperationError`) because only its
-header and footer windows are in memory: use `saveToFile()` (in place or to a
-different destination — the complete source is re-read and the recorded edits
-replayed onto a fresh full handle), or open with `{ partial: false }` when you
-need the bytes in memory. Partial
-loading applies when the format's metadata is provably inside the windows
-(MPEG, FLAC, Ogg, MP4); other files load in full.
+WASI path open is normally seek-based and ignores it, but a path the WASI guest
+cannot resolve directly (for example a POSIX path containing `..` or a
+backslash) falls back to host-buffer I/O and can be partially loaded like any
+other path open. A partially loaded handle cannot `save()` or `getFileBuffer()`
+(both throw `FileOperationError`) because only its header and footer windows are
+in memory: use `saveToFile()` (in place or to a different destination — the
+complete source is re-read and the recorded edits replayed onto a fresh full
+handle), or open with `{ partial: false }` when you need the bytes in memory.
+Partial loading applies when the format's metadata is provably inside the
+windows and its audio geometry is established (MPEG with a Xing/Info/VBRI
+header declaring frames and size, FLAC, Ogg, MP4); other files load in full.
 
 ##### Returns
 
@@ -1824,11 +1827,11 @@ removeId3v2Frames(id: string): void
 encoding. Bytes round-trip verbatim for frames TagLib does not model. For
 TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only after
 `save()`, which re-reads the handle from the bytes it wrote; bytes may be
-normalized by that save or a later one; and raw reads reflect persisted state
-plus pending raw writes — not pending typed edits (backend-dependent). A typed
-write to the same ID as an existing raw write is silently ignored until that
-raw frame is removed or the file is saved — raw writes always win within a
-save. Frames with
+normalized by that save or a later one; and raw reads report the live tag,
+including pending typed edits and pending raw writes, identically on both
+backends. A typed write to the same ID as an existing raw write is silently
+ignored within a save — raw writes always win — until that raw frame is removed
+or the file is saved. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
 populate it today — TagLib always blanks header flags when re-rendering a frame.
@@ -2125,8 +2128,10 @@ Returns `true` if successful. A failed write throws `FileOperationError` — in
 particular when the handle is partially loaded (open with `{ partial: false }`
 or use `saveToFile()`), and when a path-mode write fails. Once rendering
 starts, any save failure invalidates the handle, and every later `save()` or
-`saveToFile()` rejects until the file is reopened. Calling `save()` while any
-`saveToFile()` is in flight throws.
+`saveToFile()` rejects until the file is reopened. A named pre-write refusal
+(for example saving an ASF file whose attribute order cannot be represented)
+is decided before any byte is written and leaves the handle valid and unchanged.
+Calling `save()` while any `saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2163,19 +2168,27 @@ Loading**: when the file was opened with partial loading enabled, `saveToFile()`
 re-reads the complete source, replays the edits recorded on the handle onto a
 fresh full handle, and writes the result. Saving in place (no `path`) replaces
 the source through a verified temporary sibling; a different destination
-leaves the source untouched. A hard-linked destination is rewritten in place
-through its shared inode via a descriptor whose identity is verified first
-(non-atomic by design). The commit is one synchronous step: the destination is
-canonicalized with filesystem-faithful realpath, and its identity, link count
-and current mode are revalidated immediately before the rename (or the
+leaves the source untouched. An absent destination is published with a
+no-replace hard link: if a file appears at that path before the link commits,
+the save aborts without overwriting it. A hard-linked destination is rewritten
+in place through its shared inode via a descriptor whose identity is verified
+first (non-atomic by design: a failure partway through can leave partial bytes
+visible through every link). The commit is one synchronous step: the destination
+is canonicalized with filesystem-faithful realpath, its parent directory is
+captured at validation and revalidated, and its identity, exact link count and
+current mode are revalidated immediately before the rename (or the
 verified-descriptor write-through); the current mode is applied to the temp
-sibling. A retargeted symlink, replaced destination or newly added hard link
+sibling. A retargeted symlink, replaced destination or changed hard-link count
 aborts without writing, and no await separates the checks from the commit (an
 external process racing the final OS syscall remains an OS-level race). A WASI
 path-backed save-as re-checks the source generation after detaching it.
 Publication returns the committed identity the handle settles to; a failure
-after rendering invalidates the handle so later saves reject until reopened,
-while a failure before rendering leaves it at its pre-save state. Overlapping
+after rendering invalidates the handle so later saves reject until reopened.
+Failures before rendering leave it at its pre-save state, except a
+source-generation mismatch detected after a path-backed handle detaches, which
+invalidates the handle because the detached stream can no longer be trusted. A
+named pre-write refusal (for example saving an ASF file whose attribute order
+cannot be represented) leaves the handle valid and unchanged. Overlapping
 `saveToFile()` calls are serialized in order.
 
 ##### Example
@@ -2200,10 +2213,11 @@ Returns the complete audio file with any modifications.
 ###### Throws
 
 - `FileOperationError`: If the file is partially loaded — a `File` larger than
-  the header and footer windows on either backend, or a path opened on the
-  Emscripten backend. Only those windows are in memory, so there is no complete
-  file to return. Use `saveToFile()`, or open with `{ partial: false }`. A WASI
-  path open is never partial and reads the file's bytes from disk.
+  the header and footer windows on either backend, a path opened on the
+  Emscripten backend, or a WASI path that took the host-buffer fallback. Only
+  those windows are in memory, so there is no complete file to return. Use
+  `saveToFile()`, or open with `{ partial: false }`. A WASI path open in
+  seek-based path mode is never partial and reads the file's bytes from disk.
 - `FileOperationError`: If the file was opened from a path on the WASI backend
   (path mode) and the data cannot be read back from disk — for example, the
   source file was moved or deleted after opening. The buffer is never silently

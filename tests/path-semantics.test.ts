@@ -33,7 +33,10 @@ import {
 } from "../src/simple.ts";
 import { toWasiPath } from "../src/taglib/open-audio-file.ts";
 import { resolveAbsolutePath } from "../src/utils/file.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { joinHostPath, splitHostPath } from "../src/utils/path.ts";
+import { commitBytesSync } from "../src/utils/publish.ts";
+import { exportFolderMetadata, scanFolder } from "../src/folder-api/index.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 
 const MP3 = join(process.cwd(), "tests/test-files/mp3/kiss-snippet.mp3");
 type Backend = "wasi" | "emscripten";
@@ -221,7 +224,7 @@ describe("Windows path resolution", () => {
     );
   });
 
-  it("binds same-drive drive-relative paths and leaves other-drive forms unbound", () => {
+  it("binds same-drive drive-relative paths and rejects other-drive forms", () => {
     expect(
       resolveAbsolutePath("C:foo.mp3", { windows: true, cwd: "C:\\work" }),
     ).toStrictEqual("C:\\work\\foo.mp3");
@@ -229,12 +232,77 @@ describe("Windows path resolution", () => {
       toWasiPath("C:foo.mp3", { windows: true, cwd: "C:\\work" }),
     ).toStrictEqual("/C/work/foo.mp3");
     const otherDrive = { windows: true, cwd: "D:\\work" };
-    expect(resolveAbsolutePath("C:foo.mp3", otherDrive)).toStrictEqual(
-      "C:foo.mp3",
+    expectThrows(
+      () => resolveAbsolutePath("C:foo.mp3", otherDrive),
+      FileOperationError,
+      "drive",
     );
-    expect(toWasiPath("C:foo.mp3", otherDrive)).toStrictEqual("C:foo.mp3");
+    expectThrows(
+      () => toWasiPath("C:foo.mp3", otherDrive),
+      FileOperationError,
+      "drive",
+    );
   });
 });
+
+describe("platform path grammar", () => {
+  it("splits and joins with host-specific separators", () => {
+    const posix = { windows: false };
+    expect(splitHostPath("/music/covers\\song.mp3", posix)).toStrictEqual({
+      parent: "/music",
+      leaf: "covers\\song.mp3",
+    });
+    expect(joinHostPath("/music/covers\\", "song.mp3", posix)).toStrictEqual(
+      "/music/covers\\/song.mp3",
+    );
+    const win = { windows: true };
+    expect(splitHostPath("C:\\music\\song.mp3", win)).toStrictEqual({
+      parent: "C:\\music",
+      leaf: "song.mp3",
+    });
+    expect(joinHostPath("C:\\music", "song.mp3", win)).toStrictEqual(
+      "C:\\music\\song.mp3",
+    );
+  });
+});
+
+describe.skipIf(process.platform === "win32")(
+  "POSIX destination path grammar",
+  () => {
+    it("keeps a literal backslash in an absent destination's leaf", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-path-dest-slash-"));
+      try {
+        const music = join(dir, "music");
+        await mkdir(join(music, "covers"), { recursive: true });
+        const target = `${music}/covers\\song.mp3`;
+        const bytes = Uint8Array.from([1, 2, 3, 4]);
+        commitBytesSync(target, bytes, { kind: "absent" });
+        expect(new Uint8Array(await readFile(target))).toStrictEqual(bytes);
+        await expectRejects(
+          () => stat(join(music, "covers", "song.mp3")),
+          Error,
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("joins under a parent directory whose name ends with a backslash", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-path-dest-parent-"));
+      try {
+        const parent = `${dir}/covers\\`;
+        await mkdir(parent);
+        const target = `${parent}/song.mp3`;
+        const bytes = Uint8Array.from([5, 6, 7, 8]);
+        commitBytesSync(target, bytes, { kind: "absent" });
+        expect(new Uint8Array(await readFile(target))).toStrictEqual(bytes);
+        await expectRejects(() => stat(`${dir}/covers\\song.mp3`), Error);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);
 
 describe.skipIf(process.platform === "win32")(
   "path binding across async boundaries",
@@ -299,6 +367,7 @@ describe.skipIf(process.platform === "win32")(
         process.chdir(newDir);
         const modified = await pendingApply;
         expect((await readTags(modified)).genre).toStrictEqual(["Bound Genre"]);
+        expect((await readTags(modified)).title).toStrictEqual(["Bound Edit"]);
         expect(await titleAt("wasi", oldSong)).toStrictEqual("Bound Edit");
         expect(await titleAt("wasi", newSong)).toStrictEqual("New Song");
       } finally {
@@ -404,6 +473,62 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(await titleAt("wasi", song)).toStrictEqual("Simple Bound");
         await expectRejects(() => stat(join(dir, "new", "song.mp3")), Error);
+      } finally {
+        _resetPlatformIO();
+        process.chdir(cwd);
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("binds scanFolder and exportFolderMetadata inputs before awaits", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-path-cwd-folder-"));
+      const oldDir = join(dir, "old");
+      const newDir = join(dir, "new");
+      await mkdir(join(oldDir, "music"), { recursive: true });
+      await mkdir(join(newDir, "music"), { recursive: true });
+      const oldSong = join(oldDir, "music", "song.mp3");
+      const newSong = join(newDir, "music", "song.mp3");
+      await writeFile(oldSong, await titledMp3("Old Folder"));
+      await writeFile(newSong, await titledMp3("New Folder"));
+      const oldOut = join(oldDir, "out.json");
+      const newOut = join(newDir, "out.json");
+      const real = getPlatformIO();
+      try {
+        let changed = false;
+        _setPlatformIOForTesting({
+          ...real,
+          async *readDir(path) {
+            if (!changed) {
+              changed = true;
+              process.chdir(newDir);
+            }
+            yield* real.readDir(path);
+          },
+        });
+        process.chdir(oldDir);
+        const scanned = await scanFolder("music");
+        expect(changed).toStrictEqual(true);
+        expect(scanned.items.map((item) => item.path)).toStrictEqual([
+          "music/song.mp3",
+        ]);
+        expect(scanned.items[0]?.status).toStrictEqual("ok");
+        if (scanned.items[0]?.status === "ok") {
+          expect(scanned.items[0].tags.title).toStrictEqual(["Old Folder"]);
+        }
+
+        changed = false;
+        process.chdir(oldDir);
+        await exportFolderMetadata("music", "out.json");
+        expect(changed).toStrictEqual(true);
+        const exported = JSON.parse(await readFile(oldOut, "utf8")) as {
+          folder: string;
+          files: Array<{ path: string }>;
+        };
+        expect(exported.folder).toStrictEqual("music");
+        expect(exported.files.map((file) => file.path)).toStrictEqual([
+          "music/song.mp3",
+        ]);
+        await expectRejects(() => stat(newOut), Error);
       } finally {
         _resetPlatformIO();
         process.chdir(cwd);

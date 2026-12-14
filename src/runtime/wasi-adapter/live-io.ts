@@ -142,7 +142,10 @@ export function applyLiveWrite(
   }
 }
 
-/** Apply an explicit PropertyMap (including an empty map = clear all). */
+/**
+ * Apply an explicit PropertyMap delta: named keys change, an empty list clears
+ * that key, omitted keys are untouched, and an empty map is a no-op merge.
+ */
 export function setLiveProperties(
   wasi: WasiModule,
   handle: number,

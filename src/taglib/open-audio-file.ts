@@ -9,12 +9,11 @@ import type { NamedAudioInput } from "../types/audio-formats.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import {
   type FileIdentity,
-  isWindowsPlatform,
-  type PathPlatform,
   resolveAbsolutePath,
   resolveFileIdentity,
   sameFileVersion,
 } from "../utils/file.ts";
+import { isWindowsPlatform, type PathPlatform } from "../utils/path.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
 import { loadAudioData } from "./load-audio-data.ts";

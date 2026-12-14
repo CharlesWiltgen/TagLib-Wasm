@@ -135,3 +135,61 @@ export function isMpegFrameSync(bytes: Uint8Array, at = 0): boolean {
     0;
   return header === nextHeader;
 }
+
+function findAscii(
+  bytes: Uint8Array,
+  text: string,
+  start: number,
+  end: number,
+): number {
+  const length = text.length;
+  outer: for (let i = start; i + length <= end; i++) {
+    for (let j = 0; j < length; j++) {
+      if (bytes[i + j] !== text.charCodeAt(j)) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function be32(bytes: Uint8Array, at: number): number {
+  return (
+    ((bytes[at] << 24) |
+      (bytes[at + 1] << 16) |
+      (bytes[at + 2] << 8) |
+      bytes[at + 3]) >>>
+    0
+  );
+}
+
+/**
+ * True when the first MPEG frame fully contained in `bytes` carries a valid
+ * Xing/Info/VBRI header declaring both frame count and byte size, mirroring
+ * MPEG::XingHeader::parse and isValid (xingheader.cpp). Only such a header
+ * establishes duration/bitrate without walking the whole stream, so partial
+ * loading must not splice a file that lacks it: TagLib would otherwise derive
+ * geometry from the first and last frame offsets of the spliced image.
+ */
+export function mpegGeometryEstablished(
+  bytes: Uint8Array,
+  start: number,
+): boolean {
+  const frameLength = mpegFrameLength(bytes, start);
+  if (frameLength === 0 || start + frameLength > bytes.length) return false;
+  const frameEnd = start + frameLength;
+
+  let found = findAscii(bytes, "Xing", start, frameEnd);
+  if (found < 0) found = findAscii(bytes, "Info", start, frameEnd);
+  if (found >= 0) {
+    const relative = found - start;
+    if (relative + 16 > frameLength) return false;
+    if ((bytes[found + 7] & 0x03) !== 0x03) return false;
+    return be32(bytes, found + 8) > 0 && be32(bytes, found + 12) > 0;
+  }
+
+  found = findAscii(bytes, "VBRI", start, frameEnd);
+  if (found < 0) return false;
+  const relative = found - start;
+  if (relative + 32 > frameLength) return false;
+  return be32(bytes, found + 14) > 0 && be32(bytes, found + 10) > 0;
+}

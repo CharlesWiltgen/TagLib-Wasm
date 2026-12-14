@@ -282,7 +282,11 @@ export function commitFullSave(
 ): Backing {
   const relation = validateFullSaveTarget(backing, target);
   const inPlace = relation.relation === "same";
-  const expectation = publicationExpectation(relation, backing.identity);
+  const expectation = publicationExpectation(
+    relation,
+    backing.identity,
+    target,
+  );
   if (backing.pathBacked) detachPathBackedSource(backing, h, target);
   const rendered = renderLiveSave(h, options, target);
   let committed: FileIdentity;
