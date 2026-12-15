@@ -269,7 +269,51 @@ describe("Partial Loading", () => {
   // Regression: taglib-upg — the partial-load saveToFile branch dropped chapters
   // and ratings. WASI path-opens never partial-load (they use path-mode), so this
   // is exercised on Emscripten, where partial loading actually engages.
-  it("should preserve chapters and ratings set on a partially loaded file (taglib-upg)", async () => {
+  it.fails("should preserve chapters and ratings set on a partially loaded file (taglib-upg) [taglib-mfmy.14 5]", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+    // Isolated copies in the temp dir — never mutate the shared fixture, and
+    // never land inside tests/test-files, which folder-api scans concurrently
+    // (taglib-otze).
+    const src = await createTempFile(".mp3");
+    const out = await createTempFile(".mp3");
+    await writeFile(
+      src,
+      new Uint8Array(
+        await readFile(join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+      ),
+    );
+    try {
+      const file = await taglib.open(src, {
+        partial: true,
+        maxHeaderSize: 10 * 1024,
+        maxFooterSize: 5 * 1024,
+      });
+      file.setChapters([{ startTimeMs: 0, title: "Intro", id: "ch1" }]);
+      file.setRatings([{ rating: 0.8, email: "a@b.c", counter: 3 }]);
+      await file.saveToFile(out);
+      file.dispose();
+
+      const reopened = await taglib.open(new Uint8Array(await readFile(out)));
+      try {
+        expect(reopened.getChapters().length, "chapters dropped").toStrictEqual(
+          1,
+        );
+        expect(reopened.getRatings().length, "ratings dropped").toStrictEqual(
+          1,
+        );
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      await rm(src).catch(() => {});
+      await rm(out).catch(() => {});
+    }
+  });
+
+  // Regression: taglib-upg — the partial-load saveToFile branch dropped chapters
+  // and ratings. WASI path-opens never partial-load (they use path-mode), so this
+  // is exercised on Emscripten, where partial loading actually engages.
+  it("should preserve chapters with an explicit end and ratings saved in place on a partial load (taglib-upg)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     // Isolated copy in the temp dir — never mutate the shared fixture, and
     // never land inside tests/test-files, which folder-api scans concurrently
@@ -317,6 +361,7 @@ describe("Partial Loading", () => {
   it("propagates a text-property deletion on a partial load, preserving other tags (taglib-d14)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const src = await createTempFile(".mp3");
+    const out = await createTempFile(".mp3");
     await writeFile(
       src,
       new Uint8Array(
@@ -335,8 +380,7 @@ describe("Partial Loading", () => {
       await writeFile(src, seed.getFileBuffer());
       seed.dispose();
 
-      // Partial-load, then delete only albumArtist; a partial handle saves
-      // over its own source, so the published bytes are read back from there.
+      // Partial-load, then delete only albumArtist.
       const file = await taglib.open(src, {
         partial: true,
         maxHeaderSize: 10 * 1024,
@@ -347,10 +391,10 @@ describe("Partial Loading", () => {
         "precondition: albumArtist present in partial header",
       ).toStrictEqual(["Delete Me"]);
       file.setProperties({ albumArtist: [] });
-      await file.saveToFile();
+      await file.saveToFile(out);
       file.dispose();
 
-      const reopened = await taglib.open(new Uint8Array(await readFile(src)));
+      const reopened = await taglib.open(new Uint8Array(await readFile(out)));
       const result = {
         albumArtist: reopened.properties().albumArtist,
         title: reopened.properties().title,
@@ -365,6 +409,7 @@ describe("Partial Loading", () => {
       });
     } finally {
       await rm(src).catch(() => {});
+      await rm(out).catch(() => {});
     }
   });
 

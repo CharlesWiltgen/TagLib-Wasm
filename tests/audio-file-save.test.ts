@@ -281,6 +281,27 @@ describe("AudioFileImpl.saveToFile()", () => {
     }
   });
 
+  it("should save partially-loaded file to disk", async () => {
+    const file = await taglib.open(FIXTURE_PATH.mp3, {
+      partial: true,
+      maxHeaderSize: 4096,
+      maxFooterSize: 1024,
+    });
+
+    const tmpPath = await createTempFile(".mp3");
+    try {
+      const tag = file.tag();
+      tag.setTitle("Partial Save Test");
+      await file.saveToFile(tmpPath);
+
+      const saved = new Uint8Array(await readFile(tmpPath));
+      expect(saved.length > 0).toBeTruthy();
+    } finally {
+      file.dispose();
+      await rm(tmpPath).catch(() => {});
+    }
+  });
+
   it("should save partially-loaded file to disk in place", async () => {
     // A partial handle can only be published over its own source: any other
     // destination needs the middle bytes it deliberately never loaded.

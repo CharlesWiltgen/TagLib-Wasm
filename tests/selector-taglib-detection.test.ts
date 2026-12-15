@@ -5,9 +5,8 @@
  * format classes and order: isSupported() + a valid parse) run over the
  * content-first stream, so a mislabeled extension never selects the writer
  * ahead of recognizable content. Trackers - the only classes TagLib has no
- * content detector for - are resolved by filename extension only (a path, a
- * browser File, or a NamedAudioInput name), then TagLib's extension list for
- * other formats, then a tag-only MPEG stream.
+ * content detector for - are resolved by extension or fixed-offset signature,
+ * then TagLib's extension list, then a tag-only MPEG stream.
  */
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -98,10 +97,7 @@ async function openMode(
   path: string,
   bytes: Uint8Array,
 ): Promise<AudioFile> {
-  return mode === "path"
-    ? tl.open(path, { partial: false })
-    : // Named buffer: supplies the tracker extension hint, like a File.name.
-      tl.open({ name: path, data: bytes });
+  return mode === "path" ? tl.open(path, { partial: false }) : tl.open(bytes);
 }
 
 async function readSaved(
@@ -201,45 +197,48 @@ describe("file-class selection delegates to TagLib detection", () => {
         });
       });
 
-      it(`[${backend}] ${mode}: IT carrying a tracker signature at offset 1080 stays IT and writes at the IT title offset`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const base = new Uint8Array(await readFile(IT_FIXTURE));
-        const source = new Uint8Array(2048);
-        source.set(base, 0);
-        source.set(encoder.encode("8CHN"), 1080);
-        await withTempDir(async (dir) => {
-          const path = join(dir, "reverse.it");
-          if (mode === "path") await writeFile(path, source);
-          const file = await openMode(tl, mode, path, source);
-          let saved: Uint8Array;
-          try {
-            expect(file.getFormat()).toStrictEqual("IT");
-            file.tag().setTitle("IT Kept");
-            expect(file.save()).toStrictEqual(true);
-            saved = await readSaved(file, mode, path);
-          } finally {
-            file.dispose();
-          }
-          expect(bytesAt(saved, 0, 4)).toStrictEqual("IMPM");
-          expect(
-            new TextDecoder("latin1")
-              .decode(saved.subarray(4, 30))
-              .replace(/\0+$/, ""),
-            "IT title written at offset 4",
-          ).toStrictEqual("IT Kept");
-          expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
-          const reopened = await openMode(tl, mode, path, saved);
-          try {
-            expect(reopened.getFormat()).toStrictEqual("IT");
-            expect(reopened.tag().title).toStrictEqual("IT Kept");
-          } finally {
-            reopened.dispose();
-          }
-        });
-      });
+      (mode === "buffer" ? it.fails : it)(
+        `[${backend}] ${mode}: IT carrying a tracker signature at offset 1080 stays IT and writes at the IT title offset${mode === "buffer" ? " [taglib-mfmy.2 1a]" : ""}`,
+        async () => {
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const base = new Uint8Array(await readFile(IT_FIXTURE));
+          const source = new Uint8Array(2048);
+          source.set(base, 0);
+          source.set(encoder.encode("8CHN"), 1080);
+          await withTempDir(async (dir) => {
+            const path = join(dir, "reverse.it");
+            if (mode === "path") await writeFile(path, source);
+            const file = await openMode(tl, mode, path, source);
+            let saved: Uint8Array;
+            try {
+              expect(file.getFormat()).toStrictEqual("IT");
+              file.tag().setTitle("IT Kept");
+              expect(file.save()).toStrictEqual(true);
+              saved = await readSaved(file, mode, path);
+            } finally {
+              file.dispose();
+            }
+            expect(bytesAt(saved, 0, 4)).toStrictEqual("IMPM");
+            expect(
+              new TextDecoder("latin1")
+                .decode(saved.subarray(4, 30))
+                .replace(/\0+$/, ""),
+              "IT title written at offset 4",
+            ).toStrictEqual("IT Kept");
+            expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
+            const reopened = await openMode(tl, mode, path, saved);
+            try {
+              expect(reopened.getFormat()).toStrictEqual("IT");
+              expect(reopened.tag().title).toStrictEqual("IT Kept");
+            } finally {
+              reopened.dispose();
+            }
+          });
+        },
+      );
     }
 
-    it(`[${backend}] a tracker opens by extension only`, async () => {
+    it.fails(`[${backend}] a tracker opens by extension or by its fixed-offset signature [taglib-mfmy.2 1a]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MOD_FIXTURE));
       await withTempDir(async (dir) => {
@@ -251,27 +250,29 @@ describe("file-class selection delegates to TagLib detection", () => {
         } finally {
           byPath.dispose();
         }
-        const byName = await tl.open({
-          name: "signature.mod",
-          data: original,
-        });
+        const bySignature = await tl.open(original);
         try {
-          expect(byName.getFormat()).toStrictEqual("MOD");
+          expect(bySignature.getFormat()).toStrictEqual("MOD");
         } finally {
-          byName.dispose();
+          bySignature.dispose();
         }
       });
     });
 
-    it(`[${backend}] a tracker title matching a TagLib content probe is selected by TagLib's detection`, async () => {
+    // TagLib's TrueAudio probe matches the "TTA1" title prefix, but the MOD
+    // signature at offset 1080 is the stronger evidence (D1). Saving the file as
+    // TTA prepends an ID3v2 header and corrupts the module.
+    it.fails(`[${backend}] a MOD titled "TTA1" stays MOD and saves without corrupting the module [taglib-mfmy.2 1a]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MOD_FIXTURE));
       const source = withTitle(original, "TTA1abcdefghijklmnop");
       const file = await tl.open(source);
       try {
-        // TagLib's TrueAudio probe checks the "TTA" prefix; content detection
-        // decides before any custom tracker knowledge.
-        expect(file.getFormat()).toStrictEqual("TTA");
+        expect(file.getFormat()).toStrictEqual("MOD");
+        expect(file.save()).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(bytesAt(saved, 0, 4)).toStrictEqual("TTA1");
+        expect(saved.length).toStrictEqual(source.length);
       } finally {
         file.dispose();
       }

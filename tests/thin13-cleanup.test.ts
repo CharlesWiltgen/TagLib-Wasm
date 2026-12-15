@@ -59,9 +59,7 @@ async function openMode(
   path: string,
   bytes: Uint8Array,
 ): Promise<AudioFile> {
-  return mode === "path"
-    ? tl.open(path, { partial: false })
-    : tl.open({ name: path, data: bytes });
+  return mode === "path" ? tl.open(path, { partial: false }) : tl.open(bytes);
 }
 
 async function readSaved(
@@ -148,21 +146,24 @@ describe("thin13 selector evidence", () => {
         });
       });
 
-      it(`[${backend}] ${mode}: incidental MPEG frames past TagLib's first-KB probe do not outrank the .mod extension`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const mod = new Uint8Array(await readFile(MOD_FIXTURE));
-        mod.set(mpegFrameChain(3), 1084);
-        await withTempDir(async (dir) => {
-          const path = join(dir, "incidental.mod");
-          if (mode === "path") await writeFile(path, mod);
-          const file = await openMode(tl, mode, path, mod);
-          try {
-            expect(file.getFormat()).toStrictEqual("MOD");
-          } finally {
-            file.dispose();
-          }
-        });
-      });
+      (mode === "buffer" ? it.fails : it)(
+        `[${backend}] ${mode}: incidental embedded MPEG frames do not outrank valid MOD geometry${mode === "buffer" ? " [taglib-mfmy.2 1a]" : ""}`,
+        async () => {
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const mod = new Uint8Array(await readFile(MOD_FIXTURE));
+          mod.set(mpegFrameChain(3), 1084);
+          await withTempDir(async (dir) => {
+            const path = join(dir, "incidental.mod");
+            if (mode === "path") await writeFile(path, mod);
+            const file = await openMode(tl, mode, path, mod);
+            try {
+              expect(file.getFormat()).toStrictEqual("MOD");
+            } finally {
+              file.dispose();
+            }
+          });
+        },
+      );
     }
   }
 });

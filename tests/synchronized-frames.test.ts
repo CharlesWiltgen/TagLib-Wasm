@@ -242,6 +242,34 @@ for (const backend of BACKENDS) {
     });
   });
 
+  it(`[${backend}] carries frames through a partial-load save-as`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-sylt-"));
+    const out = join(dir, "out.mp3");
+    const options =
+      backend === "emscripten"
+        ? { partial: true, maxHeaderSize: 4096, maxFooterSize: 1024 }
+        : undefined;
+    try {
+      const file = await taglib.open(MP3, options);
+      try {
+        file.setSynchronizedLyrics(SYNC);
+        file.setEventTimingCodes(ETCO);
+        await file.saveToFile(out);
+      } finally {
+        file.dispose();
+      }
+      const { sylt, etco } = await readBack(
+        backend,
+        new Uint8Array(await readFile(out)),
+      );
+      expect(sylt).toStrictEqual(SYNC);
+      expect(etco).toStrictEqual(ETCO);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it(`[${backend}] carries frames through a partial in-place save`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const dir = await mkdtemp(join(tmpdir(), "taglib-sylt-"));

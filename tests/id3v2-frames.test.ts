@@ -6,6 +6,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
+import { encode } from "@msgpack/msgpack";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,10 @@ import {
   MetadataError,
   UnsupportedFormatError,
 } from "../src/errors/classes.ts";
+import type { ExtendedTag } from "../src/types/tags.ts";
+import type { RawId3v2Frame } from "../src/wasm.ts";
+import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
+import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { Id3v2Frame } from "../src/index.ts";
 
@@ -422,8 +427,257 @@ for (const backend of BACKENDS) {
       reopened.dispose();
     }
   });
+
+  it(`[${backend}] unrelated raw write does not disable ID3v1 title sync`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    let out: Uint8Array;
+    try {
+      file.tag().setTitle("Sync Check");
+      file.setId3v2Frames("PRIV", [new Uint8Array([1, 2, 3])]);
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    let v1Only: Uint8Array;
+    try {
+      reopened.stripId3Tags({ v1: false, v2: true });
+      reopened.save();
+      v1Only = reopened.getFileBuffer();
+    } finally {
+      reopened.dispose();
+    }
+    const v1File = await taglib.open(v1Only);
+    try {
+      expect(v1File.tag().title).toStrictEqual("Sync Check");
+    } finally {
+      v1File.dispose();
+    }
+  });
+
+  it(`[${backend}] removing all raw mapped frames restores ID3v1 sync`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("TIT2", [new Uint8Array([0x03, 0x58])]);
+      file.removeId3v2Frames("TIT2");
+      file.tag().setTitle("Restored Sync");
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    let v1Only: Uint8Array;
+    try {
+      reopened.stripId3Tags({ v1: false, v2: true });
+      reopened.save();
+      v1Only = reopened.getFileBuffer();
+    } finally {
+      reopened.dispose();
+    }
+    const v1File = await taglib.open(v1Only);
+    try {
+      expect(v1File.tag().title).toStrictEqual("Restored Sync");
+    } finally {
+      v1File.dispose();
+    }
+  });
+
+  it(`[${backend}] v2.3-sourced unknown frame survives load (implementation-phase pin)`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    // Strip any existing tag first: use a tagless fixture as the audio body.
+    const audio = new Uint8Array(
+      await readFile("tests/test-files/mp3/bitrate-mode/no-xing.mp3"),
+    );
+    const file = await taglib.open(buildV23TaggedMp3(audio));
+    try {
+      const frames = file.getId3v2Frames("NCON");
+      // EXPECTED: TagLib's v2.3→v2.4 in-memory conversion preserves unknown
+      // frames as UnknownFrame. If this fails, TagLib DROPS unconvertible
+      // v2.3 unknown frames: flip the assertion to pin the drop
+      // (expect(frames.length).toStrictEqual(0)) AND add the caveat to the docs task.
+      expect(frames.length).toStrictEqual(1);
+      expect([...frames[0].data]).toStrictEqual([0xaa, 0xbb, 0xcc]);
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it(`[${backend}] frame body bytes round-trip (property)`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const buffer = new Uint8Array(await readFile(MP3_FIXTURE));
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uint8Array({ minLength: 1, maxLength: 2048 }),
+        async (body) => {
+          const file = await taglib.open(buffer);
+          let out: Uint8Array;
+          try {
+            file.setId3v2Frames("XXXX", [body]);
+            file.save();
+            out = file.getFileBuffer();
+          } finally {
+            file.dispose();
+          }
+          const reopened = await taglib.open(out);
+          try {
+            const frames = reopened.getId3v2Frames("XXXX");
+            return (
+              frames.length === 1 &&
+              frames[0].data.length === body.length &&
+              frames[0].data.every((b, i) => b === body[i])
+            );
+          } finally {
+            reopened.dispose();
+          }
+        },
+      ),
+      // 40 runs/backend: each run is a full wasm save+parse cycle (~10ms);
+      // data integrity here is byte-copying, not algorithmic, so the
+      // 1000-run tier for pure-JS roundtrips would buy nothing but time.
+      { numRuns: 40 },
+    );
+  });
 }
 
+// Spec test item "flags read from a frame with flags set": hand-build a
+// v2.4 tag whose frame carries the tag-alter-preservation status flag
+// (0x40 in header byte 8 — safe: unlike compression/grouping bits it does
+// not change the body layout).
+function buildV24FlaggedMp3(audio: Uint8Array): Uint8Array {
+  const body = new Uint8Array([0x01, 0x02, 0x03]);
+  const frame = new Uint8Array(10 + body.length);
+  frame.set(new TextEncoder().encode("NCON"), 0);
+  frame.set(
+    [
+      (body.length >> 21) & 0x7f,
+      (body.length >> 14) & 0x7f,
+      (body.length >> 7) & 0x7f,
+      body.length & 0x7f,
+    ],
+    4,
+  ); // v2.4 syncsafe frame size
+  frame[8] = 0x40; // status flags: tag-alter-preservation
+  frame[9] = 0x00;
+  frame.set(body, 10);
+  const tagSize = frame.length;
+  const header = new Uint8Array([
+    0x49,
+    0x44,
+    0x33,
+    0x04,
+    0x00,
+    0x00,
+    (tagSize >> 21) & 0x7f,
+    (tagSize >> 14) & 0x7f,
+    (tagSize >> 7) & 0x7f,
+    tagSize & 0x7f,
+  ]);
+  const out = new Uint8Array(header.length + frame.length + audio.length);
+  out.set(header, 0);
+  out.set(frame, header.length);
+  out.set(audio, header.length + frame.length);
+  return out;
+}
+
+for (const backend of BACKENDS) {
+  // TagLib structural limitation, not a shim bug: Frame::Header::render() in
+  // lib/taglib/taglib/mpeg/id3v2/id3v2frame.cpp hardcodes blank flag bytes
+  // ("just blank for the moment", per TagLib's own comment) whenever a frame
+  // is re-rendered, so header flags read from disk can never survive through
+  // to the msgpack boundary on either backend. `flags?` stays in the public
+  // `Id3v2Frame` type for forward-compat (a future TagLib fix or a shim that
+  // reads flags pre-render would populate it) but is currently never set.
+  it(`[${backend}] frame header flags are not surfaced (TagLib blanks flags at render)`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const audio = new Uint8Array(
+      await readFile("tests/test-files/mp3/bitrate-mode/no-xing.mp3"),
+    );
+    const file = await taglib.open(buildV24FlaggedMp3(audio));
+    try {
+      const frames = file.getId3v2Frames("NCON");
+      expect(frames.length).toStrictEqual(1);
+      expect(frames[0].flags).toStrictEqual(undefined);
+    } finally {
+      file.dispose();
+    }
+  });
+}
+
+// Registry survival (behavioral): staged raw frames must ride the
+// save-as reconstruct (saveViaFreshHandle → copyExtraState → the
+// "id3v2Frames" EXTRA_FIELDS entry). Mirrors the taglib-cd0 save-as
+// scenario in tests/audio-file-save.test.ts:115.
+it("[wasi] staged raw frames survive save-as reconstruct (extra-state registry)", async () => {
+  const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+  const dir = await mkdtemp(join(tmpdir(), "taglib-id3v2-"));
+  try {
+    const src = `${dir}/src.mp3`;
+    const dst = `${dir}/dst.mp3`;
+    await copyFile(MP3_FIXTURE, src);
+    const body = new Uint8Array([0x51, 0x52]);
+    const file = await taglib.open(src); // path mode on WASI
+    try {
+      file.setId3v2Frames("RGAD", [body]);
+      await file.saveToFile(dst); // save-as → saveViaFreshHandle reconstruct
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(dst);
+    try {
+      const frames = reopened.getId3v2Frames("RGAD");
+      expect(frames.length).toStrictEqual(1);
+      expect([...frames[0].data]).toStrictEqual([...body]);
+    } finally {
+      reopened.dispose();
+    }
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+// C2: same registry survival scenario as above, but on Emscripten with an
+// explicitly partial-loaded source. Before the fix, wrapEmbindHandle had no
+// getStagedId3v2Frames, so the "id3v2Frames" EXTRA_FIELDS entry silently
+// no-op'd on saveViaFreshHandle's partial-load reconstruct path, dropping
+// the raw write.
+it("[emscripten] staged raw frames survive a partial-load save-as reconstruct (C2)", async () => {
+  const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+  const dir = await mkdtemp(join(tmpdir(), "taglib-id3v2-"));
+  try {
+    const dst = `${dir}/dst.mp3`;
+    const body = new Uint8Array([0x61, 0x62]);
+    const file = await taglib.open(MP3_FIXTURE, {
+      partial: true,
+      maxHeaderSize: 4096,
+      maxFooterSize: 1024,
+    });
+    try {
+      file.setId3v2Frames("RGAD", [body]);
+      await file.saveToFile(dst); // save-as → saveViaFreshHandle reconstruct
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(dst);
+    try {
+      const frames = reopened.getId3v2Frames("RGAD");
+      expect(frames.length).toStrictEqual(1);
+      expect([...frames[0].data]).toStrictEqual([...body]);
+    } finally {
+      reopened.dispose();
+    }
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+// Backend-divergence pin for spec Semantics caveat 3: raw reads of a
+// modeled ID after a pending typed edit differ by backend (ADR-001 class).
+// Decode a TIT2 body's text portion (skip the 1-byte text-encoding marker).
+// The fixture's persisted title and the pending edit below are both plain
+// ASCII, so a Latin1/UTF-8 decode is unambiguous either way.
 function decodeTit2Text(body: Uint8Array): string {
   const text = body.subarray(1);
   switch (body[0]) {

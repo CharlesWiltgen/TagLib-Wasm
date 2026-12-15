@@ -34,6 +34,13 @@ const NICHE_FORMATS: ReadonlyArray<{ format: FileType; path: string }> = [
   { format: "XM", path: "lib/taglib/tests/data/test.xm" },
 ];
 
+const TRACKER_FORMATS: ReadonlySet<FileType> = new Set([
+  "MOD",
+  "S3M",
+  "IT",
+  "XM",
+]);
+
 forEachBackend("Format Detection", (adapter: BackendAdapter) => {
   beforeAll(async () => {
     await adapter.init();
@@ -108,5 +115,17 @@ forEachBackend("Niche Format Detection", (adapter: BackendAdapter) => {
       const ext = path.slice(path.lastIndexOf(".") + 1);
       expect(await adapter.readFormat(buffer, ext)).toStrictEqual(format);
     });
+
+    // Main's adapter opened every buffer without a name; this keeps that
+    // nameless coverage beside the extension-named case above.
+    const red = TRACKER_FORMATS.has(format) ? "taglib-mfmy.2 1a" : undefined;
+    (red ? it.fails : it)(
+      `should report ${format} for a nameless ${path.split("/").pop()} buffer${red ? ` [${red}]` : ""}`,
+      async () => {
+        if (!fileExists(path)) return;
+        const buffer = new Uint8Array(await readFile(path));
+        expect(await adapter.readFormat(buffer, "")).toStrictEqual(format);
+      },
+    );
   }
 });

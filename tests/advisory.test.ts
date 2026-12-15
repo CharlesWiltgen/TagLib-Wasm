@@ -1,12 +1,14 @@
 /**
  * @fileoverview Content advisory tri-state (taglib-an30).
  *
- * Pinned wire contract: ITUNESADVISORY "0"/"1"/"2" string values. The typed
- * surface is advisory: "explicit" | "clean" | "unspecified" — "1" -> explicit,
- * "2" -> clean, "0" -> unspecified; unspecified on write clears the property
- * (removes the ITUNESADVISORY frame/atom on every format, including MP4's
- * freeform atom). MP4's native rtng atom is an exact item, not bridged to the
- * property.
+ * Pinned wire contract (reviewer correction 2026-08-04): rtng 0/1/2 <->
+ * ITUNESADVISORY "0"/"1"/"2" string values. The typed surface is
+ * advisory: "explicit" | "clean" | "unspecified" — "1" -> explicit,
+ * "2" -> clean, "0" -> unspecified; unspecified on write clears the
+ * representation (removes the rtng item / ITUNESADVISORY frame/atom).
+ * MP4 stores the advisory in the native rtng atom; other formats use
+ * ITUNESADVISORY (TXXX/freeform/Vorbis/APE, and ASF attributes since
+ * taglib-984r).
  */
 
 import { describe, expect, it } from "vite-plus/test";
@@ -25,10 +27,32 @@ const OTHER: Record<string, "wasi" | "emscripten"> = {
   emscripten: "wasi",
 };
 
+/** Read the 1-byte value of the MP4 rtng item if present.
+ * ilst item layout: size(4) key(4) size(4) 'data' type(4) locale(4) value. */
+function rtngByte(buf: Uint8Array): number | undefined {
+  const idx = findBytes(buf, new TextEncoder().encode("rtng"));
+  if (idx === -1) return undefined;
+  const data = new TextDecoder().decode(buf.slice(idx + 8, idx + 12));
+  if (data !== "data") return undefined;
+  return buf[idx + 20];
+}
+
+function findBytes(haystack: Uint8Array, needle: Uint8Array): number {
+  outer: for (let i = 0; i + needle.length <= haystack.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
 /**
- * Insert a freeform ITUNESADVISORY atom (----:com.apple.iTunes:ITUNESADVISORY)
- * into the moov/udta/meta/ilst tree, fixing container sizes. A file written by
- * another tool may carry one; the clear contract must remove it.
+ * Insert a third-party-style freeform ITUNESADVISORY atom
+ * (----:com.apple.iTunes:ITUNESADVISORY) into the moov/udta/meta/ilst tree,
+ * fixing container sizes. The library can no longer CREATE this atom
+ * (advisory writes go to rtng), so the clear-contract half needs byte
+ * surgery: a file written by another tool may carry both.
  */
 function addFreeformITunesAdvisory(buf: Uint8Array, value: number): Uint8Array {
   const enc = new TextEncoder();
@@ -133,29 +157,60 @@ describe("advisory tri-state mapping (taglib-an30)", () => {
   });
 });
 
-describe("MP4 advisory property forwarding", () => {
+async function mp4RoundTrip(
+  backend: "wasi" | "emscripten",
+  value: string,
+): Promise<{ readBack: Record<string, string[]>; buffer: Uint8Array }> {
+  const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+  const tl = await TagLib.initialize({ forceWasmType: backend });
+  const file = await tl.open(new Uint8Array(src));
+  file.setProperties({ ITUNESADVISORY: [value] });
+  file.save();
+  const buf = file.getFileBuffer();
+  file.dispose();
+
+  const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
+  const reopened = await tlR.open(buf);
+  const readBack = reopened.properties() as Record<string, string[]>;
+  reopened.dispose();
+  return { readBack, buffer: buf };
+}
+
+describe("MP4 native rtng atom (taglib-an30)", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] writing ITUNESADVISORY stores the PropertyMap key through TagLib`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
-      const file = await tl.open(src);
-      try {
-        file.setProperties({ ITUNESADVISORY: ["1"] });
-        file.save();
-        const saved = file.getFileBuffer();
-        const reopened = await tl.open(saved);
-        try {
-          expect(reopened.getProperty("ITUNESADVISORY")).toStrictEqual(["1"]);
-        } finally {
-          reopened.dispose();
-        }
-      } finally {
-        file.dispose();
-      }
+    it.fails(`[${backend}] writing ITUNESADVISORY stores rtng, not a freeform atom [taglib-mfmy.5 2d]`, async () => {
+      const { readBack, buffer } = await mp4RoundTrip(backend, "1");
+      // The byte-level truth: an rtng item exists with value 1, and no
+      // freeform ITUNESADVISORY atom was written.
+      expect(rtngByte(buffer)).toStrictEqual(1);
+      expect(
+        !new TextDecoder().decode(buffer).includes("ITUNESADVISORY"),
+      ).toBeTruthy();
+      // Read back on the other backend through the native atom.
+      expect(readBack.itunesAdvisory).toStrictEqual(["1"]);
+      expect(
+        mapPropertiesToExtendedTag(readBack as never).advisory,
+      ).toStrictEqual("explicit");
     });
-  }
-  for (const backend of BACKENDS) {
-    it(`[${backend}] clearing removes the ITUNESADVISORY property`, async () => {
+
+    it.fails(`[${backend}] rtng=2 reads as clean [taglib-mfmy.5 2d]`, async () => {
+      const { readBack, buffer } = await mp4RoundTrip(backend, "2");
+      expect(rtngByte(buffer)).toStrictEqual(2);
+      expect(
+        mapPropertiesToExtendedTag(readBack as never).advisory,
+      ).toStrictEqual("clean");
+    });
+
+    it.fails(`[${backend}] rtng=0 reads as unspecified (pinned contract) [taglib-mfmy.5 2d]`, async () => {
+      const { readBack, buffer } = await mp4RoundTrip(backend, "0");
+      expect(rtngByte(buffer)).toStrictEqual(0);
+      expect(readBack.itunesAdvisory).toStrictEqual(["0"]);
+      expect(
+        mapPropertiesToExtendedTag(readBack as never).advisory,
+      ).toStrictEqual("unspecified");
+    });
+
+    it(`[${backend}] clearing removes the rtng item`, async () => {
       const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(new Uint8Array(src));
@@ -165,9 +220,7 @@ describe("MP4 advisory property forwarding", () => {
       file.save();
       const buf = file.getFileBuffer();
       file.dispose();
-      expect(new TextDecoder().decode(buf).includes("ITUNESADVISORY")).toBe(
-        false,
-      );
+      expect(rtngByte(buf)).toStrictEqual(undefined);
 
       const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
       const reopened = await tlR.open(buf);
@@ -176,10 +229,12 @@ describe("MP4 advisory property forwarding", () => {
       reopened.dispose();
     });
 
-    it(`[${backend}] clearing removes a freeform ITUNESADVISORY atom`, async () => {
+    it(`[${backend}] clearing removes a third-party freeform ITUNESADVISORY atom too`, async () => {
       const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
       // A file written by another tool may carry the freeform atom
-      // (----:com.apple.iTunes:ITUNESADVISORY); the clear must remove it.
+      // (----:com.apple.iTunes:ITUNESADVISORY); the clear must remove it
+      // alongside rtng (freeform items are keyed by their FULL name in the
+      // item map — taglib-an30 review).
       const patched = addFreeformITunesAdvisory(src, 2);
       expect(
         new TextDecoder().decode(patched).includes("ITUNESADVISORY"),
@@ -224,6 +279,13 @@ describe("advisory typed simple-API round-trips (taglib-an30)", () => {
     expect(
       new TextDecoder().decode(modified).includes("ITUNESADVISORY=2"),
     ).toBeTruthy();
+  });
+
+  it.fails("wma: ASF attribute path carries explicit (taglib-984r) [taglib-mfmy.6 2e]", async () => {
+    const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
+    const modified = await applyTags(src, { advisory: "explicit" });
+    const tags = await readTags(modified);
+    expect(tags.advisory).toStrictEqual("explicit");
   });
 
   it("unspecified clears the representation", async () => {

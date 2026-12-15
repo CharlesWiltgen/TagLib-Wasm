@@ -107,39 +107,55 @@ describe("Extended Metadata", () => {
     file2.dispose();
   });
 
-  it("Total tracks and discs are stored as TagLib property keys (MP4)", async () => {
+  it.fails("Total tracks and discs roundtrip (MP4) [taglib-mfmy.5 2d]", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const m4aBuffer = await readFileData(TEST_FILES.m4a);
     const file = await taglib.open(m4aBuffer);
 
     file.setProperty("TRACKNUMBER", "3");
+    file.setProperty("TRACKTOTAL", "12");
     file.setProperty("DISCNUMBER", "1");
+    file.setProperty("DISCTOTAL", "2");
     file.save();
 
     const savedBuffer = file.getFileBuffer();
     file.dispose();
 
     const file2 = await taglib.open(savedBuffer);
-    expect(file2.getProperty("TRACKNUMBER")?.[0]).toStrictEqual("3");
-    expect(file2.getProperty("DISCNUMBER")?.[0]).toStrictEqual("1");
+    // MP4 trkn/disk store the number and total in ONE atom, so a separate
+    // TRACKTOTAL/DISCTOTAL must be folded into the pair before TagLib writes
+    // it. The old expectations ("3" + "12") pinned the Emscripten-only bug
+    // that left the total in a non-standard freeform atom.
+    expect(file2.getProperty("TRACKNUMBER")?.[0]).toStrictEqual("3/12");
+    expect(file2.getProperty("TRACKTOTAL")?.[0]).toStrictEqual(undefined);
+    expect(file2.getProperty("DISCNUMBER")?.[0]).toStrictEqual("1/2");
+    expect(file2.getProperty("DISCTOTAL")?.[0]).toStrictEqual(undefined);
     file2.dispose();
   });
 
-  it("Total tracks and discs are stored as TagLib property keys (MP3)", async () => {
+  it.fails("Total tracks and discs roundtrip (MP3) [taglib-mfmy.7 2f]", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const mp3Buffer = await readFileData(TEST_FILES.mp3);
     const file = await taglib.open(mp3Buffer);
 
     file.setProperty("TRACKNUMBER", "7");
+    file.setProperty("TRACKTOTAL", "15");
     file.setProperty("DISCNUMBER", "2");
+    file.setProperty("DISCTOTAL", "3");
     file.save();
 
     const savedBuffer = file.getFileBuffer();
     file.dispose();
 
     const file2 = await taglib.open(savedBuffer);
-    expect(file2.getProperty("TRACKNUMBER")?.[0]).toStrictEqual("7");
-    expect(file2.getProperty("DISCNUMBER")?.[0]).toStrictEqual("2");
+    // ID3v2 TRCK/TPOS store the number and total in ONE frame, so a separate
+    // TRACKTOTAL/DISCTOTAL must be folded into the pair before TagLib writes
+    // it. The old expectations ("7" + "15") pinned the Emscripten-only bug
+    // that left the total in a non-standard TXXX frame.
+    expect(file2.getProperty("TRACKNUMBER")?.[0]).toStrictEqual("7/15");
+    expect(file2.getProperty("TRACKTOTAL")?.[0]).toStrictEqual(undefined);
+    expect(file2.getProperty("DISCNUMBER")?.[0]).toStrictEqual("2/3");
+    expect(file2.getProperty("DISCTOTAL")?.[0]).toStrictEqual(undefined);
     file2.dispose();
   });
 

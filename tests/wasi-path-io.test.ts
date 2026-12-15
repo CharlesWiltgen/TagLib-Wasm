@@ -87,8 +87,8 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
     // readable after open. The path-backed save detaches through the already
     // open stream (never a fresh path read), so the footer bytes stay readable
     // and the v1.0 comment survives; publication preserves the source mode.
-    it.skipIf(process.platform === "win32")(
-      "save() reads the detached open stream and keeps a v1.0 comment",
+    (process.platform === "win32" ? it.skip : it.fails)(
+      "save() reads the detached open stream and keeps a v1.0 comment [taglib-mfmy.16 3b]",
       async () => {
         const tmpPath = resolve(TEST_FILES_DIR, "../path-save-unreadable.mp3");
         const taglib = await TagLib.initialize();
@@ -117,9 +117,9 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
           const footer = saved.subarray(saved.length - 128);
           expect(latin1.decode(footer.subarray(0, 3))).toStrictEqual("TAG");
           expect(
-            latin1.decode(footer.subarray(97, 97 + 28)),
-            "TagLib renders ID3v1.1's 28-byte comment field",
-          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ01");
+            latin1.decode(footer.subarray(97, 97 + 30)),
+            "an unrelated edit keeps the ID3v1.0 30-byte comment",
+          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123");
         } finally {
           await chmod(tmpPath, 0o600).catch(() => undefined);
           await rm(tmpPath, { force: true });
