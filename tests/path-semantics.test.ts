@@ -33,7 +33,11 @@ import {
 } from "../src/simple.ts";
 import { toWasiPath } from "../src/taglib/open-audio-file.ts";
 import { resolveAbsolutePath } from "../src/utils/file.ts";
-import { joinHostPath, splitHostPath } from "../src/utils/path.ts";
+import {
+  joinDisplayPath,
+  joinHostPath,
+  splitHostPath,
+} from "../src/utils/path.ts";
 import { commitBytesSync } from "../src/utils/publish.ts";
 import { exportFolderMetadata, scanFolder } from "../src/folder-api/index.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
@@ -262,6 +266,22 @@ describe("platform path grammar", () => {
     });
     expect(joinHostPath("C:\\music", "song.mp3", win)).toStrictEqual(
       "C:\\music\\song.mp3",
+    );
+  });
+
+  it("joins display paths keeping the caller's slash spelling", () => {
+    const posix = { windows: false };
+    expect(joinDisplayPath("album\\", "song.mp3", posix)).toStrictEqual(
+      "album\\/song.mp3",
+    );
+    expect(joinDisplayPath("/", "song.mp3", posix)).toStrictEqual("/song.mp3");
+    expect(joinDisplayPath("", "song.mp3", posix)).toStrictEqual("song.mp3");
+    const win = { windows: true };
+    expect(joinDisplayPath("C:\\music", "song.mp3", win)).toStrictEqual(
+      "C:\\music/song.mp3",
+    );
+    expect(joinDisplayPath("C:\\", "song.mp3", win)).toStrictEqual(
+      "C:\\song.mp3",
     );
   });
 });

@@ -94,7 +94,7 @@ async function findCoverFile(
       if (await fileExists(joinHostPath(boundDir, filename))) {
         // The returned path keeps the caller's "/"-style spelling (display
         // path), independent of the platform separator used for I/O.
-        return displayDir === "" ? filename : `${displayDir}/${filename}`;
+        return joinDisplayPath(displayDir, filename);
       }
     }
   }

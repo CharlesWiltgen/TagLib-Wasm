@@ -98,6 +98,22 @@ export function basename(path: string, platform?: PathPlatform): string {
   return i === -1 ? path : path.slice(i + 1);
 }
 
+/**
+ * Join a caller-visible display path with a "/" (the spelling the public API
+ * has always returned). The host grammar decides only whether the parent
+ * already ends in a separator: on POSIX a trailing "\" is a filename byte.
+ */
+export function joinDisplayPath(
+  parent: string,
+  leaf: string,
+  platform?: PathPlatform,
+): string {
+  if (parent === "") return leaf;
+  const endsWithSeparator =
+    parent.endsWith("/") || (windowsOf(platform) && parent.endsWith("\\"));
+  return endsWithSeparator ? `${parent}${leaf}` : `${parent}/${leaf}`;
+}
+
 /** Join path segments with the host-appropriate separator. */
 export function joinPath(...segments: string[]): string {
   const parts = segments.filter(Boolean);
