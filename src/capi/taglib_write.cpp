@@ -2,9 +2,9 @@
  * @fileoverview WASI C++ shim - live write map decoding and application.
  *
  * Decodes the MessagePack argument map of one live-handle write operation.
- * Property fields go straight to TagLib::File::setProperties(); the structured
- * channels use their per-format helpers. Full handles save their live object
- * directly through taglib_live.cpp.
+ * Property fields patch the live File::properties() map and then go through
+ * TagLib::File::setProperties(); the structured channels use their per-format
+ * helpers. Full handles save their live object directly through taglib_live.cpp.
  */
 
 #include "taglib_shim_common.h"
@@ -16,6 +16,7 @@
 #include "taglib_bwf.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_mp4_items.h"
+#include "taglib_property_patch.h"
 #include "core/taglib_msgpack_safe.h"
 #include "core/taglib_core.h"
 
@@ -28,11 +29,11 @@
 
 #include <array>
 #include <cstdlib>
-#include <cstring>
 #include <iterator>
 #include <numeric>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -51,24 +52,24 @@ static constexpr std::array<const char*, 32> SKIP_KEYS = {{
     "synchronizedLyrics", "track", "year",
 }};
 
-static bool should_skip(const char* key) {
-    // A full `----:mean:name` key is the foreign-atom read channel.
-    if (strncmp(key, "----:", 5) == 0) return true;
+static bool should_skip(std::string_view key) {
+    // Length-aware comparisons: a key with an embedded NUL must not match a
+    // shorter internal channel name (or a full `----:mean:name` key).
     int left = 0;
     int right = static_cast<int>(std::size(SKIP_KEYS)) - 1;
     while (left <= right) {
         const int mid = std::midpoint(left, right);
-        const int cmp = strcmp(key, SKIP_KEYS[static_cast<size_t>(mid)]);
-        if (cmp == 0) return true;
-        if (cmp < 0) right = mid - 1;
+        const std::string_view candidate(SKIP_KEYS[static_cast<size_t>(mid)]);
+        if (key == candidate) return true;
+        if (key < candidate) right = mid - 1;
         else left = mid + 1;
     }
     return false;
 }
 
-static const char* map_camel_to_prop(const char* key) {
+static const char* map_camel_to_prop(std::string_view key) {
     for (size_t i = 0; i < FIELD_MAP_SIZE; i++) {
-        if (strcmp(key, FIELD_MAP[i].camel) == 0) return FIELD_MAP[i].prop;
+        if (key == FIELD_MAP[i].camel) return FIELD_MAP[i].prop;
     }
     return nullptr;
 }
@@ -148,9 +149,9 @@ static tl_error_code read_scalar_value(mpack_reader_t& reader, mpack_tag_t tag,
                : TL_ERROR_PARSE_FAILED;
 }
 
-/*! Decode one top-level `{key: value}` entry into the PropertyMap. */
-static tl_error_code decode_property_entry(mpack_reader_t& reader,
-                                           TagLib::PropertyMap& propMap) {
+/*! Decode one top-level `{key: value}` entry into a property patch edit. */
+static tl_error_code decode_property_entry(
+    mpack_reader_t& reader, std::vector<taglib_wasm::PropertyEdit>& edits) {
     const uint32_t klen = mpack_expect_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     if (!taglib_wasm::msgpack_has_remaining(&reader, klen)) {
@@ -162,8 +163,7 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
     mpack_done_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
 
-    const TagLib::String keyString(key, TagLib::String::UTF8);
-    if (key.empty() || should_skip(key.c_str())) {
+    if (key.empty() || should_skip(key)) {
         taglib_wasm::discard_value(&reader);
         return TL_SUCCESS;
     }
@@ -171,21 +171,23 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
     const mpack_tag_t tag = mpack_peek_tag(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
 
+    auto add_edit = [&](TagLib::StringList values) {
+        taglib_wasm::PropertyEdit edit;
+        const char* mapped = map_camel_to_prop(key);
+        edit.key = mapped != nullptr ? std::string(mapped) : key;
+        edit.values = std::move(values);
+        edits.push_back(std::move(edit));
+    };
+
     if (tag.type == mpack_type_array) {
         TagLib::StringList list;
         if (const tl_error_code rc = read_string_list(reader, list);
             rc != TL_SUCCESS) {
             return rc;
         }
-        // An empty list is the removal signal: omit the key so TagLib's
-        // replace-style setProperties() clears it.
-        if (list.isEmpty()) return TL_SUCCESS;
-        const char* mapped = map_camel_to_prop(key.c_str());
-        if (mapped) {
-            propMap[TagLib::String(mapped, TagLib::String::UTF8)] = list;
-        } else {
-            propMap[keyString] = list;
-        }
+        // An empty list removes the key(s); it is a real patch operation, not
+        // an omitted key.
+        add_edit(std::move(list));
         return TL_SUCCESS;
     }
 
@@ -203,19 +205,13 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
         return rc;
     }
     if (!has_value) return TL_SUCCESS;
-
-    if (const char* mapped = map_camel_to_prop(key.c_str()); mapped) {
-        propMap[TagLib::String(mapped, TagLib::String::UTF8)] =
-            TagLib::StringList(value);
-    } else {
-        propMap[keyString] = TagLib::StringList(value);
-    }
+    add_edit(TagLib::StringList(value));
     return TL_SUCCESS;
 }
 
-static tl_error_code decode_msgpack_to_propmap(
-    const uint8_t* data, size_t len, TagLib::PropertyMap& propMap)
-{
+static tl_error_code decode_msgpack_to_edits(
+    const uint8_t* data, size_t len,
+    std::vector<taglib_wasm::PropertyEdit>& edits) {
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
 
@@ -226,7 +222,7 @@ static tl_error_code decode_msgpack_to_propmap(
     }
 
     for (uint32_t i = 0; i < count; i++) {
-        if (const tl_error_code rc = decode_property_entry(reader, propMap);
+        if (const tl_error_code rc = decode_property_entry(reader, edits);
             rc != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return rc;
@@ -420,13 +416,13 @@ namespace taglib_wasm {
 tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
-    TagLib::PropertyMap propMap;
+    std::vector<taglib_wasm::PropertyEdit> edits;
     if (const tl_error_code rc =
-            decode_msgpack_to_propmap(data.data(), data.size(), propMap);
+            decode_msgpack_to_edits(data.data(), data.size(), edits);
         rc != TL_SUCCESS) {
         return rc;
     }
-    file->setProperties(propMap);
+    taglib_wasm::apply_property_patch(file, edits);
     return TL_SUCCESS;
 }
 
@@ -435,9 +431,9 @@ tl_error_code apply_live_write_map(
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     if (data.empty()) return TL_SUCCESS;
 
-    TagLib::PropertyMap propMap;
+    std::vector<taglib_wasm::PropertyEdit> propertyEdits;
     if (const tl_error_code rc =
-            decode_msgpack_to_propmap(data.data(), data.size(), propMap);
+            decode_msgpack_to_edits(data.data(), data.size(), propertyEdits);
         rc != TL_SUCCESS) {
         return rc;
     }
@@ -448,7 +444,7 @@ tl_error_code apply_live_write_map(
         return rc;
     }
 
-    if (!propMap.isEmpty()) file->setProperties(propMap);
+    taglib_wasm::apply_property_patch(file, propertyEdits);
 
     tl_error_code rc = apply_pictures_from_msgpack(file, data);
     if (rc == TL_SUCCESS) {

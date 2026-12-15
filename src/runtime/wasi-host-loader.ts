@@ -260,11 +260,16 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_apply_write",
       )(handle, dataPtr, len),
-    tl_live_set_property: (handle, keyPtr, valuePtr, valueLen) =>
-      liveExport<(h: number, k: number, v: number, l: number) => number>(
-        exports,
-        "tl_live_set_property",
-      )(handle, keyPtr, valuePtr, valueLen),
+    tl_live_set_property: (handle, keyPtr, keyLen, valuePtr, valueLen) =>
+      liveExport<
+        (h: number, k: number, kl: number, v: number, l: number) => number
+      >(exports, "tl_live_set_property")(
+        handle,
+        keyPtr,
+        keyLen,
+        valuePtr,
+        valueLen,
+      ),
     tl_live_set_properties: (handle, dataPtr, len) =>
       liveExport<(h: number, d: number, l: number) => number>(
         exports,

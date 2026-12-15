@@ -71,7 +71,6 @@ export function preserveEmptyValues(
   for (const [key, value] of Object.entries(data)) {
     if (value !== "") continue;
     if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;
-    if (key.startsWith("----:")) continue;
     data[key] = [""];
   }
   return data;

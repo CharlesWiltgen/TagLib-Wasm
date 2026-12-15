@@ -70,7 +70,10 @@ tl_error_code read_id3v2_frames_to_msgpack(
     mpack_start_array(&writer, static_cast<uint32_t>(matched.size()));
     for (const auto* frame : matched) {
         TagLib::ByteVector rendered = frame->render();
-        TagLib::ByteVector body = rendered.mid(frame->headerSize());
+        // Frame::render() always emits the 10-byte v2.3/v2.4 header (the
+        // frame's current header version may still be the source tag's 2.2
+        // while headerSize() reports 6). The rendered field data is frame->size().
+        TagLib::ByteVector body = rendered.mid(rendered.size() - frame->size());
         TagLib::ByteVector id = frame->frameID();
 
         mpack_start_map(&writer, 3);
@@ -94,8 +97,9 @@ tl_error_code read_id3v2_frames_to_msgpack(
     return TL_SUCCESS;
 }
 
-static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
-                            const std::vector<TagLib::ByteVector>& bodies)
+static tl_error_code apply_frame_set(
+    TagLib::MPEG::File* mpeg, const char id[4],
+    const std::vector<TagLib::ByteVector>& bodies)
 {
     TagLib::ByteVector idBv(id, 4);
     if (bodies.empty()) {
@@ -104,13 +108,24 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
         if (TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag()) {
             tag->removeFrames(idBv);
         }
-        return;
+        return TL_SUCCESS;
+    }
+    // Construct every frame before replacing anything: a failed construction
+    // must leave the tag untouched (and must not create an empty ID3v2 tag).
+    std::vector<TagLib::ID3v2::Frame*> frames;
+    frames.reserve(bodies.size());
+    for (const auto& body : bodies) {
+        TagLib::ID3v2::Frame* frame = create_id3v2_frame(idBv, body);
+        if (frame == nullptr) {
+            for (TagLib::ID3v2::Frame* built : frames) delete built;
+            return TL_ERROR_INVALID_INPUT;
+        }
+        frames.push_back(frame);
     }
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
     tag->removeFrames(idBv);
-    for (const auto& body : bodies) {
-        tag->addFrame(create_id3v2_frame(idBv, body, tag->header()));
-    }
+    for (TagLib::ID3v2::Frame* frame : frames) tag->addFrame(frame);
+    return TL_SUCCESS;
 }
 
 // Reads one `{frameId: [bin, ...]}` map entry and applies it (MP3 only; for
@@ -151,7 +166,7 @@ static tl_error_code parse_one_frame_entry(
     }
     mpack_done_array(reader);
 
-    if (mpeg) apply_frame_set(mpeg, frame_id.data(), bodies);
+    if (mpeg) return apply_frame_set(mpeg, frame_id.data(), bodies);
     return TL_SUCCESS;
 }
 
@@ -171,8 +186,9 @@ static tl_error_code apply_id3v2_frames_map(
 
     uint32_t id_count = mpack_expect_map(reader);
     for (uint32_t j = 0; j < id_count; j++) {
-        if (parse_one_frame_entry(reader, mpeg) != TL_SUCCESS) {
-            return TL_ERROR_PARSE_FAILED;
+        if (const tl_error_code rc = parse_one_frame_entry(reader, mpeg);
+            rc != TL_SUCCESS) {
+            return rc;
         }
         if (mpack_reader_error(reader) != mpack_ok) break;
     }
@@ -210,9 +226,10 @@ tl_error_code apply_id3v2_frames_from_msgpack(
             continue;
         }
         found = true;
-        if (apply_id3v2_frames_map(&reader, file) != TL_SUCCESS) {
+        if (const tl_error_code rc = apply_id3v2_frames_map(&reader, file);
+            rc != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return rc;
         }
     }
 

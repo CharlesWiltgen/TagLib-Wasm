@@ -223,16 +223,17 @@ int tl_live_apply_write(int handle, const uint8_t* data, size_t len) {
     }
 }
 
-int tl_live_set_property(int handle, const char* key, const char* value,
-                         size_t valueLen) {
+int tl_live_set_property(int handle, const char* key, size_t keyLen,
+                         const char* value, size_t valueLen) {
     auto* file = liveHandle(handle);
     if (file == nullptr)
         return fail(TL_ERROR_INVALID_INPUT, "live property: bad handle");
-    if (key == nullptr || key[0] == '\0')
+    if (key == nullptr || keyLen == 0)
         return fail(TL_ERROR_INVALID_INPUT, "live property: empty key");
     return file->setProperty(
-               key, std::string_view(value == nullptr ? "" : value,
-                                     value == nullptr ? 0 : valueLen))
+               std::string_view(key, keyLen),
+               std::string_view(value == nullptr ? "" : value,
+                                value == nullptr ? 0 : valueLen))
                ? 0
                : fail(TL_ERROR_INVALID_INPUT, "live property: set failed");
 }

@@ -25,8 +25,9 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
                               size_t* outSize);
 
 /**
- * Replace the file's properties from a MessagePack map through
- * TagLib::File::setProperties(). Empty lists remove their keys.
+ * Apply a MessagePack property patch to the file's live properties map, then
+ * write the full map through TagLib::File::setProperties(). Empty lists remove
+ * their keys.
  */
 tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data);

@@ -14,6 +14,7 @@ import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
+import { InvalidFormatError, MetadataError } from "../../errors.ts";
 import {
   adoptDetached,
   destroy,
@@ -40,16 +41,11 @@ import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
 import {
   applyLiveWrite,
   readLiveId3v2Frames,
-  setLiveProperty,
   setLiveProperties,
   stripLiveId3Tags,
   writeLiveScalar,
 } from "./live-io.ts";
-import {
-  canUseNativeSinglePropertyWrite,
-  canonicalPropertyKey,
-  mergePropertyUpdate,
-} from "../../taglib/property-merge.ts";
+import { toNativePropertyPatch } from "../../taglib/property-merge.ts";
 
 const encoder = new TextEncoder();
 
@@ -192,8 +188,8 @@ export class WasiFileHandle implements FileHandle {
 
   setProperties(properties: Record<string, string[]>): boolean {
     this.checkNotDestroyed();
-    const merged = mergePropertyUpdate(this.nativeProperties(), properties);
-    const accepted = setLiveProperties(this.state.wasi, this.live, merged);
+    const patch = toNativePropertyPatch(properties);
+    const accepted = setLiveProperties(this.state.wasi, this.live, patch);
     invalidate(this.state);
     return accepted;
   }
@@ -205,18 +201,10 @@ export class WasiFileHandle implements FileHandle {
 
   setProperty(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    const wireKey = canonicalPropertyKey(key);
-    if (canUseNativeSinglePropertyWrite(this.nativeProperties(), wireKey)) {
-      const accepted = setLiveProperty(
-        this.state.wasi,
-        this.live,
-        wireKey,
-        value,
-      );
-      invalidate(this.state);
-      return accepted;
-    }
-    return this.setProperties({ [wireKey]: value === "" ? [] : [value] });
+    // A single-property write goes through the same native patch merge as a
+    // multi-property edit, so alias spellings are replaced/removed against the
+    // live File::properties() map rather than a projected cache.
+    return this.setProperties({ [key]: value === "" ? [] : [value] });
   }
 
   getMP4Item(key: string): string {
@@ -430,11 +418,22 @@ export class WasiFileHandle implements FileHandle {
     type: number,
     values: readonly Uint8Array[],
   ): boolean {
-    const accepted = applyLiveWrite(this.state.wasi, this.live, {
-      _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
-    });
-    invalidate(this.state);
-    return accepted;
+    try {
+      const accepted = applyLiveWrite(this.state.wasi, this.live, {
+        _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
+      });
+      invalidate(this.state);
+      return accepted;
+    } catch (error) {
+      if (error instanceof InvalidFormatError) {
+        throw new MetadataError(
+          "write",
+          `MP4 atom "${key}" cannot be represented as a string item`,
+          key,
+        );
+      }
+      throw error;
+    }
   }
 
   /** Apply a structured channel and invalidate the read cache. */

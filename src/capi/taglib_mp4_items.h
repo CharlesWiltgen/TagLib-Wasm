@@ -18,7 +18,7 @@
 #include <tstringlist.h>
 
 #include <algorithm>
-#include <cstdlib>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,9 +56,13 @@ inline std::string mp4_item_value_string(const TagLib::MP4::Item& item) {
             return item.toBool() ? "true" : "false";
         case Byte:
             return std::to_string(item.toByte());
+        case UInt:
+            return std::to_string(item.toUInt());
+        case LongLong:
+            return std::to_string(item.toLongLong());
         default:
-            // Freeform atoms use the typed channel; pairs, covers and UInt
-            // have no string form (the Embind getter returns "" for them).
+            // Freeform atoms use the typed channel; pairs and covers have no
+            // string form (the Embind getter returns "" for them).
             return std::string();
     }
 }
@@ -89,33 +93,48 @@ inline std::vector<MP4ItemValue> collect_mp4_item_values(TagLib::File* file) {
             }
         }
         // Every non-freeform item is listed, even one with no string form and
-        // no property key (UInt/LongLong `sfID`/`plID`/`cnID`, covers): the
-        // map's EXISTENCE is what the read-side exact-atom checks need, and
-        // dropping those entries made a present atom read as absent.
+        // no property key (covers, pairs): the map's EXISTENCE is what the
+        // read-side exact-atom checks need, and dropping those entries made a
+        // present atom read as absent.
         items.emplace_back(name, std::move(value), propertyKey);
     }
     return items;
 }
 
 /**
- * TagLib's item factory keys a handler by the atom's RAW bytes; the Embind
- * setter uses the same probe to decide Int vs text. A raw item write must
- * choose the representation the atom actually takes, not guess from the value.
+ * TagLib's item factory keys a handler by the atom's RAW bytes; the exact-atom
+ * setter uses the same probe to build the item representation the atom
+ * actually takes instead of guessing from the value's spelling.
  */
+enum class MP4NumericKind {
+    None,
+    Bool,
+    Int,
+    UInt,
+    LongLong,
+    Byte,
+    Gnre,
+};
+
 class MP4ItemTypeProbe : public TagLib::MP4::ItemFactory {
 public:
-    bool storedAsInt(const TagLib::String& name) const {
+    MP4NumericKind numericKind(const TagLib::String& name) const {
         using enum TagLib::MP4::ItemFactory::ItemHandlerType;
         switch (handlerTypeForName(name.data(TagLib::String::Latin1))) {
             case Bool:
+                return MP4NumericKind::Bool;
             case Int:
+                return MP4NumericKind::Int;
             case UInt:
+                return MP4NumericKind::UInt;
             case LongLong:
+                return MP4NumericKind::LongLong;
             case Byte:
+                return MP4NumericKind::Byte;
             case Gnre:
-                return true;
+                return MP4NumericKind::Gnre;
             default:
-                return false;
+                return MP4NumericKind::None;
         }
     }
 
@@ -130,12 +149,120 @@ public:
                 return false;
         }
     }
-
-    bool storedAsByte(const TagLib::String& name) const {
-        using enum TagLib::MP4::ItemFactory::ItemHandlerType;
-        return handlerTypeForName(name.data(TagLib::String::Latin1)) == Byte;
-    }
 };
+
+/** Strict unsigned decimal parse, bounded by \a max. */
+inline bool parse_mp4_unsigned_decimal(const std::string& text,
+                                       unsigned long long max,
+                                       unsigned long long& out) {
+    if (text.empty()) return false;
+    unsigned long long value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        const unsigned digit = static_cast<unsigned>(c - '0');
+        if (digit > max || value > (max - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    out = value;
+    return true;
+}
+
+/** Strict signed decimal parse, bounded by [min, max]. */
+inline bool parse_mp4_signed_decimal(const std::string& text, long long min,
+                                     long long max, long long& out) {
+    if (text.empty()) return false;
+    const bool negative = text[0] == '-';
+    size_t index = (negative || text[0] == '+') ? 1 : 0;
+    if (index == text.size()) return false;
+    const unsigned long long limit =
+        negative
+            ? static_cast<unsigned long long>(-(min + 1)) + 1ULL
+            : static_cast<unsigned long long>(max);
+    unsigned long long magnitude = 0;
+    for (; index < text.size(); index++) {
+        const char c = text[index];
+        if (c < '0' || c > '9') return false;
+        const unsigned digit = static_cast<unsigned>(c - '0');
+        if (digit > limit || magnitude > (limit - digit) / 10) return false;
+        magnitude = magnitude * 10 + digit;
+    }
+    if (negative) {
+        out = magnitude == 0
+                  ? 0
+                  : -static_cast<long long>(magnitude - 1) - 1;
+    } else {
+        out = static_cast<long long>(magnitude);
+    }
+    return true;
+}
+
+/**
+ * Construct the native item TagLib's handler expects for an unmapped 4CC,
+ * rejecting non-integer or out-of-range input for numeric handlers instead of
+ * casting through int (the old path broke UInt sfID and LongLong plID/cnID).
+ */
+inline bool make_unmapped_mp4_item(const TagLib::String& atom,
+                                   const TagLib::ByteVector& raw,
+                                   TagLib::MP4::Item& out) {
+    if (raw.isEmpty()) return false;
+    const std::string text(raw.data(), static_cast<size_t>(raw.size()));
+    static const MP4ItemTypeProbe probe;
+    constexpr auto intMin = std::numeric_limits<int>::min();
+    constexpr auto intMax = std::numeric_limits<int>::max();
+    constexpr auto uintMax = std::numeric_limits<unsigned int>::max();
+    constexpr auto longLongMin = std::numeric_limits<long long>::min();
+    constexpr auto longLongMax = std::numeric_limits<long long>::max();
+    switch (probe.numericKind(atom)) {
+        case MP4NumericKind::Byte: {
+            unsigned long long value = 0;
+            if (!parse_mp4_unsigned_decimal(text, 255, value)) return false;
+            out = TagLib::MP4::Item(static_cast<unsigned char>(value));
+            return true;
+        }
+        case MP4NumericKind::Int: {
+            long long value = 0;
+            if (!parse_mp4_signed_decimal(text, intMin, intMax, value))
+                return false;
+            out = TagLib::MP4::Item(static_cast<int>(value));
+            return true;
+        }
+        case MP4NumericKind::UInt: {
+            unsigned long long value = 0;
+            if (!parse_mp4_unsigned_decimal(
+                    text, static_cast<unsigned long long>(uintMax), value))
+                return false;
+            out = TagLib::MP4::Item(static_cast<unsigned int>(value));
+            return true;
+        }
+        case MP4NumericKind::LongLong: {
+            long long value = 0;
+            if (!parse_mp4_signed_decimal(text, longLongMin, longLongMax,
+                                          value))
+                return false;
+            out = TagLib::MP4::Item(static_cast<long long>(value));
+            return true;
+        }
+        case MP4NumericKind::Bool: {
+            long long value = 0;
+            if (!parse_mp4_signed_decimal(text, intMin, intMax, value))
+                return false;
+            out = TagLib::MP4::Item(value != 0);
+            return true;
+        }
+        case MP4NumericKind::Gnre: {
+            long long value = 0;
+            if (!parse_mp4_signed_decimal(text, intMin, intMax, value))
+                return false;
+            out = TagLib::MP4::Item(static_cast<int>(value));
+            return true;
+        }
+        case MP4NumericKind::None:
+            out = TagLib::MP4::Item(
+                TagLib::String(text, TagLib::String::UTF8));
+            return true;
+    }
+    return false;
+}
 
 /** One exact-name atom edit: the key, its AtomDataType, and its data values. */
 struct MP4AtomEdit {
@@ -152,7 +279,7 @@ struct MP4AtomEdit {
  * representable as a string item — not even its removal, which would destroy
  * the atom's structured payload — so it is rejected before the empty-values
  * branch. A mapped 4CC needs exactly one value its factory can turn into a
- * valid item; an unmapped 4CC needs a non-empty value.
+ * valid item; an unmapped 4CC needs a value its handler can construct.
  */
 inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
     if (edit.key.empty()) return false;
@@ -188,7 +315,8 @@ inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
             std::string(value.data(), value.size()), TagLib::String::UTF8));
         return factory->itemFromProperty(property, values).second.isValid();
     }
-    return !edit.values.front().isEmpty();
+    TagLib::MP4::Item item;
+    return make_unmapped_mp4_item(atom, edit.values.front(), item);
 }
 
 /**
@@ -200,10 +328,11 @@ inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
  * - a 4CC TagLib maps to a property builds the item TagLib's own factory
  *   produces for that property and stores it under the caller's exact key, so
  *   a standard atom never edits its whole field;
- * - an unmapped 4CC keeps the int-probe rule the item API has always used.
+ * - an unmapped 4CC builds the native item TagLib's handler names (UInt,
+ *   LongLong, Byte, Bool, Int, or text) with range validation.
  *
- * Returns false, leaving the tag untouched, for a Covr/Stem atom or a mapped
- * 4CC whose edit carries more than one value: a string API cannot represent
+ * Returns false, leaving the tag untouched, for a Covr/Stem atom or an edit
+ * whose values its handler cannot represent: a string API cannot express
  * those, and silently storing something else is the defect this primitive
  * prevents. No C++ throw crosses the boundary.
  */
@@ -233,22 +362,11 @@ inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
         return true;
     }
 
-    // An unmapped 4CC: the atom name decides Int vs text, never the value's
-    // spelling (taglib-uj2b). Complex atoms and empty values were rejected by
-    // the validation pass.
-    static const MP4ItemTypeProbe probe;
-    const std::string text(edit.values.front().data(),
-                           static_cast<size_t>(edit.values.front().size()));
-    char* end = nullptr;
-    const long number = std::strtol(text.c_str(), &end, 10);
-    if (end != nullptr && *end == '\0' && probe.storedAsByte(atom)) {
-        tag->setItem(atom, TagLib::MP4::Item(static_cast<unsigned char>(number)));
-    } else if (end != nullptr && *end == '\0' && probe.storedAsInt(atom)) {
-        tag->setItem(atom, TagLib::MP4::Item(static_cast<int>(number)));
-    } else {
-        tag->setItem(
-            atom, TagLib::MP4::Item(TagLib::String(text, TagLib::String::UTF8)));
-    }
+    // An unmapped 4CC: the handler decides the native item type with strict
+    // range validation; others are text items.
+    TagLib::MP4::Item item;
+    if (!make_unmapped_mp4_item(atom, edit.values.front(), item)) return false;
+    tag->setItem(atom, item);
     return true;
 }
 

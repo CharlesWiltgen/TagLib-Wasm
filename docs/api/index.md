@@ -259,8 +259,15 @@ console.log(`Lossless: ${props.isLossless}`);
 
 ### clearTags()
 
-Remove all metadata tags and embedded pictures from an audio file and return the
-stripped content. The input file is not modified — a path is read, not written.
+Remove the metadata modeled by the library from an audio file and return the
+stripped content: the text properties exposed by `properties()`, plus the
+dedicated structured fields (pictures, lyrics, ratings, chapters, synchronized
+ID3v2 frames, and BWF bext/iXML when present). Tag constructs outside those
+surfaces — for example raw/unmodeled ID3v2 frames, unmapped MP4 atoms, or MP4
+freeform items the `PropertyMap` does not represent — are not named by this
+sweep and may remain; clear those through their exact accessors
+(`setMP4FreeformItems([])`, `removeMP4Item()`, `removeId3v2Frames()`, ...). The
+input file is not modified — a path is read, not written.
 
 ```typescript
 function clearTags(file: AudioFileInput): Promise<Uint8Array>;
@@ -273,8 +280,8 @@ function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 
 #### Returns
 
-Promise resolving to the modified audio file as `Uint8Array`, with all tags and
-pictures removed.
+Promise resolving to the modified audio file as `Uint8Array`, with the modeled
+text properties and structured metadata cleared.
 
 #### Example
 
@@ -1358,7 +1365,7 @@ interface MutableTag {
   setGenre(value: string): MutableTag;
   setYear(value: number): MutableTag;
   setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears both date and year.
-  setTrack(value: number, total?: number): MutableTag; // Explicit total writes "n/total"; omitted keeps a stated pair; non-positive total clears the denominator.
+  setTrack(value: number, total?: number): MutableTag; // Explicit total writes "n/total"; omitted or non-positive total calls Tag::setTrack (bare number, clearing any stated total); non-positive value clears the field.
 }
 ```
 
@@ -1428,7 +1435,9 @@ getProperty(key: string): string[] | undefined
 ##### setProperty()
 
 Set a single property value; an empty value removes the field. Uses the same
-alias-aware field identity as `setProperties()`.
+alias-aware field identity as `setProperties()`. A typed boolean value (for
+example `compilation`) is converted to the canonical `"1"`/`"0"` wire string
+before dispatch on both backends.
 
 ```typescript
 setProperty(key: string, value: string): void
@@ -2001,14 +2010,19 @@ MP4 atoms are unaffected. A single atom cannot mix types; a mixed list throws
 the whole list before any atom changes.
 
 The write is an ordered diff: only atoms whose values changed are written, and
-each write names its exact `mean`/`name` atom. Typed atoms take part in the
-list; a property clear never removes one, and a non-empty item/list write under
-its own key (or a property write TagLib stores on that exact atom) replaces it.
+each write names its exact `mean`/`name` atom; other atoms (including foreign
+means and typed atoms) are left alone. Typed atoms take part in the list, and a
+non-empty item/list write under its own key replaces it.
 
-Because the PropertyMap cannot represent binary or typed values, a text-only
-clear such as `clearTags()` removes the UTF-8 freeform items but leaves
-binary/typed atoms in place. Use `setMP4FreeformItems([])` to clear every
-freeform item.
+Property writes and clears use TagLib's `File::setProperties()` with the live
+property map. TagLib's MP4 tag erases or replaces the atom mapped from a
+property key without distinguishing its item type, so a property clear or
+property write can remove or overwrite a binary/typed freeform atom whose atom
+name maps to that property key (for example `----:com.apple.iTunes:MOOD` for
+`MOOD`). Freeform atoms the PropertyMap does not name (such as foreign means)
+are left alone. Because a text-level sweep does not enumerate every binary or
+unmapped atom, use `setMP4FreeformItems([])` to clear every freeform item and
+`removeMP4Item()` for exact atoms.
 
 ```typescript
 setMP4FreeformItems(items: readonly MP4FreeformItem[]): void

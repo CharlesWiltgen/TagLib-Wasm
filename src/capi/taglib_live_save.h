@@ -13,7 +13,6 @@
 #include <tfile.h>
 
 #include <memory>
-#include <string>
 
 namespace taglib_live {
 
@@ -34,7 +33,6 @@ enum class LiveSaveStatus {
 
 struct LiveSaveOutcome {
     LiveSaveStatus status = LiveSaveStatus::Failed;
-    std::string message;
 };
 
 /** Save through TagLib, mapping SaveOptions onto MPEG::File::save(). */

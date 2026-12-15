@@ -68,6 +68,7 @@ export interface WasiModule {
   tl_live_set_property(
     handle: number,
     keyPtr: number,
+    keyLen: number,
     valuePtr: number,
     valueLen: number,
   ): number;

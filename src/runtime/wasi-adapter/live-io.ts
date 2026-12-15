@@ -167,36 +167,10 @@ export function applyLiveWrite(
   return true;
 }
 
-/** Set or clear one property natively through file->properties(). */
-export function setLiveProperty(
-  wasi: WasiModule,
-  handle: number,
-  key: string,
-  value: string,
-): boolean {
-  using arena = new WasmArena(wasi);
-  const keyAlloc = arena.allocString(key);
-  const valueAlloc = arena.allocString(value);
-  if (
-    wasi.tl_live_set_property(
-      handle,
-      keyAlloc.ptr,
-      valueAlloc.ptr,
-      valueAlloc.size - 1,
-    ) !== 0
-  ) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "write tags",
-      " (live handle)",
-    );
-  }
-  return true;
-}
-
 /**
- * Replace the file's properties through TagLib::File::setProperties(): an
- * empty list removes a key, and keys absent from the map are cleared.
+ * Apply a property patch to the live file: canonical keys with values replace
+ * the field, empty lists remove it, and the native side merges the patch into
+ * the actual File::properties() map before calling TagLib::File::setProperties().
  */
 export function setLiveProperties(
   wasi: WasiModule,

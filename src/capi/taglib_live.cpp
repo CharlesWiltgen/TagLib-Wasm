@@ -280,11 +280,12 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
     return false;
 }
 
-bool LiveFile::setProperty(const char* key, std::string_view value) {
-    if (key == nullptr || !isValid()) return false;
+bool LiveFile::setProperty(std::string_view key, std::string_view value) {
+    if (key.empty() || !isValid()) return false;
     TagLib::File* file = ref_->file();
     TagLib::PropertyMap map = file->properties();
-    const TagLib::String name(key, TagLib::String::UTF8);
+    const std::string keyText(key);
+    const TagLib::String name(keyText, TagLib::String::UTF8);
     const std::string text(value);
     if (text.empty()) {
         map.erase(name);

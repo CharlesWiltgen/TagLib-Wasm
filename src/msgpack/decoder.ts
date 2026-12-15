@@ -11,14 +11,21 @@ import type {
 import type { MessagePackDataType, RawTagData } from "./types.ts";
 import { remapKeysFromTagLib } from "../constants/properties.ts";
 
+// Native writes are unbounded, and TagLib's own parse caps are 50,000 ID3v2
+// frames / Xiph fields; a WASI projection snapshot carries those properties
+// plus fixed channels, so its container limits must cover both the map and a
+// property's value array. Explicit and bounded rather than the library's
+// UINT32_MAX default so a malformed buffer cannot demand unlimited entries.
+const MAX_CONTAINER_LENGTH = 100_000;
+
 const MSGPACK_DECODE_OPTIONS: DecoderOptions = {
   useBigInt64: false,
   // Match the transport's binary bound: accepted public values include 1 MiB
   // MP4 item strings, and the WASI read projection decodes them on refresh.
   maxStrLength: 50_000_000,
   maxBinLength: 50_000_000,
-  maxArrayLength: 10_000,
-  maxMapLength: 1_000,
+  maxArrayLength: MAX_CONTAINER_LENGTH,
+  maxMapLength: MAX_CONTAINER_LENGTH,
   maxExtLength: 50_000_000,
 };
 

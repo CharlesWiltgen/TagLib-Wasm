@@ -21,26 +21,26 @@ namespace TagLib { class File; }
  * Build a frame from a raw body for \a id using TagLib's frame factory, so a
  * modeled ID becomes a real typed frame (typed getters and TagLib's ID3v1
  * duplicate pass see it) while an unmodeled ID stays an UnknownFrame.
+ *
+ * The incoming body is synthesized as the v2.4 10-byte frame representation
+ * (4-char ID, sync-safe size, zero flags) and parsed against a clean flag-free
+ * v2.4 header. Passing the source tag's header instead made a v2.2 source
+ * parse fail (3-char/6-byte layout) and a v2.4 tag-level unsynchronisation
+ * flag decode an already-decoded body; TagLib's render() converts the frame to
+ * the output save version on its own. Returns nullptr when the synthesized
+ * frame cannot be parsed; callers reject the write before mutating the tag.
  */
 inline TagLib::ID3v2::Frame* create_id3v2_frame(
-    const TagLib::ByteVector& id, const TagLib::ByteVector& body,
-    const TagLib::ID3v2::Header* tag_header) {
+    const TagLib::ByteVector& id, const TagLib::ByteVector& body) {
     using namespace TagLib;
-    const unsigned int version =
-        tag_header != nullptr ? tag_header->majorVersion() : 4;
-    const ByteVector size =
-        version == 3 ? ByteVector::fromUInt(static_cast<unsigned int>(body.size()))
-                     : ID3v2::SynchData::fromUInt(body.size());
+    ID3v2::Header clean;
+    clean.setMajorVersion(4);
     ByteVector full;
     full.append(id);
-    full.append(size);
+    full.append(ID3v2::SynchData::fromUInt(body.size()));
     full.append(ByteVector("\0\0", 2));
     full.append(body);
-    ID3v2::Header fallback;
-    ID3v2::Frame* frame = ID3v2::FrameFactory::instance()->createFrame(
-        full, tag_header != nullptr ? tag_header : &fallback);
-    if (frame != nullptr) return frame;
-    return new ID3v2::UnknownFrame(full);
+    return ID3v2::FrameFactory::instance()->createFrame(full, &clean);
 }
 
 // Serialize raw ID3v2 frames to msgpack array [{id, data, flags}].

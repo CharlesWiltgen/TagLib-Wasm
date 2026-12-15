@@ -88,7 +88,6 @@ function refresh(state: HandleState): void {
   const properties: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(raw)) {
     if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;
-    if (key.startsWith("----:")) continue;
     if (key === "year" || key === "track") continue;
     if (value === undefined || value === null) continue;
     const texts = Array.isArray(value) ? value : [value];

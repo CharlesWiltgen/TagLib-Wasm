@@ -67,9 +67,10 @@ public:
 
     /**
      * Write one property: read file->properties(), modify the key (an empty
-     * value removes it), then file->setProperties(map).
+     * value removes it), then file->setProperties(map). \a key is length-
+     * delimited so an embedded NUL cannot truncate to another field.
      */
-    bool setProperty(const char* key, std::string_view value);
+    bool setProperty(std::string_view key, std::string_view value);
 
     /**
      * Apply one live write map to the open file: property fields, structured
@@ -77,7 +78,7 @@ public:
      */
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 
-    /** Replace the file's properties through file->setProperties(map). */
+    /** Apply a property patch to the live map through file->setProperties(). */
     tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack);
 
     /** FLAC ID3v1/v2 strip; inert on every other format. */

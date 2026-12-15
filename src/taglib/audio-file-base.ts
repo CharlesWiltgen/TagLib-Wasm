@@ -107,8 +107,14 @@ export abstract class BaseAudioFileImpl {
     return values !== undefined && values.length > 0 ? values : undefined;
   }
 
-  setProperty(key: string, value: string): void {
-    this.handle.setProperty(canonicalPropertyKey(key), value);
+  setProperty(key: string, value: string | boolean | number): void {
+    // One value contract before dispatch: the raw PropertyMap stores strings,
+    // so a typed write converts booleans to TagLib's canonical "1"/"0" wire
+    // spelling (which MP4's Bool cpil handler also reads as truthy) instead of
+    // letting each backend stringify the JS value differently.
+    const wire =
+      typeof value === "boolean" ? (value ? "1" : "0") : String(value);
+    this.handle.setProperty(canonicalPropertyKey(key), wire);
   }
 
   /**

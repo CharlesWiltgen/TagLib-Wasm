@@ -6,7 +6,11 @@ import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
 import { readTagsFromWasm } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
-import { fromTagLibKey } from "../src/constants/properties.ts";
+import {
+  asciiUpper,
+  fromTagLibKey,
+  toTagLibKey,
+} from "../src/constants/properties.ts";
 import { TagLib } from "../src/taglib.ts";
 import { TEST_PICTURES } from "./test-utils.ts";
 
@@ -1006,12 +1010,15 @@ function createMockWasiModule(): WasiModule {
     tl_live_set_property: (
       handle: number,
       keyPtr: number,
+      keyLen: number,
       valuePtr: number,
       valueLen: number,
     ) => {
       const entry = handles.get(handle);
       if (entry === undefined) return -1;
-      const key = readCString(memory, keyPtr);
+      const key = new TextDecoder().decode(
+        new Uint8Array(memory.buffer).slice(keyPtr, keyPtr + keyLen),
+      );
       const value = new TextDecoder().decode(
         new Uint8Array(memory.buffer).slice(valuePtr, valuePtr + valueLen),
       );
@@ -1026,10 +1033,21 @@ function createMockWasiModule(): WasiModule {
       const data = decode(
         new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
       ) as Record<string, string[]>;
-      if (Object.keys(data).length === 0) {
-        entry.snapshot = {};
-      } else {
-        entry.snapshot = stageSnapshotProperties(entry.snapshot, data);
+      for (const [key, values] of Object.entries(data)) {
+        if (values.length === 0) {
+          // Emulate the native patch's ASCII-folded native-key match: the
+          // snapshot stores known fields camel-cased, so map them back to
+          // their wire spelling before comparing, and only remove on a match.
+          const identity = asciiUpper(key);
+          const matched = Object.keys(entry.snapshot).some(
+            (stored) =>
+              asciiUpper(toTagLibKey(fromTagLibKey(stored))) === identity,
+          );
+          if (!matched) continue;
+        }
+        entry.snapshot = stageSnapshotProperties(entry.snapshot, {
+          [key]: values,
+        });
       }
       return 0;
     },

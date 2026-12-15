@@ -8,61 +8,45 @@
  * all agree on which native keys one field owns.
  */
 
-import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
+import {
+  asciiUpper,
+  fromTagLibKey,
+  propertyKeyAliases,
+  toTagLibKey,
+} from "../constants/properties.ts";
 
 /** Canonical wire spelling for a public, alias, or wire property key. */
 export function canonicalPropertyKey(key: string): string {
   return toTagLibKey(fromTagLibKey(key));
 }
 
-/** Case-folded identity shared by every spelling of a property field. */
+/** ASCII case-folded identity shared by every spelling of a property field. */
 function fieldIdentity(key: string): string {
-  return canonicalPropertyKey(key).toUpperCase();
+  return asciiUpper(canonicalPropertyKey(key));
 }
 
 /**
- * Merge a caller's partial update into the live native property map.
- *
- * Untouched native keys keep their own wire spelling. Editing a field
- * removes every native spelling of that field (including read aliases such
- * as "ALBUM ARTIST" for albumArtist) before writing the canonical spelling;
- * an empty array removes the field without adding a key.
+ * Convert a caller's partial property update into the native patch payload:
+ * canonical wire keys (an empty list removes) plus empty-list removals for
+ * every other safe alias spelling of an edited field. Native C++ applies this
+ * against the live File::properties() map, so untouched native fields (even
+ * valid `----:` keys) survive the format's replace-style setProperties().
  */
-export function mergePropertyUpdate(
-  native: Readonly<Record<string, readonly string[]>>,
-  update: Readonly<Record<string, readonly string[]>>,
+export function toNativePropertyPatch(
+  update: Readonly<Record<string, readonly string[] | undefined>>,
 ): Record<string, string[]> {
-  const merged: Record<string, string[]> = {};
-  for (const [key, values] of Object.entries(native)) {
-    merged[key] = [...values];
-  }
+  const patch: Record<string, string[]> = {};
   for (const [key, values] of Object.entries(update)) {
     if (values === undefined) continue;
     const target = canonicalPropertyKey(key);
-    const identity = target.toUpperCase();
-    for (const existing of Object.keys(merged)) {
-      if (fieldIdentity(existing) === identity) delete merged[existing];
+    const identity = asciiUpper(target);
+    patch[target] = [...values];
+    for (const alias of propertyKeyAliases(target)) {
+      if (asciiUpper(alias) === identity) continue;
+      patch[alias] = [];
     }
-    if (values.length > 0) merged[target] = [...values];
   }
-  return merged;
-}
-
-/**
- * True when a single-property write can go through the backend's native
- * one-key path without leaving another spelling of the same field beside it.
- */
-export function canUseNativeSinglePropertyWrite(
-  native: Readonly<Record<string, readonly string[]>>,
-  key: string,
-): boolean {
-  const target = canonicalPropertyKey(key);
-  const identity = target.toUpperCase();
-  for (const existing of Object.keys(native)) {
-    if (existing !== target && fieldIdentity(existing) === identity)
-      return false;
-  }
-  return true;
+  return patch;
 }
 
 /**
@@ -73,11 +57,11 @@ export function propertyValuesFor(
   native: Readonly<Record<string, readonly string[]>>,
   key: string,
 ): string[] | undefined {
-  const canonical = canonicalPropertyKey(key).toUpperCase();
+  const canonical = asciiUpper(canonicalPropertyKey(key));
   let alias: string[] | undefined;
   for (const [existing, values] of Object.entries(native)) {
     if (fieldIdentity(existing) !== canonical) continue;
-    if (existing.toUpperCase() === canonical) return [...values];
+    if (asciiUpper(existing) === canonical) return [...values];
     alias ??= [...values];
   }
   return alias;

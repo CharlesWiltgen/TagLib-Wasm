@@ -104,6 +104,17 @@ export function toTagLibKey(key: string): string {
   return _toTagLib[key] ?? key;
 }
 
+/** ASCII-only uppercase, matching TagLib::String::upper(). */
+export function asciiUpper(value: string): string {
+  let result = "";
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    result +=
+      code >= 97 && code <= 122 ? String.fromCharCode(code - 32) : value[i];
+  }
+  return result;
+}
+
 // Read-side aliases for mixed-case MP4 freeform atom names. TagLib's
 // PropertyMap uppercases the key it reports ("Acoustid Fingerprint" reads as
 // "ACOUSTID FINGERPRINT" / "ACOUSTID ID"), so without this alias the typed
@@ -127,6 +138,29 @@ for (const meta of Object.values(PROPERTIES)) {
 /** Translate a TagLib ALL_CAPS wire key to a camelCase property key. Unknown keys pass through. */
 export function fromTagLibKey(key: string): string {
   return _fromTagLib[key] ?? key;
+}
+
+const _spellingsByIdentity: Record<string, string[]> = {};
+function registerSpelling(spelling: string): void {
+  const identity = asciiUpper(toTagLibKey(fromTagLibKey(spelling)));
+  // Native PropertyMap keys are ASCII-uppercased. Keep only a spelling whose
+  // own uppercased form resolves to the same identity, so a removal entry can
+  // never hit an unrelated native field (for example YEAR when editing DATE).
+  const wire = asciiUpper(spelling);
+  if (asciiUpper(toTagLibKey(fromTagLibKey(wire))) !== identity) return;
+  const list = (_spellingsByIdentity[identity] ??= []);
+  if (!list.includes(wire)) list.push(wire);
+}
+for (const spelling of Object.keys(_fromTagLib)) registerSpelling(spelling);
+for (const [camel, wire] of Object.entries(_toTagLib)) {
+  registerSpelling(camel);
+  registerSpelling(wire);
+}
+
+/** Safe ASCII-uppercased native spellings that resolve to the same field as key. */
+export function propertyKeyAliases(key: string): string[] {
+  const identity = asciiUpper(toTagLibKey(fromTagLibKey(key)));
+  return [...(_spellingsByIdentity[identity] ?? [])];
 }
 
 /** Remap all keys of an object from TagLib ALL_CAPS to camelCase. */

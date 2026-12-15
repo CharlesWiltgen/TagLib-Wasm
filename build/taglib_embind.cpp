@@ -70,6 +70,7 @@
 #include "../src/capi/taglib_rating_core.h"
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_id3v2_frames.h"
+#include "../src/capi/taglib_property_patch.h"
 #include "../src/capi/taglib_tag_scalar.h"
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
@@ -940,25 +941,23 @@ public:
     
     bool setProperties(const val& properties) {
         requireValid();
-        TagLib::PropertyMap propMap;
+        std::vector<taglib_wasm::PropertyEdit> edits;
         val keys = val::global("Object").call<val>("keys", properties);
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
             std::string key = keys[i].as<std::string>();
             val values = properties[key];
             if (!values.isArray()) continue;
-            TagLib::StringList stringList;
+            taglib_wasm::PropertyEdit edit;
+            edit.key = std::move(key);
             const int valueCount = values["length"].as<int>();
             for (int j = 0; j < valueCount; j++) {
-                stringList.append(TagLib::String(
+                edit.values.append(TagLib::String(
                     values[j].as<std::string>(), TagLib::String::UTF8));
             }
-            // An empty list is the removal signal: omit the key.
-            if (!stringList.isEmpty()) {
-                propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
-            }
+            edits.push_back(std::move(edit));
         }
-        fileRef->file()->setProperties(propMap);
+        taglib_wasm::apply_property_patch(fileRef->file(), edits);
         return true;
     }
 
@@ -984,17 +983,14 @@ public:
 
     bool setProperty(const std::string& key, const std::string& value) {
         requireValid();
-        TagLib::File* file = fileRef->file();
-        TagLib::PropertyMap map = file->properties();
-        const TagLib::String name(key, TagLib::String::UTF8);
-        if (value.empty()) {
-            map.erase(name);
-        } else {
-            TagLib::StringList values;
-            values.append(TagLib::String(value, TagLib::String::UTF8));
-            map[name] = values;
+        std::vector<taglib_wasm::PropertyEdit> edits;
+        taglib_wasm::PropertyEdit edit;
+        edit.key = key;
+        if (!value.empty()) {
+            edit.values.append(TagLib::String(value, TagLib::String::UTF8));
         }
-        file->setProperties(map);
+        edits.push_back(std::move(edit));
+        taglib_wasm::apply_property_patch(fileRef->file(), edits);
         return true;
     }
     
@@ -1038,6 +1034,10 @@ public:
                     return item.toBool() ? "true" : "false";
                 } else if (item.type() == TagLib::MP4::Item::Type::Byte) {
                     return std::to_string(item.toByte());
+                } else if (item.type() == TagLib::MP4::Item::Type::UInt) {
+                    return std::to_string(item.toUInt());
+                } else if (item.type() == TagLib::MP4::Item::Type::LongLong) {
+                    return std::to_string(item.toLongLong());
                 }
             }
         }
@@ -1841,12 +1841,22 @@ public:
             return true;
         }
 
-        TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
-        tag->removeFrames(idBv);
+        // Construct every frame before replacing anything: a failed
+        // construction rejects the write and leaves the tag untouched.
+        std::vector<TagLib::ID3v2::Frame*> frames;
+        frames.reserve(static_cast<size_t>(length));
         for (int i = 0; i < length; i++) {
             TagLib::ByteVector body = uint8ArrayToByteVector(bodies[i]);
-            tag->addFrame(create_id3v2_frame(idBv, body, tag->header()));
+            TagLib::ID3v2::Frame* frame = create_id3v2_frame(idBv, body);
+            if (frame == nullptr) {
+                for (TagLib::ID3v2::Frame* built : frames) delete built;
+                return false;
+            }
+            frames.push_back(frame);
         }
+        TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
+        tag->removeFrames(idBv);
+        for (TagLib::ID3v2::Frame* frame : frames) tag->addFrame(frame);
         return true;
     }
 

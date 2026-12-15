@@ -84,6 +84,8 @@ export interface AudioFile {
   /**
    * Set a single property value (typed version): reads `File::properties()`,
    * replaces the key, and writes the map back through `File::setProperties()`.
+   * Boolean values are converted to the canonical `"1"`/`"0"` wire strings
+   * before dispatch on both backends.
    */
   setProperty<K extends import("../constants.ts").PropertyKey>(
     key: K,

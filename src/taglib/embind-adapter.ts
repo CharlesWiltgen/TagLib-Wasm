@@ -16,11 +16,7 @@ import type {
 } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import {
-  canUseNativeSinglePropertyWrite,
-  canonicalPropertyKey,
-  mergePropertyUpdate,
-} from "./property-merge.ts";
+import { toNativePropertyPatch } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -140,19 +136,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
-  const mergeAndSet = (update: Record<string, string[]>): boolean => {
-    const merged = mergePropertyUpdate(rawProperties.getProperties(), update);
-    return rawProperties.setProperties(merged);
-  };
-  const setSingle = (key: string, value: string): boolean => {
-    const wireKey = canonicalPropertyKey(key);
-    if (
-      canUseNativeSinglePropertyWrite(rawProperties.getProperties(), wireKey)
-    ) {
-      return raw.setProperty(wireKey, value);
-    }
-    return mergeAndSet({ [wireKey]: value === "" ? [] : [value] });
-  };
+  // Raw setProperties applies a native patch merge in C++ against the live
+  // File::properties() map (not a JS reconstruction); the patch payload adds
+  // alias-spelling removals so edits replace every native spelling.
+  const applyPropertyPatch = (
+    update: Record<string, string[]> | Readonly<Record<string, string[]>>,
+  ): boolean => rawProperties.setProperties(toNativePropertyPatch(update));
+  const setSingle = (key: string, value: string): boolean =>
+    applyPropertyPatch({ [key]: value === "" ? [] : [value] });
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array): boolean {
@@ -166,7 +157,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return raw.loadPartial(head, tail, totalSize);
     },
     setProperties(update: Record<string, string[]>): boolean {
-      return mergeAndSet(update);
+      return applyPropertyPatch(update);
     },
     setProperty(key: string, value: string): boolean {
       return setSingle(key, value);
@@ -299,7 +290,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       const texts = lyrics
         .map((lyric) => lyric.text)
         .filter((text) => !mp4 || text !== "");
-      return mergeAndSet({ LYRICS: texts });
+      return applyPropertyPatch({ LYRICS: texts });
     },
     // The ratings channel mirrors the RATING atom natively.
     setRatings(

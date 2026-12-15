@@ -60,7 +60,9 @@ Object.values(PROPERTIES).forEach((prop) => {
 - Property keys use camelCase (e.g., "albumArtist", "replayGainTrackGain");
   `getProperty`/`setProperty`/`setProperties` also accept the ALL_CAPS TagLib
   wire names (e.g., "ALBUMARTIST")
-- Property values in `setProperties()` must be arrays of strings
+- Property values in `setProperties()` must be arrays of strings; a typed
+  boolean passed to `setProperty()` (for example `compilation`) is converted to
+  the canonical `"1"`/`"0"` wire string before dispatch on both backends
 - The `PROPERTIES` constant from `taglib-wasm` provides:
   - Type-safe property keys
   - Rich metadata including descriptions and supported formats
@@ -70,22 +72,27 @@ Object.values(PROPERTIES).forEach((prop) => {
   - `getAllPropertyKeys()` - Get all available property keys
   - `getPropertiesByFormat(format)` - Get properties supported by a format
 - For MP4-specific metadata, use the `setMP4Item()` method
-- **Values are returned verbatim.** `properties()` is the raw text surface, so a
-  `trackNumber` of `"03"` or `"3/12"` comes back exactly as stored rather than
-  normalised to `"3"`. Zero-padding, a `"n/total"` pair and any other formatting
-  the file uses are preserved, which is what lets a read-modify-write leave
-  untouched fields byte-identical.
+- **Text surface, not a byte view.** `properties()` reports TagLib's decoded
+  `PropertyMap` strings: plain text fields such as `trackNumber` `"03"` or
+  `"3/12"` round-trip where the container stores text, while MP4 `trkn` is a
+  binary int pair and normalizes `"03"` to `"3"`. A save re-renders tag
+  containers through TagLib, so untouched fields are not promised byte-identical;
+  `setProperties()` preserves fields it does not name at the property-map level.
 - **A combined pair is not split.** For a `trackNumber` of `"3/12"`,
   `properties()` reports the pair and does **not** synthesise a separate
   `totalTracks`. The typed surfaces do the narrowing instead — `readTags()`
   answers `trackNumber: "3/12"`, `track: 3` and `totalTracks: 12`, and
   `tag().track` answers `3`. Both backends behave identically here.
-- **MP4 freeform atom casing is preserved.** Apple's atoms are written as
-  `iTunNORM` and `iTunSMPB` rather than upper-cased, so other tools recognise
-  them, and a save does not leave a duplicate under a second spelling.
-- **Foreign freeform atoms are preserved.** An atom whose `mean` is not
-  `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) saves and reads back
-  under its own `mean` and exact name on both backends.
+- **MP4 freeform atom casing is exact-atom specific.** PropertyMap writes use
+  TagLib's canonical upper-cased freeform mapping (for example
+  `appleSoundCheck` writes `----:com.apple.iTunes:ITUNNORM`). When a specific
+  atom name or casing must be preserved, use `setMP4Item()` or
+  `setMP4FreeformItems()`, which address the exact `mean`/`name` atom.
+- **Foreign freeform atoms live outside the PropertyMap.** An atom whose
+  `mean` is not `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) is not
+  exposed by `properties()` and cannot be addressed through `setProperties()`;
+  read and write it through `setMP4Item()` / `setMP4FreeformItems()`, and it
+  saves under its own `mean` and exact name on both backends.
 - See [Tag Constants](./tag-constants.md) for the complete PROPERTIES reference
 
 ## 📋 Format-Specific Storage Reference
