@@ -272,6 +272,54 @@ for (const backend of BACKENDS) {
     }
   });
 
+  it(`[${backend}] the id filter returns only frames with that ID`, async () => {
+    const { file } = await openMp3(backend);
+    try {
+      file.tag().setTitle("T");
+      file.tag().setArtist("A");
+      file.save();
+      const frames = file.getId3v2Frames("TPE1");
+      expect(frames.map((f) => f.id)).toStrictEqual(["TPE1"]);
+    } finally {
+      file.dispose();
+    }
+  });
+
+  // The wasm-io boundary matched a short filter against nothing; the public
+  // API rejects it before the native read can over-read a 4-byte ID.
+  it(`[${backend}] a filter shorter than four characters is rejected`, async () => {
+    const { file } = await openMp3(backend);
+    try {
+      file.tag().setTitle("T");
+      file.save();
+      expectThrows(() => file.getId3v2Frames("TP"), MetadataError);
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it(`[${backend}] two TXXX frames round-trip byte-identically`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    const body1 = new Uint8Array([0x03, 0x41, 0x00, 0x42]); // enc, "A", 0, "B"
+    const body2 = new Uint8Array([0x03, 0x58, 0x00, 0x59, 0x5a]);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("TXXX", [body1, body2]);
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      expect(
+        reopened.getId3v2Frames("TXXX").map((f) => [...f.data]),
+      ).toStrictEqual([[...body1], [...body2]]);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
   it(`[${backend}] getId3v2Frames() without ID lists standard frames too`, async () => {
     const { file } = await openMp3(backend);
     try {
