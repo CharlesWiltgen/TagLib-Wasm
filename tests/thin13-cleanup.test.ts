@@ -31,8 +31,10 @@ const FLAC = "tests/test-files/flac/kiss-snippet.flac";
 const MOD_FIXTURE = "tests/test-files/mod/mod-id3-title.mod";
 const BACKENDS = ["wasi", "emscripten"] as const;
 type Backend = (typeof BACKENDS)[number];
-type Mode = "buffer" | "path";
-const MODES: readonly Mode[] = ["buffer", "path"];
+// "named" is a buffer with a filename hint, as a browser File or a
+// NamedAudioInput carries; "buffer" has no name at all.
+type Mode = "buffer" | "named" | "path";
+const MODES: readonly Mode[] = ["buffer", "named", "path"];
 const WINDOWS = {
   partial: true,
   maxHeaderSize: 4096,
@@ -59,7 +61,10 @@ async function openMode(
   path: string,
   bytes: Uint8Array,
 ): Promise<AudioFile> {
-  return mode === "path" ? tl.open(path, { partial: false }) : tl.open(bytes);
+  if (mode === "path") return tl.open(path, { partial: false });
+  return mode === "named"
+    ? tl.open({ name: path, data: bytes })
+    : tl.open(bytes);
 }
 
 async function readSaved(

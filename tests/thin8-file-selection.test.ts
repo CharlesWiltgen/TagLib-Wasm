@@ -16,8 +16,10 @@ import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 type Backend = (typeof BACKENDS)[number];
-type Mode = "buffer" | "path";
-const MODES: readonly Mode[] = ["buffer", "path"];
+// "named" is a buffer with a filename hint, as a browser File or a
+// NamedAudioInput carries; "buffer" has no name at all.
+type Mode = "buffer" | "named" | "path";
+const MODES: readonly Mode[] = ["buffer", "named", "path"];
 
 const FIXTURE = {
   mod: "tests/test-files/mod/mod-id3-title.mod",
@@ -52,8 +54,10 @@ async function withContent(
   run: (file: AudioFile, path: string | undefined) => Promise<void>,
 ): Promise<void> {
   const tl = await TagLib.initialize({ forceWasmType: backend });
-  if (mode === "buffer") {
-    const file = await tl.open(source);
+  if (mode !== "path") {
+    const file = await tl.open(
+      mode === "named" ? { name: `fixture${ext}`, data: source } : source,
+    );
     try {
       await run(file, undefined);
     } finally {

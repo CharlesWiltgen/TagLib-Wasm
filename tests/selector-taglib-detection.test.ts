@@ -19,8 +19,10 @@ const MOD_FIXTURE = "tests/test-files/mod/mod-id3-title.mod";
 const TTA_FIXTURE = "tests/test-files/tta/kiss-snippet.tta";
 const IT_FIXTURE = "lib/taglib/tests/data/test.it";
 const BACKENDS = ["wasi", "emscripten"] as const;
-type Mode = "buffer" | "path";
-const MODES: readonly Mode[] = ["buffer", "path"];
+// "named" is a buffer with a filename hint, as a browser File or a
+// NamedAudioInput carries; "buffer" has no name at all.
+type Mode = "buffer" | "named" | "path";
+const MODES: readonly Mode[] = ["buffer", "named", "path"];
 const encoder = new TextEncoder();
 
 function bytesAt(bytes: Uint8Array, offset: number, length: number): string {
@@ -97,7 +99,10 @@ async function openMode(
   path: string,
   bytes: Uint8Array,
 ): Promise<AudioFile> {
-  return mode === "path" ? tl.open(path, { partial: false }) : tl.open(bytes);
+  if (mode === "path") return tl.open(path, { partial: false });
+  return mode === "named"
+    ? tl.open({ name: path, data: bytes })
+    : tl.open(bytes);
 }
 
 async function readSaved(
@@ -255,6 +260,30 @@ describe("file-class selection delegates to TagLib detection", () => {
           expect(bySignature.getFormat()).toStrictEqual("MOD");
         } finally {
           bySignature.dispose();
+        }
+      });
+    });
+
+    it(`[${backend}] a tracker opens by extension only`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const original = new Uint8Array(await readFile(MOD_FIXTURE));
+      await withTempDir(async (dir) => {
+        const path = join(dir, "signature.mod");
+        await writeFile(path, original);
+        const byPath = await tl.open(path, { partial: false });
+        try {
+          expect(byPath.getFormat()).toStrictEqual("MOD");
+        } finally {
+          byPath.dispose();
+        }
+        const byName = await tl.open({
+          name: "signature.mod",
+          data: original,
+        });
+        try {
+          expect(byName.getFormat()).toStrictEqual("MOD");
+        } finally {
+          byName.dispose();
         }
       });
     });
