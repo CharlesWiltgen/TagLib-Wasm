@@ -1,5 +1,6 @@
 import type { FileSystemProvider, WasiFileHandle } from "./wasi-fs-provider.ts";
 import { joinPath as join } from "../utils/path.ts";
+import { UTF8_DECODER } from "../utils/utf8.ts";
 
 export interface WasiHostConfig {
   preopens: Record<string, string>;
@@ -52,8 +53,10 @@ export function createWasiImports(
     if (dir?.type !== "preopen") return null;
 
     const { u8 } = getMemory();
-    const relPath = new TextDecoder().decode(
-      u8.slice(pathPtr, pathPtr + pathLen),
+    // A leading U+FEFF is part of the filename, never a BOM to strip: the
+    // host and guest must resolve the same distinct path.
+    const relPath = UTF8_DECODER.decode(
+      u8.subarray(pathPtr, pathPtr + pathLen),
     );
     const normalized = relPath.replaceAll("\\", "/");
     const segments = normalized.split("/");

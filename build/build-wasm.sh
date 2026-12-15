@@ -111,6 +111,7 @@ done
 
 emcc "$BUILD_DIR/taglib_wasm.cpp" \
   "$PROJECT_ROOT/src/capi/formats/taglib_lame.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_audio_props.cpp" \
   "$MPACK_EMBUILD/mpack-common.o" \
   "$MPACK_EMBUILD/mpack-expect.o" \
   "$MPACK_EMBUILD/mpack-node.o" \

@@ -100,6 +100,24 @@ export function bindPath<T>(input: T): T {
   return (typeof input === "string" ? resolveAbsolutePath(input) : input) as T;
 }
 
+/** Result of binding one batch input without letting a throw escape the map. */
+export type PathBinding<T> = { readonly bound: T } | { readonly error: Error };
+
+/**
+ * Synchronously bind a batch input, capturing an unresolvable path as a
+ * per-input error instead of rejecting the whole batch. Callers must not
+ * re-resolve a failed binding after an await.
+ */
+export function bindPathSafely<T>(input: T): PathBinding<T> {
+  try {
+    return { bound: bindPath(input) };
+  } catch (cause) {
+    return {
+      error: cause instanceof Error ? cause : new Error(String(cause)),
+    };
+  }
+}
+
 /**
  * Read a file's data from various sources.
  * Supports file paths (Node.js/Deno/Bun), buffers, and File objects (browser).

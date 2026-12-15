@@ -71,6 +71,7 @@
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_id3v2_frames.h"
 #include "../src/capi/taglib_property_patch.h"
+#include "../src/capi/taglib_audio_props.h"
 #include "../src/capi/taglib_tag_scalar.h"
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
@@ -144,298 +145,44 @@ public:
 
 class AudioPropertiesWrapper {
 private:
-    TagLib::AudioProperties* props;
-    TagLib::File* file;
-    
+    AudioPropertiesData data;
+
 public:
-    AudioPropertiesWrapper() : props(nullptr), file(nullptr) {}
-    AudioPropertiesWrapper(TagLib::AudioProperties* p, TagLib::File* f) : props(p), file(f) {}
-    
-    int lengthInSeconds() const {
-        return props ? props->lengthInSeconds() : 0;
-    }
-    
-    int lengthInMilliseconds() const {
-        return props ? props->lengthInMilliseconds() : 0;
-    }
-    
-    int bitrate() const {
-        return props ? props->bitrate() : 0;
-    }
-    
-    int sampleRate() const {
-        return props ? props->sampleRate() : 0;
-    }
-    
-    int channels() const {
-        return props ? props->channels() : 0;
-    }
+    AudioPropertiesWrapper() = default;
+    AudioPropertiesWrapper(TagLib::AudioProperties* p, TagLib::File* f)
+        : data(read_audio_properties(f, p)) {}
 
-    // OpusHead output gain in dB (Opus only; 0.0 for any other format).
-    // TagLib exposes the raw Q7.8 fixed-point value; dB = raw / 256.0.
-    double outputGainDb() const {
-        if (auto* opusProps = dynamic_cast<TagLib::Ogg::Opus::Properties*>(props)) {
-            return static_cast<double>(opusProps->outputGain()) / 256.0;
-        }
-        return 0.0;
-    }
+    int lengthInSeconds() const { return data.lengthInSeconds; }
 
-    int bitsPerSample() const {
-        if (!props) return 0;
-        
-        // MP4/M4A files
-        if (TagLib::MP4::Properties* mp4Props = dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            return mp4Props->bitsPerSample();
-        }
-        // FLAC files
-        else if (TagLib::FLAC::Properties* flacProps = dynamic_cast<TagLib::FLAC::Properties*>(props)) {
-            return flacProps->bitsPerSample();
-        }
-        // WAV files
-        else if (TagLib::RIFF::WAV::Properties* wavProps = dynamic_cast<TagLib::RIFF::WAV::Properties*>(props)) {
-            return wavProps->bitsPerSample();
-        }
-        // AIFF files
-        else if (TagLib::RIFF::AIFF::Properties* aiffProps = dynamic_cast<TagLib::RIFF::AIFF::Properties*>(props)) {
-            return aiffProps->bitsPerSample();
-        }
-        // WavPack files
-        else if (TagLib::WavPack::Properties* wvProps = dynamic_cast<TagLib::WavPack::Properties*>(props)) {
-            return wvProps->bitsPerSample();
-        }
-        // TrueAudio files
-        else if (TagLib::TrueAudio::Properties* ttaProps = dynamic_cast<TagLib::TrueAudio::Properties*>(props)) {
-            return ttaProps->bitsPerSample();
-        }
-        // ASF/WMA files
-        else if (TagLib::ASF::Properties* asfProps = dynamic_cast<TagLib::ASF::Properties*>(props)) {
-            return asfProps->bitsPerSample();
-        }
-        // Matroska files
-        else if (TagLib::Matroska::Properties* mkProps = dynamic_cast<TagLib::Matroska::Properties*>(props)) {
-            return mkProps->bitsPerSample();
-        }
+    int lengthInMilliseconds() const { return data.lengthInMilliseconds; }
 
-        return 0;
-    }
-    
-    std::string codec() const {
-        if (!props || !file) return "unknown";
-        
-        // MP4/M4A files
-        if (TagLib::MP4::Properties* mp4Props = dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            // TagLib 2.3.2 detects AC-3/E-AC-3/FLAC/DTS/Opus sample entries in
-            // MP4 (previously all non-ALAC tracks read as AAC). Twin of the
-            // switch in src/capi/taglib_audio_props.cpp — keep in sync.
-            switch (mp4Props->codec()) {
-                case TagLib::MP4::Properties::AAC:
-                    return "AAC";
-                case TagLib::MP4::Properties::ALAC:
-                    return "ALAC";
-                case TagLib::MP4::Properties::AC3:
-                    return "AC-3";
-                case TagLib::MP4::Properties::EAC3:
-                    return "E-AC-3";
-                case TagLib::MP4::Properties::FLAC:
-                    return "FLAC";
-                case TagLib::MP4::Properties::DTS:
-                    return "DTS";
-                case TagLib::MP4::Properties::Opus:
-                    return "Opus";
-                default:
-                    return "unknown";
-            }
-        }
-        // MP3 files. ADTS (raw .aac) is parsed by MPEG::File too, so the codec
-        // comes from the stream header, not the file class (taglib-v4n).
-        else if (dynamic_cast<TagLib::MPEG::File*>(file)) {
-            if (TagLib::MPEG::Properties* mpegProps =
-                    dynamic_cast<TagLib::MPEG::Properties*>(props)) {
-                if (mpegProps->isADTS()) return "AAC";
-            }
-            return "MP3";
-        }
-        // FLAC files
-        else if (dynamic_cast<TagLib::FLAC::File*>(file)) {
-            return "FLAC";
-        }
-        // OGG Vorbis files
-        else if (dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
-            return "Vorbis";
-        }
-        // OGG Opus files
-        else if (dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
-            return "Opus";
-        }
-        // OGG FLAC / Speex: twin of the WASI shim's Ogg branches
-        // (src/capi/taglib_audio_props.cpp) — keep both backends in sync.
-        else if (dynamic_cast<TagLib::Ogg::FLAC::File*>(file)) {
-            return "FLAC";
-        }
-        else if (dynamic_cast<TagLib::Ogg::Speex::File*>(file)) {
-            return "Speex";
-        }
-        // WAV files
-        else if (TagLib::RIFF::WAV::File* wavFile = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
-            // WAV can contain various codecs, but we'll report PCM for uncompressed
-            if (TagLib::RIFF::WAV::Properties* wavProps = dynamic_cast<TagLib::RIFF::WAV::Properties*>(props)) {
-                unsigned int format = wavProps->format();
-                if (format == 1) return "PCM";
-                else if (format == 3) return "IEEEFloat";
-                else return "WAV";
-            }
-            return "WAV";
-        }
-        // AIFF files
-        else if (dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
-            // AIFF-C's COMM chunk names the codec in a 4CC; a plain AIFF
-            // (empty type) or NONE/sowt AIFF-C is PCM, fl32/fl64 are IEEE
-            // float, ulaw/alaw are G.711 (lossy). Mirror the WAV rule and
-            // src/capi/taglib_audio_props.cpp (keep both in sync).
-            std::string type;
-            if (TagLib::RIFF::AIFF::Properties* aiffProps = dynamic_cast<TagLib::RIFF::AIFF::Properties*>(props)) {
-                const TagLib::ByteVector typeBytes = aiffProps->compressionType();
-                if (!typeBytes.isEmpty()) {
-                    type.assign(typeBytes.data(), typeBytes.size());
-                }
-                for (char& c : type) {
-                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-                }
-            }
-            if (type.empty() || type == "NONE" || type == "SOWT") return "PCM";
-            if (type == "FL32" || type == "FL64") return "IEEEFloat";
-            if (type == "ULAW" || type == "ALAW") return "G.711";
-            return "AIFF";
-        }
-        // WavPack files
-        else if (dynamic_cast<TagLib::WavPack::File*>(file)) {
-            return "WavPack";
-        }
-        // TrueAudio files
-        else if (dynamic_cast<TagLib::TrueAudio::File*>(file)) {
-            return "TTA";
-        }
-        // ASF/WMA files
-        else if (dynamic_cast<TagLib::ASF::File*>(file)) {
-            return "WMA";
-        }
-        // Matroska files - report codec name from container
-        else if (auto* mkFile = dynamic_cast<TagLib::Matroska::File*>(file)) {
-            auto* mkProps = dynamic_cast<TagLib::Matroska::Properties*>(mkFile->audioProperties());
-            if (mkProps) {
-                TagLib::String cn = mkProps->codecName();
-                if (!cn.isEmpty()) {
-                    std::string name = cn.to8Bit(true);
-                    if (name.find("OPUS") != std::string::npos) return "Opus";
-                    if (name.find("VORBIS") != std::string::npos) return "Vorbis";
-                    if (name.find("FLAC") != std::string::npos) return "FLAC";
-                    if (name.find("PCM") != std::string::npos) return "PCM";
-                    if (name.find("TRUEHD") != std::string::npos) return "TrueHD";
-                    if (name.find("AAC") != std::string::npos) return "AAC";
-                    if (name.find("MPEG") != std::string::npos) return "MP3";
-                }
-            }
-            return "unknown";
-        }
+    int bitrate() const { return data.bitrate; }
 
-        return "unknown";
-    }
+    int sampleRate() const { return data.sampleRate; }
 
-    // Raw MP4 sample-entry four-CC (e.g. "mp4a", "alac", "ec-3", "fLaC").
-    // Empty on every other container; twin of the WASI shim's codecId.
-    std::string codecId() const {
-        if (!props) return "";
-        if (TagLib::MP4::Properties* mp4Props =
-                dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            return mp4Props->codecId().to8Bit(true);
-        }
-        return "";
-    }
-    
-    bool isLossless() const {
-        std::string codecName = codec();
-        
-        // Lossless codecs
-        if (codecName == "ALAC" ||      // Apple Lossless
-            codecName == "FLAC" ||      // Free Lossless Audio Codec
-            codecName == "PCM" ||       // Uncompressed PCM (WAV/AIFF)
-            codecName == "IEEEFloat" || // Uncompressed floating point
-            codecName == "WavPack" ||   // WavPack lossless
-            codecName == "TTA") {       // TrueAudio lossless
-            return true;
-        }
-        
-        // Lossy codecs
-        if (codecName == "AAC" ||       // Advanced Audio Coding
-            codecName == "MP3" ||       // MPEG Layer 3
-            codecName == "Vorbis" ||    // Ogg Vorbis
-            codecName == "Opus") {      // Opus
-            return false;
-        }
-        
-        // Unknown codec - assume lossy
-        return false;
-    }
-    
-    int mpegVersion() const {
-        if (!props) return 0;
-        if (auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props)) {
-            return mpegProps->version() == TagLib::MPEG::Header::Version1 ? 1 : 2;
-        }
-        return 0;
-    }
+    int channels() const { return data.channels; }
 
-    int mpegLayer() const {
-        if (!props) return 0;
-        if (auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props)) {
-            return mpegProps->layer();
-        }
-        return 0;
-    }
+    double outputGainDb() const { return data.outputGainDb; }
+
+    int bitsPerSample() const { return data.bitsPerSample; }
+
+    std::string codec() const { return data.codec; }
+
+    std::string codecId() const { return data.codecId; }
+
+    bool isLossless() const { return data.isLossless; }
+
+    int mpegVersion() const { return data.mpegVersion; }
+
+    int mpegLayer() const { return data.mpegLayer; }
 
     std::string bitrateMode() const {
-        if (!props || !file) return "";
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(file);
-        auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props);
-        if (!mpegFile || !mpegProps) return "";
-
-        long firstFrame = mpegFile->firstFrameOffset();
-        if (firstFrame < 0) return "";
-
-        mpegFile->seek(firstFrame);
-        TagLib::ByteVector frameBytes = mpegFile->readBlock(taglib_wasm::kRequiredFirstFrameBytes);
-        int rawVersion = static_cast<int>(mpegProps->version());
-        int rawChannelMode = static_cast<int>(mpegProps->channelMode());
-        auto lame = taglib_wasm::parseLameInfo(
-            reinterpret_cast<const unsigned char*>(frameBytes.data()),
-            static_cast<size_t>(frameBytes.size()),
-            rawVersion, rawChannelMode);
-        if (lame.valid && lame.mode != taglib_wasm::BitrateMode::Unknown) {
-            const char* str = taglib_wasm::modeString(lame.mode);
-            return str ? std::string(str) : std::string();
-        }
-        return "";
+        return data.bitrateMode ? data.bitrateMode : "";
     }
 
-    // Xing/Info/VBRI header + LAME extension, or undefined for non-MPEG.
     val mpeg() const {
-        if (!props || !file) return val::undefined();
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(file);
-        auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props);
-        if (!mpegFile || !mpegProps) return val::undefined();
-
-        long firstFrame = mpegFile->firstFrameOffset();
-        if (firstFrame < 0) return val::undefined();
-        mpegFile->seek(firstFrame);
-        TagLib::ByteVector frameBytes =
-            mpegFile->readBlock(taglib_wasm::kRequiredFirstFrameBytes);
-        auto info = taglib_wasm::parseLameInfo(
-            reinterpret_cast<const unsigned char*>(frameBytes.data()),
-            static_cast<size_t>(frameBytes.size()),
-            static_cast<int>(mpegProps->version()),
-            static_cast<int>(mpegProps->channelMode()));
+        const taglib_wasm::LameInfo& info = data.mpegInfo;
         if (!info.valid) return val::undefined();
-
         val obj = val::object();
         obj.set("header", std::string(info.header ? info.header : "unknown"));
         if (info.hasTotalFrames)
@@ -445,7 +192,6 @@ public:
         obj.set("tocPresent", info.tocPresent);
         if (info.hasVbrScale)
             obj.set("vbrScale", static_cast<unsigned>(info.vbrScale));
-
         if (info.lame.valid) {
             val lame = val::object();
             lame.set("encoder", std::string(info.lame.encoder));
@@ -486,82 +232,11 @@ public:
         return obj;
     }
 
-    bool isEncrypted() const {
-        if (!props) return false;
-        if (auto* mp4Props = dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            return mp4Props->isEncrypted();
-        }
-        if (auto* asfProps = dynamic_cast<TagLib::ASF::Properties*>(props)) {
-            return asfProps->isEncrypted();
-        }
-        return false;
-    }
+    bool isEncrypted() const { return data.isEncrypted; }
 
-    int formatVersion() const {
-        if (!props) return 0;
-        if (auto* apeProps = dynamic_cast<TagLib::APE::Properties*>(props)) {
-            return apeProps->version();
-        }
-        if (auto* wvProps = dynamic_cast<TagLib::WavPack::Properties*>(props)) {
-            return wvProps->version();
-        }
-        if (auto* ttaProps = dynamic_cast<TagLib::TrueAudio::Properties*>(props)) {
-            return ttaProps->ttaVersion();
-        }
-        if (auto* mpcProps = dynamic_cast<TagLib::MPC::Properties*>(props)) {
-            return mpcProps->mpcVersion();
-        }
-        if (auto* shnProps = dynamic_cast<TagLib::Shorten::Properties*>(props)) {
-            return shnProps->shortenVersion();
-        }
-        return 0;
-    }
+    int formatVersion() const { return data.version; }
 
-    std::string containerFormat() const {
-        if (!file) return "unknown";
-        
-        // Detect container format based on file type
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(file)) {
-            // ADTS (raw .aac) rides in MPEG::File but is its own container.
-            if (TagLib::MPEG::Properties* mpegProps =
-                    dynamic_cast<TagLib::MPEG::Properties*>(mpegFile->audioProperties())) {
-                if (mpegProps->isADTS()) return "ADTS";
-            }
-            return "MP3";
-        }
-        else if (dynamic_cast<TagLib::MP4::File*>(file)) {
-            return "MP4"; // Includes .m4a files (ISO Base Media File Format)
-        }
-        else if (dynamic_cast<TagLib::FLAC::File*>(file)) {
-            return "FLAC";
-        }
-        else if (dynamic_cast<TagLib::Ogg::Vorbis::File*>(file) ||
-                 dynamic_cast<TagLib::Ogg::Opus::File*>(file) ||
-                 dynamic_cast<TagLib::Ogg::FLAC::File*>(file) ||
-                 dynamic_cast<TagLib::Ogg::Speex::File*>(file)) {
-            return "OGG";
-        }
-        else if (dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
-            return "WAV";
-        }
-        else if (dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
-            return "AIFF";
-        }
-        else if (dynamic_cast<TagLib::WavPack::File*>(file)) {
-            return "WavPack";
-        }
-        else if (dynamic_cast<TagLib::TrueAudio::File*>(file)) {
-            return "TTA";
-        }
-        else if (dynamic_cast<TagLib::ASF::File*>(file)) {
-            return "ASF";
-        }
-        else if (dynamic_cast<TagLib::Matroska::File*>(file)) {
-            return "Matroska";
-        }
-
-        return "unknown";
-    }
+    std::string containerFormat() const { return data.container; }
 };
 
 // Picture wrapper class for managing album art/cover images

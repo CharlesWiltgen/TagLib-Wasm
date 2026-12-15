@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { encode } from "@msgpack/msgpack";
-import { decodeTagData } from "./decoder.ts";
+import { decodeMessagePack, decodeTagData } from "./decoder.ts";
 
 describe("decodeTagData key normalization", () => {
   it("should decode ACOUSTID_FINGERPRINT to acoustidFingerprint", () => {
@@ -99,5 +99,26 @@ describe("decodeTagData key normalization", () => {
       unknown
     >;
     expect(decoded["CUSTOM_UNKNOWN"]).toStrictEqual("value");
+  });
+
+  it("should honor a supplied keyDecoder option", () => {
+    const msgpack = encode({ title: "value" });
+    let decodedKeys = 0;
+    const decoded = decodeMessagePack<Record<string, unknown>>(
+      new Uint8Array(msgpack),
+      {
+        keyDecoder: {
+          canBeCached: () => true,
+          decode: (bytes, offset, byteLength) => {
+            decodedKeys++;
+            return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+              bytes.subarray(offset, offset + byteLength),
+            );
+          },
+        },
+      },
+    );
+    expect(decodedKeys).toStrictEqual(1);
+    expect(decoded.title).toStrictEqual("value");
   });
 });

@@ -117,8 +117,11 @@ On MP4, tags are applied through TagLib's `PropertyMap` (`setProperties`).
 TagLib's MP4 setter erases any mapped freeform atom whose projection is empty —
 for example an Apple-mean binary `BARCODE` item, which reads as `barcode: []` —
 even when the update only names an unrelated field such as `title`. Use the
-Full API's `setMP4Item()` / `setMP4FreeformItems()` or scalar `tag()` setters
-when that atom must survive.
+Full API's `setMP4Item()` / `setMP4FreeformItems()` or the direct native Tag
+setters (`tag().setTitle()`, `setArtist()`, `setAlbum()`, `setComment()`,
+`setGenre()`, `setYear()`, or `setTrack(number)` without a total) when that
+atom must survive. `setDate()`, `setTrack(number, total)`, and `setLyrics()`
+are PropertyMap-backed and share this erasure.
 
 ```typescript
 function applyTags(
@@ -169,7 +172,10 @@ Update metadata tags in an audio file and save changes to disk.
 On MP4 the same property-map consequence as [`applyTags()`](#applytags)
 applies: a mapped freeform atom whose projection is empty (for example an
 Apple-mean binary `BARCODE` item) is erased by any tag update, even when not
-named. Use the Full API's exact-item or scalar writers when it must survive.
+named. Use the Full API's exact-item methods (`setMP4Item()` /
+`setMP4FreeformItems()`) or the direct native Tag setters listed under
+[`tag()`](#tag) when it must survive; `setDate()`, `setTrack(number, total)`,
+and `setLyrics()` are PropertyMap-backed and share the erasure.
 
 ```typescript
 function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
@@ -597,7 +603,10 @@ interface BatchOptions {
   concurrency?: number;
   /** Continue processing on errors (default: true) */
   continueOnError?: boolean;
-  /** Progress callback */
+  /**
+   * Called as each input finishes, in completion order (not input order; the
+   * returned `items` array is always in input order).
+   */
   onProgress?: (processed: number, total: number, currentFile: string) => void;
   /** AbortSignal to cancel the batch operation between chunks */
   signal?: AbortSignal;
@@ -812,11 +821,15 @@ function writeTagsBatch(
 Each update is applied in one save through TagLib's `PropertyMap`
 (`setProperties`), merging the typed `tags` and raw `properties` channels. A
 path may appear more than once: identical resolved targets share one save with
-the last update winning, while results and progress still cover every input
-update in input order. On MP4, the property-map write erases any mapped
-freeform atom whose projection is empty (for example an Apple-mean binary
-`BARCODE` item read as `barcode: []`) even when the update does not name it;
-use the Full API's exact-item or scalar writers when it must survive.
+the last update winning, while results still cover every input update in input
+order and `onProgress` is called as each input completes (completion order).
+On MP4, the property-map write erases any mapped freeform atom whose
+projection is empty (for example an Apple-mean binary `BARCODE` item read as
+`barcode: []`) even when the update does not name it; use the Full API's
+exact-item methods (`setMP4Item()` / `setMP4FreeformItems()`) or the direct
+native Tag setters listed under [`tag()`](#tag) when it must survive;
+`setDate()`, `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed
+and share the erasure.
 
 #### Example
 
@@ -1417,9 +1430,15 @@ TagLib's tag setters and write the value you give them.
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
-On MP4 these setters call TagLib's MP4 tag setters. A `setProperties({
-trackNumber })` write goes through TagLib's PropertyMap and replaces the
-field's property representation.
+The direct Tag setters — `setTitle`, `setArtist`, `setAlbum`, `setComment`,
+`setGenre`, `setYear`, and `setTrack(value)` without a total — call TagLib's
+native `Tag` setters on the live tag and do not use the PropertyMap.
+`setDate()` and `setTrack(value, total)` write through the PropertyMap (`DATE`
+and `TRACKNUMBER`), as does `setLyrics()` on `AudioFile`; on MP4 those
+PropertyMap-backed conveniences erase mapped binary freeform atoms whose
+projection is empty exactly like `setProperties()`. On MP4, the direct setters
+call TagLib's MP4 tag setters; a `setProperties({ trackNumber })` write goes
+through TagLib's PropertyMap and replaces the field's property representation.
 
 #### Property Map Methods
 
@@ -1457,9 +1476,11 @@ per-format behavior applies. On MP4 that includes TagLib's destructive
 behavior for empty projections: any mapped freeform atom whose PropertyMap
 value is empty — for example an Apple-mean binary `BARCODE` item, which
 projects as `barcode: []` — is erased by the property-map write even when the
-edit does not name it. Use `setMP4Item()` / `setMP4FreeformItems()` (or the
-scalar `tag()` setters) when a mapped binary atom must survive; the same
-applies to `setProperty()` and `removeProperty()`.
+edit does not name it. Use `setMP4Item()` / `setMP4FreeformItems()` or the
+direct native Tag setters listed under [`tag()`](#tag) when a mapped binary
+atom must survive; `setDate()`, `setTrack(number, total)`, and `setLyrics()`
+are PropertyMap-backed and do not preserve it. The same applies to
+`setProperty()` and `removeProperty()`.
 
 ```typescript
 setProperties(properties: PropertyMap): void
@@ -1483,7 +1504,9 @@ Set a single property value; an empty value removes the field. Uses the same
 alias-aware, case-folded field identity as `setProperties()` (exact public
 camelCase keys first; `year` maps to DATE while raw `YEAR` stays distinct),
 with the same PropertyMap scope and MP4 destructive behavior (exact mixed-case
-MP4 freeform atoms and mapped binary atoms are addressed with `setMP4Item()`).
+MP4 freeform atoms and mapped binary atoms are addressed with `setMP4Item()` /
+`setMP4FreeformItems()`, and mapped binary atoms also with the direct native
+Tag setters listed under [`tag()`](#tag)).
 A typed boolean value (for example `compilation`) is converted to the canonical
 `"1"`/`"0"` wire string before dispatch on both backends.
 

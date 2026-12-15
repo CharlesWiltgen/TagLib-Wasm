@@ -99,7 +99,7 @@ struct PayloadData {
     uint32_t synchronized_keys = 0;
     uint32_t bwf_keys = 0;
     uint32_t id3_strip_keys = 0;
-    ExtendedAudioInfo ext_info = {0, "", "", false, 0, 0, false, 0, nullptr};
+    AudioPropertiesData ext_info;
 };
 
 uint32_t count_properties(const TagLib::PropertyMap& props) {
@@ -153,7 +153,7 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     if (legacy_mirrors) build_numeric_mirrors(props, payload.mirrors,
                                               payload.count);
     if (audio) {
-        payload.ext_info = get_extended_audio_info(file, audio);
+        payload.ext_info = read_audio_properties(file, audio);
         payload.count += count_extended_audio_fields(payload.ext_info);
     }
     return payload;
@@ -262,19 +262,18 @@ void write_tag_scalars(mpack_writer_t* writer, TagLib::File* file) {
     mpack_finish_map(writer);
 }
 
-void write_audio(mpack_writer_t* writer, const TagLib::AudioProperties* audio,
-                 const ExtendedAudioInfo& ext_info) {
+void write_audio(mpack_writer_t* writer, const AudioPropertiesData& info) {
     mpack_write_cstr(writer, "bitrate");
-    mpack_write_uint(writer, audio->bitrate());
+    mpack_write_uint(writer, static_cast<uint32_t>(info.bitrate));
     mpack_write_cstr(writer, "sampleRate");
-    mpack_write_uint(writer, audio->sampleRate());
+    mpack_write_uint(writer, static_cast<uint32_t>(info.sampleRate));
     mpack_write_cstr(writer, "channels");
-    mpack_write_uint(writer, audio->channels());
+    mpack_write_uint(writer, static_cast<uint32_t>(info.channels));
     mpack_write_cstr(writer, "length");
-    mpack_write_uint(writer, audio->lengthInSeconds());
+    mpack_write_uint(writer, static_cast<uint32_t>(info.lengthInSeconds));
     mpack_write_cstr(writer, "lengthMs");
-    mpack_write_uint(writer, audio->lengthInMilliseconds());
-    encode_extended_audio(writer, ext_info);
+    mpack_write_uint(writer, static_cast<uint32_t>(info.lengthInMilliseconds));
+    encode_extended_audio(writer, info);
 }
 
 static tl_error_code encode_file_to_msgpack(TagLib::File* file,
@@ -297,7 +296,7 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     write_mp4_items(&writer, payload.item_values);
     write_freeform(&writer, payload.freeform_entries);
     write_mirrors(&writer, payload.mirrors);
-    if (audio) write_audio(&writer, audio, payload.ext_info);
+    if (audio) write_audio(&writer, payload.ext_info);
     if (payload.pic_count > 0) encode_pictures(&writer, file);
     if (payload.rating_count > 0) encode_ratings(&writer, file);
     if (payload.chapter_count > 0) encode_chapters(&writer, file);

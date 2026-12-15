@@ -1,7 +1,7 @@
 /** MessagePack decoder — converts binary MessagePack from the C API to JS objects. */
 
 import type { DecoderOptions } from "@msgpack/msgpack";
-import { decodeMessagePackBytes as decode } from "./bom-decode.ts";
+import { decodeMessagePackBytes as decode } from "./transport-decoder.ts";
 import { errorMessage, MetadataError } from "../errors/classes.ts";
 import type {
   AudioProperties,

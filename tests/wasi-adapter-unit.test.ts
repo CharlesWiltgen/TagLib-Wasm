@@ -3,7 +3,7 @@ import { decode, encode } from "@msgpack/msgpack";
 import { readFile } from "node:fs/promises";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
-import { readTagsFromWasm } from "../src/runtime/wasi-adapter/wasm-io.ts";
+import { readTagsFromWasm } from "./wasi-test-helpers.ts";
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import {

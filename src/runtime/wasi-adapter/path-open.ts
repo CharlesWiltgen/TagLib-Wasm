@@ -49,7 +49,7 @@ import {
   InvalidFormatError,
 } from "../../errors/classes.ts";
 import { getFileSize, readPartialFileData } from "../../utils/file.ts";
-import { readTagsFromWasm } from "./wasm-io.ts";
+import { openLiveBuffer } from "./live-io.ts";
 
 /** `TL_FORMAT_AUTO`: what the detector answers for bytes it cannot place
  * (`src/capi/core/taglib_core.h`). */
@@ -198,15 +198,18 @@ function detectsFormat(wasi: WasiModule, head: Uint8Array): boolean {
   }
 }
 
-/** Whether the buffer branch accepts these bytes — the same call `TagLib.open()`
- * makes for a `Uint8Array`, whose acceptance is the authority here. Only the
- * acceptance is of interest, so the tag snapshot is dropped. */
+/** Whether the buffer branch accepts these bytes — the live buffer-opening
+ * authority `TagLib.open()` uses for a `Uint8Array`. The temporary handle is
+ * disposed immediately; the legacy read ABI is not on this admission path. */
 function opensAsBuffer(wasi: WasiModule, head: Uint8Array): boolean {
+  let handle = 0;
   try {
-    readTagsFromWasm(wasi, head);
+    handle = openLiveBuffer(wasi, head);
     return true;
   } catch (error) {
     if (error instanceof InvalidFormatError) return false;
     throw error;
+  } finally {
+    if (handle !== 0) wasi.tl_live_dispose(handle);
   }
 }

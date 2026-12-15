@@ -82,9 +82,12 @@ Object.values(PROPERTIES).forEach((prop) => {
   PropertyMap list is empty even when not named. A binary Apple-mean `BARCODE`
   freeform item projects as `barcode: []`, so an unrelated
   `setProperties({ title: [...] })` edit erases it; use `setMP4Item()` /
-  `setMP4FreeformItems()` or scalar `tag()` setters to preserve it. Native
-  entries cross losslessly, including an empty value list: the canonical
-  spelling wins over a read alias even when its list is empty, so
+  `setMP4FreeformItems()` or the direct native Tag setters (`tag().setTitle()`,
+  `setArtist()`, `setAlbum()`, `setComment()`, `setGenre()`, `setYear()`, and
+  `setTrack(number)` without a total) to preserve it. `setDate()`,
+  `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
+  the erasure. Native entries cross losslessly, including an empty value list:
+  the canonical spelling wins over a read alias even when its list is empty, so
   `properties().barcode` can be `[]` while `getProperty("barcode")` is
   `undefined`.
 - **Empty lists remove; empty strings are values.** `setProperties({ key: [] })`,

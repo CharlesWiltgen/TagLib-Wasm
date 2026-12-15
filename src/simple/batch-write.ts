@@ -6,7 +6,7 @@
 import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
-import { resolveAbsolutePath } from "../utils/file.ts";
+import { bindPathSafely } from "../utils/file.ts";
 import { normalizeTagInput } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
@@ -45,54 +45,76 @@ export interface WriteTagUpdate {
 /** One input update's result/progress slot. */
 type WriteSlot = { readonly index: number; readonly displayPath: string };
 
-/**
- * One bound publication target: all duplicate updates for the same resolved
+/** One bound publication target: all duplicate updates for the same resolved
  * path share its single open/save, and for tag updates the last entry wins.
  */
 type BoundWriteTarget = {
-  readonly boundPath: string;
-  readonly slots: readonly WriteSlot[];
-  readonly update?: WriteTagUpdate;
+  boundPath: string;
+  slots: WriteSlot[];
 };
 
-type TagUpdateTarget = BoundWriteTarget & { readonly update: WriteTagUpdate };
+type TagUpdateTarget = BoundWriteTarget & { update: WriteTagUpdate };
 
-/** Bind each update's path and coalesce identical resolved targets. */
-function bindWriteTargets(updates: WriteTagUpdate[]): TagUpdateTarget[] {
-  const targets = new Map<
-    string,
-    { boundPath: string; slots: WriteSlot[]; update: WriteTagUpdate }
-  >();
+/** A path binding that failed before any await; carried as a per-input error. */
+type FailedWriteTarget = {
+  readonly slots: readonly WriteSlot[];
+  readonly error: Error;
+};
+
+/**
+ * Bind each update's path synchronously and coalesce identical resolved
+ * targets. A binding failure becomes a failed target with its original slot;
+ * it is never re-resolved after the first await.
+ */
+function bindWriteTargets(
+  updates: WriteTagUpdate[],
+): (TagUpdateTarget | FailedWriteTarget)[] {
+  const targets = new Map<string, TagUpdateTarget>();
+  const ordered: (TagUpdateTarget | FailedWriteTarget)[] = [];
   for (const [index, update] of updates.entries()) {
-    const boundPath = resolveAbsolutePath(update.path);
     const slot = { index, displayPath: update.path };
-    const existing = targets.get(boundPath);
+    const binding = bindPathSafely(update.path);
+    if ("error" in binding) {
+      ordered.push({ slots: [slot], error: binding.error });
+      continue;
+    }
+    const existing = targets.get(binding.bound);
     if (existing === undefined) {
-      targets.set(boundPath, { boundPath, slots: [slot], update });
+      const target: TagUpdateTarget = {
+        boundPath: binding.bound,
+        slots: [slot],
+        update,
+      };
+      targets.set(binding.bound, target);
+      ordered.push(target);
     } else {
       existing.slots.push(slot);
       existing.update = update;
     }
   }
-  return [...targets.values()];
+  return ordered;
 }
 
-function bindEditTargets(files: string[]): BoundWriteTarget[] {
-  return files.map((displayPath, index) => ({
-    boundPath: resolveAbsolutePath(displayPath),
-    slots: [{ index, displayPath }],
-  }));
+function bindEditTargets(
+  files: string[],
+): (BoundWriteTarget | FailedWriteTarget)[] {
+  return files.map((displayPath, index) => {
+    const slot = { index, displayPath };
+    const binding = bindPathSafely(displayPath);
+    if ("error" in binding) return { slots: [slot], error: binding.error };
+    return { boundPath: binding.bound, slots: [slot] };
+  });
 }
 
 /**
- * Shared batch-write driver: the read-side executeBatch contract applied to
+ * shared batch-write driver: the read-side executeBatch contract applied to
  * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
- * chunks (never mid-save), progress per input slot, input-order results. Saves
- * write in place: a file that fails during its save may be left partially
- * written.
+ * chunks (never mid-save), progress per input slot in completion order, and
+ * results in input order. Saves write in place: a file that fails during its
+ * save may be left partially written.
  */
 async function executeWriteBatch<T extends BoundWriteTarget>(
-  targets: readonly T[],
+  targets: readonly (T | FailedWriteTarget)[],
   options: BatchOptions,
   writer: (target: T) => Promise<void>,
 ): Promise<BatchResult<void>> {
@@ -118,6 +140,7 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
     await Promise.all(
       chunk.map(async (target) => {
         try {
+          if ("error" in target) throw target.error;
           await writer(target);
           for (const slot of target.slots) {
             items[slot.index] = {

@@ -100,7 +100,8 @@ const buf2 = await applyCoverArt("song.mp3", imgData, "image/jpeg");
 const results = await readTagsBatch(files, { concurrency: 8 });
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // Batch writes: same BatchOptions contract (concurrency, continueOnError,
-// onProgress, signal). Per-file ok/error items in input order; a file that
+// onProgress, signal). Per-file ok/error items in input order; onProgress runs
+// in completion order. A file that
 // fails during its save may be left partially written (saves write in place,
 // not to a temp file); abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
 // — `tags` is the typed merge; `properties` is a raw WIRE-key map with the
@@ -204,6 +205,9 @@ tag.setYear(2024);
 tag.setDate("1975-10-31"); // `year` resyncs to the leading year. `setDate("")` clears both date and year.
 tag.setTrack(5);
 tag.setTrack(5, 11); // Explicit "5/11" pair; omit the total to write the bare number (clears any stated total).
+// Direct Tag setters (title/artist/album/comment/genre/year, setTrack(n) without
+// a total) use TagLib::Tag; setDate and setTrack(n, total) use the PropertyMap,
+// which on MP4 erases mapped binary freeform atoms like setProperties().
 
 // Audio properties (can be undefined — guard before dereferencing)
 const props = audioFile.audioProperties();

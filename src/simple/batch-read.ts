@@ -8,7 +8,7 @@ import type { AudioDynamics } from "../folder-api/types.ts";
 import type { AudioFileInput, AudioProperties, ExtendedTag } from "../types.ts";
 import { isNamedAudioInput } from "../types/audio-formats.ts";
 import { InvalidFormatError } from "../errors.ts";
-import { bindPath } from "../utils/file.ts";
+import { bindPath, bindPathSafely } from "../utils/file.ts";
 import { readExtendedTag } from "../utils/tag-mapping.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -21,16 +21,21 @@ function fileNameFor(file: AudioFileInput, index: number): string {
   return `buffer-${index}`;
 }
 
+type BoundBatchFile =
+  | { readonly fileName: string; readonly file: AudioFileInput }
+  | { readonly fileName: string; readonly error: Error };
+
 /** Open, validate, and process one file; the error item is the catch result. */
 async function processBatchFile<T>(
-  bound: { readonly file: AudioFileInput; readonly fileName: string },
+  bound: BoundBatchFile,
   taglib: TagLib,
   processor: (audioFile: AudioFile) => T,
   continueOnError: boolean,
 ): Promise<BatchItem<T>> {
-  const { file, fileName } = bound;
+  const { fileName } = bound;
   try {
-    const audioFile = await taglib.open(file);
+    if ("error" in bound) throw bound.error;
+    const audioFile = await taglib.open(bound.file);
     try {
       if (!audioFile.isValid()) {
         throw new InvalidFormatError(
@@ -63,11 +68,15 @@ async function executeBatch<T>(
   } = options;
   const items: BatchItem<T>[] = [];
   // Bind every string path before initialization (the first await), keeping
-  // each file's original display spelling for results and progress.
-  const bound = files.map((file, index) => ({
-    file: bindPath(file),
-    fileName: fileNameFor(file, index),
-  }));
+  // each file's original display spelling for results and progress. A binding
+  // failure becomes that input's error, never a whole-batch rejection.
+  const bound: BoundBatchFile[] = files.map((file, index) => {
+    const fileName = fileNameFor(file, index);
+    const binding = bindPathSafely(file);
+    return "error" in binding
+      ? { fileName, error: binding.error }
+      : { fileName, file: binding.bound };
+  });
   const taglib = await getTagLib();
   let processed = 0;
   const total = bound.length;

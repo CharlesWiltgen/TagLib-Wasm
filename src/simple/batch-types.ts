@@ -4,6 +4,10 @@
 export interface BatchOptions {
   concurrency?: number;
   continueOnError?: boolean;
+  /**
+   * Called as each input finishes, in completion order (not input order; the
+   * returned `items` array is always in input order).
+   */
   onProgress?: (processed: number, total: number, currentFile: string) => void;
   /** AbortSignal to cancel the batch operation between chunks. */
   signal?: AbortSignal;

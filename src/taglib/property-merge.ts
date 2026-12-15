@@ -15,14 +15,29 @@ import {
   propertySpellingRank,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
+import { assertWellFormedString } from "./string-input.ts";
 
 /** Reject a property key the native stores cannot represent safely. */
 export function assertValidPropertyKey(key: string): void {
+  if (key.length === 0) {
+    throw new MetadataError("write", "Property keys cannot be empty");
+  }
   if (key.includes("\0")) {
     throw new MetadataError(
       "write",
       `Property keys cannot contain embedded NUL bytes. Key: ${JSON.stringify(key)}`,
     );
+  }
+  assertWellFormedString(key, "property key");
+}
+
+/** Validate one field's values before the patch reaches either binding. */
+function assertValidPropertyValues(
+  key: string,
+  values: readonly string[],
+): void {
+  for (const value of values) {
+    assertWellFormedString(value, `property value for ${JSON.stringify(key)}`);
   }
 }
 
@@ -53,6 +68,7 @@ export function toNativePropertyPatch(
   for (const [key, values] of Object.entries(update)) {
     if (values === undefined) continue;
     assertValidPropertyKey(key);
+    assertValidPropertyValues(key, values);
     const target = canonicalPropertyKey(key);
     setOwnValue(patch, target, [...values]);
     for (const alias of propertyKeyAliases(target)) {

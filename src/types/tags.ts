@@ -36,8 +36,8 @@ export interface Tag {
 /**
  * Basic tag data as returned by the internal FileHandle interface.
  * Single string values (not arrays): each scalar field comes from the live
- * TagLib tag's scalar getter (multi-value fields are joined with " / " where
- * TagLib's getter does that).
+ * TagLib tag's scalar getter (multi-value fields use TagLib's format
+ * separator, `" / "` for generic/Xiph and `", "` for MP4).
  * @internal
  */
 export interface BasicTagData {

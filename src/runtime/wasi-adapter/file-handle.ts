@@ -46,6 +46,7 @@ import {
   writeLiveScalar,
 } from "./live-io.ts";
 import { toNativePropertyPatch } from "../../taglib/property-merge.ts";
+import { assertWellFormedBasicTagStrings } from "../../taglib/string-input.ts";
 
 const encoder = new TextEncoder();
 
@@ -127,6 +128,7 @@ export class WasiFileHandle implements FileHandle {
 
   setTagData(data: Partial<BasicTagData>): boolean {
     this.checkNotDestroyed();
+    assertWellFormedBasicTagStrings(data);
     let accepted = true;
     for (const field of [
       "title",

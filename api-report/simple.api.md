@@ -64,7 +64,6 @@ export interface BatchOptions {
     // (undocumented)
     continueOnError?: boolean;
     includeProperties?: string[];
-    // (undocumented)
     onProgress?: (processed: number, total: number, currentFile: string) => void;
     signal?: AbortSignal;
 }

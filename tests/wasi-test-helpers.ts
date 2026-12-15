@@ -7,6 +7,7 @@ import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
+import { throwForErrorCode } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import type { ExtendedTag } from "../src/types.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import { normalizeTagInput } from "../src/utils/tag-mapping.ts";
@@ -77,6 +78,39 @@ export function fileExists(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Read the legacy `tl_read_tags` MessagePack reply for ABI-level tests. */
+export function readTagsFromWasm(
+  wasi: WasiModule,
+  buffer: Uint8Array,
+): Uint8Array {
+  using arena = new WasmArena(wasi);
+
+  const inputBuf = arena.allocBuffer(buffer);
+  const outSizePtr = arena.allocUint32();
+
+  const resultPtr = wasi.tl_read_tags(
+    0,
+    inputBuf.ptr,
+    inputBuf.size,
+    outSizePtr.ptr,
+  );
+
+  if (resultPtr === 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "read tags",
+      `. Buffer size: ${buffer.length} bytes`,
+      buffer.length,
+    );
+  }
+
+  const outSize = outSizePtr.readUint32();
+  const u8 = new Uint8Array(wasi.memory.buffer);
+  const result = new Uint8Array(u8.slice(resultPtr, resultPtr + outSize));
+  wasi.free(resultPtr);
+  return result;
 }
 
 function readCString(memory: WebAssembly.Memory, ptr: number): string {

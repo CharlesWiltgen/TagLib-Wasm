@@ -19,11 +19,11 @@ type RawTag = Record<string, unknown>;
 import {
   fileExists,
   FORMAT_FILES,
+  readTagsFromWasm,
   readTagsViaBuffer,
   readTagsViaPath,
   writeTagsWasi,
 } from "./wasi-test-helpers.ts";
-import { readTagsFromWasm } from "../src/runtime/wasi-adapter/wasm-io.ts";
 
 const PROJECT_ROOT = resolve(process.cwd());
 const TEST_FILES_DIR = resolve(PROJECT_ROOT, "tests/test-files");
@@ -284,7 +284,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
   });
 
-  it("readTagsFromWasm should read tags via production code path", async () => {
+  it("the legacy tl_read_tags boundary still reads tags via its ABI path", async () => {
     using wasi = await loadWasiHost({
       wasmPath: WASM_PATH,
       preopens: { "/test": TEST_FILES_DIR },

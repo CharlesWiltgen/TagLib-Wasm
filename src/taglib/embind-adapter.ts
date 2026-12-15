@@ -17,6 +17,7 @@ import type {
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import { toNativePropertyPatch } from "./property-merge.ts";
+import { assertWellFormedBasicTagStrings } from "./string-input.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -221,6 +222,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }
     },
     setTagData(data: Partial<BasicTagData>): boolean {
+      assertWellFormedBasicTagStrings(data);
       const tw = raw.getTag();
       try {
         if (data.title !== undefined) tw.setTitle(data.title);

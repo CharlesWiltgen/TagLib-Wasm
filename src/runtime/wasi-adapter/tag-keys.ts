@@ -55,17 +55,18 @@ export const INTERNAL_KEYS = new Set([
 
 /**
  * A frame that exists holding an empty string is not the same state as no frame
- * at all, and the read snapshot must say so — otherwise the save cannot carry
- * the value back, `setProperties()` sees the field as absent, and TagLib deletes
- * a frame the caller never touched (taglib-yc1x).
+ * at all, and the live read projection must say so — otherwise the property
+ * map sees the field as absent, and a later write can drop a frame the caller
+ * never touched (taglib-yc1x).
  *
- * The C++ encoder emits a single value as a bare string, and both `cleanObject`
- * and `getProperties` drop a bare `""`. An ARRAY containing `""` already
- * survives every one of those layers, so promoting the bare form to `[""]` here
- * carries the value end to end without touching the encoder or the decoder.
+ * The C++ read projection emits a single value as a bare string, and both
+ * `cleanObject` and `getProperties` drop a bare `""`. An ARRAY containing `""`
+ * already survives every one of those layers, so promoting the bare form to
+ * `[""]` here carries the value end to end without touching the encoder or the
+ * decoder.
  *
  * This only concerns readable tag properties: audio metrics and the internal
- * write-time channels keep their own shapes.
+ * read/write channels keep their own shapes.
  */
 export function preserveEmptyValues(
   data: Record<string, unknown>,

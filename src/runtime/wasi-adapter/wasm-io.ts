@@ -1,12 +1,12 @@
 /**
- * @fileoverview Wasm I/O operations for WASI tag reading and writing
+ * @fileoverview Shared WASI boundary error-code mapping.
  *
- * Pure functions that handle the low-level Wasm memory allocation
- * and TagLib C API calls for reading and writing audio metadata.
+ * The live admission and read/write paths all turn a `tl_*` error code into
+ * the same public error class here. Legacy `tl_read_tags` ABI coverage lives
+ * in the test helpers, not on the production admission path.
  */
 
-import type { WasiModule } from "./types.ts";
-import { WasmArena, WasmMemoryError } from "../wasi-memory.ts";
+import { WasmMemoryError } from "../wasi-memory.ts";
 import {
   FileOperationError,
   InvalidFormatError,
@@ -65,36 +65,4 @@ export function throwForErrorCode(
         errorCode,
       );
   }
-}
-
-export function readTagsFromWasm(
-  wasi: WasiModule,
-  buffer: Uint8Array,
-): Uint8Array {
-  using arena = new WasmArena(wasi);
-
-  const inputBuf = arena.allocBuffer(buffer);
-  const outSizePtr = arena.allocUint32();
-
-  const resultPtr = wasi.tl_read_tags(
-    0,
-    inputBuf.ptr,
-    inputBuf.size,
-    outSizePtr.ptr,
-  );
-
-  if (resultPtr === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read tags",
-      `. Buffer size: ${buffer.length} bytes`,
-      buffer.length,
-    );
-  }
-
-  const outSize = outSizePtr.readUint32();
-  const u8 = new Uint8Array(wasi.memory.buffer);
-  const result = new Uint8Array(u8.slice(resultPtr, resultPtr + outSize));
-  wasi.free(resultPtr);
-  return result;
 }

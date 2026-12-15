@@ -95,7 +95,18 @@ function runOnFixture(source: string) {
     cwd: ROOT,
     encoding: "utf8",
   });
-  return { absolute, result };
+  return { absolute, fixture, result };
+}
+
+/** The BOM-preserving decoder must appear once, as the whole assignment, and
+ * never as a call chained onto an already-patched decoder. */
+function expectBomDecoderPatched(text: string): void {
+  const matches = text.match(/new TextDecoder\("utf-8",\{ignoreBOM:true\}\)/g);
+  expect(matches?.length).toStrictEqual(1);
+  expect(text).toMatch(
+    /var UTF8Decoder=globalThis\.TextDecoder&&new TextDecoder\("utf-8",\{ignoreBOM:true\}\);/,
+  );
+  expect(text).not.toMatch(/ignoreBOM:true\}\)\s*\(/);
 }
 
 describe("fix-deno-compat", () => {
@@ -111,7 +122,7 @@ describe("fix-deno-compat", () => {
     expect(wrapper).toContain("(!ENVIRONMENT_IS_NODE||ENVIRONMENT_IS_DENO)");
     // The JSR unfurl alias: bare key (the build guard greps it) plus the
     // "./"-prefixed twin deno publish rewrites the wasm to import.
-    expect(wrapper).toContain('new TextDecoder("utf-8",{ignoreBOM:true})');
+    expectBomDecoderPatched(wrapper);
     expect(wrapper).toMatch(/var imports=\{[A-Za-z_$][\w$]*:wasmImports/);
     expect(wrapper).toMatch(/var imports=\{[^}]*"\.\/[^"]*":wasmImports/);
   });
@@ -127,9 +138,49 @@ describe("fix-deno-compat", () => {
       for (const name of PATCH_NAMES) expect(result.stdout).toContain(name);
       const patched = readFileSync(absolute, "utf8");
       expect(patched).toMatch(/var\s+ENVIRONMENT_IS_DENO\s*=/);
-      expect(patched).toContain('new TextDecoder("utf-8",{ignoreBOM:true})');
+      expectBomDecoderPatched(patched);
       expect(patched).toMatch(/var imports=\{[A-Za-z_$][\w$]*:wasmImports/);
       expect(patched).toContain('"./a":wasmImports');
+    } finally {
+      rmSync(absolute, { force: true });
+    }
+  });
+
+  it.each([
+    ["minified", MINIFIED],
+    ["minified (parenthesized await)", PAREN_MINIFIED],
+    ["unminified", UNMINIFIED],
+  ])("patching %s glue twice is byte-identical", (_shape, source) => {
+    const { absolute, fixture, result } = runOnFixture(source);
+    try {
+      expect(result.status, result.stderr).toStrictEqual(0);
+      const once = readFileSync(absolute, "utf8");
+      expectBomDecoderPatched(once);
+      const second = spawnSync(process.execPath, [PATCHER, fixture], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+      expect(second.status, second.stderr).toStrictEqual(0);
+      for (const name of PATCH_NAMES) expect(second.stdout).toContain(name);
+      expect(readFileSync(absolute, "utf8")).toStrictEqual(once);
+    } finally {
+      rmSync(absolute, { force: true });
+    }
+  });
+
+  it("keeps an already-patched decoder byte-identical", () => {
+    const alreadyPatched = MINIFIED.replace(
+      "var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder;",
+      'var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder("utf-8",{ignoreBOM:true});',
+    );
+    const { absolute, result } = runOnFixture(alreadyPatched);
+    try {
+      expect(result.status, result.stderr).toStrictEqual(0);
+      const patched = readFileSync(absolute, "utf8");
+      expectBomDecoderPatched(patched);
+      expect(patched).toContain(
+        'var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder("utf-8",{ignoreBOM:true});',
+      );
     } finally {
       rmSync(absolute, { force: true });
     }

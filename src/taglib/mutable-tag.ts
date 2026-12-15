@@ -2,10 +2,14 @@
  * Mutable tag interface for the Full API's direct C++ binding.
  *
  * Reads and writes forward to TagLib's `Tag` accessors on the live file
- * object. A multi-value field reads through TagLib's scalar getter (which
- * joins values with " / "); the property map (`properties()` / `getProperty()`)
- * is the array view and the way to write a multi-value list. This is the
- * interface returned by `AudioFile.tag()` in the Full API. Setters are
+ * object. A multi-value field reads through TagLib's scalar getter, which joins
+ * values with TagLib's format separator (`" / "` for generic/Xiph accessors,
+ * `", "` for MP4); the property map (`properties()` / `getProperty()`) is the
+ * array view and the way to write a multi-value list. Direct Tag setters
+ * (`setTitle`, `setArtist`, `setAlbum`, `setComment`, `setGenre`, `setYear`,
+ * and `setTrack(number)` without a total) call TagLib's native `Tag` setters;
+ * `setDate` and `setTrack(value, total)` write through the PropertyMap. This
+ * is the interface returned by `AudioFile.tag()` in the Full API. Setters are
  * chainable.
  *
  * The Simple API's `Tag` type is different: it wraps values in `string[]` arrays
