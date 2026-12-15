@@ -133,19 +133,19 @@ public:
     
     unsigned int track() const;
     
-    void setTitle(const std::string& value);
+    bool setTitle(const std::string& value);
     
-    void setArtist(const std::string& value);
+    bool setArtist(const std::string& value);
     
-    void setAlbum(const std::string& value);
+    bool setAlbum(const std::string& value);
     
-    void setComment(const std::string& value);
+    bool setComment(const std::string& value);
     
-    void setGenre(const std::string& value);
+    bool setGenre(const std::string& value);
     
-    void setYear(unsigned int value);
+    bool setYear(unsigned int value);
     
-    void setTrack(unsigned int value);
+    bool setTrack(unsigned int value);
 };
 
 class AudioPropertiesWrapper {
@@ -981,15 +981,16 @@ public:
         return obj;
     }
     
-    void setProperties(const val& properties) {
+    bool setProperties(const val& properties) {
         requireValid();
+        rawOwnership_.beginWrite();
 
         // MP4 saves are a delta: only the written fields may be applied.
         // TagLib's setProperties() is replace-style and re-encodes untouched
         // atoms, so route MP4 through the same applier as WASI.
         if (dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr) {
             applyMP4PropertyFields(properties);
-            return;
+            return rawOwnership_.writeAccepted();
         }
         
         // Non-MP4: apply the named keys as a delta to their physical owners,
@@ -1022,6 +1023,7 @@ public:
 
         taglib_wasm::apply_live_property_delta(
             fileRef->file(), propMap, &id3v1Tracker_, &rawOwnership_);
+        return rawOwnership_.writeAccepted();
     }
     
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
@@ -1088,8 +1090,9 @@ public:
     // A typed comment is a COMMENT mutation, not a property-map rewrite of
     // the read projection: the delta engine applies it to the physical owners
     // (and only them), so an untouched ID3v1/APEv2 artist stays as it was.
-    void writeComment(const std::string& value) {
+    bool writeComment(const std::string& value) {
         requireValid();
+        rawOwnership_.beginWrite();
         TagLib::PropertyMap delta;
         TagLib::StringList values;
         if (!value.empty())
@@ -1097,13 +1100,15 @@ public:
         delta["COMMENT"] = values;
         taglib_wasm::apply_live_property_delta(
             fileRef->file(), delta, &id3v1Tracker_, &rawOwnership_);
+        return rawOwnership_.writeAccepted();
     }
 
     // One named field, applied as a DELTA to the physical owner(s) that can
     // hold it. The old read-modify-write rebuilt the whole union projection
     // through File::setProperties, which replaced the secondary tags too.
-    void setProperty(const std::string& key, const std::string& value) {
+    bool setProperty(const std::string& key, const std::string& value) {
         requireValid();
+        rawOwnership_.beginWrite();
         TagLib::StringList values;
         if (!value.empty())
             values.append(TagLib::String(value, TagLib::String::UTF8));
@@ -1117,6 +1122,7 @@ public:
             taglib_wasm::apply_live_property_delta(
                 fileRef->file(), delta, &id3v1Tracker_, &rawOwnership_);
         }
+        return rawOwnership_.writeAccepted();
     }
     
     // MP4-specific methods
@@ -1460,9 +1466,10 @@ public:
     // setter removes the format's existing pictures and writes the new list.
     // The public surface rejects formats with no picture-capable tag before
     // this call (UnsupportedFormatError), so the boundary does not report it.
-    void setPictures(const val& pictures) {
+    bool setPictures(const val& pictures) {
         requireValid();
-        if (!pictures.isArray()) return;
+        rawOwnership_.beginWrite();
+        if (!pictures.isArray()) return false;
 
         TagLib::List<TagLib::VariantMap> entries;
         const int length = pictures["length"].as<int>();
@@ -1472,20 +1479,22 @@ public:
         }
 
         taglib_wasm::set_pictures(fileRef->file(), entries, &rawOwnership_);
+        return rawOwnership_.writeAccepted();
     }
 
     // Append one picture through the native picture collection, preserving
     // every field of the pictures already stored (FLAC dimensions/palette etc).
-    void addPicture(const val& picture) {
+    bool addPicture(const val& picture) {
         requireValid();
         taglib_wasm::add_picture(fileRef->file(), pictureEntryFromVal(picture));
+        return true;
     }
 
     // Remove all pictures from the audio file. An empty list has nothing to
     // store, so the public surface permits it on every format.
-    void removePictures() {
+    bool removePictures() {
         val emptyArray = val::array();
-        setPictures(emptyArray);
+        return setPictures(emptyArray);
     }
 
     // Get all chapters from the audio file (ID3v2 CHAP / MP4 QuickTime > Nero).
@@ -1537,14 +1546,18 @@ public:
     }
 
     // Replace all chapters. mp4Style is "quicktime" (default) | "nero" | "both".
-    void setChapters(const val& chapters, const std::string& mp4Style) {
+    bool setChapters(const val& chapters, const std::string& mp4Style) {
         requireValid();
-        if (!chapters.isArray()) return;
+        rawOwnership_.beginWrite();
+        if (!chapters.isArray()) return false;
         TagLib::File* f = fileRef->file();
         int length = chapters["length"].as<int>();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (rawOwnership_.owns("CHAP")) return;
+            if (rawOwnership_.owns("CHAP")) {
+                rawOwnership_.noteSuppressed();
+                return false;
+            }
             TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
             tag->removeFrames("CHAP");
             for (int i = 0; i < length; i++) {
@@ -1593,6 +1606,7 @@ public:
                 mp4File->setNeroChapters(list);
             }
         }
+        return rawOwnership_.writeAccepted();
     }
 
     // Typed ID3v2 synchronized lyrics (SYLT). Returns an array of
@@ -1628,12 +1642,16 @@ public:
     }
 
     // Replace every SYLT frame; [] clears them.
-    void setSynchronizedLyrics(const val& entries) {
+    bool setSynchronizedLyrics(const val& entries) {
         requireValid();
-        if (!entries.isArray()) return;
+        rawOwnership_.beginWrite();
+        if (!entries.isArray()) return false;
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg) return;
-        if (rawOwnership_.owns("SYLT")) return;
+        if (!mpeg) return true;
+        if (rawOwnership_.owns("SYLT")) {
+            rawOwnership_.noteSuppressed();
+            return false;
+        }
         TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
         tag->removeFrames("SYLT");
 
@@ -1680,6 +1698,7 @@ public:
             frame->setSynchedText(lines);
             tag->addFrame(frame);
         }
+        return true;
     }
 
     // Typed event timing codes (ETCO): {timestampFormat, events:[{timeMs,type}]}.
@@ -1709,18 +1728,22 @@ public:
     }
 
     // Replace the ETCO frame; null/undefined removes it.
-    void setEventTimingCodes(const val& codes) {
+    bool setEventTimingCodes(const val& codes) {
         requireValid();
+        rawOwnership_.beginWrite();
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg) return;
-        if (rawOwnership_.owns("ETCO")) return;
+        if (!mpeg) return true;
+        if (rawOwnership_.owns("ETCO")) {
+            rawOwnership_.noteSuppressed();
+            return false;
+        }
         if (codes.isUndefined() || codes.isNull()) {
             // A pending ETCO write left the frame on the live tag; the
             // on-disk location hasID3v2Tag() reports is still absent.
             if (TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag()) {
                 tag->removeFrames("ETCO");
             }
-            return;
+            return true;
         }
         TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
         tag->removeFrames("ETCO");
@@ -1746,6 +1769,7 @@ public:
         }
         frame->setSynchedEvents(events);
         tag->addFrame(frame);
+        return true;
     }
 
     // BWF bext/iXML — raw passthrough for WAV and FLAC. Parsing is done in TS.
@@ -1850,9 +1874,10 @@ public:
 
     // Set ratings in the audio file (replace all existing). One native
     // model/application shared with the WASI boundary.
-    void setRatings(const val& ratings) {
+    bool setRatings(const val& ratings) {
         requireValid();
-        if (!ratings.isArray()) return;
+        rawOwnership_.beginWrite();
+        if (!ratings.isArray()) return false;
         std::vector<taglib_wasm::RatingEntry> entries;
         const int length = ratings["length"].as<int>();
         if (length > 0) entries.reserve(static_cast<size_t>(length));
@@ -1871,7 +1896,7 @@ public:
                 if (!std::isfinite(counter) || counter < 0 ||
                     counter > 4294967295.0 || std::floor(counter) != counter) {
                     // Reject the whole operation before mutating the tag.
-                    return;
+                    return false;
                 }
                 entry.counter = static_cast<uint32_t>(counter);
             }
@@ -1879,6 +1904,7 @@ public:
         }
         taglib_wasm::apply_ratings_to_file(fileRef->file(), entries,
                                            &rawOwnership_);
+        return rawOwnership_.writeAccepted();
     }
 
     // Raw ID3v2 frames (taglib-b67, MP3 only). data = frame BODY bytes.
@@ -1920,11 +1946,12 @@ public:
         return frames;
     }
 
-    void setId3v2Frames(const std::string& id, const val& bodies) {
+    bool setId3v2Frames(const std::string& id, const val& bodies) {
         requireValid();
-        if (id.size() != 4) return;
+        rawOwnership_.beginWrite();
+        if (id.size() != 4) return false;
         auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpegFile) return;
+        if (!mpegFile) return false;
 
         TagLib::ByteVector idBv(id.data(), 4);
         int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
@@ -1934,7 +1961,7 @@ public:
                 tag->removeFrames(idBv);
             }
             rawOwnership_.noteRemoved(id);
-            return;
+            return true;
         }
 
         rawOwnership_.noteWritten(id);
@@ -1949,10 +1976,11 @@ public:
             full.append(body);
             tag->addFrame(new TagLib::ID3v2::UnknownFrame(full));
         }
+        return true;
     }
 
-    void removeId3v2Frames(const std::string& id) {
-        setId3v2Frames(id, val::array());
+    bool removeId3v2Frames(const std::string& id) {
+        return setId3v2Frames(id, val::array());
     }
 
     // Explicitly destroy all resources
@@ -2041,70 +2069,97 @@ unsigned int TagWrapper::track() const {
     return tag->track();
 }
 
-void TagWrapper::setTitle(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return;
-    if (owner != nullptr && owner->rawOwnership_.owns("TIT2")) return;
+bool TagWrapper::setTitle(const std::string& value) {
+    if (owner != nullptr) {
+        owner->requireValid();
+        owner->rawOwnership_.beginWrite();
+    }
+    if (!tag) return false;
+    if (owner != nullptr && owner->rawOwnership_.owns("TIT2")) {
+        owner->rawOwnership_.noteSuppressed();
+        return false;
+    }
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "TITLE", text);
-        return;
+        return true;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "TITLE", text);
-        return;
+        return true;
     }
     taglib_wasm::prepare_typed_id3v2_frame(file, "TIT2");
     tag->setTitle(text);
     taglib_wasm::force_text_frame_utf8(file, "TIT2");
+    return true;
 }
 
-void TagWrapper::setArtist(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return;
-    if (owner != nullptr && owner->rawOwnership_.owns("TPE1")) return;
+bool TagWrapper::setArtist(const std::string& value) {
+    if (owner != nullptr) {
+        owner->requireValid();
+        owner->rawOwnership_.beginWrite();
+    }
+    if (!tag) return false;
+    if (owner != nullptr && owner->rawOwnership_.owns("TPE1")) {
+        owner->rawOwnership_.noteSuppressed();
+        return false;
+    }
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "ARTIST", text);
-        return;
+        return true;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "ARTIST", text);
-        return;
+        return true;
     }
     taglib_wasm::prepare_typed_id3v2_frame(file, "TPE1");
     tag->setArtist(text);
     taglib_wasm::force_text_frame_utf8(file, "TPE1");
+    return true;
 }
 
-void TagWrapper::setAlbum(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return;
-    if (owner != nullptr && owner->rawOwnership_.owns("TALB")) return;
+bool TagWrapper::setAlbum(const std::string& value) {
+    if (owner != nullptr) {
+        owner->requireValid();
+        owner->rawOwnership_.beginWrite();
+    }
+    if (!tag) return false;
+    if (owner != nullptr && owner->rawOwnership_.owns("TALB")) {
+        owner->rawOwnership_.noteSuppressed();
+        return false;
+    }
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "ALBUM", text);
-        return;
+        return true;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "ALBUM", text);
-        return;
+        return true;
     }
     taglib_wasm::prepare_typed_id3v2_frame(file, "TALB");
     tag->setAlbum(text);
     taglib_wasm::force_text_frame_utf8(file, "TALB");
+    return true;
 }
 
-void TagWrapper::setComment(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return;
-    if (owner != nullptr && owner->rawOwnership_.owns("COMM")) return;
+bool TagWrapper::setComment(const std::string& value) {
+    if (owner != nullptr) {
+        owner->requireValid();
+        owner->rawOwnership_.beginWrite();
+    }
+    if (!tag) return false;
+    if (owner != nullptr && owner->rawOwnership_.owns("COMM")) {
+        owner->rawOwnership_.noteSuppressed();
+        return false;
+    }
     // MP4 has one tag whose item surface the property engine does not own;
     // the typed setter is already the per-field write there.
     if (file == nullptr ||
         dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
         tag->setComment(TagLib::String(value, TagLib::String::UTF8));
-        return;
+        return true;
     }
     // Same mutation engine as a property COMMENT write: a typed comment must
     // not rebuild the other union tags from the file projection.
@@ -2116,30 +2171,44 @@ void TagWrapper::setComment(const std::string& value) {
     taglib_wasm::apply_live_property_delta(
         file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr,
         owner != nullptr ? &owner->rawOwnership_ : nullptr);
+    return owner != nullptr ? owner->rawOwnership_.writeAccepted() : true;
 }
 
-void TagWrapper::setGenre(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return;
-    if (owner != nullptr && owner->rawOwnership_.owns("TCON")) return;
+bool TagWrapper::setGenre(const std::string& value) {
+    if (owner != nullptr) {
+        owner->requireValid();
+        owner->rawOwnership_.beginWrite();
+    }
+    if (!tag) return false;
+    if (owner != nullptr && owner->rawOwnership_.owns("TCON")) {
+        owner->rawOwnership_.noteSuppressed();
+        return false;
+    }
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "GENRE", text);
-        return;
+        return true;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "GENRE", text);
-        return;
+        return true;
     }
     taglib_wasm::prepare_typed_id3v2_frame(file, "TCON");
     tag->setGenre(text);
     taglib_wasm::force_text_frame_utf8(file, "TCON");
+    return true;
 }
 
-void TagWrapper::setYear(unsigned int value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return;
-    if (owner != nullptr && owner->rawOwnership_.owns("TDRC")) return;
+bool TagWrapper::setYear(unsigned int value) {
+    if (owner != nullptr) {
+        owner->requireValid();
+        owner->rawOwnership_.beginWrite();
+    }
+    if (!tag) return false;
+    if (owner != nullptr && owner->rawOwnership_.owns("TDRC")) {
+        owner->rawOwnership_.noteSuppressed();
+        return false;
+    }
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
@@ -2152,25 +2221,32 @@ void TagWrapper::setYear(unsigned int value) {
         taglib_wasm::apply_live_property_delta(
             file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr,
             owner != nullptr ? &owner->rawOwnership_ : nullptr);
-        return;
+        return owner != nullptr ? owner->rawOwnership_.writeAccepted() : true;
     }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "DATE", text);
-        return;
+        return true;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "DATE", text);
-        return;
+        return true;
     }
     taglib_wasm::prepare_typed_id3v2_frame(file, "TDRC");
     tag->setYear(value);
     taglib_wasm::force_text_frame_utf8(file, "TDRC");
+    return true;
 }
 
-void TagWrapper::setTrack(unsigned int value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return;
-    if (owner != nullptr && owner->rawOwnership_.owns("TRCK")) return;
+bool TagWrapper::setTrack(unsigned int value) {
+    if (owner != nullptr) {
+        owner->requireValid();
+        owner->rawOwnership_.beginWrite();
+    }
+    if (!tag) return false;
+    if (owner != nullptr && owner->rawOwnership_.owns("TRCK")) {
+        owner->rawOwnership_.noteSuppressed();
+        return false;
+    }
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
@@ -2183,15 +2259,15 @@ void TagWrapper::setTrack(unsigned int value) {
         taglib_wasm::apply_live_property_delta(
             file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr,
             owner != nullptr ? &owner->rawOwnership_ : nullptr);
-        return;
+        return owner != nullptr ? owner->rawOwnership_.writeAccepted() : true;
     }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "TRACKNUMBER", text);
-        return;
+        return true;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "TRACKNUMBER", text);
-        return;
+        return true;
     }
     if (auto* v2 = taglib_wasm::live_id3v2_tag(file)) {
         taglib_wasm::remove_id3v2_txxx_key_frames(v2, "TRACKNUMBER");
@@ -2202,6 +2278,7 @@ void TagWrapper::setTrack(unsigned int value) {
     if (owner != nullptr && taglib_wasm::has_live_id3v1_tag(file)) {
         owner->id3v1Tracker_.noteCommentOrTrackMutation();
     }
+    return true;
 }
 
 EMSCRIPTEN_BINDINGS(taglib) {

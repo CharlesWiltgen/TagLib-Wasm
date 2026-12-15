@@ -448,14 +448,22 @@ tl_error_code apply_synchronized_from_msgpack(
     if (!mpeg) return TL_SUCCESS; // Other formats: silently skip.
 
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
-    if (sylt_found &&
-        !(rawOwnership != nullptr && rawOwnership->owns("SYLT"))) {
-        write_sylt(tag, sylt);
+    if (sylt_found) {
+        if (rawOwnership != nullptr && rawOwnership->owns("SYLT")) {
+            rawOwnership->noteSuppressed();
+        } else {
+            write_sylt(tag, sylt);
+            if (rawOwnership != nullptr) rawOwnership->noteApplied();
+        }
     }
-    if (etco_found &&
-        !(rawOwnership != nullptr && rawOwnership->owns("ETCO"))) {
-        if (etco_clear) tag->removeFrames("ETCO");
-        else write_etco(tag, etco);
+    if (etco_found) {
+        if (rawOwnership != nullptr && rawOwnership->owns("ETCO")) {
+            rawOwnership->noteSuppressed();
+        } else {
+            if (etco_clear) tag->removeFrames("ETCO");
+            else write_etco(tag, etco);
+            if (rawOwnership != nullptr) rawOwnership->noteApplied();
+        }
     }
     return TL_SUCCESS;
 }

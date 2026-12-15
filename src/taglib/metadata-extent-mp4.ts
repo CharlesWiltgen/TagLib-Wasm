@@ -97,6 +97,122 @@ function hasChapterTrackRef(
  * absolute offsets (mp4qtchapterlist.cpp), so the windows cannot read or
  * rewrite them.
  */
+/** TagLib top-level atom types whose payload it parses as child atoms. */
+const MP4_CONTAINER_TYPES: Readonly<Record<string, true>> = {
+  moov: true,
+  udta: true,
+  mdia: true,
+  meta: true,
+  ilst: true,
+  stbl: true,
+  minf: true,
+  moof: true,
+  traf: true,
+  trak: true,
+  stsd: true,
+  stem: true,
+};
+
+interface AtomHeader {
+  readonly type: string;
+  readonly size: number;
+  readonly headerLen: number;
+}
+
+/** Read one top-level atom header from the head or tail window at `offset`. */
+function atomHeaderInWindows(
+  header: Uint8Array,
+  tail: Uint8Array,
+  totalSize: number,
+  offset: number,
+): AtomHeader | undefined {
+  const headLen = header.length;
+  const tailStart = totalSize - tail.length;
+  const sliceAt = (at: number, len: number): Uint8Array | undefined => {
+    if (at < 0 || at + len > totalSize) return undefined;
+    if (at + len <= headLen) return header.subarray(at, at + len);
+    if (at >= tailStart) {
+      return tail.subarray(at - tailStart, at - tailStart + len);
+    }
+    return undefined;
+  };
+  const fixed = sliceAt(offset, 8);
+  if (fixed === undefined) return undefined;
+  const view = new DataView(fixed.buffer, fixed.byteOffset, fixed.byteLength);
+  let size = view.getUint32(0);
+  let headerLen = 8;
+  if (size === 1) {
+    const extended = sliceAt(offset + 8, 8);
+    if (extended === undefined) return undefined;
+    size = Number(
+      new DataView(
+        extended.buffer,
+        extended.byteOffset,
+        extended.byteLength,
+      ).getBigUint64(0),
+    );
+    headerLen = 16;
+  } else if (size === 0) {
+    size = totalSize - offset;
+  }
+  if (
+    !Number.isSafeInteger(size) ||
+    size < headerLen ||
+    offset + size > totalSize
+  ) {
+    return undefined;
+  }
+  return {
+    type: String.fromCodePoint(fixed[4], fixed[5], fixed[6], fixed[7]),
+    size,
+    headerLen,
+  };
+}
+
+/**
+ * True when the windows make TagLib's top-level MP4 atom walk preserve the
+ * properties a full read reports. Properties derive fallback bitrates from
+ * `mdat` lengths, and the atom walker drops an unreadable atom and everything
+ * after it, so every top-level header up to the media data must be readable
+ * from a window and each container payload must not be cut by the opaque gap.
+ * A trailing unreadable atom is accepted only after moov and an mdat were
+ * already observed.
+ */
+export function mp4TopLevelAtomsObservable(
+  header: Uint8Array,
+  tail: Uint8Array,
+  totalSize: number,
+  start = 0,
+): boolean {
+  if (totalSize <= 0) return false;
+  const headLen = header.length;
+  const tailStart = totalSize - tail.length;
+  let offset = start;
+  let sawMoov = false;
+  let sawMdat = false;
+  while (offset + 8 <= totalSize) {
+    const atom = atomHeaderInWindows(header, tail, totalSize, offset);
+    if (atom === undefined) {
+      // TagLib drops an unreadable trailing atom and everything after it.
+      // That only preserves the measurements when moov and an mdat were
+      // already observed before the gap.
+      return sawMoov && sawMdat;
+    }
+    if (atom.type === "moov") sawMoov = true;
+    if (atom.type === "mdat") sawMdat = true;
+    if (MP4_CONTAINER_TYPES[atom.type] === true) {
+      const payloadStart = offset + atom.headerLen;
+      const payloadEnd = offset + atom.size;
+      const inHead = payloadEnd <= headLen;
+      const inTail = payloadStart >= tailStart && payloadEnd <= totalSize;
+      if (!inHead && !inTail) return false;
+    }
+    offset += atom.size;
+    if (offset >= totalSize) return offset === totalSize;
+  }
+  return true;
+}
+
 export function mp4MoovEnd(
   bytes: Uint8Array,
   limit: number,

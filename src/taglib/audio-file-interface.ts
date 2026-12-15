@@ -181,7 +181,7 @@ export interface AudioFile {
    * a no-replace hard link, so a file that appears at the destination before
    * the link commits aborts the save without being overwritten. A
    * partially loaded handle re-reads the complete source and replays the edits
-   * recorded on it onto a fresh full handle, then publishes the result the
+   * it accepted onto a fresh full handle, then publishes the result the
    * same way. The source identity captured at open is checked before
    * publishing (including a path-backed save-as, whose detach reads the source
    * stream, re-checked after detach). The destination is resolved once and its
@@ -203,7 +203,7 @@ export interface AudioFile {
    * or a failed publication) settles the handle to an invalid state and
    * requires reopening; an invalid handle rejects every later `save()` and
    * `saveToFile()` immediately. Failures before rendering (target validation,
-   * source re-read, or applying the recorded edits onto a fresh handle) leave
+   * source re-read, or applying the accepted edits onto a fresh handle) leave
    * the handle at its pre-save state, except a source-generation mismatch
    * detected after a path-backed handle detaches: the detached stream is no
    * longer trusted, so the handle is invalidated. A named pre-write refusal

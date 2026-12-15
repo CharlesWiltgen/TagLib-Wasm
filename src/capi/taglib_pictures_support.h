@@ -117,8 +117,10 @@ inline bool set_pictures(
     if (rawOwnership != nullptr &&
         dynamic_cast<TagLib::MPEG::File*>(file) != nullptr &&
         rawOwnership->owns("APIC")) {
+        rawOwnership->noteSuppressed();
         return true;
     }
+    if (rawOwnership != nullptr) rawOwnership->noteApplied();
 
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         if (pictures.isEmpty()) {

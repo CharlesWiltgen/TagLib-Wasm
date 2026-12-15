@@ -65,6 +65,8 @@ public:
     /** Drop the parsed file: only a failed save settles the handle this way. */
     void invalidate();
     bool isMp4() const { return mp4_; }
+    /** True unless the last mutation was suppressed by pending raw frames. */
+    bool lastWriteAccepted() const { return rawOwnership_.writeAccepted(); }
 
     /** Write a basic tag field; an empty value clears it. */
     bool setScalar(const char* field, std::string_view value);

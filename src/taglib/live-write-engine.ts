@@ -1,41 +1,42 @@
 /**
- * The WASI live handle's write engine.
+ * Shared write engine for both live adapters.
  *
- * It is the same model the Embind adapter runs: an MP4 property write is a
- * DELTA the native MP4 property writer applies (the live item map + TagLib's
- * ItemFactory are the authority), and every other format is a physical-owner
- * delta. Exact MP4 item operations go straight to the native atom verb.
+ * An MP4 property write is a DELTA the native MP4 property writer applies (the
+ * live item map + TagLib's ItemFactory are the authority), and every other
+ * format is a physical-owner delta. Exact MP4 item operations go straight to
+ * the native atom verb. Each operation reports whether the physical owner
+ * accepted it, so a partial handle's journal never records an ignored call.
  */
 
-import type { BasicTagData } from "../../types/tags.ts";
-import type { RawLyrics } from "../../wasm.ts";
-import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
-import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
-import type { MP4PropertyWriteKind } from "../../taglib/mp4-item-names.ts";
+import type { BasicTagData } from "../types/tags.ts";
+import type { RawLyrics } from "../wasm.ts";
+import { fromTagLibKey, toTagLibKey } from "../constants/properties.ts";
+import { basicTagWriteEntries } from "./mp4-atom-writes.ts";
+import type { MP4PropertyWriteKind } from "./mp4-item-names.ts";
 import {
   mp4PropertyWriteFields,
   propertyWriteDelta,
-} from "../../taglib/live-property-encoding.ts";
+} from "./live-property-encoding.ts";
 
 /** The primitives the engine needs; the live handle implements them. */
 export interface LiveWriteHost {
   isMP4(): boolean;
-  applyMP4PropertyFields(fields: Record<string, string[]>): void;
+  applyMP4PropertyFields(fields: Record<string, string[]>): boolean;
   /** The file's text properties under their original key spellings. */
   getRawProperties(): Record<string, string[]>;
   /** Apply one non-MP4 PropertyMap delta through the owner dispatcher. */
-  mergeProperties(next: Record<string, string[]>): void;
+  mergeProperties(next: Record<string, string[]>): boolean;
   /** Typed basic-tag setters, in WASI's order. */
-  writeTyped(data: Partial<BasicTagData>): void;
+  writeTyped(data: Partial<BasicTagData>): boolean;
   /** Comment write through the native property delta. */
-  writeComment(value: string): void;
+  writeComment(value: string): boolean;
 }
 
 export interface LiveWriteEngine {
-  writeProperty(key: string, value: string): void;
-  setTagData(data: Partial<BasicTagData>): void;
-  setProperties(update: Record<string, string[]>): void;
-  setLyrics(lyrics: RawLyrics[]): void;
+  writeProperty(key: string, value: string): boolean;
+  setTagData(data: Partial<BasicTagData>): boolean;
+  setProperties(update: Record<string, string[]>): boolean;
+  setLyrics(lyrics: RawLyrics[]): boolean;
 }
 
 /**
@@ -50,8 +51,10 @@ export interface LiveWriteEngine {
 function mergeProperties(
   host: LiveWriteHost,
   update: Record<string, string[]>,
-): void {
-  host.mergeProperties(propertyWriteDelta(update, host.getRawProperties()));
+): boolean {
+  return host.mergeProperties(
+    propertyWriteDelta(update, host.getRawProperties()),
+  );
 }
 
 export function createLiveWriteEngine(host: LiveWriteHost): LiveWriteEngine {
@@ -59,18 +62,16 @@ export function createLiveWriteEngine(host: LiveWriteHost): LiveWriteEngine {
   const applyMp4Write = (
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: MP4PropertyWriteKind,
-  ): void => {
+  ): boolean =>
     host.applyMP4PropertyFields(mp4PropertyWriteFields(entries, kind));
-  };
 
-  const writeProperty = (key: string, value: string): void => {
+  const writeProperty = (key: string, value: string): boolean => {
     const wireKey = toTagLibKey(fromTagLibKey(key));
     const entries: Record<string, string[]> = {
       [wireKey]: value === "" ? [] : [value],
     };
     if (host.isMP4()) {
-      applyMp4Write(entries, "singleProperty");
-      return;
+      return applyMp4Write(entries, "singleProperty");
     }
     // A typed single-value write, never a replace-style PropertyMap write: the
     // union projection would copy the primary tag's values into every
@@ -82,47 +83,42 @@ export function createLiveWriteEngine(host: LiveWriteHost): LiveWriteEngine {
       camel === "album" ||
       camel === "genre"
     ) {
-      host.writeTyped({ [camel]: value });
-      return;
+      return host.writeTyped({ [camel]: value });
     }
     if (wireKey === "COMMENT") {
-      host.writeComment(value);
-      return;
+      return host.writeComment(value);
     }
-    mergeProperties(host, entries);
+    return mergeProperties(host, entries);
   };
 
-  const setTagData = (data: Partial<BasicTagData>): void => {
+  const setTagData = (data: Partial<BasicTagData>): boolean => {
     const { entries } = basicTagWriteEntries(data);
     const keys = Object.keys(entries);
     const kind: MP4PropertyWriteKind =
       keys.length === 1 && keys[0] === "comment" ? "comment" : "typedSetter";
     if (host.isMP4()) {
-      applyMp4Write(entries, kind);
-      return;
+      return applyMp4Write(entries, kind);
     }
-    host.writeTyped(data);
+    return host.writeTyped(data);
   };
 
-  const setProperties = (update: Record<string, string[]>): void => {
-    if (Object.keys(update).length === 0) return; // A merge of nothing.
+  const setProperties = (update: Record<string, string[]>): boolean => {
+    if (Object.keys(update).length === 0) return true; // A merge of nothing.
     if (host.isMP4()) {
-      applyMp4Write(update, "propertyMap");
-      return;
+      return applyMp4Write(update, "propertyMap");
     }
-    mergeProperties(host, update);
+    return mergeProperties(host, update);
   };
 
-  const setLyrics = (lyrics: RawLyrics[]): void => {
+  const setLyrics = (lyrics: RawLyrics[]): boolean => {
     const mp4 = host.isMP4();
     const texts = lyrics
       .map((lyric) => lyric.text)
       .filter((text) => !mp4 || text !== "");
     if (mp4) {
-      applyMp4Write({ LYRICS: texts }, "propertyMap");
-      return;
+      return applyMp4Write({ LYRICS: texts }, "propertyMap");
     }
-    mergeProperties(host, { LYRICS: texts });
+    return mergeProperties(host, { LYRICS: texts });
   };
 
   return {

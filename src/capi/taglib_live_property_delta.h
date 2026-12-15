@@ -720,12 +720,16 @@ inline void apply_live_property_delta(
     // raw frame is removed or the file is saved. Filter before owner routing so
     // a secondary tag cannot receive a same-field edit either.
     TagLib::PropertyMap effective = delta;
+    bool suppressed = false;
     for (const auto& [key, values] : delta) {
         if (id3v2_raw_write_blocks_property(file, rawOwnership, key, values)) {
             effective.erase(key);
+            suppressed = true;
         }
     }
+    if (suppressed && rawOwnership != nullptr) rawOwnership->noteSuppressed();
     if (effective.isEmpty()) return;
+    if (rawOwnership != nullptr) rawOwnership->noteApplied();
 
     std::vector<TagLib::PropertyMap> ownerDeltas(owners.size());
     for (const auto& [key, values] : effective) {

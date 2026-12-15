@@ -61,9 +61,9 @@ inline std::string mp4_ascii_upper(std::string value) {
 }
 
 /**
- * Resolve the library's read-alias spellings to the canonical TagLib property
- * key. Only spellings the JS read/write layer resolves belong here; an unknown
- * atom keeps its own name and stays untouched.
+ * Resolve legacy MP4 freeform atom spellings and public property aliases to
+ * the canonical TagLib property key. An unknown atom keeps its own name and
+ * stays untouched.
  */
 inline std::string canonical_mp4_property_key(const std::string& key) {
     const std::string upper = mp4_ascii_upper(key);

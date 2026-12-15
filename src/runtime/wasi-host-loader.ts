@@ -193,11 +193,12 @@ type LiveOps = Pick<
   | "tl_live_get_state"
   | "tl_live_apply_write"
   | "tl_live_set_properties"
+  | "tl_live_last_write_accepted"
   | "tl_live_get_id3v2_frames"
   | "tl_live_strip_id3"
   | "tl_live_save"
   | "tl_live_buffer_size"
-  | "tl_live_get_buffer"
+  | "tl_live_buffer_ptr"
 >;
 
 /** The live handle table. Absent exports mean a binary built before the live
@@ -264,6 +265,11 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_set_properties",
       )(handle, dataPtr, len),
+    tl_live_last_write_accepted: (handle) =>
+      liveExport<(h: number) => number>(
+        exports,
+        "tl_live_last_write_accepted",
+      )(handle),
     tl_live_get_id3v2_frames: (handle, idPtr, outSizePtr) =>
       liveExport<(h: number, i: number, o: number) => number>(
         exports,
@@ -292,11 +298,8 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       ),
     tl_live_buffer_size: (handle) =>
       liveExport<(h: number) => number>(exports, "tl_live_buffer_size")(handle),
-    tl_live_get_buffer: (handle, outSizePtr) =>
-      liveExport<(h: number, o: number) => number>(
-        exports,
-        "tl_live_get_buffer",
-      )(handle, outSizePtr),
+    tl_live_buffer_ptr: (handle) =>
+      liveExport<(h: number) => number>(exports, "tl_live_buffer_ptr")(handle),
   };
 }
 

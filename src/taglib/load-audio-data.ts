@@ -58,7 +58,7 @@ async function loadPartialFile(
   // The middle is hidden from TagLib; a format whose windows do not establish
   // its geometry or trailers would report synthetic measurements, so read it
   // in full instead.
-  if (!partialGeometryAvailable(head, tail, footerSize)) {
+  if (!partialGeometryAvailable(head, tail, footerSize, input.size)) {
     return loadFull(input);
   }
   // The header check says nothing about trailer metadata; an APE tag larger
@@ -93,7 +93,7 @@ async function loadPartialPath(
     // misreads it (taglib-f5hp).
     if (
       metadataFitsInHeader(head, headerSize) &&
-      partialGeometryAvailable(head, tail, footerSize) &&
+      partialGeometryAvailable(head, tail, footerSize, fileSize) &&
       trailerFitsInFooter(tail, footerSize)
     ) {
       return {

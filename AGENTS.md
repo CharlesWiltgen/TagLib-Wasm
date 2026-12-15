@@ -228,7 +228,7 @@ audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2
 // saveToFile(): a full handle saves its live TagLib object directly (a WASI
 // path-backed handle detaches into private bytes first and re-checks the
 // source generation after detach, even for a save-as); a partial handle
-// re-reads the complete source and replays the recorded edits onto a fresh
+// re-reads the complete source and replays the accepted edits onto a fresh
 // full handle. Both can save in place (verified temporary sibling, or a
 // non-atomic verified-descriptor write-through when the destination has hard
 // links) or to a different destination; the commit is one synchronous step
@@ -888,12 +888,15 @@ that cache, and it is never sent back as write state.
 - **Partial loading** keeps only the header and footer windows in memory. The
   handle parses a read-only window stream for reads: head at offset 0, tail at
   its real file offsets, and the true total length over an opaque gap, so
-  length- and position-based measurements are truthful. Every mutation is
-  recorded as the caller's own call (`src/taglib/partial-edits.ts`). A save
-  re-reads the complete
-  source, opens a fresh full handle, replays the recorded calls through
-  TagLib's setters, saves, and publishes atomically. Full handles never replay:
-  they save the live object directly.
+  length- and position-based measurements are truthful. A read that touches a
+  window spans head, gap and tail as one logical range (so TagLib's backward
+  Ogg page search can reach the tail); a read wholly inside the gap returns
+  nothing. Every mutation the physical owner accepts is recorded as the
+  caller's own call (`src/taglib/partial-edits.ts`); a call the owner ignores
+  (for example a typed write blocked by a pending raw ID3v2 frame) is not. A
+  save re-reads the complete source, opens a fresh full handle, replays the
+  recorded calls through TagLib's setters, saves, and publishes atomically.
+  Full handles never replay: they save the live object directly.
 - **Publication** goes through one synchronous commit (`commitBytesSync` in
   `src/utils/publish.ts`; async saves only render/read first): the destination
   is canonicalized with filesystem-faithful realpath (traversal through
@@ -918,7 +921,7 @@ that cache, and it is never sent back as write state.
   failed partial fresh render, publication, or settlement/replay) invalidates
   the live handle, and every later `save()`/`saveToFile()` rejects until the
   file is reopened; failures before rendering (target validation, source
-  re-read, applying the recorded edits onto a fresh handle, or a named
+  re-read, applying the accepted edits onto a fresh handle, or a named
   pre-write refusal such as an unrepresentable ASF attribute order) leave the
   live handle at its pre-save state. Overlapping `saveToFile()` calls serialize
   in order, and `save()` throws while one is in flight.

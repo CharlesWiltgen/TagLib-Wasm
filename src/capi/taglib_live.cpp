@@ -314,6 +314,7 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
     if (field == nullptr || !isValid()) return false;
     TagLib::Tag* tag = ref_->tag();
     if (tag == nullptr) return false;
+    rawOwnership_.beginWrite();
 
     const std::string text(value);
     const TagLib::String stringValue(text, TagLib::String::UTF8);
@@ -334,7 +335,10 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
     for (const auto& entry : kScalars) {
         if (std::strcmp(field, entry.name) != 0) continue;
         const char* frameId = scalarFrameId(entry.kind);
-        if (frameId != nullptr && rawOwnership_.owns(frameId)) return true;
+        if (frameId != nullptr && rawOwnership_.owns(frameId)) {
+            rawOwnership_.noteSuppressed();
+            return true;
+        }
         if (entry.kind == ScalarKind::Comment)
             return setProperty("COMMENT", text);
         // APEv2's scalar track/year share the property ownership: the property
@@ -415,6 +419,7 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
 
 bool LiveFile::setProperty(const char* key, std::string_view value) {
     if (key == nullptr || !isValid()) return false;
+    rawOwnership_.beginWrite();
     const std::string text(value);
     const std::string name(key);
     TagLib::File* file = ref_->file();
@@ -437,12 +442,14 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
 
 tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    rawOwnership_.beginWrite();
     return taglib_wasm::apply_live_write_map(ref_->file(), msgpack,
                                              &rawOwnership_, &id3v1Tracker_);
 }
 
 tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    rawOwnership_.beginWrite();
     return taglib_wasm::apply_live_property_map(ref_->file(), msgpack,
                                                 &rawOwnership_,
                                                 &id3v1Tracker_);
@@ -450,6 +457,7 @@ tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {
     if (!isValid()) return false;
+    rawOwnership_.beginWrite();
     auto* flac = dynamic_cast<TagLib::FLAC::File*>(ref_->file());
     if (flac == nullptr) return true;  // No-op on every other format.
     int mask = 0;

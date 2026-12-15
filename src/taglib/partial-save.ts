@@ -63,7 +63,9 @@ function windowsOf(
   const head = bytes.slice(0, headerSize);
   const tail = bytes.slice(bytes.length - footerSize);
   if (!metadataFitsInHeader(head, headerSize)) return undefined;
-  if (!partialGeometryAvailable(head, tail, footerSize)) return undefined;
+  if (!partialGeometryAvailable(head, tail, footerSize, bytes.length)) {
+    return undefined;
+  }
   if (!trailerFitsInFooter(tail, footerSize)) return undefined;
   return { head, tail, layout: { totalSize: bytes.length } };
 }

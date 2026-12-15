@@ -137,24 +137,6 @@ export async function openWasiPath(
   return new AudioFileImpl(module, fileHandle, bound, input, backing);
 }
 
-/**
- * Only copy when the caller passed a Uint8Array directly, since loadAudioData
- * returns the same reference in that case and the WASI adapter stores the
- * buffer. For all other inputs (path, File, ArrayBuffer), loadAudioData already
- * returns an owned copy.
- */
-function callerOwnedCopy(
-  input: UnwrappedAudioInput,
-  data: Uint8Array,
-): Uint8Array {
-  if (input instanceof Uint8Array && data.buffer === input.buffer) {
-    return new Uint8Array(
-      data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
-    );
-  }
-  return data;
-}
-
 /** Load a buffer/File/path input into a handle and return the AudioFile. */
 export async function openFromBuffer(
   module: TagLibModule,
@@ -209,7 +191,7 @@ export async function openFromBuffer(
         backing,
       );
     }
-    const uint8Array = callerOwnedCopy(input, loaded.data);
+    const uint8Array = loaded.data;
     const success = fileHandle.loadFromBuffer(uint8Array);
     if (!success) {
       throw new InvalidFormatError(

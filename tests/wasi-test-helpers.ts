@@ -166,20 +166,18 @@ export function writeTagsWasi(
       const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
       throw new Error(`tl_live_save failed for ${virtualPath}: ${errMsg}`);
     }
-    const outSizePtr = arena.allocUint32();
-    const bufPtr = wasi.tl_live_get_buffer(handle, outSizePtr.ptr);
+    const bufPtr = wasi.tl_live_buffer_ptr(handle);
     if (bufPtr === 0) {
       const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
       throw new Error(
-        `tl_live_get_buffer failed for ${virtualPath}: ${errMsg}`,
+        `tl_live_buffer_ptr failed for ${virtualPath}: ${errMsg}`,
       );
     }
-    const size = outSizePtr.readUint32();
+    const size = wasi.tl_live_buffer_size(handle);
     const bytes = new Uint8Array(wasi.memory.buffer).slice(
       bufPtr,
       bufPtr + size,
     );
-    wasi.free(bufPtr);
     const hostPath = wasi.hostPathFor(virtualPath);
     if (hostPath === undefined) {
       throw new Error(`writeTagsWasi: no host path for ${virtualPath}`);

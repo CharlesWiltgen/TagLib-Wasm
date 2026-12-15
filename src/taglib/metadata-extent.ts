@@ -32,7 +32,10 @@ import {
   isMpegFrameSync,
   mpegGeometryEstablished,
 } from "./metadata-extent-mpeg.ts";
-import { mp4MoovEnd } from "./metadata-extent-mp4.ts";
+import {
+  mp4MoovEnd,
+  mp4TopLevelAtomsObservable,
+} from "./metadata-extent-mp4.ts";
 import {
   oggFooterComplete,
   oggHeaderGeometryAvailable,
@@ -144,11 +147,14 @@ export function partialGeometryAvailable(
   header: Uint8Array,
   tail: Uint8Array,
   footerSize: number,
+  totalSize: number,
 ): boolean {
   const start = startsWith(header, "ID3") ? id3v2End(header) : 0;
   if (start === undefined || start >= header.length) return false;
   if (startsWith(header, "fLaC", start)) return true;
-  if (startsWith(header, "ftyp", start + 4)) return true;
+  if (startsWith(header, "ftyp", start + 4)) {
+    return mp4TopLevelAtomsObservable(header, tail, totalSize, start);
+  }
   if (startsWith(header, "OggS", start)) {
     return (
       oggHeaderGeometryAvailable(header, start) &&
@@ -196,6 +202,12 @@ export function trailerFitsInFooter(
   // ID3v1 is always exactly 128 bytes, so a smaller footer window cannot prove
   // the block absent; the loader has no minimum of its own.
   if (footerSize < 128 || tail.length < Math.min(footerSize, 128)) {
+    return false;
+  }
+  // With ID3v1 at the end, TagLib's findAPE probes the 32 bytes in front of
+  // it; a footer shorter than 160 bytes leaves that probe in the opaque gap,
+  // so an APEv2 tag sitting before ID3v1 cannot be ruled out.
+  if (tail.length < 160 && startsWith(tail, "TAG", tail.length - 128)) {
     return false;
   }
   for (const offsetFromEnd of [32, 32 + 128]) {

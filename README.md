@@ -610,9 +610,12 @@ Reading a large `File` loads only the header and footer windows by default
 (1 MiB at the start, 128 KiB at the end); a file whose metadata overruns them,
 or whose windows cannot establish its audio geometry and trailer metadata (for
 example an MPEG file without a Xing/Info/VBRI header and a verified next frame
-header, an Ogg file whose footer cuts into the final page, or a footer window
-smaller than ID3v1), falls back to a full read. For a 500MB file that means
-roughly 1.1MB of file data in memory instead of 500MB.
+header, an Ogg file whose footer cuts into the final page, an MP4 file whose
+top-level media atom headers fall in the gap, or a footer window too small to
+prove an ID3v1 block's trailer: under 128 bytes, or under 160 bytes when
+ID3v1 is present and an APEv2 footer ahead of it cannot be probed), falls back
+to a full read. For a 500MB file that means roughly 1.1MB of file data in
+memory instead of 500MB.
 
 ```typescript
 // Read-only: only the header/footer window is read from the File
@@ -639,7 +642,7 @@ link count and current mode are revalidated immediately before the rename (or
 the verified-descriptor write-through for hard links), and the current mode is
 applied to the temporary file, so no await separates those checks from the
 commit. A partially loaded handle saves with `saveToFile()`: it re-reads the
-complete source, replays the edits recorded on the handle onto a fresh full
+complete source, replays the edits the handle accepted onto a fresh full
 handle, and publishes the result the same way.
 A successful save settles the handle to the rendered bytes using the identity
 the publisher committed; a failure after rendering invalidates the handle, and
@@ -647,11 +650,11 @@ later saves reject until it is reopened. `save()` and `getFileBuffer()` throw
 `FileOperationError` on a partial handle because only its windows are in
 memory. Partial loading applies when the metadata is provably inside the
 windows and their real positions and file length establish every measurement
-and trailer: MP4 (faststart), FLAC (with its metadata chain and any trailer
-inside the windows), Ogg (all codec header packets in the header window and a
-complete final page in the footer), and MPEG with a Xing/Info/VBRI header whose
-first frame chains to a verified next frame header inside the window. Other
-files load in full.
+and trailer: MP4 (faststart, with the top-level media atom headers observable),
+FLAC (with its metadata chain and any trailer inside the windows), Ogg (all
+codec header packets in the header window and a complete final page in the
+footer), and MPEG with a Xing/Info/VBRI header whose first frame chains to a
+verified next frame header inside the window. Other files load in full.
 
 ### Runtime Optimization Tiers
 
@@ -830,7 +833,7 @@ under every bundler:
   audio geometry/trailer state, or the format's metadata cannot be proven to
   fit. A partially loaded handle saves with `saveToFile()` (in place
   or to a different destination: the complete source is re-read and the
-  recorded edits replayed onto a fresh full handle), but cannot hand back its
+  accepted edits replayed onto a fresh full handle), but cannot hand back its
   bytes or use `save()`: `getFileBuffer()`
   and `save()` throw `FileOperationError`, so open with `{ partial: false }`
   when you need the edited bytes in memory. A save targeting a hard-linked

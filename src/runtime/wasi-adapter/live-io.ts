@@ -17,7 +17,7 @@ import {
   UnsupportedFormatError,
 } from "../../errors/classes.ts";
 import { WasmArena } from "../wasi-memory.ts";
-import type { WasiModule } from "./types.ts";
+import { WasiExecutionError, type WasiModule } from "./types.ts";
 import { throwForErrorCode } from "./wasm-io.ts";
 
 const decoder = new TextDecoder();
@@ -138,14 +138,20 @@ export function writeLiveScalar(
   using arena = new WasmArena(wasi);
   const fieldAlloc = arena.allocString(field);
   const valueAlloc = arena.allocString(value);
-  return (
-    wasi.tl_live_set_scalar(
-      handle,
-      fieldAlloc.ptr,
-      valueAlloc.ptr,
-      valueAlloc.size - 1,
-    ) === 0
+  const result = wasi.tl_live_set_scalar(
+    handle,
+    fieldAlloc.ptr,
+    valueAlloc.ptr,
+    valueAlloc.size - 1,
   );
+  if (result !== 0) {
+    // Native settlement drops the parsed file after a failed save; a setter
+    // that silently no-ops would edit a handle that cannot reach it.
+    throw new WasiExecutionError(
+      `Cannot write ${field}: the live handle is no longer valid`,
+    );
+  }
+  return wasi.tl_live_last_write_accepted(handle) === 1;
 }
 
 /**
@@ -157,7 +163,7 @@ export function applyLiveWrite(
   wasi: WasiModule,
   handle: number,
   data: Record<string, unknown>,
-): void {
+): boolean {
   const bytes = encodeTagData(data);
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
@@ -169,6 +175,7 @@ export function applyLiveWrite(
       " (live handle)",
     );
   }
+  return wasi.tl_live_last_write_accepted(handle) === 1;
 }
 
 /**
@@ -179,7 +186,7 @@ export function setLiveProperties(
   wasi: WasiModule,
   handle: number,
   map: Record<string, string[]>,
-): void {
+): boolean {
   const bytes = encodeTagData(map);
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
@@ -190,6 +197,7 @@ export function setLiveProperties(
       " (live handle)",
     );
   }
+  return wasi.tl_live_last_write_accepted(handle) === 1;
 }
 
 export function readLiveId3v2Frames(
@@ -282,20 +290,21 @@ export function readLiveBufferSize(wasi: WasiModule, handle: number): number {
 }
 
 export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
-  using arena = new WasmArena(wasi);
-  const outSize = arena.allocUint32();
-  const ptr = wasi.tl_live_get_buffer(handle, outSize.ptr);
+  // A borrowed native view, never a second guest allocation. Copy it directly
+  // into JS-owned storage before any mutation of the handle can invalidate it.
+  const ptr = wasi.tl_live_buffer_ptr(handle);
   if (ptr === 0) {
-    // A buffer-backed handle's extraction cannot be empty on success: the C
-    // side reports a genuine failure (allocation, empty vector) here. Turning
-    // that into an empty array would let a caller publish zero bytes and
-    // truncate an existing destination. Path-backed handles never reach this
-    // call — their empty sentinel is returned by handle-state's getBuffer.
+    // A buffer-backed handle's view cannot be empty on success: the C side
+    // reports a genuine failure (empty vector, bad handle) here. Turning that
+    // into an empty array would let a caller publish zero bytes and truncate
+    // an existing destination. Path-backed handles never reach this call —
+    // their empty sentinel is returned by handle-state's getBuffer.
     throwForErrorCode(
       wasi.tl_get_last_error_code(),
       "read file bytes",
       " (live handle)",
     );
   }
-  return copyOut(wasi, ptr, outSize.readUint32());
+  const size = wasi.tl_live_buffer_size(handle);
+  return new Uint8Array(new Uint8Array(wasi.memory.buffer, ptr, size));
 }

@@ -30,11 +30,30 @@ class Id3v2RawOwnership {
 public:
     void noteWritten(std::string_view id) { ids_.emplace(id); }
     void noteRemoved(std::string_view id) { ids_.erase(std::string(id)); }
-    void reset() { ids_.clear(); }
+    void reset() {
+        ids_.clear();
+        suppressed_ = false;
+        applied_ = false;
+    }
 
     bool owns(std::string_view id) const {
         return ids_.find(std::string(id)) != ids_.end();
     }
+
+    /** Begin tracking whether the current top-level mutation was accepted. */
+    void beginWrite() const {
+        suppressed_ = false;
+        applied_ = false;
+    }
+
+    /** The physical owner ignored some or all of this mutation. */
+    void noteSuppressed() const { suppressed_ = true; }
+
+    /** At least one part of this mutation was applied. */
+    void noteApplied() const { applied_ = true; }
+
+    /** False only when raw ownership suppressed the write and nothing applied. */
+    bool writeAccepted() const { return !suppressed_ || applied_; }
 
     /** True when any owned ID would suppress the ID3v1<->ID3v2 Duplicate pass. */
     bool ownsMapped() const {
@@ -46,6 +65,8 @@ public:
 
 private:
     std::set<std::string> ids_;
+    mutable bool suppressed_ = false;
+    mutable bool applied_ = false;
 };
 
 }  // namespace taglib_wasm

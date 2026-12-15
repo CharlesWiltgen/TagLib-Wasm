@@ -2,9 +2,11 @@
  * Recorded edits for a partially loaded handle.
  *
  * A partial handle holds only the head and tail of its source, so its live
- * object cannot be saved directly. Every mutating call made through the handle
- * is recorded here; saving re-reads the complete source, opens a fresh full
- * handle, replays these calls in order, and asks TagLib to save.
+ * object cannot be saved directly. Every mutating call the physical owner
+ * accepts is recorded here; a call it ignores (for example a typed write
+ * blocked by a pending raw ID3v2 frame) is not. Saving re-reads the complete
+ * source, opens a fresh full handle, replays these calls in order, and asks
+ * TagLib to save.
  *
  * A recorded edit is the caller's own operation (method name + argument
  * snapshot) — not a metadata snapshot and not derived from a read.
@@ -100,7 +102,8 @@ export function recordEdits(
         if (!state.active) return fn.apply(target, args);
         const snapshot = args.map(cloneValue);
         const result = fn.apply(target, args);
-        // A false return means the operation was rejected; do not replay it.
+        // A false return means the physical owner ignored or rejected the
+        // operation; replaying it on a fresh generation would apply it.
         if (result !== false) state.edits.push([prop, snapshot]);
         return result;
       };

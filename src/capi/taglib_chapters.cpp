@@ -317,8 +317,10 @@ tl_error_code apply_chapters_from_msgpack(
 
     if (rawOwnership != nullptr && rawOwnership->owns("CHAP")) {
         // A pending raw CHAP frame wins over the typed chapter replace/clear.
+        rawOwnership->noteSuppressed();
         return TL_SUCCESS;
     }
+    if (rawOwnership != nullptr) rawOwnership->noteApplied();
     if (id3) write_id3_chapters(id3, entries);
     else if (mp4) write_mp4_chapters(mp4, entries, style);
     return TL_SUCCESS;

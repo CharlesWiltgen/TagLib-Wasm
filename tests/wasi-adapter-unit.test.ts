@@ -350,7 +350,7 @@ describe("WasiFileHandle", () => {
     const mock = createMockWasiModule();
     mock.tl_read_tags = stubTlReadTags(mock);
     mock.tl_get_last_error_code = () => -3; // TL_ERROR_MEMORY_ALLOCATION
-    mock.tl_live_get_buffer = () => 0;
+    mock.tl_live_buffer_ptr = () => 0;
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -993,6 +993,7 @@ function createMockWasiModule(): WasiModule {
         outSizePtr,
       );
     },
+    tl_live_last_write_accepted: () => 1,
     tl_live_apply_write: (handle: number, dataPtr: number, len: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return -1;
@@ -1032,10 +1033,12 @@ function createMockWasiModule(): WasiModule {
     tl_live_save: () => 0,
     tl_live_buffer_size: (handle: number) =>
       handles.get(handle)?.buffer.length ?? 0,
-    tl_live_get_buffer: (handle: number, outSizePtr: number) => {
+    tl_live_buffer_ptr: (handle: number) => {
       const entry = handles.get(handle);
-      if (entry === undefined) return 0;
-      return writeOut(mock as unknown as WasiModule, entry.buffer, outSizePtr);
+      if (entry === undefined || entry.buffer.length === 0) return 0;
+      const ptr = mock.malloc(entry.buffer.length);
+      new Uint8Array(memory.buffer).set(entry.buffer, ptr);
+      return ptr;
     },
   };
   return mock as unknown as WasiModule;

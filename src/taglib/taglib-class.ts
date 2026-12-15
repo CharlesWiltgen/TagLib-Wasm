@@ -157,7 +157,7 @@ export class TagLib {
     const boundSource = resolveAbsolutePath(sourcePath);
     const boundDest = resolveAbsolutePath(destPath);
     // A partial source can save-as to a different destination: saveToFile
-    // re-reads the complete source and replays the recorded edits.
+    // re-reads the complete source and replays the accepted edits.
     const file = await this.open(boundSource);
     try {
       mergeTagUpdates(file, tags);

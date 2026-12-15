@@ -292,9 +292,20 @@ size_t tl_live_buffer_size(int handle) {
     return file->buffer().size();
 }
 
-uint8_t* tl_live_get_buffer(int handle, size_t* outSize) {
+int tl_live_last_write_accepted(int handle) {
     const auto* file = liveHandle(handle);
-    if (file == nullptr || outSize == nullptr) {
+    return file != nullptr && file->lastWriteAccepted() ? 1 : 0;
+}
+
+/**
+ * Borrowed view of the resident recording (no allocation, no copy). The
+ * pointer is valid only until the next mutation, save, load, or dispose of
+ * the handle, so the caller must copy from it into JS-owned storage before
+ * any further native call on this handle.
+ */
+const uint8_t* tl_live_buffer_ptr(int handle) {
+    const auto* file = liveHandle(handle);
+    if (file == nullptr) {
         tl_set_error(TL_ERROR_INVALID_INPUT, "live buffer: bad handle");
         return nullptr;
     }
@@ -303,14 +314,7 @@ uint8_t* tl_live_get_buffer(int handle, size_t* outSize) {
         tl_set_error(TL_ERROR_IO_READ, "live buffer: empty");
         return nullptr;
     }
-    auto* copy = static_cast<uint8_t*>(std::malloc(bytes.size()));
-    if (copy == nullptr) {
-        tl_set_error(TL_ERROR_MEMORY_ALLOCATION, "live buffer: allocation failed");
-        return nullptr;
-    }
-    std::memcpy(copy, bytes.data(), bytes.size());
-    *outSize = bytes.size();
-    return copy;
+    return reinterpret_cast<const uint8_t*>(bytes.data());
 }
 
 } // extern "C"

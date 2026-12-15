@@ -648,9 +648,10 @@ tl_error_code apply_live_write_map(
 
     // Exact atom edits are the last mutation, after every property and
     // structured channel.
-    return taglib_wasm::replay_mp4_atom_edits(file, atomEdits)
-               ? TL_SUCCESS
-               : TL_ERROR_INVALID_INPUT;
+    if (atomEdits.empty()) return TL_SUCCESS;
+    const bool replayed = taglib_wasm::replay_mp4_atom_edits(file, atomEdits);
+    if (replayed && rawOwnership != nullptr) rawOwnership->noteApplied();
+    return replayed ? TL_SUCCESS : TL_ERROR_INVALID_INPUT;
 }
 
 } // namespace taglib_wasm

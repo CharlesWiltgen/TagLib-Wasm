@@ -36,7 +36,7 @@ import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
 import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
-import { groupByAtom, sameGroup } from "../../taglib/mp4-atom-writes.ts";
+import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
 import {
   applyLiveWrite,
   readLiveId3v2Frames,
@@ -48,7 +48,7 @@ import {
   createLiveWriteEngine,
   type LiveWriteEngine,
   type LiveWriteHost,
-} from "./live-write-engine.ts";
+} from "../../taglib/live-write-engine.ts";
 
 const encoder = new TextEncoder();
 
@@ -66,40 +66,42 @@ export class WasiFileHandle implements FileHandle {
         return { ...this.state.rawProperties };
       },
       applyMP4PropertyFields: (writeFields) => {
-        applyLiveWrite(this.state.wasi, this.live, writeFields);
+        const accepted = applyLiveWrite(
+          this.state.wasi,
+          this.live,
+          writeFields,
+        );
         invalidate(this.state);
+        return accepted;
       },
       mergeProperties: (next) => {
-        setLiveProperties(this.state.wasi, this.live, next);
+        const accepted = setLiveProperties(this.state.wasi, this.live, next);
         invalidate(this.state);
+        return accepted;
       },
       writeTyped: (data) => {
+        let accepted = true;
         for (const [field, value] of Object.entries(data)) {
-          if (
-            !writeLiveScalar(
-              this.state.wasi,
-              this.live,
-              field,
-              String(value ?? ""),
-            )
-          ) {
-            // Native settlement drops the parsed file after a failed save;
-            // a setter that silently no-ops would edit a handle that cannot
-            // reach it.
-            throw new WasiExecutionError(
-              `Cannot write ${field}: the live handle is no longer valid`,
-            );
-          }
+          const applied = writeLiveScalar(
+            this.state.wasi,
+            this.live,
+            field,
+            String(value ?? ""),
+          );
+          accepted = applied && accepted;
         }
         invalidate(this.state);
+        return accepted;
       },
       writeComment: (value) => {
-        if (!writeLiveScalar(this.state.wasi, this.live, "comment", value)) {
-          throw new WasiExecutionError(
-            "Cannot write comment: the live handle is no longer valid",
-          );
-        }
+        const accepted = writeLiveScalar(
+          this.state.wasi,
+          this.live,
+          "comment",
+          value,
+        );
         invalidate(this.state);
+        return accepted;
       },
     };
     this.writes = createLiveWriteEngine(host);
@@ -173,9 +175,9 @@ export class WasiFileHandle implements FileHandle {
     return props.getBasicTagData(this.data);
   }
 
-  setTagData(data: Partial<BasicTagData>): void {
+  setTagData(data: Partial<BasicTagData>): boolean {
     this.checkNotDestroyed();
-    this.writes.setTagData(data);
+    return this.writes.setTagData(data);
   }
 
   getAudioProperties(): AudioProperties | null {
@@ -203,9 +205,9 @@ export class WasiFileHandle implements FileHandle {
     return props.getProperties(this.data);
   }
 
-  setProperties(properties: Record<string, string[]>): void {
+  setProperties(properties: Record<string, string[]>): boolean {
     this.checkNotDestroyed();
-    this.writes.setProperties(properties);
+    return this.writes.setProperties(properties);
   }
 
   getProperty(key: string): string {
@@ -213,9 +215,9 @@ export class WasiFileHandle implements FileHandle {
     return props.getProperty(this.data, key);
   }
 
-  setProperty(key: string, value: string): void {
+  setProperty(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    this.writes.writeProperty(key, value);
+    return this.writes.writeProperty(key, value);
   }
 
   getMP4Item(key: string): string {
@@ -228,13 +230,16 @@ export class WasiFileHandle implements FileHandle {
     return mp4.itemProperty(this.data, key);
   }
 
-  setMP4Item(key: string, value: string): void {
+  setMP4Item(key: string, value: string): boolean {
     this.checkNotDestroyed();
     if (key === "rtng") {
-      this.writes.writeProperty("ITUNESADVISORY", value);
-      return;
+      return this.writes.writeProperty("ITUNESADVISORY", value);
     }
-    this.applyAtomEdit(key, 1, value === "" ? [] : [encoder.encode(value)]);
+    return this.applyAtomEdit(
+      key,
+      1,
+      value === "" ? [] : [encoder.encode(value)],
+    );
   }
 
   hasMP4Item(key: string): boolean {
@@ -242,13 +247,12 @@ export class WasiFileHandle implements FileHandle {
     return mp4.hasMP4Item(this.data, key);
   }
 
-  removeMP4Item(key: string): void {
+  removeMP4Item(key: string): boolean {
     this.checkNotDestroyed();
     if (key === "rtng") {
-      this.writes.writeProperty("ITUNESADVISORY", "");
-      return;
+      return this.writes.writeProperty("ITUNESADVISORY", "");
     }
-    this.applyAtomEdit(key, 1, []);
+    return this.applyAtomEdit(key, 1, []);
   }
 
   getMP4FreeformItems(): RawMP4FreeformItem[] {
@@ -256,18 +260,14 @@ export class WasiFileHandle implements FileHandle {
     return mp4.freeformItems(this.data);
   }
 
-  setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
+  setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): boolean {
     this.checkNotDestroyed();
-    const previous = groupByAtom(this.getMP4FreeformItems());
-    const next = groupByAtom(items);
-    for (const atom of new Set([...previous.keys(), ...next.keys()])) {
-      const was = previous.get(atom) ?? [];
-      const now = next.get(atom) ?? [];
-      if (sameGroup(was, now)) continue;
-      const type = now[0]?.type ?? was[0]?.type ?? 1;
-      const values = now.map((item) => new Uint8Array(item.value));
-      this.applyAtomEdit(atom, type, values);
+    let accepted = true;
+    for (const edit of freeformAtomEdits(this.getMP4FreeformItems(), items)) {
+      accepted =
+        this.applyAtomEdit(edit.atom, edit.type, edit.values) && accepted;
     }
+    return accepted;
   }
 
   getPictures(): RawPicture[] {
@@ -275,21 +275,21 @@ export class WasiFileHandle implements FileHandle {
     return fields.getPictures(this.data);
   }
 
-  setPictures(pictures: RawPicture[]): void {
+  setPictures(pictures: RawPicture[]): boolean {
     this.checkNotDestroyed();
-    this.applyStructured({ pictures });
+    return this.applyStructured({ pictures });
   }
 
-  addPicture(picture: RawPicture): void {
+  addPicture(picture: RawPicture): boolean {
     this.checkNotDestroyed();
     // Append through the native picture list, never getPictures() + replace:
     // the JS projection omits FLAC/Xiph dimensions, depth and palette fields.
-    this.applyStructured({ _addPicture: picture });
+    return this.applyStructured({ _addPicture: picture });
   }
 
-  removePictures(): void {
+  removePictures(): boolean {
     this.checkNotDestroyed();
-    this.setPictures([]);
+    return this.setPictures([]);
   }
 
   getChapters(): RawChapter[] {
@@ -297,9 +297,9 @@ export class WasiFileHandle implements FileHandle {
     return fields.getChapters(this.data);
   }
 
-  setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void {
+  setChapters(chapters: RawChapter[], mp4ChapterStyle: string): boolean {
     this.checkNotDestroyed();
-    this.applyStructured({
+    return this.applyStructured({
       chapters,
       _mp4ChapterStyle: mp4ChapterStyle,
     });
@@ -310,9 +310,9 @@ export class WasiFileHandle implements FileHandle {
     return fields.getSynchronizedLyrics(this.data);
   }
 
-  setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): void {
+  setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): boolean {
     this.checkNotDestroyed();
-    this.applyStructured({ synchronizedLyrics: entries });
+    return this.applyStructured({ synchronizedLyrics: entries });
   }
 
   getEventTimingCodes(): RawEventTimingCodes | undefined {
@@ -320,9 +320,9 @@ export class WasiFileHandle implements FileHandle {
     return fields.getEventTimingCodes(this.data);
   }
 
-  setEventTimingCodes(codes: RawEventTimingCodes | null): void {
+  setEventTimingCodes(codes: RawEventTimingCodes | null): boolean {
     this.checkNotDestroyed();
-    this.applyStructured({ eventTimingCodes: codes });
+    return this.applyStructured({ eventTimingCodes: codes });
   }
 
   getBextData(): Uint8Array | undefined {
@@ -330,9 +330,9 @@ export class WasiFileHandle implements FileHandle {
     return fields.getBextData(this.data);
   }
 
-  setBextData(data: Uint8Array | null): void {
+  setBextData(data: Uint8Array | null): boolean {
     this.checkNotDestroyed();
-    this.applyStructured({ bextData: data });
+    return this.applyStructured({ bextData: data });
   }
 
   getIxml(): string | undefined {
@@ -340,9 +340,9 @@ export class WasiFileHandle implements FileHandle {
     return fields.getIxml(this.data);
   }
 
-  setIxml(data: string | null): void {
+  setIxml(data: string | null): boolean {
     this.checkNotDestroyed();
-    this.applyStructured({ ixml: data });
+    return this.applyStructured({ ixml: data });
   }
 
   hasId3Tags(): { v1: boolean; v2: boolean } {
@@ -350,10 +350,11 @@ export class WasiFileHandle implements FileHandle {
     return fields.hasId3Tags(this.data);
   }
 
-  stripId3Tags(opts: { v1: boolean; v2: boolean }): void {
+  stripId3Tags(opts: { v1: boolean; v2: boolean }): boolean {
     this.checkNotDestroyed();
     stripLiveId3Tags(this.state.wasi, this.live, opts);
     invalidate(this.state);
+    return true;
   }
 
   getRatings(): { rating: number; email: string; counter: number }[] {
@@ -363,15 +364,18 @@ export class WasiFileHandle implements FileHandle {
 
   setRatings(
     ratings: { rating: number; email?: string; counter?: number }[],
-  ): void {
+  ): boolean {
     this.checkNotDestroyed();
     const normalized = ratings.map((entry) => ({
       rating: entry.rating,
       email: entry.email ?? "",
       counter: entry.counter ?? 0,
     }));
-    applyLiveWrite(this.state.wasi, this.live, { ratings: normalized });
+    const accepted = applyLiveWrite(this.state.wasi, this.live, {
+      ratings: normalized,
+    });
     invalidate(this.state);
+    return accepted;
   }
 
   getLyrics(): RawLyrics[] {
@@ -379,9 +383,9 @@ export class WasiFileHandle implements FileHandle {
     return fields.getLyrics(this.data);
   }
 
-  setLyrics(lyrics: RawLyrics[]): void {
+  setLyrics(lyrics: RawLyrics[]): boolean {
     this.checkNotDestroyed();
-    this.writes.setLyrics(lyrics);
+    return this.writes.setLyrics(lyrics);
   }
 
   getId3v2Frames(id: string): RawId3v2Frame[] {
@@ -389,21 +393,22 @@ export class WasiFileHandle implements FileHandle {
     return readLiveId3v2Frames(this.state.wasi, this.live, id);
   }
 
-  setId3v2Frames(id: string, data: Uint8Array[]): void {
+  setId3v2Frames(id: string, data: Uint8Array[]): boolean {
     this.checkNotDestroyed();
     const bodies = data.map((entry) => new Uint8Array(entry));
     // Apply only this ID's mutation: replaying a map of pending IDs would
     // re-apply an earlier removal after a later typed write, deleting the new
     // value.
-    applyLiveWrite(this.state.wasi, this.live, {
+    const accepted = applyLiveWrite(this.state.wasi, this.live, {
       id3v2Frames: { [id]: bodies },
     });
     invalidate(this.state);
+    return accepted;
   }
 
-  removeId3v2Frames(id: string): void {
+  removeId3v2Frames(id: string): boolean {
     this.checkNotDestroyed();
-    this.setId3v2Frames(id, []);
+    return this.setId3v2Frames(id, []);
   }
 
   invalidate(): void {
@@ -420,16 +425,18 @@ export class WasiFileHandle implements FileHandle {
     key: string,
     type: number,
     values: readonly Uint8Array[],
-  ): void {
-    applyLiveWrite(this.state.wasi, this.live, {
+  ): boolean {
+    const accepted = applyLiveWrite(this.state.wasi, this.live, {
       _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
     });
     invalidate(this.state);
+    return accepted;
   }
 
   /** Apply a structured channel and invalidate the read cache. */
-  private applyStructured(data: Record<string, unknown>): void {
-    applyLiveWrite(this.state.wasi, this.live, data);
+  private applyStructured(data: Record<string, unknown>): boolean {
+    const accepted = applyLiveWrite(this.state.wasi, this.live, data);
     invalidate(this.state);
+    return accepted;
   }
 }

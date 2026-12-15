@@ -246,7 +246,7 @@ themselves. A file that falls back to a full load is not capped.
 A full handle saves its live TagLib object directly (a path-backed WASI handle
 detaches into private bytes first). A partial handle keeps only the metadata
 windows in memory: `saveToFile()` re-reads the complete source, replays the
-edits recorded on the handle onto a fresh full handle, and writes the result.
+edits the handle accepted onto a fresh full handle, and writes the result.
 Saving **in place** (no `path`) replaces the source through a verified
 temporary sibling; saving to a **different destination** leaves the source
 untouched. The commit is synchronous (no await between the final identity,
@@ -268,7 +268,7 @@ pathFile.tag().setTitle("New Title");
 await pathFile.saveToFile();
 ```
 
-A full save renders the live object; a partial save replays the recorded edits
+A full save renders the live object; a partial save replays the accepted edits
 onto a fresh full handle opened over the complete source. A save-as never
 modifies the source as a side effect. After any successful save the handle
 reports the representation it just wrote; an intentionally lossy export (for
@@ -297,13 +297,15 @@ Files no larger than the windows load in full and never become partial.
 2. **Not for streaming**: requires random access to the file.
 3. **Format dependent**: partial loading applies when a container walker can
    prove the metadata sits inside the windows and the windows establish the
-   real measurements and trailer state: MP4 (faststart), FLAC, Ogg (all codec
-   header packets in the header window and a complete final page in the
-   footer), and MPEG with a Xing/Info/VBRI header whose first frame chains to
-   a verified next frame header in the window. A file whose metadata overruns
-   the windows, an MPEG without declared geometry and that next frame header,
-   an Ogg whose footer cuts the final page, a footer smaller than 128 bytes,
-   or an unknown format is read in full.
+   real measurements and trailer state: MP4 (faststart, with the top-level
+   media atom headers observable), FLAC, Ogg (all codec header packets in the
+   header window and a complete final page in the footer), and MPEG with a
+   Xing/Info/VBRI header whose first frame chains to a verified next frame
+   header in the window. A file whose metadata overruns the windows, an MPEG
+   without declared geometry and that next frame header, an Ogg whose footer
+   cuts the final page, a footer smaller than 128 bytes (or smaller than 160
+   when an ID3v1 block must be probed for an APEv2 tag ahead of it), or an
+   unknown format is read in full.
 
 ### Error Handling
 

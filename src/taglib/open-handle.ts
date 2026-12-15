@@ -1,7 +1,7 @@
 /**
  * Open a library-owned live handle over bytes.
  *
- * A partial save replays its recorded edits onto a fresh full handle over the
+ * A partial save replays its accepted edits onto a fresh full handle over the
  * complete source — not the user's current handle. WASI raw handles are
  * already library-owned; Embind handles are wrapped here, the single boundary
  * that brands them (taglib-0te).

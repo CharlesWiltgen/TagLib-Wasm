@@ -66,6 +66,8 @@ export interface WasiModule {
   tl_live_get_state(handle: number, outSizePtr: number): number;
   tl_live_apply_write(handle: number, dataPtr: number, len: number): number;
   tl_live_set_properties(handle: number, dataPtr: number, len: number): number;
+  /** 1 when the last live write was accepted, 0 when raw ownership ignored it. */
+  tl_live_last_write_accepted(handle: number): number;
   tl_live_get_id3v2_frames(
     handle: number,
     idPtr: number,
@@ -80,7 +82,11 @@ export interface WasiModule {
     explicitId3v1: number,
   ): number;
   tl_live_buffer_size(handle: number): number;
-  tl_live_get_buffer(handle: number, outSizePtr: number): number;
+  /**
+   * Borrowed pointer to the resident recording (valid until the handle is
+   * mutated, saved, loaded, or disposed; copy before any further native call).
+   */
+  tl_live_buffer_ptr(handle: number): number;
 
   /**
    * The boundary's content detector (`src/capi/taglib_boundary.c`), the one the

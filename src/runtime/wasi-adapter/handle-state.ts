@@ -199,7 +199,7 @@ export function isMp4(state: HandleState): boolean {
  * of the file before failing, and the live handle then drops its parsed file.
  * The JS projection describes that dropped file, so it goes with it; a failure
  * that left the file usable (an unreadable footer, where nothing was written)
- * keeps it so a retry can replay.
+ * keeps it so a retry can save.
  */
 function settleFailedSave(state: HandleState): void {
   if (state.live === 0) return;

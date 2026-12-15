@@ -168,6 +168,7 @@ static tl_error_code parse_one_frame_entry(
 
     if (mpeg) {
         apply_frame_set(mpeg, frame_id.data(), bodies, ownership);
+        if (ownership != nullptr) ownership->noteApplied();
     }
     return TL_SUCCESS;
 }

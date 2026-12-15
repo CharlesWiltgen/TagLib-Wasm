@@ -8,7 +8,7 @@
  */
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
-import { splitFreeformAtom } from "../../taglib/mp4-atom-fields.ts";
+import { parseFreeformAtomKey } from "../../utils/mp4-freeform.ts";
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
@@ -39,7 +39,7 @@ function exactFreeformItem(
   tagData: Record<string, unknown>,
   key: string,
 ): RawMP4FreeformItem | undefined {
-  const parts = splitFreeformAtom(key);
+  const parts = parseFreeformAtomKey(key);
   if (parts === undefined) return undefined;
   return freeformItems(tagData).find(
     (item) => item.mean === parts.mean && item.name === parts.name,

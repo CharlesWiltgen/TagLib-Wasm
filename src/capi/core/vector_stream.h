@@ -140,9 +140,11 @@ private:
  * opaque gap between them. `length()` is the true source size and tail bytes
  * live at [total - tail.size(), total), so TagLib's position/length-based
  * measurements (FLAC bitrate, Ogg last-page granule and bitrate, trailing tag
- * locations) are truthful without reading the middle. Reads wholly inside the
- * gap return nothing (a forward scan stops); a read that crosses into the
- * tail zero-fills the gap prefix so virtual offsets stay aligned.
+ * locations) are truthful without reading the middle. Every read that touches
+ * a window returns the whole logical range it spans: head bytes, zero-filled
+ * gap bytes, and tail bytes at their real offsets, so a backward search that
+ * starts in the head can reach the tail. A read wholly inside the gap returns
+ * nothing so a forward scan stops instead of walking the hole.
  *
  * Read-only: a partial handle is never saved natively (its edits are replayed
  * on a fresh full handle).
@@ -169,40 +171,32 @@ public:
         const uint64_t pos = static_cast<uint64_t>(position_);
         if (pos >= total) return {};
         const uint64_t headLen = head_.size();
-        if (pos < headLen) {
-            const uint64_t n =
-                std::min<uint64_t>(length, headLen - pos);
-            TagLib::ByteVector v(head_.data() + pos,
-                                 static_cast<unsigned int>(n));
-            position_ += static_cast<TagLib::offset_t>(n);
-            return v;
-        }
         const uint64_t tailStart = total - tail_.size();
-        if (pos >= tailStart) {
-            const uint64_t off = pos - tailStart;
-            const uint64_t n =
-                std::min<uint64_t>(length, tail_.size() - off);
-            if (n == 0) return {};
-            TagLib::ByteVector v(tail_.data() + off,
-                                 static_cast<unsigned int>(n));
-            position_ += static_cast<TagLib::offset_t>(n);
-            return v;
-        }
-        // In the opaque gap. A read contained in it yields nothing; a read
-        // crossing into the tail keeps virtual offsets aligned.
-        if (pos + static_cast<uint64_t>(length) <= tailStart) return {};
         const uint64_t end =
             std::min<uint64_t>(total, pos + static_cast<uint64_t>(length));
+        // A read wholly inside the opaque gap yields nothing; forward scans
+        // stop at the gap instead of walking a multi-megabyte hole.
+        if (pos >= headLen && end <= tailStart) return {};
         const uint64_t size = end - pos;
         TagLib::ByteVector v(static_cast<unsigned int>(size), 0);
-        const uint64_t tailFrom = tailStart - pos;
-        const uint64_t tailBytes =
-            std::min<uint64_t>(size - tailFrom, tail_.size());
-        if (tailBytes > 0) {
-            std::memcpy(v.data() + tailFrom, tail_.data(),
-                        static_cast<size_t>(tailBytes));
+        if (pos < headLen) {
+            const uint64_t headBytes =
+                std::min<uint64_t>(size, headLen - pos);
+            std::memcpy(v.data(), head_.data() + pos,
+                        static_cast<size_t>(headBytes));
         }
-        position_ += static_cast<TagLib::offset_t>(size);
+        if (end > tailStart) {
+            const uint64_t copyStart = std::max<uint64_t>(pos, tailStart);
+            const uint64_t tailOffset = copyStart - tailStart;
+            const uint64_t copyLen = std::min<uint64_t>(
+                end - copyStart, tail_.size() - tailOffset);
+            if (copyLen > 0) {
+                std::memcpy(v.data() + (copyStart - pos),
+                            tail_.data() + tailOffset,
+                            static_cast<size_t>(copyLen));
+            }
+        }
+        position_ = static_cast<TagLib::offset_t>(end);
         return v;
     }
 

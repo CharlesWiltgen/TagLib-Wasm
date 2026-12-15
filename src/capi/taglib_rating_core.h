@@ -169,7 +169,10 @@ inline void collect_ratings(TagLib::File* file,
 inline void apply_mpeg_ratings(TagLib::MPEG::File* file,
                                const std::vector<RatingEntry>& entries,
                                const Id3v2RawOwnership* rawOwnership) {
-    if (rawOwnership != nullptr && rawOwnership->owns("POPM")) return;
+    if (rawOwnership != nullptr && rawOwnership->owns("POPM")) {
+        rawOwnership->noteSuppressed();
+        return;
+    }
     TagLib::ID3v2::Tag* tag = file->ID3v2Tag(true);
     tag->removeFrames("POPM");
     for (const auto& entry : entries) {
@@ -181,6 +184,7 @@ inline void apply_mpeg_ratings(TagLib::MPEG::File* file,
         popm->setCounter(entry.counter);
         tag->addFrame(popm);
     }
+    if (rawOwnership != nullptr) rawOwnership->noteApplied();
 }
 
 inline void apply_xiph_ratings(TagLib::Ogg::XiphComment* xiph,
@@ -225,10 +229,12 @@ inline void apply_ratings_to_file(TagLib::File* file,
     }
     if (xiph != nullptr) {
         apply_xiph_ratings(xiph, entries);
+        if (rawOwnership != nullptr) rawOwnership->noteApplied();
         return;
     }
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         apply_mp4_ratings(mp4, entries);
+        if (rawOwnership != nullptr) rawOwnership->noteApplied();
     }
 }
 

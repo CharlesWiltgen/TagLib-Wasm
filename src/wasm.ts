@@ -135,7 +135,7 @@ export interface FileHandle {
    * Load a partial handle from its header and footer windows plus the real
    * source length. The window stream exposes the true file length and tail
    * offsets for reads; a partial save re-reads the complete source, replays
-   * the recorded edits on a fresh full handle, and saves that.
+   * the accepted edits on a fresh full handle, and saves that.
    */
   loadPartial?(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
   isValid(): boolean;

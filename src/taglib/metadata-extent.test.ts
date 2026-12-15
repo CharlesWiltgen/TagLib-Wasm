@@ -394,10 +394,30 @@ describe("trailerFitsInFooter", () => {
     expect(trailerFitsInFooter(new Uint8Array(8), FOOTER)).toStrictEqual(false);
   });
 
+  it("requires room to probe an APE footer before an ID3v1 block", () => {
+    // A 128..159-byte footer ends with ID3v1 but cannot see the 32 bytes in
+    // front of it, where TagLib's findAPE looks for an APEv2 footer.
+    const short = new Uint8Array(128);
+    short.set(new TextEncoder().encode("TAG"), 0);
+    expect(trailerFitsInFooter(short, 128)).toStrictEqual(false);
+
+    const withProbe = new Uint8Array(160);
+    withProbe.set(new TextEncoder().encode("TAG"), 32);
+    expect(trailerFitsInFooter(withProbe, 160)).toStrictEqual(true);
+
+    const apeBefore = new Uint8Array(160);
+    apeBefore.set(new TextEncoder().encode("TAG"), 32);
+    apeBefore.set(new TextEncoder().encode("APETAGEX"), 0);
+    apeBefore[12] = 32;
+    expect(trailerFitsInFooter(apeBefore, 160)).toStrictEqual(false);
+  });
+
   it("refuses a footer window smaller than an ID3v1 block", () => {
     // ID3v1 is exactly 128 bytes; a smaller footer cannot prove it absent
     // because the block's signature sits before the window.
     expect(trailerFitsInFooter(new Uint8Array(128), 127)).toStrictEqual(false);
-    expect(trailerFitsInFooter(new Uint8Array(128), 128)).toStrictEqual(true);
+    const noTrailer = new Uint8Array(128);
+    noTrailer.fill(1);
+    expect(trailerFitsInFooter(noTrailer, 128)).toStrictEqual(true);
   });
 });

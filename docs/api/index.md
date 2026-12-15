@@ -998,16 +998,18 @@ backslash) falls back to host-buffer I/O and can be partially loaded like any
 other path open. A partially loaded handle cannot `save()` or `getFileBuffer()`
 (both throw `FileOperationError`) because only its header and footer windows are
 in memory: use `saveToFile()` (in place or to a different destination — the
-complete source is re-read and the recorded edits replayed onto a fresh full
+complete source is re-read and the accepted edits replayed onto a fresh full
 handle), or open with `{ partial: false }` when you need the bytes in memory.
 Partial loading applies when the metadata is provably inside the windows and
 their real positions and file length establish every measurement and trailer:
-MP4 (faststart), FLAC (metadata chain and any trailer inside the windows), Ogg
-(all codec header packets in the header window and a complete final page in the
-footer), and MPEG with a Xing/Info/VBRI header declaring frames and size whose
-first frame chains to a verified next frame header in the window. A footer
-window smaller than the 128-byte ID3v1 block also falls back to a full load;
-other files load in full.
+MP4 (faststart, with the top-level media atom headers observable), FLAC
+(metadata chain and any trailer inside the windows), Ogg (all codec header
+packets in the header window and a complete final page in the footer), and MPEG
+with a Xing/Info/VBRI header declaring frames and size whose first frame chains
+to a verified next frame header in the window. A footer window smaller than the
+128-byte ID3v1 block falls back to a full load; when the last 128 bytes are
+ID3v1, the footer must be at least 160 bytes so an APEv2 footer immediately
+before it can be probed. Other files load in full.
 
 ##### Returns
 
@@ -2184,7 +2186,7 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 
 A full handle saves its live TagLib object directly. **Smart Save for Partial
 Loading**: when the file was opened with partial loading enabled, `saveToFile()`
-re-reads the complete source, replays the edits recorded on the handle onto a
+re-reads the complete source, replays the edits the handle accepted onto a
 fresh full handle, and writes the result. ASF multi-value attributes that
 TagLib's serializer cannot keep in the requested order are refused before any
 byte is written (a known upstream serializer limitation), leaving the handle

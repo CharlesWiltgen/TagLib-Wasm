@@ -39,6 +39,35 @@ export function sameGroup(
   });
 }
 
+/** One atom's value group changed between two raw freeform lists. */
+export interface FreeformAtomEdit {
+  readonly atom: string;
+  readonly type: number;
+  readonly values: Uint8Array[];
+}
+
+/** The exact-atom edits a full freeform-list write implies. */
+export function freeformAtomEdits(
+  previousItems: readonly RawMP4FreeformItem[],
+  nextItems: readonly RawMP4FreeformItem[],
+): FreeformAtomEdit[] {
+  const previous = groupByAtom(previousItems);
+  const next = groupByAtom(nextItems);
+  const edits: FreeformAtomEdit[] = [];
+  for (const atom of new Set([...previous.keys(), ...next.keys()])) {
+    const was = previous.get(atom) ?? [];
+    const now = next.get(atom) ?? [];
+    if (sameGroup(was, now)) continue;
+    const type = now[0]?.type ?? was[0]?.type ?? 1;
+    edits.push({
+      atom,
+      type,
+      values: now.map((item) => new Uint8Array(item.value)),
+    });
+  }
+  return edits;
+}
+
 /** The property entries a `setTagData` write records, with its pair rule. */
 export interface BasicTagWrite {
   /** The values the write carried; `""`/`0` are clears. */
