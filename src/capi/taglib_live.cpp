@@ -161,14 +161,18 @@ bool LiveFile::isValid() const {
            ref_->file()->isValid();
 }
 
+void LiveFile::resetGenerationState() {
+    rawOwnership_.reset();
+    id3v1Tracker_.reset();
+}
+
 void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
     pathStream_.reset();
     detached_ = false;
     mp4_ = false;
-    rawMappedFrameIds_.clear();
-    id3v1Tracker_.reset();
+    resetGenerationState();
 }
 
 std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
@@ -257,6 +261,7 @@ bool LiveFile::reparseBuffer() {
     mp4_ = mp4;
     ref_ = std::move(ref);
     stream_ = std::move(fresh);
+    resetGenerationState();
     return true;
 }
 
@@ -276,6 +281,7 @@ bool LiveFile::reparseDetached() {
     if (!adoptStream(pathStream_.get(), bytes, &mp4, &ref)) return false;
     mp4_ = mp4;
     ref_ = std::move(ref);
+    resetGenerationState();
     return true;
 }
 
@@ -292,10 +298,7 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
     for (const auto& entry : kScalars) {
         if (std::strcmp(field, entry.name) != 0) continue;
         const char* frameId = scalarFrameId(entry.kind);
-        if (frameId != nullptr &&
-            taglib_wasm::id3v2_raw_write_blocks_frame(ref_->file(), frameId)) {
-            return true;
-        }
+        if (frameId != nullptr && rawOwnership_.owns(frameId)) return true;
         if (entry.kind == ScalarKind::Comment)
             return setProperty("COMMENT", text);
         // APEv2's scalar track/year share the property ownership: the property
@@ -381,28 +384,22 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
     // strings; pair totals are folded by the owner itself.
     TagLib::PropertyMap map;
     map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
-    taglib_wasm::apply_live_property_delta(file, map, &id3v1Tracker_);
+    taglib_wasm::apply_live_property_delta(file, map, &id3v1Tracker_,
+                                           &rawOwnership_);
     return true;
 }
 
 tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
-    std::set<std::string> written;
-    std::set<std::string> removed;
-    std::set<std::string> writtenKeys;
-    const tl_error_code rc = taglib_wasm::apply_live_write_map(
-        ref_->file(), msgpack, &written, &removed, &writtenKeys,
-        &id3v1Tracker_);
-    for (const auto& id : removed) rawMappedFrameIds_.erase(id);
-    for (const auto& id : written) rawMappedFrameIds_.insert(id);
-    return rc;
+    return taglib_wasm::apply_live_write_map(ref_->file(), msgpack,
+                                             &rawOwnership_, &id3v1Tracker_);
 }
 
 tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
-    std::set<std::string> writtenKeys;
-    return taglib_wasm::apply_live_property_map(
-        ref_->file(), msgpack, &writtenKeys, &id3v1Tracker_);
+    return taglib_wasm::apply_live_property_map(ref_->file(), msgpack,
+                                                &rawOwnership_,
+                                                &id3v1Tracker_);
 }
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {
@@ -431,16 +428,11 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
 LiveSaveOutcome LiveFile::save(const SaveOptions& options) {
     if (!isValid()) return {};
     auto outcome = save_live_file(
-        ref_, options, id3v1Tracker_, rawMappedFrameIds_,
+        ref_, options, id3v1Tracker_, rawOwnership_,
         [this] { return residentBytes(); },
         [this] { return mutableResidentBytes(); },
         [this] { return detached_ ? reparseDetached() : reparseBuffer(); });
-    if (outcome.status != LiveSaveStatus::Saved) {
-        if (outcome.status == LiveSaveStatus::Failed) invalidate();
-        return outcome;
-    }
-    rawMappedFrameIds_.clear();
-    id3v1Tracker_.reset();
+    if (outcome.status == LiveSaveStatus::Failed) invalidate();
     return outcome;
 }
 

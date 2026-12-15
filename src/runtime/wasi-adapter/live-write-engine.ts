@@ -11,11 +11,11 @@ import type { BasicTagData } from "../../types/tags.ts";
 import type { RawLyrics } from "../../wasm.ts";
 import { fromTagLibKey, toTagLibKey } from "../../constants/properties.ts";
 import { basicTagWriteEntries } from "../../taglib/mp4-atom-writes.ts";
+import type { MP4PropertyWriteKind } from "../../taglib/mp4-item-names.ts";
 import {
-  MP4_ITEM_NAMES_KEY,
-  MP4_WRITE_KIND_KEY,
-  type MP4PropertyWriteKind,
-} from "../../taglib/mp4-item-names.ts";
+  mp4PropertyWriteFields,
+  propertyWriteDelta,
+} from "../../taglib/live-property-encoding.ts";
 
 /** The primitives the engine needs; the live handle implements them. */
 export interface LiveWriteHost {
@@ -51,23 +51,7 @@ function mergeProperties(
   host: LiveWriteHost,
   update: Record<string, string[]>,
 ): void {
-  const delta: Record<string, string[]> = { ...update };
-  const updatedFields = new Set(
-    Object.keys(update).map((field) => fromTagLibKey(toTagLibKey(field))),
-  );
-  // The keys this message already writes, as they will reach the C++ map.
-  // A projection spelling that encodes to one of them IS that entry (the
-  // projection uses wire keys, the update may use camel ones); emitting a
-  // second [] entry would collide and win.
-  const writtenKeys = new Set(
-    Object.keys(update).map((key) => toTagLibKey(key)),
-  );
-  for (const key of Object.keys(host.getRawProperties())) {
-    if (!updatedFields.has(fromTagLibKey(toTagLibKey(key)))) continue;
-    if (writtenKeys.has(toTagLibKey(key))) continue;
-    delta[key] = [];
-  }
-  host.mergeProperties(delta);
+  host.mergeProperties(propertyWriteDelta(update, host.getRawProperties()));
 }
 
 export function createLiveWriteEngine(host: LiveWriteHost): LiveWriteEngine {
@@ -76,18 +60,7 @@ export function createLiveWriteEngine(host: LiveWriteHost): LiveWriteEngine {
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: MP4PropertyWriteKind,
   ): void => {
-    const fields: Record<string, string[]> = {};
-    for (const [key, values] of Object.entries(entries)) {
-      if (key === MP4_ITEM_NAMES_KEY) continue;
-      fields[toTagLibKey(fromTagLibKey(key))] =
-        values === undefined ? [] : [...values];
-    }
-    const names = entries[MP4_ITEM_NAMES_KEY];
-    if (names !== undefined && names.length > 0) {
-      fields[MP4_ITEM_NAMES_KEY] = [...names];
-    }
-    fields[MP4_WRITE_KIND_KEY] = [kind];
-    host.applyMP4PropertyFields(fields);
+    host.applyMP4PropertyFields(mp4PropertyWriteFields(entries, kind));
   };
 
   const writeProperty = (key: string, value: string): void => {

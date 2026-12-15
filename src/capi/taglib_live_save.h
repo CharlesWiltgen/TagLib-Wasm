@@ -19,6 +19,7 @@
 #include "taglib_asf_multi_value.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
+#include "taglib_id3v2_raw_ownership.h"
 
 #include <fileref.h>
 #include <id3v2tag.h>
@@ -27,7 +28,6 @@
 
 #include <memory>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
 
@@ -125,7 +125,7 @@ template <typename ResidentBytes, typename MutableResidentBytes, typename Repars
 inline LiveSaveOutcome save_live_file(
     std::unique_ptr<TagLib::FileRef>& ref, const SaveOptions& options,
     const taglib_wasm::Id3v1MutationTracker& id3v1Tracker,
-    const std::set<std::string>& rawMappedFrameIds,
+    const taglib_wasm::Id3v2RawOwnership& rawOwnership,
     ResidentBytes&& residentBytes, MutableResidentBytes&& mutableResidentBytes,
     Reparse&& reparse) {
     LiveSaveOutcome outcome;
@@ -161,7 +161,7 @@ inline LiveSaveOutcome save_live_file(
             return outcome;
         }
         saved = live_save_detail::save_with_policy(
-            *ref, options, !rawMappedFrameIds.empty());
+            *ref, options, rawOwnership.ownsMapped());
     }
     if (!saved) return outcome;
 

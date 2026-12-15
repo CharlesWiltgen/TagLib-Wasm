@@ -137,11 +137,18 @@ inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
     if (edit.key.empty()) return false;
     if (edit.type < 0 || edit.type > 255) return false;
     const TagLib::String atom(edit.key, TagLib::String::UTF8);
+    if (is_mp4_freeform_atom(edit.key)) {
+        // TagLib's renderFreeForm splits by ':' and requires exactly three
+        // segments; empty mean/name still render (a real file can carry them),
+        // but extra colons make the atom vanish.
+        const size_t sep = edit.key.find(':', 5);
+        if (sep == std::string::npos) return false;
+        return edit.key.find(':', sep + 1) == std::string::npos;
+    }
     if (static const MP4ItemTypeProbe probe; probe.isComplex(atom)) {
         return false;
     }
     if (edit.values.empty()) return true;
-    if (is_mp4_freeform_atom(edit.key)) return true;
 
     auto const* factory = TagLib::MP4::ItemFactory::instance();
     if (const TagLib::String property = factory->propertyKeyForName(

@@ -71,7 +71,9 @@
 #include "../src/capi/taglib_id3_duplicate.h"
 #include "../src/capi/taglib_id3v1_comment.h"
 #include "../src/capi/taglib_id3v2_encoding.h"
+#include "../src/capi/taglib_id3v2_raw_ownership.h"
 #include "../src/capi/taglib_live_property_delta.h"
+#include "../src/capi/taglib_rating_core.h"
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_read_fallbacks.h"
 #include "../src/capi/taglib_asf_properties.h"
@@ -581,20 +583,9 @@ public:
         : mimeType(mime), data(imgData), type(picType), description(desc) {}
 };
 
-// taglib-b67: MPEG::File::save()'s default Duplicate mode synchronizes
-// ID3v1<->ID3v2 through TagLib::Tag's typed getters/setters (title(),
-// artist(), ...), not through raw frame bytes. Each of these getters reads
-// exactly one ID3v2 frame ID (see id3v2tag.cpp title()/artist()/album()/
-// comment()/genre()/year()/track()). If a raw UnknownFrame is written to one
-// of these IDs, the typed getter can't decode it and reads back "" — and if
-// the paired ID3v1 field is also empty, the sync calls setTitle("") (etc.),
-// which ID3v2::Tag::setTextFrame() treats as "delete this frame" instead of
-// leaving the raw bytes alone. A raw write to any OTHER frame ID (PRIV,
-// RGAD, SYTC, ...) is invisible to Tag's typed interface and can never
-// trigger this, so only these IDs need the DoNotDuplicate escape hatch.
-static const std::set<std::string> ID3V1_MAPPED_FRAME_IDS = {
-    "TIT2", "TPE1", "TALB", "COMM", "TCON", "TDRC", "TRCK",
-};
+// taglib-b67: a raw UnknownFrame under an ID3v1-mapped ID is unreadable to
+// TagLib's typed getters, so the save policy skips the Duplicate pass while
+// that ID is owned (taglib_id3v2_raw_ownership.h owns the shared ID list).
 
 // Typed MP4 freeform values cross Embind as raw bytes (taglib-gja).
 static val mp4_freeform_bytes_to_val(const std::string& bytes) {
@@ -665,13 +656,8 @@ private:
     // File on teardown. That corrupted the allocator, which aborts as a Wasm
     // `unreachable` -- uncatchable, and deferred all the way to dispose().
     std::unique_ptr<TagLib::FileRef> fileRef;
-    // taglib-b67: frame IDs (from ID3V1_MAPPED_FRAME_IDS) currently holding a
-    // raw-written (UnknownFrame) value on this handle. Non-empty => save()
-    // must skip MPEG::File's default Duplicate sync (see comment above) to
-    // avoid it clobbering these frames; cleared per-ID once no raw frame
-    // remains under that ID, so unrelated raw writes (PRIV, RGAD, ...) and
-    // fully-removed raw writes don't disable normal ID3v1/ID3v2 sync.
-    std::set<std::string> rawMappedFrameIds;
+    // Pending raw ID3v2 frame IDs written in this parsed-file generation.
+    taglib_wasm::Id3v2RawOwnership rawOwnership_;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
     // Physical ID3v1 comment/track mutation intent (shared save policy).
@@ -685,6 +671,12 @@ private:
     /** Reject every later verb once a failed save dropped the parsed file. */
     void requireValid() const {
         if (!isValid()) throw_invalid_live_handle();
+    }
+
+    /** Drop per-parsed-file mutation state whenever a fresh parse is adopted. */
+    void resetGenerationState() {
+        rawOwnership_.reset();
+        id3v1Tracker_.reset();
     }
 
     /**
@@ -702,6 +694,7 @@ private:
             // model, so resolving it at load fixes tag().genre,
             // properties(), getMP4Item("©gen") and save() at once.
             taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+            resetGenerationState();
             return true;
         }
 
@@ -748,6 +741,7 @@ private:
             // letting `detected` keep ownership too would free it twice.
             fileRef = std::make_unique<TagLib::FileRef>(detected.release());
             taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+            resetGenerationState();
             return !fileRef->isNull();
         }
 
@@ -761,7 +755,6 @@ public:
         // A plain buffer load is never a partial image; a settle after a
         // partial save uses this route when the windows no longer fit.
         partial = false;
-        rawMappedFrameIds.clear();
         try {
             unsigned int length = jsBuffer["length"].as<unsigned int>();
             if (length == 0) return false;
@@ -790,7 +783,7 @@ public:
     /**
      * Load a partial handle: the caller's concatenated head+tail image. It is
      * used for reads only; a partial save re-reads the complete source and
-     * applies a diff to a fresh handle.
+     * replays the recorded edits on a fresh full handle.
      */
     bool loadPartial(const val& jsBuffer) {
         const bool loaded = loadFromBuffer(jsBuffer);
@@ -820,7 +813,6 @@ public:
             detectFormat(fresh->bufData(), fresh->bufSize());
         if (!attach(fresh.get(), format)) return false;
         stream = std::move(fresh);
-        rawMappedFrameIds.clear();
         return true;
     }
 
@@ -834,9 +826,8 @@ public:
     void invalidate() {
         fileRef.reset();
         stream.reset();
-        rawMappedFrameIds.clear();
         partial = false;
-        id3v1Tracker_.reset();
+        resetGenerationState();
     }
 
     bool save() { return save_with_id3_options(4, 0, false); }
@@ -860,7 +851,7 @@ public:
         options.explicitId3v1 = explicitOptions;
         const taglib_live::LiveSaveOutcome outcome =
             taglib_live::save_live_file(
-                fileRef, options, id3v1Tracker_, rawMappedFrameIds,
+                fileRef, options, id3v1Tracker_, rawOwnership_,
                 [this]() {
                     return std::span<const char>(stream->bufData(),
                                                  stream->bufSize());
@@ -871,10 +862,8 @@ public:
                 },
                 [this]() { return reloadAfterSave(); });
         if (outcome.status == taglib_live::LiveSaveStatus::Saved) {
-            // The reparse turned every raw write into a typed frame, so the
-            // Duplicate-suppression set describes the PREVIOUS save.
-            rawMappedFrameIds.clear();
-            id3v1Tracker_.reset();
+            // The reparse adopted a fresh parsed file, which already reset
+            // raw ownership and the ID3v1 mutation tracker.
             return true;
         }
         if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
@@ -1006,7 +995,7 @@ public:
         }
 
         taglib_wasm::apply_live_property_delta(
-            fileRef->file(), propMap, &id3v1Tracker_);
+            fileRef->file(), propMap, &id3v1Tracker_, &rawOwnership_);
     }
     
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
@@ -1081,7 +1070,7 @@ public:
             values.append(TagLib::String(value, TagLib::String::UTF8));
         delta["COMMENT"] = values;
         taglib_wasm::apply_live_property_delta(
-            fileRef->file(), delta, &id3v1Tracker_);
+            fileRef->file(), delta, &id3v1Tracker_, &rawOwnership_);
     }
 
     // One named field, applied as a DELTA to the physical owner(s) that can
@@ -1100,7 +1089,7 @@ public:
                 fileRef->file(), delta, {});
         } else {
             taglib_wasm::apply_live_property_delta(
-                fileRef->file(), delta, &id3v1Tracker_);
+                fileRef->file(), delta, &id3v1Tracker_, &rawOwnership_);
         }
     }
     
@@ -1193,8 +1182,8 @@ public:
                    TagLib::String(key, TagLib::String::UTF8));
     }
 
-    // One atom edit from JS (Task 4 replays the log through this). The values
-    // are raw bytes; the wrapper checks the boolean (ADR-010 decision 3).
+    // One exact atom edit from JS; the values are raw bytes and the wrapper
+    // checks the boolean (ADR-010 decision 3).
     bool applyMP4AtomEdit(const std::string& key, int type, const val& values) {
         requireValid();
         auto* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
@@ -1433,7 +1422,7 @@ public:
             entries.append(pictureEntryFromVal(pictures[i]));
         }
 
-        taglib_wasm::set_pictures(fileRef->file(), entries);
+        taglib_wasm::set_pictures(fileRef->file(), entries, &rawOwnership_);
     }
 
     // Append one picture through the native picture collection, preserving
@@ -1506,6 +1495,7 @@ public:
         int length = chapters["length"].as<int>();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
+            if (rawOwnership_.owns("CHAP")) return;
             TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
             tag->removeFrames("CHAP");
             for (int i = 0; i < length; i++) {
@@ -1594,6 +1584,7 @@ public:
         if (!entries.isArray()) return;
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return;
+        if (rawOwnership_.owns("SYLT")) return;
         TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
         tag->removeFrames("SYLT");
 
@@ -1673,6 +1664,7 @@ public:
         requireValid();
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return;
+        if (rawOwnership_.owns("ETCO")) return;
         if (codes.isUndefined() || codes.isNull()) {
             // A pending ETCO write left the frame on the live tag; the
             // on-disk location hasID3v2Tag() reports is still absent.
@@ -1937,120 +1929,32 @@ public:
         return ratings;
     }
 
-    // Set ratings in the audio file (replace all existing)
+    // Set ratings in the audio file (replace all existing). One native
+    // conversion/application shared with the WASI boundary.
     void setRatings(const val& ratings) {
         requireValid();
         if (!ratings.isArray()) return;
-
-        TagLib::File* f = fileRef->file();
-        int length = ratings["length"].as<int>();
-
-        // Handle MP3 files (ID3v2 POPM frames)
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag(true);
-
-            // Remove all existing POPM frames
-            id3v2Tag->removeFrames("POPM");
-
-            // Add new POPM frames
-            for (int i = 0; i < length; i++) {
-                val r = ratings[i];
-
-                auto* popmFrame = new TagLib::ID3v2::PopularimeterFrame();
-
-                // Convert normalized 0.0-1.0 to 0-255. Clamp before the cast:
-                // NaN/Infinity/out-of-range would otherwise trap the Wasm
-                // conversion (no C++ exception can catch it).
-                double normalized = r["rating"].as<double>();
-                if (std::isnan(normalized) || normalized <= 0) normalized = 0;
-                else if (normalized >= 1) normalized = 1;
-                popmFrame->setRating(static_cast<int>(normalized * 255));
-
-                if (r.hasOwnProperty("email") && !r["email"].isNull() && !r["email"].isUndefined()) {
-                    std::string email = r["email"].as<std::string>();
-                    popmFrame->setEmail(TagLib::String(email, TagLib::String::UTF8));
-                }
-
-                if (r.hasOwnProperty("counter") && !r["counter"].isNull() && !r["counter"].isUndefined()) {
-                    popmFrame->setCounter(r["counter"].as<unsigned int>());
-                }
-
-                id3v2Tag->addFrame(popmFrame);
+        std::vector<taglib_wasm::RatingWriteEntry> entries;
+        const int length = ratings["length"].as<int>();
+        if (length > 0) entries.reserve(static_cast<size_t>(length));
+        for (int i = 0; i < length; i++) {
+            val r = ratings[i];
+            taglib_wasm::RatingWriteEntry entry;
+            entry.rating =
+                taglib_wasm::sanitize_rating(r["rating"].as<double>());
+            if (r.hasOwnProperty("email") && !r["email"].isNull() &&
+                !r["email"].isUndefined()) {
+                entry.email = r["email"].as<std::string>();
             }
-        }
-        // Handle FLAC files (Vorbis RATING field)
-        else if (TagLib::FLAC::File* flacFile = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (flacFile->xiphComment()) {
-                TagLib::Ogg::XiphComment* xiphComment = flacFile->xiphComment();
-
-                // Remove existing RATING fields
-                xiphComment->removeFields("RATING");
-
-                // Add new RATING fields (store as 0.0-1.0 string)
-                for (int i = 0; i < length; i++) {
-                    val r = ratings[i];
-                    double normalized = r["rating"].as<double>();
-                    std::string ratingStr = std::to_string(normalized);
-                    xiphComment->addField("RATING", TagLib::String(ratingStr, TagLib::String::UTF8));
-                }
+            if (r.hasOwnProperty("counter") && !r["counter"].isNull() &&
+                !r["counter"].isUndefined()) {
+                entry.counter = r["counter"].as<unsigned int>();
             }
+            entries.push_back(std::move(entry));
         }
-        // Handle Ogg Vorbis files (Vorbis RATING field)
-        else if (TagLib::Ogg::Vorbis::File* vorbisFile = dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) {
-            if (vorbisFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = vorbisFile->tag();
-
-                // Remove existing RATING fields
-                xiphComment->removeFields("RATING");
-
-                // Add new RATING fields
-                for (int i = 0; i < length; i++) {
-                    val r = ratings[i];
-                    double normalized = r["rating"].as<double>();
-                    std::string ratingStr = std::to_string(normalized);
-                    xiphComment->addField("RATING", TagLib::String(ratingStr, TagLib::String::UTF8));
-                }
-            }
-        }
-        // Handle Ogg Opus files (Vorbis RATING field)
-        else if (TagLib::Ogg::Opus::File* opusFile = dynamic_cast<TagLib::Ogg::Opus::File*>(f)) {
-            if (opusFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = opusFile->tag();
-
-                // Remove existing RATING fields
-                xiphComment->removeFields("RATING");
-
-                // Add new RATING fields
-                for (int i = 0; i < length; i++) {
-                    val r = ratings[i];
-                    double normalized = r["rating"].as<double>();
-                    std::string ratingStr = std::to_string(normalized);
-                    xiphComment->addField("RATING", TagLib::String(ratingStr, TagLib::String::UTF8));
-                }
-            }
-        }
-        // Handle MP4/M4A files (freeform rating atom)
-        else if (TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            if (mp4File->tag()) {
-                // Remove existing rating atoms
-                mp4File->tag()->removeItem("----:com.apple.iTunes:RATING");
-
-                // Add new rating (use first one, MP4 typically has single rating)
-                if (length > 0) {
-                    val r = ratings[0];
-                    double normalized = r["rating"].as<double>();
-                    // ADR-010 §5: the RATING mirror uses C++'s %.6g format, the
-                    // same as the WASI writer; std::to_string wrote 0.800000
-                    // and squashed 1e-7 to 0.000000.
-                    char buffer[32];
-                    std::snprintf(buffer, sizeof buffer, "%.6g", normalized);
-                    std::string ratingStr(buffer);
-
-                    mp4File->tag()->setItem("----:com.apple.iTunes:RATING",
-                        TagLib::MP4::Item(TagLib::StringList(TagLib::String(ratingStr, TagLib::String::UTF8))));
-                }
-            }
-        }
+        taglib_wasm::apply_ratings_to_file(fileRef->file(), entries.data(),
+                                           static_cast<uint32_t>(entries.size()),
+                                           &rawOwnership_);
     }
 
     // Raw ID3v2 frames (taglib-b67, MP3 only). data = frame BODY bytes.
@@ -2105,13 +2009,11 @@ public:
             if (TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag()) {
                 tag->removeFrames(idBv);
             }
-            rawMappedFrameIds.erase(id);
+            rawOwnership_.noteRemoved(id);
             return;
         }
 
-        if (ID3V1_MAPPED_FRAME_IDS.count(id)) {
-            rawMappedFrameIds.insert(id);
-        }
+        rawOwnership_.noteWritten(id);
         TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
         tag->removeFrames(idBv);
         for (int i = 0; i < length; i++) {
@@ -2137,6 +2039,7 @@ public:
         // freed the File twice and trapped (taglib-f5hp).
         fileRef.reset();
         stream.reset();
+        resetGenerationState();
     }
 };
 
@@ -2216,7 +2119,7 @@ unsigned int TagWrapper::track() const {
 void TagWrapper::setTitle(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TIT2")) return;
+    if (owner != nullptr && owner->rawOwnership_.owns("TIT2")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "TITLE", text);
@@ -2233,7 +2136,7 @@ void TagWrapper::setTitle(const std::string& value) {
 void TagWrapper::setArtist(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TPE1")) return;
+    if (owner != nullptr && owner->rawOwnership_.owns("TPE1")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "ARTIST", text);
@@ -2250,7 +2153,7 @@ void TagWrapper::setArtist(const std::string& value) {
 void TagWrapper::setAlbum(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TALB")) return;
+    if (owner != nullptr && owner->rawOwnership_.owns("TALB")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "ALBUM", text);
@@ -2267,7 +2170,7 @@ void TagWrapper::setAlbum(const std::string& value) {
 void TagWrapper::setComment(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "COMM")) return;
+    if (owner != nullptr && owner->rawOwnership_.owns("COMM")) return;
     // MP4 has one tag whose item surface the property engine does not own;
     // the typed setter is already the per-field write there.
     if (file == nullptr ||
@@ -2283,13 +2186,14 @@ void TagWrapper::setComment(const std::string& value) {
         values.append(TagLib::String(value, TagLib::String::UTF8));
     delta["COMMENT"] = values;
     taglib_wasm::apply_live_property_delta(
-        file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr);
+        file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr,
+        owner != nullptr ? &owner->rawOwnership_ : nullptr);
 }
 
 void TagWrapper::setGenre(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TCON")) return;
+    if (owner != nullptr && owner->rawOwnership_.owns("TCON")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "GENRE", text);
@@ -2306,7 +2210,7 @@ void TagWrapper::setGenre(const std::string& value) {
 void TagWrapper::setYear(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TDRC")) return;
+    if (owner != nullptr && owner->rawOwnership_.owns("TDRC")) return;
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
@@ -2317,7 +2221,8 @@ void TagWrapper::setYear(unsigned int value) {
         if (!text.isEmpty()) values.append(text);
         delta["DATE"] = values;
         taglib_wasm::apply_live_property_delta(
-            file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr);
+            file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr,
+            owner != nullptr ? &owner->rawOwnership_ : nullptr);
         return;
     }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
@@ -2335,7 +2240,7 @@ void TagWrapper::setYear(unsigned int value) {
 void TagWrapper::setTrack(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
-    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TRCK")) return;
+    if (owner != nullptr && owner->rawOwnership_.owns("TRCK")) return;
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
@@ -2346,7 +2251,8 @@ void TagWrapper::setTrack(unsigned int value) {
         if (!text.isEmpty()) values.append(text);
         delta["TRACKNUMBER"] = values;
         taglib_wasm::apply_live_property_delta(
-            file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr);
+            file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr,
+            owner != nullptr ? &owner->rawOwnership_ : nullptr);
         return;
     }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {

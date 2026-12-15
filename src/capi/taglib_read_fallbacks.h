@@ -8,12 +8,10 @@
  * (taglib-fs46). This header fills those values into the map.
  *
  * EVERY tag in the format's union is read, including tags the property-map
- * write path does not itself write (MPEG's APEv2, FLAC's embedded ID3). That is
- * deliberate: the WASI save replays single-value fields through TagUnion
- * setters, which write EVERY tag. If the fill skipped a higher-priority tag and
- * took a lower tag's value instead, that replay would overwrite the skipped
- * tag (e.g. replace a multi-value APEv2 artist with ID3v1's scalar). Reading
- * union priority keeps each value with its owner.
+ * write path does not itself write (MPEG's APEv2, FLAC's embedded ID3). The
+ * fill preserves the union's own priority: the highest non-empty source wins,
+ * so a secondary tag never shadows a value the union reads from a primary tag
+ * (or replaces a multi-value APEv2 artist with ID3v1's scalar).
  *
  * The trade-off is that a value living only in a tag `setProperties` does not
  * write (APEv2 on MPEG, embedded ID3 on FLAC) cannot be removed by a property

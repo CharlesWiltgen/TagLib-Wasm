@@ -344,11 +344,16 @@ export interface AudioFile {
    * Raw ID3v2 frame bodies by frame ID (MP3/ADTS AAC only) — the escape
    * hatch for vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Raw
    * reads report the live tag, including pending typed edits and pending raw
-   * writes, identically on both backends; a typed write to the same ID as an
-   * existing raw write is silently ignored within a save (raw writes always
-   * win) until that raw frame is removed or the file is saved. Raw writes to an
-   * ID3v1-mapped frame ID suspend the usual ID3v1↔ID3v2 duplicate-sync on save
-   * until the raw frame is removed.
+   * writes, identically on both backends. A pending raw write to a frame ID
+   * wins over typed mutations of that same ID until that raw frame is removed
+   * or the file is saved: typed property writes/clears targeting the ID are
+   * ignored, as are structured channels that replace it (ratings/POPM,
+   * setPictures/removePictures/APIC, chapters/CHAP, synchronized lyrics/SYLT,
+   * event timing codes/ETCO). `addPicture()` stays additive and still appends
+   * beside a pending raw APIC frame. Frames parsed from disk as unknown
+   * (encrypted or compressed) are not pending raw writes and never block typed
+   * writes. Raw writes to an ID3v1-mapped frame ID suspend the usual
+   * ID3v1↔ID3v2 duplicate-sync on save until the raw frame is removed.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 

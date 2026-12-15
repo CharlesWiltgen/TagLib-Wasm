@@ -49,6 +49,7 @@
 #include "taglib_asf_delta.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v1_comment.h"
+#include "taglib_id3v2_raw_ownership.h"
 #include "taglib_intpair.h"
 #include "taglib_matroska_delta.h"
 
@@ -223,43 +224,90 @@ inline TagLib::PropertyMap frame_properties(TagLib::ID3v2::Frame* frame)
     return {};
 }
 
-inline bool id3v2_frame_has_raw_write(const TagLib::ID3v2::Tag* tag,
-                                      const char* frameId) {
-    if (tag == nullptr) return false;
-    for (const auto* frame : tag->frameList(frameId)) {
-        if (dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame) != nullptr)
-            return true;
-    }
-    return false;
-}
-
-/** The ID3v2 frame a typed basic-field/property write targets, if any. */
-inline const char* id3v2_typed_property_frame(const TagLib::String& key) {
+/**
+ * The ID3v2 frame a typed property write targets, mirroring
+ * FrameFactory::createFrameForProperty. Pair totals map to their combined
+ * pair frame, YEAR aliases DATE, and every unmapped key is carried by TXXX.
+ */
+inline std::string id3v2_property_frame_id(const TagLib::String& key,
+                                           const TagLib::StringList& values) {
+    using namespace TagLib::ID3v2;
     const TagLib::String upper = key.upper();
-    if (upper == "TITLE") return "TIT2";
-    if (upper == "ARTIST") return "TPE1";
-    if (upper == "ALBUM") return "TALB";
-    if (upper == "COMMENT" || upper.startsWith("COMMENT:")) return "COMM";
-    if (upper == "GENRE") return "TCON";
-    if (upper == "DATE" || upper == "YEAR") return "TDRC";
-    if (upper == "TRACKNUMBER" || upper == "TRACKTOTAL") return "TRCK";
-    if (upper == "DISCNUMBER" || upper == "DISCTOTAL") return "TPOS";
-    return nullptr;
+    if (upper == "TRACKTOTAL") return "TRCK";
+    if (upper == "DISCTOTAL") return "TPOS";
+    if (upper == "YEAR") return "TDRC";
+    if (TextIdentificationFrame::involvedPeopleMap().contains(key))
+        return "TIPL";
+    if (key.startsWith(Frame::instrumentPrefix)) return "TMCL";
+    const bool singleOrClear = values.size() <= 1;
+    const TagLib::ByteVector frameID = Frame::keyToFrameID(key);
+    if (!frameID.isEmpty()) {
+        const std::string id(frameID.data(), frameID.size());
+        if (!id.empty() && id[0] == 'T') return id;
+        if (id == "WFED" || id == "MVNM" || id == "MVIN" || id == "GRP1")
+            return id;
+        if (!id.empty() && id[0] == 'W' && singleOrClear) return id;
+        if (id == "PCST") return id;
+    }
+    if (upper == "MUSICBRAINZ_TRACKID" && singleOrClear) return "UFID";
+    if ((upper == "LYRICS" || key.startsWith(Frame::lyricsPrefix)) &&
+        singleOrClear) {
+        return "USLT";
+    }
+    if ((upper == "URL" || key.startsWith(Frame::urlPrefix)) &&
+        singleOrClear) {
+        return "WXXX";
+    }
+    if ((upper == "COMMENT" || key.startsWith(Frame::commentPrefix)) &&
+        singleOrClear) {
+        return "COMM";
+    }
+    return "TXXX";
 }
 
-/** True when a raw-written ID3v2 frame only exists on an MPEG live tag. */
-inline bool id3v2_raw_write_blocks_frame(TagLib::File* file,
-                                         const char* frameId) {
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (mpeg == nullptr) return false;
-    return id3v2_frame_has_raw_write(mpeg->ID3v2Tag(false), frameId);
-}
-
-/** True when a typed property write targets an existing raw-written frame. */
+/**
+ * True when a typed property write/clear targets an ID written raw in this
+ * parsed-file generation. Raw ownership is explicit; a frame parsed from disk
+ * as an UnknownFrame (encrypted/compressed) is never owned.
+ */
 inline bool id3v2_raw_write_blocks_property(TagLib::File* file,
-                                            const TagLib::String& key) {
-    const char* frame = id3v2_typed_property_frame(key);
-    return frame != nullptr && id3v2_raw_write_blocks_frame(file, frame);
+                                            const Id3v2RawOwnership* rawOwnership,
+                                            const TagLib::String& key,
+                                            const TagLib::StringList& values) {
+    if (rawOwnership == nullptr) return false;
+    if (dynamic_cast<TagLib::MPEG::File*>(file) == nullptr) return false;
+    const std::string frame = id3v2_property_frame_id(key, values);
+    return !frame.empty() && rawOwnership->owns(frame);
+}
+
+/** Apply only the named fields to an ID3v1 owner through its physical setters. */
+inline void apply_id3v1_delta(TagLib::ID3v1::Tag* tag,
+                              const TagLib::PropertyMap& delta,
+                              Id3v1MutationTracker* id3v1Tracker = nullptr) {
+    if (tag == nullptr) return;
+    if (id3v1Tracker != nullptr &&
+        (delta.contains("COMMENT") || delta.contains("TRACKNUMBER"))) {
+        id3v1Tracker->noteCommentOrTrackMutation();
+    }
+    for (const auto& [rawKey, values] : delta) {
+        const TagLib::String key = rawKey.upper();
+        const TagLib::String value =
+            values.isEmpty() ? TagLib::String() : values.front();
+        if (key == "TITLE") tag->setTitle(value);
+        else if (key == "ARTIST") tag->setArtist(value);
+        else if (key == "ALBUM") tag->setAlbum(value);
+        else if (key == "COMMENT") tag->setComment(value);
+        else if (key == "GENRE") tag->setGenre(value);
+        else if (key == "DATE") {
+            bool ok = false;
+            const int year = value.toInt(&ok);
+            tag->setYear(ok ? static_cast<unsigned int>(year) : 0);
+        } else if (key == "TRACKNUMBER") {
+            bool ok = false;
+            const int track = value.toInt(&ok);
+            tag->setTrack(ok ? static_cast<unsigned int>(track) : 0);
+        }
+    }
 }
 
 /**
@@ -572,13 +620,20 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
 
 /** Merge \a delta into one tag's own map and replace THAT tag only. */
 inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
-                            TagLib::File* file = nullptr)
+                            TagLib::File* file = nullptr,
+                            Id3v1MutationTracker* id3v1Tracker = nullptr)
 {
     if (tag == nullptr) return;
     // ID3v2 is a frame list, not a map: apply only the keys the delta names
     // so frames for other keys keep their identity and payload.
     if (auto* id3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
         apply_id3v2_delta(id3v2, delta, file);
+        return;
+    }
+    // ID3v1's fixed-width fields must keep their untouched bytes: a whole-map
+    // replacement narrows a "19??" year to 19 and drops an out-of-list genre.
+    if (auto* id3v1 = dynamic_cast<TagLib::ID3v1::Tag*>(tag)) {
+        apply_id3v1_delta(id3v1, delta, id3v1Tracker);
         return;
     }
     // APEv2 items are physical records with flags: edit only the named
@@ -627,7 +682,8 @@ inline void apply_file_delta(TagLib::File* file,
  */
 inline void apply_live_property_delta(
     TagLib::File* file, const TagLib::PropertyMap& delta,
-    Id3v1MutationTracker* id3v1Tracker = nullptr)
+    Id3v1MutationTracker* id3v1Tracker = nullptr,
+    const Id3v2RawOwnership* rawOwnership = nullptr)
 {
     using namespace property_delta_detail;
     if (file == nullptr || delta.isEmpty()) return;
@@ -646,12 +702,12 @@ inline void apply_live_property_delta(
         return;
     }
 
-    // A typed write to a raw-written ID3v2 frame is ignored until the raw
-    // frame is removed or the file is saved. Filter before owner routing so a
-    // secondary tag cannot receive a same-field edit either.
+    // A typed write/clear to a raw-written ID3v2 frame ID is ignored until the
+    // raw frame is removed or the file is saved. Filter before owner routing so
+    // a secondary tag cannot receive a same-field edit either.
     TagLib::PropertyMap effective = delta;
-    for (const auto& [key, _] : delta) {
-        if (id3v2_raw_write_blocks_property(file, key)) {
+    for (const auto& [key, values] : delta) {
+        if (id3v2_raw_write_blocks_property(file, rawOwnership, key, values)) {
             effective.erase(key);
         }
     }
@@ -678,13 +734,7 @@ inline void apply_live_property_delta(
 
     for (std::size_t index = 0; index < owners.size(); ++index) {
         if (ownerDeltas[index].isEmpty()) continue;
-        if (dynamic_cast<TagLib::ID3v1::Tag*>(owners[index]) != nullptr &&
-            id3v1Tracker != nullptr &&
-            (ownerDeltas[index].contains("COMMENT") ||
-             ownerDeltas[index].contains("TRACKNUMBER"))) {
-            id3v1Tracker->noteCommentOrTrackMutation();
-        }
-        apply_tag_delta(owners[index], ownerDeltas[index], file);
+        apply_tag_delta(owners[index], ownerDeltas[index], file, id3v1Tracker);
     }
 }
 

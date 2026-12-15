@@ -577,18 +577,9 @@ static tl_error_code read_mp4_atom_edits(
 
 namespace taglib_wasm {
 
-/** Report the property keys a write named, upper-cased (COMMENT, DATE, ...). */
-static void record_written_keys(const TagLib::PropertyMap& propMap,
-                                std::set<std::string>* writtenKeys) {
-    if (writtenKeys == nullptr) return;
-    for (const auto& entry : propMap) {
-        writtenKeys->insert(entry.first.upper().to8Bit(true));
-    }
-}
-
 tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data,
-    std::set<std::string>* writtenKeys,
+    const Id3v2RawOwnership* rawOwnership,
     Id3v1MutationTracker* id3v1Tracker) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     TagLib::PropertyMap propMap;
@@ -596,7 +587,6 @@ tl_error_code apply_live_property_map(
         rc != TL_SUCCESS) {
         return rc;
     }
-    record_written_keys(propMap, writtenKeys);
     if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
         apply_mp4_written_properties(
             file, propMap, read_mp4_item_names(data.data(), data.size()),
@@ -605,16 +595,14 @@ tl_error_code apply_live_property_map(
         // A live map is a DELTA (taglib_live_bridge.h): each named field goes
         // to its physical owner instead of replacing every tag from the union
         // projection.
-        apply_live_property_delta(file, propMap, id3v1Tracker);
+        apply_live_property_delta(file, propMap, id3v1Tracker, rawOwnership);
     }
     return TL_SUCCESS;
 }
 
 tl_error_code apply_live_write_map(
     TagLib::File* file, std::span<const uint8_t> data,
-    std::set<std::string>* rawMappedIdsWritten,
-    std::set<std::string>* rawMappedIdsRemoved,
-    std::set<std::string>* writtenKeys,
+    Id3v2RawOwnership* rawOwnership,
     Id3v1MutationTracker* id3v1Tracker) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     if (data.empty()) return TL_SUCCESS;
@@ -626,7 +614,6 @@ tl_error_code apply_live_write_map(
         rc != TL_SUCCESS) {
         return rc;
     }
-    record_written_keys(propMap, writtenKeys);
     std::vector<taglib_wasm::MP4AtomEdit> atomEdits;
     if (tl_error_code rc =
             read_mp4_atom_edits(data.data(), data.size(), atomEdits);
@@ -639,19 +626,24 @@ tl_error_code apply_live_write_map(
             file, propMap, read_mp4_item_names(data.data(), data.size()),
             read_mp4_write_kind(data.data(), data.size()));
     } else if (!propMap.isEmpty()) {
-        apply_live_property_delta(file, propMap, id3v1Tracker);
+        apply_live_property_delta(file, propMap, id3v1Tracker, rawOwnership);
     }
 
-    tl_error_code rc = apply_pictures_from_msgpack(file, data);
-    if (rc == TL_SUCCESS) rc = apply_ratings_from_msgpack(file, data);
-    if (rc == TL_SUCCESS) rc = apply_chapters_from_msgpack(file, data);
-    if (rc == TL_SUCCESS) rc = apply_synchronized_from_msgpack(file, data);
+    tl_error_code rc = apply_pictures_from_msgpack(file, data, rawOwnership);
+    if (rc == TL_SUCCESS) {
+        rc = apply_ratings_from_msgpack(file, data, rawOwnership);
+    }
+    if (rc == TL_SUCCESS) {
+        rc = apply_chapters_from_msgpack(file, data, rawOwnership);
+    }
+    if (rc == TL_SUCCESS) {
+        rc = apply_synchronized_from_msgpack(file, data, rawOwnership);
+    }
     if (rc == TL_SUCCESS) rc = apply_bwf_from_msgpack(file, data);
     if (rc != TL_SUCCESS) return rc;
 
     rc = apply_id3v2_frames_from_msgpack(file, data.data(), data.size(),
-                                         rawMappedIdsWritten,
-                                         rawMappedIdsRemoved);
+                                         rawOwnership);
     if (rc != TL_SUCCESS) return rc;
 
     // Exact atom edits are the last mutation, after every property and

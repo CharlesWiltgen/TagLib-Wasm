@@ -63,16 +63,39 @@ function freeformCode(type: MP4FreeformType, typeCode?: number): number {
   return TYPE_TO_CODE[type];
 }
 
+function atomPartProblem(value: string): string | undefined {
+  if (value.length === 0) return "must not be empty";
+  if (value.includes(":")) return 'must not contain ":"';
+  return undefined;
+}
+
 function validateAtomPart(label: string, value: string): void {
-  if (value.length === 0) {
-    throw new MetadataError("write", `MP4 freeform ${label} must not be empty`);
+  const problem = atomPartProblem(value);
+  if (problem !== undefined) {
+    throw new MetadataError("write", `MP4 freeform ${label} ${problem}`);
   }
-  if (value.includes(":")) {
-    throw new MetadataError(
-      "write",
-      `MP4 freeform ${label} must not contain ":"`,
-    );
+}
+
+/**
+ * Parse a full `----:mean:name` key with the typed freeform-list grammar:
+ * both parts non-empty and neither containing `:`. Returns undefined when the
+ * shape is invalid (TagLib would reject the atom at render).
+ */
+export function parseFreeformAtomKey(
+  key: string,
+): { mean: string; name: string } | undefined {
+  if (!key.startsWith("----:")) return undefined;
+  const separator = key.indexOf(":", 5);
+  if (separator === -1) return undefined;
+  const mean = key.slice(5, separator);
+  const name = key.slice(separator + 1);
+  if (
+    atomPartProblem(mean) !== undefined ||
+    atomPartProblem(name) !== undefined
+  ) {
+    return undefined;
   }
+  return { mean, name };
 }
 
 function encodeFreeformValue(

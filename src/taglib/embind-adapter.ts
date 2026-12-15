@@ -21,11 +21,11 @@ import {
   groupByAtom,
   sameGroup,
 } from "./mp4-atom-writes.ts";
+import type { MP4PropertyWriteKind } from "./mp4-item-names.ts";
 import {
-  MP4_ITEM_NAMES_KEY,
-  MP4_WRITE_KIND_KEY,
-  type MP4PropertyWriteKind,
-} from "./mp4-item-names.ts";
+  mp4PropertyWriteFields,
+  propertyWriteDelta,
+} from "./live-property-encoding.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -132,45 +132,17 @@ type RawPropertyMapHandle = {
   isMP4(): boolean;
 };
 
-/** The field a property key names, whatever its spelling (ALBUM ARTIST -> ALBUMARTIST). */
-const fieldOf = (key: string): string => toTagLibKey(fromTagLibKey(key));
-
 /**
- * Send one non-MP4 property write as a DELTA: the named keys change, every
- * other spelling of an updated field is removed, and untouched fields never
- * ride the message. MP4 property writes do not come through here — they use
- * the written-fields delta primitive (`applyMP4PropertyFields`), which never
- * rewrites an untouched atom (taglib-6ubi.22).
- *
- * Re-sending the read projection is what let an unrelated COMPOSER write
- * overwrite ID3v1's and APEv2's artist: the C++ apply now merges the delta
- * into each field's physical owner (`taglib_live_property_delta.h`), so an
- * omitted key must stay omitted. An update key still removes EVERY other
- * spelling of its field first (decision taglib-ry0r), so a canonical update
- * replaces an aliased field and a raw-spelled one from a prior write still
- * matches. Removal runs before any write, so an update carrying two spellings
- * keeps both.
+ * Send one non-MP4 property write as a DELTA. MP4 property writes do not come
+ * through here — they use the written-fields delta primitive
+ * (`applyMP4PropertyFields`), which never rewrites an untouched atom
+ * (taglib-6ubi.22).
  */
 function mergeProperties(
   raw: RawPropertyMapHandle,
   update: Record<string, string[]>,
 ): void {
-  const delta: Record<string, string[]> = { ...update };
-  const updatedFields = new Set(Object.keys(update).map(fieldOf));
-  // The keys this message already writes, as they reach the C++ map. A
-  // projection spelling that encodes to one of them IS that entry, so
-  // emitting a second [] entry would collide and win. (toTagLibKey maps the
-  // canonical camel spellings only; an on-disk alias like "ALBUM ARTIST"
-  // stays distinct and must be removed explicitly.)
-  const writtenKeys = new Set(
-    Object.keys(update).map((key) => toTagLibKey(key)),
-  );
-  for (const key of Object.keys(raw.getProperties())) {
-    if (!updatedFields.has(fieldOf(key))) continue;
-    if (writtenKeys.has(toTagLibKey(key))) continue;
-    delta[key] = [];
-  }
-  raw.setProperties(delta);
+  raw.setProperties(propertyWriteDelta(update, raw.getProperties()));
 }
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
@@ -187,20 +159,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     entries: Readonly<Record<string, readonly string[] | undefined>>,
     kind: MP4PropertyWriteKind,
   ): void => {
-    const fields: Record<string, string[]> = {};
-    for (const [key, values] of Object.entries(entries)) {
-      if (key === MP4_ITEM_NAMES_KEY) continue;
-      // Typed setters and aliases name fields ("track", "year"); the C++
-      // primitive takes TagLib wire keys ("TRACKNUMBER", "DATE").
-      fields[toTagLibKey(fromTagLibKey(key))] =
-        values === undefined ? [] : [...values];
-    }
-    const names = entries[MP4_ITEM_NAMES_KEY];
-    if (names !== undefined && names.length > 0) {
-      fields[MP4_ITEM_NAMES_KEY] = [...names];
-    }
-    fields[MP4_WRITE_KIND_KEY] = [kind];
-    raw.applyMP4PropertyFields(fields);
+    raw.applyMP4PropertyFields(mp4PropertyWriteFields(entries, kind));
   };
 
   // A property write on a non-MP4 format is a delta (see mergeProperties).

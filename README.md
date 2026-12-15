@@ -439,9 +439,15 @@ TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only
 after `save()`, which re-reads the handle from the bytes it wrote; bytes may be
 normalized by that save or a later one; and raw reads report the live tag,
 including pending typed edits and pending raw writes, identically on both
-backends. A typed write to the same ID as an existing raw write is silently
-ignored within a save — raw writes always win — until that raw frame is removed
-or the file is saved. Frames with
+backends. A pending raw write to a frame ID wins over typed mutations of that
+same ID until that raw frame is removed or the file is saved: typed property
+writes and clears targeting the ID are ignored, and structured channels that
+replace its ID (ratings/POPM, `setPictures()`/`removePictures()`/APIC,
+chapters/CHAP, synchronized lyrics/SYLT, event timing codes/ETCO) are ignored
+too. `addPicture()` is deliberately additive and still appends beside a pending
+raw APIC frame. Frames parsed from disk as unknown (encrypted or compressed)
+are ordinary frames, not pending raw writes, and never block typed writes.
+Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `flags` exists on the returned frames for forward compatibility, but
 reads never populate it today — TagLib always blanks header flags when

@@ -7,6 +7,14 @@ import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, TagInput } from "../types.ts";
 import { BASIC_FIELDS, NUMERIC_FIELDS } from "./tag-mapping-shared.ts";
 
+interface PairSpec {
+  readonly rawKey: "trackNumber" | "discNumber";
+  readonly totalKey: "totalTracks" | "totalDiscs";
+  readonly numericKey: "track" | "discNumber";
+  /** Raw pair spelling in TagInput; absent when the field is numeric-only. */
+  readonly rawInputKey?: "trackNumber";
+}
+
 /**
  * Reconcile one track/disc pair against the value the file already has. See
  * {@link reconcilePairFields} for the two rules this encodes.
@@ -15,10 +23,9 @@ function reconcilePair(
   currentProps: PropertyMap,
   newProps: Record<string, string[] | undefined>,
   input: Partial<TagInput>,
-  rawKey: "trackNumber" | "discNumber",
-  totalKey: "totalTracks" | "totalDiscs",
-  numericKey: "track" | "discNumber",
+  pair: PairSpec,
 ): void {
+  const { rawKey, totalKey, numericKey, rawInputKey } = pair;
   const incoming = newProps[rawKey]?.[0];
 
   if (incoming?.includes("/")) {
@@ -35,17 +42,13 @@ function reconcilePair(
   // APEv2 aliases and disabled ID3v1 comment preservation). The format-aware
   // native boundary carries the numerator only where the pair is coupled into
   // one field (MPEG/MP4, taglib_intpair.h).
-  if (
-    input[totalKey] !== undefined &&
-    input[rawKey as keyof TagInput] === undefined
-  ) {
-    return;
-  }
+  const rawInput = rawInputKey === undefined ? undefined : input[rawInputKey];
+  if (input[totalKey] !== undefined && rawInput === undefined) return;
 
-  // Only the bare number was given, so inherit the total the file already has.
-  const numericOnly =
-    input[numericKey] !== undefined &&
-    input[rawKey as keyof TagInput] === undefined;
+  // Only a bare typed number inherits the total the file already has. Disc has
+  // no separate raw input spelling on TagInput, so its numeric edit must not
+  // be mistaken for a raw replacement pair.
+  const numericOnly = input[numericKey] !== undefined && rawInput === undefined;
   if (!numericOnly || incoming === undefined) return;
   const existing = currentProps[rawKey]?.[0];
   const slash = existing?.indexOf("/") ?? -1;
@@ -75,13 +78,22 @@ function reconcilePairFields(
   newProps: Record<string, string[] | undefined>,
   input: Partial<TagInput>,
 ): void {
-  const pairs = [
-    ["trackNumber", "totalTracks", "track"],
-    ["discNumber", "totalDiscs", "discNumber"],
-  ] as const;
+  const pairs: readonly PairSpec[] = [
+    {
+      rawKey: "trackNumber",
+      totalKey: "totalTracks",
+      numericKey: "track",
+      rawInputKey: "trackNumber",
+    },
+    {
+      rawKey: "discNumber",
+      totalKey: "totalDiscs",
+      numericKey: "discNumber",
+    },
+  ];
 
-  for (const [rawKey, totalKey, numericKey] of pairs) {
-    reconcilePair(currentProps, newProps, input, rawKey, totalKey, numericKey);
+  for (const pair of pairs) {
+    reconcilePair(currentProps, newProps, input, pair);
   }
 }
 

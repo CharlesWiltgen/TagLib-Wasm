@@ -16,10 +16,10 @@
 #define TAGLIB_LIVE_BRIDGE_H
 
 #include "core/taglib_core.h"
+#include "taglib_id3v2_raw_ownership.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <set>
 #include <span>
 #include <string>
 
@@ -40,30 +40,24 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
  * including a same-named field of a secondary tag — stays unchanged. An empty
  * map writes nothing. Structured channels are not touched.
  *
- * `writtenKeys` (may be NULL) receives the named keys upper-cased, so the
- * live handle can tell an explicit clear (a field it must treat as edited)
- * from a read-back echo.
+ * `rawOwnership` (may be NULL) is the explicit pending raw-frame record: a
+ * typed write or clear targeting an owned ID is ignored.
  */
 tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data,
-    std::set<std::string>* writtenKeys = nullptr,
+    const Id3v2RawOwnership* rawOwnership = nullptr,
     Id3v1MutationTracker* id3v1Tracker = nullptr);
 
 /**
  * Apply one live write map to an open file. The map carries only the keys the
  * operation names; absent channels are untouched.
  *
- * `rawMappedIdsWritten` / `rawMappedIdsRemoved` (each may be NULL) receive the
- * ID3v1-mapped raw frame IDs this message wrote with content / removed, so the
- * live handle can keep its per-ID Duplicate-suppression set current across
- * calls. The batch save path passes NULL and derives its one-shot flag from the
- * returned written set instead.
+ * `rawOwnership` (may be NULL) is updated by a raw `id3v2Frames` write/removal
+ * and consulted by every typed/structured same-ID mutation in the map.
  */
 tl_error_code apply_live_write_map(
     TagLib::File* file, std::span<const uint8_t> data,
-    std::set<std::string>* rawMappedIdsWritten,
-    std::set<std::string>* rawMappedIdsRemoved,
-    std::set<std::string>* writtenKeys = nullptr,
+    Id3v2RawOwnership* rawOwnership = nullptr,
     Id3v1MutationTracker* id3v1Tracker = nullptr);
 
 } // namespace taglib_wasm

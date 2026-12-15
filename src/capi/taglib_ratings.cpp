@@ -1,5 +1,6 @@
 #include "taglib_ratings.h"
 #include "core/taglib_msgpack_safe.h"
+#include "taglib_rating_core.h"
 
 #include <tfile.h>
 #include <tstring.h>
@@ -27,7 +28,6 @@
 #include <utility>
 
 static constexpr uint32_t MAX_RATING_ENTRIES = 16;
-static constexpr const char* MP4_RATING_KEY = "----:com.apple.iTunes:RATING";
 
 struct RatingEntry {
     double rating = 0.0;  // 0.0-1.0 normalized
@@ -45,16 +45,6 @@ static double clamp_unit(double value) {
 static double normalize_rating(double value) {
     if (value > 1.0) value /= 100.0;
     return clamp_unit(value);
-}
-
-/*! Normalize to 0..1; NaN and out-of-range values must not reach a cast. */
-static double sanitize_rating(double rating) {
-    if (std::isnan(rating)) return 0.0;
-    return std::clamp(rating, 0.0, 1.0);
-}
-
-static int to_byte_rating(double rating) {
-    return static_cast<int>(sanitize_rating(rating) * 255.0 + 0.5);
 }
 
 static void reset_entry(RatingEntry& entry, double rating) {
@@ -109,9 +99,9 @@ static uint32_t collect_mp4_ratings(const TagLib::MP4::File* file,
 {
     if (max_entries == 0) return 0;
     TagLib::MP4::Tag const* tag = file->tag();
-    if (!tag || !tag->contains(MP4_RATING_KEY)) return 0;
+    if (!tag || !tag->contains(taglib_wasm::kMp4RatingKey)) return 0;
 
-    TagLib::MP4::Item item = tag->item(MP4_RATING_KEY);
+    TagLib::MP4::Item item = tag->item(taglib_wasm::kMp4RatingKey);
     if (!item.isValid()) return 0;
 
     double rating = 0.0;
@@ -182,77 +172,6 @@ void encode_ratings(mpack_writer_t* writer, TagLib::File* file) {
     mpack_finish_array(writer);
 }
 
-static void apply_mpeg_ratings(TagLib::MPEG::File* file,
-                               const RatingEntry* entries, uint32_t count)
-{
-    TagLib::ID3v2::Tag* tag = file->ID3v2Tag(true);
-    tag->removeFrames("POPM");
-    for (uint32_t i = 0; i < count; i++) {
-        auto* popm = new TagLib::ID3v2::PopularimeterFrame();
-        popm->setRating(to_byte_rating(entries[i].rating));
-        if (!entries[i].email.empty() && entries[i].email[0] != '\0') {
-            popm->setEmail(
-                TagLib::String(entries[i].email.c_str(), TagLib::String::UTF8));
-        }
-        popm->setCounter(entries[i].counter);
-        tag->addFrame(popm);
-    }
-}
-
-static void apply_xiph_ratings(TagLib::Ogg::XiphComment* xiph,
-                               const RatingEntry* entries, uint32_t count)
-{
-    xiph->removeFields("RATING");
-    for (uint32_t i = 0; i < count; i++) {
-        std::array<char, 32> buffer{};
-        std::snprintf(buffer.data(), buffer.size(), "%.6g", entries[i].rating);
-        xiph->addField("RATING",
-            TagLib::String(buffer.data(), TagLib::String::UTF8), false);
-    }
-}
-
-static void apply_mp4_ratings(const TagLib::MP4::File* file,
-                              const RatingEntry* entries, uint32_t count)
-{
-    TagLib::MP4::Tag* tag = file->tag();
-    if (!tag) return;
-    tag->removeItem(MP4_RATING_KEY);
-    // MP4 freeform atoms support only a single rating value.
-    if (count == 0) return;
-
-    std::array<char, 32> buffer{};
-    std::snprintf(buffer.data(), buffer.size(), "%.6g", entries[0].rating);
-    TagLib::StringList list;
-    list.append(TagLib::String(buffer.data(), TagLib::String::UTF8));
-    tag->setItem(MP4_RATING_KEY, TagLib::MP4::Item(list));
-}
-
-static void apply_ratings_to_file(TagLib::File* file,
-                                  const RatingEntry* entries, uint32_t count)
-{
-    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
-        apply_mpeg_ratings(mpeg, entries, count);
-        return;
-    }
-
-    TagLib::Ogg::XiphComment* xiph = nullptr;
-    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
-        xiph = flac->xiphComment(true);
-    } else if (auto const* vorbis = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
-        xiph = vorbis->tag();
-    } else if (auto const* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
-        xiph = opus->tag();
-    }
-    if (xiph) {
-        apply_xiph_ratings(xiph, entries, count);
-        return;
-    }
-
-    if (auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
-        apply_mp4_ratings(mp4, entries, count);
-    }
-}
-
 enum class KeyRead { Ok, Malformed, ReaderError };
 enum class EntryParse { Ok, Malformed, ReaderError };
 enum class KeyOutcome { Continue, Stop, ParseFailed };
@@ -292,7 +211,7 @@ static void parse_rating_value(mpack_reader_t* reader, RatingEntry& entry) {
         taglib_wasm::discard_value(reader);
         break;
     }
-    entry.rating = sanitize_rating(entry.rating);
+    entry.rating = taglib_wasm::sanitize_rating(entry.rating);
 }
 
 static bool parse_email(mpack_reader_t* reader, RatingEntry& entry) {
@@ -384,8 +303,9 @@ static EntryParse parse_ratings_array(mpack_reader_t* reader,
 }
 
 /** Handles the "ratings" value; Stop reports a reader error after applying. */
-static KeyOutcome apply_ratings_key(TagLib::File* file, mpack_reader_t* reader,
-                                    bool& found) {
+static KeyOutcome apply_ratings_key(
+    TagLib::File* file, mpack_reader_t* reader, bool& found,
+    const taglib_wasm::Id3v2RawOwnership* rawOwnership) {
     using enum KeyOutcome;
     found = true;
     if (mpack_peek_tag(reader).type != mpack_type_array) {
@@ -401,12 +321,24 @@ static KeyOutcome apply_ratings_key(TagLib::File* file, mpack_reader_t* reader,
 
     // Match the old reader-error path: apply what parsed (including the partial
     // entry), then fail.
-    apply_ratings_to_file(file, entries.data(), parsed);
+    std::vector<taglib_wasm::RatingWriteEntry> writes;
+    writes.reserve(parsed);
+    for (uint32_t i = 0; i < parsed; i++) {
+        taglib_wasm::RatingWriteEntry entry;
+        entry.rating = entries[i].rating;
+        entry.email = entries[i].email;
+        entry.counter = entries[i].counter;
+        writes.push_back(std::move(entry));
+    }
+    taglib_wasm::apply_ratings_to_file(file, writes.data(),
+                                       static_cast<uint32_t>(writes.size()),
+                                       rawOwnership);
     return result == EntryParse::ReaderError ? Stop : Continue;
 }
 
 tl_error_code apply_ratings_from_msgpack(
-    TagLib::File* file, std::span<const uint8_t> data)
+    TagLib::File* file, std::span<const uint8_t> data,
+    const taglib_wasm::Id3v2RawOwnership* rawOwnership)
 {
     using enum KeyRead;
     mpack_reader_t reader;
@@ -433,7 +365,8 @@ tl_error_code apply_ratings_from_msgpack(
         } else if (std::strcmp(key.data(), "ratings") != 0) {
             taglib_wasm::discard_value(&reader);
         } else {
-            const KeyOutcome outcome = apply_ratings_key(file, &reader, found);
+            const KeyOutcome outcome =
+                apply_ratings_key(file, &reader, found, rawOwnership);
             if (outcome == KeyOutcome::ParseFailed) {
                 mpack_reader_destroy(&reader);
                 return TL_ERROR_PARSE_FAILED;

@@ -7,6 +7,7 @@ import type { WasmFileHandle } from "../wasm.ts";
 import type { FileType, MP4FreeformItem } from "../types.ts";
 import {
   fromRawFreeformItem,
+  parseFreeformAtomKey,
   toRawFreeformItem,
   validateFreeformItems,
 } from "../utils/mp4-freeform.ts";
@@ -105,14 +106,7 @@ export function setMP4ItemOnHandle(
     else handle.setMP4Item(key, value);
     return;
   }
-  // A bare key that is neither a mapped atom nor a 4-character 4CC has no
-  // storage form: reject instead of silently writing elsewhere (taglib-5y0s).
-  if (!key.startsWith("----:") && !isMp4FourCC(key)) {
-    throw new MetadataError(
-      "write",
-      `"${key}" is not an MP4 4CC atom name or a ----:mean:name freeform key`,
-    );
-  }
+  assertItemKeyForm(key);
   // Every atom goes to the item API. The C++ primitive picks the item
   // TagLib's own factory builds for a mapped 4CC and stores it under the
   // caller's exact key, so a standard atom no longer edits its whole field
@@ -135,12 +129,7 @@ export function removeMP4ItemFromHandle(
     handle.removeMP4Item(key);
     return;
   }
-  if (!key.startsWith("----:") && !isMp4FourCC(key)) {
-    throw new MetadataError(
-      "write",
-      `"${key}" is not an MP4 4CC atom name or a ----:mean:name freeform key`,
-    );
-  }
+  assertItemKeyForm(key);
   handle.removeMP4Item(key);
 }
 
@@ -172,6 +161,28 @@ export function setMP4FreeformItemsOnHandle(
   }
   validateFreeformItems(items);
   handle.setMP4FreeformItems(items.map(toRawFreeformItem));
+}
+
+/**
+ * Reject a key that is neither a valid 4CC nor a well-formed
+ * `----:mean:name` freeform key (the typed freeform-list grammar).
+ */
+function assertItemKeyForm(key: string): void {
+  if (key.startsWith("----:")) {
+    if (parseFreeformAtomKey(key) === undefined) {
+      throw new MetadataError(
+        "write",
+        `"${key}" is not a valid ----:mean:name MP4 freeform key`,
+      );
+    }
+    return;
+  }
+  if (!isMp4FourCC(key)) {
+    throw new MetadataError(
+      "write",
+      `"${key}" is not an MP4 4CC atom name or a ----:mean:name freeform key`,
+    );
+  }
 }
 
 /**

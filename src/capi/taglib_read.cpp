@@ -105,7 +105,6 @@ struct PayloadData {
         {"DATE", "year", 0, false},
         {"TRACKNUMBER", "track", 0, false},
     }};
-    std::vector<std::pair<std::string, TagLib::StringList>> foreign_items;
     std::vector<taglib_wasm::MP4FreeformEntry> freeform_entries;
     std::vector<taglib_wasm::MP4ItemValue> item_values;
     uint32_t pic_count = 0;
@@ -144,9 +143,6 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     PayloadData payload;
     payload.count = count_properties(props);
     if (audio) payload.count += 5;
-
-    payload.foreign_items = collect_mp4_foreign_items(file);
-    payload.count += static_cast<uint32_t>(payload.foreign_items.size());
 
     payload.freeform_entries =
         taglib_wasm::collect_mp4_freeform_entries(file);
@@ -207,15 +203,6 @@ void write_property_entry(
 void write_properties(mpack_writer_t* writer,
                       const TagLib::PropertyMap& props) {
     for (const auto& entry : props) write_property_entry(writer, entry);
-}
-
-void write_foreign_items(
-    mpack_writer_t* writer,
-    const std::vector<std::pair<std::string, TagLib::StringList>>& items) {
-    for (const auto& [name, values] : items) {
-        mpack_write_cstr(writer, name.c_str());
-        write_string_list(writer, values);
-    }
 }
 
 void write_mp4_items(mpack_writer_t* writer,
@@ -303,7 +290,6 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_start_map(&writer, payload.count);
 
     write_properties(&writer, props);
-    write_foreign_items(&writer, payload.foreign_items);
     write_mp4_items(&writer, payload.item_values);
     write_freeform(&writer, payload.freeform_entries);
     write_mirrors(&writer, payload.mirrors);

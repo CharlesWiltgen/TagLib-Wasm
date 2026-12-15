@@ -17,12 +17,12 @@
 #define TAGLIB_LIVE_H
 
 #include "core/taglib_core.h"
+#include "taglib_id3v2_raw_ownership.h"
 #include "taglib_live_save.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -115,6 +115,8 @@ private:
     LiveFile() = default;
     bool reparseBuffer();
     bool reparseDetached();
+    /** Drop all per-parsed-file mutation state for a fresh generation. */
+    void resetGenerationState();
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
@@ -123,13 +125,11 @@ private:
     /** Physical ID3v1 comment/track mutation intent (shared save policy). */
     taglib_wasm::Id3v1MutationTracker id3v1Tracker_;
     /**
-     * ID3V1-mapped frame IDs currently holding a raw-written value on this
-     * handle (Embind's rawMappedFrameIds twin). Non-empty => save() must skip
-     * MPEG::File's destructive Duplicate pass. An ID enters on a non-empty raw
-     * write and leaves on a raw removal, so an unrelated raw write or a
-     * removed frame no longer disables the normal ID3v1/ID3v2 sync.
+     * Pending raw ID3v2 frame IDs written in this parsed-file generation
+     * (the single record shared with Embind). A raw ID wins over every typed
+     * mutation of that ID until removed or until a save adopts a fresh parse.
      */
-    std::set<std::string> rawMappedFrameIds_;
+    taglib_wasm::Id3v2RawOwnership rawOwnership_;
     /**
      * Two mutually exclusive backings: buffer bytes (`stream_` for a
      * buffer-opened handle) and path (`pathStream_` for a path-opened one).

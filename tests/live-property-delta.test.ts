@@ -419,7 +419,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it("leaves a raw TIPL UnknownFrame untouched when a TIPL key is edited", async () => {
+  it("a raw TIPL UnknownFrame wins over a TIPL key edit", async () => {
     const raw = cat(
       new Uint8Array([3]),
       enc.encode("RAW"),
@@ -435,9 +435,12 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
         file.setId3v2Frames("TIPL", [raw]);
         file.setProperties({ ARRANGER: ["Carol"] });
         const live = frameBodies(file, "TIPL");
-        expect(live, `${backend}: raw frame still live`).toHaveLength(2);
         expect(
-          live.some((body) => sameBytes(body, raw)),
+          live,
+          `${backend}: typed TIPL edit added a second frame`,
+        ).toHaveLength(1);
+        expect(
+          sameBytes(live[0], raw),
           `${backend}: raw UnknownFrame body`,
         ).toBe(true);
         expect(file.save()).toStrictEqual(true);
@@ -448,15 +451,15 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
       const reopened = await taglib.open(saved);
       try {
         const frames = frameBodies(reopened, "TIPL");
-        expect(frames, `${backend}: both TIPL frames saved`).toHaveLength(2);
+        expect(frames, `${backend}: single raw TIPL saved`).toHaveLength(1);
         expect(
-          frames.some((body) => sameBytes(body, raw)),
+          sameBytes(frames[0], raw),
           `${backend}: raw UnknownFrame bytes survived`,
         ).toBe(true);
         expect(
           frames.some((body) => frameFields(body).includes("Carol")),
-          `${backend}: ARRANGER written`,
-        ).toBe(true);
+          `${backend}: typed ARRANGER was ignored while raw owned`,
+        ).toBe(false);
       } finally {
         reopened.dispose();
       }

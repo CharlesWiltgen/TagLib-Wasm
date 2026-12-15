@@ -372,9 +372,14 @@ audioFile.removeId3v2Frames("NCON"); // = setId3v2Frames("NCON", [])
 // frames TagLib doesn't model. For modeled IDs (TIT2, APIC, ...): a typed
 // getter sees a raw write only after save() (the save re-reads the handle
 // from the bytes it wrote), and the bytes may be normalized by that or a
-// later save. A typed write to the same ID as an existing raw write is
-// silently ignored until that raw frame is removed or the file is saved
-// (raw always wins within a save). flags is reserved for
+// later save. A pending raw write to a frame ID wins over typed mutations of
+// that same ID until that raw frame is removed or the file is saved: typed
+// property writes/clears targeting the ID and structured channels replacing
+// it (ratings/POPM, setPictures/removePictures/APIC, chapters/CHAP,
+// synchronized lyrics/SYLT, event timing codes/ETCO) are ignored.
+// addPicture stays additive beside a pending raw APIC frame. Frames parsed
+// from disk as unknown (encrypted/compressed) are not raw writes and never
+// block typed writes. flags is reserved for
 // forward compat and is never populated on read (TagLib blanks header flags
 // at render). On both backends, a raw write to an ID3v1-mapped ID
 // (TIT2/TPE1/TALB/COMM/TCON/TDRC/TRCK) suspends ID3v1<->ID3v2 duplicate-sync

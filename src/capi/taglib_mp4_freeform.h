@@ -39,7 +39,7 @@ inline bool is_mp4_freeform_atom(std::string_view atom) {
     return atom.starts_with("----:");
 }
 
-/** Split `----:mean:name`; false when the name is malformed. */
+/** Split `----:mean:name`; false when either part is empty or contains ':'. */
 inline bool split_mp4_freeform_atom(const std::string& atom,
                                     std::string& mean,
                                     std::string& name) {
@@ -48,7 +48,8 @@ inline bool split_mp4_freeform_atom(const std::string& atom,
     if (sep == std::string::npos) return false;
     mean = atom.substr(5, sep - 5);
     name = atom.substr(sep + 1);
-    return !mean.empty() && !name.empty();
+    return !mean.empty() && !name.empty() &&
+           name.find(':') == std::string::npos;
 }
 
 inline std::string make_mp4_freeform_atom(const std::string& mean,

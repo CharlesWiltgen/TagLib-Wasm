@@ -60,28 +60,61 @@ inline TagLib::String numerator_before_slash(const TagLib::String& value) {
 }
 
 /**
- * The raw text of the owner's pair frame, or false when the pair is absent.
- * A present frame with an explicit zero returns true with "0" — absence and
- * explicit zero are different states.
+ * A standalone TXXX alternate of the pair number (TXXX:TRACKNUMBER /
+ * TXXX:DISCNUMBER), or false when no value-bearing frame exists. TagLib's
+ * PropertyMap projects the first value after the description; presence with
+ * "0" is an explicit zero, not absence.
+ */
+inline bool id3v2_txxx_pair_numerator(const TagLib::ID3v2::Tag* tag,
+                                      const char* numberKey,
+                                      TagLib::String* numerator) {
+    if (tag == nullptr) return false;
+    const TagLib::String wanted(numberKey, TagLib::String::UTF8);
+    for (auto* frame : tag->frameList("TXXX")) {
+        auto const* user =
+            dynamic_cast<const TagLib::ID3v2::UserTextIdentificationFrame*>(
+                frame);
+        if (user == nullptr) continue;
+        if (TagLib::ID3v2::UserTextIdentificationFrame::txxxToKey(
+                user->description()) != wanted) {
+            continue;
+        }
+        const auto fields = user->fieldList();
+        if (fields.size() < 2) continue;
+        TagLib::String raw = numerator_before_slash(fields[1]);
+        *numerator = raw.isEmpty() ? TagLib::String("0") : raw;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * The raw text of the owner's pair frame (TRCK or TPOS) or its TXXX
+ * alternate, or false when the pair is absent. A present representation with
+ * an explicit zero returns true with "0" — absence and explicit zero are
+ * different states.
  */
 inline bool id3v2_pair_numerator(const TagLib::ID3v2::Tag* tag,
                                  const char* frameId,
+                                 const char* numberKey,
                                  TagLib::String* numerator) {
     if (tag == nullptr) return false;
     const auto& frames = tag->frameList(frameId);
-    if (frames.isEmpty() || frames.front() == nullptr) return false;
-    TagLib::String raw;
-    if (auto const* text =
-            dynamic_cast<const TagLib::ID3v2::TextIdentificationFrame*>(
-                frames.front())) {
-        const auto fields = text->fieldList();
-        raw = fields.isEmpty() ? TagLib::String() : fields.front();
-    } else {
-        raw = frames.front()->toString();
+    if (!frames.isEmpty() && frames.front() != nullptr) {
+        TagLib::String raw;
+        if (auto const* text =
+                dynamic_cast<const TagLib::ID3v2::TextIdentificationFrame*>(
+                    frames.front())) {
+            const auto fields = text->fieldList();
+            raw = fields.isEmpty() ? TagLib::String() : fields.front();
+        } else {
+            raw = frames.front()->toString();
+        }
+        raw = numerator_before_slash(raw);
+        *numerator = raw.isEmpty() ? TagLib::String("0") : raw;
+        return true;
     }
-    raw = numerator_before_slash(raw);
-    *numerator = raw.isEmpty() ? TagLib::String("0") : raw;
-    return true;
+    return id3v2_txxx_pair_numerator(tag, numberKey, numerator);
 }
 
 /**
@@ -171,7 +204,8 @@ inline void fold_id3v2_pair_totals(TagLib::ID3v2::Tag* tag,
             } else {
                 numerator = value;
             }
-        } else if (!id3v2_pair_numerator(tag, pair.frameId, &numerator) &&
+        } else if (!id3v2_pair_numerator(tag, pair.frameId, pair.numberKey,
+                                         &numerator) &&
                    !id3v2_secondary_pair_numerator(
                        file, pair.numberKey, &numerator)) {
             numerator = "0";

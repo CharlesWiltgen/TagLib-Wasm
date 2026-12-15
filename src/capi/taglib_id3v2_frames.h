@@ -6,7 +6,8 @@
 
 #ifdef __cplusplus
 
-#include <set>
+#include "taglib_id3v2_raw_ownership.h"
+
 #include <string>
 
 namespace TagLib { class File; }
@@ -21,17 +22,13 @@ tl_error_code read_id3v2_frames_to_msgpack(
 // Save-path handler for the declarative "id3v2Frames" tagData key
 // ({id: [bin, ...]}): per-ID replace with synthesized UnknownFrames.
 //
-// out_written / out_removed (each may be NULL) receive the ID3v1-mapped frame
-// IDs this message applied — see ID3V1_MAPPED_FRAME_IDS in this file and its
-// twin in build/taglib_embind.cpp. A non-empty body list inserts the id into
-// out_written; an empty list (removal) inserts it into out_removed. The batch
-// save path derives its "skip TagLib's Duplicate pass" flag from
-// `!out_written.empty()`; the live handle keeps the two sets across calls so a
-// removal retires its suppression exactly as Embind's per-ID set does.
+// `ownership` (may be NULL) is the explicit raw-frame ownership record: a
+// non-empty body list marks the ID raw-written; an empty list (removal)
+// retires it. The live handle keeps this one record across calls, so every
+// same-ID typed mutation can consult it until a removal or save.
 tl_error_code apply_id3v2_frames_from_msgpack(
     TagLib::File* file, const uint8_t* data, size_t len,
-    std::set<std::string>* out_written = nullptr,
-    std::set<std::string>* out_removed = nullptr);
+    taglib_wasm::Id3v2RawOwnership* ownership = nullptr);
 
 #endif
 

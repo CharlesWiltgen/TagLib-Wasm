@@ -143,22 +143,36 @@ inline TagLib::String mp4_resolve_destination_atom(
     const std::vector<std::string>& extra_names) {
     const std::string baseText = base.to8Bit(true);
     if (!baseText.starts_with("----:")) return base;
+    std::string baseMean;
+    std::string baseName;
+    if (!split_mp4_freeform_atom(baseText, baseMean, baseName)) return base;
 
     for (const auto& extra : extra_names) {
         if (!extra.starts_with("----:")) continue;
+        std::string extraMean;
+        std::string extraName;
+        if (!split_mp4_freeform_atom(extra, extraMean, extraName)) continue;
+        // The namespace is case-sensitive: an atom in a foreign mean is
+        // never a destination for this field, whatever its name casing.
+        if (extraMean != baseMean) continue;
         if (mp4_freeform_atom_field(factory, extra) == field) {
             return TagLib::String(extra, TagLib::String::UTF8);
         }
     }
 
-    const std::string baseUpper = mp4_ascii_upper(baseText);
+    const std::string baseUpperName = mp4_ascii_upper(baseName);
     int matches = 0;
     TagLib::String candidate;
     for (const auto& [atomKey, item] : tag->itemMap()) {
         if (!mp4_is_text_freeform_item(item)) continue;
         const std::string atom = atomKey.to8Bit(true);
         if (!atom.starts_with("----:")) continue;
-        if (mp4_ascii_upper(atom) != baseUpper) continue;
+        std::string mean;
+        std::string name;
+        if (!split_mp4_freeform_atom(atom, mean, name)) continue;
+        if (mean != baseMean) continue;
+        // Only the freeform NAME folds case; the namespace must match exactly.
+        if (mp4_ascii_upper(name) != baseUpperName) continue;
         matches++;
         candidate = atomKey;
     }

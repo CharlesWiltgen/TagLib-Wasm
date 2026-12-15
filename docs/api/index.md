@@ -1830,9 +1830,15 @@ TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only aft
 `save()`, which re-reads the handle from the bytes it wrote; bytes may be
 normalized by that save or a later one; and raw reads report the live tag,
 including pending typed edits and pending raw writes, identically on both
-backends. A typed write to the same ID as an existing raw write is silently
-ignored within a save — raw writes always win — until that raw frame is removed
-or the file is saved. Frames with
+backends. A pending raw write to a frame ID wins over typed mutations of that
+same ID until that raw frame is removed or the file is saved: typed property
+writes and clears targeting the ID are ignored, and structured channels that
+replace its ID (ratings/POPM, `setPictures()`/`removePictures()`/APIC,
+chapters/CHAP, synchronized lyrics/SYLT, event timing codes/ETCO) are ignored
+too. `addPicture()` is deliberately additive and still appends beside a pending
+raw APIC frame. Frames parsed from disk as unknown (encrypted or compressed)
+are ordinary frames, not pending raw writes, and never block typed writes.
+Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
 populate it today — TagLib always blanks header flags when re-rendering a frame.
@@ -1878,7 +1884,8 @@ a fresh read (`trkn` `"07/09"` reads `"7/9"`, `disk` `"5/0"` reads `"5"`,
 
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes, for example `©grp`)
   or a `----:mean:name` freeform key (for example
-  `----:com.apple.iTunes:iTunNORM`). Other keys read as `undefined`.
+  `----:com.apple.iTunes:iTunNORM`; mean and name must be non-empty and contain
+  no `:`). Other keys read as `undefined`.
 
 ##### Throws
 
@@ -1897,9 +1904,10 @@ setMP4Item(key: string, value: string): void
 ##### Parameters
 
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a
-  `----:mean:name` freeform key. An atom with no property mapping (for example
-  `abcd`) is written as that atom on both backends; a bare key that is neither
-  form is rejected. `covr`, `stem` and `chpl` are rejected; `rtng`
+  `----:mean:name` freeform key (mean and name non-empty, neither containing
+  `:`). An atom with no property mapping (for example `abcd`) is written as
+  that atom on both backends; a bare key that is neither form is rejected.
+  `covr`, `stem` and `chpl` are rejected; `rtng`
   is the advisory byte, an integer 0–255 (an empty value removes it).
 - `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
   call changes exactly the atom it names. Calls apply in order: a property
@@ -1915,7 +1923,7 @@ setMP4Item(key: string, value: string): void
 ##### Throws
 
 - Error if not an MP4 file, or if the key is neither a 4-character atom name
-  nor a `----:mean:name` freeform key
+  nor a well-formed `----:mean:name` freeform key
 - `MetadataError` for `covr`, `stem` or `chpl`, or for an `rtng` value that is
   not an integer 0–255
 
@@ -1934,7 +1942,7 @@ rejected; `rtng` clears the advisory byte and also removes a legacy freeform
 
 ##### Parameters
 
-- `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a
+- `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a well-formed
   `----:mean:name` freeform key to remove
 
 ##### Throws
