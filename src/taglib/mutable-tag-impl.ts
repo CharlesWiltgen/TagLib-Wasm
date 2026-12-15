@@ -72,8 +72,13 @@ function stageTrackWrite(
   total?: number,
 ): void {
   // A non-positive value is a clear, not a renumbering, so it must reach
-  // setTagData rather than staging "0/12" — with or without a total.
-  if (value > 0 && total !== undefined) {
+  // setTagData as 0 rather than staging "0/12" or a negative string that the
+  // unsigned native parser would wrap — with or without a total.
+  if (value <= 0) {
+    handle.setTagData({ track: 0 });
+    return;
+  }
+  if (total !== undefined) {
     // The raw TRACKNUMBER is the one canonical pair field on both backends.
     // A positive total writes "n/total"; a non-positive one must drop the
     // denominator. On MP4 a bare single-property write preserves the live

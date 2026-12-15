@@ -27,7 +27,7 @@ export interface LiveWriteHost {
   mergeProperties(next: Record<string, string[]>): void;
   /** Typed basic-tag setters, in WASI's order. */
   writeTyped(data: Partial<BasicTagData>): void;
-  /** Guard-aware comment write (PropertyMap, typed mirror, guards). */
+  /** Comment write through the native property delta. */
   writeComment(value: string): void;
 }
 

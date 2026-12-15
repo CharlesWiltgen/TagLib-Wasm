@@ -168,7 +168,7 @@ export function setMP4FreeformItemsOnHandle(
  * `----:mean:name` freeform key (the typed freeform-list grammar).
  */
 function assertItemKeyForm(key: string): void {
-  if (key.startsWith("----:")) {
+  if (key.startsWith("----")) {
     if (parseFreeformAtomKey(key) === undefined) {
       throw new MetadataError(
         "write",

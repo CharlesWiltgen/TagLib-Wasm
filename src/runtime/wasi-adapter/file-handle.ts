@@ -30,10 +30,8 @@ import {
   loadBuffer,
   loadPartial as loadPartialState,
   loadPath,
-  markDirty,
   save,
 } from "./handle-state.ts";
-import type { StructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
 import * as fields from "./structured-fields.ts";
@@ -202,13 +200,7 @@ export class WasiFileHandle implements FileHandle {
 
   getProperties(): Record<string, string[]> {
     this.checkNotDestroyed();
-    const data = this.data;
-    const result = props.getProperties(data);
-    const rating = mp4.ratingAtomText(data);
-    if (rating !== undefined && this.state.ratingsDirty) {
-      result.RATING = [rating];
-    }
-    return result;
+    return props.getProperties(this.data);
   }
 
   setProperties(properties: Record<string, string[]>): void {
@@ -218,12 +210,7 @@ export class WasiFileHandle implements FileHandle {
 
   getProperty(key: string): string {
     this.checkNotDestroyed();
-    const data = this.data;
-    if (key === "RATING" && this.state.ratingsDirty) {
-      const rating = mp4.ratingAtomText(data);
-      if (rating !== undefined) return rating;
-    }
-    return props.getProperty(data, key);
+    return props.getProperty(this.data, key);
   }
 
   setProperty(key: string, value: string): void {
@@ -290,14 +277,14 @@ export class WasiFileHandle implements FileHandle {
 
   setPictures(pictures: RawPicture[]): void {
     this.checkNotDestroyed();
-    this.applyStructured("pictures", { pictures });
+    this.applyStructured({ pictures });
   }
 
   addPicture(picture: RawPicture): void {
     this.checkNotDestroyed();
     // Append through the native picture list, never getPictures() + replace:
     // the JS projection omits FLAC/Xiph dimensions, depth and palette fields.
-    this.applyStructured("pictures", { _addPicture: picture });
+    this.applyStructured({ _addPicture: picture });
   }
 
   removePictures(): void {
@@ -312,7 +299,7 @@ export class WasiFileHandle implements FileHandle {
 
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void {
     this.checkNotDestroyed();
-    this.applyStructured("chapters", {
+    this.applyStructured({
       chapters,
       _mp4ChapterStyle: mp4ChapterStyle,
     });
@@ -325,7 +312,7 @@ export class WasiFileHandle implements FileHandle {
 
   setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): void {
     this.checkNotDestroyed();
-    this.applyStructured("synchronizedLyrics", { synchronizedLyrics: entries });
+    this.applyStructured({ synchronizedLyrics: entries });
   }
 
   getEventTimingCodes(): RawEventTimingCodes | undefined {
@@ -335,7 +322,7 @@ export class WasiFileHandle implements FileHandle {
 
   setEventTimingCodes(codes: RawEventTimingCodes | null): void {
     this.checkNotDestroyed();
-    this.applyStructured("eventTimingCodes", { eventTimingCodes: codes });
+    this.applyStructured({ eventTimingCodes: codes });
   }
 
   getBextData(): Uint8Array | undefined {
@@ -345,7 +332,7 @@ export class WasiFileHandle implements FileHandle {
 
   setBextData(data: Uint8Array | null): void {
     this.checkNotDestroyed();
-    this.applyStructured("bextData", { bextData: data });
+    this.applyStructured({ bextData: data });
   }
 
   getIxml(): string | undefined {
@@ -355,7 +342,7 @@ export class WasiFileHandle implements FileHandle {
 
   setIxml(data: string | null): void {
     this.checkNotDestroyed();
-    this.applyStructured("ixml", { ixml: data });
+    this.applyStructured({ ixml: data });
   }
 
   hasId3Tags(): { v1: boolean; v2: boolean } {
@@ -384,7 +371,7 @@ export class WasiFileHandle implements FileHandle {
       counter: entry.counter ?? 0,
     }));
     applyLiveWrite(this.state.wasi, this.live, { ratings: normalized });
-    markDirty(this.state, "ratings");
+    invalidate(this.state);
   }
 
   getLyrics(): RawLyrics[] {
@@ -440,12 +427,9 @@ export class WasiFileHandle implements FileHandle {
     invalidate(this.state);
   }
 
-  /** Apply a structured channel and mark it dirty for the current write. */
-  private applyStructured(
-    channel: StructuredChannel,
-    data: Record<string, unknown>,
-  ): void {
+  /** Apply a structured channel and invalidate the read cache. */
+  private applyStructured(data: Record<string, unknown>): void {
     applyLiveWrite(this.state.wasi, this.live, data);
-    markDirty(this.state, channel);
+    invalidate(this.state);
   }
 }

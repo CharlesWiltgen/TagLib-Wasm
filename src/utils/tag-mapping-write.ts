@@ -112,14 +112,18 @@ export function mergeTagUpdatesInto(
 ): PropertyMap {
   const newProps = normalizeTagInput(tags);
   reconcilePairFields(currentProps, newProps, tags);
-  // The typed surface resolves the DATE-then-YEAR fallback (taglib-7ru2);
-  // writing the canonical date back must not leave the legacy YEAR field
-  // behind — same "authoritative incoming value" rule as the pair fields. An
-  // empty list is the explicit clear (taglib-nc5).
-  if (newProps.date !== undefined || newProps.year !== undefined) {
-    newProps.YEAR = [];
-  }
   return newProps;
+}
+
+/** True when the typed input names a track/disc pair field. */
+export function hasPairIntent(tags: Partial<TagInput>): boolean {
+  return (
+    tags.track !== undefined ||
+    tags.trackNumber !== undefined ||
+    tags.totalTracks !== undefined ||
+    tags.discNumber !== undefined ||
+    tags.totalDiscs !== undefined
+  );
 }
 
 /**
@@ -148,7 +152,9 @@ export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
 ): void {
-  const current = exactPairProperties(file, file.properties());
+  const current = hasPairIntent(tags)
+    ? exactPairProperties(file, file.properties())
+    : {};
   file.setProperties(mergeTagUpdatesInto(current, tags));
 }
 

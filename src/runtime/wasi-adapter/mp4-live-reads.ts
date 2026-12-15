@@ -79,13 +79,3 @@ export function hasMP4Item(
   }
   return itemMap(tagData)[key] !== undefined;
 }
-
-/** The RATING freeform atom's text, when the file holds one. */
-export function ratingAtomText(
-  tagData: Record<string, unknown>,
-): string | undefined {
-  const item = freeformItems(tagData).find(
-    (entry) => entry.mean === "com.apple.iTunes" && entry.name === "RATING",
-  );
-  return item?.type === 1 ? decoder.decode(item.value) : undefined;
-}

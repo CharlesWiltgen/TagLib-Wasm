@@ -14,12 +14,7 @@ import type { SaveOptions } from "../../types/save-options.ts";
 import type { RenderOutcome } from "../../wasm.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import { remapKeysFromTagLib } from "../../constants/properties.ts";
-import {
-  AUDIO_KEYS,
-  INTERNAL_KEYS,
-  preserveEmptyValues,
-  type StructuredChannel,
-} from "./tag-keys.ts";
+import { AUDIO_KEYS, INTERNAL_KEYS, preserveEmptyValues } from "./tag-keys.ts";
 import {
   detachLiveBacking,
   openLiveBuffer,
@@ -51,8 +46,6 @@ export interface HandleState {
   sourceBytes?: number;
   /** The project cache predates the live object; refresh before the next read. */
   stale: boolean;
-  /** The ratings channel changed since load or the last successful save. */
-  ratingsDirty: boolean;
   /** A partial handle holds only its header/footer window stream. */
   partial: boolean;
   /** The path backing was copied into private memory (save flow); once adopted
@@ -69,15 +62,9 @@ export function createHandleState(wasi: WasiModule): HandleState {
     tagData: null,
     rawProperties: null,
     stale: true,
-    ratingsDirty: false,
     partial: false,
     detached: false,
   };
-}
-
-/** Drop the per-save write record after a successful save. */
-function resetWriteState(state: HandleState): void {
-  state.ratingsDirty = false;
 }
 
 /**
@@ -130,14 +117,6 @@ export function invalidate(state: HandleState): void {
   state.stale = true;
 }
 
-export function markDirty(
-  state: HandleState,
-  channel: StructuredChannel,
-): void {
-  if (channel === "ratings") state.ratingsDirty = true;
-  state.stale = true;
-}
-
 /** Close the current live handle (used by reload and destroy). */
 function closeLive(state: HandleState): void {
   if (state.live !== 0) {
@@ -149,7 +128,6 @@ function closeLive(state: HandleState): void {
 /** Read + project a buffer source into a fresh live handle. */
 export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
   closeLive(state);
-  resetWriteState(state);
   state.filePath = null;
   state.partial = false;
   state.detached = false;
@@ -167,7 +145,6 @@ export function loadPartial(
   totalSize: number,
 ): void {
   closeLive(state);
-  resetWriteState(state);
   state.filePath = null;
   state.partial = true;
   state.detached = false;
@@ -180,7 +157,6 @@ export function loadPartial(
 /** Read + project a path source into a fresh live handle. */
 export function loadPath(state: HandleState, path: string): void {
   closeLive(state);
-  resetWriteState(state);
   state.filePath = path;
   state.partial = false;
   state.detached = false;
@@ -221,9 +197,9 @@ export function isMp4(state: HandleState): boolean {
 /**
  * Follow native settlement after a failed save. TagLib may have written part
  * of the file before failing, and the live handle then drops its parsed file.
- * The JS projection and write records describe that dropped file, so they go
- * with it; a failure that left the file usable (an unreadable footer, where
- * nothing was written) keeps them so a retry can replay.
+ * The JS projection describes that dropped file, so it goes with it; a failure
+ * that left the file usable (an unreadable footer, where nothing was written)
+ * keeps it so a retry can replay.
  */
 function settleFailedSave(state: HandleState): void {
   if (state.live === 0) return;
@@ -231,12 +207,11 @@ function settleFailedSave(state: HandleState): void {
   state.tagData = null;
   state.rawProperties = null;
   state.stale = true;
-  resetWriteState(state);
 }
 
 /**
  * Drop the parsed file after a failed save: the native object is invalid and
- * the projection and write records describe it no longer.
+ * the projection describes it no longer.
  */
 export function invalidateHandle(state: HandleState): void {
   if (state.live !== 0) state.wasi.tl_live_invalidate(state.live);
@@ -261,7 +236,6 @@ export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
     return { status: "failed", error };
   }
   if (result.status === "saved") {
-    resetWriteState(state);
     refresh(state);
     return result;
   }

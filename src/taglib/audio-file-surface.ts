@@ -33,6 +33,7 @@ import {
 } from "./id3v2-frames.ts";
 import {
   FileOperationError,
+  MetadataError,
   SUPPORTED_FORMATS,
   UnsupportedFormatError,
 } from "../errors.ts";
@@ -260,6 +261,21 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setRatings(ratings: Rating[]): void {
+    for (const r of ratings) {
+      if (
+        r.counter !== undefined &&
+        (!Number.isFinite(r.counter) ||
+          !Number.isInteger(r.counter) ||
+          r.counter < 0 ||
+          r.counter > 0xffffffff)
+      ) {
+        throw new MetadataError(
+          "write",
+          `Rating counter must be a non-negative integer: got ${r.counter}`,
+          "counter",
+        );
+      }
+    }
     this.handle.setRatings(
       ratings.map((r) => ({
         rating: sanitizeRatingValue(r.rating),

@@ -85,11 +85,6 @@ public:
         return true;
     }
 
-    /** Replace the memory delegate (a verified reparse of the same bytes). */
-    void replaceMemory(std::unique_ptr<VectorStream> memory) {
-        delegate_ = std::move(memory);
-    }
-
     VectorStream* memory() {
         return dynamic_cast<VectorStream*>(delegate_.get());
     }

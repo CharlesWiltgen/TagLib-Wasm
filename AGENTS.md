@@ -378,12 +378,13 @@ audioFile.removeId3v2Frames("NCON"); // = setId3v2Frames("NCON", [])
 // it (ratings/POPM, setPictures/removePictures/APIC, chapters/CHAP,
 // synchronized lyrics/SYLT, event timing codes/ETCO) are ignored.
 // addPicture stays additive beside a pending raw APIC frame. Frames parsed
-// from disk as unknown (encrypted/compressed) are not raw writes and never
-// block typed writes. flags is reserved for
+// from disk as unknown (encrypted/compressed) are not raw writes: an
+// unrelated save preserves them and an explicit typed write/clear replaces
+// them with the typed frame. flags is reserved for
 // forward compat and is never populated on read (TagLib blanks header flags
 // at render). On both backends, a raw write to an ID3v1-mapped ID
-// (TIT2/TPE1/TALB/COMM/TCON/TDRC/TRCK) suspends ID3v1<->ID3v2 duplicate-sync
-// on save() until that frame is removed.
+// (TIT2/TPE1/TALB/COMM/TCON/TDRC/TRCK) suspends the usual ID3v1<->ID3v2
+// duplicate-sync on save() until the raw frame is removed or the file is saved.
 ```
 
 ### RatingUtils

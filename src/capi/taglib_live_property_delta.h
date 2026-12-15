@@ -162,6 +162,20 @@ inline TagLib::ID3v2::Tag* id3v2_tag_of(TagLib::File* file)
 
 } // namespace property_delta_detail
 
+/** The file's live ID3v2 tag, whichever union member it is. */
+inline TagLib::ID3v2::Tag* live_id3v2_tag(TagLib::File* file) {
+    return property_delta_detail::id3v2_tag_of(file);
+}
+
+/**
+ * Prepare a typed ID3v2 scalar write: replace unreadable physical frames for
+ * the destination ID with the typed frame the setter will create/update.
+ */
+inline void prepare_typed_id3v2_frame(TagLib::File* file, const char* frameId) {
+    drop_unreadable_id3v2_frames(live_id3v2_tag(file),
+                                 frameId == nullptr ? "" : frameId);
+}
+
 /**
  * The physical property-map owners of \a file, TagLib's own order, primary
  * first. Owners that only exist on disk when present (ID3v1) are returned
@@ -225,9 +239,11 @@ inline TagLib::PropertyMap frame_properties(TagLib::ID3v2::Frame* frame)
 }
 
 /**
- * The ID3v2 frame a typed property write targets, mirroring
- * FrameFactory::createFrameForProperty. Pair totals map to their combined
- * pair frame, YEAR aliases DATE, and every unmapped key is carried by TXXX.
+ * The ID3v2 frame a typed property write/clear targets, resolved by TagLib's
+ * own factory so the destination cannot drift (DATE -> TDRC, YEAR -> TXXX).
+ * Pair totals are folded into their combined pair frame before frame routing,
+ * and the TIPL/TMCL grouped-credit keys are handled separately by
+ * apply_id3v2_delta.
  */
 inline std::string id3v2_property_frame_id(const TagLib::String& key,
                                            const TagLib::StringList& values) {
@@ -235,34 +251,19 @@ inline std::string id3v2_property_frame_id(const TagLib::String& key,
     const TagLib::String upper = key.upper();
     if (upper == "TRACKTOTAL") return "TRCK";
     if (upper == "DISCTOTAL") return "TPOS";
-    if (upper == "YEAR") return "TDRC";
     if (TextIdentificationFrame::involvedPeopleMap().contains(key))
         return "TIPL";
     if (key.startsWith(Frame::instrumentPrefix)) return "TMCL";
-    const bool singleOrClear = values.size() <= 1;
-    const TagLib::ByteVector frameID = Frame::keyToFrameID(key);
-    if (!frameID.isEmpty()) {
-        const std::string id(frameID.data(), frameID.size());
-        if (!id.empty() && id[0] == 'T') return id;
-        if (id == "WFED" || id == "MVNM" || id == "MVIN" || id == "GRP1")
-            return id;
-        if (!id.empty() && id[0] == 'W' && singleOrClear) return id;
-        if (id == "PCST") return id;
-    }
-    if (upper == "MUSICBRAINZ_TRACKID" && singleOrClear) return "UFID";
-    if ((upper == "LYRICS" || key.startsWith(Frame::lyricsPrefix)) &&
-        singleOrClear) {
-        return "USLT";
-    }
-    if ((upper == "URL" || key.startsWith(Frame::urlPrefix)) &&
-        singleOrClear) {
-        return "WXXX";
-    }
-    if ((upper == "COMMENT" || key.startsWith(Frame::commentPrefix)) &&
-        singleOrClear) {
-        return "COMM";
-    }
-    return "TXXX";
+    // A clear still resolves the dedicated frame the key maps to; the
+    // factory's value-count branches only need a single probe value.
+    TagLib::StringList probe = values;
+    if (probe.isEmpty()) probe.append(TagLib::String("x"));
+    Frame* frame = FrameFactory::instance()->createFrameForProperty(key, probe);
+    if (frame == nullptr) return "";
+    const TagLib::ByteVector id = frame->frameID();
+    std::string result(id.data(), id.size());
+    delete frame;
+    return result;
 }
 
 /**
@@ -341,6 +342,14 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         if (involved.contains(key)) tipl[key] = values;
         else if (key.startsWith(Frame::instrumentPrefix)) tmcl[key] = values;
         else single[key] = values;
+    }
+
+    // An explicit supported write or clear supersedes a physical frame the
+    // typed getters cannot read (encrypted/compressed UnknownFrame) for every
+    // single-frame destination ID.
+    for (const auto& [key, values] : single) {
+        const std::string frameId = id3v2_property_frame_id(key, values);
+        drop_unreadable_id3v2_frames(tag, frameId);
     }
 
     // Never copy tag->frameList(): its List has autoDelete set, so the copy's
@@ -543,11 +552,6 @@ inline bool is_ape_family(TagLib::File* file)
  * setProperties() rebuilds every item, losing item flags and collapsing the
  * aliases. Only the named property's physical item(s) change here; every
  * other item and its read-only flag stay untouched.
- *
- * The logical delta is resolved once before any mutation: DATE converts to the
- * physical YEAR item, so a canonical non-empty DATE write supersedes an
- * accompanying legacy YEAR clear (the typed surface emits DATE + YEAR:[]).
- * Applying the YEAR:[] entry afterwards would delete the date just written.
  */
 inline void apply_ape_delta(TagLib::APE::Tag* tag,
                             const TagLib::PropertyMap& delta)
@@ -563,20 +567,8 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
         {"RELEASESTATUS", "MUSICBRAINZ_ALBUMSTATUS"},
         {"RELEASETYPE", "MUSICBRAINZ_ALBUMTYPE"},
     };
-    bool dateWritten = false;
-    for (const auto& [rawKey, values] : delta) {
-        if (rawKey.upper() != "DATE") continue;
-        for (const auto& value : values) {
-            if (!value.isEmpty()) {
-                dateWritten = true;
-                break;
-            }
-        }
-        if (dateWritten) break;
-    }
     for (const auto& [rawKey, values] : delta) {
         const String propertyKey = rawKey.upper();
-        if (dateWritten && propertyKey == "YEAR") continue;
         String target = propertyKey;
         bool converted = false;
         for (const auto& [usual, ape] : kConversions) {
@@ -653,6 +645,18 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
     // other union member must not be materialized here, and this tag's
     // described/unsupported shapes must survive.
     TagLib::PropertyMap merged = tag->properties();
+    // DATE is canonical; a typed date write supersedes a legacy YEAR field on
+    // an owner that stores fields literally (Xiph).
+    if (!delta.contains("YEAR")) {
+        if (auto it = delta.find("DATE");
+            it != delta.end() &&
+            std::any_of(it->second.begin(), it->second.end(),
+                        [](const TagLib::String& value) {
+                            return !value.isEmpty();
+                        })) {
+            merged.erase("YEAR");
+        }
+    }
     // Separate-field owners (Xiph comment) keep the number and total as
     // distinct fields, but reconcile an embedded slash denominator.
     reconcile_separate_pair_totals(delta, merged);
@@ -669,6 +673,16 @@ inline void apply_file_delta(TagLib::File* file,
 {
     if (file == nullptr) return;
     TagLib::PropertyMap merged = file->properties();
+    if (!delta.contains("YEAR")) {
+        if (auto it = delta.find("DATE");
+            it != delta.end() &&
+            std::any_of(it->second.begin(), it->second.end(),
+                        [](const TagLib::String& value) {
+                            return !value.isEmpty();
+                        })) {
+            merged.erase("YEAR");
+        }
+    }
     for (const auto& [key, values] : delta) {
         if (values.isEmpty()) merged.erase(key);
         else merged[key] = values;

@@ -178,10 +178,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return;
     }
     // A typed single-value write, never a replace-style PropertyMap write: the
-    // merged union projection would copy the primary tag's values into every
-    // secondary tag (APEv2/ID3v1) on an unrelated edit. DATE/TRACKNUMBER keep
-    // the merged-map path so their raw string survives, and COMMENT uses the
-    // native writeComment delta.
+    // union projection would copy the primary tag's values into every
+    // secondary tag (APEv2/ID3v1) on an unrelated edit. Other fields use the
+    // native property delta, and COMMENT uses the native writeComment delta.
     const camel = fromTagLibKey(wireKey);
     if (
       camel === "title" ||
@@ -331,9 +330,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         if (data.title !== undefined) tw.setTitle(data.title);
         if (data.artist !== undefined) tw.setArtist(data.artist);
         if (data.album !== undefined) tw.setAlbum(data.album);
-        // Written in C++ in WASI's order (PropertyMap, mirror, guard): called
-        // directly, ID3v2::Tag::setComment deletes every COMM frame on "" and
-        // overwrites a described one such as iTunNORM when no bare frame exists.
+        // Route the typed comment through the native property delta so the
+        // physical COMM owner applies it, matching WASI's write path.
         if (data.comment !== undefined) {
           (raw as unknown as { writeComment(v: string): void }).writeComment(
             data.comment,

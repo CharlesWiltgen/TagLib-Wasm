@@ -93,6 +93,10 @@ file.setRatings([
 ]);
 ```
 
+Ratings are stored without an artificial entry-count or email-length cap (formats
+with a single rating slot keep the first entry). A negative counter is rejected
+before the file's ratings are changed.
+
 ## RatingUtils API Reference
 
 Import the utilities:

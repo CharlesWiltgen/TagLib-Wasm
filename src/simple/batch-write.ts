@@ -9,6 +9,7 @@ import { fromTagLibKey } from "../constants/properties.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
 import {
   exactPairProperties,
+  hasPairIntent,
   mergeTagUpdatesInto,
 } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
@@ -31,8 +32,8 @@ export interface WriteTagUpdate {
    * EMPTY ARRAY removes the key (the qyw2/nc5 clearing contract; no
    * empty-string carrier). Applied in the same single save as `tags`;
    * entries here take precedence over `tags` for the same normalized key.
-   * Writes are verbatim: unlike the typed `tags` channel (which clears the
-   * legacy YEAR field when DATE is set), a raw `properties` write does not
+   * Writes are verbatim: unlike the typed `tags` channel (which canonicalizes
+   * the legacy YEAR fallback into DATE), a raw `properties` write does not
    * reconcile related keys — exactly like the Full API's `setProperties`.
    */
   properties?: Record<string, string[]>;
@@ -140,7 +141,9 @@ export async function writeTagsBatch(
       const merged =
         update.tags !== undefined
           ? mergeTagUpdatesInto(
-              exactPairProperties(audioFile, audioFile.properties()),
+              hasPairIntent(update.tags)
+                ? exactPairProperties(audioFile, audioFile.properties())
+                : {},
               update.tags,
             )
           : {};

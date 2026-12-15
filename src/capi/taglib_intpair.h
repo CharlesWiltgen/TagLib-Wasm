@@ -144,10 +144,13 @@ inline bool id3v2_secondary_pair_numerator(TagLib::File* file,
     return false;
 }
 
-/** Drop standalone TXXX frames whose property key names \a totalKey. */
-inline void remove_id3v2_total_frames(TagLib::ID3v2::Tag* tag,
-                                      const char* totalKey) {
-    const TagLib::String wanted(totalKey, TagLib::String::UTF8);
+}  // namespace intpair_detail
+
+/** Drop standalone TXXX frames whose property key names \a key. */
+inline void remove_id3v2_txxx_key_frames(TagLib::ID3v2::Tag* tag,
+                                         const char* key) {
+    if (tag == nullptr) return;
+    const TagLib::String wanted(key, TagLib::String::UTF8);
     std::vector<TagLib::ID3v2::Frame*> stale;
     for (auto* frame : tag->frameList("TXXX")) {
         auto* user = dynamic_cast<TagLib::ID3v2::UserTextIdentificationFrame*>(
@@ -160,8 +163,6 @@ inline void remove_id3v2_total_frames(TagLib::ID3v2::Tag* tag,
     }
     for (auto* frame : stale) tag->removeFrame(frame);
 }
-
-}  // namespace intpair_detail
 
 /**
  * Fold TRACKTOTAL/DISCTOTAL into an ID3v2 owner's TRCK/TPOS frame.
@@ -181,7 +182,7 @@ inline void fold_id3v2_pair_totals(TagLib::ID3v2::Tag* tag,
         auto totalIt = delta.find(pair.totalKey);
         if (totalIt == delta.end()) continue;
         const TagLib::String total = first_non_empty(totalIt->second);
-        remove_id3v2_total_frames(tag, pair.totalKey);
+        remove_id3v2_txxx_key_frames(tag, pair.totalKey);
 
         if (total.isEmpty()) {
             // A clear is a no-op on the pair itself; the standalone TXXX

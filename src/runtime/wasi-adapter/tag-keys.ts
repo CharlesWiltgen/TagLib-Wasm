@@ -79,19 +79,3 @@ export function preserveEmptyValues(
   }
   return data;
 }
-
-/**
- * Structured channels the C++ write applies from the argument map. The read
- * projection cannot represent everything a file holds (picture dimensions,
- * CHAP sub-frames, a Nero chpl atom, a 0-100 Xiph rating), so a channel the
- * caller did not change must not be sent: C++ leaves a channel whose key is
- * absent untouched.
- */
-export type StructuredChannel =
-  | "pictures"
-  | "ratings"
-  | "chapters"
-  | "synchronizedLyrics"
-  | "eventTimingCodes"
-  | "bextData"
-  | "ixml";

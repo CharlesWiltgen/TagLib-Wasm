@@ -137,10 +137,13 @@ inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
     if (edit.key.empty()) return false;
     if (edit.type < 0 || edit.type > 255) return false;
     const TagLib::String atom(edit.key, TagLib::String::UTF8);
-    if (is_mp4_freeform_atom(edit.key)) {
-        // TagLib's renderFreeForm splits by ':' and requires exactly three
-        // segments; empty mean/name still render (a real file can carry them),
-        // but extra colons make the atom vanish.
+    if (edit.key.size() >= 4 && edit.key.compare(0, 4, "----") == 0) {
+        // TagLib routes every name starting with "----" to renderFreeForm,
+        // which splits on ':' and requires exactly three segments. Reserve the
+        // bare "----" marker (and any non-freeform "----x" name): it vanishes
+        // at render. A "----:mean:name" key keeps the historical empty-part
+        // tolerance for atoms already present in real files.
+        if (!is_mp4_freeform_atom(edit.key)) return false;
         const size_t sep = edit.key.find(':', 5);
         if (sep == std::string::npos) return false;
         return edit.key.find(':', sep + 1) == std::string::npos;

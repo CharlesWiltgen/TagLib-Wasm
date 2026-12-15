@@ -37,6 +37,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 
 
 namespace taglib_live {
@@ -316,8 +317,19 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
 
     const std::string text(value);
     const TagLib::String stringValue(text, TagLib::String::UTF8);
+    // Keep non-positive/invalid numeric scalars as 0: the typed contract is
+    // "non-positive clears", and strtoul("-1") would wrap into a huge track.
+    char* numericEnd = nullptr;
+    const long long signedNumber =
+        std::strtoll(text.c_str(), &numericEnd, 10);
+    const bool parsedNumber = numericEnd != text.c_str();
     const unsigned int number =
-        static_cast<unsigned int>(std::strtoul(text.c_str(), nullptr, 10));
+        parsedNumber && signedNumber > 0
+            ? static_cast<unsigned int>(std::min<long long>(
+                  signedNumber,
+                  static_cast<long long>(
+                      std::numeric_limits<unsigned int>::max())))
+            : 0;
 
     for (const auto& entry : kScalars) {
         if (std::strcmp(field, entry.name) != 0) continue;
@@ -355,28 +367,38 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
         const char* frame = nullptr;
         switch (entry.kind) {
         case ScalarKind::Title:
+            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TIT2");
             tag->setTitle(stringValue);
             frame = "TIT2";
             break;
         case ScalarKind::Artist:
+            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TPE1");
             tag->setArtist(stringValue);
             frame = "TPE1";
             break;
         case ScalarKind::Album:
+            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TALB");
             tag->setAlbum(stringValue);
             frame = "TALB";
             break;
         case ScalarKind::Comment:
             return setProperty("COMMENT", text);
         case ScalarKind::Genre:
+            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TCON");
             tag->setGenre(stringValue);
             frame = "TCON";
             break;
         case ScalarKind::Year:
+            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TDRC");
             tag->setYear(number);
             frame = "TDRC";
             break;
         case ScalarKind::Track:
+            if (auto* v2 = taglib_wasm::live_id3v2_tag(ref_->file())) {
+                taglib_wasm::remove_id3v2_txxx_key_frames(v2,
+                                                          "TRACKNUMBER");
+            }
+            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TRCK");
             tag->setTrack(number);
             frame = "TRCK";
             break;

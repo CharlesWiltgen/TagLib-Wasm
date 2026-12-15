@@ -1,9 +1,10 @@
 /**
- * @fileoverview Shared native rating conversion and application.
+ * @fileoverview Shared native rating model and application.
  *
- * Both Wasm backends write ratings through these helpers: one sanitization
- * (NaN/out-of-range), one POPM rounding, one Xiph/MP4 number format, and one
- * Xiph multiplicity rule (replace=false preserves every rating entry).
+ * Both Wasm backends collect, sanitize and write ratings through these helpers:
+ * one normalization (NaN/out-of-range), one POPM rounding, one Xiph/MP4 number
+ * format, one Xiph/MP4 text parse, and one collection model. Bindings only
+ * transport the entries.
  */
 #ifndef TAGLIB_RATING_CORE_H
 #define TAGLIB_RATING_CORE_H
@@ -27,7 +28,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "taglib_id3v2_raw_ownership.h"
 
@@ -35,7 +39,8 @@ namespace taglib_wasm {
 
 inline constexpr const char* kMp4RatingKey = "----:com.apple.iTunes:RATING";
 
-struct RatingWriteEntry {
+/** One rating in the shared native model (read collection and write input). */
+struct RatingEntry {
     double rating = 0.0;  // 0.0-1.0 normalized
     std::string email;
     uint32_t counter = 0;
@@ -58,43 +63,144 @@ inline std::string format_rating(double rating) {
     return std::string(buffer.data());
 }
 
+/**
+ * Parse one Xiph/MP4 rating text ("0.0-1.0" or a 0-100 percentage). The whole
+ * string must be a finite number; invalid text is rejected so both backends
+ * skip it identically.
+ */
+inline bool parse_rating_text(const std::string& text, double* rating) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || end == nullptr || *end != '\0') return false;
+    if (!std::isfinite(value)) return false;
+    *rating = sanitize_rating(value > 1.0 ? value / 100.0 : value);
+    return true;
+}
+
+inline double mp4_int_rating(int value) {
+    return value > 100 ? value / 255.0 : value / 100.0;
+}
+
+inline void collect_mpeg_ratings(TagLib::MPEG::File* file,
+                                 std::vector<RatingEntry>& out) {
+    TagLib::ID3v2::Tag const* tag = file->ID3v2Tag();
+    if (tag == nullptr) return;
+    for (const auto& frame : tag->frameList("POPM")) {
+        auto const* popm =
+            dynamic_cast<const TagLib::ID3v2::PopularimeterFrame*>(frame);
+        if (popm == nullptr) continue;
+        RatingEntry entry;
+        entry.rating = popm->rating() / 255.0;
+        entry.email = popm->email().to8Bit(true);
+        entry.counter = popm->counter();
+        out.push_back(std::move(entry));
+    }
+}
+
+inline void collect_xiph_ratings(const TagLib::Ogg::XiphComment* xiph,
+                                 std::vector<RatingEntry>& out) {
+    if (xiph == nullptr || !xiph->contains("RATING")) return;
+    for (const auto& value : xiph->fieldListMap()["RATING"]) {
+        double rating = 0.0;
+        if (!parse_rating_text(value.to8Bit(true), &rating)) continue;
+        RatingEntry entry;
+        entry.rating = rating;
+        out.push_back(std::move(entry));
+    }
+}
+
+inline void collect_mp4_ratings(TagLib::MP4::File* file,
+                                std::vector<RatingEntry>& out) {
+    TagLib::MP4::Tag const* tag = file->tag();
+    if (tag == nullptr) return;
+    static constexpr const char* kAtoms[] = {
+        kMp4RatingKey,
+        "----:com.apple.iTunes:rating",
+        "rate",
+    };
+    for (const char* atom : kAtoms) {
+        if (!tag->contains(atom)) continue;
+        TagLib::MP4::Item item = tag->item(atom);
+        if (!item.isValid()) continue;
+        double rating = 0.0;
+        if (item.type() == TagLib::MP4::Item::Type::Int) {
+            rating = mp4_int_rating(item.toInt());
+        } else if (item.type() == TagLib::MP4::Item::Type::StringList) {
+            const TagLib::StringList list = item.toStringList();
+            if (!list.isEmpty()) {
+                double parsed = 0.0;
+                if (parse_rating_text(list.front().to8Bit(true), &parsed)) {
+                    rating = parsed;
+                }
+            }
+        }
+        RatingEntry entry;
+        entry.rating = sanitize_rating(rating);
+        out.push_back(std::move(entry));
+        return;
+    }
+}
+
+inline void collect_ratings(TagLib::File* file,
+                            std::vector<RatingEntry>& out) {
+    if (file == nullptr) return;
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
+        collect_mpeg_ratings(mpeg, out);
+        return;
+    }
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        collect_xiph_ratings(flac->xiphComment(), out);
+        return;
+    }
+    if (auto* vorbis = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
+        collect_xiph_ratings(vorbis->tag(), out);
+        return;
+    }
+    if (auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
+        collect_xiph_ratings(opus->tag(), out);
+        return;
+    }
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+        collect_mp4_ratings(mp4, out);
+    }
+}
+
 inline void apply_mpeg_ratings(TagLib::MPEG::File* file,
-                               const RatingWriteEntry* entries, uint32_t count,
+                               const std::vector<RatingEntry>& entries,
                                const Id3v2RawOwnership* rawOwnership) {
     if (rawOwnership != nullptr && rawOwnership->owns("POPM")) return;
     TagLib::ID3v2::Tag* tag = file->ID3v2Tag(true);
     tag->removeFrames("POPM");
-    for (uint32_t i = 0; i < count; i++) {
+    for (const auto& entry : entries) {
         auto* popm = new TagLib::ID3v2::PopularimeterFrame();
-        popm->setRating(rating_popm_byte(entries[i].rating));
-        if (!entries[i].email.empty() && entries[i].email[0] != '\0') {
-            popm->setEmail(
-                TagLib::String(entries[i].email.c_str(), TagLib::String::UTF8));
+        popm->setRating(rating_popm_byte(entry.rating));
+        if (!entry.email.empty() && entry.email[0] != '\0') {
+            popm->setEmail(TagLib::String(entry.email, TagLib::String::UTF8));
         }
-        popm->setCounter(entries[i].counter);
+        popm->setCounter(entry.counter);
         tag->addFrame(popm);
     }
 }
 
 inline void apply_xiph_ratings(TagLib::Ogg::XiphComment* xiph,
-                               const RatingWriteEntry* entries, uint32_t count) {
+                               const std::vector<RatingEntry>& entries) {
     xiph->removeFields("RATING");
-    for (uint32_t i = 0; i < count; i++) {
+    for (const auto& entry : entries) {
         xiph->addField(
             "RATING",
-            TagLib::String(format_rating(entries[i].rating),
-                           TagLib::String::UTF8),
+            TagLib::String(format_rating(entry.rating), TagLib::String::UTF8),
             false);
     }
 }
 
 inline void apply_mp4_ratings(TagLib::MP4::File* file,
-                              const RatingWriteEntry* entries, uint32_t count) {
+                              const std::vector<RatingEntry>& entries) {
     TagLib::MP4::Tag* tag = file->tag();
-    if (!tag) return;
+    if (tag == nullptr) return;
     tag->removeItem(kMp4RatingKey);
     // MP4 freeform atoms support only a single rating value.
-    if (count == 0) return;
+    if (entries.empty()) return;
     TagLib::StringList list;
     list.append(TagLib::String(format_rating(entries[0].rating),
                                TagLib::String::UTF8));
@@ -102,11 +208,10 @@ inline void apply_mp4_ratings(TagLib::MP4::File* file,
 }
 
 inline void apply_ratings_to_file(TagLib::File* file,
-                                  const RatingWriteEntry* entries,
-                                  uint32_t count,
+                                  const std::vector<RatingEntry>& entries,
                                   const Id3v2RawOwnership* rawOwnership = nullptr) {
     if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
-        apply_mpeg_ratings(mpeg, entries, count, rawOwnership);
+        apply_mpeg_ratings(mpeg, entries, rawOwnership);
         return;
     }
     TagLib::Ogg::XiphComment* xiph = nullptr;
@@ -118,12 +223,12 @@ inline void apply_ratings_to_file(TagLib::File* file,
     } else if (auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
         xiph = opus->tag();
     }
-    if (xiph) {
-        apply_xiph_ratings(xiph, entries, count);
+    if (xiph != nullptr) {
+        apply_xiph_ratings(xiph, entries);
         return;
     }
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
-        apply_mp4_ratings(mp4, entries, count);
+        apply_mp4_ratings(mp4, entries);
     }
 }
 

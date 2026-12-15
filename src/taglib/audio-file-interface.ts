@@ -351,9 +351,11 @@ export interface AudioFile {
    * setPictures/removePictures/APIC, chapters/CHAP, synchronized lyrics/SYLT,
    * event timing codes/ETCO). `addPicture()` stays additive and still appends
    * beside a pending raw APIC frame. Frames parsed from disk as unknown
-   * (encrypted or compressed) are not pending raw writes and never block typed
-   * writes. Raw writes to an ID3v1-mapped frame ID suspend the usual
-   * ID3v1↔ID3v2 duplicate-sync on save until the raw frame is removed.
+   * (encrypted or compressed) are not pending raw writes: an unrelated save
+   * preserves them, and an explicit typed write or clear to that field replaces
+   * the unreadable frame with the typed frame. A raw write to an ID3v1-mapped
+   * frame ID suspends the usual ID3v1↔ID3v2 duplicate-sync on save until the
+   * raw frame is removed or the file is saved.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 

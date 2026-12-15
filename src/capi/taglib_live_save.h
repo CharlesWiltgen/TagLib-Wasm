@@ -77,37 +77,25 @@ inline bool save_with_policy(TagLib::FileRef& ref, const SaveOptions& options,
                               TagLib::File::StripNone, version,
                               TagLib::File::DoNotDuplicate);
         case 0:
-        default:  // write: sync ID3v1 from ID3v2
-            if (hasRawMappedFrames) {
-                return mpeg->save(TagLib::MPEG::File::AllTags,
-                                  TagLib::File::StripOthers, version,
-                                  TagLib::File::DoNotDuplicate);
-            }
-            if (taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
+        default:  // write: one lossless sync, then save
+            if (!hasRawMappedFrames) {
                 taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
-                return mpeg->save(TagLib::MPEG::File::AllTags,
-                                  TagLib::File::StripOthers, version,
-                                  TagLib::File::DoNotDuplicate);
             }
             return mpeg->save(TagLib::MPEG::File::AllTags,
                               TagLib::File::StripOthers, version,
-                              TagLib::File::Duplicate);
+                              TagLib::File::DoNotDuplicate);
         }
     }
 
-    // taglib-b67: a raw write to an ID3v1-mapped frame is unreadable to the
-    // typed getters, so ANY sync would clobber it; taglib-9m0w: a hidden
-    // numeric value is deleted by the pass, so run the sync losslessly.
-    if (hasRawMappedFrames ||
-        taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
-        if (!hasRawMappedFrames) {
-            taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
-        }
-        return mpeg->save(TagLib::MPEG::File::AllTags,
-                          TagLib::File::StripOthers, TagLib::ID3v2::v4,
-                          TagLib::File::DoNotDuplicate);
+    // The same single policy for a plain save (ID3v2.4, ID3v1 write). A
+    // pending raw write to an ID3v1-mapped ID is unreadable to the sync and
+    // suspends it until the raw frame is removed or the save settles.
+    if (!hasRawMappedFrames) {
+        taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
     }
-    return ref.save();
+    return mpeg->save(TagLib::MPEG::File::AllTags,
+                      TagLib::File::StripOthers, TagLib::ID3v2::v4,
+                      TagLib::File::DoNotDuplicate);
 }
 
 }  // namespace live_save_detail

@@ -1835,160 +1835,30 @@ public:
     val getRatings() const {
         requireValid();
         val ratings = val::array();
-
         if (!fileRef || !fileRef->file()) return ratings;
-
-        TagLib::File* f = fileRef->file();
-
-        // Handle MP3 files (ID3v2 POPM frames)
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag()) {
-                const TagLib::ID3v2::FrameList& frameList = id3v2Tag->frameList("POPM");
-
-                for (const auto& frame : frameList) {
-                    if (TagLib::ID3v2::PopularimeterFrame* popmFrame =
-                        dynamic_cast<TagLib::ID3v2::PopularimeterFrame*>(frame)) {
-
-                        val ratingObj = val::object();
-                        // Normalize rating from 0-255 to 0.0-1.0
-                        ratingObj.set("rating", popmFrame->rating() / 255.0);
-                        ratingObj.set("email", std::string(popmFrame->email().toCString(true)));
-                        ratingObj.set("counter", static_cast<unsigned int>(popmFrame->counter()));
-
-                        ratings.call<void>("push", ratingObj);
-                    }
-                }
-            }
+        std::vector<taglib_wasm::RatingEntry> entries;
+        taglib_wasm::collect_ratings(fileRef->file(), entries);
+        for (const auto& entry : entries) {
+            val ratingObj = val::object();
+            ratingObj.set("rating", entry.rating);
+            ratingObj.set("email", entry.email);
+            ratingObj.set("counter", entry.counter);
+            ratings.call<void>("push", ratingObj);
         }
-        // Handle FLAC files (Vorbis RATING field)
-        else if (TagLib::FLAC::File* flacFile = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (flacFile->xiphComment()) {
-                TagLib::Ogg::XiphComment* xiphComment = flacFile->xiphComment();
-                if (xiphComment->contains("RATING")) {
-                    TagLib::StringList ratingValues = xiphComment->fieldListMap()["RATING"];
-                    for (const auto& ratingStr : ratingValues) {
-                        try {
-                            double r = std::stod(ratingStr.toCString());
-                            // Normalize to 0.0-1.0 if not already
-                            if (r > 1.0) r = r / 100.0;
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                        } catch (...) {
-                            // Skip invalid rating values
-                        }
-                    }
-                }
-            }
-        }
-        // Handle Ogg Vorbis files (Vorbis RATING field)
-        else if (TagLib::Ogg::Vorbis::File* vorbisFile = dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) {
-            if (vorbisFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = vorbisFile->tag();
-                if (xiphComment->contains("RATING")) {
-                    TagLib::StringList ratingValues = xiphComment->fieldListMap()["RATING"];
-                    for (const auto& ratingStr : ratingValues) {
-                        try {
-                            double r = std::stod(ratingStr.toCString());
-                            // Normalize to 0.0-1.0 if not already
-                            if (r > 1.0) r = r / 100.0;
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                        } catch (...) {
-                            // Skip invalid rating values
-                        }
-                    }
-                }
-            }
-        }
-        // Handle Ogg Opus files (Vorbis RATING field)
-        else if (TagLib::Ogg::Opus::File* opusFile = dynamic_cast<TagLib::Ogg::Opus::File*>(f)) {
-            if (opusFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = opusFile->tag();
-                if (xiphComment->contains("RATING")) {
-                    TagLib::StringList ratingValues = xiphComment->fieldListMap()["RATING"];
-                    for (const auto& ratingStr : ratingValues) {
-                        try {
-                            double r = std::stod(ratingStr.toCString());
-                            // Normalize to 0.0-1.0 if not already
-                            if (r > 1.0) r = r / 100.0;
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                        } catch (...) {
-                            // Skip invalid rating values
-                        }
-                    }
-                }
-            }
-        }
-        // Handle MP4/M4A files (freeform rating atom)
-        else if (TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            if (mp4File->tag()) {
-                // Try various known rating atoms
-                const char* ratingAtoms[] = {
-                    "----:com.apple.iTunes:RATING",
-                    "----:com.apple.iTunes:rating",
-                    "rate"
-                };
-
-                for (const char* atomName : ratingAtoms) {
-                    if (mp4File->tag()->contains(atomName)) {
-                        TagLib::MP4::Item item = mp4File->tag()->item(atomName);
-                        if (item.isValid()) {
-                            double r = 0.0;
-                            if (item.type() == TagLib::MP4::Item::Type::Int) {
-                                // Integer rating (0-100 or 0-255)
-                                int intVal = item.toInt();
-                                r = (intVal > 100) ? intVal / 255.0 : intVal / 100.0;
-                            } else if (item.type() == TagLib::MP4::Item::Type::StringList &&
-                                       !item.toStringList().isEmpty()) {
-                                try {
-                                    r = std::stod(item.toStringList().front().toCString());
-                                    if (r > 1.0) r = r / 100.0;
-                                } catch (...) {}
-                            }
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                            break; // Found a rating, stop searching
-                        }
-                    }
-                }
-            }
-        }
-
         return ratings;
     }
 
     // Set ratings in the audio file (replace all existing). One native
-    // conversion/application shared with the WASI boundary.
+    // model/application shared with the WASI boundary.
     void setRatings(const val& ratings) {
         requireValid();
         if (!ratings.isArray()) return;
-        std::vector<taglib_wasm::RatingWriteEntry> entries;
+        std::vector<taglib_wasm::RatingEntry> entries;
         const int length = ratings["length"].as<int>();
         if (length > 0) entries.reserve(static_cast<size_t>(length));
         for (int i = 0; i < length; i++) {
             val r = ratings[i];
-            taglib_wasm::RatingWriteEntry entry;
+            taglib_wasm::RatingEntry entry;
             entry.rating =
                 taglib_wasm::sanitize_rating(r["rating"].as<double>());
             if (r.hasOwnProperty("email") && !r["email"].isNull() &&
@@ -1997,12 +1867,17 @@ public:
             }
             if (r.hasOwnProperty("counter") && !r["counter"].isNull() &&
                 !r["counter"].isUndefined()) {
-                entry.counter = r["counter"].as<unsigned int>();
+                const double counter = r["counter"].as<double>();
+                if (!std::isfinite(counter) || counter < 0 ||
+                    counter > 4294967295.0 || std::floor(counter) != counter) {
+                    // Reject the whole operation before mutating the tag.
+                    return;
+                }
+                entry.counter = static_cast<uint32_t>(counter);
             }
             entries.push_back(std::move(entry));
         }
-        taglib_wasm::apply_ratings_to_file(fileRef->file(), entries.data(),
-                                           static_cast<uint32_t>(entries.size()),
+        taglib_wasm::apply_ratings_to_file(fileRef->file(), entries,
                                            &rawOwnership_);
     }
 
@@ -2179,6 +2054,7 @@ void TagWrapper::setTitle(const std::string& value) {
         taglib_wasm::apply_asf_scalar(asf, "TITLE", text);
         return;
     }
+    taglib_wasm::prepare_typed_id3v2_frame(file, "TIT2");
     tag->setTitle(text);
     taglib_wasm::force_text_frame_utf8(file, "TIT2");
 }
@@ -2196,6 +2072,7 @@ void TagWrapper::setArtist(const std::string& value) {
         taglib_wasm::apply_asf_scalar(asf, "ARTIST", text);
         return;
     }
+    taglib_wasm::prepare_typed_id3v2_frame(file, "TPE1");
     tag->setArtist(text);
     taglib_wasm::force_text_frame_utf8(file, "TPE1");
 }
@@ -2213,6 +2090,7 @@ void TagWrapper::setAlbum(const std::string& value) {
         taglib_wasm::apply_asf_scalar(asf, "ALBUM", text);
         return;
     }
+    taglib_wasm::prepare_typed_id3v2_frame(file, "TALB");
     tag->setAlbum(text);
     taglib_wasm::force_text_frame_utf8(file, "TALB");
 }
@@ -2253,6 +2131,7 @@ void TagWrapper::setGenre(const std::string& value) {
         taglib_wasm::apply_asf_scalar(asf, "GENRE", text);
         return;
     }
+    taglib_wasm::prepare_typed_id3v2_frame(file, "TCON");
     tag->setGenre(text);
     taglib_wasm::force_text_frame_utf8(file, "TCON");
 }
@@ -2283,6 +2162,7 @@ void TagWrapper::setYear(unsigned int value) {
         taglib_wasm::apply_asf_scalar(asf, "DATE", text);
         return;
     }
+    taglib_wasm::prepare_typed_id3v2_frame(file, "TDRC");
     tag->setYear(value);
     taglib_wasm::force_text_frame_utf8(file, "TDRC");
 }
@@ -2313,6 +2193,10 @@ void TagWrapper::setTrack(unsigned int value) {
         taglib_wasm::apply_asf_scalar(asf, "TRACKNUMBER", text);
         return;
     }
+    if (auto* v2 = taglib_wasm::live_id3v2_tag(file)) {
+        taglib_wasm::remove_id3v2_txxx_key_frames(v2, "TRACKNUMBER");
+    }
+    taglib_wasm::prepare_typed_id3v2_frame(file, "TRCK");
     tag->setTrack(value);
     taglib_wasm::force_text_frame_utf8(file, "TRCK");
     if (owner != nullptr && taglib_wasm::has_live_id3v1_tag(file)) {

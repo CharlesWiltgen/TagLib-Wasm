@@ -2,38 +2,23 @@
 #define TAGLIB_ID3_DUPLICATE_H
 
 /*!
- * Non-destructive replacement for MPEG::File::save()'s ID3v1<->ID3v2 Duplicate
- * pass (taglib-9m0w).
+ * The one MPEG ID3v1<->ID3v2 duplicate policy.
  *
- * THE DEFECT. ID3v2::Tag::track() narrows the TRCK frame text with
- * String::toInt(), and year() does the same to TDRC's first four characters
- * (id3v2tag.cpp:220-233). A frame holding a vinyl "A1" or a date of "unknown"
- * therefore reads back 0 — indistinguishable from an ABSENT frame.
- * Tag::duplicate(source, target, overwrite=false) acts on exactly that 0
- * (tag.cpp:186-189):
+ * Tag::duplicate(source, target, overwrite=false) fills a field when the
+ * target's typed getter reads empty/0 and setter-clears on empty/0. That loses
+ * values the getters cannot read: a TRCK "A1", a TDRC "unknown", a TCON "200"
+ * (genre() maps outside the ID3v1 list to ""), an encrypted UnknownFrame, and
+ * an ID3v1 genre byte 250 (reads "" but is physically present). It also lets
+ * ID3v1 shadow APEv2, which outranks it in the tag union.
  *
- *     if(target->track() == 0)
- *       target->setTrack(source->track());
- *
- * and ID3v2::Tag::setTrack(0) / setYear(0) are each defined as removeFrames()
- * (id3v2tag.cpp:300-315). So the "fill in what's missing" pass DELETES a value
- * it cannot read. Worse, MPEG::File::read() ends with ID3v1Tag(true)
- * (mpegfile.cpp:511-512), so ID3v1Tag() is never null and the v1 -> v2 half of
- * that pass runs on EVERY MPEG save — including for a file that carries no
- * ID3v1 tag at all, where the empty source makes the call setTrack(0)
- * unconditionally. An ordinary open + save silently dropped the frame.
- *
- * WHY NOT JUST DoNotDuplicate. The escape hatch added for taglib-b67 skips the
- * pass outright, which is right there (a raw UnknownFrame is unreadable to the
- * typed getters, so ANY sync would clobber it) but wrong here: the sync has a
- * legitimate job in both directions, and dropping it would stop populating the
- * ID3v1 tag and stop filling a genuinely absent TRCK from ID3v1. So this
- * reproduces the pass faithfully and skips only the two guards that destroy.
- *
- * Callers run duplicate_id3_tags_losslessly() and then save with
- * DoNotDuplicate, which together are equivalent to a default save minus the
- * data loss. Only the AllTags + StripOthers call shape is reproduced, because
- * that is the only shape this project saves MPEG files with.
+ * This is the only sync run for MPEG saves (a pending raw write to an
+ * ID3v1-mapped ID suspends it until that frame is removed or the save
+ * settles): it copies a field only when the target has no PHYSICAL
+ * representation of it (any frame under the mapped ID, including an
+ * unreadable UnknownFrame, or a TXXX alternate for the numeric fields; the
+ * ID3v1 genre byte is present unless 255 and the year text is inspected) and
+ * when no higher-precedence tag (APEv2) supplies it. The caller then saves with
+ * DoNotDuplicate so TagLib's destructive pass cannot run.
  */
 
 #include <id3v1tag.h>
@@ -50,6 +35,9 @@
 #include <tpropertymap.h>
 #include <tstring.h>
 
+#include <string_view>
+#include <vector>
+
 namespace taglib_wasm {
 
 /*! True when \a props carries at least one non-empty value for \a key. */
@@ -63,27 +51,60 @@ inline bool property_has_value(const TagLib::PropertyMap& props,
     return false;
 }
 
-/*!
- * True when `frameId` is present with non-empty text but its typed ID3v2 getter
- * reports 0 — the precise condition under which Tag::duplicate's numeric guard
- * mistakes a real value for a missing one. `narrowed` is that getter's answer,
- * passed in so this stays the single definition of "hidden" for both TRCK
- * (track()) and TDRC (year(), which narrows only the first four characters).
+/** True when \a tag has any physical frame carrying \a frameId. */
+inline bool id3v2_has_physical_frame(const TagLib::ID3v2::Tag* tag,
+                                     const char* frameId) {
+    return tag != nullptr && !tag->frameList(frameId).isEmpty();
+}
+
+/**
+ * Drop physically present frames under \a frameId that are not the typed frame
+ * a supported write creates (an encrypted/compressed UnknownFrame under TIT2,
+ * TCOM, COMM, ...). An explicit supported replacement or clear must supersede
+ * the unreadable frame instead of silently no-oping on Frame::setText or
+ * leaving it beside the new typed frame. TXXX is skipped: a TXXX frame has no
+ * per-write description resolution, so an unrelated unknown TXXX payload is
+ * never guessed at.
  */
-inline bool id3v2_value_is_hidden(const TagLib::ID3v2::Tag* tag, const char* frameId,
-                                  unsigned int narrowed) {
-    if (!tag || narrowed != 0) return false;
-    const TagLib::ID3v2::FrameList& frames = tag->frameList(frameId);
-    if (frames.isEmpty() || !frames.front()) return false;
-    return !frames.front()->toString().isEmpty();
+inline void drop_unreadable_id3v2_frames(TagLib::ID3v2::Tag* tag,
+                                         std::string_view frameId) {
+    if (tag == nullptr || frameId.empty() || frameId == "TXXX") return;
+    const bool textField = frameId[0] == 'T';
+    const bool comment = frameId == "COMM";
+    if (!textField && !comment) return;
+    const TagLib::ByteVector id(frameId.data(),
+                                static_cast<unsigned int>(frameId.size()));
+    std::vector<TagLib::ID3v2::Frame*> dead;
+    for (TagLib::ID3v2::Frame* frame : tag->frameList(id)) {
+        if (textField &&
+            dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(frame) !=
+                nullptr) {
+            continue;
+        }
+        if (comment &&
+            dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame) != nullptr) {
+            continue;
+        }
+        dead.push_back(frame);
+    }
+    for (TagLib::ID3v2::Frame* frame : dead) tag->removeFrame(frame);
 }
 
-inline bool id3v2_track_is_hidden(const TagLib::ID3v2::Tag* tag) {
-    return id3v2_value_is_hidden(tag, "TRCK", tag ? tag->track() : 0);
-}
-
-inline bool id3v2_year_is_hidden(const TagLib::ID3v2::Tag* tag) {
-    return id3v2_value_is_hidden(tag, "TDRC", tag ? tag->year() : 0);
+/** True when \a tag carries a TXXX frame whose property key is \a key. */
+inline bool id3v2_has_txxx_key(const TagLib::ID3v2::Tag* tag, const char* key) {
+    if (tag == nullptr) return false;
+    const TagLib::String wanted(key, TagLib::String::UTF8);
+    for (const auto* frame : tag->frameList("TXXX")) {
+        auto const* user =
+            dynamic_cast<const TagLib::ID3v2::UserTextIdentificationFrame*>(
+                frame);
+        if (user != nullptr &&
+            TagLib::ID3v2::UserTextIdentificationFrame::txxxToKey(
+                user->description()) == wanted) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /*!
@@ -112,115 +133,107 @@ inline bool id3v2_genre_is_hidden(const TagLib::ID3v2::Tag* tag) {
     return !property_has_value(text->asProperties(), "GENRE");
 }
 
-/*!
- * ID3v2's bare (empty-description) COMM frame text, and whether one exists.
- * CommentsFrame keys a DESCRIBED frame as "COMMENT:<DESC>", so only the bare
- * frame corresponds to the plain COMMENT property key.
- */
-inline bool id3v2_bare_comment(const TagLib::ID3v2::Tag* tag, TagLib::String* text) {
-    if (!tag) return false;
+/** ID3v2's bare COMM text, ignoring described frames and unknown frames. */
+inline bool id3v2_bare_comment_text(const TagLib::ID3v2::Tag* tag,
+                                    TagLib::String& text) {
+    if (tag == nullptr) return false;
     for (const auto& frame : tag->frameList("COMM")) {
-        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
-        if (!comm || !comm->description().isEmpty()) continue;
-        if (text) *text = comm->toString();
+        auto const* comm = dynamic_cast<const TagLib::ID3v2::CommentsFrame*>(frame);
+        if (comm == nullptr || !comm->description().isEmpty()) continue;
+        text = comm->toString();
         return true;
     }
     return false;
 }
 
-/*! True when ID3v2 carries a COMM frame that has a description. */
-inline bool id3v2_has_described_comment(const TagLib::ID3v2::Tag* tag) {
-    if (!tag) return false;
-    for (const auto& frame : tag->frameList("COMM")) {
-        auto const* comm = dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame);
-        if (comm && !comm->description().isEmpty()) return true;
+/** True when the ID3v1 year bytes (offset 93..97) carry any non-blank text. */
+inline bool id3v1_year_present(const TagLib::ID3v1::Tag* v1) {
+    const TagLib::ByteVector rendered = v1->render();
+    if (rendered.size() < 128) return false;
+    for (int i = 93; i < 97; ++i) {
+        const unsigned char c = static_cast<unsigned char>(rendered[i]);
+        if (c != 0 && c != ' ') return true;
     }
     return false;
 }
 
-/*!
- * True when saving `file` with TagLib's default Duplicate mode would destroy a
- * value. Non-MPEG files are never affected: no other format runs the pass, which
- * is why the same ID3v2 tag survives verbatim inside an AIFF or WAV container.
- */
-inline bool id3_duplicate_would_destroy(TagLib::File* file) {
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return false;
-    const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
-    // A described COMM (iTunNORM, iTunSMPB) too: Tag::duplicate's comment step
-    // calls setComment(""), deleting every COMM frame, whenever the bare frame
-    // reads empty, and copies a described payload into ID3v1 when there is no
-    // bare frame (tag.cpp:180-181, id3v2tag.cpp:250-256).
-    return id3v2_track_is_hidden(v2) || id3v2_year_is_hidden(v2) ||
-           id3v2_genre_is_hidden(v2) || id3v2_has_described_comment(v2);
-}
-
-/*!
- * Run the Duplicate pass by hand, skipping only the guards that would delete a
- * hidden value. Mirrors mpegfile.cpp:216-226 and tag.cpp:175-190; the caller
- * must then save with DoNotDuplicate so TagLib does not redo it destructively.
+/**
+ * Run the one MPEG duplicate policy, then the caller saves with DoNotDuplicate.
+ * Mirrors mpegfile.cpp:216-226 in order, but checks physical presence and
+ * APEv2 precedence instead of typed getters.
  */
 inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg) {
-    if (!mpeg) return;
+    if (mpeg == nullptr) return;
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(true);
-    if (!v2) return;
+    if (v2 == nullptr) return;
 
-    // ID3v1 -> ID3v2, the destructive half. Every string field keeps
-    // Tag::duplicate's exact "only if the target is empty" semantics.
-    if (TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag()) {
-        // APEv2 outranks ID3v1 in MPEG's tag union, so a field APEv2 already
-        // carries must not be copied from ID3v1 into ID3v2: that would change
-        // which tag `tag()` reports (and make Emscripten's no-edit save
-        // disagree with WASI, whose map write materializes APEv2's value).
+    TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
+    if (v1 != nullptr) {
+        const TagLib::APE::Tag* ape = mpeg->APETag(false);
         const TagLib::PropertyMap apeProps =
-            mpeg->APETag() ? mpeg->APETag()->properties()
-                           : TagLib::PropertyMap();
+            ape != nullptr ? ape->properties() : TagLib::PropertyMap();
         auto apeHas = [&apeProps](const char* key) {
             return property_has_value(apeProps, key);
         };
-        if (v2->title().isEmpty() && !apeHas("TITLE")) v2->setTitle(v1->title());
-        if (v2->artist().isEmpty() && !apeHas("ARTIST")) {
+        if (!id3v2_has_physical_frame(v2, "TIT2") && !v1->title().isEmpty() &&
+            !apeHas("TITLE")) {
+            v2->setTitle(v1->title());
+        }
+        if (!id3v2_has_physical_frame(v2, "TPE1") && !v1->artist().isEmpty() &&
+            !apeHas("ARTIST")) {
             v2->setArtist(v1->artist());
         }
-        if (v2->album().isEmpty() && !apeHas("ALBUM")) v2->setAlbum(v1->album());
-        // setComment("") deletes EVERY COMM frame, described ones included
-        // (id3v2tag.cpp:250-256), and comment() reads empty whenever the bare
-        // frame is empty, so copying an empty ID3v1 comment would destroy
-        // iTunNORM/iTunSMPB on a save that changed nothing.
-        if (v2->comment().isEmpty() && !v1->comment().isEmpty() &&
-            !apeHas("COMMENT")) {
+        if (!id3v2_has_physical_frame(v2, "TALB") && !v1->album().isEmpty() &&
+            !apeHas("ALBUM")) {
+            v2->setAlbum(v1->album());
+        }
+        if (!id3v2_has_physical_frame(v2, "COMM") &&
+            !v1->comment().isEmpty() && !apeHas("COMMENT")) {
             v2->setComment(v1->comment());
         }
-        if (v2->genre().isEmpty() && !id3v2_genre_is_hidden(v2) &&
-            !apeHas("GENRE")) {
+        if (!id3v2_has_physical_frame(v2, "TCON") &&
+            !id3v2_has_txxx_key(v2, "GENRE") &&
+            !v1->genre().isEmpty() && !apeHas("GENRE")) {
             v2->setGenre(v1->genre());
         }
-        // The two guards that carry the defect. "Reads 0" is kept as the
-        // trigger so a genuinely absent frame is still filled in from ID3v1 —
-        // only a frame that EXISTS and merely narrows to 0 is now left alone.
-        if (v2->year() == 0 && !id3v2_year_is_hidden(v2) &&
+        if (!id3v2_has_physical_frame(v2, "TDRC") &&
+            !id3v2_has_txxx_key(v2, "DATE") && v1->year() != 0 &&
             !apeHas("DATE")) {
             v2->setYear(v1->year());
         }
-        if (v2->track() == 0 && !id3v2_track_is_hidden(v2) &&
+        if (!id3v2_has_physical_frame(v2, "TRCK") &&
+            !id3v2_has_txxx_key(v2, "TRACKNUMBER") && v1->track() != 0 &&
             !apeHas("TRACKNUMBER")) {
             v2->setTrack(v1->track());
         }
     }
 
-    // ID3v2 -> ID3v1 needs no such care: ID3v1::Tag stores a year string and a
-    // track byte, so its setters can never delete a frame. Creating the tag
-    // here matches MPEG::File::save(), which writes an ID3v1 tag on every save.
-    TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag(true);
-    const bool v1HadComment = !v1->comment().isEmpty();
-    TagLib::Tag::duplicate(v2, v1, false);
-    // ID3v2::Tag::comment() falls back to the first DESCRIBED frame when there
-    // is no bare one, so duplicate() would copy an iTunNORM/iTunSMPB payload
-    // into an empty ID3v1 comment. Only a bare frame is the comment. A comment
-    // ID3v1 already held is never touched, whatever it equals.
-    if (!v1HadComment && !id3v2_bare_comment(v2, nullptr) &&
-        id3v2_has_described_comment(v2)) {
-        v1->setComment(TagLib::String());
+    // ID3v2 -> ID3v1: never overwrite a physically present ID3v1 field.
+    // Creating the tag here matches MPEG::File::save()'s write shape.
+    TagLib::ID3v1::Tag* target = mpeg->ID3v1Tag(true);
+    if (target == nullptr) return;
+    if (target->title().isEmpty() && !v2->title().isEmpty()) {
+        target->setTitle(v2->title());
+    }
+    if (target->artist().isEmpty() && !v2->artist().isEmpty()) {
+        target->setArtist(v2->artist());
+    }
+    if (target->album().isEmpty() && !v2->album().isEmpty()) {
+        target->setAlbum(v2->album());
+    }
+    TagLib::String comment;
+    if (target->comment().isEmpty() &&
+        id3v2_bare_comment_text(v2, comment) && !comment.isEmpty()) {
+        target->setComment(comment);
+    }
+    if (target->genreNumber() == 255 && !v2->genre().isEmpty()) {
+        target->setGenre(v2->genre());
+    }
+    if (!id3v1_year_present(target) && v2->year() != 0) {
+        target->setYear(v2->year());
+    }
+    if (target->track() == 0 && v2->track() != 0) {
+        target->setTrack(v2->track());
     }
 }
 

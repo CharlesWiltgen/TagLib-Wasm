@@ -1842,14 +1842,15 @@ replace its ID (ratings/POPM, `setPictures()`/`removePictures()`/APIC,
 chapters/CHAP, synchronized lyrics/SYLT, event timing codes/ETCO) are ignored
 too. `addPicture()` is deliberately additive and still appends beside a pending
 raw APIC frame. Frames parsed from disk as unknown (encrypted or compressed)
-are ordinary frames, not pending raw writes, and never block typed writes.
-Frames with
+are not pending raw writes: an unrelated save preserves them, and an explicit
+typed write or clear to that field replaces the unreadable frame with the typed
+frame. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
 populate it today — TagLib always blanks header flags when re-rendering a frame.
 On both backends, a raw write to an ID3v1-mapped frame ID (`TIT2`, `TPE1`,
 `TALB`, `COMM`, `TCON`, `TDRC`, `TRCK`) suspends the usual ID3v1↔ID3v2
-duplicate-sync on `save()` until that raw frame is removed.
+duplicate-sync on `save()` until the raw frame is removed or the file is saved.
 
 ```typescript
 const file = await taglib.open("song.mp3");
