@@ -1,18 +1,13 @@
 /**
- * The TypeScript ownership table is TagLib's, validated in both directions on
- * Emscripten against the protected `namePropertyMap` exposed by the test-only
- * `getMP4AtomPropertyMap` subclass binding (ADR-010 decision 7).
- *
- * Every TagLib entry must be present, every table entry must write its atom
- * through the shared primitive, and the typed/freeform owner rules must agree
- * with what the live item map holds.
+ * The atom-to-property mapping is TagLib's native `namePropertyMap()`, exposed
+ * through `getMP4AtomPropertyMap` (test-only) and `getMP4ItemProperty` (read
+ * path). There is no duplicated TypeScript vocabulary to drift.
  */
 
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
-import { MP4_ATOM_PROPERTY } from "../src/taglib/mp4-atom-fields.ts";
 import type { RawMP4FreeformItem } from "../src/types/tags.ts";
 import type { WasmFileHandle } from "../src/wasm.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -47,27 +42,32 @@ function sampleValue(atom: string): string {
   return "1";
 }
 
-describe("MP4_ATOM_PROPERTY vs TagLib (Emscripten)", () => {
-  it("matches the protected namePropertyMap in both directions", async () => {
+describe("MP4 native atom-property map (Emscripten)", () => {
+  it("getMP4ItemProperty matches the protected namePropertyMap", async () => {
     const { file, handle } = await openEmscripten();
     try {
       const json = handle.getMP4AtomPropertyMap?.();
       expect(json).toBeTypeOf("string");
       const taglibMap = JSON.parse(json as string) as Record<string, string>;
       expect(Object.keys(taglibMap)).toHaveLength(72);
-      expect(MP4_ATOM_PROPERTY.size).toStrictEqual(72);
-      // Same key set and same values: every TagLib entry is in the table and
-      // the table adds nothing TagLib does not name.
-      expect(Object.fromEntries(MP4_ATOM_PROPERTY)).toStrictEqual(taglibMap);
+      for (const [atom, property] of Object.entries(taglibMap)) {
+        expect(
+          handle.getMP4ItemProperty?.(atom),
+          `getMP4ItemProperty(${atom})`,
+        ).toStrictEqual(property);
+      }
+      expect(handle.getMP4ItemProperty?.("zzzz")).toStrictEqual("");
     } finally {
       file.dispose();
     }
   });
 
-  it("writes every table entry's atom through the shared primitive", async () => {
+  it("writes every mapped atom through the shared primitive", async () => {
     const { file, handle } = await openEmscripten();
     try {
-      for (const atom of MP4_ATOM_PROPERTY.keys()) {
+      const json = handle.getMP4AtomPropertyMap?.();
+      const taglibMap = JSON.parse(json as string) as Record<string, string>;
+      for (const atom of Object.keys(taglibMap)) {
         const applied = handle.applyMP4AtomEdit?.(atom, 1, [
           encode(sampleValue(atom)),
         ]);

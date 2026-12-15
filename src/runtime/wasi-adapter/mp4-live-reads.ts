@@ -46,6 +46,14 @@ function exactFreeformItem(
   );
 }
 
+/** The property key TagLib maps this exact atom to, when any. */
+export function itemProperty(
+  tagData: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  return itemMap(tagData)[key]?.property;
+}
+
 /** `getMP4Item`: the exact atom's string form, never a field's value. */
 export function getMP4Item(
   tagData: Record<string, unknown>,

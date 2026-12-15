@@ -27,6 +27,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
+import type { WasmFileHandle } from "../src/wasm.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { resolveFileIdentity, resolveRealPath } from "../src/utils/file.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
@@ -792,16 +793,38 @@ describe("WASI path save in-flight state", () => {
   it("[wasi] serializes overlapping saveToFile calls in order", async () => {
     const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
     const dir = await mkdtemp(join(tmpdir(), "taglib-wasi-overlap-"));
-    const src = join(dir, "src.mp3");
     const dst1 = join(dir, "dst1.mp3");
     const dst2 = join(dir, "dst2.mp3");
-    await writeFile(src, await bytesAt(MP3));
-    const file = await wasi.open(src);
+    const bytes = await bytesAt(MP3);
+    const source = new File([bytes], "src.mp3");
+    const originalArrayBuffer = source.arrayBuffer.bind(source);
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    let reads = 0;
+    source.arrayBuffer = async () => {
+      const data = await originalArrayBuffer();
+      if (reads++ === 0) {
+        started.resolve();
+        await gate.promise;
+      }
+      return data;
+    };
+    const file = await wasi.open(source, WINDOWS);
     try {
+      expectThrows(
+        () => file.getFileBuffer(),
+        FileOperationError,
+        "partially loaded",
+      );
       file.tag().setTitle("First");
       const first = file.saveToFile(dst1);
+      await started.promise;
+      // The first read is suspended: the second call must queue, and its edit
+      // belongs to the next batch.
+      await expectRejects(() => stat(dst1), Error);
       file.tag().setTitle("Second");
       const second = file.saveToFile(dst2);
+      gate.resolve();
       await Promise.all([first, second]);
       expect(file.tag().title).toStrictEqual("Second");
     } finally {
@@ -853,6 +876,56 @@ describe("WASI path save in-flight state", () => {
   }
 });
 
+describe("partial promotion retires the edit journal", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a retained MutableTag stops recording after promotion`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dst = await createTempFile(".mp3");
+      const file = await tl.open(
+        new File([await bytesAt(MP3)], "kiss.mp3"),
+        WINDOWS,
+      );
+      let journal: unknown[] = [];
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        const internal = file as unknown as {
+          backing: { edits: unknown[] };
+        };
+        journal = internal.backing.edits;
+        const retained = file.tag();
+        retained.setTitle("Promoted");
+        expect(journal).toHaveLength(1);
+        await file.saveToFile(dst);
+        expect(journal, "the retired journal is cleared").toHaveLength(0);
+        retained.setArtist("Retained");
+        expect(
+          journal,
+          "a retained facade no longer accumulates snapshots",
+        ).toHaveLength(0);
+        expect(file.tag().title).toStrictEqual("Promoted");
+        expect(retained.artist).toStrictEqual("Retained");
+        expect(file.save()).toStrictEqual(true);
+        const reopened = await tl.open(file.getFileBuffer(), {
+          partial: false,
+        });
+        try {
+          expect(reopened.tag().title).toStrictEqual("Promoted");
+          expect(reopened.tag().artist).toStrictEqual("Retained");
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        file.dispose();
+        await rm(dst).catch(() => {});
+      }
+    });
+  }
+});
+
 describe("cached audio properties after promotion", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] reports truthful duration and keeps chapter inference after a partial save-as promotes to full`, async () => {
@@ -898,6 +971,32 @@ describe("cached audio properties after promotion", () => {
         }
       } finally {
         await rm(dst).catch(() => {});
+      }
+    });
+  }
+});
+
+describe("buffer handle native size query", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] save() succeeds and getFileBuffer() returns the rendered bytes`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = await bytesAt(MP3);
+      const file = await tl.open(source, { partial: false });
+      try {
+        const internal = file as unknown as { handle: WasmFileHandle };
+        expect(internal.handle.getBufferSize()).toStrictEqual(source.length);
+        file.tag().setTitle("Native Size Query");
+        expect(file.save()).toStrictEqual(true);
+        const rendered = file.getFileBuffer();
+        expect(rendered.length).toStrictEqual(internal.handle.getBufferSize());
+        const reopened = await tl.open(rendered, { partial: false });
+        try {
+          expect(reopened.tag().title).toStrictEqual("Native Size Query");
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        file.dispose();
       }
     });
   }

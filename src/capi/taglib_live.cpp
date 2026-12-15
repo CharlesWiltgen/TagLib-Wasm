@@ -32,6 +32,7 @@
 #include <tpropertymap.h>
 #include <tstring.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -170,6 +171,7 @@ void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
     pathStream_.reset();
+    window_.reset();
     detached_ = false;
     mp4_ = false;
     resetGenerationState();
@@ -185,6 +187,26 @@ std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
     live->mp4_ = mp4;
     live->ref_ = std::move(ref);
     live->stream_ = std::move(stream);
+    return live;
+}
+
+std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
+                                               std::span<const char> tail,
+                                               std::int64_t totalSize) {
+    if (head.empty()) return nullptr;
+    if (totalSize <= 0 ||
+        totalSize < static_cast<std::int64_t>(head.size() + tail.size())) {
+        return nullptr;
+    }
+    auto window = std::make_unique<taglib_wasm::WindowStream>(
+        head, tail, static_cast<TagLib::offset_t>(totalSize));
+    bool mp4 = false;
+    std::unique_ptr<TagLib::FileRef> ref;
+    if (!adoptStream(window.get(), head, &mp4, &ref)) return nullptr;
+    std::unique_ptr<LiveFile> live(new LiveFile());
+    live->mp4_ = mp4;
+    live->ref_ = std::move(ref);
+    live->window_ = std::move(window);
     return live;
 }
 
@@ -216,9 +238,12 @@ bool LiveFile::detachBacking() {
     std::vector<char> bytes(static_cast<size_t>(length));
     pathStream_->seek(0, TagLib::IOStream::Beginning);
     size_t got = 0;
+    // Bounded chunks: File::readBlock allocates a temporary ByteVector of the
+    // requested size, so asking for the whole recording doubles peak memory.
+    constexpr size_t kDetachChunk = 64 * 1024;
     while (got < bytes.size()) {
-        const TagLib::ByteVector chunk =
-            pathStream_->readBlock(bytes.size() - got);
+        const size_t want = std::min(bytes.size() - got, kDetachChunk);
+        const TagLib::ByteVector chunk = pathStream_->readBlock(want);
         if (chunk.isEmpty()) break;
         std::memcpy(bytes.data() + got, chunk.data(), chunk.size());
         got += chunk.size();
@@ -236,6 +261,7 @@ std::span<const char> LiveFile::residentBytes() const {
         if (memory == nullptr) return {};
         return std::span<const char>(memory->bufData(), memory->bufSize());
     }
+    if (window_ != nullptr) return {};
     if (stream_ == nullptr) return {};
     return std::span<const char>(stream_->bufData(), stream_->bufSize());
 }
@@ -252,8 +278,11 @@ std::span<char> LiveFile::mutableResidentBytes() {
 
 bool LiveFile::reparseBuffer() {
     if (stream_ == nullptr) return false;
-    auto fresh = std::make_unique<taglib_wasm::VectorStream>(
-        std::span<const char>(stream_->bufData(), stream_->bufSize()));
+    // Transfer the resident storage into the fresh stream instead of copying
+    // the whole recording for every reparse.
+    std::vector<char> resident = stream_->takeBuffer();
+    auto fresh =
+        std::make_unique<taglib_wasm::VectorStream>(std::move(resident));
     const std::span<const char> bytes(fresh->bufData(), fresh->bufSize());
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
@@ -268,14 +297,9 @@ bool LiveFile::reparseBuffer() {
 bool LiveFile::reparseDetached() {
     auto* memory = pathStream_ != nullptr ? pathStream_->memory() : nullptr;
     if (memory == nullptr) return false;
-    auto fresh = std::make_unique<taglib_wasm::VectorStream>(
-        std::span<const char>(memory->bufData(), memory->bufSize()));
-    pathStream_->replaceMemory(std::move(fresh));
-    auto* replacement = pathStream_->memory();
-    if (replacement == nullptr) return false;
-    const std::span<const char> bytes(replacement->bufData(),
-                                      replacement->bufSize());
-    pathStream_->seek(0, TagLib::IOStream::Beginning);
+    // The detached delegate already holds the rendered bytes: reparse through
+    // the same stream in place, no copy and no replacement VectorStream.
+    const std::span<const char> bytes(memory->bufData(), memory->bufSize());
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
     if (!adoptStream(pathStream_.get(), bytes, &mp4, &ref)) return false;

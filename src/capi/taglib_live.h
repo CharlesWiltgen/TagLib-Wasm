@@ -39,6 +39,7 @@ class FileStream;
 namespace taglib_wasm {
 class SwitchableStream;
 class VectorStream;
+class WindowStream;
 }
 
 namespace taglib_live {
@@ -47,6 +48,13 @@ class LiveFile {
 public:
     /** Parse the bytes into a live file object (content detection). */
     static std::unique_ptr<LiveFile> openBuffer(std::span<const char> bytes);
+    /**
+     * Parse a partial file: head at offset 0, tail at its real file offsets,
+     * and the true total length over an opaque read-only gap.
+     */
+    static std::unique_ptr<LiveFile> openWindow(std::span<const char> head,
+                                                std::span<const char> tail,
+                                                std::int64_t totalSize);
     static std::unique_ptr<LiveFile> openPath(const char* path);
     ~LiveFile();
 
@@ -70,12 +78,12 @@ public:
     bool setProperty(const char* key, std::string_view value);
 
     /**
-     * Apply a MessagePack map of the same shape the snapshot save used:
-     * properties (camel or wire keys) plus the structured channels and the
-     * write-time directives (`_mp4ItemNames`, `_mp4AtomEdits`).
+     * Apply a MessagePack write map: properties (camel or wire keys) plus the
+     * structured channels and the write-time directives (`_mp4ItemNames`,
+     * `_mp4AtomEdits`).
      *
-     * Unlike the snapshot save this applies only what the map names. The
-     * caller sends one operation's value at a time.
+     * The map is a delta: only what it names is applied. The caller sends one
+     * operation's value at a time.
      */
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 
@@ -131,11 +139,13 @@ private:
      */
     taglib_wasm::Id3v2RawOwnership rawOwnership_;
     /**
-     * Two mutually exclusive backings: buffer bytes (`stream_` for a
-     * buffer-opened handle) and path (`pathStream_` for a path-opened one).
+     * Backings: full buffer bytes (`stream_`), a path-backed stream
+     * (`pathStream_`), or a partial window (`window_`). A handle holds at most
+     * one of them.
      */
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
     std::unique_ptr<taglib_wasm::SwitchableStream> pathStream_;
+    std::unique_ptr<taglib_wasm::WindowStream> window_;
     bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
 };

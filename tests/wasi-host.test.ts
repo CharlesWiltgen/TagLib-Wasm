@@ -392,9 +392,10 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     handle.setTagData({ title: "Buffer Write Test" });
     const saved = handle.save();
-    expect(saved, "save() should return true for buffer write").toStrictEqual(
-      true,
-    );
+    expect(
+      saved.status,
+      "save() should return saved for buffer write",
+    ).toStrictEqual("saved");
 
     // Re-read the modified buffer
     const handle2 = new WasiFileHandle(wasi);
@@ -421,7 +422,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     handle.setProperty("albumArtist", "Test Album Artist");
     const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -449,7 +450,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     handle.setProperty("acoustidFingerprint", "AQADtNQYhYkYRcg");
     const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -552,7 +553,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     handle.setTagData({ title: "Completely New Title For Byte Diff" });
     const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
     const outputBuffer = handle.getBuffer();
     const inputAndOutputDiffer =
@@ -586,7 +587,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       ALBUMARTIST: ["VA"],
     });
     const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -802,7 +803,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       },
     ]);
     const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -901,7 +902,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     handle.setRatings([{ rating: 0.8, email: "", counter: 0 }]);
     const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -940,7 +941,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       },
     ]);
     const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -974,7 +975,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.6 }]);
-    expect(handle.save()).toStrictEqual(true);
+    expect(handle.save().status).toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -1004,7 +1005,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.9 }]);
-    expect(handle.save()).toStrictEqual(true);
+    expect(handle.save().status).toStrictEqual("saved");
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());

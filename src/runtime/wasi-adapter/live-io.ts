@@ -11,6 +11,7 @@ import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import { ID3V1_SAVE_MODES } from "../../types/save-options.ts";
+import type { RenderOutcome } from "../../wasm.ts";
 import {
   FileOperationError,
   UnsupportedFormatError,
@@ -52,6 +53,34 @@ export function openLiveBuffer(wasi: WasiModule, buffer: Uint8Array): number {
       "open audio file",
       `. Buffer size: ${buffer.length} bytes`,
       buffer.length,
+    );
+  }
+  return handle;
+}
+
+/** Parse a partial window: head at 0, tail at its real end offsets. */
+export function openLiveWindow(
+  wasi: WasiModule,
+  head: Uint8Array,
+  tail: Uint8Array,
+  totalSize: number,
+): number {
+  using arena = new WasmArena(wasi);
+  const headAlloc = arena.allocBuffer(head);
+  const tailAlloc = arena.allocBuffer(tail);
+  const handle = wasi.tl_live_open_window(
+    headAlloc.ptr,
+    headAlloc.size,
+    tailAlloc.ptr,
+    tailAlloc.size,
+    totalSize,
+  );
+  if (handle === 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "open audio file",
+      `. File size: ${totalSize} bytes`,
+      totalSize,
     );
   }
   return handle;
@@ -219,29 +248,22 @@ function lastWasiErrorMessage(wasi: WasiModule): string | undefined {
   return readCString(wasi, ptr);
 }
 
-/** The typed native save outcome: refusal vs failed render. */
-export interface LiveSaveResult {
-  readonly saved: boolean;
-  /** A pre-write refusal message (e.g. unrepresentable ASF order). */
-  readonly refusal?: string;
-}
-
-/** Save the live file in place; `pathMode` decides throw vs false on failure. */
+/** Save the live file in place; `pathMode` throws on a generic failure. */
 export function saveLiveFile(
   wasi: WasiModule,
   handle: number,
   options: SaveOptions | undefined,
   pathMode: boolean,
-): LiveSaveResult {
+): RenderOutcome {
   const result = wasi.tl_live_save(handle, ...saveArgs(options));
-  if (result === 0) return { saved: true };
+  if (result === 0) return { status: "saved" };
   // A pre-write refusal (e.g. unrepresentable ASF order) leaves the native
   // handle valid and is surfaced with its message, on both buffer and
   // path-backed saves. Generic failures keep the historical contract.
   if (result === TL_ERROR_SAVE_REFUSED) {
     return {
-      saved: false,
-      refusal: lastWasiErrorMessage(wasi) ?? "Failed to save changes",
+      status: "refused",
+      message: lastWasiErrorMessage(wasi) ?? "Failed to save changes",
     };
   }
   if (pathMode) {
@@ -251,7 +273,12 @@ export function saveLiveFile(
       " (live handle)",
     );
   }
-  return { saved: false };
+  return { status: "failed", error: undefined };
+}
+
+/** Native buffer size query: no extraction to inspect the rendered bytes. */
+export function readLiveBufferSize(wasi: WasiModule, handle: number): number {
+  return wasi.tl_live_buffer_size(handle);
 }
 
 export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {

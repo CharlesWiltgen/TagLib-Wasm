@@ -11,7 +11,6 @@ import {
   toRawFreeformItem,
   validateFreeformItems,
 } from "../utils/mp4-freeform.ts";
-import { MP4_ATOM_PROPERTY } from "./mp4-atom-fields.ts";
 import { MetadataError, UnsupportedFormatError } from "../errors.ts";
 
 /** Throw unless the format is MP4/M4A. */
@@ -71,11 +70,12 @@ export function getMP4ItemFromHandle(
   if (key.startsWith("----:")) {
     return emptyToUndefined(handle.getMP4Item(key));
   }
-  // Standard-atom detection is TagLib's FULL namePropertyMap, not the public
-  // PROPERTIES table: `tvsn`/`tves`/`pgap`/`pcst`/`shwm` and friends are typed
-  // items whose read is the property form (taglib-6ubi.19 carry-in).
-  const property = MP4_ATOM_PROPERTY.get(key);
-  if (property === undefined) {
+  // Standard-atom detection is TagLib's own native property mapping, not a
+  // duplicated JavaScript vocabulary: `tvsn`/`tves`/`pgap`/`pcst`/`shwm` and
+  // friends are typed items whose read is the property form (taglib-6ubi.19
+  // carry-in).
+  const property = handle.getMP4ItemProperty?.(key) ?? "";
+  if (property === "") {
     return emptyToUndefined(handle.getMP4Item(key));
   }
   // A standard atom must EXIST before the property surface renders it: a

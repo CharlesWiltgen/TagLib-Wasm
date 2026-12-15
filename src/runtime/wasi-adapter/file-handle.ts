@@ -8,6 +8,7 @@ import type {
   RawLyrics,
   RawPicture,
   RawSynchronizedLyrics,
+  RenderOutcome,
 } from "../../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
@@ -19,6 +20,7 @@ import {
   detachBacking,
   ensureFresh,
   getBuffer,
+  getBufferSize as getBufferSizeState,
   type HandleState,
   createHandleState,
   invalidate,
@@ -26,6 +28,7 @@ import {
   isMp4,
   isValid,
   loadBuffer,
+  loadPartial as loadPartialState,
   loadPath,
   markDirty,
   save,
@@ -141,9 +144,9 @@ export class WasiFileHandle implements FileHandle {
     return adoptDetached(this.state);
   }
 
-  loadPartial(image: Uint8Array): boolean {
+  loadPartial(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean {
     this.checkNotDestroyed();
-    loadBuffer(this.state, image, true);
+    loadPartialState(this.state, head, tail, totalSize);
     return true;
   }
 
@@ -152,19 +155,19 @@ export class WasiFileHandle implements FileHandle {
     return isValid(this.state);
   }
 
-  save(options?: SaveOptions): boolean {
+  save(options?: SaveOptions): RenderOutcome {
     this.checkNotDestroyed();
     return save(this.state, options);
-  }
-
-  lastSaveError(): string | undefined {
-    this.checkNotDestroyed();
-    return this.state.lastSaveError;
   }
 
   getBuffer(): Uint8Array {
     this.checkNotDestroyed();
     return getBuffer(this.state);
+  }
+
+  getBufferSize(): number {
+    this.checkNotDestroyed();
+    return getBufferSizeState(this.state);
   }
 
   getTagData(): BasicTagData {
@@ -231,6 +234,11 @@ export class WasiFileHandle implements FileHandle {
   getMP4Item(key: string): string {
     this.checkNotDestroyed();
     return mp4.getMP4Item(this.data, key);
+  }
+
+  getMP4ItemProperty(key: string): string | undefined {
+    this.checkNotDestroyed();
+    return mp4.itemProperty(this.data, key);
   }
 
   setMP4Item(key: string, value: string): void {

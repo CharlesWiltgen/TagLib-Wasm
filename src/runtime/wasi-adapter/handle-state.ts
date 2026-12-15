@@ -11,6 +11,7 @@
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
+import type { RenderOutcome } from "../../wasm.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import { remapKeysFromTagLib } from "../../constants/properties.ts";
 import {
@@ -23,10 +24,11 @@ import {
   detachLiveBacking,
   openLiveBuffer,
   openLivePath,
+  openLiveWindow,
   readLiveBuffer,
+  readLiveBufferSize,
   readLiveState,
   saveLiveFile,
-  type LiveSaveResult,
 } from "./live-io.ts";
 
 /** The mutable handle state: live handle id + the read projection cache. */
@@ -51,14 +53,12 @@ export interface HandleState {
   stale: boolean;
   /** The ratings channel changed since load or the last successful save. */
   ratingsDirty: boolean;
-  /** A partial handle holds only the concatenated head+tail image. */
+  /** A partial handle holds only its header/footer window stream. */
   partial: boolean;
   /** The path backing was copied into private memory (save flow); once adopted
    * after a save, `filePath` is cleared and the handle is buffer-backed.
    */
   detached: boolean;
-  /** A pre-write refusal recorded by the last failed save, if any. */
-  lastSaveError: string | undefined;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -72,7 +72,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
     ratingsDirty: false,
     partial: false,
     detached: false,
-    lastSaveError: undefined,
   };
 }
 
@@ -148,18 +147,32 @@ function closeLive(state: HandleState): void {
 }
 
 /** Read + project a buffer source into a fresh live handle. */
-export function loadBuffer(
+export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
+  closeLive(state);
+  resetWriteState(state);
+  state.filePath = null;
+  state.partial = false;
+  state.detached = false;
+  state.sourceBytes = buffer.length;
+  state.live = openLiveBuffer(state.wasi, buffer);
+  state.stale = true;
+  refresh(state);
+}
+
+/** Read + project a partial header/footer window over the real file length. */
+export function loadPartial(
   state: HandleState,
-  buffer: Uint8Array,
-  partial = false,
+  head: Uint8Array,
+  tail: Uint8Array,
+  totalSize: number,
 ): void {
   closeLive(state);
   resetWriteState(state);
   state.filePath = null;
-  state.partial = partial;
+  state.partial = true;
   state.detached = false;
-  state.sourceBytes = buffer.length;
-  state.live = openLiveBuffer(state.wasi, buffer);
+  state.sourceBytes = head.length + tail.length;
+  state.live = openLiveWindow(state.wasi, head, tail, totalSize);
   state.stale = true;
   refresh(state);
 }
@@ -230,11 +243,12 @@ export function invalidateHandle(state: HandleState): void {
   settleFailedSave(state);
 }
 
-export function save(state: HandleState, options?: SaveOptions): boolean {
-  // A partial handle holds the sparse head+tail image, not the file.
-  if (state.live === 0 || state.partial) return false;
-  state.lastSaveError = undefined;
-  let result: LiveSaveResult;
+export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
+  // A partial handle holds only its windows, not the file.
+  if (state.live === 0 || state.partial) {
+    return { status: "failed", error: undefined };
+  }
+  let result: RenderOutcome;
   try {
     result = saveLiveFile(
       state.wasi,
@@ -244,16 +258,15 @@ export function save(state: HandleState, options?: SaveOptions): boolean {
     );
   } catch (error) {
     settleFailedSave(state);
-    throw error;
+    return { status: "failed", error };
   }
-  if (result.saved) {
+  if (result.status === "saved") {
     resetWriteState(state);
     refresh(state);
-    return true;
+    return result;
   }
-  state.lastSaveError = result.refusal;
   settleFailedSave(state);
-  return false;
+  return result;
 }
 
 export function getBuffer(state: HandleState): Uint8Array {
@@ -268,6 +281,18 @@ export function getBuffer(state: HandleState): Uint8Array {
     return new Uint8Array(0);
   }
   return readLiveBuffer(state.wasi, state.live);
+}
+
+/** Native size of the extractable buffer, mirroring getBuffer's guards. */
+export function getBufferSize(state: HandleState): number {
+  if (
+    state.live === 0 ||
+    state.partial ||
+    (state.filePath !== null && !state.detached)
+  ) {
+    return 0;
+  }
+  return readLiveBufferSize(state.wasi, state.live);
 }
 
 /** Null the source; the class tracks the destroyed flag. */

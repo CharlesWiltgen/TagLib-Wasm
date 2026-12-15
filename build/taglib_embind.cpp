@@ -89,6 +89,7 @@
 
 using namespace emscripten;
 using taglib_wasm::VectorStream;
+using taglib_wasm::WindowStream;
 
 // Forward declarations
 class FileHandle;
@@ -649,6 +650,7 @@ private:
 class FileHandle {
 private:
     std::unique_ptr<VectorStream> stream;
+    std::unique_ptr<WindowStream> window;
     // taglib-f5hp: fileRef is the SOLE owner of the TagLib::File. There is
     // deliberately no `std::unique_ptr<TagLib::File> file` member beside it:
     // TagLib::FileRef(File*) takes ownership (fileref.h:208-212) and its private
@@ -677,6 +679,17 @@ private:
     void resetGenerationState() {
         rawOwnership_.reset();
         id3v1Tracker_.reset();
+    }
+
+    /** Bulk-copy a JS Uint8Array into an owned std::vector<char>. */
+    static std::vector<char> copyJsBytes(const val& jsBuffer) {
+        const unsigned int length = jsBuffer["length"].as<unsigned int>();
+        std::vector<char> buf(length, '\0');
+        if (length == 0) return buf;
+        val memoryView = val(emscripten::typed_memory_view(
+            length, reinterpret_cast<uint8_t*>(buf.data())));
+        memoryView.call<void>("set", jsBuffer);
+        return buf;
     }
 
     /**
@@ -756,15 +769,8 @@ public:
         // partial save uses this route when the windows no longer fit.
         partial = false;
         try {
-            unsigned int length = jsBuffer["length"].as<unsigned int>();
-            if (length == 0) return false;
-
-            // Allocate a temporary buffer and bulk-copy JS data via
-            // typed_memory_view, then move it into VectorStream.
-            std::vector<char> buf(length, '\0');
-            val memoryView = val(emscripten::typed_memory_view(
-                length, reinterpret_cast<uint8_t*>(buf.data())));
-            memoryView.call<void>("set", jsBuffer);
+            std::vector<char> buf = copyJsBytes(jsBuffer);
+            if (buf.empty()) return false;
 
             // Sniffed while `buf` still owns its bytes: VectorStream takes
             // ownership of the storage below, and the tracker signatures need
@@ -772,6 +778,9 @@ public:
             // a fixed 12-byte header is not enough to see them.
             const std::string format = detectFormat(buf.data(), buf.size());
 
+            fileRef.reset();
+            stream.reset();
+            window.reset();
             stream = std::make_unique<VectorStream>(std::move(buf));
             stream->seek(0, TagLib::IOStream::Beginning);
             return attach(stream.get(), format);
@@ -781,14 +790,34 @@ public:
     }
 
     /**
-     * Load a partial handle: the caller's concatenated head+tail image. It is
-     * used for reads only; a partial save re-reads the complete source and
-     * replays the recorded edits on a fresh full handle.
+     * Load a partial handle: the caller's header and footer windows plus the
+     * real file length. Used for reads only; a partial save re-reads the
+     * complete source and replays the recorded edits on a fresh full handle.
      */
-    bool loadPartial(const val& jsBuffer) {
-        const bool loaded = loadFromBuffer(jsBuffer);
-        partial = loaded;
-        return loaded;
+    bool loadPartial(const val& jsHead, const val& jsTail,
+                     double totalSize) {
+        partial = false;
+        try {
+            std::vector<char> head = copyJsBytes(jsHead);
+            std::vector<char> tail = copyJsBytes(jsTail);
+            if (head.empty() || !(totalSize > 0) ||
+                totalSize < static_cast<double>(head.size() + tail.size())) {
+                return false;
+            }
+            const std::string format = detectFormat(head.data(), head.size());
+            auto windowStream = std::make_unique<WindowStream>(
+                std::move(head), std::move(tail),
+                static_cast<TagLib::offset_t>(totalSize));
+            fileRef.reset();
+            stream.reset();
+            window.reset();
+            window = std::move(windowStream);
+            const bool loaded = attach(window.get(), format);
+            partial = loaded;
+            return loaded;
+        } catch (...) {
+            return false;
+        }
     }
     
     bool isValid() const {
@@ -804,16 +833,12 @@ public:
     // the same per-save settlement the WASI backend performs.
     bool reloadAfterSave() {
         if (!stream) return false;
-        std::vector<char> bytes(
-            reinterpret_cast<const char*>(stream->bufData()),
-            reinterpret_cast<const char*>(stream->bufData()) + stream->bufSize());
-        auto fresh = std::make_unique<VectorStream>(std::move(bytes));
-        fresh->seek(0, TagLib::IOStream::Beginning);
+        // Reparse the rendered bytes through the same stream in place: no
+        // whole-recording copy and no replacement VectorStream.
+        stream->seek(0, TagLib::IOStream::Beginning);
         const std::string format =
-            detectFormat(fresh->bufData(), fresh->bufSize());
-        if (!attach(fresh.get(), format)) return false;
-        stream = std::move(fresh);
-        return true;
+            detectFormat(stream->bufData(), stream->bufSize());
+        return attach(stream.get(), format);
     }
 
     /**
@@ -826,6 +851,7 @@ public:
     void invalidate() {
         fileRef.reset();
         stream.reset();
+        window.reset();
         partial = false;
         resetGenerationState();
     }
@@ -839,8 +865,8 @@ public:
     std::string lastSaveError() const { return lastSaveError_; }
 
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
-        // A partial handle holds the sparse head+tail image, not the file.
-        // Its save path re-reads the source and replays the recorded edits.
+        // A partial handle holds only its windows: the JS layer cannot save it
+        // natively and replays recorded edits on a fresh full handle instead.
         if (!fileRef || partial || !stream) return false;
         lastSaveError_.clear();
         taglib_live::SaveOptions options;
@@ -1140,6 +1166,21 @@ public:
         return "";
     }
     
+    // TagLib's own atom -> property key mapping (empty when unmapped).
+    std::string getMP4ItemProperty(const std::string& key) const {
+        requireValid();
+        auto const* mp4File =
+            dynamic_cast<TagLib::MP4::File*>(fileRef->file());
+        if (!mp4File || !mp4File->tag()) return "";
+        TagLib::String tagKey(key, TagLib::String::UTF8);
+        auto const* factory = TagLib::MP4::ItemFactory::instance();
+        const TagLib::String property =
+            factory ? factory->propertyKeyForName(
+                          tagKey.data(TagLib::String::Latin1))
+                    : TagLib::String();
+        return property.to8Bit(true);
+    }
+
     bool setMP4Item(const std::string& key, const std::string& value) {
         requireValid();
         
@@ -1203,8 +1244,8 @@ public:
         return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
     }
 
-    // Test-only: TagLib's full atom -> property map as JSON (Task 2 validates
-    // the TypeScript ownership table against it, both directions).
+    // Test-only: TagLib's full atom -> property map as JSON, validated against
+    // the native-atom read mapping in tests/mp4-atom-property-map.test.ts.
     std::string getMP4AtomPropertyMap() const {
         requireValid();
         return MP4PropertyMapProbe().propertyMapJson();
@@ -1345,6 +1386,14 @@ public:
         }
 
         return val::global("Uint8Array").new_(0);
+    }
+
+    /** Native size query for save(): no whole-buffer extraction to inspect. */
+    unsigned int getBufferSize() const {
+        if (partial) return 0;
+        return stream != nullptr
+                   ? static_cast<unsigned int>(stream->bufSize())
+                   : 0;
     }
     
     // Get all pictures from the audio file. TagLib's generic PICTURE complex
@@ -2039,6 +2088,7 @@ public:
         // freed the File twice and trapped (taglib-f5hp).
         fileRef.reset();
         stream.reset();
+        window.reset();
         resetGenerationState();
     }
 };
@@ -2289,6 +2339,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("writeComment", &FileHandle::writeComment)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)
+        .function("getMP4ItemProperty", &FileHandle::getMP4ItemProperty)
         .function("setMP4Item", &FileHandle::setMP4Item)
         .function("removeMP4Item", &FileHandle::removeMP4Item)
         .function("hasMP4Item", &FileHandle::hasMP4Item)
@@ -2299,6 +2350,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getTag", &FileHandle::getTag)
         .function("getAudioProperties", &FileHandle::getAudioProperties)
         .function("getBuffer", &FileHandle::getBuffer)
+        .function("getBufferSize", &FileHandle::getBufferSize)
         .function("getPictures", &FileHandle::getPictures)
         .function("setPictures", &FileHandle::setPictures)
         .function("addPicture", &FileHandle::addPicture)

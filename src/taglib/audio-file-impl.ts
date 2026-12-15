@@ -24,9 +24,10 @@ import {
   createFullBacking,
   createPersistence,
   type Persistence,
+  renderFailure,
+  runRender,
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
-import { unwrapRecordedHandle } from "./partial-edits.ts";
 
 /** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
 export function readFileSync(path: string): Uint8Array {
@@ -65,7 +66,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     this.persistence = createPersistence(
       () => this.handle,
       () => this.backing,
-      (bytes, partial) => this.replayHandle(bytes, partial),
+      (bytes) => this.replayHandle(bytes),
     );
   }
 
@@ -74,7 +75,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   /** A fresh library-owned handle over bytes — the partial replay's object. */
-  private replayHandle(bytes: Uint8Array, partial: boolean): WasmFileHandle {
+  private replayHandle(bytes: Uint8Array): WasmFileHandle {
     if (this.module.createFileHandle === undefined) {
       throw new FileOperationError(
         "read",
@@ -87,7 +88,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       this.module,
       () => this.module.createFileHandle(),
       bytes,
-      partial,
     );
   }
 
@@ -101,25 +101,18 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     handle: WasmFileHandle,
     options: SaveOptions | undefined,
   ): boolean {
-    let saved = false;
-    try {
-      saved = handle.save(options);
-    } catch (error) {
-      handle.invalidate?.();
-      if (error instanceof FileOperationError) throw error;
-      return false;
+    const outcome = runRender(handle, options);
+    if (outcome.status === "refused") {
+      throw renderFailure(outcome, this.sourcePath);
     }
-    if (!saved) {
-      const refusal = handle.lastSaveError?.();
-      if (refusal !== undefined) {
-        if (!handle.isValid()) handle.invalidate?.();
-        throw new FileOperationError("save", refusal, this.sourcePath);
-      }
-      handle.invalidate?.();
+    if (outcome.status === "failed") {
+      // A path-mode native error arrives as a FileOperationError cause; keep
+      // that contract. Every other generic render failure returns false.
+      if (outcome.error instanceof FileOperationError) throw outcome.error;
       return false;
     }
     try {
-      if (handle.getBuffer().length === 0) {
+      if (handle.getBufferSize() === 0) {
         handle.invalidate?.();
         return false;
       }
@@ -242,11 +235,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     try {
       const next = await this.persistence.saveToFile(targetPath, options);
       this.backing = next;
-      // A partial save-as settles to a full buffer backing: future edits
-      // mutate the live object directly, never a retired journal proxy.
-      if (next.kind === "full" && this.fileHandle !== null) {
-        this.fileHandle = unwrapRecordedHandle(this.fileHandle);
-      }
     } finally {
       this.clearCaches();
     }

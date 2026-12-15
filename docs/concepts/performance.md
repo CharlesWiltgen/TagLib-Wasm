@@ -296,21 +296,26 @@ Files no larger than the windows load in full and never become partial.
    hard link added just before a rename commit is refused instead.
 2. **Not for streaming**: requires random access to the file.
 3. **Format dependent**: partial loading applies when a container walker can
-   prove the metadata sits inside the windows and the header declares the audio
-   geometry (MPEG with a Xing/Info/VBRI header, FLAC, Ogg, MP4). A file whose
-   metadata overruns the windows, an MPEG without a declared frame count, or an
-   unknown format is read in full.
+   prove the metadata sits inside the windows and the windows establish the
+   real measurements and trailer state: MP4 (faststart), FLAC, Ogg (all codec
+   header packets in the header window and a complete final page in the
+   footer), and MPEG with a Xing/Info/VBRI header whose first frame chains to
+   a verified next frame header in the window. A file whose metadata overruns
+   the windows, an MPEG without declared geometry and that next frame header,
+   an Ogg whose footer cuts the final page, a footer smaller than 128 bytes,
+   or an unknown format is read in full.
 
 ### Error Handling
 
 Opening never throws because partial loading is unsupported — a file that does
-not fit the windows, or whose format is not recognised, is read in full. The
-failures are on the handle: `save()` and `getFileBuffer()` throw
-`FileOperationError` for a partially loaded file, and `saveToFile()` throws when
-the source is no longer readable, has changed since it was opened, or the
-destination changed before the write could commit. Once rendering starts, a
-failed save invalidates the handle, every later save rejects until you reopen
-it, and failures before rendering leave the handle unchanged.
+not fit the windows, whose format is not recognised, or whose windows do not
+establish the measurements and trailers is read in full. The failures are on
+the handle: `save()` and `getFileBuffer()` throw `FileOperationError` for a
+partially loaded file, and `saveToFile()` throws when the source is no longer
+readable, has changed since it was opened, or the destination changed before
+the write could commit. Once rendering starts, a failed save invalidates the
+handle, every later save rejects until you reopen it, and failures before
+rendering (including a named pre-write refusal) leave the handle unchanged.
 
 ```typescript
 import { FileOperationError } from "taglib-wasm";

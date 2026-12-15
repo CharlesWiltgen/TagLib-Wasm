@@ -591,11 +591,9 @@ for (const backend of ["wasi", "emscripten"] as const) {
       ).toStrictEqual(2);
       const compare = (a: string | undefined, b: string | undefined) =>
         (a ?? "").localeCompare(b ?? "");
+      const pictures = reopened.getPictures();
       expect(
-        reopened
-          .getPictures()
-          .map((picture) => picture.description)
-          .sort(compare),
+        pictures.map((picture) => picture.description).sort(compare),
         `${backend}: both ID3v2 pictures readable`,
       ).toStrictEqual(
         [
@@ -603,6 +601,18 @@ for (const backend of ["wasi", "emscripten"] as const) {
           TEST_PICTURES.backCover.description,
         ].sort(compare),
       );
+      expect(
+        pictures.find(
+          (pic) => pic.description === TEST_PICTURES.frontCover.description,
+        )?.data,
+        `${backend}: existing ID3v2 picture payload kept`,
+      ).toStrictEqual(TEST_PICTURES.frontCover.data);
+      expect(
+        pictures.find(
+          (pic) => pic.description === TEST_PICTURES.backCover.description,
+        )?.data,
+        `${backend}: added ID3v2 picture payload`,
+      ).toStrictEqual(TEST_PICTURES.backCover.data);
     } finally {
       reopened.dispose();
     }

@@ -10,6 +10,7 @@ import type {
   FileHandle,
   RawChapter,
   RawLyrics,
+  RenderOutcome,
   WasmFileHandle,
 } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
@@ -100,14 +101,17 @@ export interface EmbindFileHandle {
   /** Releases the parsed file and stream (the object stays until delete). */
   destroy(): void;
   loadFromBuffer(buffer: Uint8Array): boolean;
-  /** Load the concatenated head+tail image of a partial load. */
-  loadPartial(buffer: Uint8Array): boolean;
+  /** Load a partial handle's header/footer windows and real file length. */
+  loadPartial(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
   lastSaveError?(): string;
+  getBufferSize(): number;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4Item(key: string): string;
+  /** TagLib's property key for a standard atom, or "" when unmapped. */
+  getMP4ItemProperty?(key: string): string;
   /** False when the atom has no string item form; the wrapper throws. */
   setMP4Item(key: string, value: string): boolean;
   removeMP4Item(key: string): boolean;
@@ -207,8 +211,12 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     loadFromBuffer(buffer: Uint8Array): boolean {
       return raw.loadFromBuffer(buffer);
     },
-    loadPartial(buffer: Uint8Array): boolean {
-      return raw.loadPartial(buffer);
+    loadPartial(
+      head: Uint8Array,
+      tail: Uint8Array,
+      totalSize: number,
+    ): boolean {
+      return raw.loadPartial(head, tail, totalSize);
     },
     setProperties(update: Record<string, string[]>): void {
       if (Object.keys(update).length === 0) return; // A merge of nothing.
@@ -253,31 +261,34 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         assertAtomEdit(raw.applyMP4AtomEdit(atom, type, values), atom);
       }
     },
-    save(options?: SaveOptions): boolean {
+    save(options?: SaveOptions): RenderOutcome {
       // No options (or an empty object) keeps the historical save path.
       let ok: boolean;
-      if (
-        options === undefined ||
-        (options.id3v2Version === undefined && options.id3v1 === undefined)
-      ) {
-        ok = raw.save();
-      } else if (raw.saveWithId3Options === undefined) {
-        ok = raw.save();
-      } else {
-        ok = raw.saveWithId3Options(
-          options.id3v2Version === 3 ? 3 : 4,
-          options.id3v1 === undefined
-            ? ID3V1_SAVE_MODES.write
-            : ID3V1_SAVE_MODES[options.id3v1],
-        );
+      try {
+        if (
+          options === undefined ||
+          (options.id3v2Version === undefined && options.id3v1 === undefined)
+        ) {
+          ok = raw.save();
+        } else if (raw.saveWithId3Options === undefined) {
+          ok = raw.save();
+        } else {
+          ok = raw.saveWithId3Options(
+            options.id3v2Version === 3 ? 3 : 4,
+            options.id3v1 === undefined
+              ? ID3V1_SAVE_MODES.write
+              : ID3V1_SAVE_MODES[options.id3v1],
+          );
+        }
+      } catch (error) {
+        return { status: "failed", error };
       }
-      return ok;
-    },
-    lastSaveError(): string | undefined {
+      if (ok) return { status: "saved" };
       const message = raw.lastSaveError?.();
-      return typeof message === "string" && message.length > 0
-        ? message
-        : undefined;
+      if (typeof message === "string" && message.length > 0) {
+        return { status: "refused", message };
+      }
+      return { status: "failed", error: undefined };
     },
     getTagData(): BasicTagData {
       const tw = raw.getTag();

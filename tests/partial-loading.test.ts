@@ -797,3 +797,182 @@ describe("partial handles never infer chapter geometry from the spliced image", 
     });
   }
 });
+
+// Partial geometry must describe the real file, not the window image. Where
+// the windows cannot establish every exposed measurement or trailer, the
+// loader falls back to the complete file.
+describe("partial geometry matches a full load or falls back", () => {
+  const BACKENDS = ["wasi", "emscripten"] as const;
+  const FLAC = join(TEST_FILES_DIR, "flac/kiss-snippet.flac");
+  const OGG = join(TEST_FILES_DIR, "ogg/kiss-snippet.ogg");
+  const MP3 = join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
+
+  async function fullProperties(
+    backend: (typeof BACKENDS)[number],
+    bytes: Uint8Array,
+  ) {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const file = await tl.open(bytes, { partial: false });
+    try {
+      return file.audioProperties();
+    } finally {
+      file.dispose();
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] large FLAC partial keeps the real bitrate`, async () => {
+      const base = new Uint8Array(await readFile(FLAC));
+      const bytes = new Uint8Array(2 * 1024 * 1024);
+      bytes.set(base, 0);
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "large.flac"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] FLAC with an ID3v1 trailer keeps truthful properties`, async () => {
+      const bytes = new Uint8Array(
+        await readFile(join(TEST_FILES_DIR, "flac/flac-appended-id3v1.flac")),
+      );
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "with-id3v1.flac"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] Ogg partial keeps the real duration and bitrate`, async () => {
+      const bytes = new Uint8Array(await readFile(OGG));
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "kiss.ogg"), {
+        partial: true,
+        maxHeaderSize: 16384,
+        maxFooterSize: 8192,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] Ogg with a footer inside the final page falls back to a full load`, async () => {
+      const bytes = new Uint8Array(await readFile(OGG));
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "kiss.ogg"), {
+        partial: true,
+        maxHeaderSize: 16384,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] MPEG header ending after the Xing frame falls back to a full load`, async () => {
+      const bytes = new Uint8Array(await readFile(MP3));
+      const tagSize =
+        ((bytes[6] & 0x7f) << 21) |
+        ((bytes[7] & 0x7f) << 14) |
+        ((bytes[8] & 0x7f) << 7) |
+        (bytes[9] & 0x7f);
+      const audioStart = 10 + tagSize;
+      // kiss-snippet's first frame is MPEG-1 Layer III 128 kbps / 44.1 kHz.
+      const frameLength = 417;
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "edge.mp3"), {
+        partial: true,
+        maxHeaderSize: audioStart + frameLength,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] MPEG header including the next frame header stays partial`, async () => {
+      const bytes = new Uint8Array(await readFile(MP3));
+      const tagSize =
+        ((bytes[6] & 0x7f) << 21) |
+        ((bytes[7] & 0x7f) << 14) |
+        ((bytes[8] & 0x7f) << 7) |
+        (bytes[9] & 0x7f);
+      const audioStart = 10 + tagSize;
+      const frameLength = 417;
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "chain.mp3"), {
+        partial: true,
+        maxHeaderSize: audioStart + frameLength + 4,
+        maxFooterSize: 1024,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a footer smaller than ID3v1 falls back to a full load`, async () => {
+      const bytes = new Uint8Array(await readFile(MP3));
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "small-footer.mp3"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 64,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});

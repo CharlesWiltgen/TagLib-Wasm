@@ -515,8 +515,8 @@ const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
 ```
 
 A partial load does not weaken the digest: a `File` big enough for `TagLib.open`
-to splice a header+footer window is still checked as the file it came from, not
-as the window image.
+to window its header and footer is still checked as the file it came from, not
+as the partial window bytes.
 
 ### getTagLib()
 
@@ -1000,9 +1000,14 @@ other path open. A partially loaded handle cannot `save()` or `getFileBuffer()`
 in memory: use `saveToFile()` (in place or to a different destination — the
 complete source is re-read and the recorded edits replayed onto a fresh full
 handle), or open with `{ partial: false }` when you need the bytes in memory.
-Partial loading applies when the format's metadata is provably inside the
-windows and its audio geometry is established (MPEG with a Xing/Info/VBRI
-header declaring frames and size, FLAC, Ogg, MP4); other files load in full.
+Partial loading applies when the metadata is provably inside the windows and
+their real positions and file length establish every measurement and trailer:
+MP4 (faststart), FLAC (metadata chain and any trailer inside the windows), Ogg
+(all codec header packets in the header window and a complete final page in the
+footer), and MPEG with a Xing/Info/VBRI header declaring frames and size whose
+first frame chains to a verified next frame header in the window. A footer
+window smaller than the 128-byte ID3v1 block also falls back to a full load;
+other files load in full.
 
 ##### Returns
 
@@ -2136,14 +2141,15 @@ place (on either backend).
 save(options?: SaveOptions): boolean
 ```
 
-Returns `true` if successful. A failed write throws `FileOperationError` — in
-particular when the handle is partially loaded (open with `{ partial: false }`
-or use `saveToFile()`), and when a path-mode write fails. Once rendering
-starts, any save failure invalidates the handle, and every later `save()` or
-`saveToFile()` rejects until the file is reopened. A named pre-write refusal
-(for example saving an ASF file whose attribute order cannot be represented)
-is decided before any byte is written and leaves the handle valid and unchanged.
-Calling `save()` while any `saveToFile()` is in flight throws.
+Returns `true` if successful. A generic render failure on an in-memory
+(buffer or `File`) handle returns `false`; a file-path handle, a partially
+loaded handle (open with `{ partial: false }` or use `saveToFile()`), and a
+named pre-write refusal throw `FileOperationError`. Once rendering starts, any
+save failure invalidates the handle, and every later `save()` or `saveToFile()`
+rejects until the file is reopened. A named pre-write refusal (for example
+saving an ASF file whose attribute order cannot be represented) is decided
+before any byte is written and leaves the handle valid and unchanged. Calling
+`save()` while any `saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2178,7 +2184,10 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 A full handle saves its live TagLib object directly. **Smart Save for Partial
 Loading**: when the file was opened with partial loading enabled, `saveToFile()`
 re-reads the complete source, replays the edits recorded on the handle onto a
-fresh full handle, and writes the result. Saving in place (no `path`) replaces
+fresh full handle, and writes the result. ASF multi-value attributes that
+TagLib's serializer cannot keep in the requested order are refused before any
+byte is written (a known upstream serializer limitation), leaving the handle
+valid and unchanged. Saving in place (no `path`) replaces
 the source through a verified temporary sibling; a different destination
 leaves the source untouched. An absent destination is published with a
 no-replace hard link: if a file appears at that path before the link commits,
@@ -2224,12 +2233,13 @@ Returns the complete audio file with any modifications.
 
 ###### Throws
 
-- `FileOperationError`: If the file is partially loaded — a `File` larger than
+- `FileOperationError`: If the file was partially loaded — a `File` larger than
   the header and footer windows on either backend, a path opened on the
-  Emscripten backend, or a WASI path that took the host-buffer fallback. Only
-  those windows are in memory, so there is no complete file to return. Use
-  `saveToFile()`, or open with `{ partial: false }`. A WASI path open in
-  seek-based path mode is never partial and reads the file's bytes from disk.
+  Emscripten backend, or a WASI path that took the host-buffer fallback, when
+  the windows establish its metadata, geometry and trailers. Only those windows
+  are in memory, so there is no complete file to return. Use `saveToFile()`, or
+  open with `{ partial: false }`. A WASI path open in seek-based path mode is
+  never partial and reads the file's bytes from disk.
 - `FileOperationError`: If the file was opened from a path on the WASI backend
   (path mode) and the data cannot be read back from disk — for example, the
   source file was moved or deleted after opening. The buffer is never silently

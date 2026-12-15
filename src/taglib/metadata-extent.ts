@@ -1,36 +1,43 @@
 /**
- * @fileoverview Is a file's metadata provably contained in its first N bytes?
+ * @fileoverview Are a file's metadata and measurements provably contained in
+ * its windows?
  *
- * Partial loading (`TagLib.open(path, { partial: true })`) hands TagLib the
- * file's first `maxHeaderSize` bytes concatenated with its last `maxFooterSize`
- * bytes, discarding the middle. That is only sound when the metadata lives
- * entirely inside the header window: otherwise the tag is cut mid-structure and
- * unrelated footer bytes are spliced onto the cut, so TagLib parses whatever
- * lands there. Measured on a real library, 18 of 40 large MP3s read back
- * DIFFERENT metadata that way, and before taglib-f5hp the malformed image also
- * tripped a double free that trapped the whole Wasm module (taglib-f5hp).
+ * Partial loading (`TagLib.open(path, { partial: true })`) exposes a read-only
+ * native window stream: the file's first `maxHeaderSize` bytes at offset 0, its
+ * last `maxFooterSize` bytes at their real end-of-file offsets, and the true
+ * total length over an opaque gap. That is only sound when the metadata lives
+ * entirely inside the header window AND the windows establish every exposed
+ * measurement and trailer: otherwise a tag is cut mid-structure, trailer state
+ * is missing, or audio properties become synthetic. Measured on a real library,
+ * 18 of 40 large MP3s read back DIFFERENT metadata through a spliced window
+ * image, and before taglib-f5hp the malformed image also tripped a double free
+ * that trapped the whole Wasm module (taglib-f5hp).
  *
- * So the decision is made before splicing, and the rule is deliberately
- * asymmetric: return true ONLY when the metadata is provably contained. Anything
- * unrecognised, malformed, or unbounded answers false, which costs a full read
- * and never costs correctness.
+ * So the decision is made before parsing, and the rule is deliberately
+ * asymmetric: return true ONLY when the metadata is provably contained and the
+ * geometry/trailer checks prove truthful results. Anything unrecognised,
+ * malformed, or unbounded answers false, which costs a full read and never
+ * costs correctness.
  *
  * The container walkers live in metadata-extent-{id3,flac,mpeg,ogg,mp4}.ts
  * (taglib-saq6 split); this module dispatches over them. They are re-exported
  * because the media checksum walks the same containers to find a file's
  * encoded-audio payload. One walker per container: a second copy of these rules
- * could silently disagree with the one that decides whether a splice is safe.
+ * could silently disagree with the one that decides whether a window is safe.
  */
 
 import { id3v2End } from "./metadata-extent-id3.ts";
 import { flacEnd } from "./metadata-extent-flac.ts";
 import {
   isMpegFrameSync,
-  mpegFrameLength,
   mpegGeometryEstablished,
 } from "./metadata-extent-mpeg.ts";
 import { mp4MoovEnd } from "./metadata-extent-mp4.ts";
-import { oggMetadataEnd } from "./metadata-extent-ogg.ts";
+import {
+  oggFooterComplete,
+  oggHeaderGeometryAvailable,
+  oggMetadataEnd,
+} from "./metadata-extent-ogg.ts";
 import { startsWith } from "./metadata-extent-util.ts";
 
 export { id3v2End };
@@ -74,8 +81,8 @@ function id3MetadataEnd(header: Uint8Array, limit: number): number | undefined {
   if (tagEnd === undefined) return undefined;
   // An ID3v2 tag may PRECEDE another container's own metadata — TagLib
   // supports exactly that for FLAC (flacfile.cpp:90). Judging by the ID3v2
-  // extent alone would authorise a splice straight through the Xiph comment,
-  // and a 37-byte prefix was measured flipping the verdict on a 2 MB FLAC.
+  // extent alone would expose a window over the Xiph comment, and a 37-byte
+  // prefix was measured flipping the verdict on a 2 MB FLAC.
   if (tagEnd > limit) return tagEnd;
   const behind = containerEnd(header, tagEnd, limit);
   if (behind === undefined) return undefined;
@@ -119,21 +126,37 @@ export function metadataFitsInHeader(
 }
 
 /**
- * True when the header window carries enough declared geometry for a partial
- * load to report truthful audio properties. FLAC (STREAMINFO), MP4 (moov /
- * mdhd) and Ogg keep their timing metadata in the header or tail; MPEG has no
- * such declaration unless the first frame carries a Xing/Info/VBRI header
- * declaring frames and size. Without it TagLib derives duration from the first
- * and last frame offsets of the spliced head+tail image — synthetic geometry —
- * so the caller must load the file in full.
+ * True when the windows carry enough declared geometry for a partial load to
+ * report truthful audio properties and trailer state.
+ *
+ * FLAC (STREAMINFO), MP4 (moov/mdhd) and Ogg keep their timing metadata in the
+ * header or tail; the native window stream exposes the real file length and
+ * tail offsets, so their length-derived bitrate and last-page duration are
+ * truthful. Ogg additionally needs every header packet the properties reader
+ * subtracts AND a complete final page in the footer (otherwise TagLib finds an
+ * earlier page for duration). MPEG has no such declaration unless the first
+ * frame carries a Xing/Info/VBRI header declaring frames and size AND chains
+ * into a verified next frame header inside the window; without that TagLib
+ * derives duration from synthetic frame offsets. Anything unproven must load
+ * the file in full.
  */
-export function partialGeometryAvailable(header: Uint8Array): boolean {
+export function partialGeometryAvailable(
+  header: Uint8Array,
+  tail: Uint8Array,
+  footerSize: number,
+): boolean {
   const start = startsWith(header, "ID3") ? id3v2End(header) : 0;
   if (start === undefined || start >= header.length) return false;
   if (startsWith(header, "fLaC", start)) return true;
   if (startsWith(header, "ftyp", start + 4)) return true;
-  if (startsWith(header, "OggS", start)) return true;
-  if (mpegFrameLength(header, start) > 0 || isMpegFrameSync(header, start)) {
+  if (startsWith(header, "OggS", start)) {
+    return (
+      oggHeaderGeometryAvailable(header, start) &&
+      oggFooterComplete(tail) &&
+      footerSize >= 128
+    );
+  }
+  if (isMpegFrameSync(header, start)) {
     return mpegGeometryEstablished(header, start);
   }
   return false;
@@ -158,11 +181,11 @@ function apeFooterSize(tail: Uint8Array, at: number): number | undefined {
  * bytes, given `tail` — the end of the file, at least that long.
  *
  * Partial loading keeps the file's last `footerSize` bytes, so ID3v1 (always
- * exactly 128 bytes) is safe by construction. APEv2 is not: it is unbounded
- * because it can carry cover art, and an APE tag larger than the footer window
- * is spliced so that TagLib computes its start inside the header window's audio
- * and reads nothing. Measured: a 410 KB APE tag lost EVERY tag value silently,
- * while a 41 KB one round-tripped.
+ * exactly 128 bytes) is safe only when the footer is at least that large.
+ * APEv2 is unbounded because it can carry cover art, and an APE tag larger than
+ * the footer window is truncated so that TagLib computes its start inside the
+ * header window's audio and reads nothing. Measured: a 410 KB APE tag lost
+ * EVERY tag value silently, while a 41 KB one round-tripped.
  */
 export function trailerFitsInFooter(
   tail: Uint8Array,
@@ -170,14 +193,17 @@ export function trailerFitsInFooter(
 ): boolean {
   // The APE footer is the last 32 bytes of the tag, which sits either at the
   // very end or just before an ID3v1 block.
-  // Refuse to vouch for bytes not supplied, mirroring the header side's guard.
-  if (tail.length < Math.min(footerSize, 32)) return false;
+  // ID3v1 is always exactly 128 bytes, so a smaller footer window cannot prove
+  // the block absent; the loader has no minimum of its own.
+  if (footerSize < 128 || tail.length < Math.min(footerSize, 128)) {
+    return false;
+  }
   for (const offsetFromEnd of [32, 32 + 128]) {
     const size = apeFooterSize(tail, tail.length - offsetFromEnd);
     if (size === undefined) continue;
     // At the second position the tag is followed by a 128-byte ID3v1 block, so
     // it ends that much earlier and needs that much more of the window. Omitting
-    // this left a 96-byte band where an APE tag was spliced and read as audio.
+    // this left a 96-byte band where an APE tag was cut and read as audio.
     const trailing = offsetFromEnd === 32 ? 0 : 128;
     if (size + 32 + trailing > footerSize) return false;
   }

@@ -14,8 +14,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <taglib.h>
@@ -115,6 +117,14 @@ public:
     char* mutableBufData() { return buf_.data(); }
     size_t bufSize() const { return buf_.size(); }
 
+    /** Transfer the backing storage out; the stream is left empty at 0. */
+    std::vector<char> takeBuffer() {
+        position_ = 0;
+        std::vector<char> out = std::move(buf_);
+        buf_.clear();
+        return out;
+    }
+
 private:
     size_t clampToSize(TagLib::offset_t offset) const {
         return static_cast<size_t>(std::min<unsigned long long>(
@@ -122,6 +132,104 @@ private:
     }
 
     std::vector<char> buf_;
+    TagLib::offset_t position_ = 0;
+};
+
+/**
+ * A partial file's header and footer at their REAL file offsets, with an
+ * opaque gap between them. `length()` is the true source size and tail bytes
+ * live at [total - tail.size(), total), so TagLib's position/length-based
+ * measurements (FLAC bitrate, Ogg last-page granule and bitrate, trailing tag
+ * locations) are truthful without reading the middle. Reads wholly inside the
+ * gap return nothing (a forward scan stops); a read that crosses into the
+ * tail zero-fills the gap prefix so virtual offsets stay aligned.
+ *
+ * Read-only: a partial handle is never saved natively (its edits are replayed
+ * on a fresh full handle).
+ */
+class WindowStream : public TagLib::IOStream {
+public:
+    WindowStream(std::span<const char> head, std::span<const char> tail,
+                 TagLib::offset_t totalSize)
+        : head_(head.begin(), head.end()),
+          tail_(tail.begin(), tail.end()),
+          totalSize_(totalSize) {}
+
+    WindowStream(std::vector<char>&& head, std::vector<char>&& tail,
+                 TagLib::offset_t totalSize)
+        : head_(std::move(head)),
+          tail_(std::move(tail)),
+          totalSize_(totalSize) {}
+
+    TagLib::FileName name() const override { return ""; }
+
+    TagLib::ByteVector readBlock(size_t length) override {
+        if (length == 0 || position_ < 0) return {};
+        const uint64_t total = static_cast<uint64_t>(totalSize_);
+        const uint64_t pos = static_cast<uint64_t>(position_);
+        if (pos >= total) return {};
+        const uint64_t headLen = head_.size();
+        if (pos < headLen) {
+            const uint64_t n =
+                std::min<uint64_t>(length, headLen - pos);
+            TagLib::ByteVector v(head_.data() + pos,
+                                 static_cast<unsigned int>(n));
+            position_ += static_cast<TagLib::offset_t>(n);
+            return v;
+        }
+        const uint64_t tailStart = total - tail_.size();
+        if (pos >= tailStart) {
+            const uint64_t off = pos - tailStart;
+            const uint64_t n =
+                std::min<uint64_t>(length, tail_.size() - off);
+            if (n == 0) return {};
+            TagLib::ByteVector v(tail_.data() + off,
+                                 static_cast<unsigned int>(n));
+            position_ += static_cast<TagLib::offset_t>(n);
+            return v;
+        }
+        // In the opaque gap. A read contained in it yields nothing; a read
+        // crossing into the tail keeps virtual offsets aligned.
+        if (pos + static_cast<uint64_t>(length) <= tailStart) return {};
+        const uint64_t end =
+            std::min<uint64_t>(total, pos + static_cast<uint64_t>(length));
+        const uint64_t size = end - pos;
+        TagLib::ByteVector v(static_cast<unsigned int>(size), 0);
+        const uint64_t tailFrom = tailStart - pos;
+        const uint64_t tailBytes =
+            std::min<uint64_t>(size - tailFrom, tail_.size());
+        if (tailBytes > 0) {
+            std::memcpy(v.data() + tailFrom, tail_.data(),
+                        static_cast<size_t>(tailBytes));
+        }
+        position_ += static_cast<TagLib::offset_t>(size);
+        return v;
+    }
+
+    void writeBlock(const TagLib::ByteVector&) override {}
+    void insert(const TagLib::ByteVector&, TagLib::offset_t = 0,
+                size_t = 0) override {}
+    void removeBlock(TagLib::offset_t = 0, size_t = 0) override {}
+    bool readOnly() const override { return true; }
+    bool isOpen() const override { return true; }
+
+    void seek(TagLib::offset_t offset, Position p = Beginning) override {
+        switch (p) {
+        case Beginning: position_ = offset; break;
+        case Current:   position_ += offset; break;
+        case End:       position_ = totalSize_ + offset; break;
+        }
+    }
+
+    void clear() override {}
+    TagLib::offset_t tell() const override { return position_; }
+    TagLib::offset_t length() override { return totalSize_; }
+    void truncate(TagLib::offset_t) override {}
+
+private:
+    std::vector<char> head_;
+    std::vector<char> tail_;
+    TagLib::offset_t totalSize_;
     TagLib::offset_t position_ = 0;
 };
 

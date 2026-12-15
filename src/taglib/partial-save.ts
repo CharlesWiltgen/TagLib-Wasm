@@ -4,6 +4,10 @@
  * that, publish it transactionally, and then settle the edited handle onto the
  * rendered bytes.
  *
+ * Settlement keeps the handle partial only when the rendered bytes' own windows
+ * still establish the geometry and trailer state; otherwise it promotes to a
+ * full buffer backing and retires the edit journal.
+ *
  * The recorded calls are the caller's own edits, so only what they changed is
  * written. A destination that differs from the source is allowed: the source
  * is read whole, so no byte is ever invented.
@@ -26,9 +30,11 @@ import {
 } from "./metadata-extent.ts";
 import type { Backing, WindowLayout } from "./persistence.ts";
 import { sourceReadError } from "./open-handle.ts";
+import { renderFailure, runRender } from "./persistence.ts";
 import {
   type RecordedEdit,
   replayEdits,
+  retireRecording,
   unwrapRecordedHandle,
 } from "./partial-edits.ts";
 
@@ -39,18 +45,10 @@ export type PartialSaveContext = {
   backing: PartialBacking;
   target: string;
   options: SaveOptions | undefined;
-  createHandle: (bytes: Uint8Array, partial: boolean) => WasmFileHandle;
+  createHandle: (bytes: Uint8Array) => WasmFileHandle;
 };
 
 type Windows = { head: Uint8Array; tail: Uint8Array; layout: WindowLayout };
-
-function concat(head: Uint8Array, tail: Uint8Array): Uint8Array {
-  if (tail.length === 0) return head;
-  const out = new Uint8Array(head.length + tail.length);
-  out.set(head, 0);
-  out.set(tail, head.length);
-  return out;
-}
 
 /** The source's windows over rendered bytes, or undefined when they no longer
  * provably contain the metadata (the handle then settles as a full image). */
@@ -65,7 +63,7 @@ function windowsOf(
   const head = bytes.slice(0, headerSize);
   const tail = bytes.slice(bytes.length - footerSize);
   if (!metadataFitsInHeader(head, headerSize)) return undefined;
-  if (!partialGeometryAvailable(head)) return undefined;
+  if (!partialGeometryAvailable(head, tail, footerSize)) return undefined;
   if (!trailerFitsInFooter(tail, footerSize)) return undefined;
   return { head, tail, layout: { totalSize: bytes.length } };
 }
@@ -126,13 +124,13 @@ function verifySize(backing: PartialBacking, bytes: Uint8Array): void {
  */
 function renderReplay(
   edits: readonly RecordedEdit[],
-  createHandle: (bytes: Uint8Array, partial: boolean) => WasmFileHandle,
+  createHandle: (bytes: Uint8Array) => WasmFileHandle,
   fullBytes: Uint8Array,
   options: SaveOptions | undefined,
   target: string,
   liveHandle: WasmFileHandle,
 ): Uint8Array {
-  const fresh = createHandle(fullBytes, false);
+  const fresh = createHandle(fullBytes);
   try {
     try {
       replayEdits(fresh, edits);
@@ -144,29 +142,34 @@ function renderReplay(
         { cause: error },
       );
     }
+    const outcome = runRender(fresh, options);
+    if (outcome.status === "refused") {
+      // A named pre-write refusal wrote nothing: leave the live handle valid
+      // and unchanged, exactly like the full-handle path.
+      throw renderFailure(outcome, target);
+    }
+    if (outcome.status === "failed") {
+      // Rendering started and failed: the live handle may be out of sync with
+      // the source, so it settles invalid like any failed render.
+      liveHandle.invalidate?.();
+      throw renderFailure(outcome, target);
+    }
+    let rendered: Uint8Array;
     try {
-      if (!fresh.save(options)) {
-        throw new FileOperationError(
-          "save",
-          fresh.lastSaveError?.() ?? "Failed to save changes",
-          target,
-        );
-      }
-      const rendered = fresh.getBuffer();
-      if (rendered.length === 0) {
-        throw new FileOperationError(
-          "save",
-          "Save produced no file bytes",
-          target,
-        );
-      }
-      return rendered;
+      rendered = fresh.getBuffer();
     } catch (error) {
-      // Rendering started: a failed fresh render follows the same
-      // invalidate-on-failure policy as a live-handle render.
       liveHandle.invalidate?.();
       throw error;
     }
+    if (rendered.length === 0) {
+      liveHandle.invalidate?.();
+      throw new FileOperationError(
+        "save",
+        "Save produced no file bytes",
+        target,
+      );
+    }
+    return rendered;
   } finally {
     fresh.destroy();
   }
@@ -229,7 +232,7 @@ function settleAfterPublish(
   }
   const loaded =
     windows !== undefined
-      ? raw.loadPartial?.(concat(windows.head, windows.tail))
+      ? raw.loadPartial?.(windows.head, windows.tail, windows.layout.totalSize)
       : raw.loadFromBuffer(rendered);
   if (loaded !== true) {
     throw new FileOperationError(
@@ -256,6 +259,10 @@ function settleAfterPublish(
   if (windows !== undefined) {
     return withBaseline(backing, windows.layout, identity);
   }
+  // A promoted handle is full-backed: retire the recording journal in place
+  // so every facade over the proxy observes the transition and stops
+  // accumulating snapshots.
+  retireRecording(handle());
   return {
     kind: "full",
     pathBacked: false,

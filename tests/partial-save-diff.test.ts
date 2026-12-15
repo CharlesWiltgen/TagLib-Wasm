@@ -27,11 +27,11 @@ const WINDOWS = {
   maxHeaderSize: 4096,
   maxFooterSize: 1024,
 } as const;
-/** The Ogg comment header ends past 4 KiB. */
+/** Ogg needs all three codec header packets and the complete final page. */
 const OGG_WINDOWS = {
   partial: true,
-  maxHeaderSize: 8192,
-  maxFooterSize: 1024,
+  maxHeaderSize: 16384,
+  maxFooterSize: 4096,
 } as const;
 /** alac.m4a is "faststart": moov (and the tag) precedes the media data. */
 const MP4_WINDOWS = {

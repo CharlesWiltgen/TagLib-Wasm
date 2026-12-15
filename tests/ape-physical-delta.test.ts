@@ -213,6 +213,10 @@ describe("APEv2 physical text delta", () => {
             itemOf(saved, "TRACKNUMBER"),
             `${backend}/${format.name}/${via}: TRACKNUMBER alias survived the total write`,
           ).toStrictEqual({ key: "TRACKNUMBER", value: "6", flags: 0 });
+          expect(
+            itemOf(saved, "COMPOSER"),
+            `${backend}/${format.name}/${via}: untouched COMPOSER item kept with flag`,
+          ).toStrictEqual({ key: "COMPOSER", value: "Old", flags: 1 });
           const reopened = await tl.open(saved);
           try {
             expect(
@@ -451,6 +455,10 @@ describe("APEv2 ID3v1 v1.0 comment preservation", () => {
           saved.subarray(saved.length - 128),
           `${backend}/${format.name}: untouched ID3v1 block stays byte-identical`,
         ).toStrictEqual(expectedTail);
+        expect(
+          itemOf(saved, "COMPOSER"),
+          `${backend}/${format.name}: the property edit actually landed`,
+        ).toStrictEqual({ key: "COMPOSER", value: "New", flags: 0 });
       });
     }
   }

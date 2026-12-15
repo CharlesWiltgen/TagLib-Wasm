@@ -35,11 +35,16 @@ namespace taglib_wasm {
  * when Metadata/MLO parse before ECDO), the list is left untouched.
  *
  * Files written by other taggers keep reading exactly as TagLib merges them —
- * the guard only stabilizes OUR writes and saves. GUARD:
- * tests/multi-value-tags.test.ts and tests/asf-physical-records.test.ts assert
- * exact-order round-trips and consecutive-save stability on both backends. If
- * a TagLib bump ever fixes the render, those tests go red and this guard must
- * be DELETED, not adjusted (taglib-ilrg).
+ * the guard only stabilizes OUR writes and saves.
+ *
+ * KNOWN LIMITATION. This compensates for TagLib 2.3.1's render/parse
+ * representation; it does not change the serializer. An order whose
+ * ECDO/Metadata/MLO bucket sequence cannot parse back to the caller's list is
+ * refused before any byte is written (a typed `FileOperationError`), rather
+ * than silently reordered. Representable orders round-trip exactly. When
+ * upstream fixes the rendering, tests/multi-value-tags.test.ts and
+ * tests/asf-physical-records.test.ts go red and this guard must be DELETED,
+ * not adjusted (taglib-ilrg).
  */
 class ASFMultiValueRotationGuard {
 public:

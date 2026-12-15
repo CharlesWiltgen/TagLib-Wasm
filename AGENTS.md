@@ -242,7 +242,7 @@ const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOpera
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
 // an already-open handle. Returns `MediaChecksum` — { algorithm, hex,
 // bytesHashed, source }, where `source` is a `ChecksumSource`. The file's bytes
-// are what get hashed, never the handle's partial-load window image; pass
+// are what get hashed, never the handle's partial window bytes; pass
 // `MediaChecksumOptions` ({ basis: "pcm" }) for FLAC's STREAMINFO MD5, which
 // throws UnsupportedFormatError on anything else. `ChecksumAlgorithm` is the
 // digest name ("sha256" for the payload, "md5" for STREAMINFO).
@@ -885,8 +885,11 @@ that cache, and it is never sent back as write state.
   read projection back through replace-style `setProperties` — that destroys
   unrelated frames/tags across the tag union.
 - **Partial loading** keeps only the header and footer windows in memory. The
-  handle is a live spliced image for reads; every mutation is recorded as the
-  caller's own call (`src/taglib/partial-edits.ts`). A save re-reads the complete
+  handle parses a read-only window stream for reads: head at offset 0, tail at
+  its real file offsets, and the true total length over an opaque gap, so
+  length- and position-based measurements are truthful. Every mutation is
+  recorded as the caller's own call (`src/taglib/partial-edits.ts`). A save
+  re-reads the complete
   source, opens a fresh full handle, replays the recorded calls through
   TagLib's setters, saves, and publishes atomically. Full handles never replay:
   they save the live object directly.
@@ -911,12 +914,13 @@ that cache, and it is never sent back as write state.
   to a source replaced in the meantime rejects. A path-backed save-as also
   re-checks the source generation after detaching the source stream.
 - **Save failure policy**: once rendering starts, any failure (native save,
-  partial fresh render, publication, or settlement/replay) invalidates the live
-  handle, and every later `save()`/`saveToFile()` rejects until the file is
-  reopened; failures before rendering (target validation, source re-read, or
-  applying the recorded edits onto a fresh handle) leave the live handle at
-  its pre-save state. Overlapping `saveToFile()` calls serialize in order,
-  and `save()` throws while one is in flight.
+  failed partial fresh render, publication, or settlement/replay) invalidates
+  the live handle, and every later `save()`/`saveToFile()` rejects until the
+  file is reopened; failures before rendering (target validation, source
+  re-read, applying the recorded edits onto a fresh handle, or a named
+  pre-write refusal such as an unrepresentable ASF attribute order) leave the
+  live handle at its pre-save state. Overlapping `saveToFile()` calls serialize
+  in order, and `save()` throws while one is in flight.
 
 #### Rules when adding or changing an `AudioFile` method
 

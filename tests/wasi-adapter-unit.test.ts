@@ -647,7 +647,7 @@ describe("WasiFileHandle.save()", () => {
     const mock = createMockWasiModule();
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
-    expect(fh.save()).toStrictEqual(false);
+    expect(fh.save().status).toStrictEqual("failed");
   });
 });
 
@@ -918,6 +918,29 @@ function createMockWasiModule(): WasiModule {
       });
       return id;
     },
+    tl_live_open_window: (
+      headPtr: number,
+      headLen: number,
+      tailPtr: number,
+      tailLen: number,
+    ) => {
+      const head = new Uint8Array(memory.buffer).slice(
+        headPtr,
+        headPtr + headLen,
+      );
+      const tail = new Uint8Array(memory.buffer).slice(
+        tailPtr,
+        tailPtr + tailLen,
+      );
+      const id = nextHandle++;
+      handles.set(id, {
+        snapshot: structuredClone(
+          initialSnapshots.get(mock as unknown as WasiModule) ?? {},
+        ),
+        buffer: new Uint8Array([...head, ...tail]),
+      });
+      return id;
+    },
     tl_live_open_path: () => 0,
     tl_live_is_valid: (handle: number) => (handles.has(handle) ? 1 : 0),
     tl_live_is_mp4: (handle: number) => {
@@ -1007,6 +1030,8 @@ function createMockWasiModule(): WasiModule {
       return 0;
     },
     tl_live_save: () => 0,
+    tl_live_buffer_size: (handle: number) =>
+      handles.get(handle)?.buffer.length ?? 0,
     tl_live_get_buffer: (handle: number, outSizePtr: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return 0;

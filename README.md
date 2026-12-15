@@ -606,8 +606,10 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 
 Reading a large `File` loads only the header and footer windows by default
 (1 MiB at the start, 128 KiB at the end); a file whose metadata overruns them,
-or whose audio geometry is not declared in the header (an MPEG file without a
-Xing/Info/VBRI header), falls back to a full read. For a 500MB file that means
+or whose windows cannot establish its audio geometry and trailer metadata (for
+example an MPEG file without a Xing/Info/VBRI header and a verified next frame
+header, an Ogg file whose footer cuts into the final page, or a footer window
+smaller than ID3v1), falls back to a full read. For a 500MB file that means
 roughly 1.1MB of file data in memory instead of 500MB.
 
 ```typescript
@@ -642,8 +644,12 @@ the publisher committed; a failure after rendering invalidates the handle, and
 later saves reject until it is reopened. `save()` and `getFileBuffer()` throw
 `FileOperationError` on a partial handle because only its windows are in
 memory. Partial loading applies when the metadata is provably inside the
-windows and its audio geometry is established (MPEG with a Xing/Info/VBRI
-header, FLAC, Ogg, MP4); other files load in full.
+windows and their real positions and file length establish every measurement
+and trailer: MP4 (faststart), FLAC (with its metadata chain and any trailer
+inside the windows), Ogg (all codec header packets in the header window and a
+complete final page in the footer), and MPEG with a Xing/Info/VBRI header whose
+first frame chains to a verified next frame header inside the window. Other
+files load in full.
 
 ### Runtime Optimization Tiers
 
@@ -818,8 +824,9 @@ under every bundler:
 
 - **Memory Usage (browsers)** – By default a `File` reads only the
   header/footer window through `File.slice()`, falling back to the whole file
-  when the metadata overruns that window or the format's metadata cannot be
-  proven to fit. A partially loaded handle saves with `saveToFile()` (in place
+  when the metadata overruns that window, the windows cannot establish the
+  audio geometry/trailer state, or the format's metadata cannot be proven to
+  fit. A partially loaded handle saves with `saveToFile()` (in place
   or to a different destination: the complete source is re-read and the
   recorded edits replayed onto a fresh full handle), but cannot hand back its
   bytes or use `save()`: `getFileBuffer()`
@@ -832,6 +839,11 @@ under every bundler:
   the window options unless the path takes the host-buffer fallback (for
   example a POSIX path with `..` or a backslash). See the
   [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
+- **ASF multi-value attribute order** – TagLib 2.3.1's ASF serializer rotates
+  multi-value attributes when a header-object order separates their buckets.
+  Representable orders round-trip in order; an order that cannot be represented
+  is refused before any byte is written (`FileOperationError`) rather than
+  silently reordered.
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
   mitigates this)
 

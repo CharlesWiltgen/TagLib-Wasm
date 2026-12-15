@@ -19,7 +19,8 @@ export type LoadedWindow = {
 
 /**
  * A load either holds the complete file (a buffer) or only its editable
- * windows. It is never a spliced image pretending to be the file.
+ * windows. The windows are exposed to native code with the real file length
+ * and offsets, never as a spliced image pretending to be the file.
  */
 export type LoadResult =
   | { kind: "full"; data: Uint8Array }
@@ -51,13 +52,15 @@ async function loadPartialFile(
   // Metadata must provably end inside the header window; otherwise the tag is
   // cut mid-structure and TagLib parses whatever the splice lands there.
   if (!metadataFitsInHeader(head, headerSize)) return loadFull(input);
-  // The splice also hides the middle from duration/bitrate measurement; a
-  // format whose header does not declare its geometry would report synthetic
-  // audio properties, so read it in full instead.
-  if (!partialGeometryAvailable(head)) return loadFull(input);
 
   const tailStart = Math.max(0, input.size - footerSize);
   const tail = new Uint8Array(await input.slice(tailStart).arrayBuffer());
+  // The middle is hidden from TagLib; a format whose windows do not establish
+  // its geometry or trailers would report synthetic measurements, so read it
+  // in full instead.
+  if (!partialGeometryAvailable(head, tail, footerSize)) {
+    return loadFull(input);
+  }
   // The header check says nothing about trailer metadata; an APE tag larger
   // than the footer window would be spliced so TagLib reads nothing at all.
   if (!trailerFitsInFooter(tail, footerSize)) return loadFull(input);
@@ -84,13 +87,13 @@ async function loadPartialPath(
     const data = await readPartialFileData(input, headerSize, footerSize);
     const head = data.subarray(0, headerSize);
     const tail = data.subarray(headerSize);
-    // A file whose metadata overruns the window costs one wasted partial read
-    // and is then loaded in full —
-    // the alternative is handing TagLib a spliced image it silently misreads
-    // (taglib-f5hp).
+    // A file whose metadata overruns the window or whose windows do not
+    // establish its geometry/trailers costs one wasted partial read and is then
+    // loaded in full — the alternative is a window stream that silently
+    // misreads it (taglib-f5hp).
     if (
       metadataFitsInHeader(head, headerSize) &&
-      partialGeometryAvailable(head) &&
+      partialGeometryAvailable(head, tail, footerSize) &&
       trailerFitsInFooter(tail, footerSize)
     ) {
       return {

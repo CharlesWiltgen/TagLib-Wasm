@@ -393,4 +393,11 @@ describe("trailerFitsInFooter", () => {
   it("refuses to vouch for a tail shorter than the footer it is asked about", () => {
     expect(trailerFitsInFooter(new Uint8Array(8), FOOTER)).toStrictEqual(false);
   });
+
+  it("refuses a footer window smaller than an ID3v1 block", () => {
+    // ID3v1 is exactly 128 bytes; a smaller footer cannot prove it absent
+    // because the block's signature sits before the window.
+    expect(trailerFitsInFooter(new Uint8Array(128), 127)).toStrictEqual(false);
+    expect(trailerFitsInFooter(new Uint8Array(128), 128)).toStrictEqual(true);
+  });
 });

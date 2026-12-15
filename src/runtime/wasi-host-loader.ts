@@ -181,6 +181,7 @@ type IoOps = Pick<WasiModule, "tl_read_tags" | "tl_detect_format">;
 type LiveOps = Pick<
   WasiModule,
   | "tl_live_open_buffer"
+  | "tl_live_open_window"
   | "tl_live_open_path"
   | "tl_live_detach"
   | "tl_live_is_valid"
@@ -195,6 +196,7 @@ type LiveOps = Pick<
   | "tl_live_get_id3v2_frames"
   | "tl_live_strip_id3"
   | "tl_live_save"
+  | "tl_live_buffer_size"
   | "tl_live_get_buffer"
 >;
 
@@ -218,6 +220,16 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_open_buffer",
       )(bufPtr, len),
+    tl_live_open_window: (headPtr, headLen, tailPtr, tailLen, totalSize) =>
+      liveExport<
+        (h: number, hl: number, t: number, tl: number, total: number) => number
+      >(exports, "tl_live_open_window")(
+        headPtr,
+        headLen,
+        tailPtr,
+        tailLen,
+        totalSize,
+      ),
     tl_live_open_path: (pathPtr) =>
       liveExport<(p: number) => number>(exports, "tl_live_open_path")(pathPtr),
     tl_live_detach: (handle) =>
@@ -278,6 +290,8 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         explicitVersion,
         explicitId3v1,
       ),
+    tl_live_buffer_size: (handle) =>
+      liveExport<(h: number) => number>(exports, "tl_live_buffer_size")(handle),
     tl_live_get_buffer: (handle, outSizePtr) =>
       liveExport<(h: number, o: number) => number>(
         exports,

@@ -54,7 +54,6 @@ function entryPath(entry: WriteEntry): string {
 type BoundWriteEntry = {
   readonly displayPath: string;
   readonly boundPath: string;
-  readonly entry: WriteEntry;
 };
 
 /** Bind every entry's path at the public entry, before the first await. */
@@ -64,7 +63,6 @@ function bindWriteEntries(entries: WriteEntry[]): BoundWriteEntry[] {
     return {
       displayPath,
       boundPath: resolveAbsolutePath(displayPath),
-      entry,
     };
   });
 }
@@ -186,7 +184,6 @@ export async function editTagsBatch(
   const bound = files.map((path) => ({
     displayPath: path,
     boundPath: resolveAbsolutePath(path),
-    entry: path,
   }));
   return executeWriteBatch(bound, options, ({ boundPath, displayPath }) =>
     withAudioFileSaveToFile(boundPath, (audioFile) =>

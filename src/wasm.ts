@@ -107,6 +107,15 @@ export interface EmscriptenModule {
   onRuntimeInitialized?: () => void;
 }
 
+/**
+ * Native save result: a completed render, a named pre-write refusal (the
+ * handle stays valid and no byte was written), or a failure.
+ */
+export type RenderOutcome =
+  | { readonly status: "saved" }
+  | { readonly status: "refused"; readonly message: string }
+  | { readonly status: "failed"; readonly error: unknown };
+
 // Embind class interfaces
 export interface FileHandle {
   loadFromBuffer(data: Uint8Array): boolean;
@@ -123,16 +132,14 @@ export interface FileHandle {
    */
   adoptDetachedBacking?(): boolean;
   /**
-   * Load a partial handle: the concatenated head+tail image a partial load
-   * read. The handle is used for reads only; a partial save re-reads the
-   * complete source, replays the recorded edits on a fresh full handle, and
-   * saves that.
+   * Load a partial handle from its header and footer windows plus the real
+   * source length. The window stream exposes the true file length and tail
+   * offsets for reads; a partial save re-reads the complete source, replays
+   * the recorded edits on a fresh full handle, and saves that.
    */
-  loadPartial?(image: Uint8Array): boolean;
+  loadPartial?(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
   isValid(): boolean;
-  save(options?: SaveOptions): boolean;
-  /** A pre-write refusal recorded by the last failed save, if any. */
-  lastSaveError?(): string | undefined;
+  save(options?: SaveOptions): RenderOutcome;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: Record<string, string[]>): void;
@@ -140,6 +147,8 @@ export interface FileHandle {
   setProperty(key: string, value: string): void;
   isMP4(): boolean;
   getMP4Item(key: string): string;
+  /** TagLib's own atom-to-property key mapping for a standard MP4 atom. */
+  getMP4ItemProperty?(key: string): string | undefined;
   setMP4Item(key: string, value: string): void;
   removeMP4Item(key: string): void;
   /**
@@ -160,6 +169,8 @@ export interface FileHandle {
   setTagData(data: Partial<BasicTagData>): void;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
+  /** Byte length of the extractable buffer; a native size query for save(). */
+  getBufferSize(): number;
   getPictures(): RawPicture[];
   setPictures(pictures: RawPicture[]): void;
   addPicture(picture: RawPicture): void;

@@ -43,6 +43,13 @@ export interface WasiModule {
   // Live handle (one parsed TagLib file per open handle). Reads project the
   // live object; writes apply immediately; save calls File::save().
   tl_live_open_buffer(bufPtr: number, len: number): number;
+  tl_live_open_window(
+    headPtr: number,
+    headLen: number,
+    tailPtr: number,
+    tailLen: number,
+    totalSize: number,
+  ): number;
   tl_live_open_path(pathPtr: number): number;
   tl_live_detach(handle: number): number;
   tl_live_is_valid(handle: number): number;
@@ -72,6 +79,7 @@ export interface WasiModule {
     explicitVersion: number,
     explicitId3v1: number,
   ): number;
+  tl_live_buffer_size(handle: number): number;
   tl_live_get_buffer(handle: number, outSizePtr: number): number;
 
   /**

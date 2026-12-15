@@ -11,6 +11,8 @@
 
 #include "core/taglib_core.h"
 
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -85,6 +87,31 @@ int tl_live_open_buffer(const uint8_t* buf, size_t len) {
         return storeHandle(std::move(file));
     } catch (const std::exception&) {
         return failOpen(TL_ERROR_PARSE_FAILED, "live open: parse threw");
+    }
+}
+
+int tl_live_open_window(const uint8_t* head, size_t headLen,
+                        const uint8_t* tail, size_t tailLen,
+                        double totalSize) {
+    if (head == nullptr || headLen == 0 ||
+        (tail == nullptr && tailLen > 0) || !std::isfinite(totalSize) ||
+        totalSize <= static_cast<double>(headLen + tailLen)) {
+        return failOpen(TL_ERROR_INVALID_INPUT,
+                        "live open window: invalid window");
+    }
+    try {
+        auto file = taglib_live::LiveFile::openWindow(
+            std::span<const char>(reinterpret_cast<const char*>(head),
+                                  headLen),
+            std::span<const char>(reinterpret_cast<const char*>(tail),
+                                  tailLen),
+            static_cast<std::int64_t>(totalSize));
+        if (file == nullptr)
+            return failOpen(TL_ERROR_PARSE_FAILED,
+                            "live open window: unsupported audio");
+        return storeHandle(std::move(file));
+    } catch (const std::exception&) {
+        return failOpen(TL_ERROR_PARSE_FAILED, "live open window: parse threw");
     }
 }
 
@@ -258,6 +285,12 @@ int tl_live_save(int handle, int version, int id3v1Mode, int explicitVersion,
     }
 }
 
+
+size_t tl_live_buffer_size(int handle) {
+    const auto* file = liveHandle(handle);
+    if (file == nullptr) return 0;
+    return file->buffer().size();
+}
 
 uint8_t* tl_live_get_buffer(int handle, size_t* outSize) {
     const auto* file = liveHandle(handle);

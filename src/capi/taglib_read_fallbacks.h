@@ -4,8 +4,10 @@
  * TagLib's tag union reports the FIRST non-empty tag's PropertyMap, while its
  * scalar accessors fall back per field across the union (TagUnion::title()).
  * `tag()` is a projection of the map (taglib-6ubi.14), so a value that lives
- * only in a secondary tag reads empty and a read-back save erases it
- * (taglib-fs46). This header fills those values into the map.
+ * only in a secondary tag reads empty without this fill. This header fills
+ * those values into the map so the property projection agrees with TagLib's
+ * scalar accessors and a consumer's read-modify-write does not drop them
+ * (taglib-fs46).
  *
  * EVERY tag in the format's union is read, including tags the property-map
  * write path does not itself write (MPEG's APEv2, FLAC's embedded ID3). The

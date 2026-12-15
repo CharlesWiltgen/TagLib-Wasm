@@ -1,13 +1,13 @@
 /**
- * @fileoverview Seams between the live handle and the existing read/write
- * boundary implementations.
+ * @fileoverview Seams between the live handle and the shared read/write
+ * boundary helpers.
  *
- * The live model reuses two pieces of the (former) snapshot boundary:
+ * The live model reuses two pieces of the existing boundary implementation:
  *
  *  - the read projection, so a live read answers exactly what the file would
  *    report if it were reopened — including every format-specific fallback;
- *  - the per-channel write appliers, so a live write produces exactly the
- *    bytes the snapshot save produced for that channel.
+ *  - the per-channel write appliers, so one live write applies only the
+ *    operation's own value to its physical owner(s).
  *
  * Neither is state: the projection is generated per call from the live object,
  * and each write map carries one operation's value.
@@ -40,8 +40,9 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
  * including a same-named field of a secondary tag — stays unchanged. An empty
  * map writes nothing. Structured channels are not touched.
  *
- * `rawOwnership` (may be NULL) is the explicit pending raw-frame record: a
- * typed write or clear targeting an owned ID is ignored.
+ * `rawOwnership` (may be NULL) is the explicit pending raw-frame record: on
+ * MPEG a typed property write or clear targeting an owned ID is skipped.
+ * Frames parsed from disk as unknown are not owned.
  */
 tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data,

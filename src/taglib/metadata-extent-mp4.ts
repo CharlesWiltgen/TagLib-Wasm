@@ -89,13 +89,13 @@ function hasChapterTrackRef(
  * End of MP4's `moov` atom, which holds every tag. Top-level atoms are a flat
  * list of [32-bit size][4-char type]. A "faststart" file puts moov before the
  * media data and is cheap to verify; when moov sits behind a multi-megabyte
- * mdat it cannot be reached from the header window at all, and splicing would
- * move it to an offset TagLib will not look at — so that answers undefined.
+ * mdat it cannot be reached from the header window at all, and the window
+ * stream's opaque gap hides it from TagLib — so that answers undefined.
  *
  * A moov with a QuickTime chapter track reference (`trak` -> `tref` -> `chap`)
  * also answers undefined: the chapter text samples live in an mdat at EOF at
- * absolute offsets (mp4qtchapterlist.cpp), so a spliced header+footer image
- * cannot read or rewrite them.
+ * absolute offsets (mp4qtchapterlist.cpp), so the windows cannot read or
+ * rewrite them.
  */
 export function mp4MoovEnd(
   bytes: Uint8Array,

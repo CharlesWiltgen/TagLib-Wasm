@@ -24,6 +24,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { applyTags, readTags, writeTagsBatch } from "../src/simple/index.ts";
 import {
@@ -31,6 +32,7 @@ import {
   mergeTagUpdates,
 } from "../src/utils/tag-mapping.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import { patchFlacComments } from "./test-utils.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -468,17 +470,25 @@ describe("untouched alias spellings survive a merge", () => {
       );
       const out = await mkdtemp(join(tmpdir(), "alias-"));
       try {
-        // A partial handle publishes only over its own source; the path open
-        // makes that in-place save possible (full path-mode on WASI).
+        // A File input engages partial replay on BOTH backends (a WASI path
+        // open would take full path mode and never exercise the journal).
         const work = join(out, "a.flac");
         await writeFile(work, seeded);
-        const file = await tl.open(work, {
-          partial: true,
-          maxHeaderSize: 4096,
-          maxFooterSize: 1024,
-        });
+        const file = await tl.open(
+          new File([new Uint8Array(seeded)], "a.flac"),
+          {
+            partial: true,
+            maxHeaderSize: 4096,
+            maxFooterSize: 1024,
+          },
+        );
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
         file.setProperties({ albumArtist: [] });
-        await file.saveToFile();
+        await file.saveToFile(work);
         file.dispose();
         const saved = new Uint8Array(await readFile(work));
         expect({
@@ -534,13 +544,21 @@ describe("untouched alias spellings survive a merge", () => {
       try {
         const work = join(out, "a.flac");
         await writeFile(work, seeded);
-        const file = await tl.open(work, {
-          partial: true,
-          maxHeaderSize: 4096,
-          maxFooterSize: 1024,
-        });
+        const file = await tl.open(
+          new File([new Uint8Array(seeded)], "a.flac"),
+          {
+            partial: true,
+            maxHeaderSize: 4096,
+            maxFooterSize: 1024,
+          },
+        );
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
         file.tag().setTitle("Edited");
-        await file.saveToFile();
+        await file.saveToFile(work);
         file.dispose();
         const saved = new Uint8Array(await readFile(work));
         expect({

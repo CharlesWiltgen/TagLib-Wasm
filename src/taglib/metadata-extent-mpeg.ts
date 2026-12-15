@@ -103,8 +103,8 @@ export function mpegFrameLength(bytes: Uint8Array, at: number): number {
  * frameLength matches on sync/version/layer/sample-rate (mask 0xfffe0c00). A
  * frame that cannot be verified this way (no next header, or an inconsistent
  * one) answers false: MPEG::File::findID3v2 keeps scanning for a tag in exactly
- * that case (mpegfile.cpp:530), and a wrong-`true` here authorises a splice
- * straight through a tag the probe did not see (taglib-rfwe).
+ * that case (mpegfile.cpp:530), and a wrong-`true` here exposes a window over a
+ * tag the probe did not see (taglib-rfwe).
  *
  * This is the loader's partial-load gate. The next-header requirement above is
  * why it cannot serve a walk that must reach a file's last frame — see
@@ -165,15 +165,16 @@ function be32(bytes: Uint8Array, at: number): number {
 /**
  * True when the first MPEG frame fully contained in `bytes` carries a valid
  * Xing/Info/VBRI header declaring both frame count and byte size, mirroring
- * MPEG::XingHeader::parse and isValid (xingheader.cpp). Only such a header
- * establishes duration/bitrate without walking the whole stream, so partial
- * loading must not splice a file that lacks it: TagLib would otherwise derive
- * geometry from the first and last frame offsets of the spliced image.
+ * MPEG::XingHeader::parse and isValid (xingheader.cpp), AND whose first frame
+ * chains to a verified next frame header (MPEG::Header checkLength). Only such
+ * a header establishes duration/bitrate without walking the whole stream, so
+ * partial loading must fall back to a full read otherwise.
  */
 export function mpegGeometryEstablished(
   bytes: Uint8Array,
   start: number,
 ): boolean {
+  if (!isMpegFrameSync(bytes, start)) return false;
   const frameLength = mpegFrameLength(bytes, start);
   if (frameLength === 0 || start + frameLength > bytes.length) return false;
   const frameEnd = start + frameLength;

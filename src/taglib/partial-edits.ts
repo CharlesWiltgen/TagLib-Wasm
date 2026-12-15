@@ -38,11 +38,29 @@ const MUTATORS: ReadonlySet<string> = new Set([
   "stripId3Tags",
 ]);
 
-const rawHandles = new WeakMap<object, WasmFileHandle>();
+type RecordingState = {
+  readonly target: WasmFileHandle;
+  readonly edits: RecordedEdit[];
+  active: boolean;
+};
+
+const recordings = new WeakMap<object, RecordingState>();
 
 /** The unrecorded handle behind an edit-recording proxy (or the handle). */
 export function unwrapRecordedHandle(handle: WasmFileHandle): WasmFileHandle {
-  return rawHandles.get(handle) ?? handle;
+  return recordings.get(handle)?.target ?? handle;
+}
+
+/**
+ * Retire the recording proxy in place once a partial save promotes the handle
+ * to a full backing: every retained facade over the handle then passes through
+ * without accumulating snapshots, and the retired journal is released.
+ */
+export function retireRecording(handle: WasmFileHandle): void {
+  const state = recordings.get(handle);
+  if (state === undefined) return;
+  state.active = false;
+  state.edits.length = 0;
 }
 
 function cloneValue(value: unknown): unknown {
@@ -67,6 +85,7 @@ export function recordEdits(
   handle: WasmFileHandle,
   edits: RecordedEdit[],
 ): WasmFileHandle {
+  const state: RecordingState = { target: handle, edits, active: true };
   const proxy = new Proxy(handle, {
     get(target, prop) {
       // Read through the target, not the proxy: private fields and methods
@@ -78,15 +97,16 @@ export function recordEdits(
         return fn.bind(target);
       }
       return (...args: unknown[]) => {
+        if (!state.active) return fn.apply(target, args);
         const snapshot = args.map(cloneValue);
         const result = fn.apply(target, args);
         // A false return means the operation was rejected; do not replay it.
-        if (result !== false) edits.push([prop, snapshot]);
+        if (result !== false) state.edits.push([prop, snapshot]);
         return result;
       };
     },
   });
-  rawHandles.set(proxy, handle);
+  recordings.set(proxy, state);
   return proxy;
 }
 

@@ -55,15 +55,6 @@ function verifyCapturedIdentity(
   }
 }
 
-/** The concatenated head+tail image a partial handle reads; never a file. */
-function windowImage(head: Uint8Array, tail: Uint8Array): Uint8Array {
-  if (tail.length === 0) return head;
-  const image = new Uint8Array(head.length + tail.length);
-  image.set(head, 0);
-  image.set(tail, head.length);
-  return image;
-}
-
 export function toWasiPath(osPath: string, platform?: PathPlatform): string {
   // Bind EVERY host-path shape to a fully qualified path BEFORE converting:
   // on Windows `/C/song.mp3` is rooted on the current drive (D:\C\song.mp3),
@@ -196,7 +187,7 @@ export async function openFromBuffer(
   try {
     if (loaded.kind === "window") {
       const { head, tail, totalSize } = loaded.window;
-      if (fileHandle.loadPartial?.(windowImage(head, tail)) !== true) {
+      if (fileHandle.loadPartial?.(head, tail, totalSize) !== true) {
         throw new InvalidFormatError(
           "Failed to load audio file. Its metadata window may be corrupted or in an unsupported format",
           totalSize,

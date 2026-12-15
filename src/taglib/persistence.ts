@@ -7,7 +7,7 @@
  * buffer backing. A partial handle holds only its windows, so its recorded
  * edits are replayed onto a fresh full handle instead. See partial-save.ts.
  */
-import type { WasmFileHandle } from "../wasm.ts";
+import type { RenderOutcome, WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
 import {
@@ -42,7 +42,7 @@ export type Backing =
       readonly source: string | File | undefined;
       readonly originPath?: string;
       identity?: FileIdentity;
-      /** The real layout the stored head+tail image was read from. */
+      /** The real layout the header/footer windows were read from. */
       layout: WindowLayout;
       /** The window sizes the load requested; reused when settling. */
       readonly maxHeaderSize: number;
@@ -222,11 +222,48 @@ export function detachPathBackedSource(
 /** Wrap a native detach/save failure as a save-operation file error. */
 export function asSaveError(
   error: unknown,
-  target: string,
+  target: string | undefined,
 ): FileOperationError {
   return new FileOperationError("save", errorMessage(error), target, {
     cause: error,
   });
+}
+
+/**
+ * Call the handle's native save and normalize its discriminated outcome: a
+ * thrown native error is a failed render; a failed render invalidates the
+ * handle (it may have written part of the file), while a named pre-write
+ * refusal leaves it valid and unchanged.
+ */
+export function runRender(
+  handle: WasmFileHandle,
+  options: SaveOptions | undefined,
+): RenderOutcome {
+  let outcome: RenderOutcome;
+  try {
+    outcome = handle.save(options);
+  } catch (error) {
+    handle.invalidate?.();
+    return { status: "failed", error };
+  }
+  if (outcome.status === "failed") {
+    handle.invalidate?.();
+  } else if (outcome.status === "refused" && !handle.isValid()) {
+    handle.invalidate?.();
+  }
+  return outcome;
+}
+
+/** Turn a non-saved render outcome into the save error callers report. */
+export function renderFailure(
+  outcome: Exclude<RenderOutcome, { status: "saved" }>,
+  target: string | undefined,
+): FileOperationError {
+  if (outcome.status === "refused") {
+    return new FileOperationError("save", outcome.message, target);
+  }
+  if (outcome.error !== undefined) return asSaveError(outcome.error, target);
+  return new FileOperationError("save", "Failed to save changes", target);
 }
 
 /** Render the live handle's saved bytes, throwing on any failure. */
@@ -235,26 +272,8 @@ export function renderLiveSave(
   options: SaveOptions | undefined,
   target: string,
 ): Uint8Array {
-  let saved: boolean;
-  try {
-    saved = handle.save(options);
-  } catch (error) {
-    handle.invalidate?.();
-    throw asSaveError(error, target);
-  }
-  if (!saved) {
-    const refusal = handle.lastSaveError?.();
-    // A named refusal (e.g. unrepresentable ASF order) is decided before any
-    // byte is written; leave the still-valid handle intact so the caller can
-    // inspect it. A generic failure may have written part of the file and
-    // settles the handle invalid.
-    if (refusal === undefined || !handle.isValid()) handle.invalidate?.();
-    throw new FileOperationError(
-      "save",
-      refusal ?? "Failed to save changes",
-      target,
-    );
-  }
+  const outcome = runRender(handle, options);
+  if (outcome.status !== "saved") throw renderFailure(outcome, target);
   let rendered: Uint8Array;
   try {
     rendered = handle.getBuffer();
@@ -338,7 +357,7 @@ export function assertSavableHandle(
 export function createPersistence(
   handle: () => WasmFileHandle,
   backing: () => Backing,
-  createHandle: (bytes: Uint8Array, partial: boolean) => WasmFileHandle,
+  createHandle: (bytes: Uint8Array) => WasmFileHandle,
 ): Persistence {
   return {
     async saveToFile(target, options) {

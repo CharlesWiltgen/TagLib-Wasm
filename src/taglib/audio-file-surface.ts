@@ -62,7 +62,7 @@ function assertPartialChapterEnd(
   if (last === undefined || last.endTimeMs !== undefined) return;
   throw new FileOperationError(
     "write",
-    "Cannot infer the last chapter's end time on a partially loaded file: its duration is not available from the truncated head+tail image. Pass endTimeMs for the last chapter, or reopen with { partial: false }",
+    "Cannot infer the last chapter's end time on a partially loaded file: its duration is not available from the partial window stream. Pass endTimeMs for the last chapter, or reopen with { partial: false }",
     path,
   );
 }
@@ -104,7 +104,7 @@ function assertPicturesSupported(format: string): void {
 
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
-  /** True when the handle holds only the partial head+tail windows. */
+  /** True when the handle holds only the partial header/footer windows. */
   protected abstract isPartiallyLoaded(): boolean;
   getPictures(): Picture[] {
     const picturesArray = this.handle.getPictures();

@@ -317,6 +317,7 @@ done
     -Wl,--export=tl_read_tags \
     -Wl,--export=tl_read_tags_ex \
     -Wl,--export=tl_live_open_buffer \
+    -Wl,--export=tl_live_open_window \
     -Wl,--export=tl_live_open_path \
     -Wl,--export=tl_live_detach \
     -Wl,--export=tl_live_is_valid \
@@ -331,6 +332,7 @@ done
     -Wl,--export=tl_live_get_id3v2_frames \
     -Wl,--export=tl_live_strip_id3 \
     -Wl,--export=tl_live_save \
+    -Wl,--export=tl_live_buffer_size \
     -Wl,--export=tl_live_get_buffer \
     -Wl,--export=tl_free \
     -Wl,--export=tl_malloc \
@@ -416,6 +418,7 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_read_tags",
     "tl_read_tags_ex",
     "tl_live_open_buffer",
+    "tl_live_open_window",
     "tl_live_open_path",
     "tl_live_detach",
     "tl_live_is_valid",
@@ -430,6 +433,7 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_live_get_id3v2_frames",
     "tl_live_strip_id3",
     "tl_live_save",
+    "tl_live_buffer_size",
     "tl_live_get_buffer",
     "tl_free",
     "tl_malloc",
