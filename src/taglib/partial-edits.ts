@@ -70,7 +70,12 @@ function cloneValue(value: unknown): unknown {
   if (value !== null && typeof value === "object") {
     const copy: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      copy[key] = cloneValue(item);
+      Object.defineProperty(copy, key, {
+        value: cloneValue(item),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     return copy;
   }

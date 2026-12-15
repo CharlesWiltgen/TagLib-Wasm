@@ -36,6 +36,7 @@ const PATCH_NAMES = [
   "node-module-loading",
   "deno-file-reading",
   "wasm-instantiation-checks",
+  "utf8-bom-preserving",
   "jsr-import-unfurl-alias",
 ];
 
@@ -46,6 +47,7 @@ const PARTIAL = `if(!ENVIRONMENT_IS_NODE){throw new Error("x")}`;
 /** Full glue, minified the way a release (-O3) build emits it. */
 const MINIFIED = [
   `var ENVIRONMENT_IS_WEB=typeof window=="object";`,
+  `var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder;`,
   `var ENVIRONMENT_IS_NODE=globalThis.process?.versions?.node&&globalThis.process?.type!="renderer";`,
   `if(ENVIRONMENT_IS_NODE){const{createRequire}=await import("node:module");var require=createRequire(import.meta.url)}`,
   `var readAsync,readBinary;if(ENVIRONMENT_IS_NODE){readBinary=f=>{return 1}}`,
@@ -57,6 +59,7 @@ const MINIFIED = [
  * `await(import("node:module"))`. */
 const PAREN_MINIFIED = [
   `var ENVIRONMENT_IS_NODE=globalThis.process?.versions?.node&&globalThis.process?.type!="renderer";`,
+  `var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder;`,
   `if(ENVIRONMENT_IS_NODE){const{createRequire}=await(import("node:module"));var require=createRequire(import.meta.url)}`,
   `var readAsync,readBinary;if(ENVIRONMENT_IS_NODE){readBinary=f=>{return 1}}`,
   `if(!ENVIRONMENT_IS_NODE){throw new Error("x")}`,
@@ -68,6 +71,7 @@ const PAREN_MINIFIED = [
  * QUOTED import key. */
 const UNMINIFIED = [
   `var ENVIRONMENT_IS_WEB = typeof window == "object";`,
+  `var UTF8Decoder = globalThis.TextDecoder && new TextDecoder();`,
   `var ENVIRONMENT_IS_NODE = globalThis.process?.versions?.node && globalThis.process?.type != "renderer";`,
   `if (ENVIRONMENT_IS_NODE) {`,
   `  // We need to use \`createRequire()\` to construct the require()\` function.`,
@@ -107,6 +111,7 @@ describe("fix-deno-compat", () => {
     expect(wrapper).toContain("(!ENVIRONMENT_IS_NODE||ENVIRONMENT_IS_DENO)");
     // The JSR unfurl alias: bare key (the build guard greps it) plus the
     // "./"-prefixed twin deno publish rewrites the wasm to import.
+    expect(wrapper).toContain('new TextDecoder("utf-8",{ignoreBOM:true})');
     expect(wrapper).toMatch(/var imports=\{[A-Za-z_$][\w$]*:wasmImports/);
     expect(wrapper).toMatch(/var imports=\{[^}]*"\.\/[^"]*":wasmImports/);
   });
@@ -122,6 +127,7 @@ describe("fix-deno-compat", () => {
       for (const name of PATCH_NAMES) expect(result.stdout).toContain(name);
       const patched = readFileSync(absolute, "utf8");
       expect(patched).toMatch(/var\s+ENVIRONMENT_IS_DENO\s*=/);
+      expect(patched).toContain('new TextDecoder("utf-8",{ignoreBOM:true})');
       expect(patched).toMatch(/var imports=\{[A-Za-z_$][\w$]*:wasmImports/);
       expect(patched).toContain('"./a":wasmImports');
     } finally {

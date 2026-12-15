@@ -5,8 +5,13 @@ import { TagLib } from "../src/taglib.ts";
 
 const FIXTURE_DIR = join("tests", "test-files", "mp3", "bitrate-mode");
 
-async function readBitrateMode(filename: string): Promise<string | undefined> {
-  const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+const BACKENDS = ["wasi", "emscripten"] as const;
+
+async function readBitrateMode(
+  filename: string,
+  backend: (typeof BACKENDS)[number],
+): Promise<string | undefined> {
+  const taglib = await TagLib.initialize({ forceWasmType: backend });
   const buffer = new Uint8Array(await readFile(join(FIXTURE_DIR, filename)));
   const file = await taglib.open(buffer);
   try {
@@ -17,38 +22,34 @@ async function readBitrateMode(filename: string): Promise<string | undefined> {
   }
 }
 
-it("bitrateMode: CBR LAME file -> 'CBR'", async () => {
-  expect(await readBitrateMode("cbr-lame.mp3")).toStrictEqual("CBR");
-});
+const BITRATE_CASES: Array<[string, string | undefined]> = [
+  ["cbr-lame.mp3", "CBR"],
+  ["vbr-lame.mp3", "VBR"],
+  ["abr-lame.mp3", "ABR"],
+  ["vbri.mp3", "VBR"],
+  ["no-xing.mp3", undefined],
+];
 
-it("bitrateMode: VBR LAME file -> 'VBR'", async () => {
-  expect(await readBitrateMode("vbr-lame.mp3")).toStrictEqual("VBR");
-});
-
-it("bitrateMode: ABR LAME file -> 'ABR'", async () => {
-  expect(await readBitrateMode("abr-lame.mp3")).toStrictEqual("ABR");
-});
-
-it("bitrateMode: VBRI file -> 'VBR'", async () => {
-  expect(await readBitrateMode("vbri.mp3")).toStrictEqual("VBR");
-});
-
-it("bitrateMode: no-Xing file -> undefined", async () => {
-  expect(await readBitrateMode("no-xing.mp3")).toStrictEqual(undefined);
-});
-
-// Regression pin: kiss-snippet.mp3 lives at tests/test-files/mp3/ (one level up
-// from the bitrate-mode fixtures). Measured against the implementation.
-it("bitrateMode: kiss-snippet.mp3 regression -> 'VBR'", async () => {
-  const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
-  const buffer = new Uint8Array(
-    await readFile(join("tests", "test-files", "mp3", "kiss-snippet.mp3")),
-  );
-  const file = await taglib.open(buffer);
-  try {
-    const props = file.audioProperties();
-    expect(props?.bitrateMode).toStrictEqual("VBR");
-  } finally {
-    file.dispose();
+for (const backend of BACKENDS) {
+  for (const [filename, expected] of BITRATE_CASES) {
+    it(`[${backend}] bitrateMode: ${filename} -> ${String(expected)}`, async () => {
+      expect(await readBitrateMode(filename, backend)).toStrictEqual(expected);
+    });
   }
-});
+
+  // Regression pin: kiss-snippet.mp3 lives at tests/test-files/mp3/ (one level up
+  // from the bitrate-mode fixtures). Measured against the implementation.
+  it(`[${backend}] bitrateMode: kiss-snippet.mp3 regression -> 'VBR'`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const buffer = new Uint8Array(
+      await readFile(join("tests", "test-files", "mp3", "kiss-snippet.mp3")),
+    );
+    const file = await taglib.open(buffer);
+    try {
+      const props = file.audioProperties();
+      expect(props?.bitrateMode).toStrictEqual("VBR");
+    } finally {
+      file.dispose();
+    }
+  });
+}

@@ -12,6 +12,7 @@ import type {
   ContainerFormat,
   MpegAudioProperties,
 } from "../../types.ts";
+import { isBitrateMode } from "../../utils/bitrate-mode.ts";
 
 /**
  * Container string (from the C++ snapshot) to declared `FileType`. Every
@@ -78,6 +79,7 @@ export function getAudioProperties(
     "unknown") as ContainerFormat;
   const mpegVersion = (d.mpegVersion as number) ?? 0;
   const formatVersion = (d.formatVersion as number) ?? 0;
+  const bitrateMode = d.bitrateMode;
   return {
     duration: (d.length as number) ?? 0,
     durationMs: (d.lengthMs as number) ?? 0,
@@ -100,6 +102,9 @@ export function getAudioProperties(
     // Emscripten adapter performs (taglib-rcz).
     ...encryptionEntries(d.isEncrypted, containerFormat),
     ...(formatVersion > 0 ? { formatVersion } : {}),
+    ...(typeof bitrateMode === "string" && isBitrateMode(bitrateMode)
+      ? { bitrateMode }
+      : {}),
     ...(d.outputGainDb !== undefined
       ? { outputGainDb: d.outputGainDb as number }
       : {}),

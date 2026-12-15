@@ -1,6 +1,7 @@
 /** MessagePack decoder — converts binary MessagePack from the C API to JS objects. */
 
-import { decode, type DecoderOptions } from "@msgpack/msgpack";
+import type { DecoderOptions } from "@msgpack/msgpack";
+import { decodeMessagePackBytes as decode } from "./bom-decode.ts";
 import { errorMessage, MetadataError } from "../errors/classes.ts";
 import type {
   AudioProperties,
@@ -30,10 +31,6 @@ function decodeOptionsFor(buffer: Uint8Array): DecoderOptions {
     maxExtLength: limit,
   };
 }
-
-const MSGPACK_DECODE_OPTIONS: DecoderOptions = {
-  useBigInt64: false,
-};
 
 export function decodeTagData(msgpackBuffer: Uint8Array): RawTagData {
   try {

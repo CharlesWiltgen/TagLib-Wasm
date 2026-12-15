@@ -269,6 +269,62 @@ describe("partial save in place", () => {
   });
 });
 
+describe("partial journal snapshots arbitrary own keys", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] replays a __proto__ write and removal through partial saves`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = await bytesAt(FLAC);
+      const work = await createTempFile(".flac");
+      try {
+        const partial = await tl.open(new File([source], "a.flac"), WINDOWS);
+        try {
+          expectThrows(
+            () => partial.getFileBuffer(),
+            FileOperationError,
+            "partially loaded",
+          );
+          partial.setProperties({ ["__proto__"]: ["first"] });
+          await partial.saveToFile(work);
+        } finally {
+          partial.dispose();
+        }
+
+        const afterWrite = await tl.open(new Uint8Array(await readFile(work)), {
+          partial: false,
+        });
+        try {
+          expect(afterWrite.getProperty("__proto__")).toStrictEqual(["first"]);
+        } finally {
+          afterWrite.dispose();
+        }
+
+        const removal = await tl.open(
+          new File([new Uint8Array(await readFile(work))], "b.flac"),
+          WINDOWS,
+        );
+        try {
+          removal.setProperties({ ["__proto__"]: [] });
+          await removal.saveToFile(work);
+        } finally {
+          removal.dispose();
+        }
+
+        const afterRemove = await tl.open(
+          new Uint8Array(await readFile(work)),
+          { partial: false },
+        );
+        try {
+          expect(afterRemove.getProperty("__proto__")).toBeUndefined();
+        } finally {
+          afterRemove.dispose();
+        }
+      } finally {
+        await rm(work).catch(() => {});
+      }
+    });
+  }
+});
+
 // --- MP3 seed helpers -------------------------------------------------------
 
 function cat(...parts: Uint8Array[]): Uint8Array {

@@ -75,6 +75,9 @@ static void write_mpack_string(mpack_writer_t* w, const TagLib::String& s) {
 // properties are stored. Narrowing a pair into number + total is the typed
 // surface's job and happens in src/utils/tag-mapping.ts, additively.
 
+// Legacy raw-read ABI only: the old tl_read_tags MessagePack shape carried
+// synthetic numeric mirrors alongside the property map. The live handle reads
+// its scalars from `_tag` and must not emit them.
 struct NumericMirror {
     const char* prop_key;
     const char* out_key;
@@ -121,7 +124,8 @@ void build_numeric_mirrors(const TagLib::PropertyMap& props,
 }
 
 PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props,
-                            TagLib::AudioProperties* audio) {
+                            TagLib::AudioProperties* audio,
+                            bool legacy_mirrors) {
     PayloadData payload;
     payload.count = count_properties(props);
     if (audio) payload.count += 5;
@@ -146,7 +150,8 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     payload.id3_strip_keys = count_id3_strip_keys(file);
     payload.count += payload.id3_strip_keys;
 
-    build_numeric_mirrors(props, payload.mirrors, payload.count);
+    if (legacy_mirrors) build_numeric_mirrors(props, payload.mirrors,
+                                              payload.count);
     if (audio) {
         payload.ext_info = get_extended_audio_info(file, audio);
         payload.count += count_extended_audio_fields(payload.ext_info);
@@ -273,11 +278,12 @@ void write_audio(mpack_writer_t* writer, const TagLib::AudioProperties* audio,
 }
 
 static tl_error_code encode_file_to_msgpack(TagLib::File* file,
-                                            uint8_t** out_buf, size_t* out_size) {
+                                            uint8_t** out_buf, size_t* out_size,
+                                            bool legacy_mirrors) {
     TagLib::PropertyMap props = file->properties();
     TagLib::AudioProperties* audio = file->audioProperties();
 
-    PayloadData payload = collect_payload(file, props, audio);
+    PayloadData payload = collect_payload(file, props, audio, legacy_mirrors);
     if (file->tag() != nullptr) payload.count++;
 
     mpack_writer_t writer;
@@ -329,14 +335,14 @@ static tl_error_code read_from_buffer(const uint8_t* buf, size_t len,
             // (taglib-lna2). Reads and the write model share this snapshot, so
             // normalizing at open covers both halves.
             taglib_wasm::resolve_mp4_genre_precedence(file.get());
-            return encode_file_to_msgpack(file.get(), out_buf, out_size);
+            return encode_file_to_msgpack(file.get(), out_buf, out_size, true);
         }
 
         file.reset();
         TagLib::FileRef ref(&stream);
         if (ref.isNull()) return TL_ERROR_PARSE_FAILED;
         taglib_wasm::resolve_mp4_genre_precedence(ref.file());
-        return encode_file_to_msgpack(ref.file(), out_buf, out_size);
+        return encode_file_to_msgpack(ref.file(), out_buf, out_size, true);
     } catch (const std::exception&) {
         return TL_ERROR_PARSE_FAILED;
     }
@@ -351,7 +357,7 @@ static tl_error_code read_from_path(const char* path,
         // Same rule in path mode (no bytes held by the TS layer here, which is
         // why the fix lives in this boundary rather than above it).
         taglib_wasm::resolve_mp4_genre_precedence(ref.file());
-        return encode_file_to_msgpack(ref.file(), out_buf, out_size);
+        return encode_file_to_msgpack(ref.file(), out_buf, out_size, true);
     } catch (const std::exception&) {
         return TL_ERROR_PARSE_FAILED;
     }
@@ -363,7 +369,7 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** out_buf,
                               size_t* out_size) {
     if (file == nullptr || out_buf == nullptr || out_size == nullptr)
         return TL_ERROR_INVALID_INPUT;
-    return encode_file_to_msgpack(file, out_buf, out_size);
+    return encode_file_to_msgpack(file, out_buf, out_size, false);
 }
 
 } // namespace taglib_wasm

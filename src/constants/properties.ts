@@ -96,13 +96,41 @@ const READ_ALIASES: Record<string, string> = {
 
 for (const [alias, canonical] of Object.entries(READ_ALIASES)) {
   // Never shadow a real wire key: the canonical map is built first.
-  if (_fromTagLib[alias] !== undefined) continue;
-  _fromTagLib[alias] = _fromTagLib[canonical];
+  const camel = _fromTagLib[canonical];
+  if (_fromTagLib[alias] === undefined) _fromTagLib[alias] = camel;
+  const upperAlias = asciiUpper(alias);
+  if (_fromTagLib[upperAlias] === undefined) _fromTagLib[upperAlias] = camel;
 }
 
 /** Translate a camelCase property key to TagLib's ALL_CAPS wire key. Unknown keys pass through. */
 export function toTagLibKey(key: string): string {
   return _toTagLib[key] ?? key;
+}
+
+/**
+ * Resolve any property spelling to its canonical TagLib wire key.
+ *
+ * Exact public camelCase keys win first, so the forward-only `year`/`track`
+ * aliases keep their mapping while raw `YEAR` is not folded into `DATE`.
+ * Otherwise the spelling is ASCII-uppercased before wire/alias lookup; unknown
+ * keys resolve to their ASCII-uppercased wire spelling.
+ */
+export function canonicalPropertyKey(key: string): string {
+  const publicWire = _toTagLib[key];
+  if (publicWire !== undefined) return publicWire;
+  const exactCamel = _fromTagLib[key];
+  if (exactCamel !== undefined) {
+    return _toTagLib[exactCamel] ?? asciiUpper(key);
+  }
+  const upper = asciiUpper(key);
+  const camel = _fromTagLib[upper];
+  if (camel !== undefined) return _toTagLib[camel] ?? upper;
+  return upper;
+}
+
+/** Case-folded field identity shared by reads, patches, and alias registration. */
+export function propertyKeyIdentity(key: string): string {
+  return asciiUpper(canonicalPropertyKey(key));
 }
 
 /** ASCII-only uppercase, matching TagLib::String::upper(). */
@@ -138,17 +166,19 @@ for (const meta of Object.values(PROPERTIES)) {
 
 /** Translate a TagLib ALL_CAPS wire key to a camelCase property key. Unknown keys pass through. */
 export function fromTagLibKey(key: string): string {
-  return _fromTagLib[key] ?? key;
+  const exact = _fromTagLib[key];
+  if (exact !== undefined) return exact;
+  return _fromTagLib[asciiUpper(key)] ?? key;
 }
 
 const _spellingsByIdentity = Object.create(null) as Record<string, string[]>;
 function registerSpelling(spelling: string): void {
-  const identity = asciiUpper(toTagLibKey(fromTagLibKey(spelling)));
+  const identity = propertyKeyIdentity(spelling);
   // Native PropertyMap keys are ASCII-uppercased. Keep only a spelling whose
   // own uppercased form resolves to the same identity, so a removal entry can
   // never hit an unrelated native field (for example YEAR when editing DATE).
   const wire = asciiUpper(spelling);
-  if (asciiUpper(toTagLibKey(fromTagLibKey(wire))) !== identity) return;
+  if (propertyKeyIdentity(wire) !== identity) return;
   const list = (_spellingsByIdentity[identity] ??= []);
   if (!list.includes(wire)) list.push(wire);
 }
@@ -160,8 +190,7 @@ for (const [camel, wire] of Object.entries(_toTagLib)) {
 
 /** Safe ASCII-uppercased native spellings that resolve to the same field as key. */
 export function propertyKeyAliases(key: string): string[] {
-  const identity = asciiUpper(toTagLibKey(fromTagLibKey(key)));
-  return [...(_spellingsByIdentity[identity] ?? [])];
+  return [...(_spellingsByIdentity[propertyKeyIdentity(key)] ?? [])];
 }
 
 /**

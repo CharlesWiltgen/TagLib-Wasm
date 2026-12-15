@@ -9,11 +9,10 @@
  */
 
 import {
-  asciiUpper,
-  fromTagLibKey,
+  canonicalPropertyKey,
   propertyKeyAliases,
+  propertyKeyIdentity,
   propertySpellingRank,
-  toTagLibKey,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
 
@@ -25,16 +24,6 @@ export function assertValidPropertyKey(key: string): void {
       `Property keys cannot contain embedded NUL bytes. Key: ${JSON.stringify(key)}`,
     );
   }
-}
-
-/** Canonical wire spelling for a public, alias, or wire property key. */
-export function canonicalPropertyKey(key: string): string {
-  return toTagLibKey(fromTagLibKey(key));
-}
-
-/** ASCII case-folded identity shared by every spelling of a property field. */
-function fieldIdentity(key: string): string {
-  return asciiUpper(canonicalPropertyKey(key));
 }
 
 function setOwnValue(
@@ -65,10 +54,9 @@ export function toNativePropertyPatch(
     if (values === undefined) continue;
     assertValidPropertyKey(key);
     const target = canonicalPropertyKey(key);
-    const identity = asciiUpper(target);
     setOwnValue(patch, target, [...values]);
     for (const alias of propertyKeyAliases(target)) {
-      if (asciiUpper(alias) === identity) continue;
+      if (alias === target) continue;
       setOwnValue(patch, alias, []);
     }
   }
@@ -85,11 +73,11 @@ export function propertyValuesFor(
   key: string,
 ): string[] | undefined {
   const canonical = canonicalPropertyKey(key);
-  const identity = asciiUpper(canonical);
+  const identity = propertyKeyIdentity(key);
   let bestRank = Number.POSITIVE_INFINITY;
   let bestValues: readonly string[] | undefined;
   for (const [existing, values] of Object.entries(native)) {
-    if (fieldIdentity(existing) !== identity) continue;
+    if (propertyKeyIdentity(existing) !== identity) continue;
     const rank = propertySpellingRank(canonical, existing);
     if (rank < bestRank) {
       bestRank = rank;

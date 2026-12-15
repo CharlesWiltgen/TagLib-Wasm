@@ -85,6 +85,16 @@ export const PATCHES = [
     applied: /\(\s*!ENVIRONMENT_IS_NODE\s*\|\|\s*ENVIRONMENT_IS_DENO\s*\)/,
   },
   {
+    // UTF-8 binding strings must preserve a leading U+FEFF BOM. Emscripten's
+    // generated UTF8Decoder uses `new TextDecoder()` (default ignoreBOM:false),
+    // which strips it for strings above the 16-byte manual-decode threshold.
+    name: "utf8-bom-preserving",
+    find: /var\s+UTF8Decoder\s*=\s*(?:globalThis\.TextDecoder\s*&&\s*)?new\s+TextDecoder(?:\(\s*\))?/g,
+    replace: `var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder("utf-8",{ignoreBOM:true})`,
+    applied:
+      /var\s+UTF8Decoder\s*=[^;]*new\s+TextDecoder\(\s*"utf-8"\s*,\s*\{\s*ignoreBOM\s*:\s*true\s*\}\s*\)/,
+  },
+  {
     // `deno publish` (>= 2.8.2, denoland/deno#34549) rewrites the minified
     // import MODULE name inside every published .wasm ("a" -> "./a") and leaves
     // the glue alone, so the wasm imports from "./a" while the glue provides

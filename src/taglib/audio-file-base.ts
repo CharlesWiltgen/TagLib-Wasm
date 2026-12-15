@@ -5,8 +5,12 @@ import type {
   MP4FreeformItem,
   PropertyMap,
 } from "../types.ts";
-import { fromTagLibKey, remapKeysFromTagLib } from "../constants/properties.ts";
-import { canonicalPropertyKey, propertyValuesFor } from "./property-merge.ts";
+import {
+  canonicalPropertyKey,
+  fromTagLibKey,
+  remapKeysFromTagLib,
+} from "../constants/properties.ts";
+import { propertyValuesFor } from "./property-merge.ts";
 import { MetadataError } from "../errors.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import type { TypedAudioFile } from "./audio-file-interface.ts";

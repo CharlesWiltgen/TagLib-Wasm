@@ -444,6 +444,121 @@ describe("untouched alias spellings survive a merge", () => {
   });
 });
 
+describe("alias identity folds case after exact public keys", () => {
+  const decLatin1 = new TextDecoder("latin1");
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] lowercase upc replaces competing canonical and alias entries`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["UPC", "111"],
+          ["EAN", "222"],
+          ["BARCODE", "333"],
+        ],
+        [],
+      );
+      const file = await tl.open(seeded);
+      let saved: Uint8Array;
+      try {
+        file.setProperty("upc", "999");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const text = decLatin1.decode(saved);
+      expect(text.includes("BARCODE=999")).toStrictEqual(true);
+      expect(text.includes("UPC=111")).toStrictEqual(false);
+      expect(text.includes("EAN=222")).toStrictEqual(false);
+      expect(text.includes("UPC=999")).toStrictEqual(false);
+
+      const reopened = await tl.open(saved);
+      try {
+        expect(reopened.getProperty("barcode")).toStrictEqual(["999"]);
+        expect(reopened.getProperty("upc")).toStrictEqual(["999"]);
+        expect(reopened.getProperty("UPC")).toStrictEqual(["999"]);
+        expect(
+          (reopened.properties() as Record<string, string[]>).barcode,
+        ).toStrictEqual(["999"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] mixed-case alias album artist writes the canonical key`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["ALBUM ARTIST", "Old"]],
+        [],
+      );
+      const file = await tl.open(seeded);
+      let saved: Uint8Array;
+      try {
+        file.setProperty("Album Artist", "New");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const text = decLatin1.decode(saved);
+      expect(text.includes("ALBUMARTIST=New")).toStrictEqual(true);
+      expect(text.includes("ALBUM ARTIST=Old")).toStrictEqual(false);
+      expect(text.includes("ALBUM ARTIST=New")).toStrictEqual(false);
+
+      const reopened = await tl.open(saved);
+      try {
+        expect(reopened.getProperty("album artist")).toStrictEqual(["New"]);
+        expect(reopened.getProperty("albumArtist")).toStrictEqual(["New"]);
+        expect(
+          (reopened.properties() as Record<string, string[]>).albumArtist,
+        ).toStrictEqual(["New"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] public year resolves DATE while raw YEAR stays distinct`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "2024"],
+          ["YEAR", "1986"],
+        ],
+        ["DATE", "YEAR"],
+      );
+      const file = await tl.open(seeded);
+      let saved: Uint8Array;
+      try {
+        expect(file.getProperty("year")).toStrictEqual(["2024"]);
+        expect(file.getProperty("YEAR")).toStrictEqual(["1986"]);
+        file.setProperty("year", "2030");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const reopened = await tl.open(saved);
+      try {
+        const props = reopened.properties() as Record<string, string[]>;
+        expect(reopened.getProperty("date")).toStrictEqual(["2030"]);
+        expect(reopened.getProperty("year")).toStrictEqual(["2030"]);
+        expect(reopened.getProperty("YEAR")).toStrictEqual(["1986"]);
+        expect(props.date).toStrictEqual(["2030"]);
+        expect(props.YEAR).toStrictEqual(["1986"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
+});
+
 describe("write normalization (taglib-7ru2)", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] setProperties with an alias name writes the canonical key`, async () => {

@@ -12,7 +12,50 @@ import {
   toTagLibKey,
 } from "../src/constants/properties.ts";
 import { TagLib } from "../src/taglib.ts";
+import { getBasicTagData } from "../src/runtime/wasi-adapter/property-surface.ts";
 import { TEST_PICTURES } from "./test-utils.ts";
+
+describe("Wasi live projection scalars", () => {
+  it("reads basic tag scalars only from the native _tag map", () => {
+    expect(
+      getBasicTagData({
+        title: "property-only",
+        date: ["2020"],
+        trackNumber: ["5"],
+      }),
+    ).toStrictEqual({
+      title: "",
+      artist: "",
+      album: "",
+      comment: "",
+      genre: "",
+      year: 0,
+      track: 0,
+    });
+    expect(
+      getBasicTagData({
+        title: "property-only",
+        _tag: {
+          title: "native-title",
+          artist: "native-artist",
+          album: "native-album",
+          comment: "native-comment",
+          genre: "native-genre",
+          year: 1999,
+          track: 3,
+        },
+      }),
+    ).toStrictEqual({
+      title: "native-title",
+      artist: "native-artist",
+      album: "native-album",
+      comment: "native-comment",
+      genre: "native-genre",
+      year: 1999,
+      track: 3,
+    });
+  });
+});
 
 describe("WasiToTagLibAdapter", () => {
   it("should create adapter from mock WASI module", () => {
@@ -730,15 +773,69 @@ describe("WasiFileHandle real save round trip", () => {
 
 // --- Test helpers ---
 
+function scalarText(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value.length > 0 ? String(value[0] ?? "") : "";
+  }
+  return typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+    ? String(value)
+    : "";
+}
+
+/** Supply the native `_tag` scalar map the live projection actually emits. */
+function normalizeLiveSnapshot(
+  snapshot: Record<string, unknown>,
+): Record<string, unknown> {
+  const current = snapshot._tag;
+  const tag =
+    current !== null && typeof current === "object"
+      ? { ...(current as Record<string, unknown>) }
+      : ({} as Record<string, unknown>);
+  for (const field of ["title", "artist", "album", "comment", "genre"]) {
+    if (typeof tag[field] !== "string")
+      tag[field] = scalarText(snapshot[field]);
+  }
+  if (typeof tag.year !== "number") {
+    const parsed = Number.parseInt(scalarText(snapshot.date), 10);
+    tag.year =
+      typeof snapshot.year === "number"
+        ? snapshot.year
+        : Number.isNaN(parsed)
+          ? 0
+          : parsed;
+  }
+  if (typeof tag.track !== "number") {
+    const parsed = Number.parseInt(scalarText(snapshot.trackNumber), 10);
+    tag.track =
+      typeof snapshot.track === "number"
+        ? snapshot.track
+        : Number.isNaN(parsed)
+          ? 0
+          : parsed;
+  }
+  snapshot._tag = tag;
+  delete snapshot.year;
+  delete snapshot.track;
+  return snapshot;
+}
+
 /**
  * Emulate the C++ PropertyMap merge in the fake live handle: a raw pair's
- * string wins and re-derives its mirror, an empty list removes the field.
+ * string wins and updates the native `_tag` scalar map; empty removes.
  */
 function stageSnapshotProperties(
   snapshot: Record<string, unknown>,
   props: Record<string, string[]>,
 ): Record<string, unknown> {
   const next = { ...snapshot };
+  const current = next._tag;
+  const tag =
+    current !== null && typeof current === "object"
+      ? { ...(current as Record<string, unknown>) }
+      : ({} as Record<string, unknown>);
+  next._tag = tag;
   for (const [key, values] of Object.entries(props)) {
     const camelKey = fromTagLibKey(key);
     const numeric =
@@ -747,21 +844,26 @@ function stageSnapshotProperties(
         : camelKey === "trackNumber"
           ? "track"
           : undefined;
-    if (numeric === undefined) {
-      if (values.length === 0) delete next[camelKey];
-      else next[camelKey] = values;
-      continue;
-    }
     const first = values[0] ?? "";
-    if (values.length === 0 || first === "") {
-      delete next[camelKey];
-      delete next[numeric];
+    if (numeric !== undefined) {
+      if (values.length === 0 || first === "") {
+        delete next[camelKey];
+        tag[numeric] = 0;
+        continue;
+      }
+      next[camelKey] = values;
+      const parsed = Number.parseInt(first, 10);
+      tag[numeric] = Number.isNaN(parsed) ? 0 : parsed;
       continue;
     }
-    next[camelKey] = values;
-    const parsed = Number.parseInt(first, 10);
-    if (Number.isNaN(parsed)) delete next[numeric];
-    else next[numeric] = parsed;
+    if (values.length === 0) {
+      delete next[camelKey];
+    } else {
+      next[camelKey] = values;
+    }
+    if (camelKey in tag) {
+      tag[camelKey] = values.length === 0 ? "" : String(values[0] ?? "");
+    }
   }
   return next;
 }
@@ -907,8 +1009,10 @@ function createMockWasiModule(): WasiModule {
       const buffer = new Uint8Array(memory.buffer).slice(bufPtr, bufPtr + len);
       const id = nextHandle++;
       handles.set(id, {
-        snapshot: structuredClone(
-          initialSnapshots.get(mock as unknown as WasiModule) ?? {},
+        snapshot: normalizeLiveSnapshot(
+          structuredClone(
+            initialSnapshots.get(mock as unknown as WasiModule) ?? {},
+          ),
         ),
         buffer,
       });
@@ -930,8 +1034,10 @@ function createMockWasiModule(): WasiModule {
       );
       const id = nextHandle++;
       handles.set(id, {
-        snapshot: structuredClone(
-          initialSnapshots.get(mock as unknown as WasiModule) ?? {},
+        snapshot: normalizeLiveSnapshot(
+          structuredClone(
+            initialSnapshots.get(mock as unknown as WasiModule) ?? {},
+          ),
         ),
         buffer: new Uint8Array([...head, ...tail]),
       });
@@ -968,8 +1074,14 @@ function createMockWasiModule(): WasiModule {
       const text = new TextDecoder().decode(
         new Uint8Array(memory.buffer).slice(valuePtr, valuePtr + valueLen),
       );
+      const current = entry.snapshot._tag;
+      const tag =
+        current !== null && typeof current === "object"
+          ? { ...(current as Record<string, unknown>) }
+          : ({} as Record<string, unknown>);
+      entry.snapshot._tag = tag;
       if (field === "year" || field === "track") {
-        entry.snapshot[field] = Number(text) || 0;
+        tag[field] = Number(text) || 0;
         if (field === "year") {
           entry.snapshot.date = text === "" ? undefined : [text];
         } else {
@@ -977,6 +1089,7 @@ function createMockWasiModule(): WasiModule {
         }
       } else {
         entry.snapshot[field] = text;
+        tag[field] = text;
       }
       return 0;
     },
@@ -1007,13 +1120,9 @@ function createMockWasiModule(): WasiModule {
       ) as Record<string, string[]>;
       for (const [key, values] of Object.entries(data)) {
         if (values.length === 0) {
-          // Emulate the native patch's ASCII-folded native-key match: the
-          // snapshot stores known fields camel-cased, so map them back to
-          // their wire spelling before comparing, and only remove on a match.
-          const identity = asciiUpper(key);
+          const wireKey = asciiUpper(key);
           const matched = Object.keys(entry.snapshot).some(
-            (stored) =>
-              asciiUpper(toTagLibKey(fromTagLibKey(stored))) === identity,
+            (stored) => toTagLibKey(stored) === wireKey,
           );
           if (!matched) continue;
         }

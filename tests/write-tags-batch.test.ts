@@ -270,6 +270,54 @@ function runScenarios(): void {
     expect(props.compilation).toStrictEqual(undefined);
   });
 
+  it("duplicate paths share one last-wins save and keep input-order results", async () => {
+    const { mp3, flac } = await makeTempFiles();
+    const progress: Array<[number, number, string]> = [];
+    const result = await writeTagsBatch(
+      [
+        { path: mp3, tags: { title: "First", artist: "Ignored" } },
+        { path: flac, tags: { title: "Other" } },
+        { path: mp3, tags: { title: "Last" } },
+      ],
+      {
+        onProgress: (processed, total, file) =>
+          progress.push([processed, total, file]),
+      },
+    );
+    expect(result.items.map((item) => item.status)).toStrictEqual([
+      "ok",
+      "ok",
+      "ok",
+    ]);
+    expect(result.items.map((item) => item.path)).toStrictEqual([
+      mp3,
+      flac,
+      mp3,
+    ]);
+    expect((await readTags(mp3)).title).toStrictEqual(["Last"]);
+    expect((await readTags(mp3)).artist).not.toStrictEqual(["Ignored"]);
+    expect((await readTags(flac)).title).toStrictEqual(["Other"]);
+    expect(progress.map(([, total]) => total)).toStrictEqual([3, 3, 3]);
+    expect(
+      progress.map(([processed]) => processed).sort((a, b) => a - b),
+    ).toStrictEqual([1, 2, 3]);
+    expect(progress.filter(([, , file]) => file === mp3)).toHaveLength(2);
+    expect(progress.filter(([, , file]) => file === flac)).toHaveLength(1);
+  });
+
+  it("duplicate paths do not reject with continueOnError=false", async () => {
+    const { mp3 } = await makeTempFiles();
+    const result = await writeTagsBatch(
+      [
+        { path: mp3, tags: { title: "First" } },
+        { path: mp3, tags: { title: "Second" } },
+      ],
+      { concurrency: 1, continueOnError: false },
+    );
+    expect(result.items.map((item) => item.status)).toStrictEqual(["ok", "ok"]);
+    expect((await readTags(mp3)).title).toStrictEqual(["Second"]);
+  });
+
   it("writeTagsBatch properties take precedence over tags for the same key", async () => {
     const { mp3 } = await makeTempFiles();
     const result = await writeTagsBatch([

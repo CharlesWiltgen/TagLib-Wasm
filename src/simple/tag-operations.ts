@@ -43,6 +43,12 @@ export async function readTags(
  * so the file on disk is left untouched. Use {@link applyTagsToFile} for an
  * in-place update.
  *
+ * On MP4 this writes through TagLib's PropertyMap (`setProperties`): any
+ * mapped freeform atom whose projection is empty (for example an Apple-mean
+ * binary `BARCODE` item read as `barcode: []`) is erased even though the
+ * update only names an unrelated field. Use the Full API's `setMP4Item()` /
+ * `setMP4FreeformItems()` or scalar `tag()` setters when it must survive.
+ *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param tags - Partial tag fields to merge with existing metadata
  * @returns Modified audio file contents with updated tags
@@ -61,6 +67,11 @@ export async function applyTags(
 
 /**
  * Writes metadata tag changes directly to an audio file on disk.
+ *
+ * On MP4 this uses TagLib's PropertyMap (`setProperties`): a mapped freeform
+ * atom whose projection is empty (for example an Apple-mean binary `BARCODE`
+ * item read as `barcode: []`) is erased by the write even when not named. Use
+ * the Full API's exact-item or scalar writers when it must survive.
  *
  * @param file - File path string; the file is updated in place
  * @param tags - Partial tag fields to merge with existing metadata
@@ -160,6 +171,12 @@ export async function readFormat(
  *
  * The input is read, never written: a path is only where the bytes come from,
  * so the file on disk is left untouched.
+ *
+ * The sweep names the projected properties and modeled structured fields. A
+ * pre-existing mixed-case MP4 freeform atom (for example Apple Sound Check's
+ * `iTunNORM`, which `appleSoundCheck` projects as the uppercase `ITUNNORM`
+ * atom) is outside that property key and can survive; clear it with
+ * `removeMP4Item("----:com.apple.iTunes:iTunNORM")` or `setMP4FreeformItems`.
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Modified audio file contents with all tags and pictures cleared

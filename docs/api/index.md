@@ -113,6 +113,13 @@ Apply metadata tags to an audio file and return the modified buffer. The input
 file is not modified — a path is read, not written; use
 [`applyTagsToFile()`](#applytagstofile) to update a file in place.
 
+On MP4, tags are applied through TagLib's `PropertyMap` (`setProperties`).
+TagLib's MP4 setter erases any mapped freeform atom whose projection is empty —
+for example an Apple-mean binary `BARCODE` item, which reads as `barcode: []` —
+even when the update only names an unrelated field such as `title`. Use the
+Full API's `setMP4Item()` / `setMP4FreeformItems()` or scalar `tag()` setters
+when that atom must survive.
+
 ```typescript
 function applyTags(
   input: AudioFileInput,
@@ -158,6 +165,11 @@ const modifiedBufferFromFile = await applyTags(file, {
 ### applyTagsToFile()
 
 Update metadata tags in an audio file and save changes to disk.
+
+On MP4 the same property-map consequence as [`applyTags()`](#applytags)
+applies: a mapped freeform atom whose projection is empty (for example an
+Apple-mean binary `BARCODE` item) is erased by any tag update, even when not
+named. Use the Full API's exact-item or scalar writers when it must survive.
 
 ```typescript
 function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
@@ -266,8 +278,13 @@ ID3v2 frames, and BWF bext/iXML when present). Tag constructs outside those
 surfaces — for example raw/unmodeled ID3v2 frames, unmapped MP4 atoms, or MP4
 freeform items the `PropertyMap` does not represent — are not named by this
 sweep and may remain; clear those through their exact accessors
-(`setMP4FreeformItems([])`, `removeMP4Item()`, `removeId3v2Frames()`, ...). The
-input file is not modified — a path is read, not written.
+(`setMP4FreeformItems([])`, `removeMP4Item()`, `removeId3v2Frames()`, ...).
+The same applies to a pre-existing mixed-case MP4 freeform atom: Apple Sound
+Check's `iTunNORM` projects as `appleSoundCheck` through the uppercase
+`ITUNNORM` property key, so the mixed-case atom can survive `clearTags()`;
+remove it with `removeMP4Item("----:com.apple.iTunes:iTunNORM")` or
+`setMP4FreeformItems()`. The input file is not modified — a path is read, not
+written.
 
 ```typescript
 function clearTags(file: AudioFileInput): Promise<Uint8Array>;
@@ -791,6 +808,15 @@ function writeTagsBatch(
   options?: BatchOptions,
 ): Promise<BatchResult<void>>;
 ```
+
+Each update is applied in one save through TagLib's `PropertyMap`
+(`setProperties`), merging the typed `tags` and raw `properties` channels. A
+path may appear more than once: identical resolved targets share one save with
+the last update winning, while results and progress still cover every input
+update in input order. On MP4, the property-map write erases any mapped
+freeform atom whose projection is empty (for example an Apple-mean binary
+`BARCODE` item read as `barcode: []`) even when the update does not name it;
+use the Full API's exact-item or scalar writers when it must survive.
 
 #### Example
 
@@ -1379,8 +1405,12 @@ tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 ```
 
 The scalar accessors call TagLib's own tag getters on the live tag. Where
-TagLib's scalar getter joins multiple values (for example Xiph comments), the
-joined string is returned with `" / "` between values. Use `properties()`,
+TagLib's scalar getter joins multiple values, TagLib's format separator is
+used: `" / "` for the generic/Xiph tag accessors and `", "` for MP4's scalar
+getters. On Xiph comments the wrapper reads and writes DESCRIPTION when
+present, else COMMENT, without the side effect of TagLib's native comment
+getter, so reading `comment` never changes where a later `setComment()` lands
+(deterministic across full and partial handles). Use `properties()`,
 `getProperty()`, and `setProperties()` for the array view; scalar writes call
 TagLib's tag setters and write the value you give them.
 
@@ -1423,7 +1453,13 @@ so a pre-existing mixed-case atom (for example `iTunNORM` versus the projected
 `ITUNNORM`) may survive a property write or removal and win the next read; use
 `setMP4Item()` / `setMP4FreeformItems()` for exact atom replacement or removal.
 The merged map is written through TagLib's `File::setProperties()`, so TagLib's
-per-format behavior applies.
+per-format behavior applies. On MP4 that includes TagLib's destructive
+behavior for empty projections: any mapped freeform atom whose PropertyMap
+value is empty — for example an Apple-mean binary `BARCODE` item, which
+projects as `barcode: []` — is erased by the property-map write even when the
+edit does not name it. Use `setMP4Item()` / `setMP4FreeformItems()` (or the
+scalar `tag()` setters) when a mapped binary atom must survive; the same
+applies to `setProperty()` and `removeProperty()`.
 
 ```typescript
 setProperties(properties: PropertyMap): void
@@ -1444,8 +1480,10 @@ getProperty(key: string): string[] | undefined
 ##### setProperty()
 
 Set a single property value; an empty value removes the field. Uses the same
-alias-aware field identity as `setProperties()`, with the same PropertyMap
-scope (exact mixed-case MP4 freeform atoms are addressed with `setMP4Item()`).
+alias-aware, case-folded field identity as `setProperties()` (exact public
+camelCase keys first; `year` maps to DATE while raw `YEAR` stays distinct),
+with the same PropertyMap scope and MP4 destructive behavior (exact mixed-case
+MP4 freeform atoms and mapped binary atoms are addressed with `setMP4Item()`).
 A typed boolean value (for example `compilation`) is converted to the canonical
 `"1"`/`"0"` wire string before dispatch on both backends.
 

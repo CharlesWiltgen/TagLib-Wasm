@@ -9,6 +9,7 @@ import type { FileHandle, TagLibModule, WasmFileHandle } from "../../wasm.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import { MemoryError } from "../../errors/classes.ts";
+import { UTF8_DECODER } from "../../utils/utf8.ts";
 import { WasiFileHandle } from "./file-handle.ts";
 import { openAudioPath } from "./path-open.ts";
 
@@ -90,7 +91,7 @@ export class WasiToTagLibAdapter implements TagLibModule {
     if (!ptr) return "";
     let end = ptr;
     while (this.heap[end] !== 0) end++;
-    return new TextDecoder().decode(this.heap.slice(ptr, end));
+    return UTF8_DECODER.decode(this.heap.slice(ptr, end));
   }
 
   stringToUTF8(str: string, ptr: number, maxBytes: number): number {

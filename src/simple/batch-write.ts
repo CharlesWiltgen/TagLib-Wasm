@@ -19,6 +19,11 @@ export interface WriteTagUpdate {
   /**
    * Partial typed tag fields to merge with the file's existing metadata. An
    * empty object performs a save with no tag changes (a no-op rewrite).
+   * Like the Simple API writers, this reaches TagLib through `setProperties`:
+   * on MP4, a mapped freeform atom whose projection is empty (for example an
+   * Apple-mean binary `BARCODE` item read as `barcode: []`) is erased by the
+   * property-map write even when not named; use the Full API's exact-item or
+   * scalar writers when it must survive.
    */
   tags?: Partial<TagInput>;
   /**
@@ -28,48 +33,71 @@ export interface WriteTagUpdate {
    * EMPTY ARRAY removes the key (the qyw2/nc5 clearing contract; no
    * empty-string carrier). Applied in the same single save as `tags`;
    * entries here take precedence over `tags` for the same normalized key.
-   * Writes are verbatim: unlike the typed `tags` channel (which canonicalizes
-   * the legacy YEAR fallback into DATE), a raw `properties` write does not
-   * reconcile related keys — exactly like the Full API's `setProperties`.
+   * Writes are verbatim: both channels name their keys directly (a typed
+   * `year`/`date` write targets DATE without removing a legacy raw YEAR field),
+   * and neither reconciles related keys — exactly like the Full API's
+   * `setProperties`. On MP4 the same destructive property-map behavior as
+   * `tags` applies to mapped binary freeform atoms.
    */
   properties?: Record<string, string[]>;
 }
 
-type WriteEntry = WriteTagUpdate | string;
+/** One input update's result/progress slot. */
+type WriteSlot = { readonly index: number; readonly displayPath: string };
 
-function entryPath(entry: WriteEntry): string {
-  return typeof entry === "string" ? entry : entry.path;
+/**
+ * One bound publication target: all duplicate updates for the same resolved
+ * path share its single open/save, and for tag updates the last entry wins.
+ */
+type BoundWriteTarget = {
+  readonly boundPath: string;
+  readonly slots: readonly WriteSlot[];
+  readonly update?: WriteTagUpdate;
+};
+
+type TagUpdateTarget = BoundWriteTarget & { readonly update: WriteTagUpdate };
+
+/** Bind each update's path and coalesce identical resolved targets. */
+function bindWriteTargets(updates: WriteTagUpdate[]): TagUpdateTarget[] {
+  const targets = new Map<
+    string,
+    { boundPath: string; slots: WriteSlot[]; update: WriteTagUpdate }
+  >();
+  for (const [index, update] of updates.entries()) {
+    const boundPath = resolveAbsolutePath(update.path);
+    const slot = { index, displayPath: update.path };
+    const existing = targets.get(boundPath);
+    if (existing === undefined) {
+      targets.set(boundPath, { boundPath, slots: [slot], update });
+    } else {
+      existing.slots.push(slot);
+      existing.update = update;
+    }
+  }
+  return [...targets.values()];
+}
+
+function bindEditTargets(files: string[]): BoundWriteTarget[] {
+  return files.map((displayPath, index) => ({
+    boundPath: resolveAbsolutePath(displayPath),
+    slots: [{ index, displayPath }],
+  }));
 }
 
 /**
  * Shared batch-write driver: the read-side executeBatch contract applied to
- * writes (taglib-pmhp). Per-file try/catch with ok/error items, abort between
- * chunks (never mid-save), progress after each file, input-order-preserving
- * results. Saves write in place: a file that fails during its save may be left
- * partially written.
+ * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
+ * chunks (never mid-save), progress per input slot, input-order results. Saves
+ * write in place: a file that fails during its save may be left partially
+ * written.
  */
-type BoundWriteEntry = {
-  readonly displayPath: string;
-  readonly boundPath: string;
-};
-
-/** Bind every entry's path at the public entry, before the first await. */
-function bindWriteEntries(entries: WriteEntry[]): BoundWriteEntry[] {
-  return entries.map((entry) => {
-    const displayPath = entryPath(entry);
-    return {
-      displayPath,
-      boundPath: resolveAbsolutePath(displayPath),
-    };
-  });
-}
-
-async function executeWriteBatch(
-  entries: BoundWriteEntry[],
+async function executeWriteBatch<T extends BoundWriteTarget>(
+  targets: readonly T[],
   options: BatchOptions,
-  writer: (entry: BoundWriteEntry) => Promise<void>,
+  writer: (target: T) => Promise<void>,
 ): Promise<BatchResult<void>> {
-  if (entries.length === 0) return { items: [], duration: 0 };
+  const total = targets.reduce((sum, target) => sum + target.slots.length, 0);
+  if (total === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
   // rejects the batch instead of surfacing as a per-file error item under
   // the default continueOnError.
@@ -83,26 +111,38 @@ async function executeWriteBatch(
   } = options;
   const items: BatchItem<void>[] = [];
   let processed = 0;
-  const total = entries.length;
 
-  for (let i = 0; i < entries.length; i += concurrency) {
+  for (let i = 0; i < targets.length; i += concurrency) {
     signal?.throwIfAborted();
-    const chunk = entries.slice(i, i + concurrency);
-    const chunkPromises = chunk.map(async (entry, idx) => {
-      const index = i + idx;
-      const path = entry.displayPath;
-      try {
-        await writer(entry);
-        items[index] = { status: "ok", path, data: undefined };
-      } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        items[index] = { status: "error", path, error: err };
-        if (!continueOnError) throw err;
-      }
-      processed++;
-      onProgress?.(processed, total, path);
-    });
-    await Promise.all(chunkPromises);
+    const chunk = targets.slice(i, i + concurrency);
+    await Promise.all(
+      chunk.map(async (target) => {
+        try {
+          await writer(target);
+          for (const slot of target.slots) {
+            items[slot.index] = {
+              status: "ok",
+              path: slot.displayPath,
+              data: undefined,
+            };
+          }
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error(String(error));
+          for (const slot of target.slots) {
+            items[slot.index] = {
+              status: "error",
+              path: slot.displayPath,
+              error: err,
+            };
+          }
+          if (!continueOnError) throw err;
+        }
+        for (const slot of target.slots) {
+          processed++;
+          onProgress?.(processed, total, slot.displayPath);
+        }
+      }),
+    );
   }
   return { items, duration: Date.now() - startTime };
 }
@@ -118,8 +158,14 @@ async function executeWriteBatch(
  * write in place: a file that fails during its save may be left partially
  * written.
  *
+ * On MP4, that property-map fold erases any mapped freeform atom whose
+ * projection is empty (for example an Apple-mean binary `BARCODE` item read as
+ * `barcode: []`) even when the update does not name it; use the Full API's
+ * exact-item or scalar writers when it must survive.
+ *
  * @param updates - Per-file tag updates; a path may appear more than once
- *   (the last update for a path wins).
+ *   (the last update for a path wins). Identical resolved targets share one
+ *   save while results and progress still cover every input update.
  * @param options - Batch processing options (concurrency, error handling,
  * progress, abort).
  * @returns A `BatchItem` per update in input order plus total duration in ms.
@@ -129,11 +175,9 @@ export async function writeTagsBatch(
   updates: WriteTagUpdate[],
   options: BatchOptions = {},
 ): Promise<BatchResult<void>> {
-  const bound = bindWriteEntries(updates);
-  const byPath = new Map(updates.map((u) => [u.path, u]));
-  return executeWriteBatch(bound, options, ({ boundPath, displayPath }) =>
+  const targets = bindWriteTargets(updates);
+  return executeWriteBatch(targets, options, ({ boundPath, update }) =>
     withAudioFileSaveToFile(boundPath, (audioFile) => {
-      const update = byPath.get(displayPath)!;
       const merged: Record<string, string[]> = {};
       const setMerged = (key: string, values: string[]) => {
         Object.defineProperty(merged, key, {
@@ -185,13 +229,9 @@ export async function editTagsBatch(
   mutator: (audioFile: AudioFile, path: string) => void,
   options: BatchOptions = {},
 ): Promise<BatchResult<void>> {
-  const bound = files.map((path) => ({
-    displayPath: path,
-    boundPath: resolveAbsolutePath(path),
-  }));
-  return executeWriteBatch(bound, options, ({ boundPath, displayPath }) =>
-    withAudioFileSaveToFile(boundPath, (audioFile) =>
-      mutator(audioFile, displayPath),
+  return executeWriteBatch(bindEditTargets(files), options, (target) =>
+    withAudioFileSaveToFile(target.boundPath, (audioFile) =>
+      mutator(audioFile, target.slots[0].displayPath),
     ),
   );
 }

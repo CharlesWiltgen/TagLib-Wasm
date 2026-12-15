@@ -286,3 +286,188 @@ describe("MP4 mixed-case property writes", () => {
     });
   }
 });
+
+const APPLE_MEAN = "com.apple.iTunes";
+
+function freeformValueKey(value: unknown): unknown {
+  return value instanceof Uint8Array ? Array.from(value) : value;
+}
+
+describe("MP4 mixed-width integer freeform values", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] reads and rewrites one type-21 atom holding 2-byte and 4-byte ints`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      let saved: Uint8Array;
+      try {
+        file.setMP4FreeformItems([
+          {
+            mean: APPLE_MEAN,
+            name: "MIXED_INT",
+            type: "other",
+            typeCode: 21,
+            value: new Uint8Array([0, 7]),
+          },
+          {
+            mean: APPLE_MEAN,
+            name: "MIXED_INT",
+            type: "other",
+            typeCode: 21,
+            value: new Uint8Array([0xff, 0xfe, 0x1d, 0xc0]),
+          },
+        ]);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const reopened = await tl.open(saved);
+      let rewritten: Uint8Array;
+      try {
+        const items = reopened.getMP4FreeformItems();
+        const integer = items.find((item) => item.type === "integer");
+        const other = items.find((item) => item.type === "other");
+        expect(integer?.value).toStrictEqual(-123456);
+        expect(other?.typeCode).toStrictEqual(21);
+        expect(freeformValueKey(other?.value)).toStrictEqual([0, 7]);
+        // Reading the atom back yields one integer and one other:21 member;
+        // the same native AtomDataType 21 must accept that list again.
+        reopened.setMP4FreeformItems(items);
+        expect(reopened.save()).toStrictEqual(true);
+        rewritten = reopened.getFileBuffer();
+      } finally {
+        reopened.dispose();
+      }
+
+      const again = await tl.open(rewritten);
+      try {
+        const items = again.getMP4FreeformItems();
+        expect(
+          items.some(
+            (item) => item.type === "integer" && item.value === -123456,
+          ),
+        ).toStrictEqual(true);
+        const other = items.find((item) => item.type === "other");
+        expect(other?.typeCode).toStrictEqual(21);
+        expect(freeformValueKey(other?.value)).toStrictEqual([0, 7]);
+      } finally {
+        again.dispose();
+      }
+    });
+  }
+});
+
+describe("MP4 property writes erase mapped binary freeform atoms", () => {
+  async function seedBinaryBarcode(tl: TagLib): Promise<Uint8Array> {
+    const seeded = await tl.open(
+      new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+    );
+    try {
+      seeded.setMP4FreeformItems([
+        {
+          mean: APPLE_MEAN,
+          name: "BARCODE",
+          type: "jpeg",
+          value: new Uint8Array([1, 2, 3, 4]),
+        },
+      ]);
+      expect(seeded.properties().barcode).toStrictEqual([]);
+      expect(seeded.save()).toStrictEqual(true);
+      return seeded.getFileBuffer();
+    } finally {
+      seeded.dispose();
+    }
+  }
+
+  function hasBinaryBarcode(file: {
+    getMP4FreeformItems(): Array<{
+      name: string;
+      type: string;
+      value: unknown;
+    }>;
+  }): boolean {
+    return file
+      .getMP4FreeformItems()
+      .some(
+        (item) =>
+          item.name === "BARCODE" &&
+          item.type === "jpeg" &&
+          item.value instanceof Uint8Array &&
+          item.value.length === 4 &&
+          item.value[0] === 1 &&
+          item.value[1] === 2 &&
+          item.value[2] === 3 &&
+          item.value[3] === 4,
+      );
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] setProperties loses it while scalar and exact-item edits preserve it`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await seedBinaryBarcode(tl);
+
+      const propertyWriter = await tl.open(seed.slice());
+      let propertySaved: Uint8Array;
+      try {
+        propertyWriter.setProperties({ title: ["New"] });
+        expect(propertyWriter.save()).toStrictEqual(true);
+        propertySaved = propertyWriter.getFileBuffer();
+      } finally {
+        propertyWriter.dispose();
+      }
+      const propertyReader = await tl.open(propertySaved);
+      try {
+        expect(propertyReader.getMP4Item("©nam")).toStrictEqual("New");
+        expect(
+          hasBinaryBarcode(propertyReader),
+          `${backend}: TagLib MP4 setProperties erased the unedited mapped atom`,
+        ).toStrictEqual(false);
+      } finally {
+        propertyReader.dispose();
+      }
+
+      const scalarWriter = await tl.open(seed.slice());
+      let scalarSaved: Uint8Array;
+      try {
+        scalarWriter.tag().setTitle("New");
+        expect(scalarWriter.save()).toStrictEqual(true);
+        scalarSaved = scalarWriter.getFileBuffer();
+      } finally {
+        scalarWriter.dispose();
+      }
+      const scalarReader = await tl.open(scalarSaved);
+      try {
+        expect(scalarReader.getMP4Item("©nam")).toStrictEqual("New");
+        expect(
+          hasBinaryBarcode(scalarReader),
+          `${backend}: scalar tag write must leave the binary atom alone`,
+        ).toStrictEqual(true);
+      } finally {
+        scalarReader.dispose();
+      }
+
+      const exactWriter = await tl.open(seed.slice());
+      let exactSaved: Uint8Array;
+      try {
+        exactWriter.setMP4Item("©nam", "New");
+        expect(exactWriter.save()).toStrictEqual(true);
+        exactSaved = exactWriter.getFileBuffer();
+      } finally {
+        exactWriter.dispose();
+      }
+      const exactReader = await tl.open(exactSaved);
+      try {
+        expect(exactReader.getMP4Item("©nam")).toStrictEqual("New");
+        expect(
+          hasBinaryBarcode(exactReader),
+          `${backend}: exact-item write must leave the binary atom alone`,
+        ).toStrictEqual(true);
+      } finally {
+        exactReader.dispose();
+      }
+    });
+  }
+});

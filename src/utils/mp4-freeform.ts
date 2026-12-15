@@ -12,6 +12,7 @@ import type {
   RawMP4FreeformItem,
 } from "../types/tags.ts";
 import { MetadataError } from "../errors.ts";
+import { UTF8_DECODER } from "./utf8.ts";
 
 type KnownFreeformType = Exclude<MP4FreeformType, "other">;
 
@@ -140,9 +141,6 @@ function encodeFreeformValue(
   return new Uint8Array(value);
 }
 
-/** Shared UTF-8 decoder: keep a leading U+FEFF byte-order mark in text. */
-export const UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
-
 function decodeFreeformValue(
   type: MP4FreeformType,
   bytes: Uint8Array,
@@ -160,19 +158,18 @@ function decodeFreeformValue(
  * all but the first group when the setter groups equal types (taglib-gja review).
  */
 export function validateFreeformItems(items: readonly MP4FreeformItem[]): void {
-  const types = new Map<string, string>();
+  const types = new Map<string, number>();
   for (const item of items) {
     const atom = `${item.mean}\u0000${item.name}`;
-    const signature =
-      item.type === "other" ? `other:${item.typeCode ?? "missing"}` : item.type;
+    const type = freeformCode(item.type, item.typeCode);
     const previous = types.get(atom);
-    if (previous !== undefined && previous !== signature) {
+    if (previous !== undefined && previous !== type) {
       throw new MetadataError(
         "write",
-        `MP4 freeform atom "${item.mean}:${item.name}" cannot mix types "${previous}" and "${signature}"`,
+        `MP4 freeform atom "${item.mean}:${item.name}" cannot mix AtomDataType codes ${previous} and ${type}`,
       );
     }
-    types.set(atom, signature);
+    types.set(atom, type);
   }
 }
 

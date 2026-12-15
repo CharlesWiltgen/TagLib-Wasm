@@ -7,10 +7,8 @@
  */
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
-import {
-  parseFreeformAtomKey,
-  UTF8_DECODER,
-} from "../../utils/mp4-freeform.ts";
+import { parseFreeformAtomKey } from "../../utils/mp4-freeform.ts";
+import { UTF8_DECODER } from "../../utils/utf8.ts";
 
 interface ItemEntry {
   value?: unknown;

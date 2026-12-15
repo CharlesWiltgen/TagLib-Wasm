@@ -6,35 +6,26 @@
  */
 
 import type { BasicTagData } from "../../types/tags.ts";
-import { fromTagLibKey } from "../../constants/properties.ts";
-import { basicTagStrings } from "../../utils/basic-tag.ts";
 import {
-  DATE_MIRROR,
-  readNumericMirror,
-  stringifyScalar,
-  TRACK_MIRROR,
-} from "../../utils/mirror-fields.ts";
+  canonicalPropertyKey,
+  fromTagLibKey,
+} from "../../constants/properties.ts";
+import { basicTagStrings } from "../../utils/basic-tag.ts";
+import { stringifyScalar } from "../../utils/mirror-fields.ts";
 
-/** The readable basic-tag surface: live TagLib scalar map, with snapshot fallback. */
+/** The readable basic-tag surface: the live TagLib scalar map alone. */
 export function getBasicTagData(
   tagData: Record<string, unknown> | null,
 ): BasicTagData {
-  const d = tagData ?? {};
-  const live = d._tag;
-  if (live !== null && typeof live === "object") {
-    const tag = live as Record<string, unknown>;
-    return {
-      ...basicTagStrings((field) => tag[field]),
-      year: Number(tag.year ?? 0) || 0,
-      track: Number(tag.track ?? 0) || 0,
-    };
-  }
-  // Snapshots without the native tag scalar map (older builds and test
-  // doubles) project from the property map instead.
+  const live = tagData?._tag;
+  const tag =
+    live !== null && typeof live === "object"
+      ? (live as Record<string, unknown>)
+      : {};
   return {
-    ...basicTagStrings((field) => d[field]),
-    year: readNumericMirror(d, DATE_MIRROR),
-    track: readNumericMirror(d, TRACK_MIRROR),
+    ...basicTagStrings((field) => tag[field]),
+    year: Number(tag.year ?? 0) || 0,
+    track: Number(tag.track ?? 0) || 0,
   };
 }
 
@@ -43,7 +34,7 @@ export function getProperty(
   tagData: Record<string, unknown> | null,
   key: string,
 ): string {
-  const mappedKey = fromTagLibKey(key);
+  const mappedKey = fromTagLibKey(canonicalPropertyKey(key));
   if (tagData === null || !Object.hasOwn(tagData, mappedKey)) return "";
   const stored: unknown = tagData[mappedKey];
   if (Array.isArray(stored)) {

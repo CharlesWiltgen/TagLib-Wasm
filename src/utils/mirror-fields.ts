@@ -44,14 +44,6 @@ export function parseLeadingInt(raw: string): number | undefined {
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
-/**
- * The two pairs by name. Exported so callers need no unchecked cast over a
- * lookup that can return undefined — renaming a field in MIRROR_FIELDS then
- * fails at build time here instead of throwing at the first read.
- */
-export const DATE_MIRROR: MirrorField = MIRROR_FIELDS[0];
-export const TRACK_MIRROR: MirrorField = MIRROR_FIELDS[1];
-
 /** The pair whose numeric key is `key`, if any. */
 export function mirrorForNumericKey(key: string): MirrorField | undefined {
   return MIRROR_FIELDS.find((f) => f.numeric === key);
@@ -98,18 +90,4 @@ export function isShadowedNumericMirror(
 ): boolean {
   const field = mirrorForNumericKey(key);
   return field !== undefined && hasValue(data[field.raw]);
-}
-
-/**
- * Numeric value for the typed surface: the mirror when present, otherwise
- * narrowed from the raw string so a handle that only ever saw the raw value
- * still reports a number.
- */
-export function readNumericMirror(
-  data: Record<string, unknown>,
-  field: MirrorField,
-): number {
-  const mirror = data[field.numeric];
-  if (typeof mirror === "number" && mirror !== 0) return mirror;
-  return parseLeadingInt(firstValueString(data[field.raw])) ?? 0;
 }

@@ -155,7 +155,12 @@ function writeTagsBatch(
   wire-key map with the same shape and rule as the Full API's `setProperties` —
   keys outside TagInput (e.g. `BARCODE`) ride here, and an empty array removes
   the key (true removal, no empty-string carrier). Both apply in one save. A
-  path may appear more than once (last update wins)
+  path may appear more than once (last update wins; identical resolved targets
+  share one save while results and progress still cover every update). On MP4
+  the property-map save erases mapped freeform atoms whose projection is empty
+  (for example an Apple-mean binary `BARCODE` item read as `barcode: []`) even
+  when not named; use the Full API's exact-item or scalar writers when it must
+  survive
 - `options` - `BatchOptions`: `concurrency`, `continueOnError` (default:
   `true`), `onProgress(processed, total, file)`, `signal`
 

@@ -26,6 +26,7 @@ import type {
   MpegAudioProperties,
 } from "../types.ts";
 import { MetadataError } from "../errors.ts";
+import { isBitrateMode } from "../utils/bitrate-mode.ts";
 
 /** An atom edit C++ could not represent as a string item; never silent. */
 function assertAtomEdit(edited: boolean, key: string): void {
@@ -35,11 +36,6 @@ function assertAtomEdit(edited: boolean, key: string): void {
       `MP4 atom "${key}" cannot be represented as a string item`,
     );
   }
-}
-
-/** @internal Type guard for `BitrateMode` strings emitted by the Embind layer. */
-function isValidBitrateMode(value: string): value is BitrateMode {
-  return value === "CBR" || value === "VBR" || value === "ABR";
 }
 
 /** @internal Embind-generated TagWrapper — methods on C++ prototype. */
@@ -374,7 +370,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
             ? { isEncrypted }
             : {}),
           ...(formatVersion > 0 ? { formatVersion } : {}),
-          ...(isValidBitrateMode(bitrateMode) ? { bitrateMode } : {}),
+          ...(isBitrateMode(bitrateMode) ? { bitrateMode } : {}),
           ...(mpeg !== undefined ? { mpeg } : {}),
           // OpusHead gain exists only in an Ogg Opus stream. Gating on codec
           // alone fabricated outputGainDb: 0 for MP4 tracks once the MP4 codec

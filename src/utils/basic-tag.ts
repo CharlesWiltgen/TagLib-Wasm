@@ -1,7 +1,6 @@
 /**
- * Scalar basic-tag strings for the snapshot fallback and the native `_tag`
- * map. The live path reads TagLib's Tag accessors directly; older snapshots
- * and test doubles project the first value of each property entry.
+ * Scalar basic-tag strings for the native `_tag` map projected by TagLib's
+ * Tag accessors.
  */
 import { firstValueString } from "./mirror-fields.ts";
 
