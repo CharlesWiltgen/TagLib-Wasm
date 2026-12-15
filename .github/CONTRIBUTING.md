@@ -123,9 +123,12 @@ simulate an npm consumer in a scratch directory.
   detectors, preservation heuristics, alias/dedup rules). If upstream behavior
   is undesirable, document it as TagLib's behavior; only wrap what the ABI
   genuinely lacks.
-- **Avoid patch-on-patch solutions.** When a defect exposes a wrong boundary or
-  model, fix that layer and migrate every caller; do not layer guards, equality
-  checks, or special cases over a broken design.
+- **Avoid patch-on-patch solutions.** Owner standing directive: _"Avoid
+  patch-on-patch solutions — you own the entire codebase."_ When a defect
+  exposes a wrong boundary or model, fix that layer and migrate every caller.
+  Do not layer guards, equality checks, or special cases over a broken design;
+  only leave a limitation when the root cause is explicitly out of scope and
+  documented.
 
 ### Project Structure
 
