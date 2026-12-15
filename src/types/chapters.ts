@@ -11,12 +11,16 @@
  * {@link SetChaptersOptions.mp4ChapterStyle}.
  */
 export interface Chapter {
-  /** Chapter start, milliseconds from the start of the file. */
+  /**
+   * Chapter start, milliseconds from the start of the file. On write it is
+   * rounded to the nearest integer millisecond and clamped to 0.
+   */
   startTimeMs: number;
   /**
    * Chapter end, milliseconds. Explicit for ID3v2 CHAP frames; inferred for
    * MP4 chapters (the next chapter's start time, or the track duration for the
    * last chapter). `undefined` only when the duration cannot be determined.
+   * On write it is rounded to the nearest integer millisecond and clamped to 0.
    * On a partially loaded handle, the last chapter of an MP3/AAC write must
    * provide `endTimeMs`: the duration cannot be inferred from the truncated
    * header+footer windows, and omitting it throws FileOperationError.

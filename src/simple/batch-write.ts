@@ -110,8 +110,9 @@ function bindEditTargets(
  * shared batch-write driver: the read-side executeBatch contract applied to
  * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
  * chunks (never mid-save), progress per input slot in completion order, and
- * results in input order. Saves write in place: a file that fails during its
- * save may be left partially written.
+ * results in input order. Saves publish atomically except a hard-linked
+ * destination, which is rewritten in place through its verified inode and can
+ * expose partial bytes if the write fails partway through.
  */
 async function executeWriteBatch<T extends BoundWriteTarget>(
   targets: readonly (T | FailedWriteTarget)[],
@@ -178,13 +179,15 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
  * signal). Each file is updated in ONE save via a single `setProperties`
  * fold: the normalized typed `tags` input (the same semantics as
  * {@link applyTagsToFile}) plus the raw wire-key `properties` entries. Saves
- * write in place: a file that fails during its save may be left partially
- * written.
+ * publish atomically except a hard-linked destination, which is rewritten in
+ * place through its verified inode and can expose partial bytes on failure.
  *
- * On MP4, that property-map fold erases any mapped freeform atom whose
+ * On MP4, the property-map fold erases any mapped freeform atom whose
  * projection is empty (for example an Apple-mean binary `BARCODE` item read as
  * `barcode: []`) even when the update does not name it; use the Full API's
- * exact-item or scalar writers when it must survive.
+ * exact-item or scalar writers when it must survive. `setDate()`, positive
+ * `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
+ * that erasure.
  *
  * @param updates - Per-file tag updates; a path may appear more than once
  *   (the last update for a path wins). Identical resolved targets share one
@@ -237,7 +240,8 @@ export async function writeTagsBatch(
  * from — the pair is a per-invocation contract, so precomputed per-path
  * plans can be looked up without relying on invocation order (taglib-pmhp
  * review). A one-argument mutator keeps working. Changes are saved per file;
- * same {@link BatchOptions} contract and save semantics.
+ * same {@link BatchOptions} contract and save semantics (atomic publication
+ * except a hard-linked destination, written through its inode in place).
  *
  * @param files - File paths on disk, updated in place.
  * @param mutator - Called once per file with the open audio file and its

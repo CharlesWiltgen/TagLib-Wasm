@@ -163,14 +163,18 @@ function writeTagsBatch(
   Full API's exact-item methods (`setMP4Item()` / `setMP4FreeformItems()`) or
   the direct native Tag setters (`tag().setTitle()`, `setArtist()`,
   `setAlbum()`, `setComment()`, `setGenre()`, `setYear()`, `setTrack(number)`
-  without a total) when it must survive; `setDate()`, `setTrack(number, total)`,
-  and `setLyrics()` are PropertyMap-backed and share the erasure
+  without a total) when it must survive; `setDate()`, positive
+  `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
+  the erasure
 - `options` - `BatchOptions`: `concurrency`, `continueOnError` (default:
   `true`), `onProgress(processed, total, file)` (completion order), `signal`
 
 **Returns:** Promise with per-file `ok`/`error` items in input order plus
-`duration`. A file that fails during its save may be left partially written
-(saves write in place); abort is honored between files, never mid-save.
+`duration`. Saves publish atomically (temporary sibling + rename, or no-replace
+hard link for a new destination) except when the destination has hard links:
+that path is rewritten in place through its verified inode, so a failure
+partway through can leave partial bytes visible through every link. Abort is
+honored between files, never mid-save.
 
 **Example:**
 
@@ -215,8 +219,9 @@ function editTagsBatch(
 - `options` - Same options as `writeTagsBatch()`
 
 **Returns:** Same contract as `writeTagsBatch()` — per-file `ok`/`error` items
-in input order plus `duration`; a file that fails during its save may be left
-partially written.
+in input order plus `duration`. Saves publish atomically except a hard-linked
+destination, which is rewritten in place through its verified inode and can
+expose partial bytes if the write fails partway through.
 
 ### findDuplicates()
 

@@ -8,6 +8,7 @@ import type { FileHandle } from "../wasm.ts";
 import type { BroadcastAudioExtension } from "../types/bwf.ts";
 import { decodeBext, encodeBext } from "../bwf/bext.ts";
 import { UnsupportedFormatError } from "../errors.ts";
+import { assertWellFormedString } from "./string-input.ts";
 
 const BWF_FORMATS = new Set(["WAV", "FLAC"]);
 
@@ -46,6 +47,18 @@ export function setBext(
   bext: BroadcastAudioExtension,
 ): void {
   requireBwf(format);
+  const textual: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["bext description", bext.description],
+    ["bext originator", bext.originator],
+    ["bext originator reference", bext.originatorReference],
+    ["bext origination date", bext.originationDate],
+    ["bext origination time", bext.originationTime],
+    ["bext coding history", bext.codingHistory],
+    ["bext UMID", bext.umid],
+  ];
+  for (const [label, value] of textual) {
+    if (typeof value === "string") assertWellFormedString(value, label);
+  }
   handle.setBextData(encodeBext(bext));
 }
 
@@ -59,5 +72,6 @@ export function setIxml(
   data: string | null,
 ): void {
   requireBwf(format);
+  if (data !== null) assertWellFormedString(data, "iXML data");
   handle.setIxml(data);
 }

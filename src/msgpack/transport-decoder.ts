@@ -6,6 +6,11 @@
  * structure, limits, extensions, recursion and binary payloads stay in the
  * package; only the string decode step is pinned to the shared BOM-preserving
  * decoder. Binary values still follow the package's decodeBinary path.
+ *
+ * `@msgpack/msgpack` is pinned to 3.1.3 in package.json because this relies on
+ * the decoder's internal method/field shape. That shape is checked explicitly
+ * before the override: a compatible-looking update that changes it fails loudly
+ * instead of silently restoring BOM stripping.
  */
 
 import { DecodeError, Decoder, type DecoderOptions } from "@msgpack/msgpack";
@@ -31,9 +36,27 @@ function assertRemaining(
   }
 }
 
+function decoderInternals(decoder: Decoder): DecoderStringInternals {
+  const candidate = decoder as unknown as Record<string, unknown>;
+  const compatible =
+    typeof candidate.decodeString === "function" &&
+    typeof candidate.stateIsMapKey === "function" &&
+    typeof candidate.pos === "number" &&
+    typeof candidate.maxStrLength === "number" &&
+    typeof candidate.maxBinLength === "number" &&
+    "bytes" in candidate &&
+    "rawStrings" in candidate;
+  if (!compatible) {
+    throw new Error(
+      "@msgpack/msgpack decoder shape is incompatible with the BOM-preserving transport (pinned to 3.1.3): expected decodeString, stateIsMapKey, bytes, pos, rawStrings, maxStrLength, maxBinLength",
+    );
+  }
+  return decoder as unknown as DecoderStringInternals;
+}
+
 function createBomDecoder(options: Partial<DecoderOptions>): Decoder {
   const decoder = new Decoder(options);
-  const internals = decoder as unknown as DecoderStringInternals;
+  const internals = decoderInternals(decoder);
   const suppliedKeyDecoder = options.keyDecoder ?? null;
 
   internals.decodeString = function decodeString(

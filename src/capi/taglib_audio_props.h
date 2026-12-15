@@ -29,7 +29,8 @@ struct AudioPropertiesData {
     const char* container = "";
     bool isLossless = false;
     // Format-specific extended fields (0/"" = not set)
-    int mpegVersion = 0;     // MPEG::Properties: 1 or 2
+    // MPEG::Header::Version mapped explicitly: 1, 2, 2.5, or 4 (ADTS).
+    double mpegVersion = 0.0;
     int mpegLayer = 0;       // MPEG::Properties: 1, 2, or 3
     bool isEncrypted = false;    // MP4, ASF
     int version = 0;         // APE, WavPack, MPC, TTA, Shorten version

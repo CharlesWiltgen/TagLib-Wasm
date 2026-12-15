@@ -8,7 +8,8 @@
  * array view and the way to write a multi-value list. Direct Tag setters
  * (`setTitle`, `setArtist`, `setAlbum`, `setComment`, `setGenre`, `setYear`,
  * and `setTrack(number)` without a total) call TagLib's native `Tag` setters;
- * `setDate` and `setTrack(value, total)` write through the PropertyMap. This
+ * `setDate` and a positive `setTrack(value, total)` write through the
+ * PropertyMap (a non-positive track takes the scalar route). This
  * is the interface returned by `AudioFile.tag()` in the Full API. Setters are
  * chainable.
  *
@@ -65,12 +66,14 @@ export interface MutableTag {
    */
   setDate(value: string): MutableTag;
   /**
-   * Set the track number. Pass `total` to write through the TRACKNUMBER
-   * property: a positive total writes `"n/total"`, a non-positive total writes
-   * the bare number; property writes retain a legacy Xiph `TRACKNUM` field.
-   * Omit `total` to call TagLib's `Tag::setTrack`, which writes the bare
-   * number and clears any stated denominator (on Xiph it also removes legacy
-   * `TRACKNUM`). A non-positive `value` clears the field.
+   * Set the track number. Pass `total` with a positive `value` to write
+   * through the TRACKNUMBER property: a positive total writes `"n/total"`, a
+   * non-positive total writes the bare number; property writes retain a legacy
+   * Xiph `TRACKNUM` field. Omit `total` to call TagLib's `Tag::setTrack`,
+   * which writes the bare number and clears any stated denominator (on Xiph it
+   * also removes legacy `TRACKNUM`). A non-positive `value` always takes the
+   * scalar `Tag::setTrack` route (even when `total` is supplied), clearing the
+   * field and any legacy Xiph `TRACKNUM`.
    */
   setTrack(value: number, total?: number): MutableTag;
 }

@@ -120,10 +120,12 @@ export interface AudioFile {
   getMP4FreeformItems(): MP4FreeformItem[];
 
   /**
-   * Replace every MP4 freeform item. Equal mean/name/type entries are grouped
-   * into one atom; an empty array clears them all. Standard MP4 atoms are
-   * unaffected. Each encoded value is limited to 1 MiB; a larger value rejects
-   * the whole list before any atom changes.
+   * Replace every representable MP4 freeform item. The native collector
+   * excludes empty/colon-bearing `mean`/`name` components, so those atoms are
+   * outside the list's view. Equal mean/name/type entries are grouped into one
+   * atom; an empty array clears every representable freeform item. Standard
+   * MP4 atoms are unaffected. Each encoded value is limited to 1 MiB; a larger
+   * value rejects the whole list before any atom changes.
    *
    * @throws {UnsupportedFormatError} When the file is not MP4/M4A
    * @throws {MetadataError} When an item is malformed

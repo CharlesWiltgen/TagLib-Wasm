@@ -13,6 +13,7 @@ import type {
   SyltType,
 } from "../types/synchronized.ts";
 import type { RawEventTimingCodes, RawSynchronizedLyrics } from "../wasm.ts";
+import { wireTimeMs } from "./wire-time.ts";
 
 /** SYLT content types, indexed by their ID3v2 byte. */
 const SYLT_TYPES: readonly SyltType[] = [
@@ -65,12 +66,6 @@ const ETCO_EVENT_CODES = new Map<EtcoEventType, number>(
     ([code, type]) => [type, Number(code)] as const,
   ),
 );
-
-/** SYLT/ETCO times are unsigned integers on the wire: round and clamp. */
-function wireTimeMs(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(4_294_967_295, Math.max(0, Math.round(value)));
-}
 
 /** Map a raw SYLT frame onto the public shape. */
 export function toPublicSynchronizedLyrics(

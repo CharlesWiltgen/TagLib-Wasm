@@ -48,6 +48,9 @@ interface ChecksumHandleSource {
   path?: string;
   /** The File/Blob, when the handle was opened from one. */
   blob?: Blob;
+  /** Verify before and after a path read that the pathname still names the
+   * recording captured when the handle was opened. */
+  verifyPath?: () => void;
   /** True when `bytes` is a spliced header+footer image rather than the file.
    * Must be captured when the handle is created: `saveToFile()` clears the
    * instance's own flag while the bytes stay spliced. */
@@ -61,18 +64,17 @@ interface ChecksumHandleSource {
 const STREAMINFO_WINDOW = 65536;
 
 /**
- * The file's bytes — the checksum describes the file at its source, so the
- * source wins over whatever the handle holds in memory:
+ * The file's bytes — the checksum uses the same backing authority as
+ * getFileBuffer():
  *
- * 1. a path is read (WASI path mode keeps nothing in memory, and a partial handle
- *    holds a spliced header+footer image, not the file);
- * 2. a Blob/File is read (a partial File has no path — this is the only way back);
- * 3. the caller's own bytes are used only when the handle could not have spliced
- *    them, i.e. no path, no blob, and not partial (Uint8Array/ArrayBuffer inputs
- *    have no partial mode by construction);
- * 4. otherwise throw. A partial handle with no re-readable source (its source and
- *    blob are gone) has only a spliced image in memory — returning it would hash
- *    a truncated file and label it source: "audio-payload".
+ * 1. a complete resident image (a non-partial handle's bytes) wins: it is the
+ *    live recording the handle describes, even when a source pathname exists;
+ * 2. otherwise a path is read (WASI path mode before save), through
+ *    `verifyPath` so a replaced pathname is never read under the live metadata;
+ * 3. a Blob/File is read (a partial File has no path — the only way back);
+ * 4. otherwise throw. A partial handle with no re-readable source (its source
+ *    and blob are gone) has only a spliced image in memory — returning it would
+ *    hash a truncated file and label it source: "audio-payload".
  *
  * The read is whole-file on purpose: ranges cannot be derived from a spliced
  * image (the MPEG and MP4 walks need every frame and atom), and the digest needs
@@ -82,12 +84,18 @@ async function fileBytes(
   source: ChecksumHandleSource,
   getIO: () => PlatformIO,
 ): Promise<Uint8Array> {
-  // Resolve the platform only when a path has to be read. In-memory bytes and
-  // Blobs need no filesystem at all — and in the browser the resolver is a
-  // stub that throws, so an eager call would break every checksum.
-  if (source.path) return await getIO().readFile(source.path);
-  if (source.blob) return new Uint8Array(await source.blob.arrayBuffer());
   if (!source.partiallyLoaded && source.bytes.length > 0) return source.bytes;
+  // Resolve the platform only when a path has to be read. In-memory bytes,
+  // Blobs and partial spliced images need no filesystem at all — and in the
+  // browser the resolver is a stub that throws, so an eager call would break
+  // every checksum.
+  if (source.path) {
+    source.verifyPath?.();
+    const bytes = await getIO().readFile(source.path);
+    source.verifyPath?.();
+    return bytes;
+  }
+  if (source.blob) return new Uint8Array(await source.blob.arrayBuffer());
   throw new MetadataError(
     "read",
     "the handle holds no file bytes and has no readable source; a partial handle's bytes are a spliced image, not the file — checksum the source or saved path instead",
@@ -160,7 +168,10 @@ async function streamInfoWindow(
   if (source.path) {
     const io = getIO();
     if (io.readPartial) {
-      return await io.readPartial(source.path, STREAMINFO_WINDOW, 0);
+      source.verifyPath?.();
+      const window = await io.readPartial(source.path, STREAMINFO_WINDOW, 0);
+      source.verifyPath?.();
+      return window;
     }
   }
   return undefined;

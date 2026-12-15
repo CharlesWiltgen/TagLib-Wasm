@@ -13,155 +13,9 @@ import {
   encodePicture,
   encodePictureArray,
   encodePropertyMap,
-  encodeTagData,
   estimateMessagePackSize,
 } from "./encoder.ts";
 import type { ExtendedTag, Picture } from "../types.ts";
-
-describe("encodeTagData key transformation", () => {
-  it("should encode acoustidFingerprint as ACOUSTID_FINGERPRINT", () => {
-    const tag = { acoustidFingerprint: "AQADtNQYhYkYRcg" } as Record<
-      string,
-      unknown
-    >;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["ACOUSTID_FINGERPRINT"]).toStrictEqual("AQADtNQYhYkYRcg");
-    expect("acoustidFingerprint" in encoded).toStrictEqual(false);
-  });
-
-  it("should encode discNumber as DISCNUMBER", () => {
-    const tag = { discNumber: 2 } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["DISCNUMBER"]).toStrictEqual(2);
-    expect("discNumber" in encoded).toStrictEqual(false);
-  });
-
-  it("should encode basic fields to UPPERCASE", () => {
-    const tag = {
-      title: "Test",
-      artist: "Artist",
-      album: "Album",
-      year: 2025,
-      track: 3,
-    } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["TITLE"]).toStrictEqual("Test");
-    expect(encoded["ARTIST"]).toStrictEqual("Artist");
-    expect(encoded["ALBUM"]).toStrictEqual("Album");
-    expect(encoded["DATE"]).toStrictEqual(2025);
-    expect(encoded["TRACKNUMBER"]).toStrictEqual(3);
-  });
-
-  it("should preserve pictures and ratings keys as-is", () => {
-    const tag = {
-      title: "Test",
-      pictures: [
-        {
-          mimeType: "image/jpeg",
-          data: new Uint8Array([1, 2, 3]),
-          type: 3,
-        },
-      ],
-      ratings: [{ rating: 0.8, email: "", counter: 0 }],
-    } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect("pictures" in encoded).toStrictEqual(true);
-    expect("ratings" in encoded).toStrictEqual(true);
-  });
-
-  it("should encode MusicBrainz fields to UPPERCASE", () => {
-    const tag = {
-      musicbrainzTrackId: "abc-123",
-      musicbrainzReleaseId: "def-456",
-    } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["MUSICBRAINZ_TRACKID"]).toStrictEqual("abc-123");
-    expect(encoded["MUSICBRAINZ_ALBUMID"]).toStrictEqual("def-456");
-  });
-
-  it("should encode ReplayGain fields to UPPERCASE", () => {
-    const tag = {
-      replayGainTrackGain: "-6.54 dB",
-      replayGainTrackPeak: "0.98765",
-    } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["REPLAYGAIN_TRACK_GAIN"]).toStrictEqual("-6.54 dB");
-    expect(encoded["REPLAYGAIN_TRACK_PEAK"]).toStrictEqual("0.98765");
-  });
-
-  it("should encode sort fields to UPPERCASE", () => {
-    const tag = {
-      titleSort: "Title, The",
-      artistSort: "Beatles, The",
-      albumSort: "Abbey Road",
-    } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["TITLESORT"]).toStrictEqual("Title, The");
-    expect(encoded["ARTISTSORT"]).toStrictEqual("Beatles, The");
-    expect(encoded["ALBUMSORT"]).toStrictEqual("Abbey Road");
-  });
-
-  it("should pass through unknown keys as-is", () => {
-    const tag = { title: "Test", CUSTOM_FIELD: "value" } as Record<
-      string,
-      unknown
-    >;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["CUSTOM_FIELD"]).toStrictEqual("value");
-  });
-
-  it("should omit empty string values via cleanObject", () => {
-    const tag = { title: "Keep", artist: "", album: "Also Keep" } as Record<
-      string,
-      unknown
-    >;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["TITLE"]).toStrictEqual("Keep");
-    expect(encoded["ALBUM"]).toStrictEqual("Also Keep");
-    expect("ARTIST" in encoded).toStrictEqual(false);
-  });
-
-  it("should preserve null values in cleanObject", () => {
-    const tag = { title: "Keep", artist: null } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    expect(encoded["TITLE"]).toStrictEqual("Keep");
-    expect(encoded["ARTIST"]).toStrictEqual(null);
-  });
-
-  it("should handle nested objects in cleanObject", () => {
-    const tag = {
-      title: "Test",
-      nested: { inner: "value", empty: "", gone: undefined },
-    } as Record<string, unknown>;
-    const encoded = decode(
-      encodeTagData(tag as unknown as ExtendedTag),
-    ) as Record<string, unknown>;
-    const nested = encoded["nested"] as Record<string, unknown>;
-    expect(nested["inner"]).toStrictEqual("value");
-    expect("empty" in nested).toStrictEqual(false);
-    expect("gone" in nested).toStrictEqual(false);
-  });
-});
 
 describe("encodeAudioProperties", () => {
   it("should encode audio properties to MessagePack", () => {
@@ -320,7 +174,7 @@ describe("encodeBatchTagData", () => {
     expect(result).toBeInstanceOf(Uint8Array);
     const decoded = decode(result) as Record<string, unknown>[];
     expect(decoded.length).toStrictEqual(2);
-    // encodeBatchTagData uses cleanObject, not encodeTagData — no key remapping
+    // encodeBatchTagData uses cleanObject — no key remapping
     expect(decoded[0]["title"]).toStrictEqual("Song 1");
     expect(decoded[1]["artist"]).toStrictEqual("Artist 2");
   });
@@ -421,17 +275,6 @@ function makeDeepNested(): Record<string, unknown> {
   }
   return obj;
 }
-
-describe("encodeTagData error path", () => {
-  it("should throw MetadataError on unencodable data", () => {
-    const unencodable = makeDeepNested();
-    expectThrows(
-      () => encodeTagData(unencodable as unknown as ExtendedTag),
-      Error,
-      "Failed to encode tag data",
-    );
-  });
-});
 
 describe("encodeAudioProperties error path", () => {
   it("should throw MetadataError on unencodable data", () => {

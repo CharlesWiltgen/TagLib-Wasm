@@ -18,8 +18,8 @@ import {
   decodePicture,
   decodeTagData,
   encodeAudioProperties,
+  encodeMessagePack,
   encodePicture,
-  encodeTagData,
   isValidMessagePack,
 } from "../src/msgpack/index.ts";
 import type {
@@ -49,7 +49,7 @@ describe("MessagePack", () => {
           composer: fc.option(fc.string(), { nil: undefined }),
         }),
         (tagData) => {
-          const encoded = encodeTagData(tagData as unknown as ExtendedTag);
+          const encoded = encodeMessagePack(tagData as unknown as ExtendedTag);
           const decoded = decodeTagData(encoded) as Record<string, unknown>;
 
           // Check each field preserves its value
@@ -80,7 +80,7 @@ describe("MessagePack", () => {
           year: fc.integer({ min: 0, max: 9999 }),
         }),
         (tagData) => {
-          const encoded = encodeTagData(tagData as unknown as ExtendedTag);
+          const encoded = encodeMessagePack(tagData as unknown as ExtendedTag);
 
           // Must produce non-empty Uint8Array
           expect(encoded instanceof Uint8Array).toBeTruthy();
@@ -105,8 +105,8 @@ describe("MessagePack", () => {
           year: fc.integer(),
         }),
         (tagData) => {
-          const encoded1 = encodeTagData(tagData as unknown as ExtendedTag);
-          const encoded2 = encodeTagData(tagData as unknown as ExtendedTag);
+          const encoded1 = encodeMessagePack(tagData as unknown as ExtendedTag);
+          const encoded2 = encodeMessagePack(tagData as unknown as ExtendedTag);
 
           // Same input should produce identical output
           expect(encoded1.length).toStrictEqual(encoded2.length);
@@ -250,7 +250,7 @@ describe("MessagePack", () => {
           comment: fc.string({ minLength: 20, maxLength: 200 }),
         }),
         (tagData) => {
-          const msgpackSize = encodeTagData(
+          const msgpackSize = encodeMessagePack(
             tagData as unknown as ExtendedTag,
           ).length;
           const jsonSize = new TextEncoder().encode(
@@ -277,7 +277,7 @@ describe("MessagePack", () => {
           date: fc.constantFrom(0, null, undefined),
         }),
         (tagData) => {
-          const encoded = encodeTagData(tagData as unknown as ExtendedTag);
+          const encoded = encodeMessagePack(tagData as unknown as ExtendedTag);
           const decoded = decodeTagData(encoded) as Record<string, unknown>;
 
           // Empty strings and undefined should be omitted
@@ -319,7 +319,7 @@ describe("MessagePack", () => {
           comment: fc.string({ minLength: 1 }),
         }),
         (tagData) => {
-          const encoded = encodeTagData(tagData as unknown as ExtendedTag);
+          const encoded = encodeMessagePack(tagData as unknown as ExtendedTag);
           const decoded = decodeTagData(encoded) as Record<string, unknown>;
 
           // Unicode should be preserved exactly (non-empty strings)
@@ -346,15 +346,15 @@ describe("MessagePack", () => {
           const data2 = { year, title, artist } as unknown as ExtendedTag;
           const data3 = { artist, year, title } as unknown as ExtendedTag;
 
-          const decoded1 = decodeTagData(encodeTagData(data1)) as Record<
+          const decoded1 = decodeTagData(encodeMessagePack(data1)) as Record<
             string,
             unknown
           >;
-          const decoded2 = decodeTagData(encodeTagData(data2)) as Record<
+          const decoded2 = decodeTagData(encodeMessagePack(data2)) as Record<
             string,
             unknown
           >;
-          const decoded3 = decodeTagData(encodeTagData(data3)) as Record<
+          const decoded3 = decodeTagData(encodeMessagePack(data3)) as Record<
             string,
             unknown
           >;

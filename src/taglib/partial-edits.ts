@@ -11,32 +11,112 @@
  * snapshot) — not a metadata snapshot and not derived from a read.
  */
 
-import type { WasmFileHandle } from "../wasm.ts";
+import type { FileHandle, WasmFileHandle } from "../wasm.ts";
 
-export type RecordedEdit = readonly [method: string, args: readonly unknown[]];
+/**
+ * Every handle method that mutates live metadata, with its exact argument
+ * types. The recorded-edit union and the runtime method inventory are both
+ * derived from this interface, so adding or changing a mutator is explicit.
+ */
+export interface HandleMutations {
+  setProperties: WasmFileHandle["setProperties"];
+  setProperty: WasmFileHandle["setProperty"];
+  setMP4Item: WasmFileHandle["setMP4Item"];
+  removeMP4Item: WasmFileHandle["removeMP4Item"];
+  setMP4FreeformItems: NonNullable<WasmFileHandle["setMP4FreeformItems"]>;
+  setTagData: WasmFileHandle["setTagData"];
+  setPictures: WasmFileHandle["setPictures"];
+  addPicture: WasmFileHandle["addPicture"];
+  removePictures: WasmFileHandle["removePictures"];
+  setChapters: WasmFileHandle["setChapters"];
+  setSynchronizedLyrics: WasmFileHandle["setSynchronizedLyrics"];
+  setEventTimingCodes: WasmFileHandle["setEventTimingCodes"];
+  setBextData: WasmFileHandle["setBextData"];
+  setIxml: WasmFileHandle["setIxml"];
+  setRatings: WasmFileHandle["setRatings"];
+  setLyrics: WasmFileHandle["setLyrics"];
+  setId3v2Frames: WasmFileHandle["setId3v2Frames"];
+  removeId3v2Frames: WasmFileHandle["removeId3v2Frames"];
+  stripId3Tags: WasmFileHandle["stripId3Tags"];
+}
+
+type MutationMethod = keyof HandleMutations;
+
+export type RecordedEdit = {
+  readonly [K in MutationMethod]: readonly [
+    K,
+    Readonly<Parameters<HandleMutations[K]>>,
+  ];
+}[MutationMethod];
+
+/** Handle methods that are not metadata edits (reads, lifecycle, save). */
+type NonEditHandleMethod =
+  | "loadFromBuffer"
+  | "loadFromPath"
+  | "detachBacking"
+  | "adoptDetachedBacking"
+  | "loadPartial"
+  | "isValid"
+  | "save"
+  | "getFormat"
+  | "getProperties"
+  | "getProperty"
+  | "isMP4"
+  | "getMP4Item"
+  | "getMP4FreeformItems"
+  | "getTagData"
+  | "getAudioProperties"
+  | "getBuffer"
+  | "getBufferSize"
+  | "getPictures"
+  | "getChapters"
+  | "getSynchronizedLyrics"
+  | "getEventTimingCodes"
+  | "getBextData"
+  | "getIxml"
+  | "getRatings"
+  | "getLyrics"
+  | "getId3v2Frames"
+  | "hasId3Tags"
+  | "destroy"
+  | "invalidate";
+
+// Exhaustiveness guard: a new FileHandle method must be classified as either a
+// recorded mutation or a non-edit method here.
+const _allHandleMethodsClassified: Exclude<
+  keyof FileHandle,
+  MutationMethod | NonEditHandleMethod
+> extends never
+  ? true
+  : Exclude<keyof FileHandle, MutationMethod | NonEditHandleMethod> = true;
+void _allHandleMethodsClassified;
 
 /** Handle methods that mutate the live metadata. Order matters. */
-const MUTATORS: ReadonlySet<string> = new Set([
-  "setProperties",
-  "setProperty",
-  "setMP4Item",
-  "removeMP4Item",
-  "setMP4FreeformItems",
-  "setTagData",
-  "setPictures",
-  "addPicture",
-  "removePictures",
-  "setChapters",
-  "setSynchronizedLyrics",
-  "setEventTimingCodes",
-  "setBextData",
-  "setIxml",
-  "setRatings",
-  "setLyrics",
-  "setId3v2Frames",
-  "removeId3v2Frames",
-  "stripId3Tags",
-]);
+const MUTATORS = {
+  setProperties: true,
+  setProperty: true,
+  setMP4Item: true,
+  removeMP4Item: true,
+  setMP4FreeformItems: true,
+  setTagData: true,
+  setPictures: true,
+  addPicture: true,
+  removePictures: true,
+  setChapters: true,
+  setSynchronizedLyrics: true,
+  setEventTimingCodes: true,
+  setBextData: true,
+  setIxml: true,
+  setRatings: true,
+  setLyrics: true,
+  setId3v2Frames: true,
+  removeId3v2Frames: true,
+  stripId3Tags: true,
+} as const satisfies { readonly [K in MutationMethod]: true };
+
+function isMutationMethod(method: string): method is MutationMethod {
+  return Object.hasOwn(MUTATORS, method);
+}
 
 type RecordingState = {
   readonly target: WasmFileHandle;
@@ -98,17 +178,20 @@ export function recordEdits(
       const value = Reflect.get(target, prop, target) as unknown;
       if (typeof value !== "function") return value;
       const fn = value as (...args: unknown[]) => unknown;
-      if (typeof prop !== "string" || !MUTATORS.has(prop)) {
+      if (typeof prop !== "string" || !isMutationMethod(prop)) {
         return fn.bind(target);
       }
+      const method = prop;
       return (...args: unknown[]) => {
         if (!state.active) return fn.apply(target, args);
-        const snapshot = args.map(cloneValue);
+        const snapshot = args.map(cloneValue) as unknown as Readonly<
+          Parameters<HandleMutations[typeof method]>
+        >;
         const result = fn.apply(target, args);
         // A false return means the operation was rejected; replaying it on a
         // fresh generation would wrongly apply it.
         if (result !== false) {
-          state.edits.push([prop, snapshot]);
+          state.edits.push([method, snapshot] as RecordedEdit);
         }
         return result;
       };
@@ -128,9 +211,11 @@ export function replayEdits(
     if (typeof fn !== "function") {
       throw new Error(`this build cannot replay ${method}`);
     }
-    const result = (fn as (...a: unknown[]) => unknown).apply(handle, [
-      ...args,
-    ]);
+    const replayArgs = [...args] as unknown[];
+    const result = (fn as (...a: unknown[]) => unknown).apply(
+      handle,
+      replayArgs,
+    );
     if (result === false) {
       throw new Error(`the recorded ${method} edit was rejected`);
     }

@@ -172,7 +172,7 @@ public:
 
     bool isLossless() const { return data.isLossless; }
 
-    int mpegVersion() const { return data.mpegVersion; }
+    double mpegVersion() const { return data.mpegVersion; }
 
     int mpegLayer() const { return data.mpegLayer; }
 

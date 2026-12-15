@@ -72,14 +72,25 @@ static void fill_mpeg(AudioPropertiesData& info, TagLib::MPEG::File* f)
 {
     auto const* props = f->audioProperties();
     if (props) {
-        info.mpegVersion =
-            props->version() == TagLib::MPEG::Header::Version1 ? 1 : 2;
+        switch (props->version()) {
+            case TagLib::MPEG::Header::Version1:
+                info.mpegVersion = 1.0;
+                break;
+            case TagLib::MPEG::Header::Version2:
+                info.mpegVersion = 2.0;
+                break;
+            case TagLib::MPEG::Header::Version2_5:
+                info.mpegVersion = 2.5;
+                break;
+            case TagLib::MPEG::Header::Version4:
+                info.mpegVersion = 4.0;
+                break;
+        }
         info.mpegLayer = props->layer();
         fill_mpeg_lame(info, f, props);
     }
     // ADTS (raw .aac) also parses through MPEG::File (MPEG::Header::isADTS,
-    // mpegheader.cpp) — label the stream, not the file class. Twin of the
-    // check in build/taglib_embind.cpp — keep in sync.
+    // mpegheader.cpp) — label the stream, not the file class.
     if (props && props->isADTS()) {
         info.codec = "AAC";
         info.container = "ADTS";
@@ -105,8 +116,7 @@ static void fill_mp4(AudioPropertiesData& info, const TagLib::MP4::File* f)
         info.isEncrypted = props->isEncrypted();
         info.codecId = props->codecId().to8Bit(true);
         // TagLib 2.3.2 detects AC-3/E-AC-3/FLAC/DTS/Opus sample entries in
-        // MP4 (previously all non-ALAC tracks read as AAC). Twin of the
-        // switch in build/taglib_embind.cpp — keep in sync.
+        // MP4 (previously all non-ALAC tracks read as AAC).
         switch (props->codec()) {
             case TagLib::MP4::Properties::AAC:
                 info.codec = "AAC";
@@ -241,8 +251,7 @@ static void fill_aiff(AudioPropertiesData& info,
     // AIFF-C's COMM chunk names the codec in a 4CC: a plain AIFF (empty
     // type) or NONE/sowt AIFF-C is uncompressed PCM, fl32/fl64 are IEEE
     // float, ulaw/alaw are G.711 (lossy). Anything else is a compressed
-    // AIFF-C codec this layer cannot name. Twin of build/taglib_embind.cpp
-    // codec() - keep both in sync (taglib-e2cg).
+    // AIFF-C codec this layer cannot name (taglib-e2cg).
     apply_aiff_codec(
         info,
         aiff_compression_type(
@@ -659,7 +668,12 @@ uint32_t encode_extended_audio(
 
     if (info.mpegVersion > 0) {
         mpack_write_cstr(writer, "mpegVersion");
-        mpack_write_uint(writer, static_cast<uint32_t>(info.mpegVersion));
+        if (info.mpegVersion == static_cast<int>(info.mpegVersion)) {
+            mpack_write_uint(writer,
+                             static_cast<uint32_t>(info.mpegVersion));
+        } else {
+            mpack_write_double(writer, info.mpegVersion);
+        }
         written++;
     }
 

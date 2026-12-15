@@ -9,14 +9,13 @@
  *
  * @example
  * ```typescript
- * import { decodeTagData, encodeTagData } from "./msgpack/index.ts";
+ * import { decodeMessagePack, encodePropertyMap } from "./msgpack/index.ts";
  *
  * // Decode MessagePack data from C API
- * const tagData = decodeTagData(msgpackBuffer);
- * console.log(tagData.title, tagData.artist);
+ * const data = decodeMessagePack(msgpackBuffer);
  *
- * // Encode tag data for writing back
- * const encoded = encodeTagData(modifiedTags);
+ * // Encode one property patch for a native write
+ * const encoded = encodePropertyMap(propertyPatch);
  * ```
  */
 
@@ -47,7 +46,6 @@ export {
   encodePicture,
   encodePictureArray,
   encodePropertyMap,
-  encodeTagData,
   estimateMessagePackSize,
 } from "./encoder.ts";
 

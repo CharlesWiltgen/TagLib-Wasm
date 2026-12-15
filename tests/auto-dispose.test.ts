@@ -11,6 +11,7 @@
 import { expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import type { TagLib as TagLibType } from "../src/taglib/taglib-class.ts";
+import type { MutableTag } from "../src/taglib/mutable-tag.ts";
 import { readFixture } from "./backend-adapter.ts";
 import type { Format } from "./shared-fixtures.ts";
 
@@ -99,3 +100,50 @@ it("explicit dispose() destroys the handle and destroy() is idempotent", async (
   handle.destroy();
   expect(handle.destroyed, "destroy() is idempotent").toStrictEqual(true);
 });
+
+for (const wasmType of ["wasi", "emscripten"] as const) {
+  it(`[${wasmType}] a retained MutableTag keeps its owning AudioFile alive`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: wasmType });
+    let tag: MutableTag | undefined;
+    const handle = await (async () => {
+      const wrapper = await taglib.open(await readFixture("mp3"));
+      const wrapperWithHandle = wrapper as unknown as {
+        fileHandle: DisposableHandle;
+      };
+      tag = wrapper.tag();
+      return wrapperWithHandle.fileHandle;
+    })();
+    for (let i = 0; i < 3; i++) {
+      forceGc();
+      await flushMacrotask();
+    }
+    expect(
+      handle.destroyed,
+      "the tag facade must retain the wrapper registered for auto-disposal",
+    ).toStrictEqual(false);
+    expect(tag?.title).toStrictEqual("Kiss");
+    tag?.setTitle("Retained");
+    expect(tag?.title).toStrictEqual("Retained");
+
+    tag = undefined;
+    const disposed = await waitForDisposal(handle);
+    expect(
+      disposed,
+      "releasing the last tag reference must let the wrapper auto-dispose",
+    ).toStrictEqual(true);
+  });
+
+  it(`[${wasmType}] explicit dispose invalidates a retained MutableTag`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: wasmType });
+    const wrapper = await taglib.open(await readFixture("mp3"));
+    const wrapperWithHandle = wrapper as unknown as {
+      fileHandle: DisposableHandle;
+    };
+    const handle = wrapperWithHandle.fileHandle;
+    const tag = wrapper.tag();
+    wrapper.dispose();
+    expect(handle.destroyed).toStrictEqual(true);
+    expect(() => tag.title).toThrow();
+    expect(() => tag.setTitle("After dispose")).toThrow();
+  });
+}

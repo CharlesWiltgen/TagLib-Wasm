@@ -372,6 +372,10 @@ inline bool prepare_mp4_atom_edit(const MP4AtomEdit& edit,
                                          : MP4EditAction::FreeForm;
         return true;
     }
+    // The legacy numeric `gnre` atom folds into `©gen` on parse, so an exact
+    // string-item write cannot round-trip: reject it at the same layer as the
+    // other non-string atoms instead of creating a numeric item.
+    if (edit.key == "gnre") return false;
     static const MP4ItemTypeProbe probe;
     if (probe.isComplex(atom)) return false;
     if (edit.values.empty()) {

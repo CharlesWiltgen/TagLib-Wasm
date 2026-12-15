@@ -36,6 +36,8 @@ function normalizeUnsignedInt(value: number, field: string): number {
   return truncated;
 }
 
+const OWNER = Symbol("tagOwner");
+
 /** Define the read-only surface; every getter reads the current handle. */
 function buildGetters(handle: FileHandle): MutableTag {
   const tag = {} as MutableTag;
@@ -62,12 +64,17 @@ function buildGetters(handle: FileHandle): MutableTag {
   return tag;
 }
 
-/** Build the mutable tag facade. Reads follow the current handle state. */
-export function buildMutableTag(handle: FileHandle): MutableTag {
+/**
+ * Build the mutable tag facade. Reads follow the current handle state.
+ * `owner` is the AudioFile registered for auto-disposal; the facade holds it
+ * so dropping the wrapper alone cannot finalize a still-reachable tag.
+ */
+export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
   // Validate eagerly (an invalidated handle rejects tag()) and build a facade
   // whose getters read through to the handle after saves and writes.
   handle.getTagData();
   const tag = buildGetters(handle);
+  Object.defineProperty(tag, OWNER, { value: owner });
 
   tag.setTitle = (value) => {
     handle.setTagData({ title: value });

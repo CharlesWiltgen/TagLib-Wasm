@@ -1,8 +1,27 @@
 # ADR-001: Dual Wasm/JS boundary protocols (Embind imperative vs. WASI declarative)
 
-- **Status:** Accepted (Option A) — 2026-06-03, on resolution of `taglib-g0f`
-- **Date:** 2026-05-14 (proposed) · 2026-06-03 (accepted)
+- **Status:** Superseded — 2026-12-14. Historical record of the retired
+  declarative WASI snapshot protocol.
+- **Current architecture:** Both backends hold one live parsed TagLib file as
+  the state. Emscripten keeps its Embind handle; WASI keeps an integer handle
+  in `src/capi/taglib_live.cpp` (`LiveFile` over `FileRef`) whose reads project
+  the live object on demand and whose writes call TagLib setters immediately.
+  MessagePack is now only an argument encoding for complex live verbs
+  (`encodeStructuredWrite` / `encodePropertyMap`), not a file-state snapshot.
+  See "The backend state model" in `AGENTS.md`,
+  `src/runtime/wasi-adapter/file-handle.ts`, and
+  `build/taglib_embind.cpp`.
+- **Original status:** Accepted (Option A) — 2026-06-03, on resolution of
+  `taglib-g0f`
+- **Date:** 2026-05-14 (proposed) · 2026-06-03 (accepted) · 2026-12-14
+  (superseded)
 - **Deciders:** Charles Wiltgen (repo owner)
+
+> **Superseded notice:** The declarative WASI snapshot exchange described
+> below (staged JS `tagData`, `tl_read_tags` / `tl_write_tags` snapshots,
+> `_`-prefixed write directives) is retired. The live-handle model replaced it
+> without changing the public API; this document is kept as the historical
+> record of the decision that shaped the wrappers, not as current guidance.
 
 ## Context
 
@@ -217,7 +236,12 @@ that links here for rationale.
 
 ## Consequences
 
-Option A is in force:
+> **Historical (superseded):** the consequences below describe the retired
+> snapshot protocol. Option A was in force until the live-handle model made
+> both backends state the same live object; the parity-test and state-model
+> rules it motivated still apply.
+
+Option A was in force:
 
 - The dual-protocol divergence is **load-bearing and permanent.** Every feature
   with format-specific behavior costs ~2× to implement (an Embind binding plus

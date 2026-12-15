@@ -8,28 +8,6 @@ import type {
   Picture,
   PropertyMap,
 } from "../types.ts";
-import { toTagLibKey } from "../constants/properties.ts";
-import { isShadowedNumericMirror } from "../utils/mirror-fields.ts";
-
-/**
- * Structured (non-text-property) keys carried verbatim through the msgpack
- * boundary so the C++ decoder routes them to their channel instead of the
- * PropertyMap.
- */
-export const PASSTHROUGH_KEYS = new Set([
-  "pictures",
-  "ratings",
-  "lyrics",
-  "chapters",
-  "synchronizedLyrics",
-  "eventTimingCodes",
-  "_mp4ChapterStyle",
-  "bextData",
-  "ixml",
-  "id3Tags",
-  // Exact MP4 atom edits: `[key, type, values]` tuples, never remapped.
-  "_mp4AtomEdits",
-]);
 
 const MSGPACK_ENCODE_OPTIONS: EncoderOptions = {
   sortKeys: false,
@@ -40,69 +18,8 @@ const MSGPACK_ENCODE_OPTIONS: EncoderOptions = {
 };
 
 /**
- * Flatten the in-memory lyrics value to the plain text strings the "LYRICS"
- * PropertyMap key accepts. Tolerates the three shapes `tagData.lyrics` can hold:
- * a `RawLyrics[]` (from `setLyrics`), a `string[]` (from `setProperties`), or a
- * bare `string` (from a fresh read of the "LYRICS" property).
- */
-function lyricsTexts(value: unknown): string[] {
-  const entries = Array.isArray(value) ? value : [value];
-  return entries
-    .map((entry) => {
-      if (typeof entry === "string") return entry;
-      const text = (entry as { text?: unknown })?.text;
-      return typeof text === "string" ? text : "";
-    })
-    .filter((text) => text !== "");
-}
-
-export function encodeTagData(tagData: ExtendedTag): Uint8Array {
-  try {
-    // A raw field and its numeric mirror (`date`/`year`, `trackNumber`/`track`)
-    // translate to ONE wire key, so emitting both collides and the int would win
-    // — that is what rewrote "1975-10-31" as "1975" and "3/12" as "3" on save
-    // (taglib-bk7, taglib-qpl). The raw string carries more, so it wins.
-    const data = tagData as Record<string, unknown>;
-
-    const remapped: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(tagData)) {
-      if (isShadowedNumericMirror(data, key)) continue;
-      if (key === "lyrics") {
-        // TagLib has no LYRICS *complex* property, so unsynchronized lyrics
-        // persist only via the text "LYRICS" PropertyMap key (the ID3v2/MP4/Xiph
-        // frame factories turn it into USLT/©lyr/etc). Emit the text under the
-        // uppercase wire key so it actually writes — the lowercase passthrough
-        // key is dropped by the C API's property decoder. description/language
-        // are not representable via the PropertyMap on either backend
-        // (taglib-gq9).
-        const texts = lyricsTexts(value);
-        if (texts.length > 0) remapped["LYRICS"] = texts;
-        continue;
-      }
-      if (PASSTHROUGH_KEYS.has(key)) {
-        remapped[key] = value;
-      } else {
-        remapped[toTagLibKey(key)] = value;
-      }
-    }
-    const cleaned = cleanObject(remapped) as Record<string, unknown>;
-    // An empty iXML string is the explicit clear; cleanObject drops empty
-    // strings, which left the WASI write map without the key and retained the
-    // original chunk while Emscripten cleared it.
-    if (remapped.ixml === "") cleaned.ixml = "";
-    return encode(cleaned, MSGPACK_ENCODE_OPTIONS);
-  } catch (error) {
-    throw new MetadataError(
-      "write",
-      `Failed to encode tag data: ${errorMessage(error)}`,
-    );
-  }
-}
-
-/**
- * Encode one structured-operation argument map verbatim. Unlike encodeTagData
- * this performs no key translation and keeps empty strings/arrays intact for
- * the dedicated channel decoders.
+ * Encode one structured-operation argument map verbatim, keeping empty
+ * strings/arrays intact for the dedicated channel decoders.
  */
 export function encodeStructuredWrite(
   args: Record<string, unknown>,

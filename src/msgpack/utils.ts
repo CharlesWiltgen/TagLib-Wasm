@@ -19,7 +19,7 @@ import {
   isValidMessagePack,
 } from "./decoder.ts";
 
-import { compareEncodingEfficiency, encodeTagData } from "./encoder.ts";
+import { compareEncodingEfficiency, encodeMessagePack } from "./encoder.ts";
 
 /**
  * High-level MessagePack utilities for common TagLib-Wasm operations
@@ -115,7 +115,7 @@ export class MessagePackUtils {
   static fromJson(jsonString: string): Uint8Array {
     try {
       const data = JSON.parse(jsonString);
-      return encodeTagData(data);
+      return encodeMessagePack(data);
     } catch (error) {
       throw new MetadataError(
         "write",

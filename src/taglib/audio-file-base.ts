@@ -77,7 +77,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   tag(): MutableTag {
-    return buildMutableTag(this.handle);
+    return buildMutableTag(this.handle, this);
   }
 
   audioProperties(): AudioProperties | undefined {

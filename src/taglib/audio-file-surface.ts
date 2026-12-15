@@ -39,6 +39,8 @@ import {
 } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
+import { assertWellFormedString } from "./string-input.ts";
+import { wireTimeMs } from "./wire-time.ts";
 
 /** Normalize to the documented 0..1 scale; NaN maps to unrated. */
 function sanitizeRatingValue(value: number): number {
@@ -122,6 +124,12 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   setPictures(pictures: Picture[]): void {
     // An empty list is a clear, not a storage request: every format accepts it.
     if (pictures.length > 0) assertPicturesSupported(this.getFormat());
+    for (const picture of pictures) {
+      assertWellFormedString(picture.mimeType, "picture mime type");
+      if (picture.description !== undefined) {
+        assertWellFormedString(picture.description, "picture description");
+      }
+    }
     this.handle.setPictures(
       pictures.map((pic) => ({
         mimeType: pic.mimeType,
@@ -134,6 +142,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   addPicture(picture: Picture): void {
     assertPicturesSupported(this.getFormat());
+    assertWellFormedString(picture.mimeType, "picture mime type");
+    if (picture.description !== undefined) {
+      assertWellFormedString(picture.description, "picture description");
+    }
     this.handle.addPicture({
       mimeType: picture.mimeType,
       data: picture.data,
@@ -181,6 +193,14 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         operation: "setChapters",
       });
     }
+    for (const chapter of chapters) {
+      if (chapter.title !== undefined) {
+        assertWellFormedString(chapter.title, "chapter title");
+      }
+      if (chapter.id !== undefined) {
+        assertWellFormedString(chapter.id, "chapter id");
+      }
+    }
     const partial = this.isPartiallyLoaded();
     const sorted = sortChapters(chapters);
     // Only ID3v2 CHAP serializes the inferred end time. MP4 writers use only
@@ -194,8 +214,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     const source = fmt === "MP4" ? style : "id3";
     const raw: RawChapter[] = sorted.map((c, i) => ({
       ...(c.id !== undefined ? { id: c.id } : {}),
-      startTimeMs: c.startTimeMs,
-      endTimeMs: inferEndTimeMs(sorted, i, trackEndMs) ?? c.startTimeMs,
+      startTimeMs: wireTimeMs(c.startTimeMs),
+      endTimeMs: wireTimeMs(
+        inferEndTimeMs(sorted, i, trackEndMs) ?? c.startTimeMs,
+      ),
       ...(c.title !== undefined ? { title: c.title } : {}),
       source,
     }));
@@ -209,6 +231,18 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void {
     assertMp3(this.getFormat(), "setSynchronizedLyrics");
+    for (const entry of lyrics) {
+      assertWellFormedString(entry.language, "synchronized lyrics language");
+      if (entry.description !== undefined) {
+        assertWellFormedString(
+          entry.description,
+          "synchronized lyrics description",
+        );
+      }
+      for (const line of entry.lines) {
+        assertWellFormedString(line.text, "synchronized lyrics line text");
+      }
+    }
     this.handle.setSynchronizedLyrics(lyrics.map(toRawSynchronizedLyrics));
   }
 
@@ -262,6 +296,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setRatings(ratings: Rating[]): void {
     for (const r of ratings) {
+      if (r.email !== undefined) {
+        assertWellFormedString(r.email, "rating email");
+      }
       if (
         r.counter !== undefined &&
         (!Number.isFinite(r.counter) ||
@@ -295,6 +332,15 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setLyrics(lyrics: UnsyncedLyrics[]): void {
+    for (const lyric of lyrics) {
+      assertWellFormedString(lyric.text, "lyrics text");
+      if (lyric.description !== undefined) {
+        assertWellFormedString(lyric.description, "lyrics description");
+      }
+      if (lyric.language !== undefined) {
+        assertWellFormedString(lyric.language, "lyrics language");
+      }
+    }
     this.handle.setLyrics(
       lyrics.map((l) => ({
         text: l.text,

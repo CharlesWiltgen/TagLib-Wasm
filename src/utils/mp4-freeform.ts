@@ -12,6 +12,7 @@ import type {
   RawMP4FreeformItem,
 } from "../types/tags.ts";
 import { MetadataError } from "../errors.ts";
+import { assertWellFormedString } from "../taglib/string-input.ts";
 import { UTF8_DECODER } from "./utf8.ts";
 
 type KnownFreeformType = Exclude<MP4FreeformType, "other">;
@@ -114,6 +115,7 @@ function encodeFreeformValue(
         'MP4 freeform type "utf8" requires a string value',
       );
     }
+    assertWellFormedString(value, "MP4 freeform utf8 value");
     return new TextEncoder().encode(value);
   }
   if (type === "integer") {
@@ -160,6 +162,19 @@ function decodeFreeformValue(
 export function validateFreeformItems(items: readonly MP4FreeformItem[]): void {
   const types = new Map<string, number>();
   for (const item of items) {
+    validateAtomPart("mean", item.mean);
+    validateAtomPart("name", item.name);
+    assertWellFormedString(item.mean, "MP4 freeform mean");
+    assertWellFormedString(item.name, "MP4 freeform name");
+    if (item.type === "utf8") {
+      if (typeof item.value !== "string") {
+        throw new MetadataError(
+          "write",
+          'MP4 freeform type "utf8" requires a string value',
+        );
+      }
+      assertWellFormedString(item.value, "MP4 freeform utf8 value");
+    }
     const atom = `${item.mean}\u0000${item.name}`;
     const type = freeformCode(item.type, item.typeCode);
     const previous = types.get(atom);
@@ -177,6 +192,8 @@ export function validateFreeformItems(items: readonly MP4FreeformItem[]): void {
 export function toRawFreeformItem(item: MP4FreeformItem): RawMP4FreeformItem {
   validateAtomPart("mean", item.mean);
   validateAtomPart("name", item.name);
+  assertWellFormedString(item.mean, "MP4 freeform mean");
+  assertWellFormedString(item.name, "MP4 freeform name");
   return {
     mean: item.mean,
     name: item.name,

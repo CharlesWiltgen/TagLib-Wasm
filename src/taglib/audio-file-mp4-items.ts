@@ -13,6 +13,7 @@ import {
   validateFreeformItems,
 } from "../utils/mp4-freeform.ts";
 import { MetadataError, UnsupportedFormatError } from "../errors.ts";
+import { assertWellFormedString } from "./string-input.ts";
 
 /** Throw unless the format is MP4/M4A. */
 function assertMp4(handle: WasmFileHandle, format: FileType): void {
@@ -38,6 +39,13 @@ export function assertItemKey(key: string, operation: "read" | "write"): void {
     throw new MetadataError(
       operation,
       `"${key}" is a complex MP4 atom: use the picture or chapter API`,
+    );
+  }
+  if (key === "gnre") {
+    throw new MetadataError(
+      operation,
+      `"gnre" is the legacy numeric genre atom and cannot round-trip through the exact-item API: use getProperty("genre") or setProperty("genre", ...) instead`,
+      key,
     );
   }
 }
@@ -83,6 +91,8 @@ export function setMP4ItemOnHandle(
 ): void {
   assertMp4(handle, format);
   assertItemKey(key, "write");
+  assertWellFormedString(key, "MP4 atom key");
+  assertWellFormedString(value, "MP4 item value");
   if (new TextEncoder().encode(value).byteLength > MP4_ITEM_VALUE_LIMIT) {
     throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
   }
@@ -113,6 +123,7 @@ export function removeMP4ItemFromHandle(
 ): void {
   assertMp4(handle, format);
   assertItemKey(key, "write");
+  assertWellFormedString(key, "MP4 atom key");
   if (key === "rtng") {
     handle.removeMP4Item(key);
     return;

@@ -13,7 +13,6 @@ import {
   encodePicture,
   encodePictureArray,
   encodePropertyMap,
-  encodeTagData,
   estimateMessagePackSize,
 } from "../src/msgpack/encoder.ts";
 import {
@@ -36,50 +35,6 @@ import type {
   PictureType,
 } from "../src/types.ts";
 
-describe("encodeTagData", () => {
-  it("should encode basic tag fields to msgpack", () => {
-    const tag = {
-      title: "Test",
-      artist: "Artist",
-      year: 2025,
-    } as unknown as ExtendedTag;
-    const result = encodeTagData(tag);
-    expect(result instanceof Uint8Array).toStrictEqual(true);
-    expect(result.length > 0).toStrictEqual(true);
-  });
-
-  it("should strip undefined and empty string fields", () => {
-    const tag = {
-      title: "Title",
-      artist: "",
-      album: undefined,
-    } as unknown as ExtendedTag;
-    const encoded = encodeTagData(tag);
-    const decoded = decodeTagData(encoded) as Record<string, unknown>;
-    expect(decoded.title).toStrictEqual("Title");
-    expect(decoded.artist).toStrictEqual(undefined);
-    expect(decoded.album).toStrictEqual(undefined);
-  });
-
-  it("should preserve null values", () => {
-    const tag = { title: "T", comment: null } as unknown as ExtendedTag;
-    const encoded = encodeTagData(tag);
-    const decoded = decodeTagData(encoded) as Record<string, unknown>;
-    expect(decoded.comment).toStrictEqual(null);
-  });
-
-  it("should pass through pictures key without remapping", () => {
-    const tag = {
-      title: "T",
-      pictures: [{ mimeType: "image/jpeg", data: new Uint8Array([1]) }],
-    } as unknown as ExtendedTag;
-    const encoded = encodeTagData(tag);
-    const decoded = decodeTagData(encoded) as Record<string, unknown>;
-    expect(decoded.title).toStrictEqual("T");
-    expect(Array.isArray(decoded.pictures)).toStrictEqual(true);
-  });
-});
-
 describe("decodeTagData", () => {
   it("should decode msgpack to tag data", () => {
     const tag = {
@@ -87,7 +42,7 @@ describe("decodeTagData", () => {
       artist: "Band",
       trackNumber: 3,
     } as unknown as ExtendedTag;
-    const encoded = encodeTagData(tag);
+    const encoded = encode(tag);
     const decoded = decodeTagData(encoded) as Record<string, unknown>;
     expect(decoded.title).toStrictEqual("Song");
     expect(decoded.artist).toStrictEqual("Band");
@@ -612,7 +567,7 @@ describe("MessagePackUtils.getPerformanceComparison", () => {
 describe("MessagePackUtils.toJson", () => {
   it("should convert valid msgpack to JSON string", () => {
     const tag = { title: "Test" } as unknown as ExtendedTag;
-    const encoded = encodeTagData(tag);
+    const encoded = encodeMessagePack(tag);
     const json = MessagePackUtils.toJson(encoded);
     const parsed = JSON.parse(json) as Record<string, unknown>;
     expect(parsed.title).toStrictEqual("Test");
@@ -647,8 +602,8 @@ describe("MessagePackUtils.fromJson", () => {
 
 describe("MessagePackUtils.batchDecode", () => {
   it("should decode multiple valid buffers", () => {
-    const tag1 = encodeTagData({ title: "A" } as unknown as ExtendedTag);
-    const tag2 = encodeTagData({ title: "B" } as unknown as ExtendedTag);
+    const tag1 = encodeMessagePack({ title: "A" } as unknown as ExtendedTag);
+    const tag2 = encodeMessagePack({ title: "B" } as unknown as ExtendedTag);
     const results = MessagePackUtils.batchDecode([tag1, tag2]);
     expect(results.length).toStrictEqual(2);
     expect(results[0].success).toStrictEqual(true);
@@ -659,7 +614,7 @@ describe("MessagePackUtils.batchDecode", () => {
   });
 
   it("should capture errors for invalid buffers", () => {
-    const valid = encodeTagData({ title: "OK" } as unknown as ExtendedTag);
+    const valid = encodeMessagePack({ title: "OK" } as unknown as ExtendedTag);
     const invalid = new Uint8Array([0xff, 0xff]);
     const results = MessagePackUtils.batchDecode([valid, invalid]);
     expect(results[0].success).toStrictEqual(true);

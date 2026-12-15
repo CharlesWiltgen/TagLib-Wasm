@@ -14,8 +14,8 @@ import {
   decodePicture,
   decodeTagData,
   encodeAudioProperties,
+  encodeMessagePack,
   encodePicture,
-  encodeTagData,
   getMessagePackInfo,
   isValidMessagePack,
   MessagePackUtils,
@@ -58,16 +58,8 @@ const samplePicture: Picture = {
 };
 
 describe("MessagePack", () => {
-  it("encodeTagData - encodes tag data to MessagePack", () => {
-    const encoded = encodeTagData(sampleTagData);
-
-    expect(encoded instanceof Uint8Array).toStrictEqual(true);
-    expect(encoded.length > 0).toStrictEqual(true);
-    expect(isValidMessagePack(encoded)).toStrictEqual(true);
-  });
-
   it("decodeTagData - decodes MessagePack tag data", () => {
-    const encoded = encodeTagData(sampleTagData);
+    const encoded = encodeMessagePack(sampleTagData);
     const decoded = decodeTagData(encoded) as Record<string, unknown>;
     const expected = sampleTagData as unknown as Record<string, unknown>;
 
@@ -117,7 +109,7 @@ describe("MessagePack", () => {
   });
 
   it("decodeMessagePackAuto - automatically detects data type", () => {
-    const encodedTag = encodeTagData(sampleTagData);
+    const encodedTag = encodeMessagePack(sampleTagData);
     const decodedTag = decodeMessagePackAuto(encodedTag);
     expect(typeof decodedTag).toStrictEqual("object");
     expect((decodedTag as ExtendedTag).title).toStrictEqual(
@@ -133,7 +125,7 @@ describe("MessagePack", () => {
   });
 
   it("isValidMessagePack - validates MessagePack data", () => {
-    const validData = encodeTagData(sampleTagData);
+    const validData = encodeMessagePack(sampleTagData);
     expect(isValidMessagePack(validData)).toStrictEqual(true);
 
     const invalidData = new Uint8Array([0x00, 0x01, 0x02, 0x03]);
@@ -144,7 +136,7 @@ describe("MessagePack", () => {
   });
 
   it("getMessagePackInfo - provides data information", () => {
-    const encoded = encodeTagData(sampleTagData);
+    const encoded = encodeMessagePack(sampleTagData);
     const info = getMessagePackInfo(encoded);
 
     expect(info.isValid).toStrictEqual(true);
@@ -162,7 +154,7 @@ describe("MessagePack", () => {
   });
 
   it("MessagePackUtils.decode - smart decode functionality", () => {
-    const encodedTag = encodeTagData(sampleTagData);
+    const encodedTag = encodeMessagePack(sampleTagData);
     const decoded = MessagePackUtils.decode(encodedTag);
 
     expect(typeof decoded).toStrictEqual("object");
@@ -170,7 +162,7 @@ describe("MessagePack", () => {
   });
 
   it("MessagePackUtils.safeDecodeTagData - safe decoding with error handling", () => {
-    const validEncoded = encodeTagData(sampleTagData);
+    const validEncoded = encodeMessagePack(sampleTagData);
     const validDecoded = MessagePackUtils.safeDecodeTagData(validEncoded);
     expect(validDecoded?.title).toStrictEqual(sampleTagData.title);
 
@@ -191,7 +183,7 @@ describe("MessagePack", () => {
   });
 
   it("MessagePackUtils.toJson - convert MessagePack to JSON", () => {
-    const encoded = encodeTagData(sampleTagData);
+    const encoded = encodeMessagePack(sampleTagData);
     const jsonString = MessagePackUtils.toJson(encoded);
 
     expect(typeof jsonString).toStrictEqual("string");
@@ -212,7 +204,7 @@ describe("MessagePack", () => {
   });
 
   it("MessagePackUtils.batchDecode - batch processing", () => {
-    const encoded1 = encodeTagData(sampleTagData);
+    const encoded1 = encodeMessagePack(sampleTagData);
     const encoded2 = encodeAudioProperties(sampleAudioProperties);
     const invalidData = new Uint8Array([0x00, 0x01]);
 
@@ -252,7 +244,7 @@ describe("MessagePack", () => {
     const testCases = [sampleTagData, sampleAudioProperties, samplePicture];
 
     for (const testData of testCases) {
-      const encoded = encodeTagData(testData as ExtendedTag);
+      const encoded = encodeMessagePack(testData as ExtendedTag);
       const decoded = decodeTagData(encoded);
 
       for (const [key, value] of Object.entries(testData)) {
@@ -273,7 +265,7 @@ describe("MessagePack", () => {
       albumArtist: "Valid Artist",
     } as unknown as ExtendedTag;
 
-    const encoded = encodeTagData(specialData);
+    const encoded = encodeMessagePack(specialData);
     const decoded = decodeTagData(encoded) as Record<string, unknown>;
 
     expect(decoded.title).toStrictEqual("Test");

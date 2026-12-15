@@ -16,7 +16,11 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { resolveAbsolutePath } from "../utils/file.ts";
+import {
+  resolveAbsolutePath,
+  resolveFileIdentity,
+  sameFileVersion,
+} from "../utils/file.ts";
 import {
   assertSavableHandle,
   type Backing,
@@ -162,6 +166,25 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     return true;
   }
 
+  /**
+   * Reacquiring bytes from the source pathname is only valid while that path
+   * still names the recording captured at open. A replaced source is never
+   * read back under the live metadata of the original.
+   */
+  private assertSourceGeneration(): void {
+    const origin = this.backing.originPath;
+    const identity = this.backing.identity;
+    if (origin === undefined || identity === undefined) return;
+    const now = resolveFileIdentity(origin);
+    if (now === undefined || !sameFileVersion(identity, now)) {
+      throw new FileOperationError(
+        "read",
+        `Cannot read back the source: ${origin} changed since it was opened`,
+        origin,
+      );
+    }
+  }
+
   getFileBuffer(): Uint8Array {
     // The handle holds only the header and footer windows: returning that
     // image as the file would drop every byte of audio in between.
@@ -180,8 +203,11 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       // taglib-0sv: never swallow read failures into an empty buffer —
       // consumers write the result back to disk, truncating their file.
       try {
-        this.pathModeBuffer = readFileSync(this.sourcePath);
-        return this.pathModeBuffer;
+        this.assertSourceGeneration();
+        const bytes = readFileSync(this.sourcePath);
+        this.assertSourceGeneration();
+        this.pathModeBuffer = bytes;
+        return bytes;
       } catch (error) {
         if (error instanceof FileOperationError) throw error;
         throw new FileOperationError(
@@ -199,22 +225,31 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum> {
+    const partiallyLoaded = this.backing.kind === "partial";
+    const cachedPathBytes = partiallyLoaded ? null : this.pathModeBuffer;
+    const bytes = cachedPathBytes ?? this.handle.getBuffer();
+    // A complete resident image (or verified cached path bytes) is the live
+    // recording the handle describes; only a handle with no complete bytes
+    // falls back to its source.
+    const useResident = !partiallyLoaded && bytes.length > 0;
     return mediaChecksum(
       {
-        // The cheap, no-IO accessor — `getFileBuffer()` would read the whole
-        // file from disk in path mode (and cache it), which the source rule is
-        // about to read for itself.
-        bytes: this.handle.getBuffer(), // empty in path mode: the data is on disk
+        bytes,
         // Both optional fields are conditional: they are `undefined` far more
         // often than not, and `exactOptionalPropertyTypes` refuses an explicit
         // `undefined` on an optional property.
-        ...(this.sourcePath !== undefined ? { path: this.sourcePath } : {}),
+        ...(!useResident && this.sourcePath !== undefined
+          ? {
+              path: this.sourcePath,
+              verifyPath: () => this.assertSourceGeneration(),
+            }
+          : {}),
         // originalSource is the File when the caller passed one. A partial File
         // has no path, so this is the only way back to the real bytes.
-        ...(this.originalSource instanceof Blob
+        ...(!useResident && this.originalSource instanceof Blob
           ? { blob: this.originalSource }
           : {}),
-        partiallyLoaded: this.backing.kind === "partial",
+        partiallyLoaded,
       },
       this.getFormat(),
       // Pass the resolver, not its result: the browser build replaces it with

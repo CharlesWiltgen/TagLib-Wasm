@@ -120,8 +120,8 @@ even when the update only names an unrelated field such as `title`. Use the
 Full API's `setMP4Item()` / `setMP4FreeformItems()` or the direct native Tag
 setters (`tag().setTitle()`, `setArtist()`, `setAlbum()`, `setComment()`,
 `setGenre()`, `setYear()`, or `setTrack(number)` without a total) when that
-atom must survive. `setDate()`, `setTrack(number, total)`, and `setLyrics()`
-are PropertyMap-backed and share this erasure.
+atom must survive. `setDate()`, positive `setTrack(number, total)`, and
+`setLyrics()` are PropertyMap-backed and share this erasure.
 
 ```typescript
 function applyTags(
@@ -174,8 +174,9 @@ applies: a mapped freeform atom whose projection is empty (for example an
 Apple-mean binary `BARCODE` item) is erased by any tag update, even when not
 named. Use the Full API's exact-item methods (`setMP4Item()` /
 `setMP4FreeformItems()`) or the direct native Tag setters listed under
-[`tag()`](#tag) when it must survive; `setDate()`, `setTrack(number, total)`,
-and `setLyrics()` are PropertyMap-backed and share the erasure.
+[`tag()`](#tag) when it must survive; `setDate()`, positive
+`setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
+the erasure.
 
 ```typescript
 function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
@@ -239,8 +240,8 @@ interface AudioProperties {
   // Format-specific extras, absent when not meaningful for the format
   readonly durationMs?: number; // Duration in milliseconds (more precise than `duration`)
   readonly codecId?: string; // MP4/M4A only — raw sample-entry four-CC ("mp4a", "alac", "ec-3", "fLaC")
-  readonly mpegVersion?: number; // MPEG version (1 or 2, MP3 only)
-  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3, MP3 only)
+  readonly mpegVersion?: number; // MPEG version (1, 2, 2.5, or 4 for ADTS; MP3/ADTS only)
+  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3; 0 for ADTS)
   readonly isEncrypted?: boolean; // DRM-encrypted (when the format reports it; MP4/ASF always)
   readonly formatVersion?: number; // Format-specific version number (APE, WavPack, TTA, …)
   readonly bitrateMode?: BitrateMode; // Bitrate mode (MP3 only)
@@ -828,8 +829,8 @@ projection is empty (for example an Apple-mean binary `BARCODE` item read as
 `barcode: []`) even when the update does not name it; use the Full API's
 exact-item methods (`setMP4Item()` / `setMP4FreeformItems()`) or the direct
 native Tag setters listed under [`tag()`](#tag) when it must survive;
-`setDate()`, `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed
-and share the erasure.
+`setDate()`, positive `setTrack(number, total)`, and `setLyrics()` are
+PropertyMap-backed and share the erasure.
 
 #### Example
 
@@ -1310,8 +1311,8 @@ interface AudioProperties {
   // Format-specific extras, absent when not meaningful for the format
   readonly durationMs?: number; // Duration in milliseconds (more precise than `duration`)
   readonly codecId?: string; // MP4/M4A only — raw sample-entry four-CC ("mp4a", "alac", "ec-3", "fLaC")
-  readonly mpegVersion?: number; // MPEG version (1 or 2, MP3 only)
-  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3, MP3 only)
+  readonly mpegVersion?: number; // MPEG version (1, 2, 2.5, or 4 for ADTS; MP3/ADTS only)
+  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3; 0 for ADTS)
   readonly isEncrypted?: boolean; // DRM-encrypted (when the format reports it; MP4/ASF always)
   readonly formatVersion?: number; // Format-specific version number (APE, WavPack, TTA, …)
   readonly bitrateMode?: BitrateMode; // Bitrate mode (MP3 only)
@@ -1405,7 +1406,7 @@ interface MutableTag {
   setGenre(value: string): MutableTag;
   setYear(value: number): MutableTag;
   setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears DATE (a legacy Xiph YEAR field can still remain).
-  setTrack(value: number, total?: number): MutableTag; // Supplying total writes through the TRACKNUMBER property: "n/total" when total > 0, bare "n" otherwise (retaining a legacy Xiph TRACKNUM). Omitting total calls Tag::setTrack (bare number, clearing any stated total and Xiph TRACKNUM). A non-positive value clears the field.
+  setTrack(value: number, total?: number): MutableTag; // Supplying total writes through the TRACKNUMBER property: "n/total" when total > 0, bare "n" otherwise (retaining a legacy Xiph TRACKNUM). Omitting total calls Tag::setTrack (bare number, clearing any stated total and Xiph TRACKNUM). A non-positive value takes the scalar Tag::setTrack route even when total is supplied, clearing the field and any legacy Xiph TRACKNUM.
 }
 ```
 
@@ -1433,12 +1434,15 @@ not part of the chain: it is the terminal operation on the open `AudioFile`.
 The direct Tag setters — `setTitle`, `setArtist`, `setAlbum`, `setComment`,
 `setGenre`, `setYear`, and `setTrack(value)` without a total — call TagLib's
 native `Tag` setters on the live tag and do not use the PropertyMap.
-`setDate()` and `setTrack(value, total)` write through the PropertyMap (`DATE`
-and `TRACKNUMBER`), as does `setLyrics()` on `AudioFile`; on MP4 those
-PropertyMap-backed conveniences erase mapped binary freeform atoms whose
-projection is empty exactly like `setProperties()`. On MP4, the direct setters
-call TagLib's MP4 tag setters; a `setProperties({ trackNumber })` write goes
-through TagLib's PropertyMap and replaces the field's property representation.
+`setDate()` and a positive `setTrack(value, total)` write through the
+PropertyMap (`DATE` and `TRACKNUMBER`), as does `setLyrics()` on `AudioFile`;
+on MP4 those PropertyMap-backed conveniences erase mapped binary freeform
+atoms whose projection is empty exactly like `setProperties()`. A non-positive
+`setTrack(value, total)` (including `0`) takes the scalar `Tag::setTrack`
+route instead — clearing the field and on Xiph also removing any legacy
+`TRACKNUM`. On MP4, the direct setters call TagLib's MP4 tag setters; a
+`setProperties({ trackNumber })` write goes through TagLib's PropertyMap and
+replaces the field's property representation.
 
 #### Property Map Methods
 
@@ -1478,8 +1482,8 @@ value is empty — for example an Apple-mean binary `BARCODE` item, which
 projects as `barcode: []` — is erased by the property-map write even when the
 edit does not name it. Use `setMP4Item()` / `setMP4FreeformItems()` or the
 direct native Tag setters listed under [`tag()`](#tag) when a mapped binary
-atom must survive; `setDate()`, `setTrack(number, total)`, and `setLyrics()`
-are PropertyMap-backed and do not preserve it. The same applies to
+atom must survive; `setDate()`, positive `setTrack(number, total)`, and
+`setLyrics()` are PropertyMap-backed and do not preserve it. The same applies to
 `setProperty()` and `removeProperty()`.
 
 ```typescript
@@ -1649,7 +1653,9 @@ interface Chapter {
 Chapters are read from ID3v2 `CHAP` frames (MP3) or, for MP4, a QuickTime
 chapter track (preferred when present) or a Nero `chpl` atom. `endTimeMs` is
 inferred for MP4 chapters as the next chapter's start time, or the track
-duration (`audioProperties().durationMs`) for the last chapter.
+duration (`audioProperties().durationMs`) for the last chapter; on a partially
+loaded handle the duration is unavailable, so the last chapter's `endTimeMs` is
+omitted instead of guessed.
 
 ##### setChapters()
 
@@ -1667,9 +1673,14 @@ interface SetChaptersOptions {
 ```
 
 MP3 (ID3v2 CHAP), ADTS/raw AAC and MP4 are supported; other formats throw
-`UnsupportedFormatError`. `setChapters([])` clears all chapters. For MP3, an
-omitted `endTimeMs` is filled from the next chapter's start (and from the track
-duration for the last chapter). Call `save()` to persist.
+`UnsupportedFormatError`. `setChapters([])` clears all chapters. For MP3 and
+ADTS/raw AAC, an omitted `endTimeMs` is filled from the next chapter's start,
+and from the track duration for the last chapter — except on a partially loaded
+handle, where the duration is unavailable, so the last chapter must pass an
+explicit `endTimeMs` or the write throws `FileOperationError`. MP4 writers
+serialize only the title and start time, so partial MP4 handles do not need a
+last end time. Timestamps are rounded to the nearest integer millisecond and
+clamped to 0 on write. Call `save()` to persist.
 
 ```typescript
 const file = await taglib.open("audiobook.m4b");
@@ -1959,8 +1970,9 @@ a fresh read (`trkn` `"07/09"` reads `"7/9"`, `disk` `"5/0"` reads `"5"`,
 ##### Throws
 
 - Error if not an MP4 file
-- `MetadataError` for `covr`, `stem` or `chpl` (use `getPictures()` or
-  `getChapters()`)
+- `MetadataError` for `covr`, `stem`, `chpl`, or `gnre` (`covr`/`stem` use the
+  picture API, `chpl` uses `getChapters()`, and `gnre` is the legacy numeric
+  genre atom — use the property `genre` API instead)
 
 ##### setMP4Item()
 
@@ -1976,8 +1988,8 @@ setMP4Item(key: string, value: string): void
   `----:mean:name` freeform key (mean and name non-empty, neither containing
   `:`). An atom with no property mapping (for example `abcd`) is written as
   that atom on both backends; a bare key that is neither form is rejected.
-  `covr`, `stem` and `chpl` are rejected; `rtng` is the advisory byte, an
-  integer 0–255 (an empty value removes it).
+  `covr`, `stem`, `chpl`, and `gnre` are rejected; `rtng` is the advisory
+  byte, an integer 0–255 (an empty value removes it).
 - `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
   call changes exactly the atom it names through TagLib's item API. Property
   writes go through TagLib's PropertyMap, which uses TagLib's canonical
@@ -1988,8 +2000,8 @@ setMP4Item(key: string, value: string): void
 
 - Error if not an MP4 file, or if the key is neither a 4-character atom name
   nor a well-formed `----:mean:name` freeform key
-- `MetadataError` for `covr`, `stem` or `chpl`, or for an `rtng` value that is
-  not an integer 0–255
+- `MetadataError` for `covr`, `stem`, `chpl`, or `gnre`, for an `rtng` value
+  that is not an integer 0–255, or for an ill-formed UTF-16 key/value
 
 ##### removeMP4Item()
 
@@ -1999,8 +2011,8 @@ Remove an MP4-specific metadata item.
 removeMP4Item(key: string): void
 ```
 
-Removes exactly the atom named. Other atoms are left alone. `covr`, `stem` and
-`chpl` are rejected; `rtng` removes the advisory byte.
+Removes exactly the atom named. Other atoms are left alone. `covr`, `stem`,
+`chpl`, and `gnre` are rejected; `rtng` removes the advisory byte.
 
 ##### Parameters
 
@@ -2010,7 +2022,7 @@ Removes exactly the atom named. Other atoms are left alone. `covr`, `stem` and
 ##### Throws
 
 - Error if not an MP4 file, or if the key is neither form
-- `MetadataError` for `covr`, `stem` or `chpl`
+- `MetadataError` for `covr`, `stem`, `chpl`, or `gnre`
 
 ##### Example
 
@@ -2079,16 +2091,20 @@ shape is int32-only.
 
 ##### setMP4FreeformItems()
 
-Replace all freeform items. Entries with the same `mean`, `name`, and `type`
-are grouped into one atom; an empty array clears every freeform item. Standard
-MP4 atoms are unaffected. A single atom cannot mix types; a mixed list throws
-`MetadataError`. Each encoded value is limited to 1 MiB; a larger value rejects
-the whole list before any atom changes.
+Replace every representable freeform item. The native collector excludes
+freeform atoms with an empty or colon-bearing `mean`/`name`, so those are
+neither read nor replaced. Entries with the same `mean`, `name`, and `type`
+are grouped into one atom; an empty array clears every representable freeform
+item. Standard MP4 atoms are unaffected. A single atom cannot mix types; a
+mixed list throws `MetadataError`. Each encoded value is limited to 1 MiB; a
+larger value rejects the whole list before any atom changes.
 
-The write is an ordered diff: only atoms whose values changed are written, and
-each write names its exact `mean`/`name` atom; other atoms (including foreign
-means and typed atoms) are left alone. Typed atoms take part in the list, and a
-non-empty item/list write under its own key replaces it.
+The write is an ordered diff over the representable list: only atoms whose
+values changed are written, and each write names its exact `mean`/`name` atom;
+other representable atoms (including foreign means and typed atoms) are left
+alone. Unrepresentable native atoms (empty/colon-bearing components) are
+outside the list's view. Typed atoms take part in the list, and a non-empty
+item/list write under its own key replaces it.
 
 Property writes and clears use TagLib's `File::setProperties()` with the live
 property map. TagLib's MP4 tag erases or replaces the atom mapped from a
@@ -2097,8 +2113,8 @@ property write can remove or overwrite a binary/typed freeform atom whose atom
 name maps to that property key (for example `----:com.apple.iTunes:MOOD` for
 `MOOD`). Freeform atoms the PropertyMap does not name (such as foreign means)
 are left alone. Because a text-level sweep does not enumerate every binary or
-unmapped atom, use `setMP4FreeformItems([])` to clear every freeform item and
-`removeMP4Item()` for exact atoms.
+unmapped atom, use `setMP4FreeformItems([])` to clear every representable
+freeform item and `removeMP4Item()` for exact atoms.
 
 ```typescript
 setMP4FreeformItems(items: readonly MP4FreeformItem[]): void
