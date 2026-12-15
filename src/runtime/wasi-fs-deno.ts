@@ -9,9 +9,14 @@ import type {
   WasiFileHandle,
   WasiOpenOptions,
 } from "./wasi-fs-provider.ts";
+import { identityFromStat, type FileIdentity } from "../utils/file-identity.ts";
 
-function wrapDenoFile(file: Deno.FsFile): WasiFileHandle {
+function wrapDenoFile(
+  file: Deno.FsFile,
+  identity: FileIdentity | undefined,
+): WasiFileHandle {
   return {
+    identity: () => identity,
     readSync: (target) => file.readSync(target),
     writeSync: (data) => file.writeSync(data),
     seekSync: (offset, whence) => file.seekSync(offset, whence),
@@ -24,7 +29,8 @@ export function createDenoFsProvider(): FileSystemProvider {
   return {
     openSync(path: string, options: WasiOpenOptions): WasiFileHandle {
       const file = Deno.openSync(path, options);
-      return wrapDenoFile(file);
+      const identity = identityFromStat(file.statSync());
+      return wrapDenoFile(file, identity);
     },
     readFile(path: string): Promise<Uint8Array> {
       return Deno.readFile(path);

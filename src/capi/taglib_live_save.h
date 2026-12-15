@@ -13,6 +13,7 @@
 #include <tfile.h>
 
 #include <memory>
+#include <typeinfo>
 
 namespace taglib_live {
 
@@ -72,9 +73,18 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
                                       const SaveOptions& options,
                                       Reparse&& reparse) {
     LiveSaveOutcome outcome;
-    if (ref == nullptr || ref->file() == nullptr) return outcome;
+    if (ref == nullptr) return outcome;
+    TagLib::File* established = ref->file();
+    if (established == nullptr) return outcome;
+    const std::type_info& establishedClass = typeid(*established);
     if (!save_with_options(*ref, options)) return outcome;
     if (!reparse()) return outcome;
+    if (ref == nullptr) return outcome;
+    TagLib::File* reparsed = ref->file();
+    if (reparsed == nullptr || !reparsed->isValid()) return outcome;
+    // A metadata edit must never change the native class that owns the
+    // writer: an ambiguous reparse is a failed save, not a silent switch.
+    if (typeid(*reparsed) != establishedClass) return outcome;
     outcome.status = LiveSaveStatus::Saved;
     return outcome;
 }

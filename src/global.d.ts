@@ -26,6 +26,15 @@ declare global {
       sync?(): Promise<void>;
       close(): Promise<void>;
       stat(): Promise<{ size: number }>;
+      statSync(): {
+        size: number;
+        nlink?: number | null;
+        mode?: number | null;
+        dev?: number | null;
+        ino?: number | null;
+        mtime?: Date | null;
+        mtimeMs?: number | null;
+      };
     };
     type OpenOptions = {
       read?: boolean;

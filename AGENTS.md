@@ -285,7 +285,7 @@ audioFile.setRating(0.8); // 4/5 stars
 audioFile.setRating(0.8, "user@example.com");
 
 // Chapters (MP3 ID3v2 CHAP; MP4 QuickTime track / Nero chpl; non-finite times reject;
-// ID3 CHAP 32-bit ms cap, MP4/Nero 64-bit ms up to Number.MAX_SAFE_INTEGER; no NUL in CHAP ids)
+// ID3 CHAP/QuickTime/both cap at 4,294,967,295 ms, Nero chpl up to 922,337,203,685,477 ms; no NUL in CHAP ids)
 audioFile.getChapters(); // Chapter[]: { startTimeMs, endTimeMs?, title?, id?, source? }
 audioFile.setChapters([{ startTimeMs: 0, title: "Intro" }]); // replaces all
 audioFile.setChapters([{ startTimeMs: 0, title: "Intro" }], {

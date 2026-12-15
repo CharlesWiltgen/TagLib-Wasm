@@ -12,7 +12,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import { getPreopens } from "../src/runtime/unified-loader/module-loading.ts";
-import { readFileSync } from "../src/taglib/audio-file-impl.ts";
+import { readFileIdentitySync } from "../src/utils/file.ts";
+import {
+  FileIdentityChangedError,
+  type FileIdentity,
+} from "../src/utils/file-identity.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 
@@ -190,15 +194,59 @@ describe("getPreopens", () => {
   });
 });
 
-describe("readFileSync", () => {
-  it("reads file bytes through an acquired node:fs in a module context", () => {
+describe("descriptor-based identity read", () => {
+  const expectedIdentity: FileIdentity = {
+    dev: 1,
+    ino: 2,
+    nlink: 1,
+    size: 3,
+    mtimeMs: 123,
+  };
+
+  it("reads file bytes through an acquired node:fs descriptor", () => {
     const expectedBytes = new Uint8Array([1, 2, 3]);
+    const closed: number[] = [];
     const fakeFs = {
       statSync(): void {},
+      openSync: () => 7,
+      fstatSync: () => ({
+        dev: 1,
+        ino: 2,
+        nlink: 1,
+        size: expectedBytes.length,
+        mtimeMs: 123,
+      }),
       readFileSync: () => expectedBytes,
+      closeSync: (fd: number) => {
+        closed.push(fd);
+      },
     };
     withFakeNodeRuntime(fakeWindowsProcess(fakeFs), () => {
-      expect(readFileSync("/music/song.mp3")).toStrictEqual(expectedBytes);
+      const bytes = readFileIdentitySync("/music/song.mp3", expectedIdentity);
+      expect(bytes).toStrictEqual(expectedBytes);
+      expect(closed).toStrictEqual([7]);
+    });
+  });
+
+  it("refuses a descriptor whose identity differs from the captured generation", () => {
+    const fakeFs = {
+      statSync(): void {},
+      openSync: () => 7,
+      fstatSync: () => ({
+        dev: 1,
+        ino: 99,
+        nlink: 1,
+        size: 3,
+        mtimeMs: 123,
+      }),
+      readFileSync: () => new Uint8Array([9]),
+      closeSync: () => {},
+    };
+    withFakeNodeRuntime(fakeWindowsProcess(fakeFs), () => {
+      expectThrows(
+        () => readFileIdentitySync("/music/song.mp3", expectedIdentity),
+        FileIdentityChangedError,
+      );
     });
   });
 
@@ -208,7 +256,7 @@ describe("readFileSync", () => {
   it("throws FileOperationError with the path when node:fs is unavailable (taglib-0sv)", () => {
     withFakeNodeRuntime({ platform: "win32" }, () => {
       expectThrows(
-        () => readFileSync("/music/song.mp3"),
+        () => readFileIdentitySync("/music/song.mp3", expectedIdentity),
         FileOperationError,
         "/music/song.mp3",
       );

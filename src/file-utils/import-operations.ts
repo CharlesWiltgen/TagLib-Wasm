@@ -1,9 +1,9 @@
 import type { Picture, PictureType } from "../types.ts";
-import { applyCoverArt, replacePictureByType } from "../simple/index.ts";
+import { withAudioFileSave } from "../simple/with-audio-file.ts";
 import {
   readFileData,
+  requireFileIdentity,
   resolveAbsolutePath,
-  resolveFileIdentity,
 } from "../utils/file.ts";
 import { publishExistingFile } from "../utils/publish.ts";
 import { writeFileData } from "../utils/write.ts";
@@ -39,11 +39,24 @@ export async function importCoverArt(
   // await so a cwd change while the image is read cannot redirect the edit.
   const boundAudio = resolveAbsolutePath(audioPath);
   const boundImage = resolveAbsolutePath(imagePath);
-  const identity = resolveFileIdentity(boundAudio);
+  const identity = requireFileIdentity(boundAudio);
   const imageData = await readFileData(boundImage);
   const mimeType = detectMimeType(boundImage, options.mimeType);
 
-  const modifiedBuffer = await applyCoverArt(boundAudio, imageData, mimeType);
+  const modifiedBuffer = await withAudioFileSave(
+    boundAudio,
+    (audioFile) => {
+      audioFile.setPictures([
+        {
+          mimeType,
+          data: imageData,
+          type: "FrontCover",
+          description: "Front Cover",
+        },
+      ]);
+    },
+    identity,
+  );
   await publishExistingFile(boundAudio, modifiedBuffer, identity);
 }
 
@@ -81,7 +94,7 @@ export async function importPictureWithType(
 ): Promise<void> {
   const boundAudio = resolveAbsolutePath(audioPath);
   const boundImage = resolveAbsolutePath(imagePath);
-  const identity = resolveFileIdentity(boundAudio);
+  const identity = requireFileIdentity(boundAudio);
   const imageData = await readFileData(boundImage);
   const mimeType = detectMimeType(boundImage, options.mimeType);
 
@@ -94,7 +107,17 @@ export async function importPictureWithType(
       : {}),
   };
 
-  const modifiedBuffer = await replacePictureByType(boundAudio, picture);
+  const modifiedBuffer = await withAudioFileSave(
+    boundAudio,
+    (audioFile) => {
+      const pictures = audioFile
+        .getPictures()
+        .filter((existing) => existing.type !== type);
+      pictures.push(picture);
+      audioFile.setPictures(pictures);
+    },
+    identity,
+  );
   await publishExistingFile(boundAudio, modifiedBuffer, identity);
 }
 

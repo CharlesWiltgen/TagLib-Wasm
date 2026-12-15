@@ -14,10 +14,12 @@ export interface Chapter {
   /**
    * Chapter start, milliseconds from the start of the file. On write it is
    * rounded to the nearest integer millisecond, clamped to 0, and bounded by
-   * the target container: ID3v2 CHAP (MP3/AAC) carries unsigned 32-bit ms
-   * (max 4,294,967,295) while MP4/Nero carries 64-bit ms (capped at
-   * `Number.MAX_SAFE_INTEGER` in JavaScript). Non-finite values (`NaN`,
-   * `Infinity`) are rejected with `MetadataError`.
+   * the target container and requested MP4 chapter style: ID3v2 CHAP
+   * (MP3/AAC) and MP4 QuickTime chapter tracks carry unsigned 32-bit
+   * millisecond ticks (max 4,294,967,295; `"both"` uses this intersected
+   * bound), while MP4 Nero `chpl` carries signed 64-bit 100-nanosecond units
+   * (max 922,337,203,685,477 ms). Non-finite values (`NaN`, `Infinity`) are
+   * rejected with `MetadataError`.
    */
   startTimeMs: number;
   /**

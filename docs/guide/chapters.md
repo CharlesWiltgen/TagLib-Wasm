@@ -33,9 +33,10 @@ file.save();
 ```typescript
 interface Chapter {
   /** Chapter start, milliseconds from the start of the file. On write it is
-   *  rounded, clamped to 0, and bounded per container (ID3v2 CHAP: 32-bit ms;
-   *  MP4/Nero: 64-bit ms, capped at Number.MAX_SAFE_INTEGER). Non-finite
-   *  timestamps throw MetadataError. */
+   *  rounded, clamped to 0, and bounded by the target container and requested
+   *  MP4 style: ID3v2 CHAP and MP4 QuickTime (also "both") cap at unsigned
+   *  32-bit milliseconds (4,294,967,295); MP4 Nero caps at 922,337,203,685,477
+   *  ms (signed 64-bit 100-ns units). Non-finite timestamps throw MetadataError. */
   startTimeMs: number;
   /**
    * Chapter end, milliseconds. Explicit for ID3v2 CHAP frames; inferred for
@@ -94,10 +95,13 @@ ID3v2 `CHAP` frames).
   for the last one) and ignored on write.
 - **Bounds**: timestamps must be finite (`NaN`/`Infinity` throw `MetadataError`
   before chapters are ordered or end times inferred). Finite values round to the
-  nearest millisecond and clamp to 0. ID3v2 CHAP (MP3/AAC) caps at 4,294,967,295
-  ms (unsigned 32-bit); MP4/Nero carries 64-bit ms, capped at
-  `Number.MAX_SAFE_INTEGER` in JavaScript. ID3v2 CHAP element IDs cannot contain
-  an embedded NUL byte; a rejected `setChapters` list leaves existing chapters
+  nearest millisecond and clamp to 0. The bound is chosen from the requested
+  destination before ordering and end-time inference: ID3v2 CHAP (MP3/AAC) and
+  the MP4 QuickTime chapter track (`"quicktime"` default, and the `"both"`
+  intersection) cap at 4,294,967,295 ms (unsigned 32-bit sample ticks at
+  timescale 1000); the Nero `chpl` atom caps at 922,337,203,685,477 ms (signed
+  64-bit 100-nanosecond units). ID3v2 CHAP element IDs cannot contain an
+  embedded NUL byte; a rejected `setChapters` list leaves existing chapters
   untouched.
 
 ## Clearing chapters

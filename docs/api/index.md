@@ -501,12 +501,11 @@ nothing it fails the same way whatever the input form and whichever backend: a
 zero-length input or junk bytes throw `InvalidFormatError`, a path that is not
 there throws `FileOperationError`, and none of them reports a `source`.
 
-**One asymmetry survives — on WASI only; Emscripten reads a path as a buffer, so the
-two forms agree there — and it is the one to guard against treating a digest as
-evidence.** A **buffer** (`Uint8Array`, `ArrayBuffer`, `File`) is refused by
-content. A **path** is opened first, and its file class is chosen by extension —
-so a path whose bytes the parse reads _something_ out of can still answer a
-digest where the identical bytes as a buffer throw. Upstream's corrupt
+**A path is opened with a filename hint; a buffer has none.** Both bindings use
+the same content-first native selector, which consults the hint only when content
+is inconclusive and admits an extension-selected parse only when it carries audio
+evidence. So a path whose bytes the parse reads _something_ out of can still
+answer a digest where the identical bytes as a buffer throw. Upstream's corrupt
 `garbage.mp3` answers `source: "audio-payload"` by path and throws as a buffer,
 and a junk file named `.mpc` answers `source: "file"` by path; the set measured in
 this repository's and upstream's corpora is pinned by
@@ -515,11 +514,13 @@ and property-yielding junk in general behaves this way. Read "the call throws" a
 a promise about zero-length, unrecognizable and missing inputs — not as "no
 corrupt file on disk can answer a digest".
 
-What a path _is_ refused for is being nothing at all: the parse must have read an
-audio property, or the head must be content a detector recognises. So `empty.mp3`
-and a junk `.mp3` are refused whatever the extension says, exactly as the same
-bytes are as a buffer, and a file whose head is unreadable but whose audio TagLib
-does read (an MP3 behind a large APEv2 tag, say) still opens.
+A path _is_ refused for being nothing at all: zero-byte files are refused whatever
+the extension, and an extension-selected parse must have read audio evidence, so
+`empty.mp3` and a junk `.mp3` are refused exactly as the same bytes are as a
+buffer. A structurally identified container is admitted even with zero measured
+audio properties (a metadata-only MP4 whose trailing `moov` lies past the first
+4 KiB, say), and a file whose head is unreadable but whose audio TagLib does read
+(an MP3 behind a large APEv2 tag, say) still opens.
 
 <!-- Walk trace (rows above): src/taglib/media-ranges.ts — `walkMpeg` (ID3v2 skip,
      64 KiB MPEG_SCAN_LIMIT, trailing-tag trim), `walkMp4` (per-mdat),
@@ -1652,11 +1653,14 @@ interface Chapter {
 
 Chapter timestamps must be finite numbers: non-finite values (`NaN`,
 `Infinity`) are rejected with `MetadataError` before ordering or end-time
-inference. Finite values round to the nearest integer millisecond and clamp to 0. ID3v2 CHAP times (MP3/AAC) are unsigned 32-bit milliseconds, so they cap at
-4,294,967,295; MP4/Nero chapter times are 64-bit and cap at
-`Number.MAX_SAFE_INTEGER` in JavaScript. ID3v2 CHAP element IDs cannot contain
-an embedded NUL byte; a rejected list leaves the existing chapters and their
-timestamps untouched.
+inference. Finite values round to the nearest integer millisecond and clamp to 0.
+The bound is selected from the requested destination before ordering and
+end-time inference: ID3v2 CHAP (MP3/AAC) and MP4 QuickTime (`"quicktime"`
+default, and the `"both"` intersection) cap at 4,294,967,295 ms (unsigned
+32-bit milliseconds); Nero `chpl` caps at 922,337,203,685,477 ms (signed 64-bit
+100-nanosecond units). ID3v2 CHAP element IDs cannot contain an embedded NUL
+byte; a rejected list leaves the existing chapters and their timestamps
+untouched.
 
 Chapters are read from ID3v2 `CHAP` frames (MP3) or, for MP4, a QuickTime
 chapter track (preferred when present) or a Nero `chpl` atom. `endTimeMs` is
@@ -1688,9 +1692,10 @@ handle, where the duration is unavailable, so the last chapter must pass an
 explicit `endTimeMs` or the write throws `FileOperationError`. MP4 writers
 serialize only the title and start time, so partial MP4 handles do not need a
 last end time. Timestamps are rounded to the nearest integer millisecond,
-clamped to 0, and bounded per container (ID3v2 CHAP: unsigned 32-bit ms; MP4:
-64-bit ms, capped at `Number.MAX_SAFE_INTEGER`); non-finite timestamps reject
-the whole write before ordering/inference. Call `save()` to persist.
+clamped to 0, and bounded by the requested writer (ID3v2 CHAP and MP4
+QuickTime/`"both"`: 4,294,967,295 ms; Nero `chpl`: 922,337,203,685,477 ms);
+non-finite timestamps reject the whole write before ordering/inference. Call
+`save()` to persist.
 
 ```typescript
 const file = await taglib.open("audiobook.m4b");

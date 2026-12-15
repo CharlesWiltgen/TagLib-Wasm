@@ -22,6 +22,7 @@
 import { errorMessage, FileOperationError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
 import {
+  identityFromStat,
   sameFileIdentity,
   sameFileVersion,
   type FileIdentity,
@@ -388,23 +389,6 @@ export function publicationExpectation(
   return captureAbsentExpectation(target);
 }
 
-function identityFromStat(
-  info: StatLike | undefined,
-): FileIdentity | undefined {
-  if (info === undefined) return undefined;
-  const ino = Number(info.ino);
-  if (!Number.isFinite(ino) || ino === 0) return undefined;
-  const dev = Number(info.dev ?? 0);
-  if (!Number.isFinite(dev)) return undefined;
-  return {
-    dev,
-    ino,
-    nlink: nlinkOf(info),
-    size: Number(info.size ?? 0),
-    mtimeMs: Number(info.mtimeMs ?? 0),
-  };
-}
-
 function destinationChanged(target: string): FileOperationError {
   return new FileOperationError(
     "write",
@@ -731,13 +715,11 @@ export function commitBytesSync(
 export async function publishExistingFile(
   target: string,
   bytes: Uint8Array,
-  identity?: FileIdentity,
+  identity: FileIdentity,
 ): Promise<void> {
-  commitBytesSync(
-    target,
-    bytes,
-    identity === undefined
-      ? { kind: "existing" }
-      : { kind: "existing", identity, nlink: identity.nlink },
-  );
+  commitBytesSync(target, bytes, {
+    kind: "existing",
+    identity,
+    nlink: identity.nlink,
+  });
 }

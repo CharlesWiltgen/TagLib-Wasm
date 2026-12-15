@@ -176,8 +176,6 @@ function createMetadataOps(
   };
 }
 
-type IoOps = Pick<WasiModule, "tl_detect_format">;
-
 type LiveOps = Pick<
   WasiModule,
   | "tl_live_open_buffer"
@@ -312,16 +310,6 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
   };
 }
 
-function createIoOps(exports: WebAssembly.Exports): IoOps {
-  return {
-    tl_detect_format: (bufPtr, len) =>
-      (exports.tl_detect_format as (b: number, l: number) => number)(
-        bufPtr,
-        len,
-      ),
-  };
-}
-
 function createWasiModuleFromInstance(
   instance: WebAssembly.Instance,
   memory: WebAssembly.Memory,
@@ -331,8 +319,9 @@ function createWasiModuleFromInstance(
   const exports = instance.exports;
   return {
     ...createMetadataOps(exports, (ptr) => readCString(memory, ptr)),
-    ...createIoOps(exports),
     ...createLiveOps(exports),
+    resetOpenedFileTrace: () => wasiImports.resetOpenedFileTrace(),
+    takeOpenedFileIdentities: () => wasiImports.takeOpenedFileIdentities(),
     hostPathFor: (wasiPath) => hostPathForPreopens(wasiPath, preopens),
     memory,
     [Symbol.dispose]: () => wasiImports[Symbol.dispose](),

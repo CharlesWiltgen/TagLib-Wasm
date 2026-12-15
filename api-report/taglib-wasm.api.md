@@ -1154,7 +1154,13 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
     FileHandle: new () => FileHandle;
     getVersion?(): string;
     isWasi?: boolean;
-    loadAudioPath?(wasiPath: string, displayPath: string): Promise<WasmFileHandle>;
+    loadAudioPath?(wasiPath: string, displayPath: string, expectedIdentity?: {
+        readonly dev: number;
+        readonly ino: number;
+        readonly nlink: number;
+        readonly size: number;
+        readonly mtimeMs: number;
+    }): Promise<WasmFileHandle>;
     version?(): string;
 }
 

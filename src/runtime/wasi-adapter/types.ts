@@ -3,6 +3,7 @@
  */
 
 import { TagLibError } from "../../errors/base.ts";
+import type { OpenedFileIdentity } from "../wasi-fs-provider.ts";
 
 /**
  * Unsupported or invalid operation against the WASI adapter.
@@ -79,18 +80,16 @@ export interface WasiModule {
    */
   tl_live_buffer_ptr(handle: number): number;
 
-  /**
-   * The restricted custom detector (`src/capi/taglib_select.cpp`): formats
-   * TagLib content detection cannot identify (tracker modules) plus the
-   * speculative ID3-prefix fallback, or `TL_FORMAT_AUTO` (0).
-   */
-  tl_detect_format(bufPtr: number, len: number): number;
+  /** Reset the host's path_open trace before one logical file open. */
+  resetOpenedFileTrace(): void;
+  /** Descriptor identities opened since the last reset. */
+  takeOpenedFileIdentities(): OpenedFileIdentity[];
 
   /**
    * The host path behind a WASI path, resolved through the preopens this host
    * was created with, or undefined when no preopen covers it. Host-side code
    * cannot otherwise read a file the guest reads (`utils/path.ts` carries the
-   * rule); the path content gate is the only caller.
+   * rule); reachability, empty-file checks and identity diagnostics use it.
    */
   hostPathFor(wasiPath: string): string | undefined;
 

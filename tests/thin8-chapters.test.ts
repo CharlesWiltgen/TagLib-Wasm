@@ -106,5 +106,62 @@ describe("chapter validation and 64-bit bounds", () => {
         file.dispose();
       }
     });
+
+    it(`[${backend}] MP4 Nero chapter times clamp at the signed 64-bit 100ns ceiling`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new Uint8Array(await readFile(PLAIN_M4A)));
+      const maxNeroMs = 922_337_203_685_477;
+      try {
+        file.setChapters(
+          [{ startTimeMs: maxNeroMs + 10_000, title: "Clamped" }],
+          { mp4ChapterStyle: "nero" },
+        );
+        expect(file.save()).toStrictEqual(true);
+        const reopened = await tl.open(file.getFileBuffer());
+        try {
+          expect(reopened.getChapters()[0].startTimeMs).toStrictEqual(
+            maxNeroMs,
+          );
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] MP4 QuickTime and both styles clamp at the uint32 sample-time ceiling before ordering`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const maxQuickTimeMs = 4_294_967_295;
+      for (const style of ["quicktime", "both"] as const) {
+        const file = await tl.open(new Uint8Array(await readFile(PLAIN_M4A)));
+        try {
+          file.setChapters(
+            [
+              { startTimeMs: 5_000_123_456, title: "FirstHigh" },
+              { startTimeMs: 4_500_000_000, title: "SecondHigh" },
+            ],
+            { mp4ChapterStyle: style },
+          );
+          expect(file.save(), style).toStrictEqual(true);
+          const reopened = await tl.open(file.getFileBuffer());
+          try {
+            const chapters = reopened.getChapters();
+            expect(
+              chapters.map((c) => c.startTimeMs),
+              style,
+            ).toStrictEqual([maxQuickTimeMs, maxQuickTimeMs]);
+            expect(
+              chapters.map((c) => c.title),
+              `${style}: bound applied before ordering keeps input order`,
+            ).toStrictEqual(["FirstHigh", "SecondHigh"]);
+          } finally {
+            reopened.dispose();
+          }
+        } finally {
+          file.dispose();
+        }
+      }
+    });
   }
 });

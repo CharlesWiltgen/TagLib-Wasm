@@ -43,7 +43,7 @@ import { assertWellFormedString } from "./string-input.ts";
 import {
   chapterTimeMs,
   ID3_TIME_MAX_MS,
-  MP4_CHAPTER_TIME_MAX_MS,
+  mp4ChapterTimeMaxMs,
 } from "./wire-time.ts";
 
 /** Normalize to the documented 0..1 scale; NaN maps to unrated. */
@@ -212,7 +212,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         }
       }
     }
-    const maxTimeMs = fmt === "MP4" ? MP4_CHAPTER_TIME_MAX_MS : ID3_TIME_MAX_MS;
+    const style = options?.mp4ChapterStyle ?? "quicktime";
+    const maxTimeMs =
+      fmt === "MP4" ? mp4ChapterTimeMaxMs(style) : ID3_TIME_MAX_MS;
     const normalized = chapters.map((chapter) => ({
       ...chapter,
       startTimeMs: chapterTimeMs(chapter.startTimeMs, maxTimeMs, "startTimeMs"),
@@ -234,7 +236,6 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       rawTrackEndMs === undefined
         ? undefined
         : chapterTimeMs(rawTrackEndMs, maxTimeMs, "track duration");
-    const style = options?.mp4ChapterStyle ?? "quicktime";
     // Stamp the target container on each chapter so the live handle reports
     // the requested chapter source.
     const source = fmt === "MP4" ? style : "id3";

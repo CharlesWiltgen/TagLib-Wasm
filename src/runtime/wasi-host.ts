@@ -1,4 +1,8 @@
-import type { FileSystemProvider, WasiFileHandle } from "./wasi-fs-provider.ts";
+import type {
+  FileSystemProvider,
+  OpenedFileIdentity,
+  WasiFileHandle,
+} from "./wasi-fs-provider.ts";
 import { joinPath as join } from "../utils/path.ts";
 import { UTF8_DECODER } from "../utils/utf8.ts";
 
@@ -22,9 +26,16 @@ type FdEntry =
   | { type: "preopen"; realPath: string; virtualPath: string }
   | { type: "file"; file: WasiFileHandle; path: string };
 
-type WasiImports = Record<string, (...args: any[]) => number | void>;
+type WasiImports = Record<
+  string,
+  (...args: any[]) => number | void | OpenedFileIdentity[]
+>;
 
-export type WasiImportDisposable = WasiImports & { [Symbol.dispose](): void };
+export type WasiImportDisposable = WasiImports & {
+  resetOpenedFileTrace(): void;
+  takeOpenedFileIdentities(): OpenedFileIdentity[];
+  [Symbol.dispose](): void;
+};
 
 export function createWasiImports(
   memory: { buffer: ArrayBuffer },
@@ -32,6 +43,7 @@ export function createWasiImports(
 ): WasiImportDisposable {
   const fds = new Map<number, FdEntry>();
   let nextFd = 3;
+  const openedFiles: OpenedFileIdentity[] = [];
 
   for (const [virtualPath, realPath] of Object.entries(config.preopens)) {
     fds.set(nextFd, { type: "preopen", realPath, virtualPath });
@@ -215,8 +227,13 @@ export function createWasiImports(
           truncate: (oflags & OFLAGS_TRUNC) !== 0,
         };
         const file = config.fs.openSync(realPath, options);
+        const identity = file.identity();
         const fd = nextFd++;
         fds.set(fd, { type: "file", file, path: realPath });
+        openedFiles.push({
+          path: realPath,
+          ...(identity !== undefined ? { identity } : {}),
+        });
         const { dv } = getMemory();
         dv.setUint32(openedFdPtr, fd, true);
         return WASI_ESUCCESS;
@@ -246,6 +263,14 @@ export function createWasiImports(
     },
     proc_exit: (code: number) => {
       throw new Error(`WASI proc_exit called: code ${code}`);
+    },
+    resetOpenedFileTrace: () => {
+      openedFiles.length = 0;
+    },
+    takeOpenedFileIdentities: () => {
+      const entries = openedFiles.map((entry) => ({ ...entry }));
+      openedFiles.length = 0;
+      return entries;
     },
     [Symbol.dispose]: () => {
       for (const [fd, entry] of fds) {

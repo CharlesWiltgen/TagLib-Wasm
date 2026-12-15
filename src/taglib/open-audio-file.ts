@@ -10,6 +10,7 @@ import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
 import {
   FileIdentityChangedError,
+  openedPathIdentity,
   sameFileVersion,
   type FileIdentity,
 } from "../utils/file-identity.ts";
@@ -112,10 +113,10 @@ function needsHostPathResolution(absolute: string): boolean {
  * WASI path-based I/O: skip buffer loading entirely. Returns undefined when
  * the backend cannot open by path, so the caller takes the buffer route.
  *
- * The content check lives with the WASI host that resolves the path, because a
- * path open is decided by the extension before anything reads the bytes and
- * the boundary's MPEG::File calls any bytes valid — see
- * src/runtime/wasi-adapter/path-open.ts (taglib-j9ld).
+ * The path open binds the handle to the descriptor generation the host actually
+ * opened (validated against the identity captured before the open), while the
+ * shared native selector owns content admission — see
+ * src/runtime/wasi-adapter/path-open.ts.
  */
 export async function openWasiPath(
   module: TagLibModule,
@@ -126,14 +127,21 @@ export async function openWasiPath(
   const bound = resolveAbsolutePath(absolute);
   if (needsHostPathResolution(bound)) return undefined;
   const identity = resolveFileIdentity(bound);
-  const fileHandle = await module.loadAudioPath(toWasiPath(bound), input);
+  const fileHandle = await module.loadAudioPath(
+    toWasiPath(bound),
+    input,
+    identity,
+  );
   try {
     verifyCapturedIdentity(bound, identity);
   } catch (error) {
     fileHandle.destroy?.();
     throw error;
   }
-  const backing = createWasiPathBacking(bound, identity);
+  const backing = createWasiPathBacking(
+    bound,
+    openedPathIdentity(fileHandle) ?? identity,
+  );
   return new AudioFileImpl(module, fileHandle, bound, input, backing);
 }
 

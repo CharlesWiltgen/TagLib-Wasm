@@ -5,8 +5,6 @@
 
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
-import { getNodeFsSync } from "../utils/node-fs.ts";
-import { isDeno } from "../runtime/detector.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 import { AudioFileSurface } from "./audio-file-surface.ts";
@@ -28,18 +26,6 @@ import {
   runRender,
 } from "./persistence.ts";
 import { createBufferHandle } from "./open-handle.ts";
-
-/** @internal Exported for unit tests (tests/node-fs-acquisition.test.ts). */
-export function readFileSync(path: string): Uint8Array {
-  if (isDeno()) return Deno.readFileSync(path);
-  const fs = getNodeFsSync();
-  if (fs) return new Uint8Array(fs.readFileSync(path));
-  throw new FileOperationError(
-    "read",
-    "node:fs is unavailable in this runtime: cannot read file data from disk",
-    path,
-  );
-}
 
 /**
  * Implementation of AudioFile interface using Embind API.
@@ -174,7 +160,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
     const buffer = this.handle.getBuffer();
-    if (buffer.length > 0) return buffer.slice();
+    if (buffer.length > 0) return buffer;
     // Path-mode WASI: file data lives on disk, not in memory. The cached
     // generation stays private; every caller receives an independent copy so
     // mutation or ArrayBuffer transfer cannot corrupt later readback/checksums.

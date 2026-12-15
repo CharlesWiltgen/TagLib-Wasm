@@ -35,8 +35,23 @@ async function withOpen(
   mode: Mode,
   run: (file: AudioFile, path: string | undefined) => Promise<void>,
 ): Promise<void> {
+  return withContent(
+    backend,
+    new Uint8Array(await readFile(fixture)),
+    extname(fixture),
+    mode,
+    run,
+  );
+}
+
+async function withContent(
+  backend: Backend,
+  source: Uint8Array,
+  ext: string,
+  mode: Mode,
+  run: (file: AudioFile, path: string | undefined) => Promise<void>,
+): Promise<void> {
   const tl = await TagLib.initialize({ forceWasmType: backend });
-  const source = new Uint8Array(await readFile(fixture));
   if (mode === "buffer") {
     const file = await tl.open(source);
     try {
@@ -47,7 +62,7 @@ async function withOpen(
     return;
   }
   const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-select-"));
-  const path = join(dir, `fixture${extname(fixture)}`);
+  const path = join(dir, `fixture${ext}`);
   await writeFile(path, source);
   try {
     const file = await tl.open(path, { partial: false });
@@ -59,6 +74,64 @@ async function withOpen(
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/** A valid mono PCM WAV whose INFO comment holds an incidental "MAC " marker. */
+function wavWithInfoComment(text: string): Uint8Array {
+  const enc = new TextEncoder().encode(text);
+  const pad = enc.length & 1 ? 1 : 0;
+  const infoPayload = 4 + 8 + enc.length + pad;
+  const list = new Uint8Array(8 + infoPayload);
+  const listView = new DataView(list.buffer);
+  list.set(new TextEncoder().encode("LIST"), 0);
+  listView.setUint32(4, infoPayload, true);
+  list.set(new TextEncoder().encode("INFO"), 8);
+  list.set(new TextEncoder().encode("ICMT"), 12);
+  listView.setUint32(16, enc.length, true);
+  list.set(enc, 20);
+  const fmt = new Uint8Array(8 + 16);
+  const fmtView = new DataView(fmt.buffer);
+  fmt.set(new TextEncoder().encode("fmt "), 0);
+  fmtView.setUint32(4, 16, true);
+  fmtView.setUint16(8, 1, true);
+  fmtView.setUint16(10, 1, true);
+  fmtView.setUint32(12, 8000, true);
+  fmtView.setUint32(16, 16000, true);
+  fmtView.setUint16(20, 2, true);
+  fmtView.setUint16(22, 16, true);
+  const data = new Uint8Array(8 + 8000);
+  new DataView(data.buffer).setUint32(4, 8000, true);
+  data.set(new TextEncoder().encode("data"), 0);
+  const bodyLength = 4 + list.length + fmt.length + data.length;
+  const out = new Uint8Array(12 + list.length + fmt.length + data.length);
+  const view = new DataView(out.buffer);
+  out.set(new TextEncoder().encode("RIFF"), 0);
+  view.setUint32(4, bodyLength, true);
+  out.set(new TextEncoder().encode("WAVE"), 8);
+  let at = 12;
+  out.set(list, at);
+  at += list.length;
+  out.set(fmt, at);
+  at += fmt.length;
+  out.set(data, at);
+  return out;
+}
+
+/** The metadata-only MP4 fixture with its trailing moov moved past 4096 bytes. */
+async function mp4WithTrailingMoovBeyond4096(): Promise<Uint8Array> {
+  const base = new Uint8Array(
+    await readFile("tests/test-files/mp4/synth-multi-mdat.mp4"),
+  );
+  const moovAt = 0x88;
+  const freeSize = 5000;
+  const free = new Uint8Array(freeSize);
+  new DataView(free.buffer).setUint32(0, freeSize, false);
+  free.set(new TextEncoder().encode("free"), 4);
+  const out = new Uint8Array(base.length + freeSize);
+  out.set(base.subarray(0, moovAt), 0);
+  out.set(free, moovAt);
+  out.set(base.subarray(moovAt), moovAt + freeSize);
+  return out;
 }
 
 describe("content-first native file class selection", () => {
@@ -104,6 +177,45 @@ describe("content-first native file class selection", () => {
           expect(file.getFormat()).toStrictEqual("MOD");
         });
       });
+
+      it(`[${backend}] ${mode}: MOD titles matching permissive probes keep MOD through two saves`, async () => {
+        const original = new Uint8Array(await readFile(FIXTURE.mod));
+        const pattern = original.slice(1084);
+        await withOpen(backend, FIXTURE.mod, mode, async (file, path) => {
+          expect(file.getFormat()).toStrictEqual("MOD");
+          for (const title of ["TTA", "MAC ", "MPCKSH"]) {
+            file.tag().setTitle(title);
+            expect(
+              file.save(),
+              `save title ${JSON.stringify(title)}`,
+            ).toStrictEqual(true);
+            const first =
+              mode === "path"
+                ? new Uint8Array(await readFile(path!))
+                : file.getFileBuffer();
+            expect(
+              asciiAt(first, 1080, 4),
+              `${title}: first save keeps 8CHN`,
+            ).toStrictEqual("8CHN");
+            expect(first.slice(1084)).toStrictEqual(pattern);
+            expect(
+              file.getFormat(),
+              `${title}: reparse retained MOD`,
+            ).toStrictEqual("MOD");
+            expect(file.save(), `${title}: second save`).toStrictEqual(true);
+            const second =
+              mode === "path"
+                ? new Uint8Array(await readFile(path!))
+                : file.getFileBuffer();
+            expect(
+              asciiAt(second, 1080, 4),
+              `${title}: second save keeps 8CHN`,
+            ).toStrictEqual("8CHN");
+            expect(second.slice(1084)).toStrictEqual(pattern);
+            expect(file.getFormat()).toStrictEqual("MOD");
+          }
+        });
+      });
     }
 
     it(`[${backend}] Ogg Vorbis with OpusHead in an early comment stays Vorbis`, async () => {
@@ -126,6 +238,93 @@ describe("content-first native file class selection", () => {
         expect(file.audioProperties()?.codec).toStrictEqual("FLAC");
         expect(file.audioProperties()?.isLossless).toStrictEqual(true);
       });
+    });
+
+    for (const mode of MODES) {
+      it(`[${backend}] ${mode}: WAV with an incidental MAC marker in INFO stays WAV`, async () => {
+        const bytes = wavWithInfoComment("FLEETWOOD MAC LIVE");
+        expect(bytes.length > 1024).toStrictEqual(true);
+        await withContent(backend, bytes, ".wav", mode, async (file, path) => {
+          expect(file.getFormat()).toStrictEqual("WAV");
+          expect(file.audioProperties()?.sampleRate).toStrictEqual(8000);
+          file.tag().setTitle("Kept WAV");
+          expect(file.save()).toStrictEqual(true);
+          const first =
+            mode === "path"
+              ? new Uint8Array(await readFile(path!))
+              : file.getFileBuffer();
+          expect(asciiAt(first, 0, 4)).toStrictEqual("RIFF");
+          expect(asciiAt(first, 8, 4)).toStrictEqual("WAVE");
+          expect(file.getFormat()).toStrictEqual("WAV");
+          expect(file.save()).toStrictEqual(true);
+          const second =
+            mode === "path"
+              ? new Uint8Array(await readFile(path!))
+              : file.getFileBuffer();
+          expect(asciiAt(second, 0, 4)).toStrictEqual("RIFF");
+          expect(file.getFormat()).toStrictEqual("WAV");
+        });
+      });
+    }
+
+    it(`[${backend}] every upstream MOD signature selects MOD`, async () => {
+      const original = new Uint8Array(await readFile(FIXTURE.mod));
+      const signatures = [
+        "M.K.",
+        "M!K!",
+        "M&K!",
+        "N.T.",
+        "CD81",
+        "OKTA",
+        "FLT4",
+        "TDZ4",
+        "4CHN",
+        "6CHN",
+        "8CHN",
+        "10CH",
+        "16CN",
+      ];
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const signature of signatures) {
+        const bytes = original.slice();
+        bytes.set(new TextEncoder().encode(signature), 1080);
+        const file = await tl.open(bytes);
+        try {
+          expect(file.getFormat(), `signature ${signature}`).toStrictEqual(
+            "MOD",
+          );
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] path and buffer agree on metadata-only MP4 with moov past 4096 bytes`, async () => {
+      const bytes = await mp4WithTrailingMoovBeyond4096();
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const bufferFile = await tl.open(bytes);
+      try {
+        expect(bufferFile.getFormat()).toStrictEqual("MP4");
+        expect(bufferFile.audioProperties()?.sampleRate).toStrictEqual(0);
+        expect(bufferFile.audioProperties()?.durationMs).toStrictEqual(0);
+      } finally {
+        bufferFile.dispose();
+      }
+      const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-mp4-"));
+      const path = join(dir, "metadata-only.mp4");
+      await writeFile(path, bytes);
+      try {
+        const pathFile = await tl.open(path, { partial: false });
+        try {
+          expect(pathFile.getFormat()).toStrictEqual("MP4");
+          expect(pathFile.audioProperties()?.sampleRate).toStrictEqual(0);
+          expect(pathFile.audioProperties()?.durationMs).toStrictEqual(0);
+        } finally {
+          pathFile.dispose();
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     });
   }
 });

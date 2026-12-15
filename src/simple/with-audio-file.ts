@@ -2,6 +2,10 @@ import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { bindPath, readFileData, resolveAbsolutePath } from "../utils/file.ts";
+import {
+  FileIdentityChangedError,
+  type FileIdentity,
+} from "../utils/file-identity.ts";
 import { getTagLib } from "./config.ts";
 
 export async function withAudioFile<T>(
@@ -29,13 +33,29 @@ export async function withAudioFile<T>(
 export async function withAudioFileSave(
   file: AudioFileInput,
   fn: (audioFile: AudioFile) => void,
+  expectedIdentity?: FileIdentity,
 ): Promise<Uint8Array> {
   // A path is an input here, never a write target (taglib-chrs): these writers
   // promise the modified buffer and nothing else, while a path-mode handle
   // saves in place and rewrites the caller's file. The disk surfaces are
   // applyTagsToFile and the batch writers.
   const bound = bindPath(file);
-  const input = typeof bound === "string" ? await readFileData(bound) : bound;
+  let input: AudioFileInput = bound;
+  if (typeof bound === "string") {
+    try {
+      input = await readFileData(bound, expectedIdentity);
+    } catch (error) {
+      if (error instanceof FileIdentityChangedError) {
+        throw new FileOperationError(
+          "read",
+          `${bound} changed while it was being read`,
+          bound,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
   return withAudioFile(
     input,
     (audioFile) => {

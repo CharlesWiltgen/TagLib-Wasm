@@ -10,6 +10,7 @@ import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import { MemoryError } from "../../errors/classes.ts";
 import { UTF8_DECODER } from "../../utils/utf8.ts";
+import type { FileIdentity } from "../../utils/file-identity.ts";
 import { WasiFileHandle } from "./file-handle.ts";
 import { openAudioPath } from "./path-open.ts";
 
@@ -111,24 +112,23 @@ export class WasiToTagLibAdapter implements TagLibModule {
   }
 
   /**
-   * The WASI host module this adapter wraps. Path mode's content gate
-   * (taglib-j9ld) needs the host's own detector and its WASI→host path
-   * resolution, neither of which belongs on the shared `TagLibModule` surface
-   * every backend implements.
+   * The WASI host module this adapter wraps: path opens need its WASI→host
+   * path resolution and the descriptor-identity trace at the host boundary.
    */
   get hostModule(): WasiModule {
     return this.wasi;
   }
 
   /**
-   * The gated path open: `WasiFileHandle.loadFromPath` plus the content check a
-   * path needs where a buffer would be refused outright (see `path-open.ts`).
+   * The WASI path open: host reachability, empty-file diagnostics, native
+   * selection, and descriptor-identity verification (see `path-open.ts`).
    */
   loadAudioPath(
     wasiPath: string,
     displayPath: string,
+    expectedIdentity?: FileIdentity,
   ): Promise<WasmFileHandle> {
-    return openAudioPath(this, wasiPath, displayPath);
+    return openAudioPath(this, wasiPath, displayPath, expectedIdentity);
   }
 
   version(): string {

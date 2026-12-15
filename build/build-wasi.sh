@@ -342,7 +342,6 @@ done
     -Wl,--export=tl_clear_error \
     -Wl,--export=tl_api_version \
     -Wl,--export=tl_has_capability \
-    -Wl,--export=tl_detect_format \
     -Wl,--export=tl_format_name \
     -Wl,--export=malloc \
     -Wl,--export=free \
@@ -441,7 +440,6 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_clear_error",
     "tl_api_version",
     "tl_has_capability",
-    "tl_detect_format",
     "tl_format_name",
     "malloc",
     "free",

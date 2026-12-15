@@ -347,9 +347,11 @@ structure(s) to write (the Nero atom is capped at 255 chapters). `endTimeMs` is
 explicit for ID3v2 chapters and inferred for MP4 (the next chapter's start, or
 the track duration for the last chapter). Timestamps must be finite (`NaN` and
 `Infinity` are rejected); finite values round to integer milliseconds and clamp
-to the container bound (ID3v2 CHAP: unsigned 32-bit ms; MP4/Nero: 64-bit ms, up
-to `Number.MAX_SAFE_INTEGER` in JavaScript). ID3v2 CHAP element IDs cannot
-contain an embedded NUL byte.
+to the requested writer's bound: ID3v2 CHAP and the MP4 QuickTime track (also
+the `"both"` intersection) cap at 4,294,967,295 ms (unsigned 32-bit sample
+ticks), while Nero `chpl` carries signed 64-bit 100-nanosecond units and caps at
+922,337,203,685,477 ms. ID3v2 CHAP element IDs cannot contain an embedded NUL
+byte.
 
 ### Working with Synchronized Lyrics and Event Timing
 

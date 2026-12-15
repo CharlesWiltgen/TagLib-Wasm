@@ -6,8 +6,9 @@
   the state. Emscripten keeps its Embind handle; WASI keeps an integer handle
   in `src/capi/taglib_live.cpp` (`LiveFile` over `FileRef`) whose reads project
   the live object on demand and whose writes call TagLib setters immediately.
-  MessagePack is now only an argument encoding for complex live verbs
-  (`encodeStructuredWrite` / `encodePropertyMap`), not a file-state snapshot.
+  MessagePack encodes complex live-verb arguments (`encodeStructuredWrite` /
+  `encodePropertyMap`) and also transports the read projection returned by
+  `tl_live_get_state`; it is not a stored file-state snapshot.
   See "The backend state model" in `AGENTS.md`,
   `src/runtime/wasi-adapter/file-handle.ts`, and
   `build/taglib_embind.cpp`.

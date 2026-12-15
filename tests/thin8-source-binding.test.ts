@@ -9,6 +9,7 @@
  *    and STREAMINFO window)
  *  - identity-absent path handles refuse instead of silently skipping checks
  */
+import { rmSync, symlinkSync } from "node:fs";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,11 @@ import {
 import { TagLib } from "../src/taglib.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
+import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
+import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/adapter.ts";
+import { createNodeFsProvider } from "../src/runtime/wasi-fs-node.ts";
+import type { FileSystemProvider } from "../src/runtime/wasi-fs-provider.ts";
+import { openWasiPath } from "../src/taglib/open-audio-file.ts";
 
 const FLAC = "tests/test-files/flac/kiss-snippet.flac";
 const SMALL_WINDOWS = {
@@ -209,6 +215,21 @@ describe("descriptor-bound source reads", () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-noidentity-"));
     const source = join(dir, "source.flac");
     await writeFile(source, new Uint8Array(await readFile(FLAC)));
+    const baseFs = await createNodeFsProvider();
+    const noIdentityFs: FileSystemProvider = {
+      ...baseFs,
+      openSync(path, options) {
+        const handle = baseFs.openSync(path, options);
+        return {
+          identity: () => undefined,
+          readSync: (target) => handle.readSync(target),
+          writeSync: (data) => handle.writeSync(data),
+          seekSync: (offset, whence) => handle.seekSync(offset, whence),
+          truncateSync: (size) => handle.truncateSync(size),
+          close: () => handle.close(),
+        };
+      },
+    };
     const fs = getNodeFsSync() as unknown as {
       statSync: (p: string) => { ino?: number };
     };
@@ -217,9 +238,17 @@ describe("descriptor-bound source reads", () => {
       const info = originalStat(p);
       return p === source ? { ...info, ino: 0 } : info;
     };
-    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    using wasi = await loadWasiHost({
+      wasmPath: "build/taglib-wasi.wasm",
+      preopens: { "/": "/" },
+      fs: noIdentityFs,
+    });
+    const adapter = new WasiToTagLibAdapter(wasi);
+    Object.assign(adapter, { isWasi: true });
     try {
-      const file = await tl.open(source);
+      const file = await openWasiPath(adapter, source, source);
+      if (file === undefined)
+        throw new Error("openWasiPath returned undefined");
       try {
         expectThrows(
           () => file.getFileBuffer(),
@@ -236,6 +265,57 @@ describe("descriptor-bound source reads", () => {
       }
     } finally {
       fs.statSync = originalStat;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("[wasi] rejects a symlink retargeted during the original WASI path open", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-thin9-open-retarget-"));
+    const targetA = join(dir, "a.flac");
+    const targetB = join(dir, "b.flac");
+    const alias = join(dir, "alias.flac");
+    const original = new Uint8Array(await readFile(FLAC));
+    const replacement = mutateFlacSameLength(original);
+    await writeFile(targetA, original);
+    await writeFile(targetB, replacement);
+    await symlink(targetA, alias);
+    const baseFs = await createNodeFsProvider();
+    let retargeted = false;
+    const retargetFs: FileSystemProvider = {
+      ...baseFs,
+      openSync(path, options) {
+        if (path !== alias) return baseFs.openSync(path, options);
+        retargeted = true;
+        rmSync(alias, { force: true });
+        symlinkSync(targetB, alias);
+        try {
+          return baseFs.openSync(path, options);
+        } finally {
+          rmSync(alias, { force: true });
+          symlinkSync(targetA, alias);
+        }
+      },
+    };
+    using wasi = await loadWasiHost({
+      wasmPath: "build/taglib-wasi.wasm",
+      preopens: { "/": "/" },
+      fs: retargetFs,
+    });
+    const adapter = new WasiToTagLibAdapter(wasi);
+    Object.assign(adapter, { isWasi: true });
+    try {
+      await expectRejects(
+        () => openWasiPath(adapter, alias, alias),
+        FileOperationError,
+        "changed while it was being read",
+      );
+      expect(retargeted).toStrictEqual(true);
+      expect(wasi.tl_live_handle_count()).toStrictEqual(0);
+      expect(new Uint8Array(await readFile(targetA))).toStrictEqual(original);
+      expect(new Uint8Array(await readFile(targetB))).toStrictEqual(
+        replacement,
+      );
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });

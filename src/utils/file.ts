@@ -195,6 +195,19 @@ export function resolveFileIdentity(path: string): FileIdentity | undefined {
   }
 }
 
+/** Capture a path's identity, refusing when the platform cannot report one. */
+export function requireFileIdentity(path: string): FileIdentity {
+  const identity = resolveFileIdentity(path);
+  if (identity === undefined) {
+    throw new FileOperationError(
+      "read",
+      `Cannot establish the file identity for ${path}`,
+      path,
+    );
+  }
+  return identity;
+}
+
 type DenoSyncFile = {
   statSync(): unknown;
   readSync(target: Uint8Array): number | null;

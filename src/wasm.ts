@@ -227,16 +227,21 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
   version?(): string;
 
   /**
-   * @internal WASI path mode: load an audio file by path, refusing content the
-   * boundary opened only because its extension named a format. A path resolves
-   * by extension first and upstream's `MPEG::File` calls any bytes valid, so the
-   * open alone cannot say whether anything was there, where a buffer of the same
-   * bytes is refused (taglib-j9ld). Absent on Emscripten, which reads a path into
-   * memory and validates it as a buffer.
+   * @internal WASI path mode: open an audio file by path through the shared
+   * native selector and bind the live handle to the actual opened descriptor's
+   * generation (verified against `expectedIdentity` when supplied). Absent on
+   * Emscripten, which reads a path into memory and validates it as a buffer.
    */
   loadAudioPath?(
     wasiPath: string,
     displayPath: string,
+    expectedIdentity?: {
+      readonly dev: number;
+      readonly ino: number;
+      readonly nlink: number;
+      readonly size: number;
+      readonly mtimeMs: number;
+    },
   ): Promise<WasmFileHandle>;
 }
 

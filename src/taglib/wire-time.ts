@@ -2,14 +2,28 @@
  * Shared millisecond wire normalization for timestamped channels (chapters,
  * SYLT lines, ETCO events): both backends receive non-negative integer ms.
  *
- * ID3v2 CHAP/SYLT/ETCO times are unsigned 32-bit milliseconds. MP4/Nero
- * chapters carry 64-bit millisecond times on disk, so the JS-safe integer
- * maximum is the honest cap for Chapter start times on MP4.
+ * ID3v2 CHAP/SYLT/ETCO times are unsigned 32-bit milliseconds. MP4 chapter
+ * limits come from the writer that owns the requested style: QuickTime uses a
+ * fixed timescale of 1000 with unsigned 32-bit sample times (1 tick = 1 ms),
+ * Nero stores signed 64-bit 100-nanosecond units (`ms * 10000`). "both" uses
+ * the intersection of the two.
  */
 import { MetadataError } from "../errors.ts";
 
 export const ID3_TIME_MAX_MS = 4_294_967_295;
-export const MP4_CHAPTER_TIME_MAX_MS = Number.MAX_SAFE_INTEGER;
+/** QuickTime: unsigned 32-bit sample times at a fixed timescale of 1000. */
+export const MP4_QUICKTIME_CHAPTER_TIME_MAX_MS = 4_294_967_295;
+/** Nero `chpl`: signed 64-bit 100-ns units -> floor(INT64_MAX / 10000). */
+export const MP4_NERO_CHAPTER_TIME_MAX_MS = 922_337_203_685_477;
+
+export type Mp4ChapterStyle = "quicktime" | "nero" | "both";
+
+/** Maximum representable whole-millisecond start for the selected MP4 style. */
+export function mp4ChapterTimeMaxMs(style: Mp4ChapterStyle): number {
+  return style === "nero"
+    ? MP4_NERO_CHAPTER_TIME_MAX_MS
+    : MP4_QUICKTIME_CHAPTER_TIME_MAX_MS;
+}
 
 export function wireTimeMs(value: number): number {
   if (!Number.isFinite(value)) return 0;

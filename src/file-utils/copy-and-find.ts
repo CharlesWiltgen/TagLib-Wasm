@@ -1,15 +1,10 @@
 import { MetadataError } from "../errors/classes.ts";
-import type { Picture } from "../types.ts";
-import {
-  applyCoverArt,
-  applyPictures,
-  readCoverArt,
-  readPictures,
-} from "../simple/index.ts";
+import { readPictures } from "../simple/index.ts";
+import { withAudioFileSave } from "../simple/with-audio-file.ts";
 import {
   readFileData,
+  requireFileIdentity,
   resolveAbsolutePath,
-  resolveFileIdentity,
 } from "../utils/file.ts";
 import { joinDisplayPath, joinHostPath, splitHostPath } from "../utils/path.ts";
 import { publishExistingFile } from "../utils/publish.ts";
@@ -43,34 +38,40 @@ export async function copyCoverArt(
   // spellings for error reporting.
   const boundSource = resolveAbsolutePath(sourcePath);
   const boundTarget = resolveAbsolutePath(targetPath);
-  const identity = resolveFileIdentity(boundTarget);
+  const identity = requireFileIdentity(boundTarget);
+  const pictures = await readPictures(boundSource);
   if (options.copyAll) {
-    const pictures = await readPictures(boundSource);
     if (pictures.length === 0) {
       throw new MetadataError("read", `No pictures found. Path: ${sourcePath}`);
     }
-    const modifiedBuffer = await applyPictures(boundTarget, pictures);
-    await publishExistingFile(boundTarget, modifiedBuffer, identity);
-  } else {
-    const coverData = await readCoverArt(boundSource);
-    if (!coverData) {
-      throw new MetadataError(
-        "read",
-        `No cover art found. Path: ${sourcePath}`,
-      );
-    }
-
-    const pictures = await readPictures(boundSource);
-    const coverPicture =
-      pictures.find((p: Picture) => p.type === "FrontCover") ?? pictures[0];
-
-    const modifiedBuffer = await applyCoverArt(
+    const modifiedBuffer = await withAudioFileSave(
       boundTarget,
-      coverData,
-      coverPicture.mimeType,
+      (audioFile) => audioFile.setPictures(pictures),
+      identity,
     );
     await publishExistingFile(boundTarget, modifiedBuffer, identity);
+    return;
   }
+  const coverPicture =
+    pictures.find((picture) => picture.type === "FrontCover") ?? pictures[0];
+  if (!coverPicture) {
+    throw new MetadataError("read", `No cover art found. Path: ${sourcePath}`);
+  }
+  const modifiedBuffer = await withAudioFileSave(
+    boundTarget,
+    (audioFile) => {
+      audioFile.setPictures([
+        {
+          mimeType: coverPicture.mimeType,
+          data: coverPicture.data,
+          type: "FrontCover",
+          description: "Front Cover",
+        },
+      ]);
+    },
+    identity,
+  );
+  await publishExistingFile(boundTarget, modifiedBuffer, identity);
 }
 
 async function fileExists(path: string): Promise<boolean> {
