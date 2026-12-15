@@ -8,6 +8,33 @@
 
 import type { FileHandle } from "../wasm.ts";
 import type { MutableTag } from "./mutable-tag.ts";
+import { MetadataError } from "../errors.ts";
+
+const UINT32_MAX = 0xffffffff;
+
+/**
+ * One numeric policy for both bindings: TagLib's Tag year/track setters take
+ * an unsigned 32-bit int. Normalize negative values to 0 (clear), truncate
+ * fractions toward zero, and reject out-of-range or non-finite input before
+ * it can wrap differently in Emscripten and WASI.
+ */
+function normalizeUnsignedInt(value: number, field: string): number {
+  if (!Number.isFinite(value)) {
+    throw new MetadataError(
+      "write",
+      `${field} must be a finite number: got ${String(value)}`,
+    );
+  }
+  if (value <= 0) return 0;
+  const truncated = Math.trunc(value);
+  if (truncated > UINT32_MAX) {
+    throw new MetadataError(
+      "write",
+      `${field} is outside TagLib's unsigned 32-bit range: got ${value}`,
+    );
+  }
+  return truncated;
+}
 
 /** Define the read-only surface; every getter reads the current handle. */
 function buildGetters(handle: FileHandle): MutableTag {
@@ -63,7 +90,7 @@ export function buildMutableTag(handle: FileHandle): MutableTag {
     return tag;
   };
   tag.setYear = (value) => {
-    handle.setTagData({ year: value });
+    handle.setTagData({ year: normalizeUnsignedInt(value, "year") });
     return tag;
   };
   tag.setDate = (value) => {
@@ -71,15 +98,17 @@ export function buildMutableTag(handle: FileHandle): MutableTag {
     return tag;
   };
   tag.setTrack = (value, total) => {
-    if (value <= 0) {
+    const track = normalizeUnsignedInt(value, "track");
+    if (track === 0) {
       handle.setTagData({ track: 0 });
     } else if (total !== undefined) {
+      const normalizedTotal = normalizeUnsignedInt(total, "track total");
       handle.setProperty(
         "TRACKNUMBER",
-        total > 0 ? `${value}/${total}` : String(value),
+        normalizedTotal > 0 ? `${track}/${normalizedTotal}` : String(track),
       );
     } else {
-      handle.setTagData({ track: value });
+      handle.setTagData({ track });
     }
     return tag;
   };

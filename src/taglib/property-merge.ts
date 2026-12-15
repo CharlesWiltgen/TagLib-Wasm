@@ -37,6 +37,19 @@ function fieldIdentity(key: string): string {
   return asciiUpper(canonicalPropertyKey(key));
 }
 
+function setOwnValue(
+  map: Record<string, string[]>,
+  key: string,
+  values: string[],
+): void {
+  Object.defineProperty(map, key, {
+    value: values,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
 /**
  * Convert a caller's partial property update into the native patch payload:
  * canonical wire keys (an empty list removes) plus empty-list removals for
@@ -53,10 +66,10 @@ export function toNativePropertyPatch(
     assertValidPropertyKey(key);
     const target = canonicalPropertyKey(key);
     const identity = asciiUpper(target);
-    patch[target] = [...values];
+    setOwnValue(patch, target, [...values]);
     for (const alias of propertyKeyAliases(target)) {
       if (asciiUpper(alias) === identity) continue;
-      patch[alias] = [];
+      setOwnValue(patch, alias, []);
     }
   }
   return patch;

@@ -39,7 +39,7 @@ import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
 import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
 import {
-  applyLiveWrite,
+  applyLiveStructuredWrite,
   readLiveId3v2Frames,
   setLiveProperties,
   stripLiveId3Tags,
@@ -181,7 +181,12 @@ export class WasiFileHandle implements FileHandle {
     const native = this.nativeProperties();
     const copy: Record<string, string[]> = {};
     for (const [key, values] of Object.entries(native)) {
-      copy[key] = [...values];
+      Object.defineProperty(copy, key, {
+        value: [...values],
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     return copy;
   }
@@ -237,7 +242,7 @@ export class WasiFileHandle implements FileHandle {
     if (edits.length === 0) return true;
     // One native operation: the decoder reads the whole edit vector and
     // replay validates every edit before applying any of them.
-    const accepted = applyLiveWrite(this.state.wasi, this.live, {
+    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
       _mp4AtomEdits: edits.map((edit) => [
         edit.atom,
         edit.type,
@@ -349,7 +354,7 @@ export class WasiFileHandle implements FileHandle {
       email: entry.email ?? "",
       counter: entry.counter ?? 0,
     }));
-    const accepted = applyLiveWrite(this.state.wasi, this.live, {
+    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
       ratings: normalized,
     });
     invalidate(this.state);
@@ -381,7 +386,7 @@ export class WasiFileHandle implements FileHandle {
     // Apply only this ID's mutation: replaying a map of pending IDs would
     // re-apply an earlier removal after a later typed write, deleting the new
     // value.
-    const accepted = applyLiveWrite(this.state.wasi, this.live, {
+    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
       id3v2Frames: { [id]: bodies },
     });
     invalidate(this.state);
@@ -409,7 +414,7 @@ export class WasiFileHandle implements FileHandle {
     values: readonly Uint8Array[],
   ): boolean {
     try {
-      const accepted = applyLiveWrite(this.state.wasi, this.live, {
+      const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
         _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
       });
       invalidate(this.state);
@@ -428,7 +433,7 @@ export class WasiFileHandle implements FileHandle {
 
   /** Apply a structured channel and invalidate the read cache. */
   private applyStructured(data: Record<string, unknown>): boolean {
-    const accepted = applyLiveWrite(this.state.wasi, this.live, data);
+    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, data);
     invalidate(this.state);
     return accepted;
   }

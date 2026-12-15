@@ -66,8 +66,8 @@ public:
     bool setScalar(const char* field, std::string_view value);
 
     /**
-     * Apply one live write map to the open file: property fields, structured
-     * channels, raw ID3v2 frames and exact MP4 atom edits.
+     * Apply one live write map to the open file: structured channels, raw
+     * ID3v2 frames and exact MP4 atom edits. Properties use setPropertiesMap().
      */
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 

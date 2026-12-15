@@ -120,7 +120,6 @@ export interface ExtendedTag extends Tag {
     readonly discNumber?: number;
     readonly encodedBy?: string[];
     readonly extraProperties?: Record<string, string[]>;
-    id3v2Frames?: Record<string, Uint8Array[]>;
     readonly isrc?: string[];
     readonly itunesAdvisory?: string[];
     readonly ixml?: string;

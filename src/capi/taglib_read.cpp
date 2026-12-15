@@ -100,11 +100,10 @@ struct PayloadData {
 };
 
 uint32_t count_properties(const TagLib::PropertyMap& props) {
-    uint32_t count = 0;
-    for (const auto& [key, values] : props) {
-        if (!values.isEmpty()) count++;
-    }
-    return count;
+    // Every native entry crosses, including an empty value list: the empty
+    // list is a real PropertyMap state (alias precedence decides its meaning
+    // above the binding).
+    return static_cast<uint32_t>(props.size());
 }
 
 void build_numeric_mirrors(const TagLib::PropertyMap& props,
@@ -169,18 +168,15 @@ void write_string_list(mpack_writer_t* writer,
 void write_property_entry(
     mpack_writer_t* writer,
     const std::pair<const TagLib::String, TagLib::StringList>& entry) {
-    if (entry.second.isEmpty()) return;
     const std::string prop_key = entry.first.to8Bit(true);
-    if (const FieldMapping* mapping = find_by_prop(prop_key)) {
-        mpack_write_cstr(writer, mapping->camel);
-    } else {
-        // Length-aware: a key with an embedded NUL must not be truncated to a
-        // different property (or its prefix) on the wire.
-        mpack_write_str(writer, prop_key.data(),
-                        static_cast<uint32_t>(prop_key.size()));
-    }
-    // Raw property transport is lossless: every value and spelling crosses
-    // verbatim. Boolean interpretation belongs to the typed surface only.
+    // Length-aware and key-verbatim: the native PropertyMap spelling crosses
+    // unchanged (alias resolution happens once above both bindings), and a
+    // key with an embedded NUL is never truncated to a different property.
+    mpack_write_str(writer, prop_key.data(),
+                    static_cast<uint32_t>(prop_key.size()));
+    // Raw property transport is lossless, including an empty list. Every
+    // value and spelling crosses verbatim; interpretation belongs to the
+    // typed surface only.
     write_string_list(writer, entry.second);
 }
 

@@ -78,16 +78,32 @@ Object.values(PROPERTIES).forEach((prop) => {
   binary int pair and normalizes `"03"` to `"3"`. A save re-renders tag
   containers through TagLib, so untouched fields are not promised byte-identical;
   `setProperties()` preserves fields it does not name at the property-map level.
+  Native entries cross losslessly, including an empty value list: the canonical
+  spelling wins over a read alias even when its list is empty, so
+  `properties().barcode` can be `[]` while `getProperty("barcode")` is
+  `undefined`.
+- **Empty lists remove; empty strings are values.** `setProperties({ key: [] })`,
+  `setProperty(key, "")` and `removeProperty(key)` remove the projected key.
+  An empty string inside a value array (`{ key: [""] }`) is a value, not a
+  deletion; per-format storage decides whether it survives, and `properties()`
+  reports TagLib's projection (`[]` or `[""]`).
 - **A combined pair is not split.** For a `trackNumber` of `"3/12"`,
   `properties()` reports the pair and does **not** synthesise a separate
   `totalTracks`. The typed surfaces do the narrowing instead — `readTags()`
   answers `trackNumber: "3/12"`, `track: 3` and `totalTracks: 12`, and
-  `tag().track` answers `3`. Both backends behave identically here.
+  `tag().track` answers `3`. Explicit write fields such as `totalTracks: 15`
+  are passed through unchanged alongside `trackNumber: "3/12"`. Both backends
+  behave identically here.
 - **MP4 freeform atom casing is exact-atom specific.** PropertyMap writes use
   TagLib's canonical upper-cased freeform mapping (for example
-  `appleSoundCheck` writes `----:com.apple.iTunes:ITUNNORM`). When a specific
-  atom name or casing must be preserved, use `setMP4Item()` or
-  `setMP4FreeformItems()`, which address the exact `mean`/`name` atom.
+  `appleSoundCheck` writes `----:com.apple.iTunes:ITUNNORM`). Because TagLib
+  uppercases PropertyMap keys, a property write cannot rename, replace or
+  remove a pre-existing mixed-case twin such as `iTunNORM`: the uppercase atom
+  is written or removed while the mixed-case original survives, and may win
+  the next `properties()`/`getProperty()` read. When a specific atom name or
+  casing must be preserved, replaced or removed, use `setMP4Item()` /
+  `removeMP4Item()` or `setMP4FreeformItems()`, which address the exact
+  `mean`/`name` atom.
 - **Foreign freeform atoms live outside the PropertyMap.** An atom whose
   `mean` is not `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) is not
   exposed by `properties()` and cannot be addressed through `setProperties()`;

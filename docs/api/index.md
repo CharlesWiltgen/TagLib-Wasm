@@ -1414,10 +1414,16 @@ type PropertyMap =
 
 Merge a partial PropertyMap into the file's live TagLib property map: keys in
 the map are replaced, keys it omits are left unchanged in their existing native
-spelling, and an empty array removes a key. Editing a field replaces or removes
-every native spelling of that field (read aliases such as `ALBUM ARTIST` for
-`albumArtist` resolve to the canonical key). The merged map is written through
-TagLib's `File::setProperties()`, so TagLib's per-format behavior applies.
+spelling, and an empty array removes a key. For the projected PropertyMap, an
+edited field also replaces or removes the other ASCII-uppercased alias spellings
+that resolve to the same canonical key (for example `ALBUM ARTIST` for
+`albumArtist`). This replacement is scoped to the PropertyMap: TagLib cannot
+address an MP4 freeform atom with non-canonical casing through a property key,
+so a pre-existing mixed-case atom (for example `iTunNORM` versus the projected
+`ITUNNORM`) may survive a property write or removal and win the next read; use
+`setMP4Item()` / `setMP4FreeformItems()` for exact atom replacement or removal.
+The merged map is written through TagLib's `File::setProperties()`, so TagLib's
+per-format behavior applies.
 
 ```typescript
 setProperties(properties: PropertyMap): void
@@ -1438,9 +1444,10 @@ getProperty(key: string): string[] | undefined
 ##### setProperty()
 
 Set a single property value; an empty value removes the field. Uses the same
-alias-aware field identity as `setProperties()`. A typed boolean value (for
-example `compilation`) is converted to the canonical `"1"`/`"0"` wire string
-before dispatch on both backends.
+alias-aware field identity as `setProperties()`, with the same PropertyMap
+scope (exact mixed-case MP4 freeform atoms are addressed with `setMP4Item()`).
+A typed boolean value (for example `compilation`) is converted to the canonical
+`"1"`/`"0"` wire string before dispatch on both backends.
 
 ```typescript
 setProperty(key: string, value: string): void
@@ -1450,8 +1457,13 @@ setProperty(key: string, value: string): void
 
 Remove a single property by key. Equivalent to `setProperty(key, "")` — the
 empty-string clearing contract, made explicit (taglib-qyw2): an empty write
-removes the property from the file on save on both backends. Empty-string values
-are never stored.
+removes the property from the projected PropertyMap on save on both backends.
+Like `setProperty()`, it does not address an exact mixed-case MP4 freeform atom
+outside the PropertyMap (use `removeMP4Item()` there). An empty array in
+`setProperties()` is removal; an empty string inside a value array (`[""]`) is a
+value, not a deletion — whether a container stores it is TagLib's per-format
+behavior, and `properties()` reports the resulting projection (for example `[]`
+or `[""]`).
 
 ```typescript
 removeProperty(key: string): void

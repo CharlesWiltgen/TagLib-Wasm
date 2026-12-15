@@ -97,9 +97,15 @@ function refresh(state: HandleState): void {
         typeof entry === "number" ||
         typeof entry === "boolean",
     );
-    if (strings.length > 0) {
-      properties[toTagLibKey(key)] = strings.map(String);
-    }
+    // Keep an empty list: it is a native PropertyMap entry, and alias
+    // precedence above the bindings decides whether it wins over a populated
+    // alias spelling.
+    Object.defineProperty(properties, toTagLibKey(key), {
+      value: strings.map(String),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   state.rawProperties = properties;
   state.stale = false;

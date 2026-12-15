@@ -152,6 +152,12 @@ export function setMP4FreeformItemsOnHandle(
  * `----:mean:name` freeform key (the typed freeform-list grammar).
  */
 function assertItemKeyForm(key: string): void {
+  if (key.includes("\0")) {
+    throw new MetadataError(
+      "write",
+      `MP4 atom names cannot contain embedded NUL bytes: ${JSON.stringify(key)}`,
+    );
+  }
   if (key.startsWith("----")) {
     if (parseFreeformAtomKey(key) === undefined) {
       throw new MetadataError(

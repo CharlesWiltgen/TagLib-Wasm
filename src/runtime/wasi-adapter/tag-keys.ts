@@ -49,6 +49,8 @@ export const INTERNAL_KEYS = new Set([
   "_mp4Freeform",
   // Exact MP4 atom edit operations applied by C++.
   "_mp4AtomEdits",
+  // FLAC ID3v1/v2 presence flags.
+  "id3Tags",
 ]);
 
 /**
@@ -71,7 +73,12 @@ export function preserveEmptyValues(
   for (const [key, value] of Object.entries(data)) {
     if (value !== "") continue;
     if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;
-    data[key] = [""];
+    Object.defineProperty(data, key, {
+      value: [""],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return data;
 }

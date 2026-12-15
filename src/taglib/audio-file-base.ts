@@ -91,7 +91,12 @@ export abstract class BaseAudioFileImpl {
     const wire: Record<string, string[]> = {};
     for (const [key, values] of Object.entries(properties)) {
       if (values === undefined) continue;
-      wire[canonicalPropertyKey(key)] = values;
+      Object.defineProperty(wire, canonicalPropertyKey(key), {
+        value: values,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     this.handle.setProperties(wire);
   }

@@ -47,9 +47,18 @@ function attachExtraProperties(
   if (includeProperties === undefined || includeProperties.length === 0) return;
   const extraProperties: Record<string, string[]> = {};
   for (const wireKey of includeProperties) {
-    const values = props[fromTagLibKey(wireKey)]?.filter((v) => v !== "");
+    const translated = fromTagLibKey(wireKey);
+    const raw = Object.hasOwn(props, translated)
+      ? props[translated]
+      : undefined;
+    const values = raw?.filter((v) => v !== "");
     if (values !== undefined && values.length > 0) {
-      extraProperties[wireKey] = values;
+      Object.defineProperty(extraProperties, wireKey, {
+        value: values,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
   }
   if (Object.keys(extraProperties).length > 0) {
@@ -148,6 +157,19 @@ function applyYearFallback(
   tag.date = yearValues.length === 1 ? yearValues[0] : yearValues;
 }
 
+function setTagField(
+  tag: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(tag, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
 /** Apply one non-basic property, honoring numeric/tri-state/R128 surfaces. */
 function applyExtendedProperty(
   camelKey: string,
@@ -156,18 +178,18 @@ function applyExtendedProperty(
 ): void {
   if (Object.hasOwn(NUMERIC_FIELDS, camelKey)) {
     const num = parseNumeric(values[0]);
-    if (num !== undefined) tag[camelKey] = num;
+    if (num !== undefined) setTagField(tag, camelKey, num);
   } else if (camelKey === "compilation") {
     // "1" is the canonical wire value (what the typed write side emits).
     // "true" is accepted for non-canonical disk values: raw property transport
     // is verbatim on both backends and boolean interpretation lives here on
     // the typed surface only (taglib-c9b).
-    tag[camelKey] = values[0] === "1" || values[0] === "true";
+    setTagField(tag, camelKey, values[0] === "1" || values[0] === "true");
   } else if (camelKey === "itunesAdvisory") {
     // Content advisory tri-state (taglib-an30), pinned contract:
     // ITUNESADVISORY "1" -> explicit, "2" -> clean, "0" -> unspecified.
     // The raw field stays for unknown values.
-    tag[camelKey] = values;
+    setTagField(tag, camelKey, values);
     if (values[0] === "1") tag.advisory = "explicit";
     else if (values[0] === "2") tag.advisory = "clean";
     else if (values[0] === "0") tag.advisory = "unspecified";
@@ -177,9 +199,9 @@ function applyExtendedProperty(
     // (round(dB x 256)), so readTags() -> applyTags() round-trips file-derived
     // values losslessly.
     const raw = parseNumeric(values[0]);
-    if (raw !== undefined) tag[camelKey] = raw / 256;
+    if (raw !== undefined) setTagField(tag, camelKey, raw / 256);
   } else {
-    tag[camelKey] = values;
+    setTagField(tag, camelKey, values);
   }
 }
 
@@ -189,7 +211,7 @@ function applyExtendedProperties(
   tag: Record<string, unknown>,
 ): void {
   for (const [key, values] of Object.entries(props)) {
-    if (BASIC_PROPERTY_KEYS[key]) continue;
+    if (Object.hasOwn(BASIC_PROPERTY_KEYS, key)) continue;
     if (key === "YEAR") continue; // consumed by the DATE-then-YEAR fallback
     if (!values || values.length === 0) continue;
     // camelCase PropertyKeys pass through; ALL_CAPS pass-through keys get mapped

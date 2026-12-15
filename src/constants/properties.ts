@@ -51,9 +51,10 @@ export type PropertyValue<K extends PropertyKey> =
         ? boolean
         : string;
 
-// Build bidirectional lookup maps from PROPERTIES
-const _toTagLib: Record<string, string> = {};
-const _fromTagLib: Record<string, string> = {};
+// Build bidirectional lookup maps from PROPERTIES. Null-prototype records keep
+// inherited Object keys ("constructor", "__proto__", ...) out of the tables.
+const _toTagLib = Object.create(null) as Record<string, string>;
+const _fromTagLib = Object.create(null) as Record<string, string>;
 for (const [camelKey, meta] of Object.entries(PROPERTIES)) {
   const wireKey = (meta as { key: string }).key;
   _toTagLib[camelKey] = wireKey;
@@ -140,7 +141,7 @@ export function fromTagLibKey(key: string): string {
   return _fromTagLib[key] ?? key;
 }
 
-const _spellingsByIdentity: Record<string, string[]> = {};
+const _spellingsByIdentity = Object.create(null) as Record<string, string[]>;
 function registerSpelling(spelling: string): void {
   const identity = asciiUpper(toTagLibKey(fromTagLibKey(spelling)));
   // Native PropertyMap keys are ASCII-uppercased. Keep only a spelling whose
@@ -181,12 +182,17 @@ export function remapKeysFromTagLib<V>(
   obj: Record<string, V>,
 ): Record<string, V> {
   const result: Record<string, V> = {};
-  const ranks: Record<string, number> = {};
+  const ranks = Object.create(null) as Record<string, number>;
   for (const [key, value] of Object.entries(obj)) {
     const outKey = fromTagLibKey(key);
     const rank = propertySpellingRank(outKey, key);
-    if (!(outKey in result) || rank < ranks[outKey]) {
-      result[outKey] = value;
+    if (!Object.hasOwn(result, outKey) || rank < ranks[outKey]) {
+      Object.defineProperty(result, outKey, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
       ranks[outKey] = rank;
     }
   }

@@ -182,7 +182,8 @@ int tl_live_set_scalar(int handle, const char* field, const char* value,
                field, std::string_view(value == nullptr ? "" : value,
                                        value == nullptr ? 0 : valueLen))
                ? 0
-               : fail(TL_ERROR_INVALID_INPUT, "live set: unknown field");
+               : fail(TL_ERROR_INVALID_INPUT,
+                      "live set: unknown field or invalid value");
 }
 
 uint8_t* tl_live_get_state(int handle, size_t* outSize) {

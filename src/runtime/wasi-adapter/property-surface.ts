@@ -44,7 +44,8 @@ export function getProperty(
   key: string,
 ): string {
   const mappedKey = fromTagLibKey(key);
-  const stored: unknown = tagData?.[mappedKey];
+  if (tagData === null || !Object.hasOwn(tagData, mappedKey)) return "";
+  const stored: unknown = tagData[mappedKey];
   if (Array.isArray(stored)) {
     const first: unknown = stored[0];
     return stringifyScalar(first);

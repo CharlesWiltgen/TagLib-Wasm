@@ -69,6 +69,7 @@ function freeformCode(type: MP4FreeformType, typeCode?: number): number {
 function atomPartProblem(value: string): string | undefined {
   if (value.length === 0) return "must not be empty";
   if (value.includes(":")) return 'must not contain ":"';
+  if (value.includes("\0")) return "must not contain embedded NUL bytes";
   return undefined;
 }
 
@@ -139,11 +140,14 @@ function encodeFreeformValue(
   return new Uint8Array(value);
 }
 
+/** Shared UTF-8 decoder: keep a leading U+FEFF byte-order mark in text. */
+export const UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
+
 function decodeFreeformValue(
   type: MP4FreeformType,
   bytes: Uint8Array,
 ): MP4FreeformItem["value"] {
-  if (type === "utf8") return new TextDecoder().decode(bytes);
+  if (type === "utf8") return UTF8_DECODER.decode(bytes);
   if (type === "integer" && bytes.byteLength === 4) {
     return new DataView(bytes.buffer, bytes.byteOffset, 4).getInt32(0, false);
   }

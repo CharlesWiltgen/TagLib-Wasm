@@ -19,7 +19,6 @@ import { isShadowedNumericMirror } from "../utils/mirror-fields.ts";
 export const PASSTHROUGH_KEYS = new Set([
   "pictures",
   "ratings",
-  "id3v2Frames",
   "lyrics",
   "chapters",
   "synchronizedLyrics",
@@ -96,6 +95,24 @@ export function encodeTagData(tagData: ExtendedTag): Uint8Array {
     throw new MetadataError(
       "write",
       `Failed to encode tag data: ${errorMessage(error)}`,
+    );
+  }
+}
+
+/**
+ * Encode one structured-operation argument map verbatim. Unlike encodeTagData
+ * this performs no key translation and keeps empty strings/arrays intact for
+ * the dedicated channel decoders.
+ */
+export function encodeStructuredWrite(
+  args: Record<string, unknown>,
+): Uint8Array {
+  try {
+    return encode(args, MSGPACK_ENCODE_OPTIONS);
+  } catch (error) {
+    throw new MetadataError(
+      "write",
+      `Failed to encode structured write: ${errorMessage(error)}`,
     );
   }
 }

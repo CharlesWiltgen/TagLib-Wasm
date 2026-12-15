@@ -7,9 +7,10 @@
  */
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
-import { parseFreeformAtomKey } from "../../utils/mp4-freeform.ts";
-
-const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+import {
+  parseFreeformAtomKey,
+  UTF8_DECODER,
+} from "../../utils/mp4-freeform.ts";
 
 interface ItemEntry {
   value?: unknown;
@@ -51,7 +52,7 @@ export function getMP4Item(
 ): string {
   if (key.startsWith("----:")) {
     const item = exactFreeformItem(tagData, key);
-    return item?.type === 1 ? decoder.decode(item.value) : "";
+    return item?.type === 1 ? UTF8_DECODER.decode(item.value) : "";
   }
   const value = itemMap(tagData)[key]?.value;
   return typeof value === "string" || typeof value === "number"

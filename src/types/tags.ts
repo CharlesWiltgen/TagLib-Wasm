@@ -307,8 +307,6 @@ export interface ExtendedTag extends Tag {
    * cannot create an EXTRAPROPERTIES tag.
    */
   readonly extraProperties?: Record<string, string[]>;
-  /** Staged raw ID3v2 frame replacements: frame ID → list of body byte arrays. */
-  id3v2Frames?: Record<string, Uint8Array[]>;
 }
 
 /**

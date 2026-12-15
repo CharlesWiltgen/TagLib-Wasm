@@ -6,7 +6,10 @@
  * parsed TagLib file the handle owns.
  */
 
-import { encodePropertyMap, encodeTagData } from "../../msgpack/encoder.ts";
+import {
+  encodePropertyMap,
+  encodeStructuredWrite,
+} from "../../msgpack/encoder.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
@@ -144,16 +147,16 @@ export function writeLiveScalar(
 }
 
 /**
- * Apply one write map to the live handle. The map carries the operation's
- * value only (property fields, a structured channel or a write directive);
- * `encodeTagData` supplies the camel→wire and lyrics→LYRICS rules.
+ * Apply one structured channel or write-directive map to the live handle.
+ * Property writes go through `setLiveProperties` (the plain PropertyMap
+ * patch); this decoder never interprets property fields.
  */
-export function applyLiveWrite(
+export function applyLiveStructuredWrite(
   wasi: WasiModule,
   handle: number,
   data: Record<string, unknown>,
 ): boolean {
-  const bytes = encodeTagData(data);
+  const bytes = encodeStructuredWrite(data);
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   const result = wasi.tl_live_apply_write(handle, payload.ptr, payload.size);

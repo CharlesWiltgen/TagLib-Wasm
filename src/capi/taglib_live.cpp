@@ -42,13 +42,24 @@ bool isMp4Bytes(std::span<const char> bytes) {
     return bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
 }
 
-unsigned int parsePositiveNumber(const std::string& text) {
-    char* numericEnd = nullptr;
-    const long long signedNumber = std::strtoll(text.c_str(), &numericEnd, 10);
-    if (numericEnd == text.c_str() || signedNumber <= 0) return 0;
-    return static_cast<unsigned int>(std::min<long long>(
-        signedNumber,
-        static_cast<long long>(std::numeric_limits<unsigned int>::max())));
+/**
+ * Decode the canonical non-negative decimal integer the shared JS setter sends
+ * for year/track. Rejects any other spelling instead of coercing (the public
+ * setter owns normalization so both bindings receive the same value).
+ */
+bool parseUnsignedField(const std::string& text, unsigned int& out) {
+    if (text.empty()) return false;
+    const unsigned long long max =
+        std::numeric_limits<unsigned int>::max();
+    unsigned long long value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        const unsigned digit = static_cast<unsigned>(c - '0');
+        if (value > (max - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    out = static_cast<unsigned int>(value);
+    return true;
 }
 
 /**
@@ -263,11 +274,15 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
         return true;
     }
     if (std::strcmp(field, "year") == 0) {
-        tag->setYear(parsePositiveNumber(text));
+        unsigned int year = 0;
+        if (!parseUnsignedField(text, year)) return false;
+        tag->setYear(year);
         return true;
     }
     if (std::strcmp(field, "track") == 0) {
-        tag->setTrack(parsePositiveNumber(text));
+        unsigned int track = 0;
+        if (!parseUnsignedField(text, track)) return false;
+        tag->setTrack(track);
         return true;
     }
     return false;

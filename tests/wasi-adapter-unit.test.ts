@@ -848,12 +848,10 @@ function applyWriteMap(
   snapshot: Record<string, unknown>,
   data: Record<string, unknown>,
 ): void {
-  let next = snapshot;
+  const next = snapshot;
   for (const [key, value] of Object.entries(data)) {
     if (key === "_mp4AtomEdits") {
       applyAtomEdits(next, value);
-    } else if (key === "LYRICS") {
-      next.lyrics = value;
     } else if (key === "_addPicture") {
       const existing: readonly unknown[] = Array.isArray(next.pictures)
         ? next.pictures
@@ -871,18 +869,12 @@ function applyWriteMap(
       key === "_mp4ChapterStyle" ||
       key === "_stripId3"
     ) {
-      // Structured channels BEFORE the array branch: pictures, ratings and
-      // chapters are arrays, and the property stage would reduce them to their
-      // (empty) string elements — silently dropping the write.
+      // Structured channels only: property writes travel exclusively through
+      // tl_live_set_properties (the plain PropertyMap patch).
       next[key] = value;
       if (key === "_stripId3") {
         next.id3Tags = { v1: false, v2: false };
       }
-    } else if (Array.isArray(value)) {
-      const strings = value.filter(
-        (entry): entry is string => typeof entry === "string",
-      );
-      next = stageSnapshotProperties(next, { [key]: strings });
     }
   }
   for (const key of Object.keys(snapshot)) {

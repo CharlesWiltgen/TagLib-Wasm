@@ -229,9 +229,9 @@ echo "Linking C API with TagLib and MessagePack..."
 # Compile C API sources - Minimal version (no memory pooling for now)
 CAPI_SOURCES=(
     "$SRC_DIR/taglib_boundary.c"           # Pure C boundary (no exceptions) - WASI exports
-    "$SRC_DIR/taglib_shim_common.cpp"     # Shared PropertyMap field map + file factory
+    "$SRC_DIR/taglib_shim_common.cpp"     # Shared WASI file factory
     "$SRC_DIR/taglib_read.cpp"            # Read half: TagLib -> MessagePack snapshot
-    "$SRC_DIR/taglib_write.cpp"           # Live write-map decoders/appliers
+    "$SRC_DIR/taglib_write.cpp"           # Structured write dispatch + property patch
     "$SRC_DIR/taglib_pictures.cpp"        # C++ picture encode/decode via complexProperties
     "$SRC_DIR/taglib_ratings.cpp"         # C++ rating encode/decode via format-specific APIs
     "$SRC_DIR/taglib_chapters.cpp"        # C++ chapter encode/decode via ID3v2 CHAP frames

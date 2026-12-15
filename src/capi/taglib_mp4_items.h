@@ -351,6 +351,7 @@ struct PreparedMP4AtomEdit {
 inline bool prepare_mp4_atom_edit(const MP4AtomEdit& edit,
                                   PreparedMP4AtomEdit& out) {
     if (edit.key.empty()) return false;
+    if (edit.key.find('\0') != std::string::npos) return false;
     if (edit.type < 0 || edit.type > 255) return false;
     for (const auto& value : edit.values) {
         if (value.size() > kMp4ItemValueLimit) return false;

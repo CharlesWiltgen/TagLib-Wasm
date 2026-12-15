@@ -6,7 +6,11 @@
 
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, TagInput } from "../types.ts";
-import { BASIC_FIELDS, NUMERIC_FIELDS } from "./tag-mapping-shared.ts";
+import {
+  BASIC_FIELDS,
+  isWritableTagInputField,
+  NUMERIC_FIELDS,
+} from "./tag-mapping-shared.ts";
 
 export function mergeTagUpdates(
   file: AudioFile,
@@ -88,18 +92,8 @@ function applyExtendedInput(
 ): void {
   for (const [field, val] of Object.entries(input)) {
     if (Object.hasOwn(BASIC_FIELDS, field) || val === undefined) continue;
-    if (field === "extraProperties") continue;
+    if (!isWritableTagInputField(field)) continue;
     applyExtendedField(field, val, props);
-  }
-}
-
-/** Raw "n/total" already carries the total; never emit the derived field too. */
-function suppressDerivedTotals(props: Record<string, string[]>): void {
-  for (const [rawField, totalField] of [
-    ["trackNumber", "totalTracks"],
-    ["discNumber", "totalDiscs"],
-  ] as const) {
-    if (props[rawField]?.[0]?.includes("/")) delete props[totalField];
   }
 }
 
@@ -108,6 +102,5 @@ export function normalizeTagInput(input: Partial<TagInput>): PropertyMap {
   applyBasicInput(input, props);
   applyDateAndTrack(input, props);
   applyExtendedInput(input, props);
-  suppressDerivedTotals(props);
   return props;
 }

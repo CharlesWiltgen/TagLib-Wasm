@@ -1,5 +1,5 @@
 /**
- * @fileoverview Shared WASI shim tables: PropertyMap field map + buffer file factory.
+ * @fileoverview Shared WASI shim helpers: buffer-mode file factory.
  *
  * Split out of taglib_shim.cpp (taglib-1zc.b6d).
  */
@@ -31,61 +31,6 @@
 #include <itfile.h>
 #include <xmfile.h>
 #include <matroskafile.h>
-
-#include <numeric>
-
-const std::array<FieldMapping, FIELD_MAP_COUNT> FIELD_MAP = {{
-    {"ACOUSTID_FINGERPRINT", "acoustidFingerprint"},
-    {"ACOUSTID_ID",          "acoustidId"},
-    {"ALBUM",                "album"},
-    {"ALBUMARTIST",          "albumArtist"},
-    {"ALBUMSORT",            "albumSort"},
-    {"ARTIST",               "artist"},
-    {"ARTISTSORT",           "artistSort"},
-    {"BPM",                  "bpm"},
-    {"COMMENT",              "comment"},
-    {"COMPILATION",          "compilation"},
-    {"COMPOSER",             "composer"},
-    {"CONDUCTOR",            "conductor"},
-    {"COPYRIGHT",            "copyright"},
-    {"DATE",                 "date"},
-    {"DISCNUMBER",           "discNumber"},
-    {"DISCTOTAL",            "totalDiscs"},
-    {"ENCODEDBY",            "encodedBy"},
-    {"GENRE",                "genre"},
-    {"ISRC",                 "isrc"},
-    {"LYRICIST",             "lyricist"},
-    {"MUSICBRAINZ_ALBUMID",  "musicbrainzReleaseId"},
-    {"MUSICBRAINZ_ARTISTID", "musicbrainzArtistId"},
-    {"MUSICBRAINZ_RELEASEGROUPID", "musicbrainzReleaseGroupId"},
-    {"MUSICBRAINZ_TRACKID",  "musicbrainzTrackId"},
-    {"REPLAYGAIN_ALBUM_GAIN", "replayGainAlbumGain"},
-    {"REPLAYGAIN_ALBUM_PEAK", "replayGainAlbumPeak"},
-    {"REPLAYGAIN_TRACK_GAIN", "replayGainTrackGain"},
-    {"REPLAYGAIN_TRACK_PEAK", "replayGainTrackPeak"},
-    {"TITLE",                "title"},
-    {"TITLESORT",            "titleSort"},
-    // camel is "trackNumber", NOT "track": "track" is the numeric tag()-surface
-    // mirror emitted separately below, and keeping the names distinct is what
-    // lets the raw string and the narrowed int coexist (same shape as
-    // DATE/"date" + "year"). It also makes map_camel_to_prop("track") return
-    // null, so the mirror is correctly ignored on the write path.
-    {"TRACKNUMBER",          "trackNumber"},
-    {"TRACKTOTAL",           "totalTracks"},
-}};
-
-const FieldMapping* find_by_prop(std::string_view key) {
-    int left = 0;
-    int right = static_cast<int>(FIELD_MAP.size()) - 1;
-    while (left <= right) {
-        const int mid = std::midpoint(left, right);
-        const std::string_view candidate(FIELD_MAP[mid].prop);
-        if (key == candidate) return &FIELD_MAP[mid];
-        if (key < candidate) right = mid - 1;
-        else left = mid + 1;
-    }
-    return nullptr;
-}
 
 TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream) {
     switch (format) {

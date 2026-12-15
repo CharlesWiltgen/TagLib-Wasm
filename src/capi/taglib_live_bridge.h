@@ -33,8 +33,8 @@ tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data);
 
 /**
- * Apply one live write map to an open file: property fields, structured
- * channels, raw ID3v2 frames and exact MP4 atom edits.
+ * Apply one live write map to an open file: structured channels, raw ID3v2
+ * frames and exact MP4 atom edits. Properties use apply_live_property_map().
  */
 tl_error_code apply_live_write_map(
     TagLib::File* file, std::span<const uint8_t> data);
