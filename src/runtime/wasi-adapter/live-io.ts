@@ -200,6 +200,24 @@ export function setLiveProperties(
   return wasi.tl_live_last_write_accepted(handle) === 1;
 }
 
+/** Property keys the physical owner accepted in the last write. */
+export function readLiveAcceptedProperties(
+  wasi: WasiModule,
+  handle: number,
+): string[] {
+  using arena = new WasmArena(wasi);
+  const outSize = arena.allocUint32();
+  const ptr = wasi.tl_live_get_accepted_properties(handle, outSize.ptr);
+  if (ptr === 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "write tags",
+      " (live handle)",
+    );
+  }
+  return decodeMessagePack<string[]>(copyOut(wasi, ptr, outSize.readUint32()));
+}
+
 export function readLiveId3v2Frames(
   wasi: WasiModule,
   handle: number,

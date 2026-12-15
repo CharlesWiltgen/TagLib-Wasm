@@ -41,6 +41,9 @@ const CODE_TO_TYPE: Readonly<Record<number, MP4FreeformType>> = {
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 
+/** Explicit per-value byte limit shared by the item and freeform surfaces. */
+export const MP4_ITEM_VALUE_LIMIT = 1_048_576;
+
 export function freeformTypeFromCode(code: number): MP4FreeformType {
   return CODE_TO_TYPE[code] ?? "other";
 }

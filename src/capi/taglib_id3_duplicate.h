@@ -27,6 +27,7 @@
 
 #include <apetag.h>
 #include <commentsframe.h>
+#include <mpeg/id3v2/frames/unknownframe.h>
 #include <textidentificationframe.h>
 #include <flacfile.h>
 #include <mpegfile.h>
@@ -35,6 +36,7 @@
 #include <tpropertymap.h>
 #include <tstring.h>
 
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -58,20 +60,54 @@ inline bool id3v2_has_physical_frame(const TagLib::ID3v2::Tag* tag,
 }
 
 /**
+ * Whether an unreadable COMM frame proves its description matches \a target.
+ * Only a plaintext (unflagged) UnknownFrame carries a parseable description;
+ * an encrypted/compressed COMM cannot identify which property it belongs to,
+ * so it never matches and is never deleted by a targeted write.
+ */
+inline bool unreadable_comm_matches_description(
+    const TagLib::ID3v2::Frame* frame, const TagLib::String& target) {
+    if (frame == nullptr) return false;
+    if (auto const* header = frame->header();
+        header != nullptr &&
+        (header->encryption() || header->compression())) {
+        return false;
+    }
+    auto const* unknown =
+        dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame);
+    if (unknown == nullptr) return false;
+    const TagLib::ByteVector data = unknown->data();
+    if (data.size() < 5) return false;
+    const unsigned char encoding = static_cast<unsigned char>(data[0]);
+    // Only the single-byte-delimited encodings can be identified reliably.
+    if (encoding != 0 && encoding != 3) return false;
+    const int terminator = data.find(static_cast<char>(0), 4);
+    if (terminator < 0) return false;
+    const TagLib::ByteVector raw = data.mid(4, terminator - 4);
+    const TagLib::String description(
+        std::string(raw.data(), raw.size()),
+        encoding == 0 ? TagLib::String::Latin1 : TagLib::String::UTF8);
+    return description == target;
+}
+
+/**
  * Drop physically present frames under \a frameId that are not the typed frame
  * a supported write creates (an encrypted/compressed UnknownFrame under TIT2,
  * TCOM, COMM, ...). An explicit supported replacement or clear must supersede
  * the unreadable frame instead of silently no-oping on Frame::setText or
  * leaving it beside the new typed frame. TXXX is skipped: a TXXX frame has no
  * per-write description resolution, so an unrelated unknown TXXX payload is
- * never guessed at.
+ * never guessed at. For COMM, only an unreadable frame whose description is
+ * provably \a commDescription is dropped; an unidentified COMM is left alone.
  */
-inline void drop_unreadable_id3v2_frames(TagLib::ID3v2::Tag* tag,
-                                         std::string_view frameId) {
+inline void drop_unreadable_id3v2_frames(
+    TagLib::ID3v2::Tag* tag, std::string_view frameId,
+    const TagLib::String* commDescription = nullptr) {
     if (tag == nullptr || frameId.empty() || frameId == "TXXX") return;
     const bool textField = frameId[0] == 'T';
     const bool comment = frameId == "COMM";
     if (!textField && !comment) return;
+    if (comment && commDescription == nullptr) return;
     const TagLib::ByteVector id(frameId.data(),
                                 static_cast<unsigned int>(frameId.size()));
     std::vector<TagLib::ID3v2::Frame*> dead;
@@ -83,6 +119,10 @@ inline void drop_unreadable_id3v2_frames(TagLib::ID3v2::Tag* tag,
         }
         if (comment &&
             dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame) != nullptr) {
+            continue;
+        }
+        if (comment &&
+            !unreadable_comm_matches_description(frame, *commDescription)) {
             continue;
         }
         dead.push_back(frame);
@@ -153,6 +193,47 @@ inline bool id3v1_year_present(const TagLib::ID3v1::Tag* v1) {
     for (int i = 93; i < 97; ++i) {
         const unsigned char c = static_cast<unsigned char>(rendered[i]);
         if (c != 0 && c != ' ') return true;
+    }
+    return false;
+}
+
+/**
+ * True when an ID3v1 tag carries a physically populated field that TagLib's
+ * typed accessors (Tag::isEmpty, genre(), year()) cannot report: an out-of-list
+ * genre byte, a nonnumeric year, or a track byte (Tag::isEmpty ignores track).
+ * MPEG::save() would otherwise treat the tag as empty and strip the footer.
+ */
+inline bool id3v1_has_unreadable_fields(const TagLib::ID3v1::Tag* v1) {
+    if (v1 == nullptr) return false;
+    if (v1->genreNumber() != 255) return true;
+    if (v1->track() != 0) return true;
+    return id3v1_year_present(v1);
+}
+
+/**
+ * True when an ID3v2 frame carries header flags whose semantics TagLib's
+ * Frame::Header::render() cannot reproduce (it blanks all flag bytes), or
+ * marks the frame to be dropped on render. Saving such a frame would silently
+ * change its meaning (encrypted ciphertext becomes ordinary text), so the save
+ * is refused before writing instead.
+ */
+inline bool id3v2_has_unpreservable_frame(const TagLib::ID3v2::Tag* tag,
+                                          std::string* frameIdOut = nullptr) {
+    if (tag == nullptr) return false;
+    for (const auto* frame : tag->frameList()) {
+        if (frame == nullptr) continue;
+        auto const* header = frame->header();
+        if (header == nullptr) continue;
+        const bool opaque =
+            header->encryption() || header->compression() ||
+            header->groupingIdentity() || header->unsynchronisation() ||
+            header->dataLengthIndicator() || header->tagAlterPreservation();
+        if (!opaque) continue;
+        if (frameIdOut != nullptr) {
+            const TagLib::ByteVector id = frame->frameID();
+            frameIdOut->assign(id.data(), id.size());
+        }
+        return true;
     }
     return false;
 }

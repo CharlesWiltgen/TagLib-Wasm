@@ -27,6 +27,13 @@
 
 namespace taglib_wasm {
 
+/**
+ * Explicit per-value size limit for MP4 item writes, shared by both backends
+ * and by the native atom validator so a rejected edit is identical everywhere
+ * and leaves every atom unchanged.
+ */
+inline constexpr unsigned int kMp4ItemValueLimit = 1024 * 1024;
+
 /** One exact-name MP4 item: the atom 4CC, its string form, and the PropertyMap
  * key TagLib maps the atom to (empty when there is none). */
 struct MP4ItemValue {
@@ -136,6 +143,9 @@ struct MP4AtomEdit {
 inline bool validate_mp4_atom_edit(const MP4AtomEdit& edit) {
     if (edit.key.empty()) return false;
     if (edit.type < 0 || edit.type > 255) return false;
+    for (const auto& value : edit.values) {
+        if (value.size() > kMp4ItemValueLimit) return false;
+    }
     const TagLib::String atom(edit.key, TagLib::String::UTF8);
     if (edit.key.size() >= 4 && edit.key.compare(0, 4, "----") == 0) {
         // TagLib routes every name starting with "----" to renderFreeForm,

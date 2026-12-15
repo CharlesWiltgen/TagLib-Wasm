@@ -12,6 +12,13 @@ import {
 } from "./mp4-item-names.ts";
 
 /**
+ * Write-time directive telling the native property delta that the caller is a
+ * typed date edit and may canonicalize a legacy YEAR fallback. A raw DATE
+ * property delta never sets it, so omitted keys stay untouched.
+ */
+export const TYPED_DATE_INTENT_KEY = "_typedDate";
+
+/**
  * Apply one non-MP4 property delta: the named keys change, and every OTHER
  * spelling of an updated field is removed first (taglib-ry0r/7ru2) so an alias
  * cannot survive beside its canonical edit. Untouched fields never ride the

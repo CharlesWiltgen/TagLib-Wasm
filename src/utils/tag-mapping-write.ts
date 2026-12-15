@@ -4,6 +4,7 @@
  */
 
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
+import { TYPED_DATE_INTENT_KEY } from "../taglib/live-property-encoding.ts";
 import type { PropertyMap, TagInput } from "../types.ts";
 import { BASIC_FIELDS, NUMERIC_FIELDS } from "./tag-mapping-shared.ts";
 
@@ -155,7 +156,11 @@ export function mergeTagUpdates(
   const current = hasPairIntent(tags)
     ? exactPairProperties(file, file.properties())
     : {};
-  file.setProperties(mergeTagUpdatesInto(current, tags));
+  const update = mergeTagUpdatesInto(current, tags);
+  if (tags.date !== undefined || tags.year !== undefined) {
+    update[TYPED_DATE_INTENT_KEY] = ["1"];
+  }
+  file.setProperties(update);
 }
 
 /** Apply the basic text fields. */

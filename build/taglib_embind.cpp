@@ -681,6 +681,14 @@ private:
         id3v1Tracker_.reset();
     }
 
+    /** True when the write map carries the typed-date canonicalization intent. */
+    static bool typedDateRequested(const val& properties) {
+        val flag = properties["_typedDate"];
+        if (!flag.isArray()) return false;
+        const int count = flag["length"].as<int>();
+        return count > 0 && flag[0].as<std::string>() == "1";
+    }
+
     /** Bulk-copy a JS Uint8Array into an owned std::vector<char>. */
     static std::vector<char> copyJsBytes(const val& jsBuffer) {
         const unsigned int length = jsBuffer["length"].as<unsigned int>();
@@ -998,6 +1006,7 @@ public:
         // file-level setProperties() rebuilt ID3v1/APEv2 from the union
         // projection, so an unrelated COMPOSER write overwrote an artist the
         // caller never edited.
+        const bool typedDate = typedDateRequested(properties);
         TagLib::PropertyMap propMap;
         val keys = val::global("Object").call<val>("keys", properties);
         const int length = keys["length"].as<int>();
@@ -1022,18 +1031,31 @@ public:
         }
 
         taglib_wasm::apply_live_property_delta(
-            fileRef->file(), propMap, &id3v1Tracker_, &rawOwnership_);
+            fileRef->file(), propMap, &id3v1Tracker_, &rawOwnership_,
+            typedDate);
         return rawOwnership_.writeAccepted();
     }
     
+    // Property keys the physical owner accepted in the last write.
+    val lastAcceptedProperties() const {
+        val keys = val::array();
+        if (!fileRef) return keys;
+        for (const auto& key : rawOwnership_.acceptedPropertyKeys()) {
+            keys.call<void>("push", key);
+        }
+        return keys;
+    }
+
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
     // The wrapper sends only the fields the caller wrote; untouched atoms
     // must never be re-encoded by a replace-style PropertyMap write.
     bool applyMP4PropertyFields(const val& properties) {
         requireValid();
+        rawOwnership_.beginWrite();
         auto* mp4 = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
         if (!mp4 || !mp4->tag()) return false;
 
+        const bool typedDate = typedDateRequested(properties);
         TagLib::PropertyMap propMap;
         std::vector<std::string> names;
         auto kind = taglib_wasm::MP4WriteKind::PropertyMap;
@@ -1058,6 +1080,7 @@ public:
                 }
                 continue;
             }
+            if (!key.empty() && key[0] == '_') continue;
             if (!values.isArray()) continue;
             TagLib::StringList stringList;
             const int valueCount = values["length"].as<int>();
@@ -1069,7 +1092,11 @@ public:
             propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
         }
         taglib_wasm::apply_mp4_written_properties(
-            fileRef->file(), propMap, names, kind);
+            fileRef->file(), propMap, names, kind, typedDate);
+        for (const auto& [key, _] : propMap) {
+            rawOwnership_.noteAcceptedPropertyKey(key.to8Bit(true));
+        }
+        rawOwnership_.noteApplied();
         return true;
     }
 
@@ -1227,6 +1254,35 @@ public:
         return mp4File && mp4File->tag() &&
                mp4File->tag()->contains(
                    TagLib::String(key, TagLib::String::UTF8));
+    }
+
+    // A vector of exact atom edits applied atomically: every edit is validated
+    // before any is applied (ADR-010 decision 4). A rejected vector leaves the
+    // item map unchanged.
+    bool applyMP4AtomEdits(const val& edits) {
+        requireValid();
+        auto* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
+        if (!mp4File || !mp4File->tag() || !edits.isArray()) return false;
+        const int count = edits["length"].as<int>();
+        std::vector<taglib_wasm::MP4AtomEdit> list;
+        list.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; i++) {
+            val entry = edits[i];
+            if (!entry.isArray() || entry["length"].as<int>() != 3) return false;
+            val values = entry[2];
+            if (!values.isArray()) return false;
+            taglib_wasm::MP4AtomEdit edit;
+            edit.key = entry[0].as<std::string>();
+            edit.type = entry[1].as<int>();
+            const int valueCount = values["length"].as<int>();
+            for (int j = 0; j < valueCount; j++) {
+                const std::string bytes = mp4_freeform_val_to_bytes(values[j]);
+                edit.values.emplace_back(
+                    bytes.data(), static_cast<unsigned int>(bytes.size()));
+            }
+            list.push_back(std::move(edit));
+        }
+        return taglib_wasm::replay_mp4_atom_edits(fileRef->file(), list);
     }
 
     // One exact atom edit from JS; the values are raw bytes and the wrapper
@@ -2231,6 +2287,11 @@ bool TagWrapper::setYear(unsigned int value) {
         taglib_wasm::apply_asf_scalar(asf, "DATE", text);
         return true;
     }
+    if (file != nullptr) {
+        if (auto* v2 = taglib_wasm::live_id3v2_tag(file)) {
+            taglib_wasm::remove_id3v2_txxx_key_frames(v2, "YEAR");
+        }
+    }
     taglib_wasm::prepare_typed_id3v2_frame(file, "TDRC");
     tag->setYear(value);
     taglib_wasm::force_text_frame_utf8(file, "TDRC");
@@ -2295,6 +2356,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setProperties", &FileHandle::setProperties)
+        .function("lastAcceptedProperties", &FileHandle::lastAcceptedProperties)
         .function("getProperty", &FileHandle::getProperty)
         .function("setProperty", &FileHandle::setProperty)
         .function("writeComment", &FileHandle::writeComment)
@@ -2305,6 +2367,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("removeMP4Item", &FileHandle::removeMP4Item)
         .function("hasMP4Item", &FileHandle::hasMP4Item)
         .function("applyMP4AtomEdit", &FileHandle::applyMP4AtomEdit)
+        .function("applyMP4AtomEdits", &FileHandle::applyMP4AtomEdits)
         .function("applyMP4PropertyFields", &FileHandle::applyMP4PropertyFields)
         .function("getMP4AtomPropertyMap", &FileHandle::getMP4AtomPropertyMap)
         .function("getMP4FreeformItems", &FileHandle::getMP4FreeformItems)

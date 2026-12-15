@@ -701,6 +701,8 @@ describe("partial handles never infer chapter geometry from the spliced image", 
       const dst = await createTempFile(".m4a");
       const file = await tl.open(new File([padded], "plain.m4a"), {
         ...MP4_WINDOWS,
+        // The trailing free atom's header must be observable from the window.
+        maxHeaderSize: 8192,
         maxFooterSize: 4096,
       });
       try {

@@ -7,6 +7,7 @@ import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
+import { TYPED_DATE_INTENT_KEY } from "../taglib/live-property-encoding.ts";
 import {
   exactPairProperties,
   hasPairIntent,
@@ -155,6 +156,12 @@ export async function writeTagsBatch(
         for (const [key, values] of Object.entries(update.properties)) {
           merged[fromTagLibKey(key)] = values;
         }
+      }
+      if (
+        update.tags !== undefined &&
+        (update.tags.date !== undefined || update.tags.year !== undefined)
+      ) {
+        merged[TYPED_DATE_INTENT_KEY] = ["1"];
       }
       audioFile.setProperties(merged);
     }),

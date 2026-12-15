@@ -80,9 +80,8 @@ describe("COMPILATION boolean contract (taglib-c9b)", () => {
         const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
 
         // Non-canonical disk value: a tool wrote the literal string "true".
-        // The typed surface must agree across backends — WASI's shim
-        // canonicalizes to "1" at the wire, Emscripten's PropertyMap is
-        // verbatim ("true"), so the mapper accepts both spellings (taglib-c9b).
+        // Raw property transport is verbatim on both backends; the typed
+        // mapper accepts both spellings (taglib-c9b).
         using written = await taglib.open(new Uint8Array(src));
         written.setProperty("COMPILATION", "true");
         written.save();

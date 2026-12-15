@@ -19,22 +19,13 @@
 #include "core/taglib_core.h"
 
 // The PropertyMap surface is the RAW text surface: every text property crosses
-// the wire as the string TagLib holds, so "03" and "3/12" survive intact
-// (taglib-qpl). Numeric narrowing belongs to the typed surfaces and happens in
-// JS — `mapPropertiesToExtendedTag` (src/utils/tag-mapping.ts) for readTags(),
-// and the `track`/`year` mirrors below for tag(). There is deliberately NO
-// numeric field type here: encoding a track as an int discards the original
-// string irrecoverably, and on formats with no int-pair split (FLAC/Ogg/WAV)
-// that silently destroyed the total on a read-modify-write.
-enum class FieldType : uint8_t {
-    String  = 0,
-    Boolean = 1,
-};
-
+// the wire as the string TagLib holds, so "03", "3/12" and every boolean
+// spelling survive intact (taglib-qpl). Numeric and boolean interpretation
+// belongs to the typed surfaces and happens in JS. There is deliberately NO
+// field type here.
 struct FieldMapping {
     const char* prop;   // UPPERCASE TagLib property key (sorted for binary search)
     const char* camel;  // camelCase JS key
-    FieldType type;     // how to encode/decode the value
 };
 
 inline constexpr size_t FIELD_MAP_COUNT = 32;

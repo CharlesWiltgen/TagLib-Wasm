@@ -39,6 +39,13 @@ namespace taglib_wasm {
 
 inline constexpr const char* kMp4RatingKey = "----:com.apple.iTunes:RATING";
 
+/** Every MP4 atom spelling a rating can be stored in, in read priority. */
+inline constexpr const char* kMp4RatingKeys[] = {
+    kMp4RatingKey,
+    "----:com.apple.iTunes:rating",
+    "rate",
+};
+
 /** One rating in the shared native model (read collection and write input). */
 struct RatingEntry {
     double rating = 0.0;  // 0.0-1.0 normalized
@@ -110,31 +117,36 @@ inline void collect_xiph_ratings(const TagLib::Ogg::XiphComment* xiph,
     }
 }
 
+/**
+ * Parse one MP4 rating atom. Returns false when the atom is absent or its
+ * representation is unparseable; an invalid text atom is skipped so it can
+ * neither fabricate a zero rating nor hide a valid lower-priority atom.
+ */
+inline bool read_mp4_rating_atom(const TagLib::MP4::Tag* tag,
+                                 const char* atom, double* out) {
+    if (!tag->contains(atom)) return false;
+    const TagLib::MP4::Item item = tag->item(atom);
+    if (!item.isValid()) return false;
+    if (item.type() == TagLib::MP4::Item::Type::Int) {
+        *out = mp4_int_rating(item.toInt());
+        return true;
+    }
+    if (item.type() != TagLib::MP4::Item::Type::StringList) return false;
+    const TagLib::StringList list = item.toStringList();
+    if (list.isEmpty()) return false;
+    double parsed = 0.0;
+    if (!parse_rating_text(list.front().to8Bit(true), &parsed)) return false;
+    *out = parsed;
+    return true;
+}
+
 inline void collect_mp4_ratings(TagLib::MP4::File* file,
                                 std::vector<RatingEntry>& out) {
     TagLib::MP4::Tag const* tag = file->tag();
     if (tag == nullptr) return;
-    static constexpr const char* kAtoms[] = {
-        kMp4RatingKey,
-        "----:com.apple.iTunes:rating",
-        "rate",
-    };
-    for (const char* atom : kAtoms) {
-        if (!tag->contains(atom)) continue;
-        TagLib::MP4::Item item = tag->item(atom);
-        if (!item.isValid()) continue;
+    for (const char* atom : kMp4RatingKeys) {
         double rating = 0.0;
-        if (item.type() == TagLib::MP4::Item::Type::Int) {
-            rating = mp4_int_rating(item.toInt());
-        } else if (item.type() == TagLib::MP4::Item::Type::StringList) {
-            const TagLib::StringList list = item.toStringList();
-            if (!list.isEmpty()) {
-                double parsed = 0.0;
-                if (parse_rating_text(list.front().to8Bit(true), &parsed)) {
-                    rating = parsed;
-                }
-            }
-        }
+        if (!read_mp4_rating_atom(tag, atom, &rating)) continue;
         RatingEntry entry;
         entry.rating = sanitize_rating(rating);
         out.push_back(std::move(entry));
@@ -202,7 +214,9 @@ inline void apply_mp4_ratings(TagLib::MP4::File* file,
                               const std::vector<RatingEntry>& entries) {
     TagLib::MP4::Tag* tag = file->tag();
     if (tag == nullptr) return;
-    tag->removeItem(kMp4RatingKey);
+    // Replace every readable representation, not only the canonical one;
+    // otherwise a rate/rating atom would survive setRatings([]).
+    for (const char* atom : kMp4RatingKeys) tag->removeItem(atom);
     // MP4 freeform atoms support only a single rating value.
     if (entries.empty()) return;
     TagLib::StringList list;

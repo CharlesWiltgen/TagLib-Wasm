@@ -7,6 +7,7 @@ import type { WasmFileHandle } from "../wasm.ts";
 import type { FileType, MP4FreeformItem } from "../types.ts";
 import {
   fromRawFreeformItem,
+  MP4_ITEM_VALUE_LIMIT,
   parseFreeformAtomKey,
   toRawFreeformItem,
   validateFreeformItems,
@@ -95,7 +96,7 @@ export function setMP4ItemOnHandle(
 ): void {
   assertMp4(handle, format);
   assertItemKey(key, "write");
-  if (new TextEncoder().encode(value).byteLength > 1_048_576) {
+  if (new TextEncoder().encode(value).byteLength > MP4_ITEM_VALUE_LIMIT) {
     throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
   }
   if (key === "rtng") {
@@ -160,7 +161,13 @@ export function setMP4FreeformItemsOnHandle(
     );
   }
   validateFreeformItems(items);
-  handle.setMP4FreeformItems(items.map(toRawFreeformItem));
+  const rawItems = items.map(toRawFreeformItem);
+  for (const item of rawItems) {
+    if (item.value.byteLength > MP4_ITEM_VALUE_LIMIT) {
+      throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
+    }
+  }
+  handle.setMP4FreeformItems(rawItems);
 }
 
 /**

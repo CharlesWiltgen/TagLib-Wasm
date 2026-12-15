@@ -320,11 +320,19 @@ inline void apply_id3v1_delta(TagLib::ID3v1::Tag* tag,
  */
 inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
                               const TagLib::PropertyMap& delta,
-                              TagLib::File* file = nullptr)
+                              TagLib::File* file = nullptr,
+                              bool typedDate = false)
 {
     using namespace TagLib;
     using namespace TagLib::ID3v2;
     if (tag == nullptr) return;
+
+    // A typed date edit supersedes the legacy YEAR property fallback,
+    // including a standalone TXXX:YEAR frame. A raw DATE delta never touches
+    // an omitted YEAR key.
+    if (typedDate && delta.contains("DATE")) {
+        remove_id3v2_txxx_key_frames(tag, "YEAR");
+    }
 
     // Route track/disc totals to the physical TRCK/TPOS frame at this owner
     // before the generic per-key frame edit; a total-only write never reaches
@@ -346,9 +354,22 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
 
     // An explicit supported write or clear supersedes a physical frame the
     // typed getters cannot read (encrypted/compressed UnknownFrame) for every
-    // single-frame destination ID.
+    // single-frame destination ID. COMM is description-keyed: only an
+    // unreadable frame whose description is provably the targeted one is
+    // dropped, never an unidentified encrypted COMM.
     for (const auto& [key, values] : single) {
         const std::string frameId = id3v2_property_frame_id(key, values);
+        if (frameId == "COMM") {
+            if (key == "COMMENT") {
+                const String description;
+                drop_unreadable_id3v2_frames(tag, frameId, &description);
+            } else if (key.startsWith(Frame::commentPrefix)) {
+                const String description =
+                    key.substr(Frame::commentPrefix.size());
+                drop_unreadable_id3v2_frames(tag, frameId, &description);
+            }
+            continue;
+        }
         drop_unreadable_id3v2_frames(tag, frameId);
     }
 
@@ -613,13 +634,14 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
 /** Merge \a delta into one tag's own map and replace THAT tag only. */
 inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
                             TagLib::File* file = nullptr,
-                            Id3v1MutationTracker* id3v1Tracker = nullptr)
+                            Id3v1MutationTracker* id3v1Tracker = nullptr,
+                            bool typedDate = false)
 {
     if (tag == nullptr) return;
     // ID3v2 is a frame list, not a map: apply only the keys the delta names
     // so frames for other keys keep their identity and payload.
     if (auto* id3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
-        apply_id3v2_delta(id3v2, delta, file);
+        apply_id3v2_delta(id3v2, delta, file, typedDate);
         return;
     }
     // ID3v1's fixed-width fields must keep their untouched bytes: a whole-map
@@ -645,17 +667,11 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
     // other union member must not be materialized here, and this tag's
     // described/unsupported shapes must survive.
     TagLib::PropertyMap merged = tag->properties();
-    // DATE is canonical; a typed date write supersedes a legacy YEAR field on
-    // an owner that stores fields literally (Xiph).
-    if (!delta.contains("YEAR")) {
-        if (auto it = delta.find("DATE");
-            it != delta.end() &&
-            std::any_of(it->second.begin(), it->second.end(),
-                        [](const TagLib::String& value) {
-                            return !value.isEmpty();
-                        })) {
-            merged.erase("YEAR");
-        }
+    // DATE is canonical; only a typed date write supersedes a legacy YEAR
+    // field on an owner that stores fields literally (Xiph). A raw property
+    // delta must leave an omitted key untouched.
+    if (typedDate && delta.contains("DATE") && !delta.contains("YEAR")) {
+        merged.erase("YEAR");
     }
     // Separate-field owners (Xiph comment) keep the number and total as
     // distinct fields, but reconcile an embedded slash denominator.
@@ -669,19 +685,13 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
 
 /** Merge \a delta into the file's own projection (single-tag formats). */
 inline void apply_file_delta(TagLib::File* file,
-                             const TagLib::PropertyMap& delta)
+                             const TagLib::PropertyMap& delta,
+                             bool typedDate = false)
 {
     if (file == nullptr) return;
     TagLib::PropertyMap merged = file->properties();
-    if (!delta.contains("YEAR")) {
-        if (auto it = delta.find("DATE");
-            it != delta.end() &&
-            std::any_of(it->second.begin(), it->second.end(),
-                        [](const TagLib::String& value) {
-                            return !value.isEmpty();
-                        })) {
-            merged.erase("YEAR");
-        }
+    if (typedDate && delta.contains("DATE") && !delta.contains("YEAR")) {
+        merged.erase("YEAR");
     }
     for (const auto& [key, values] : delta) {
         if (values.isEmpty()) merged.erase(key);
@@ -697,7 +707,8 @@ inline void apply_file_delta(TagLib::File* file,
 inline void apply_live_property_delta(
     TagLib::File* file, const TagLib::PropertyMap& delta,
     Id3v1MutationTracker* id3v1Tracker = nullptr,
-    const Id3v2RawOwnership* rawOwnership = nullptr)
+    const Id3v2RawOwnership* rawOwnership = nullptr,
+    bool typedDate = false)
 {
     using namespace property_delta_detail;
     if (file == nullptr || delta.isEmpty()) return;
@@ -707,12 +718,20 @@ inline void apply_live_property_delta(
     // untouched attribute.
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_delta(asf, delta);
+        if (rawOwnership != nullptr) {
+            for (const auto& [key, _] : delta)
+                rawOwnership->noteAcceptedPropertyKey(key.to8Bit(true));
+        }
         return;
     }
 
     const std::vector<TagLib::Tag*> owners = live_property_owners(file);
     if (owners.empty()) {
-        apply_file_delta(file, delta);
+        apply_file_delta(file, delta, typedDate);
+        if (rawOwnership != nullptr) {
+            for (const auto& [key, _] : delta)
+                rawOwnership->noteAcceptedPropertyKey(key.to8Bit(true));
+        }
         return;
     }
 
@@ -748,11 +767,14 @@ inline void apply_live_property_delta(
             if (owner_omits_entry(owners[index], key, values)) continue;
             ownerDeltas[index][key] = values;
         }
+        if (rawOwnership != nullptr)
+            rawOwnership->noteAcceptedPropertyKey(key.to8Bit(true));
     }
 
     for (std::size_t index = 0; index < owners.size(); ++index) {
         if (ownerDeltas[index].isEmpty()) continue;
-        apply_tag_delta(owners[index], ownerDeltas[index], file, id3v1Tracker);
+        apply_tag_delta(owners[index], ownerDeltas[index], file, id3v1Tracker,
+                        typedDate);
     }
 }
 

@@ -393,6 +393,9 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
             frame = "TCON";
             break;
         case ScalarKind::Year:
+            if (auto* v2 = taglib_wasm::live_id3v2_tag(ref_->file())) {
+                taglib_wasm::remove_id3v2_txxx_key_frames(v2, "YEAR");
+            }
             taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TDRC");
             tag->setYear(number);
             frame = "TDRC";
@@ -497,6 +500,29 @@ std::span<const char> LiveFile::buffer() const {
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
     return taglib_wasm::encode_snapshot(ref_->file(), outBuf, outSize);
+}
+
+tl_error_code LiveFile::encodeAcceptedProperties(uint8_t** outBuf,
+                                                 size_t* outSize) const {
+    if (!isValid() || outBuf == nullptr || outSize == nullptr)
+        return TL_ERROR_INVALID_INPUT;
+    const auto& keys = rawOwnership_.acceptedPropertyKeys();
+    char* buf = nullptr;
+    size_t used = 0;
+    mpack_writer_t writer;
+    mpack_writer_init_growable(&writer, &buf, &used);
+    mpack_start_array(&writer, static_cast<uint32_t>(keys.size()));
+    for (const auto& key : keys) {
+        mpack_write_str(&writer, key.data(), static_cast<uint32_t>(key.size()));
+    }
+    mpack_finish_array(&writer);
+    if (mpack_writer_destroy(&writer) != mpack_ok) {
+        if (buf != nullptr) free(buf);
+        return TL_ERROR_SERIALIZE_FAILED;
+    }
+    *outBuf = reinterpret_cast<uint8_t*>(buf);
+    *outSize = used;
+    return TL_SUCCESS;
 }
 
 } // namespace taglib_live

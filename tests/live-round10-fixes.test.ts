@@ -1,8 +1,9 @@
 /**
  * Round-10 ownership regressions:
  *
- *  1. An encrypted/unknown ID3v2 frame survives an unrelated save and is
- *     replaced (not silently ignored) by an explicit typed write.
+ *  1. An encrypted/unknown ID3v2 frame is never silently degraded: an
+ *     unrelated save is refused before writing, while an explicit typed write
+ *     replaces the unreadable frame.
  *  2. WASI rating transport keeps every entry and a long email, rejects a
  *     negative counter atomically, and parses invalid RATING text identically
  *     to Embind.
@@ -18,7 +19,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
+import { FileOperationError, MetadataError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -231,11 +232,10 @@ describe("encrypted ID3v2 frames", () => {
     const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
     const encrypted = frame("TIT2", encryptedBody, [0x00, 0x04]);
 
-    it(`[${backend}] an unrelated COMPOSER edit preserves the encrypted TIT2 payload`, async () => {
+    it(`[${backend}] an unrelated COMPOSER edit cannot preserve an encrypted TIT2 and refuses the save`, async () => {
       const seed = await mp3With({ id3v2: [encrypted] });
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);
-      let saved: Uint8Array;
       try {
         file.setProperties({ COMPOSER: ["Comp"] });
         expect(
@@ -246,36 +246,23 @@ describe("encrypted ID3v2 frames", () => {
           [...file.getId3v2Frames("TIT2")[0].data],
           `${backend}: live payload bytes must be preserved`,
         ).toStrictEqual([...encryptedBody]);
-        expect(file.save(), `${backend}: save`).toStrictEqual(true);
-        saved = file.getFileBuffer();
+        // TagLib's render blanks frame header flags, so keeping the ciphertext
+        // would turn it into an ordinary text frame on reopen. The save must be
+        // refused before writing instead of claiming preservation.
+        expectThrows(
+          () => file.save(),
+          FileOperationError,
+          "cannot be preserved",
+        );
+        expect(file.isValid(), `${backend}: handle stays valid`).toStrictEqual(
+          true,
+        );
+        expect(
+          containsBytes(file.getFileBuffer(), encryptedBody),
+          `${backend}: refused save wrote nothing`,
+        ).toStrictEqual(true);
       } finally {
         file.dispose();
-      }
-      // TagLib blanks the frame header flags on render, so assert the payload
-      // bytes in the rendered frame header/body on disk rather than reading a
-      // re-encoded TextIdentificationFrame back from the reopened file.
-      const renderedFrame = cat(
-        enc.encode("TIT2"),
-        new Uint8Array([0, 0, 0, encryptedBody.length]),
-        new Uint8Array([0, 0]),
-        encryptedBody,
-      );
-      expect(
-        containsBytes(saved, renderedFrame),
-        `${backend}: encrypted TIT2 payload bytes must survive on disk`,
-      ).toStrictEqual(true);
-      const reopened = await tl.open(saved);
-      try {
-        expect(
-          reopened.getId3v2Frames("TIT2").length,
-          `${backend}: encrypted TIT2 must survive an unrelated save`,
-        ).toStrictEqual(1);
-        expect(
-          reopened.getProperty("COMPOSER"),
-          `${backend}: the unrelated edit landed`,
-        ).toStrictEqual(["Comp"]);
-      } finally {
-        reopened.dispose();
       }
     });
 

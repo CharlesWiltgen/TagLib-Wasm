@@ -297,6 +297,26 @@ int tl_live_last_write_accepted(int handle) {
     return file != nullptr && file->lastWriteAccepted() ? 1 : 0;
 }
 
+uint8_t* tl_live_get_accepted_properties(int handle, size_t* outSize) {
+    const auto* file = liveHandle(handle);
+    if (file == nullptr || outSize == nullptr) {
+        tl_set_error(TL_ERROR_INVALID_INPUT, "live accepted: bad handle");
+        return nullptr;
+    }
+    uint8_t* out = nullptr;
+    const tl_error_code rc = file->encodeAcceptedProperties(&out, outSize);
+    if (rc != TL_SUCCESS) {
+        tl_set_error(rc, "live accepted: encode failed");
+        return nullptr;
+    }
+    if (out == nullptr) {
+        tl_set_error(TL_ERROR_SERIALIZE_FAILED,
+                     "live accepted: empty encoding");
+        return nullptr;
+    }
+    return out;
+}
+
 /**
  * Borrowed view of the resident recording (no allocation, no copy). The
  * pointer is valid only until the next mutation, save, load, or dispose of

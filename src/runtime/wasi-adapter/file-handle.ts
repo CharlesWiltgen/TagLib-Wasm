@@ -39,6 +39,7 @@ import * as mp4 from "./mp4-live-reads.ts";
 import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
 import {
   applyLiveWrite,
+  readLiveAcceptedProperties,
   readLiveId3v2Frames,
   setLiveProperties,
   stripLiveId3Tags,
@@ -205,6 +206,11 @@ export class WasiFileHandle implements FileHandle {
     return props.getProperties(this.data);
   }
 
+  lastAcceptedProperties(): string[] {
+    this.checkNotDestroyed();
+    return readLiveAcceptedProperties(this.state.wasi, this.live);
+  }
+
   setProperties(properties: Record<string, string[]>): boolean {
     this.checkNotDestroyed();
     return this.writes.setProperties(properties);
@@ -262,11 +268,18 @@ export class WasiFileHandle implements FileHandle {
 
   setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): boolean {
     this.checkNotDestroyed();
-    let accepted = true;
-    for (const edit of freeformAtomEdits(this.getMP4FreeformItems(), items)) {
-      accepted =
-        this.applyAtomEdit(edit.atom, edit.type, edit.values) && accepted;
-    }
+    const edits = freeformAtomEdits(this.getMP4FreeformItems(), items);
+    if (edits.length === 0) return true;
+    // One native operation: the decoder reads the whole edit vector and
+    // replay validates every edit before applying any of them.
+    const accepted = applyLiveWrite(this.state.wasi, this.live, {
+      _mp4AtomEdits: edits.map((edit) => [
+        edit.atom,
+        edit.type,
+        edit.values.map((value) => new Uint8Array(value)),
+      ]),
+    });
+    invalidate(this.state);
     return accepted;
   }
 

@@ -172,11 +172,11 @@ function atomHeaderInWindows(
 /**
  * True when the windows make TagLib's top-level MP4 atom walk preserve the
  * properties a full read reports. Properties derive fallback bitrates from
- * `mdat` lengths, and the atom walker drops an unreadable atom and everything
- * after it, so every top-level header up to the media data must be readable
- * from a window and each container payload must not be cut by the opaque gap.
- * A trailing unreadable atom is accepted only after moov and an mdat were
- * already observed.
+ * `mdat` lengths across every parsed top-level atom, so the whole top-level
+ * walk must terminate observably through the windows: every atom header is
+ * visible and each container payload is not cut by the opaque gap. An
+ * unreadable atom anywhere (including a second media atom after a first) means
+ * TagLib would discard the remainder, so the caller must load in full.
  */
 export function mp4TopLevelAtomsObservable(
   header: Uint8Array,
@@ -188,18 +188,9 @@ export function mp4TopLevelAtomsObservable(
   const headLen = header.length;
   const tailStart = totalSize - tail.length;
   let offset = start;
-  let sawMoov = false;
-  let sawMdat = false;
   while (offset + 8 <= totalSize) {
     const atom = atomHeaderInWindows(header, tail, totalSize, offset);
-    if (atom === undefined) {
-      // TagLib drops an unreadable trailing atom and everything after it.
-      // That only preserves the measurements when moov and an mdat were
-      // already observed before the gap.
-      return sawMoov && sawMdat;
-    }
-    if (atom.type === "moov") sawMoov = true;
-    if (atom.type === "mdat") sawMdat = true;
+    if (atom === undefined) return false;
     if (MP4_CONTAINER_TYPES[atom.type] === true) {
       const payloadStart = offset + atom.headerLen;
       const payloadEnd = offset + atom.size;

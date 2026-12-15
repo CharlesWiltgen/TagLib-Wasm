@@ -118,7 +118,8 @@ export interface AudioFile {
   /**
    * Replace every MP4 freeform item. Equal mean/name/type entries are grouped
    * into one atom; an empty array clears them all. Standard MP4 atoms are
-   * unaffected.
+   * unaffected. Each encoded value is limited to 1 MiB; a larger value rejects
+   * the whole list before any atom changes.
    *
    * @throws {UnsupportedFormatError} When the file is not MP4/M4A
    * @throws {MetadataError} When an item is malformed
@@ -351,11 +352,16 @@ export interface AudioFile {
    * setPictures/removePictures/APIC, chapters/CHAP, synchronized lyrics/SYLT,
    * event timing codes/ETCO). `addPicture()` stays additive and still appends
    * beside a pending raw APIC frame. Frames parsed from disk as unknown
-   * (encrypted or compressed) are not pending raw writes: an unrelated save
-   * preserves them, and an explicit typed write or clear to that field replaces
-   * the unreadable frame with the typed frame. A raw write to an ID3v1-mapped
-   * frame ID suspends the usual ID3v1↔ID3v2 duplicate-sync on save until the
-   * raw frame is removed or the file is saved.
+   * (encrypted or compressed) are not pending raw writes. TagLib blanks frame
+   * header flags when rendering, so an unrelated save of a file that still
+   * carries such a frame is refused before writing — its semantics cannot be
+   * preserved. Remove or replace it with `setId3v2Frames()` or an explicit
+   * typed write/clear to that field, which replaces the unreadable frame with
+   * the typed frame; a COMMENT-backed edit only replaces an unreadable COMM
+   * whose description it can prove matches, never an unidentified encrypted
+   * COMM. A raw write to an ID3v1-mapped frame ID suspends the usual
+   * ID3v1↔ID3v2 duplicate-sync on save until the raw frame is removed or the
+   * file is saved.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 

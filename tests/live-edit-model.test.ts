@@ -196,13 +196,14 @@ async function openVia(
   via: Via,
   sourcePath: string,
   footerSize: number,
+  headerSize = 4096,
 ) {
   const taglib = await TagLib.initialize({ forceWasmType: backend });
   if (via === "path-mode save-as") return taglib.open(sourcePath);
   const bytes = new Uint8Array(await readFile(sourcePath));
   const file = await taglib.open(new File([bytes], sourcePath), {
     partial: true,
-    maxHeaderSize: 4096,
+    maxHeaderSize: headerSize,
     maxFooterSize: footerSize,
   });
   expectThrows(
@@ -692,7 +693,9 @@ for (const via of VIAS) {
       for (const backend of BACKENDS) {
         const work = join(dir, `${backend}.m4a`);
         await writeFile(work, seed);
-        const file = await openVia(backend, via, work, 4096);
+        // The trailing free atom's header must be observable from the header
+        // window for the partial-load eligibility walk.
+        const file = await openVia(backend, via, work, 4096, 8192);
         const out = join(dir, `${backend}-out.m4a`);
         const target = via === "partial save-as" ? work : out;
         try {

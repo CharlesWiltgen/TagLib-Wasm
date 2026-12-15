@@ -68,6 +68,15 @@ public:
     /** True unless the last mutation was suppressed by pending raw frames. */
     bool lastWriteAccepted() const { return rawOwnership_.writeAccepted(); }
 
+    /** Property keys the physical owner accepted in the last write. */
+    const std::vector<std::string>& acceptedPropertyKeys() const {
+        return rawOwnership_.acceptedPropertyKeys();
+    }
+
+    /** MessagePack array of the last write's accepted property keys. */
+    tl_error_code encodeAcceptedProperties(uint8_t** outBuf,
+                                           size_t* outSize) const;
+
     /** Write a basic tag field; an empty value clears it. */
     bool setScalar(const char* field, std::string_view value);
 

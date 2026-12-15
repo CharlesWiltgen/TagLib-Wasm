@@ -18,6 +18,7 @@ import type { FileHandle } from "../wasm.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import { toTagLibKey } from "../constants/properties.ts";
 import { BASIC_WIRE_KEYS, isBasicTagField } from "../utils/basic-tag.ts";
+import { TYPED_DATE_INTENT_KEY } from "./live-property-encoding.ts";
 
 /** Wire key for the raw track field, whose value may be "n" or "n/total". */
 const RAW_TRACK_WIRE_KEY = toTagLibKey("trackNumber"); // "TRACKNUMBER"
@@ -110,11 +111,10 @@ function stageTrackWrite(
 
 /** `setDate("")` is a coherent clear of BOTH date and year. */
 function stageDateWrite(handle: FileHandle, value: string): void {
-  if (value === "") {
-    handle.setTagData({ year: 0 }); // coherent clear: drops BOTH date and year
-  } else {
-    handle.setProperty("DATE", value);
-  }
+  handle.setProperties({
+    DATE: value === "" ? [] : [value],
+    [TYPED_DATE_INTENT_KEY]: ["1"],
+  });
 }
 
 /**

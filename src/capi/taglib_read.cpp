@@ -191,12 +191,8 @@ void write_property_entry(
     const FieldMapping* mapping = find_by_prop(prop_key.c_str());
     const char* out_key = mapping ? mapping->camel : prop_key.c_str();
     mpack_write_cstr(writer, out_key);
-
-    if (mapping && mapping->type == FieldType::Boolean) {
-        TagLib::String raw = entry.second.front();
-        write_mpack_string(writer, raw == "1" || raw == "true" ? "1" : "0");
-        return;
-    }
+    // Raw property transport is lossless: every value and spelling crosses
+    // verbatim. Boolean interpretation belongs to the typed surface only.
     write_string_list(writer, entry.second);
 }
 

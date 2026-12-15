@@ -56,6 +56,20 @@ struct LiveSaveOutcome {
 
 namespace live_save_detail {
 
+/**
+ * True when the parsed file carries a physical ID3v1 footer whose only
+ * populated fields are unreadable to TagLib's typed accessors, so MPEG::save's
+ * isEmpty() branch would strip a footer that still holds data. Saving without
+ * ID3v1 in the tag mask leaves those bytes untouched; an explicit clear has
+ * already updated the live tag (genre 255/empty year) and no longer matches.
+ */
+inline bool has_untouched_unreadable_id3v1(TagLib::MPEG::File* mpeg) {
+    if (mpeg == nullptr || !mpeg->hasID3v1Tag()) return false;
+    const TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag(false);
+    return v1 != nullptr && v1->isEmpty() &&
+           taglib_wasm::id3v1_has_unreadable_fields(v1);
+}
+
 inline bool save_with_policy(TagLib::FileRef& ref, const SaveOptions& options,
                              bool hasRawMappedFrames) {
     TagLib::File* file = ref.file();
@@ -81,6 +95,12 @@ inline bool save_with_policy(TagLib::FileRef& ref, const SaveOptions& options,
             if (!hasRawMappedFrames) {
                 taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
             }
+            if (has_untouched_unreadable_id3v1(mpeg)) {
+                return mpeg->save(
+                    TagLib::MPEG::File::ID3v2 | TagLib::MPEG::File::APE,
+                    TagLib::File::StripNone, version,
+                    TagLib::File::DoNotDuplicate);
+            }
             return mpeg->save(TagLib::MPEG::File::AllTags,
                               TagLib::File::StripOthers, version,
                               TagLib::File::DoNotDuplicate);
@@ -92,6 +112,12 @@ inline bool save_with_policy(TagLib::FileRef& ref, const SaveOptions& options,
     // suspends it until the raw frame is removed or the save settles.
     if (!hasRawMappedFrames) {
         taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
+    }
+    if (has_untouched_unreadable_id3v1(mpeg)) {
+        return mpeg->save(
+            TagLib::MPEG::File::ID3v2 | TagLib::MPEG::File::APE,
+            TagLib::File::StripNone, TagLib::ID3v2::v4,
+            TagLib::File::DoNotDuplicate);
     }
     return mpeg->save(TagLib::MPEG::File::AllTags,
                       TagLib::File::StripOthers, TagLib::ID3v2::v4,
@@ -120,6 +146,21 @@ inline LiveSaveOutcome save_live_file(
     if (ref == nullptr || ref->file() == nullptr) return outcome;
     TagLib::File* file = ref->file();
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+    // TagLib's frame renderer blanks header flags, so an opaque frame
+    // (encrypted/compressed/flagged) cannot be reproduced. Refuse before any
+    // byte is written instead of silently degrading its meaning.
+    if (mpeg != nullptr) {
+        std::string opaqueId;
+        if (taglib_wasm::id3v2_has_unpreservable_frame(
+                mpeg->ID3v2Tag(false), &opaqueId)) {
+            outcome.status = LiveSaveStatus::Refused;
+            outcome.message =
+                "Cannot save: ID3v2 frame " + opaqueId +
+                " has flags that cannot be preserved (encrypted, compressed, "
+                "or otherwise opaque). Remove or replace the frame before saving";
+            return outcome;
+        }
+    }
     // Explicit ID3v1 removal applies to MPEG only; non-MPEG ignores options.
     const bool removingId3v1 =
         mpeg != nullptr && options.explicitAny() && options.id3v1Mode == 2;

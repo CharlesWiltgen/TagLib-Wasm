@@ -333,11 +333,17 @@ inline void write_written_property_atoms(
 inline void apply_mp4_written_properties(
     TagLib::File* file, TagLib::PropertyMap props,
     const std::vector<std::string>& extra_names,
-    MP4WriteKind kind = MP4WriteKind::PropertyMap) {
+    MP4WriteKind kind = MP4WriteKind::PropertyMap, bool typedDate = false) {
     auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!mp4 || !mp4->tag()) return;
     auto* tag = mp4->tag();
     if (props.isEmpty() && extra_names.empty()) return;
+
+    // A typed date edit supersedes a legacy YEAR freeform twin; a raw DATE
+    // delta leaves the omitted YEAR key untouched.
+    if (typedDate && props.contains("DATE") && !props.contains("YEAR")) {
+        props["YEAR"] = TagLib::StringList();
+    }
 
     const TagLib::PropertyMap original = props;
     if (kind == MP4WriteKind::TypedSetter ||

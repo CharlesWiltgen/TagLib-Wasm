@@ -1844,9 +1844,13 @@ replace its ID (ratings/POPM, `setPictures()`/`removePictures()`/APIC,
 chapters/CHAP, synchronized lyrics/SYLT, event timing codes/ETCO) are ignored
 too. `addPicture()` is deliberately additive and still appends beside a pending
 raw APIC frame. Frames parsed from disk as unknown (encrypted or compressed)
-are not pending raw writes: an unrelated save preserves them, and an explicit
-typed write or clear to that field replaces the unreadable frame with the typed
-frame. Frames with
+are not pending raw writes. TagLib always blanks frame header flags when
+re-rendering a frame, so an unrelated save of a file that still carries such a
+frame is refused before writing — its semantics cannot be preserved. Remove or
+replace it with `setId3v2Frames()` or an explicit typed write or clear to that
+field, which replaces the unreadable frame with the typed frame; a COMM-backed
+edit only replaces an unreadable COMM whose description it can prove matches,
+never an unidentified encrypted COMM. Frames with
 compression/encryption flags are not supported for write (writes emit zero
 flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
 populate it today — TagLib always blanks header flags when re-rendering a frame.
@@ -2031,7 +2035,8 @@ shape is int32-only.
 Replace all freeform items. Entries with the same `mean`, `name`, and `type`
 are grouped into one atom; an empty array clears every freeform item. Standard
 MP4 atoms are unaffected. A single atom cannot mix types; a mixed list throws
-`MetadataError`.
+`MetadataError`. Each encoded value is limited to 1 MiB; a larger value rejects
+the whole list before any atom changes.
 
 The write is an ordered diff: only atoms whose values changed are written, and
 each write names its exact `mean`/`name` atom. Typed atoms take part in the

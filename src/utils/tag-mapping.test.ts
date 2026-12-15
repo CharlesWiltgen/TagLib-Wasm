@@ -68,8 +68,8 @@ describe(mapPropertiesToExtendedTag.name, () => {
       mapPropertiesToExtendedTag({ compilation: ["0"] }).compilation,
     ).toStrictEqual(false);
     // Non-canonical disk values (literal "true" COMPILATION fields) must
-    // read the same on both backends: WASI canonicalizes to "1", Emscripten
-    // surfaces "true" verbatim (taglib-c9b).
+    // read the same on both backends; raw transport is verbatim and the typed
+    // mapper accepts both spellings (taglib-c9b).
     expect(
       mapPropertiesToExtendedTag({ compilation: ["true"] }).compilation,
     ).toStrictEqual(true);

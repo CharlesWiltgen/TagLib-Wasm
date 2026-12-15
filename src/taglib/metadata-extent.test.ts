@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   metadataFitsInHeader,
+  partialGeometryAvailable,
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
 
@@ -336,6 +337,44 @@ describe("metadataFitsInHeader", () => {
     const zeroSized = new Uint8Array(16);
     zeroSized.set(new TextEncoder().encode("ftyp"), 4);
     expect(metadataFitsInHeader(zeroSized, LIMIT)).toStrictEqual(false);
+  });
+});
+
+describe("partialGeometryAvailable MP4 top-level walk", () => {
+  const TOTAL = 4096;
+  const HEAD = 512;
+  const TAIL = 128;
+
+  it("rejects a second mdat header that lies inside the opaque gap", () => {
+    // ftyp | moov | mdat#1 | mdat#2: mdat#1's header is visible and its
+    // declared size advances the walk to mdat#2, whose header sits wholly in
+    // the gap. TagLib would drop the unreadable trailing atom and measure only
+    // the first media region, so the window is not provably adequate.
+    const ftyp = atom("ftyp", 16);
+    const moov = atom("moov", 200);
+    const mdat1 = atom("mdat", 800);
+    const rest = TOTAL - (ftyp.length + moov.length + mdat1.length);
+    const mdat2 = atom("mdat", rest - 8);
+    const bytes = concat(ftyp, moov, mdat1, mdat2);
+    expect(bytes.length).toStrictEqual(TOTAL);
+    const head = bytes.subarray(0, HEAD);
+    const tail = bytes.subarray(TOTAL - TAIL);
+    expect(partialGeometryAvailable(head, tail, TAIL, TOTAL)).toStrictEqual(
+      false,
+    );
+  });
+
+  it("accepts a faststart ftyp | moov | mdat walk whose headers are all visible", () => {
+    const ftyp = atom("ftyp", 16);
+    const moov = atom("moov", 200);
+    const mdat = atom("mdat", TOTAL - (ftyp.length + moov.length) - 8);
+    const bytes = concat(ftyp, moov, mdat);
+    expect(bytes.length).toStrictEqual(TOTAL);
+    const head = bytes.subarray(0, HEAD);
+    const tail = bytes.subarray(TOTAL - TAIL);
+    expect(partialGeometryAvailable(head, tail, TAIL, TOTAL)).toStrictEqual(
+      true,
+    );
   });
 });
 

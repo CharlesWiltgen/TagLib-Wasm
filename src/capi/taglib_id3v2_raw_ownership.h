@@ -16,6 +16,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace taglib_wasm {
 
@@ -34,6 +35,7 @@ public:
         ids_.clear();
         suppressed_ = false;
         applied_ = false;
+        acceptedKeys_.clear();
     }
 
     bool owns(std::string_view id) const {
@@ -44,6 +46,7 @@ public:
     void beginWrite() const {
         suppressed_ = false;
         applied_ = false;
+        acceptedKeys_.clear();
     }
 
     /** The physical owner ignored some or all of this mutation. */
@@ -54,6 +57,16 @@ public:
 
     /** False only when raw ownership suppressed the write and nothing applied. */
     bool writeAccepted() const { return !suppressed_ || applied_; }
+
+    /** Record one property key the physical owner actually applied. */
+    void noteAcceptedPropertyKey(std::string_view key) const {
+        acceptedKeys_.emplace_back(key);
+    }
+
+    /** Property keys (TagLib spelling) accepted by the last write. */
+    const std::vector<std::string>& acceptedPropertyKeys() const {
+        return acceptedKeys_;
+    }
 
     /** True when any owned ID would suppress the ID3v1<->ID3v2 Duplicate pass. */
     bool ownsMapped() const {
@@ -67,6 +80,7 @@ private:
     std::set<std::string> ids_;
     mutable bool suppressed_ = false;
     mutable bool applied_ = false;
+    mutable std::vector<std::string> acceptedKeys_;
 };
 
 }  // namespace taglib_wasm

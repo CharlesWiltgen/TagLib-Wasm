@@ -143,6 +143,8 @@ export interface FileHandle {
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: Record<string, string[]>): void;
+  /** Property keys the physical owner accepted in the last write. */
+  lastAcceptedProperties?(): string[];
   getProperty(key: string): string;
   setProperty(key: string, value: string): void;
   isMP4(): boolean;

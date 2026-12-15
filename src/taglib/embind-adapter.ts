@@ -116,6 +116,12 @@ export interface EmbindFileHandle {
     type: number,
     values: readonly Uint8Array[],
   ): boolean;
+  /** Apply a complete atom-edit vector atomically (validate all, then apply). */
+  applyMP4AtomEdits(
+    edits: readonly (readonly [string, number, readonly Uint8Array[]])[],
+  ): boolean;
+  /** Property keys the physical owner accepted in the last write. */
+  lastAcceptedProperties?(): string[];
   /** Apply only the named MP4 property fields (the written-fields delta). */
   applyMP4PropertyFields(properties: Record<string, string[]>): boolean;
   getMP4FreeformItems(): RawMP4FreeformItem[];
@@ -216,11 +222,17 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       // Diff the live list into exact atom edits (taglib-6ubi.22): a
       // full-list write is a DIFF, never a replace-all. Atoms the reader
       // cannot represent (an empty mean/name) are absent from `previous`, so
-      // they are never named here and the save cannot delete them.
-      for (const edit of freeformAtomEdits(raw.getMP4FreeformItems(), items)) {
-        assertAtomEdit(
-          raw.applyMP4AtomEdit(edit.atom, edit.type, edit.values),
-          edit.atom,
+      // they are never named here and the save cannot delete them. The whole
+      // vector crosses as ONE native operation (validate all, then apply).
+      const edits = freeformAtomEdits(raw.getMP4FreeformItems(), items);
+      if (edits.length === 0) return true;
+      const applied = raw.applyMP4AtomEdits(
+        edits.map((edit) => [edit.atom, edit.type, edit.values]),
+      );
+      if (!applied) {
+        throw new MetadataError(
+          "write",
+          "MP4 freeform item list contains an atom that cannot be represented as a string item",
         );
       }
       return true;
