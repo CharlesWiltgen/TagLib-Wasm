@@ -750,8 +750,8 @@ describe("publication expected identity", () => {
       try {
         _setPlatformIOForTesting({
           ...real,
-          async readFile(path) {
-            const data = await real.readFile(path);
+          async readFile(path, expected) {
+            const data = await real.readFile(path, expected);
             if (!moved) {
               moved = true;
               await rm(linkParent);

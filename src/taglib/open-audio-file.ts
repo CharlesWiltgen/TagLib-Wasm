@@ -7,12 +7,12 @@ import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
+import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
 import {
-  type FileIdentity,
-  resolveAbsolutePath,
-  resolveFileIdentity,
+  FileIdentityChangedError,
   sameFileVersion,
-} from "../utils/file.ts";
+  type FileIdentity,
+} from "../utils/file-identity.ts";
 import { isWindowsPlatform, type PathPlatform } from "../utils/path.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
@@ -154,13 +154,32 @@ export async function openFromBuffer(
   // The caller binds any string input to an absolute path before the first
   // await; thread that bound spelling through the read and the backing.
   const readInput = typeof input === "string" ? (boundSource ?? input) : input;
-  // Capture the source identity BEFORE reading/parsing, then verify it still
-  // matches so the handle never pairs read bytes with another file's identity.
+  // Only a path string carries a filename hint: File/NamedAudioInput buffers
+  // stay content-only, so a mislabeled buffer name cannot admit junk bytes.
+  const parseName =
+    typeof input === "string" ? (boundSource ?? input) : undefined;
+  // Capture the source identity BEFORE reading/parsing. The load read is
+  // bound to an opened descriptor and fstat-verified against this generation
+  // before and after the read, so the handle never pairs read bytes with
+  // another file's identity.
   const identity =
     boundSource !== undefined ? resolveFileIdentity(boundSource) : undefined;
-  const loaded = await loadAudioData(readInput, opts);
-  if (boundSource !== undefined) {
-    verifyCapturedIdentity(boundSource, identity);
+  let loaded;
+  try {
+    loaded = await loadAudioData(readInput, opts, identity);
+  } catch (error) {
+    if (
+      error instanceof FileIdentityChangedError &&
+      boundSource !== undefined
+    ) {
+      throw new FileOperationError(
+        "read",
+        `${boundSource} changed while it was being read`,
+        boundSource,
+        { cause: error },
+      );
+    }
+    throw error;
   }
   const rawHandle = createFileHandle();
   const fileHandle: WasmFileHandle = module.isWasi
@@ -169,7 +188,7 @@ export async function openFromBuffer(
   try {
     if (loaded.kind === "window") {
       const { head, tail, totalSize } = loaded.window;
-      if (fileHandle.loadPartial?.(head, tail, totalSize) !== true) {
+      if (fileHandle.loadPartial?.(head, tail, totalSize, parseName) !== true) {
         throw new InvalidFormatError(
           "Failed to load audio file. Its metadata window may be corrupted or in an unsupported format",
           totalSize,
@@ -192,7 +211,7 @@ export async function openFromBuffer(
       );
     }
     const uint8Array = loaded.data;
-    const success = fileHandle.loadFromBuffer(uint8Array);
+    const success = fileHandle.loadFromBuffer(uint8Array, parseName);
     if (!success) {
       throw new InvalidFormatError(
         "Failed to load audio file. File may be corrupted or in an unsupported format",

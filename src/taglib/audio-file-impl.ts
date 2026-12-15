@@ -16,11 +16,7 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import {
-  resolveAbsolutePath,
-  resolveFileIdentity,
-  sameFileVersion,
-} from "../utils/file.ts";
+import { readFileIdentitySync, resolveAbsolutePath } from "../utils/file.ts";
 import {
   assertSavableHandle,
   type Backing,
@@ -92,6 +88,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       this.module,
       () => this.module.createFileHandle(),
       bytes,
+      this.sourcePath,
     );
   }
 
@@ -166,25 +163,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     return true;
   }
 
-  /**
-   * Reacquiring bytes from the source pathname is only valid while that path
-   * still names the recording captured at open. A replaced source is never
-   * read back under the live metadata of the original.
-   */
-  private assertSourceGeneration(): void {
-    const origin = this.backing.originPath;
-    const identity = this.backing.identity;
-    if (origin === undefined || identity === undefined) return;
-    const now = resolveFileIdentity(origin);
-    if (now === undefined || !sameFileVersion(identity, now)) {
-      throw new FileOperationError(
-        "read",
-        `Cannot read back the source: ${origin} changed since it was opened`,
-        origin,
-      );
-    }
-  }
-
   getFileBuffer(): Uint8Array {
     // The handle holds only the header and footer windows: returning that
     // image as the file would drop every byte of audio in between.
@@ -196,18 +174,27 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
     const buffer = this.handle.getBuffer();
-    if (buffer.length > 0) return buffer;
-    // Path-mode WASI: file data lives on disk, not in memory.
-    if (this.pathModeBuffer) return this.pathModeBuffer;
+    if (buffer.length > 0) return buffer.slice();
+    // Path-mode WASI: file data lives on disk, not in memory. The cached
+    // generation stays private; every caller receives an independent copy so
+    // mutation or ArrayBuffer transfer cannot corrupt later readback/checksums.
+    if (this.pathModeBuffer) return this.pathModeBuffer.slice();
     if (this.sourcePath) {
+      const origin = this.backing.originPath ?? this.sourcePath;
+      const identity = this.backing.identity;
+      if (identity === undefined) {
+        throw new FileOperationError(
+          "read",
+          `Cannot read back the source: cannot establish the file identity for ${origin}`,
+          this.sourcePath,
+        );
+      }
       // taglib-0sv: never swallow read failures into an empty buffer —
       // consumers write the result back to disk, truncating their file.
       try {
-        this.assertSourceGeneration();
-        const bytes = readFileSync(this.sourcePath);
-        this.assertSourceGeneration();
+        const bytes = readFileIdentitySync(this.sourcePath, identity);
         this.pathModeBuffer = bytes;
-        return bytes;
+        return bytes.slice();
       } catch (error) {
         if (error instanceof FileOperationError) throw error;
         throw new FileOperationError(
@@ -232,6 +219,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // recording the handle describes; only a handle with no complete bytes
     // falls back to its source.
     const useResident = !partiallyLoaded && bytes.length > 0;
+    const identity = this.backing.identity;
     return mediaChecksum(
       {
         bytes,
@@ -241,7 +229,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         ...(!useResident && this.sourcePath !== undefined
           ? {
               path: this.sourcePath,
-              verifyPath: () => this.assertSourceGeneration(),
+              ...(identity !== undefined ? { identity } : {}),
             }
           : {}),
         // originalSource is the File when the caller passed one. A partial File

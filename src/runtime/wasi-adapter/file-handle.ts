@@ -72,9 +72,9 @@ export class WasiFileHandle implements FileHandle {
     }
   }
 
-  loadFromBuffer(buffer: Uint8Array): boolean {
+  loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {
     this.checkNotDestroyed();
-    loadBuffer(this.state, buffer);
+    loadBuffer(this.state, buffer, filenameHint);
     return true;
   }
 
@@ -95,9 +95,14 @@ export class WasiFileHandle implements FileHandle {
     return adoptDetached(this.state);
   }
 
-  loadPartial(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean {
+  loadPartial(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    filenameHint?: string,
+  ): boolean {
     this.checkNotDestroyed();
-    loadPartialState(this.state, head, tail, totalSize);
+    loadPartialState(this.state, head, tail, totalSize, filenameHint);
     return true;
   }
 

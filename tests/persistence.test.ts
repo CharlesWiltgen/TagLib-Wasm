@@ -283,8 +283,8 @@ describe("partial handles", () => {
     try {
       _setPlatformIOForTesting({
         ...real,
-        async readFile(p) {
-          const data = await real.readFile(p);
+        async readFile(p, expected) {
+          const data = await real.readFile(p, expected);
           if (!linked) {
             linked = true;
             await link(path, extra);
@@ -331,8 +331,8 @@ describe("partial handles", () => {
     try {
       _setPlatformIOForTesting({
         ...real,
-        async readFile(p) {
-          const data = await real.readFile(p);
+        async readFile(p, expected) {
+          const data = await real.readFile(p, expected);
           if (!linked) {
             linked = true;
             await link(path, alias);

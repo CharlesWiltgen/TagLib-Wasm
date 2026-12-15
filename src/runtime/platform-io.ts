@@ -3,6 +3,7 @@ import { detectRuntime, type RuntimeEnvironment } from "./detector.ts";
 import { createBunIO } from "./platform-io-bun.ts";
 import { createDenoIO } from "./platform-io-deno.ts";
 import { createNodeIO } from "./platform-io-node.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 
 export type PlatformStat = {
   size: number;
@@ -36,16 +37,24 @@ export function toPlatformStat(info: {
 }
 
 export type PlatformIO = {
-  readFile(path: string): Promise<Uint8Array>;
+  /**
+   * Read a file through an opened descriptor. When `expectedIdentity` is
+   * provided, the descriptor's fstat before and after the read must match it
+   * (a mismatch throws FileIdentityChangedError). Without one, the read is
+   * still descriptor-bound and refuses a mutation observed across the read.
+   */
+  readFile(path: string, expectedIdentity?: FileIdentity): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
   stat(path: string): Promise<PlatformStat>;
   readDir(
     path: string,
   ): AsyncGenerator<{ name: string; isDirectory: boolean; isFile: boolean }>;
+  /** Descriptor-bound header/footer read, optionally identity-verified. */
   readPartial?: (
     path: string,
     headerSize: number,
     footerSize: number,
+    expectedIdentity?: FileIdentity,
   ) => Promise<Uint8Array>;
   /** Replace `to` with `from` (atomic when the platform provides it). */
   rename(from: string, to: string): Promise<void>;

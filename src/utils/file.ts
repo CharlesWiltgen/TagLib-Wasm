@@ -3,6 +3,16 @@ import { getPlatformIO } from "../runtime/platform-io.ts";
 import { isDeno } from "../runtime/detector.ts";
 import { getNodeFsSync, nodeRealpathSync } from "./node-fs.ts";
 import { isWindowsPlatform, joinHostPath, type PathPlatform } from "./path.ts";
+import {
+  FileIdentityChangedError,
+  identityFromStat,
+  sameFileIdentity,
+  sameFileVersion,
+  verifyDescriptorAfter,
+  verifyDescriptorBefore,
+  type FileIdentity,
+  type FileStatSnapshot,
+} from "./file-identity.ts";
 
 function currentCwd(): string | undefined {
   if (isDeno()) return Deno.cwd();
@@ -124,6 +134,7 @@ export function bindPathSafely<T>(input: T): PathBinding<T> {
  */
 export async function readFileData(
   file: string | Uint8Array | ArrayBuffer | File,
+  expectedIdentity?: FileIdentity,
 ): Promise<Uint8Array> {
   if (file instanceof Uint8Array) return file;
   if (file instanceof ArrayBuffer) return new Uint8Array(file);
@@ -132,9 +143,10 @@ export async function readFileData(
   }
   if (typeof file === "string") {
     try {
-      return await getPlatformIO().readFile(file);
+      return await getPlatformIO().readFile(file, expectedIdentity);
     } catch (error) {
       if (error instanceof EnvironmentError) throw error;
+      if (error instanceof FileIdentityChangedError) throw error;
       throw new FileOperationError("read", (error as Error).message, file);
     }
   }
@@ -157,55 +169,21 @@ export async function getFileSize(path: string): Promise<number> {
   }
 }
 
-/** A file's identity, version (size + mtime), and hard-link count. */
-export type FileIdentity = {
-  readonly dev: number;
-  readonly ino: number;
-  readonly nlink: number;
-  readonly size: number;
-  readonly mtimeMs: number;
-};
-
-type StatIdentity = {
-  dev?: number | null;
-  ino?: number | null;
-  nlink?: number | null;
-  size?: number | null;
-  mtimeMs?: number | null;
-  mtime?: Date | number | null;
-};
-
 type DenoStat = {
   statSync(path: string): unknown;
 };
 
-function mtimeMsOf(stat: StatIdentity): number {
-  if (typeof stat.mtimeMs === "number") return stat.mtimeMs;
-  if (stat.mtime instanceof Date) return stat.mtime.getTime();
-  if (typeof stat.mtime === "number") return stat.mtime;
-  return 0;
-}
-
 function statIdentity(path: string): FileIdentity | undefined {
-  let stat: StatIdentity | undefined;
+  let stat: unknown;
   if (isDeno()) {
     const deno = (globalThis as { Deno?: unknown }).Deno as DenoStat;
-    stat = deno?.statSync(path) as StatIdentity;
+    stat = deno?.statSync(path);
   } else {
-    stat = getNodeFsSync()?.statSync(path) as StatIdentity | undefined;
+    stat = getNodeFsSync()?.statSync(path);
   }
-  if (stat === undefined) return undefined;
-  const ino = stat.ino;
-  // ino 0 means the platform does not report identity (some Windows
-  // filesystems); there is nothing to compare then.
-  if (typeof ino !== "number" || ino === 0) return undefined;
-  return {
-    dev: stat.dev ?? 0,
-    ino,
-    nlink: typeof stat.nlink === "number" ? stat.nlink : 1,
-    size: typeof stat.size === "number" ? stat.size : 0,
-    mtimeMs: mtimeMsOf(stat),
-  };
+  return stat === undefined
+    ? undefined
+    : identityFromStat(stat as FileStatSnapshot);
 }
 
 /** A path's identity, or undefined when the platform cannot report one. */
@@ -217,26 +195,102 @@ export function resolveFileIdentity(path: string): FileIdentity | undefined {
   }
 }
 
-/** Whether two identities name the same file (inode). */
-export function sameFileIdentity(
-  a: FileIdentity | undefined,
-  b: FileIdentity | undefined,
-): boolean {
-  if (a === undefined || b === undefined) return false;
-  return a.ino === b.ino && a.dev === b.dev;
+type DenoSyncFile = {
+  statSync(): unknown;
+  readSync(target: Uint8Array): number | null;
+  close(): void;
+};
+
+type NodeSyncReadFs = {
+  openSync(path: string, flags: string): number;
+  fstatSync(fd: number): unknown;
+  readFileSync(fd: number): Uint8Array;
+  closeSync(fd: number): void;
+};
+
+function concatChunks(
+  chunks: readonly Uint8Array[],
+  total: number,
+): Uint8Array {
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
 }
 
 /**
- * Whether two snapshots describe the same unchanged file: inode, size and
- * mtime must all agree. `nlink` is deliberately excluded — creating a hard
- * link changes the publication policy, not the file's contents.
+ * Synchronous source read bound to an opened descriptor. Used by path-mode
+ * getFileBuffer(), which cannot await the async PlatformIO; fstat runs before
+ * and after the read and both snapshots must match the captured generation.
  */
-export function sameFileVersion(
-  a: FileIdentity | undefined,
-  b: FileIdentity | undefined,
-): boolean {
-  if (a === undefined || b === undefined) return false;
-  return sameFileIdentity(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+export function readFileIdentitySync(
+  path: string,
+  expected: FileIdentity,
+): Uint8Array {
+  if (isDeno()) {
+    const deno = (globalThis as { Deno?: unknown }).Deno as {
+      openSync(path: string, options: { read: boolean }): DenoSyncFile;
+    };
+    let file: DenoSyncFile;
+    try {
+      file = deno.openSync(path, { read: true });
+    } catch (error) {
+      throw new FileOperationError("read", (error as Error).message, path);
+    }
+    try {
+      const before = identityFromStat(file.statSync() as FileStatSnapshot);
+      verifyDescriptorBefore(path, expected, before);
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const chunk = new Uint8Array(64 * 1024);
+        const n = file.readSync(chunk);
+        if (n === null || n === 0) break;
+        chunks.push(chunk.subarray(0, n));
+        total += n;
+      }
+      const after = identityFromStat(file.statSync() as FileStatSnapshot);
+      verifyDescriptorAfter(path, expected, before, after);
+      return concatChunks(chunks, total);
+    } catch (error) {
+      if (error instanceof FileIdentityChangedError) throw error;
+      throw new FileOperationError("read", (error as Error).message, path);
+    } finally {
+      file.close();
+    }
+  }
+  const fs = getNodeFsSync() as unknown as NodeSyncReadFs | null;
+  if (fs === null) {
+    throw new FileOperationError(
+      "read",
+      "node:fs is unavailable in this runtime: cannot read file data from disk",
+      path,
+    );
+  }
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(path, "r");
+    const before = identityFromStat(fs.fstatSync(fd) as FileStatSnapshot);
+    verifyDescriptorBefore(path, expected, before);
+    const data = fs.readFileSync(fd);
+    const after = identityFromStat(fs.fstatSync(fd) as FileStatSnapshot);
+    verifyDescriptorAfter(path, expected, before, after);
+    return new Uint8Array(data);
+  } catch (error) {
+    if (error instanceof FileIdentityChangedError) throw error;
+    throw new FileOperationError("read", (error as Error).message, path);
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // The descriptor was already closed.
+      }
+    }
+  }
 }
 
 /** A path's canonical location (symlinks resolved), or undefined. */
@@ -379,6 +433,7 @@ export async function readPartialFileData(
   path: string,
   headerSize: number,
   footerSize: number,
+  expectedIdentity?: FileIdentity,
 ): Promise<Uint8Array> {
   const io = getPlatformIO();
   if (!io.readPartial) {
@@ -390,9 +445,10 @@ export async function readPartialFileData(
   }
 
   try {
-    return await io.readPartial(path, headerSize, footerSize);
+    return await io.readPartial(path, headerSize, footerSize, expectedIdentity);
   } catch (error) {
     if (error instanceof EnvironmentError) throw error;
+    if (error instanceof FileIdentityChangedError) throw error;
     throw new FileOperationError("read", (error as Error).message, path);
   }
 }

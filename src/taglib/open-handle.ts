@@ -16,12 +16,13 @@ export function createBufferHandle(
   module: TagLibModule,
   createFileHandle: CreateFileHandle,
   bytes: Uint8Array,
+  filenameHint?: string,
 ): WasmFileHandle {
   const rawHandle = createFileHandle();
   const handle: WasmFileHandle = module.isWasi
     ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
     : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
-  const loaded = handle.loadFromBuffer(bytes);
+  const loaded = handle.loadFromBuffer(bytes, filenameHint);
   if (loaded !== true) {
     if (typeof handle.destroy === "function") handle.destroy();
     throw new InvalidFormatError(

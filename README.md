@@ -345,7 +345,11 @@ reports its `source`. `setChapters()` supports MP3, ADTS/raw AAC and MP4; for MP
 `mp4ChapterStyle` (`"quicktime"` default, `"nero"`, or `"both"`) selects which
 structure(s) to write (the Nero atom is capped at 255 chapters). `endTimeMs` is
 explicit for ID3v2 chapters and inferred for MP4 (the next chapter's start, or
-the track duration for the last chapter).
+the track duration for the last chapter). Timestamps must be finite (`NaN` and
+`Infinity` are rejected); finite values round to integer milliseconds and clamp
+to the container bound (ID3v2 CHAP: unsigned 32-bit ms; MP4/Nero: 64-bit ms, up
+to `Number.MAX_SAFE_INTEGER` in JavaScript). ID3v2 CHAP element IDs cannot
+contain an embedded NUL byte.
 
 ### Working with Synchronized Lyrics and Event Timing
 

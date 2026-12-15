@@ -42,15 +42,17 @@ namespace taglib_live {
 
 class LiveFile {
 public:
-    /** Parse the bytes into a live file object (content detection). */
-    static std::unique_ptr<LiveFile> openBuffer(std::span<const char> bytes);
+    /** Parse the bytes into a live file object (content-first selection). */
+    static std::unique_ptr<LiveFile> openBuffer(
+        std::span<const char> bytes, const char* filenameHint = nullptr);
     /**
      * Parse a partial file: head at offset 0, tail at its real file offsets,
      * and the true total length over an opaque read-only gap.
      */
     static std::unique_ptr<LiveFile> openWindow(std::span<const char> head,
                                                 std::span<const char> tail,
-                                                std::int64_t totalSize);
+                                                std::int64_t totalSize,
+                                                const char* filenameHint = nullptr);
     static std::unique_ptr<LiveFile> openPath(const char* path);
     ~LiveFile();
 
@@ -118,6 +120,8 @@ private:
     std::unique_ptr<taglib_wasm::WindowStream> window_;
     bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
+    /** Filename hint for reopen/reparse when content is inconclusive. */
+    std::string pathHint_;
 };
 
 } // namespace taglib_live

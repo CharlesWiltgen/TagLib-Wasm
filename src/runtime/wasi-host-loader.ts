@@ -176,7 +176,7 @@ function createMetadataOps(
   };
 }
 
-type IoOps = Pick<WasiModule, "tl_read_tags" | "tl_detect_format">;
+type IoOps = Pick<WasiModule, "tl_detect_format">;
 
 type LiveOps = Pick<
   WasiModule,
@@ -215,20 +215,35 @@ function liveExport<T>(exports: WebAssembly.Exports, name: string): T {
 
 function createLiveOps(exports: WebAssembly.Exports): LiveOps {
   return {
-    tl_live_open_buffer: (bufPtr, len) =>
-      liveExport<(b: number, l: number) => number>(
+    tl_live_open_buffer: (bufPtr, len, filenamePtr) =>
+      liveExport<(b: number, l: number, f: number) => number>(
         exports,
         "tl_live_open_buffer",
-      )(bufPtr, len),
-    tl_live_open_window: (headPtr, headLen, tailPtr, tailLen, totalSize) =>
+      )(bufPtr, len, filenamePtr),
+    tl_live_open_window: (
+      headPtr,
+      headLen,
+      tailPtr,
+      tailLen,
+      totalSize,
+      filenamePtr,
+    ) =>
       liveExport<
-        (h: number, hl: number, t: number, tl: number, total: number) => number
+        (
+          h: number,
+          hl: number,
+          t: number,
+          tl: number,
+          total: number,
+          f: number,
+        ) => number
       >(exports, "tl_live_open_window")(
         headPtr,
         headLen,
         tailPtr,
         tailLen,
         totalSize,
+        filenamePtr,
       ),
     tl_live_open_path: (pathPtr) =>
       liveExport<(p: number) => number>(exports, "tl_live_open_path")(pathPtr),
@@ -299,15 +314,6 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
 
 function createIoOps(exports: WebAssembly.Exports): IoOps {
   return {
-    tl_read_tags: (pathPtr, bufPtr, len, outSizePtr) =>
-      (
-        exports.tl_read_tags as (
-          p: number,
-          b: number,
-          l: number,
-          o: number,
-        ) => number
-      )(pathPtr, bufPtr, len, outSizePtr),
     tl_detect_format: (bufPtr, len) =>
       (exports.tl_detect_format as (b: number, l: number) => number)(
         bufPtr,

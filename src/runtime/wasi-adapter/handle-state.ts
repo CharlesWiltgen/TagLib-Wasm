@@ -128,13 +128,17 @@ function closeLive(state: HandleState): void {
 }
 
 /** Read + project a buffer source into a fresh live handle. */
-export function loadBuffer(state: HandleState, buffer: Uint8Array): void {
+export function loadBuffer(
+  state: HandleState,
+  buffer: Uint8Array,
+  filenameHint?: string,
+): void {
   closeLive(state);
   state.filePath = null;
   state.partial = false;
   state.detached = false;
   state.sourceBytes = buffer.length;
-  state.live = openLiveBuffer(state.wasi, buffer);
+  state.live = openLiveBuffer(state.wasi, buffer, filenameHint);
   state.stale = true;
   refresh(state);
 }
@@ -145,13 +149,14 @@ export function loadPartial(
   head: Uint8Array,
   tail: Uint8Array,
   totalSize: number,
+  filenameHint?: string,
 ): void {
   closeLive(state);
   state.filePath = null;
   state.partial = true;
   state.detached = false;
   state.sourceBytes = head.length + tail.length;
-  state.live = openLiveWindow(state.wasi, head, tail, totalSize);
+  state.live = openLiveWindow(state.wasi, head, tail, totalSize, filenameHint);
   state.stale = true;
   refresh(state);
 }

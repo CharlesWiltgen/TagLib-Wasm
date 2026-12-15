@@ -15,13 +15,11 @@
 import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
+import { readFileData, resolveTargetRelation } from "../utils/file.ts";
 import {
+  FileIdentityChangedError,
   type FileIdentity,
-  readFileData,
-  resolveFileIdentity,
-  resolveTargetRelation,
-  sameFileVersion,
-} from "../utils/file.ts";
+} from "../utils/file-identity.ts";
 import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 import {
   metadataFitsInHeader,
@@ -89,26 +87,29 @@ async function readSource(
       target,
     );
   }
+  if (typeof backing.source === "string") {
+    const origin = backing.originPath ?? backing.source;
+    if (backing.identity === undefined) {
+      throw new FileOperationError(
+        "save",
+        `Cannot save a partially loaded file: cannot establish the file identity for ${origin}. Nothing was written`,
+        target,
+      );
+    }
+    try {
+      return await readFileData(backing.source, backing.identity);
+    } catch (error) {
+      if (error instanceof FileIdentityChangedError) {
+        throw identityChangedError(origin);
+      }
+      throw sourceReadError(target, error);
+    }
+  }
+  // A File source owns its bytes: there is no pathname to race.
   try {
     return await readFileData(backing.source);
   } catch (error) {
     throw sourceReadError(target, error);
-  }
-}
-
-/** Refuse a moved/replaced or modified source before/after reading a handle. */
-function verifyIdentity(backing: PartialBacking, allowMissing = true): void {
-  const origin = backing.originPath;
-  if (origin === undefined || backing.identity === undefined) return;
-  const now = resolveFileIdentity(origin);
-  if (now === undefined) {
-    // Before the read, a missing source is reported by the read itself
-    // ("could not be re-read"). After it, a vanished source is a change.
-    if (allowMissing) return;
-    throw identityChangedError(origin);
-  }
-  if (!sameFileVersion(backing.identity, now)) {
-    throw identityChangedError(origin);
   }
 }
 
@@ -291,15 +292,12 @@ export async function savePartial(
     target,
   );
 
-  // A moved or replaced source is refused loudly, before any mutation.
-  verifyIdentity(backing);
   // Snapshot the batch before the first await: edits made while this save is
   // in flight belong to the next save.
   const batch = backing.edits.slice();
   const fullBytes = await readSource(backing, target);
-  // The source could be replaced while the async re-read was pending; verify
-  // it again before replaying recorded edits onto its bytes.
-  verifyIdentity(backing, false);
+  // The descriptor-bound read already verified the source generation before
+  // and after the read; check the rendered size before replaying edits.
   verifySize(backing, fullBytes);
 
   const rendered = renderReplay(

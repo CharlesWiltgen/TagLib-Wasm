@@ -32,7 +32,10 @@ file.save();
 
 ```typescript
 interface Chapter {
-  /** Chapter start, milliseconds from the start of the file. */
+  /** Chapter start, milliseconds from the start of the file. On write it is
+   *  rounded, clamped to 0, and bounded per container (ID3v2 CHAP: 32-bit ms;
+   *  MP4/Nero: 64-bit ms, capped at Number.MAX_SAFE_INTEGER). Non-finite
+   *  timestamps throw MetadataError. */
   startTimeMs: number;
   /**
    * Chapter end, milliseconds. Explicit for ID3v2 CHAP frames; inferred for
@@ -89,6 +92,13 @@ ID3v2 `CHAP` frames).
 - **MP4**: chapters are start-time-only on disk, so `endTimeMs` is always
   _inferred_ on read (the next chapter's start, or `audioProperties().durationMs`
   for the last one) and ignored on write.
+- **Bounds**: timestamps must be finite (`NaN`/`Infinity` throw `MetadataError`
+  before chapters are ordered or end times inferred). Finite values round to the
+  nearest millisecond and clamp to 0. ID3v2 CHAP (MP3/AAC) caps at 4,294,967,295
+  ms (unsigned 32-bit); MP4/Nero carries 64-bit ms, capped at
+  `Number.MAX_SAFE_INTEGER` in JavaScript. ID3v2 CHAP element IDs cannot contain
+  an embedded NUL byte; a rejected `setChapters` list leaves existing chapters
+  untouched.
 
 ## Clearing chapters
 

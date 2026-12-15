@@ -80,32 +80,18 @@ export function fileExists(path: string): boolean {
   }
 }
 
-/** Read the legacy `tl_read_tags` MessagePack reply for ABI-level tests. */
-export function readTagsFromWasm(
-  wasi: WasiModule,
-  buffer: Uint8Array,
-): Uint8Array {
+/** Read the live handle's MessagePack projection for ABI-level tests. */
+function readLiveState(wasi: WasiModule, handle: number): Uint8Array {
   using arena = new WasmArena(wasi);
-
-  const inputBuf = arena.allocBuffer(buffer);
   const outSizePtr = arena.allocUint32();
-
-  const resultPtr = wasi.tl_read_tags(
-    0,
-    inputBuf.ptr,
-    inputBuf.size,
-    outSizePtr.ptr,
-  );
-
+  const resultPtr = wasi.tl_live_get_state(handle, outSizePtr.ptr);
   if (resultPtr === 0) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),
       "read tags",
-      `. Buffer size: ${buffer.length} bytes`,
-      buffer.length,
+      " (live handle)",
     );
   }
-
   const outSize = outSizePtr.readUint32();
   const u8 = new Uint8Array(wasi.memory.buffer);
   const result = new Uint8Array(u8.slice(resultPtr, resultPtr + outSize));
@@ -121,26 +107,45 @@ function readCString(memory: WebAssembly.Memory, ptr: number): string {
   return new TextDecoder().decode(u8.slice(ptr, end));
 }
 
+export function readTagsFromWasm(
+  wasi: WasiModule,
+  buffer: Uint8Array,
+): Uint8Array {
+  using arena = new WasmArena(wasi);
+  const inputBuf = arena.allocBuffer(buffer);
+  const handle = wasi.tl_live_open_buffer(inputBuf.ptr, inputBuf.size, 0);
+  if (handle === 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "read tags",
+      `. Buffer size: ${buffer.length} bytes`,
+      buffer.length,
+    );
+  }
+  try {
+    return readLiveState(wasi, handle);
+  } finally {
+    wasi.tl_live_dispose(handle);
+  }
+}
+
 export function readTagsViaPath(
   wasi: WasiModule,
   virtualPath: string,
 ): ReturnType<typeof decodeTagData> {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(virtualPath);
-  const outSizePtr = arena.allocUint32();
-
-  const resultPtr = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-  if (resultPtr === 0) {
+  const handle = wasi.tl_live_open_path(pathAlloc.ptr);
+  if (handle === 0) {
     const errPtr = wasi.tl_get_last_error();
     const errMsg = readCString(wasi.memory, errPtr);
-    throw new Error(`tl_read_tags failed for ${virtualPath}: ${errMsg}`);
+    throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
   }
-
-  const outSize = outSizePtr.readUint32();
-  const u8 = new Uint8Array(wasi.memory.buffer);
-  return decodeTagData(
-    new Uint8Array(u8.slice(resultPtr, resultPtr + outSize)),
-  );
+  try {
+    return decodeTagData(readLiveState(wasi, handle));
+  } finally {
+    wasi.tl_live_dispose(handle);
+  }
 }
 
 export function readTagsViaBuffer(
@@ -149,25 +154,17 @@ export function readTagsViaBuffer(
 ): ReturnType<typeof decodeTagData> {
   using arena = new WasmArena(wasi);
   const inputBuf = arena.allocBuffer(fileData);
-  const outSizePtr = arena.allocUint32();
-
-  const resultPtr = wasi.tl_read_tags(
-    0,
-    inputBuf.ptr,
-    inputBuf.size,
-    outSizePtr.ptr,
-  );
-  if (resultPtr === 0) {
+  const handle = wasi.tl_live_open_buffer(inputBuf.ptr, inputBuf.size, 0);
+  if (handle === 0) {
     const errPtr = wasi.tl_get_last_error();
     const errMsg = readCString(wasi.memory, errPtr);
-    throw new Error(`tl_read_tags (buffer) failed: ${errMsg}`);
+    throw new Error(`tl_live_open_buffer (buffer) failed: ${errMsg}`);
   }
-
-  const outSize = outSizePtr.readUint32();
-  const u8 = new Uint8Array(wasi.memory.buffer);
-  return decodeTagData(
-    new Uint8Array(u8.slice(resultPtr, resultPtr + outSize)),
-  );
+  try {
+    return decodeTagData(readLiveState(wasi, handle));
+  } finally {
+    wasi.tl_live_dispose(handle);
+  }
 }
 
 /** Apply the tag map and save through the live handle path exports. */

@@ -2,8 +2,7 @@
  * @fileoverview Shared WASI boundary error-code mapping.
  *
  * The live admission and read/write paths all turn a `tl_*` error code into
- * the same public error class here. Legacy `tl_read_tags` ABI coverage lives
- * in the test helpers, not on the production admission path.
+ * the same public error class here.
  */
 
 import { WasmMemoryError } from "../wasi-memory.ts";

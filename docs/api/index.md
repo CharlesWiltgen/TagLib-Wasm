@@ -1650,6 +1650,14 @@ interface Chapter {
 }
 ```
 
+Chapter timestamps must be finite numbers: non-finite values (`NaN`,
+`Infinity`) are rejected with `MetadataError` before ordering or end-time
+inference. Finite values round to the nearest integer millisecond and clamp to 0. ID3v2 CHAP times (MP3/AAC) are unsigned 32-bit milliseconds, so they cap at
+4,294,967,295; MP4/Nero chapter times are 64-bit and cap at
+`Number.MAX_SAFE_INTEGER` in JavaScript. ID3v2 CHAP element IDs cannot contain
+an embedded NUL byte; a rejected list leaves the existing chapters and their
+timestamps untouched.
+
 Chapters are read from ID3v2 `CHAP` frames (MP3) or, for MP4, a QuickTime
 chapter track (preferred when present) or a Nero `chpl` atom. `endTimeMs` is
 inferred for MP4 chapters as the next chapter's start time, or the track
@@ -1679,8 +1687,10 @@ and from the track duration for the last chapter — except on a partially loade
 handle, where the duration is unavailable, so the last chapter must pass an
 explicit `endTimeMs` or the write throws `FileOperationError`. MP4 writers
 serialize only the title and start time, so partial MP4 handles do not need a
-last end time. Timestamps are rounded to the nearest integer millisecond and
-clamped to 0 on write. Call `save()` to persist.
+last end time. Timestamps are rounded to the nearest integer millisecond,
+clamped to 0, and bounded per container (ID3v2 CHAP: unsigned 32-bit ms; MP4:
+64-bit ms, capped at `Number.MAX_SAFE_INTEGER`); non-finite timestamps reject
+the whole write before ordering/inference. Call `save()` to persist.
 
 ```typescript
 const file = await taglib.open("audiobook.m4b");
@@ -2303,7 +2313,10 @@ after save() to get the updated file data.
 getFileBuffer(): Uint8Array
 ```
 
-Returns the complete audio file with any modifications.
+Returns the complete audio file with any modifications. Every call returns an
+independent copy: mutating the returned `Uint8Array` or transferring its
+`ArrayBuffer` does not alter the handle's private generation, later readbacks,
+or `mediaChecksum()`.
 
 ###### Throws
 
@@ -2316,10 +2329,11 @@ Returns the complete audio file with any modifications.
   never partial and reads the file's bytes from disk.
 - `FileOperationError`: If the file was opened from a path on the WASI backend
   (path mode) and the data cannot be read back from disk — for example, the
-  source file was moved or deleted after opening. The buffer is never silently
-  empty on failure. Note that when combined with `save()`, the save has already
-  written to disk before this read-back — a caught error does not mean the file
-  is untouched.
+  source file was moved or deleted after opening, changed while being read, or
+  its identity cannot be established. The buffer is never silently empty on
+  failure. Note that when combined with `save()`, the save has already written
+  to disk before this read-back — a caught error does not mean the file is
+  untouched.
 
 ##### dispose()
 

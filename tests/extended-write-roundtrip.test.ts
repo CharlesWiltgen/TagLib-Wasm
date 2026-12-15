@@ -316,7 +316,7 @@ describe.skipIf(!HAS_WASM)("Extended PropertyMap Write Roundtrip", () => {
     expect(result.copyright).toStrictEqual(tags.copyright);
     expect(result.discNumber).toStrictEqual(String(tags.discNumber));
     expect(result.totalDiscs).toStrictEqual(String(tags.totalDiscs));
-    expect(result.track).toStrictEqual(tags.track);
+    expect(result.trackNumber).toStrictEqual(String(tags.track));
     expect(result.totalTracks).toStrictEqual(String(tags.totalTracks));
     expect(result.bpm).toStrictEqual(String(tags.bpm));
     expect(result.isrc).toStrictEqual(tags.isrc);

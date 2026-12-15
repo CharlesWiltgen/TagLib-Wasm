@@ -114,7 +114,7 @@ export type RenderOutcome =
 
 // Embind class interfaces
 export interface FileHandle {
-  loadFromBuffer(data: Uint8Array): boolean;
+  loadFromBuffer(data: Uint8Array, filenameHint?: string): boolean;
   loadFromPath?(path: string): boolean;
   /**
    * WASI path-backed handles only: copy the open path stream's bytes into a
@@ -133,7 +133,12 @@ export interface FileHandle {
    * offsets for reads; a partial save re-reads the complete source, replays
    * the accepted edits on a fresh full handle, and saves that.
    */
-  loadPartial?(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
+  loadPartial?(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    filenameHint?: string,
+  ): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): RenderOutcome;
   getFormat(): string;

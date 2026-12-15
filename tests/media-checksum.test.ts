@@ -29,6 +29,7 @@ import {
 import type { ByteRange } from "../src/taglib/media-ranges.ts";
 import { mediaChecksum } from "../src/taglib/audio-file-checksum.ts";
 import { getPlatformIO } from "../src/runtime/platform-io.ts";
+import { resolveFileIdentity } from "../src/utils/file.ts";
 import {
   FileOperationError,
   MetadataError,
@@ -284,8 +285,10 @@ it("the source rule prefers the file over the handle's image", async () => {
     // be what gets hashed while the handle can still reach the real file — a
     // checksum of the image is a checksum of a file that does not exist.
     const image = bytes.slice(0, 1024);
+    const identity = resolveFileIdentity(path);
+    expectDefined(identity, "path identity");
     const viaPath = await mediaChecksum(
-      { bytes: image, path, partiallyLoaded: true },
+      { bytes: image, path, identity, partiallyLoaded: true },
       "mp3",
       () => io,
     );

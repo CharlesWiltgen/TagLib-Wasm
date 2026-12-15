@@ -14,7 +14,9 @@
 #include <mp4/mp4chapter.h>
 
 #include <array>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -111,8 +113,8 @@ void encode_mp4_chapters(mpack_writer_t* writer, TagLib::MP4::File* mp4) {
 
 struct ChapterEntry {
     std::string id;
-    unsigned int startTimeMs = 0;
-    unsigned int endTimeMs = 0;
+    std::uint64_t startTimeMs = 0;
+    std::uint64_t endTimeMs = 0;
     TagLib::String title;
 };
 
@@ -155,9 +157,9 @@ bool read_chapter_entry(mpack_reader_t* reader, ChapterEntry* entry) {
             if (!read_msgpack_string(reader, id)) return false;
             entry->id = std::move(id);
         } else if (strcmp(fkey.data(), "startTimeMs") == 0) {
-            entry->startTimeMs = static_cast<unsigned int>(mpack_expect_u64(reader));
+            entry->startTimeMs = mpack_expect_u64(reader);
         } else if (strcmp(fkey.data(), "endTimeMs") == 0) {
-            entry->endTimeMs = static_cast<unsigned int>(mpack_expect_u64(reader));
+            entry->endTimeMs = mpack_expect_u64(reader);
         } else if (strcmp(fkey.data(), "title") == 0) {
             std::string title;
             if (!read_msgpack_string(reader, title)) return false;
@@ -186,7 +188,9 @@ void write_id3_chapters(TagLib::ID3v2::Tag* tag, const std::vector<ChapterEntry>
             embedded.append(tit2);
         }
         tag->addFrame(new TagLib::ID3v2::ChapterFrame(
-            elementId, e.startTimeMs, e.endTimeMs, 0xFFFFFFFF, 0xFFFFFFFF, embedded));
+            elementId, static_cast<unsigned int>(e.startTimeMs),
+            static_cast<unsigned int>(e.endTimeMs), 0xFFFFFFFF, 0xFFFFFFFF,
+            embedded));
         j++;
     }
 }
@@ -314,7 +318,25 @@ tl_error_code apply_chapters_from_msgpack(
     if (!found) return TL_SUCCESS;
     if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
 
-    if (id3) write_id3_chapters(id3, entries);
-    else if (mp4) write_mp4_chapters(mp4, entries, style);
+    if (id3) {
+        for (const auto& entry : entries) {
+            if (entry.id.find('\0') != std::string::npos)
+                return TL_ERROR_INVALID_INPUT;
+            if (entry.startTimeMs > std::numeric_limits<unsigned int>::max() ||
+                entry.endTimeMs > std::numeric_limits<unsigned int>::max()) {
+                return TL_ERROR_INVALID_INPUT;
+            }
+        }
+        write_id3_chapters(id3, entries);
+    } else if (mp4) {
+        for (const auto& entry : entries) {
+            if (entry.startTimeMs >
+                static_cast<std::uint64_t>(
+                    std::numeric_limits<long long>::max())) {
+                return TL_ERROR_INVALID_INPUT;
+            }
+        }
+        write_mp4_chapters(mp4, entries, style);
+    }
     return TL_SUCCESS;
 }

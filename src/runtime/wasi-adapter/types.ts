@@ -32,23 +32,16 @@ export interface WasiModule {
   malloc(size: number): number;
   free(ptr: number): void;
 
-  // MessagePack API
-  tl_read_tags(
-    pathPtr: number,
-    bufPtr: number,
-    len: number,
-    outSizePtr: number,
-  ): number;
-
   // Live handle (one parsed TagLib file per open handle). Reads project the
   // live object; writes apply immediately; save calls File::save().
-  tl_live_open_buffer(bufPtr: number, len: number): number;
+  tl_live_open_buffer(bufPtr: number, len: number, filenamePtr: number): number;
   tl_live_open_window(
     headPtr: number,
     headLen: number,
     tailPtr: number,
     tailLen: number,
     totalSize: number,
+    filenamePtr: number,
   ): number;
   tl_live_open_path(pathPtr: number): number;
   tl_live_detach(handle: number): number;
@@ -87,9 +80,9 @@ export interface WasiModule {
   tl_live_buffer_ptr(handle: number): number;
 
   /**
-   * The boundary's content detector (`src/capi/taglib_boundary.c`), the one the
-   * buffer open runs before it picks a file class: a `tl_format` value, or
-   * `TL_FORMAT_AUTO` (0) when the bytes are not a container it knows.
+   * The restricted custom detector (`src/capi/taglib_select.cpp`): formats
+   * TagLib content detection cannot identify (tracker modules) plus the
+   * speculative ID3-prefix fallback, or `TL_FORMAT_AUTO` (0).
    */
   tl_detect_format(bufPtr: number, len: number): number;
 

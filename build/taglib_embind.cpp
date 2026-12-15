@@ -75,6 +75,7 @@
 #include "../src/capi/taglib_tag_scalar.h"
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
+#include "../src/capi/taglib_select.h"
 #include "../src/capi/core/vector_stream.h"
 #include <memory>
 #include <span>
@@ -285,6 +286,9 @@ private:
     std::unique_ptr<TagLib::FileRef> fileRef;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
+    // Filename hint consulted only when content detection is inconclusive;
+    // retained across the post-save reparse.
+    std::string nameHint;
 
     friend class TagWrapper;
 
@@ -305,75 +309,25 @@ private:
     }
 
     /**
-     * Parse `s` and adopt the result. Shared by the buffer load and the
-     * partial window load, so both take exactly the same detection route.
+     * Parse `s` and adopt the result through the one shared native selection
+     * routine (content-first, then tracker signatures, filename hint, and
+     * finally the speculative ID3 prefix).
      */
-    bool attach(TagLib::IOStream* s, const std::string& format) {
-        // Try to create FileRef first.
-        fileRef = std::make_unique<TagLib::FileRef>(s);
-
-        if (!fileRef->isNull() && fileRef->file() &&
-            fileRef->file()->isValid()) {
-            // MP4 genre precedence: the string ©gen beats a preceding gnre
-            // (taglib-lna2). The in-memory tag is this backend's write
-            // model, so resolving it at load fixes tag().genre,
-            // properties(), getMP4Item("©gen") and save() at once.
-            taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-            return true;
-        }
-
-        // If FileRef failed, try specific file types based on format detection.
-        // Owned locally only until FileRef takes over below — see the
-        // taglib-f5hp note on the member declarations.
-        //
-        // The tracker modules are reachable ONLY here: this stream has no
-        // name, so FileRef's extension route cannot fire, and upstream
-        // FileRef::detectByContent has no TAGLIB_WITH_MOD branch (nor does
-        // Mod/S3M/IT/XM expose isSupported()), so content detection can
-        // never resolve them (taglib-uat8). Twin of the WASI shim, which
-        // sniffs and constructs them in src/capi/taglib_boundary.c and
-        // src/capi/taglib_shim_common.cpp.
-        s->seek(0, TagLib::IOStream::Beginning);
-        std::unique_ptr<TagLib::File> detected;
-
-        if (format == "mp3") {
-            detected.reset(new TagLib::MPEG::File(s));
-        } else if (format == "flac") {
-            detected.reset(new TagLib::FLAC::File(s));
-        } else if (format == "ogg") {
-            detected.reset(new TagLib::Ogg::Vorbis::File(s));
-        } else if (format == "mp4") {
-            detected.reset(new TagLib::MP4::File(s));
-        } else if (format == "wav") {
-            detected.reset(new TagLib::RIFF::WAV::File(s));
-        } else if (format == "aiff") {
-            detected.reset(new TagLib::RIFF::AIFF::File(s));
-        } else if (format == "matroska") {
-            detected.reset(new TagLib::Matroska::File(s));
-        } else if (format == "mod") {
-            detected.reset(new TagLib::Mod::File(s));
-        } else if (format == "s3m") {
-            detected.reset(new TagLib::S3M::File(s));
-        } else if (format == "it") {
-            detected.reset(new TagLib::IT::File(s));
-        } else if (format == "xm") {
-            detected.reset(new TagLib::XM::File(s));
-        }
-
-        if (detected && detected->isValid()) {
-            // release(), not get(): FileRef deletes what it is handed, so
-            // letting `detected` keep ownership too would free it twice.
-            fileRef = std::make_unique<TagLib::FileRef>(detected.release());
-            taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-            return !fileRef->isNull();
-        }
-
-        return false;
+    bool attach(TagLib::IOStream* s) {
+        fileRef = taglib_wasm::select_file(
+            s, nameHint.empty() ? nullptr : nameHint.c_str());
+        return isValid();
     }
 
 public:
     FileHandle() = default;
     
+    bool loadFromBufferNamed(const val& jsBuffer,
+                             const std::string& pathHint) {
+        nameHint = pathHint;
+        return loadFromBuffer(jsBuffer);
+    }
+
     bool loadFromBuffer(const val& jsBuffer) {
         // A plain buffer load is never a partial image; a settle after a
         // partial save uses this route when the windows no longer fit.
@@ -382,18 +336,12 @@ public:
             std::vector<char> buf = copyJsBytes(jsBuffer);
             if (buf.empty()) return false;
 
-            // Sniffed while `buf` still owns its bytes: VectorStream takes
-            // ownership of the storage below, and the tracker signatures need
-            // most of the file (S3M's "SCRM" sits at 44, MOD's tag at 1080), so
-            // a fixed 12-byte header is not enough to see them.
-            const std::string format = detectFormat(buf.data(), buf.size());
-
             fileRef.reset();
             stream.reset();
             window.reset();
             stream = std::make_unique<VectorStream>(std::move(buf));
             stream->seek(0, TagLib::IOStream::Beginning);
-            return attach(stream.get(), format);
+            return attach(stream.get());
         } catch (...) {
             return false;
         }
@@ -404,6 +352,12 @@ public:
      * real file length. Used for reads only; a partial save re-reads the
      * complete source and replays the recorded edits on a fresh full handle.
      */
+    bool loadPartialNamed(const val& jsHead, const val& jsTail,
+                          double totalSize, const std::string& pathHint) {
+        nameHint = pathHint;
+        return loadPartial(jsHead, jsTail, totalSize);
+    }
+
     bool loadPartial(const val& jsHead, const val& jsTail,
                      double totalSize) {
         partial = false;
@@ -414,7 +368,6 @@ public:
                 totalSize < static_cast<double>(head.size() + tail.size())) {
                 return false;
             }
-            const std::string format = detectFormat(head.data(), head.size());
             auto windowStream = std::make_unique<WindowStream>(
                 std::move(head), std::move(tail),
                 static_cast<TagLib::offset_t>(totalSize));
@@ -422,7 +375,7 @@ public:
             stream.reset();
             window.reset();
             window = std::move(windowStream);
-            const bool loaded = attach(window.get(), format);
+            const bool loaded = attach(window.get());
             partial = loaded;
             return loaded;
         } catch (...) {
@@ -446,9 +399,7 @@ public:
         // Reparse the rendered bytes through the same stream in place: no
         // whole-recording copy and no replacement VectorStream.
         stream->seek(0, TagLib::IOStream::Beginning);
-        const std::string format =
-            detectFormat(stream->bufData(), stream->bufSize());
-        return attach(stream.get(), format);
+        return attach(stream.get());
     }
 
     /**
@@ -463,6 +414,7 @@ public:
         stream.reset();
         window.reset();
         partial = false;
+        nameHint.clear();
     }
 
     bool save() { return save_with_id3_options(4, 0, false); }
@@ -735,83 +687,6 @@ public:
     }
     
 private:
-    // Signature sniffing over the caller's raw buffer. Takes a view rather than
-    // a std::string so the deep signatures cost no copy — the tracker tags sit
-    // at offset 44 (S3M) and 1080 (MOD), well past a 12-byte header read.
-    std::string detectFormat(const char* d, size_t size) const {
-        if (size < 12) return "unknown";
-        
-        // MP3 - Look for ID3 header or MPEG sync
-        if (size >= 3 && (memcmp(d, "ID3", 3) == 0 || 
-            (size >= 2 && (unsigned char)d[0] == 0xFF && ((unsigned char)d[1] & 0xE0) == 0xE0))) {
-            return "mp3";
-        }
-        
-        // MP4/M4A - Look for ftyp box
-        if (size >= 12 && memcmp(d + 4, "ftyp", 4) == 0) {
-            return "mp4";
-        }
-        
-        // FLAC - Look for fLaC signature
-        if (size >= 4 && memcmp(d, "fLaC", 4) == 0) {
-            return "flac";
-        }
-        
-        // OGG - Look for OggS signature
-        if (size >= 4 && memcmp(d, "OggS", 4) == 0) {
-            return "ogg";
-        }
-        
-        // WAV - Look for RIFF header
-        if (size >= 12 && memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WAVE", 4) == 0) {
-            return "wav";
-        }
-        
-        // AIFF - Look for FORM header
-        if (size >= 12 && memcmp(d, "FORM", 4) == 0 && memcmp(d + 8, "AIFF", 4) == 0) {
-            return "aiff";
-        }
-
-        // Matroska/WebM - EBML signature
-        if (size >= 4 && (unsigned char)d[0] == 0x1A && (unsigned char)d[1] == 0x45 &&
-            (unsigned char)d[2] == 0xDF && (unsigned char)d[3] == 0xA3) {
-            return "matroska";
-        }
-
-        // Tracker modules. Byte-for-byte the same signatures the WASI shim's
-        // sniffer uses (src/capi/taglib_boundary.c, detect_format_at) so both
-        // backends accept the same files; order matters only for MOD, whose
-        // 1080-byte offset is the deepest check (taglib-uat8).
-
-        // IT (Impulse Tracker): "IMPM"
-        if (size >= 4 && memcmp(d, "IMPM", 4) == 0) {
-            return "it";
-        }
-
-        // XM (Extended Module): "Extended Module: " header
-        if (size >= 17 && memcmp(d, "Extended Module:", 16) == 0) {
-            return "xm";
-        }
-
-        // S3M (Scream Tracker 3): "SCRM" at offset 44
-        if (size >= 48 && memcmp(d + 44, "SCRM", 4) == 0) {
-            return "s3m";
-        }
-
-        // MOD (ProTracker): channel tag at offset 1080
-        if (size >= 1084) {
-            const char* sig = d + 1080;
-            if (memcmp(sig, "M.K.", 4) == 0 || memcmp(sig, "M!K!", 4) == 0 ||
-                memcmp(sig, "FLT4", 4) == 0 || memcmp(sig, "FLT8", 4) == 0 ||
-                memcmp(sig, "4CHN", 4) == 0 || memcmp(sig, "6CHN", 4) == 0 ||
-                memcmp(sig, "8CHN", 4) == 0) {
-                return "mod";
-            }
-        }
-
-        return "unknown";
-    }
-
     // Convert a TagLib::ByteVector to a JavaScript Uint8Array using a single
     // native bulk copy via typed_memory_view instead of a byte-by-byte loop.
     // typed_memory_view(n, ptr) creates a Uint8Array view backed by WASM memory;
@@ -1008,6 +883,15 @@ public:
         int length = chapters["length"].as<int>();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
+            // Validate the whole list before touching the tag: an embedded NUL
+            // truncates CHAP element IDs on parse and corrupts the timings.
+            for (int i = 0; i < length; i++) {
+                val c = chapters[i];
+                if (!c["id"].isUndefined() && !c["id"].isNull()) {
+                    const std::string rawId = c["id"].as<std::string>();
+                    if (rawId.find('\0') != std::string::npos) return false;
+                }
+            }
             TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
             tag->removeFrames("CHAP");
             for (int i = 0; i < length; i++) {
@@ -1423,6 +1307,7 @@ public:
         fileRef.reset();
         stream.reset();
         window.reset();
+        nameHint.clear();
     }
 };
 
@@ -1517,7 +1402,9 @@ EMSCRIPTEN_BINDINGS(taglib) {
     class_<FileHandle>("FileHandle")
         .constructor<>()
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
+        .function("loadFromBufferNamed", &FileHandle::loadFromBufferNamed)
         .function("loadPartial", &FileHandle::loadPartial)
+        .function("loadPartialNamed", &FileHandle::loadPartialNamed)
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)

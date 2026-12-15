@@ -22,11 +22,11 @@
 import { errorMessage, FileOperationError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
 import {
-  type FileIdentity,
   sameFileIdentity,
   sameFileVersion,
-  type TargetRelation,
-} from "./file.ts";
+  type FileIdentity,
+} from "./file-identity.ts";
+import { type TargetRelation } from "./file.ts";
 import { getNodeFsSync, type NodeFsLike, nodeRealpathSync } from "./node-fs.ts";
 import { joinHostPath, splitHostPath } from "./path.ts";
 

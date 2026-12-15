@@ -229,7 +229,7 @@ describe("WasiFileHandle", () => {
 
   it("should detect MP3 format from magic bytes", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -241,7 +241,7 @@ describe("WasiFileHandle", () => {
 
   it("should detect FLAC format from magic bytes", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -253,7 +253,7 @@ describe("WasiFileHandle", () => {
 
   it("should detect OGG format from magic bytes", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -274,7 +274,7 @@ describe("WasiFileHandle", () => {
   ] as const) {
     it(`should detect ${codec} from the first Ogg page's payload`, () => {
       const mock = createMockWasiModule();
-      mock.tl_read_tags = stubTlReadTags(mock);
+      seedLiveSnapshot(mock);
 
       const adapter = new WasiToTagLibAdapter(mock);
       const fh = adapter.createFileHandle();
@@ -285,7 +285,7 @@ describe("WasiFileHandle", () => {
 
   it("should detect MP4 by ftyp box", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -297,7 +297,7 @@ describe("WasiFileHandle", () => {
 
   it("should not be MP4 for non-MP4 data", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -307,7 +307,7 @@ describe("WasiFileHandle", () => {
 
   it("should manage tag properties", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -319,7 +319,7 @@ describe("WasiFileHandle", () => {
 
   it("should convert numeric fields in setProperty()", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -334,7 +334,7 @@ describe("WasiFileHandle", () => {
 
   it("should manage MP4 items via property interface", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -351,7 +351,7 @@ describe("WasiFileHandle", () => {
 
   it("should manage pictures", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -376,7 +376,7 @@ describe("WasiFileHandle", () => {
 
   it("should manage ratings", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -395,7 +395,7 @@ describe("WasiFileHandle", () => {
 
   it("should throw when the live buffer extraction fails", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
     mock.tl_get_last_error_code = () => -3; // TL_ERROR_MEMORY_ALLOCATION
     mock.tl_live_buffer_ptr = () => 0;
 
@@ -410,7 +410,7 @@ describe("WasiFileHandle", () => {
 
   it("should throw after destroy", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -427,7 +427,7 @@ describe("WasiFileHandle", () => {
 
   it("should return tag data with getter/setter methods", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -443,7 +443,7 @@ describe("WasiFileHandle", () => {
 
   it("should return null audio properties when absent from data", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -457,7 +457,7 @@ describe("WasiFileHandle", () => {
 describe("WasiFileHandle.getProperties()", () => {
   it("should return UPPERCASE keys for tag fields", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -475,7 +475,7 @@ describe("WasiFileHandle.getProperties()", () => {
 
   it("should return string array values", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -489,7 +489,7 @@ describe("WasiFileHandle.getProperties()", () => {
 
   it("should return UPPERCASE ALBUMARTIST key", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -504,7 +504,7 @@ describe("WasiFileHandle.getProperties()", () => {
 
   it("should exclude audio property keys", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTagsWithAudio(mock);
+    seedLiveSnapshotWithAudio(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -522,7 +522,7 @@ describe("WasiFileHandle.getProperties()", () => {
 
   it("should pass through unknown UPPERCASE keys in getProperties()", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -536,7 +536,7 @@ describe("WasiFileHandle.getProperties()", () => {
 
   it("should omit zero-value numeric fields", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -555,7 +555,7 @@ describe("WasiFileHandle.getProperties()", () => {
 describe("WasiFileHandle.setProperties()", () => {
   it("should map UPPERCASE keys to camelCase in tagData", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -567,7 +567,7 @@ describe("WasiFileHandle.setProperties()", () => {
 
   it("should roundtrip through getProperties()", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -581,7 +581,7 @@ describe("WasiFileHandle.setProperties()", () => {
 
   it("should handle ALBUMARTIST mapping", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -594,7 +594,7 @@ describe("WasiFileHandle.setProperties()", () => {
 
   it("should pass through unknown UPPERCASE keys for C++ write path", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -606,7 +606,7 @@ describe("WasiFileHandle.setProperties()", () => {
 
   it("should handle numeric value conversion for DATE", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -618,7 +618,7 @@ describe("WasiFileHandle.setProperties()", () => {
 
   it("should handle numeric value conversion for TRACKNUMBER", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -632,7 +632,7 @@ describe("WasiFileHandle.setProperties()", () => {
 describe("WasiFileHandle.removeMP4Item()", () => {
   it("should remove items using mapped key", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -647,7 +647,7 @@ describe("WasiFileHandle.removeMP4Item()", () => {
 
   it("should still remove custom keys directly", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -664,7 +664,7 @@ describe("WasiFileHandle.removeMP4Item()", () => {
 describe("WasiFileHandle.getFormat() extended", () => {
   it("should detect WAV format from RIFF magic bytes", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -676,7 +676,7 @@ describe("WasiFileHandle.getFormat() extended", () => {
 
   it("should detect M4A format from ftyp magic bytes", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
@@ -701,18 +701,29 @@ describe("WasiFileHandle.save()", () => {
 describe("readTagsFromWasm", () => {
   it("should return msgpack data on success", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = stubTlReadTags(mock);
+    seedLiveSnapshot(mock);
 
     const buffer = new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]);
     const result = readTagsFromWasm(mock, buffer);
     expect(result instanceof Uint8Array).toStrictEqual(true);
-    expect(result.length).toStrictEqual(1);
-    expect(result[0]).toStrictEqual(0x80); // empty msgpack map
+    const decoded = decode(result) as Record<string, unknown>;
+    expect(decoded).toStrictEqual({
+      _tag: {
+        title: "",
+        artist: "",
+        album: "",
+        comment: "",
+        genre: "",
+        year: 0,
+        track: 0,
+      },
+    });
   });
 
-  it("should throw WasmMemoryError when tl_read_tags returns 0", () => {
+  it("should throw WasmMemoryError when the live state read returns 0", () => {
     const mock = createMockWasiModule();
-    mock.tl_read_tags = () => 0;
+    seedLiveSnapshot(mock);
+    mock.tl_live_get_state = () => 0;
     mock.tl_get_last_error_code = () => 42;
 
     const buffer = new Uint8Array([0xff, 0xfb, 0, 0]);
@@ -1003,7 +1014,6 @@ function createMockWasiModule(): WasiModule {
     },
     free: (_ptr: number) => {},
     tl_version: () => "2.1.0",
-    tl_read_tags: () => 0,
     tl_get_last_error_code: () => 0,
     tl_live_open_buffer: (bufPtr: number, len: number) => {
       const buffer = new Uint8Array(memory.buffer).slice(bufPtr, bufPtr + len);
@@ -1161,19 +1171,14 @@ function createMockWasiModule(): WasiModule {
 }
 
 /** The live open seeds its read projection from this snapshot. */
-function stubTlReadTags(mock: WasiModule) {
-  initialSnapshots.set(mock, {});
-  // The low-level `readTagsFromWasm` tests read this raw MessagePack reply.
-  return (
-    _pathPtr: number,
-    _bufPtr: number,
-    _bufSize: number,
-    outSizePtr: number,
-  ) => writeOut(mock, new Uint8Array([0x80]), outSizePtr);
+function seedLiveSnapshot(
+  mock: WasiModule,
+  snapshot: Record<string, unknown> = {},
+) {
+  initialSnapshots.set(mock, snapshot);
 }
 
 /** Seed the live projection with a tag and an audio property. */
-function stubTlReadTagsWithAudio(mock: WasiModule) {
-  initialSnapshots.set(mock, { title: "Test", sampleRate: 44100 });
-  return () => 0;
+function seedLiveSnapshotWithAudio(mock: WasiModule) {
+  seedLiveSnapshot(mock, { title: "Test", sampleRate: 44100 });
 }

@@ -13,14 +13,20 @@
 export interface Chapter {
   /**
    * Chapter start, milliseconds from the start of the file. On write it is
-   * rounded to the nearest integer millisecond and clamped to 0.
+   * rounded to the nearest integer millisecond, clamped to 0, and bounded by
+   * the target container: ID3v2 CHAP (MP3/AAC) carries unsigned 32-bit ms
+   * (max 4,294,967,295) while MP4/Nero carries 64-bit ms (capped at
+   * `Number.MAX_SAFE_INTEGER` in JavaScript). Non-finite values (`NaN`,
+   * `Infinity`) are rejected with `MetadataError`.
    */
   startTimeMs: number;
   /**
    * Chapter end, milliseconds. Explicit for ID3v2 CHAP frames; inferred for
    * MP4 chapters (the next chapter's start time, or the track duration for the
    * last chapter). `undefined` only when the duration cannot be determined.
-   * On write it is rounded to the nearest integer millisecond and clamped to 0.
+   * On write it is rounded to the nearest integer millisecond, clamped to 0,
+   * and bounded by the same format limits as `startTimeMs`; non-finite values
+   * are rejected with `MetadataError`.
    * On a partially loaded handle, the last chapter of an MP3/AAC write must
    * provide `endTimeMs`: the duration cannot be inferred from the truncated
    * header+footer windows, and omitting it throws FileOperationError.

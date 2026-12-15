@@ -1,15 +1,19 @@
 /**
  * @fileoverview IOStream whose delegate can be swapped without reparsing.
  *
- * A path-backed live file must be parsed through a caller-owned stream: the
- * FileRef reads the stream's NAME for extension detection, and an ordinary
- * save keeps writing straight to disk. A save cannot redirect an already
- * parsed file to another destination — upstream establishes the stream at
- * construction and exposes no setter (taglib/toolkit/tfile.h). Swapping the
+ * A path-backed live file must be parsed through a caller-owned stream so an
+ * ordinary save keeps writing straight to disk. A save cannot redirect an
+ * already parsed file to another destination — upstream establishes the stream
+ * at construction and exposes no setter (taglib/toolkit/tfile.h). Swapping the
  * delegate keeps the parsed object and its stream address stable: detach
  * copies the path-backed bytes into a private VectorStream (preserving the
  * cursor) and closes the FileStream, so the parsed object saves into private
  * memory.
+ *
+ * `name()` is deliberately empty: class selection is content-first through
+ * TagLib's content detection, with the path hint consulted only when content
+ * is inconclusive (taglib_select.cpp), never through FileRef's extension
+ * route.
  */
 #pragma once
 
@@ -29,20 +33,10 @@ namespace taglib_wasm {
 
 class SwitchableStream : public TagLib::IOStream {
 public:
-    // TagLib::FileName is a raw const char* on non-Windows: copy it, never
-    // keep the delegate's pointer (the delegate is replaced on detach).
-#ifndef _WIN32
     explicit SwitchableStream(std::unique_ptr<TagLib::IOStream> delegate)
-        : delegate_(std::move(delegate)),
-          name_(delegate_->name() != nullptr ? delegate_->name() : "") {}
+        : delegate_(std::move(delegate)) {}
 
-    TagLib::FileName name() const override { return name_.c_str(); }
-#else
-    explicit SwitchableStream(std::unique_ptr<TagLib::IOStream> delegate)
-        : delegate_(std::move(delegate)), name_(delegate_->name()) {}
-
-    TagLib::FileName name() const override { return name_; }
-#endif
+    TagLib::FileName name() const override { return ""; }
 
     TagLib::ByteVector readBlock(size_t length) override {
         return delegate_->readBlock(length);
@@ -91,11 +85,6 @@ public:
 
 private:
     std::unique_ptr<TagLib::IOStream> delegate_;
-#ifndef _WIN32
-    std::string name_;
-#else
-    TagLib::FileName name_;
-#endif
 };
 
 } // namespace taglib_wasm

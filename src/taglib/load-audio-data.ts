@@ -3,6 +3,7 @@ import {
   readFileData,
   readPartialFileData,
 } from "../utils/file.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import {
   metadataFitsInHeader,
   partialGeometryAvailable,
@@ -34,8 +35,9 @@ type LoadOptions = {
 
 async function loadFull(
   input: string | ArrayBuffer | Uint8Array | File,
+  expectedIdentity?: FileIdentity,
 ): Promise<LoadResult> {
-  return { kind: "full", data: await readFileData(input) };
+  return { kind: "full", data: await readFileData(input, expectedIdentity) };
 }
 
 /** Partial load for a browser-style File: header + footer windows. */
@@ -79,12 +81,18 @@ async function loadPartialFile(
 async function loadPartialPath(
   input: string,
   opts: LoadOptions,
+  expectedIdentity?: FileIdentity,
 ): Promise<LoadResult> {
   const fileSize = await getFileSize(input);
   const headerSize = Math.min(opts.maxHeaderSize, fileSize);
   const footerSize = Math.min(opts.maxFooterSize, fileSize);
   if (fileSize > headerSize + footerSize) {
-    const data = await readPartialFileData(input, headerSize, footerSize);
+    const data = await readPartialFileData(
+      input,
+      headerSize,
+      footerSize,
+      expectedIdentity,
+    );
     const head = data.subarray(0, headerSize);
     const tail = data.subarray(headerSize);
     // A file whose metadata overruns the window or whose windows do not
@@ -106,7 +114,7 @@ async function loadPartialPath(
       };
     }
   }
-  return loadFull(input);
+  return loadFull(input, expectedIdentity);
 }
 
 /**
@@ -116,11 +124,14 @@ async function loadPartialPath(
 export async function loadAudioData(
   input: string | ArrayBuffer | Uint8Array | File,
   opts: LoadOptions,
+  expectedIdentity?: FileIdentity,
 ): Promise<LoadResult> {
-  if (!opts.partial) return loadFull(input);
+  if (!opts.partial) return loadFull(input, expectedIdentity);
   if (typeof File !== "undefined" && input instanceof File) {
     return loadPartialFile(input, opts);
   }
-  if (typeof input === "string") return loadPartialPath(input, opts);
-  return loadFull(input);
+  if (typeof input === "string") {
+    return loadPartialPath(input, opts, expectedIdentity);
+  }
+  return loadFull(input, expectedIdentity);
 }

@@ -92,11 +92,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/test/nonexistent.mp3");
-    const outSizePtr = arena.allocUint32();
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
 
-    const resultPtr = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-
-    expect(resultPtr, "Should return NULL for missing file").toStrictEqual(0);
+    expect(handle, "Should return 0 for missing file").toStrictEqual(0);
   });
 
   it("should reject paths outside preopens", async () => {
@@ -107,11 +105,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/etc/passwd");
-    const outSizePtr = arena.allocUint32();
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
 
-    const resultPtr = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-
-    expect(resultPtr, "Should reject paths outside preopens").toStrictEqual(0);
+    expect(handle, "Should reject paths outside preopens").toStrictEqual(0);
   });
 
   it("should write tags via path and read them back", async () => {
@@ -284,7 +280,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
   });
 
-  it("the legacy tl_read_tags boundary still reads tags via its ABI path", async () => {
+  it("the live projection reads tags via its ABI path", async () => {
     using wasi = await loadWasiHost({
       wasmPath: WASM_PATH,
       preopens: { "/test": TEST_FILES_DIR },

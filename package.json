@@ -201,6 +201,7 @@
       "src/**/*.test.ts!",
       "tests/cross-runtime/**/*.ts",
       "tests/test-files/_gen/make-bwf-fixtures.ts",
+      "tests/test-files/_gen/make-thin8-fixtures.ts",
       "scripts/**/*.{ts,mjs,js}"
     ],
     "project": [

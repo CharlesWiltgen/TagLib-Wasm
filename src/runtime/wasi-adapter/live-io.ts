@@ -35,10 +35,19 @@ function copyOut(wasi: WasiModule, ptr: number, size: number): Uint8Array {
   }
 }
 
-export function openLiveBuffer(wasi: WasiModule, buffer: Uint8Array): number {
+export function openLiveBuffer(
+  wasi: WasiModule,
+  buffer: Uint8Array,
+  filenameHint?: string,
+): number {
   using arena = new WasmArena(wasi);
   const input = arena.allocBuffer(buffer);
-  const handle = wasi.tl_live_open_buffer(input.ptr, input.size);
+  const name = filenameHint ? arena.allocString(filenameHint) : undefined;
+  const handle = wasi.tl_live_open_buffer(
+    input.ptr,
+    input.size,
+    name?.ptr ?? 0,
+  );
   if (handle === 0) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),
@@ -56,16 +65,19 @@ export function openLiveWindow(
   head: Uint8Array,
   tail: Uint8Array,
   totalSize: number,
+  filenameHint?: string,
 ): number {
   using arena = new WasmArena(wasi);
   const headAlloc = arena.allocBuffer(head);
   const tailAlloc = arena.allocBuffer(tail);
+  const name = filenameHint ? arena.allocString(filenameHint) : undefined;
   const handle = wasi.tl_live_open_window(
     headAlloc.ptr,
     headAlloc.size,
     tailAlloc.ptr,
     tailAlloc.size,
     totalSize,
+    name?.ptr ?? 0,
   );
   if (handle === 0) {
     throwForErrorCode(

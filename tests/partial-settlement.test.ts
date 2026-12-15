@@ -35,7 +35,7 @@ async function runPartialRender(outcome: RenderOutcome) {
   const live = fakeHandle({ status: "saved" });
   const backing = createPartialBacking(
     source,
-    undefined,
+    source,
     { totalSize: original.length },
     4096,
     1024,

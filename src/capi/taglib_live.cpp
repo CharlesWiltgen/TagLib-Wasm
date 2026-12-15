@@ -12,8 +12,7 @@
 #include "core/vector_stream.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_live_bridge.h"
-#include "taglib_mp4_genre.h"
-#include "taglib_shim_common.h"
+#include "taglib_select.h"
 #include "taglib_tag_scalar.h"
 
 #include <apetag.h>
@@ -38,13 +37,6 @@ namespace taglib_live {
 
 namespace {
 
-bool isMp4Bytes(std::span<const char> bytes) {
-    return bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
-}
-
-tl_format detectStreamFormat(TagLib::IOStream* stream,
-                             std::span<const char> probe);
-
 /**
  * Decode the canonical non-negative decimal integer the shared JS setter sends
  * for year/track. Rejects any other spelling instead of coercing (the public
@@ -65,103 +57,18 @@ bool parseUnsignedField(const std::string& text, unsigned int& out) {
     return true;
 }
 
-/**
- * Parse `stream` into `ref`/`mp4`. Recognized content always selects the
- * native file class, for path and buffer opens alike; upstream FileRef
- * resolution (extension, then content) is only the fallback when the content
- * detector is genuinely inconclusive.
- */
-bool adoptStream(TagLib::IOStream* stream, std::span<const char> probe,
-                 bool* mp4, std::unique_ptr<TagLib::FileRef>* ref) {
-    if (stream == nullptr || probe.empty()) return false;
-    stream->seek(0, TagLib::IOStream::Beginning);
-
-    if (isMp4Bytes(probe)) {
-        std::unique_ptr<TagLib::MP4::File> file(
-            new TagLib::MP4::File(stream));
-        if (file->isValid()) {
-            taglib_wasm::resolve_mp4_genre_precedence(file.get());
-            *mp4 = true;
-            *ref = std::make_unique<TagLib::FileRef>(file.release());
-            return true;
-        }
-    }
-
-    const tl_format format = detectStreamFormat(stream, probe);
-    if (format != TL_FORMAT_AUTO) {
-        std::unique_ptr<TagLib::File> file(
-            create_file_for_format(format, stream));
-        if (file == nullptr || !file->isValid()) {
-            // Recognized content the native parser rejects: an extension must
-            // not redirect the stream to a different container class.
-            return false;
-        }
-        taglib_wasm::resolve_mp4_genre_precedence(file.get());
-        *mp4 = dynamic_cast<TagLib::MP4::File*>(file.get()) != nullptr;
-        *ref = std::make_unique<TagLib::FileRef>(file.release());
-        return true;
-    }
-
-    std::unique_ptr<TagLib::FileRef> fallback =
-        std::make_unique<TagLib::FileRef>(stream);
-    if (fallback->isNull() || fallback->file() == nullptr ||
-        !fallback->file()->isValid()) {
+bool adoptSelected(TagLib::IOStream* stream, const char* filenameHint,
+                   bool* mp4, std::unique_ptr<TagLib::FileRef>* ref) {
+    if (stream == nullptr) return false;
+    std::unique_ptr<TagLib::FileRef> selected =
+        taglib_wasm::select_file(stream, filenameHint);
+    if (selected == nullptr || selected->isNull() ||
+        selected->file() == nullptr || !selected->file()->isValid()) {
         return false;
     }
-    taglib_wasm::resolve_mp4_genre_precedence(fallback->file());
-    *mp4 = dynamic_cast<TagLib::MP4::File*>(fallback->file()) != nullptr;
-    *ref = std::move(fallback);
+    *mp4 = dynamic_cast<TagLib::MP4::File*>(selected->file()) != nullptr;
+    *ref = std::move(selected);
     return true;
-}
-
-constexpr size_t kPathProbeBytes = 4096;
-
-std::vector<char> readPathProbe(TagLib::IOStream* stream) {
-    stream->seek(0, TagLib::IOStream::Beginning);
-    const TagLib::ByteVector head = stream->readBlock(kPathProbeBytes);
-    stream->seek(0, TagLib::IOStream::Beginning);
-    if (head.isEmpty()) return {};
-    return std::vector<char>(head.data(), head.data() + head.size());
-}
-
-/**
- * Detect the stream's content the way the buffer route does. The head probe
- * covers every detector rule, but an ID3v2 prefix larger than the probe hides
- * the inner stream: seek directly to the declared end of the tag and detect
- * from there (falling back to MP3 for the ID3 header itself when nothing inner
- * is recognized).
- */
-tl_format detectStreamFormat(TagLib::IOStream* stream,
-                             std::span<const char> probe) {
-    constexpr size_t kId3HeaderBytes = 10;
-    constexpr size_t kMinimumFormatBytes = 12;
-    if (probe.size() >= kId3HeaderBytes &&
-        std::memcmp(probe.data(), "ID3", 3) == 0) {
-        const auto* bytes =
-            reinterpret_cast<const uint8_t*>(probe.data());
-        const size_t id3Size =
-            (static_cast<size_t>(bytes[6] & 0x7F) << 21) |
-            (static_cast<size_t>(bytes[7] & 0x7F) << 14) |
-            (static_cast<size_t>(bytes[8] & 0x7F) << 7) |
-            static_cast<size_t>(bytes[9] & 0x7F);
-        size_t offset = kId3HeaderBytes + id3Size;
-        if (bytes[5] & 0x10) offset += kId3HeaderBytes;
-        if (offset + kMinimumFormatBytes > probe.size()) {
-            stream->seek(static_cast<TagLib::offset_t>(offset),
-                         TagLib::IOStream::Beginning);
-            const TagLib::ByteVector inner = stream->readBlock(kPathProbeBytes);
-            stream->seek(0, TagLib::IOStream::Beginning);
-            if (!inner.isEmpty()) {
-                const tl_format format = tl_detect_format(
-                    reinterpret_cast<const uint8_t*>(inner.data()),
-                    inner.size());
-                if (format != TL_FORMAT_AUTO) return format;
-            }
-            return TL_FORMAT_MP3;
-        }
-    }
-    return tl_detect_format(reinterpret_cast<const uint8_t*>(probe.data()),
-                            probe.size());
 }
 
 } // namespace
@@ -182,22 +89,25 @@ void LiveFile::invalidate() {
     mp4_ = false;
 }
 
-std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
+std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes,
+                                               const char* filenameHint) {
     if (bytes.empty()) return nullptr;
     auto stream = std::make_unique<taglib_wasm::VectorStream>(bytes);
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(stream.get(), bytes, &mp4, &ref)) return nullptr;
+    if (!adoptSelected(stream.get(), filenameHint, &mp4, &ref)) return nullptr;
     std::unique_ptr<LiveFile> live(new LiveFile());
     live->mp4_ = mp4;
     live->ref_ = std::move(ref);
     live->stream_ = std::move(stream);
+    live->pathHint_ = filenameHint == nullptr ? "" : filenameHint;
     return live;
 }
 
 std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
                                                std::span<const char> tail,
-                                               std::int64_t totalSize) {
+                                               std::int64_t totalSize,
+                                               const char* filenameHint) {
     if (head.empty()) return nullptr;
     if (totalSize <= 0 ||
         totalSize < static_cast<std::int64_t>(head.size() + tail.size())) {
@@ -207,11 +117,12 @@ std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
         head, tail, static_cast<TagLib::offset_t>(totalSize));
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(window.get(), head, &mp4, &ref)) return nullptr;
+    if (!adoptSelected(window.get(), filenameHint, &mp4, &ref)) return nullptr;
     std::unique_ptr<LiveFile> live(new LiveFile());
     live->mp4_ = mp4;
     live->ref_ = std::move(ref);
     live->window_ = std::move(window);
+    live->pathHint_ = filenameHint == nullptr ? "" : filenameHint;
     return live;
 }
 
@@ -223,16 +134,14 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     live->pathStream_ = std::make_unique<taglib_wasm::SwitchableStream>(
         std::make_unique<TagLib::FileStream>(TagLib::FileName(path)));
     if (!live->pathStream_->isOpen()) return nullptr;
-    const std::vector<char> probe = readPathProbe(live->pathStream_.get());
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(
-            live->pathStream_.get(),
-            std::span<const char>(probe.data(), probe.size()), &mp4, &ref)) {
+    if (!adoptSelected(live->pathStream_.get(), path, &mp4, &ref)) {
         return nullptr;
     }
     live->mp4_ = mp4;
     live->ref_ = std::move(ref);
+    live->pathHint_ = path;
     return live;
 }
 
@@ -282,10 +191,13 @@ bool LiveFile::reparseBuffer() {
     std::vector<char> resident = stream_->takeBuffer();
     auto fresh =
         std::make_unique<taglib_wasm::VectorStream>(std::move(resident));
-    const std::span<const char> bytes(fresh->bufData(), fresh->bufSize());
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(fresh.get(), bytes, &mp4, &ref)) return false;
+    if (!adoptSelected(fresh.get(),
+                       pathHint_.empty() ? nullptr : pathHint_.c_str(), &mp4,
+                       &ref)) {
+        return false;
+    }
     mp4_ = mp4;
     ref_ = std::move(ref);
     stream_ = std::move(fresh);
@@ -297,10 +209,13 @@ bool LiveFile::reparseDetached() {
     if (memory == nullptr) return false;
     // The detached delegate already holds the rendered bytes: reparse through
     // the same stream in place, no copy and no replacement VectorStream.
-    const std::span<const char> bytes(memory->bufData(), memory->bufSize());
     bool mp4 = false;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptStream(pathStream_.get(), bytes, &mp4, &ref)) return false;
+    if (!adoptSelected(pathStream_.get(),
+                       pathHint_.empty() ? nullptr : pathHint_.c_str(), &mp4,
+                       &ref)) {
+        return false;
+    }
     mp4_ = mp4;
     ref_ = std::move(ref);
     return true;

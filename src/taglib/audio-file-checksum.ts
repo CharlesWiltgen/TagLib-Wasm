@@ -8,7 +8,15 @@
 import { flacStreamInfoMd5, mediaRanges } from "./media-ranges.ts";
 import type { ByteRange } from "./media-ranges.ts";
 import type { PlatformIO } from "../runtime/platform-io.ts";
-import { MetadataError, UnsupportedFormatError } from "../errors.ts";
+import {
+  FileOperationError,
+  MetadataError,
+  UnsupportedFormatError,
+} from "../errors.ts";
+import {
+  FileIdentityChangedError,
+  type FileIdentity,
+} from "../utils/file-identity.ts";
 
 export type MediaChecksum =
   | {
@@ -46,11 +54,11 @@ interface ChecksumHandleSource {
   bytes: Uint8Array;
   /** The path, when the handle was opened from one. */
   path?: string;
+  /** The generation captured when the handle was opened; path reads verify
+   * the opened descriptor against it before and after reading. */
+  identity?: FileIdentity;
   /** The File/Blob, when the handle was opened from one. */
   blob?: Blob;
-  /** Verify before and after a path read that the pathname still names the
-   * recording captured when the handle was opened. */
-  verifyPath?: () => void;
   /** True when `bytes` is a spliced header+footer image rather than the file.
    * Must be captured when the handle is created: `saveToFile()` clears the
    * instance's own flag while the bytes stay spliced. */
@@ -69,8 +77,8 @@ const STREAMINFO_WINDOW = 65536;
  *
  * 1. a complete resident image (a non-partial handle's bytes) wins: it is the
  *    live recording the handle describes, even when a source pathname exists;
- * 2. otherwise a path is read (WASI path mode before save), through
- *    `verifyPath` so a replaced pathname is never read under the live metadata;
+ * 2. otherwise a path is read through an opened descriptor whose fstat before
+ *    and after the read must match the generation captured at open;
  * 3. a Blob/File is read (a partial File has no path — the only way back);
  * 4. otherwise throw. A partial handle with no re-readable source (its source
  *    and blob are gone) has only a spliced image in memory — returning it would
@@ -80,6 +88,27 @@ const STREAMINFO_WINDOW = 65536;
  * image (the MPEG and MP4 walks need every frame and atom), and the digest needs
  * the payload anyway — so the only extra bytes are the container's tag regions.
  */
+
+function identityUnavailableError(path: string): FileOperationError {
+  return new FileOperationError(
+    "read",
+    `Cannot checksum the source: cannot establish the file identity for ${path}`,
+    path,
+  );
+}
+
+function sourceChangedError(
+  path: string,
+  cause: FileIdentityChangedError,
+): FileOperationError {
+  return new FileOperationError(
+    "read",
+    `${path} changed since it was opened`,
+    path,
+    { cause },
+  );
+}
+
 async function fileBytes(
   source: ChecksumHandleSource,
   getIO: () => PlatformIO,
@@ -90,10 +119,17 @@ async function fileBytes(
   // browser the resolver is a stub that throws, so an eager call would break
   // every checksum.
   if (source.path) {
-    source.verifyPath?.();
-    const bytes = await getIO().readFile(source.path);
-    source.verifyPath?.();
-    return bytes;
+    if (source.identity === undefined) {
+      throw identityUnavailableError(source.path);
+    }
+    try {
+      return await getIO().readFile(source.path, source.identity);
+    } catch (error) {
+      if (error instanceof FileIdentityChangedError) {
+        throw sourceChangedError(source.path, error);
+      }
+      throw error;
+    }
   }
   if (source.blob) return new Uint8Array(await source.blob.arrayBuffer());
   throw new MetadataError(
@@ -168,10 +204,22 @@ async function streamInfoWindow(
   if (source.path) {
     const io = getIO();
     if (io.readPartial) {
-      source.verifyPath?.();
-      const window = await io.readPartial(source.path, STREAMINFO_WINDOW, 0);
-      source.verifyPath?.();
-      return window;
+      if (source.identity === undefined) {
+        throw identityUnavailableError(source.path);
+      }
+      try {
+        return await io.readPartial(
+          source.path,
+          STREAMINFO_WINDOW,
+          0,
+          source.identity,
+        );
+      } catch (error) {
+        if (error instanceof FileIdentityChangedError) {
+          throw sourceChangedError(source.path, error);
+        }
+        throw error;
+      }
     }
   }
   return undefined;

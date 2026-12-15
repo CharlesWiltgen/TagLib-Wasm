@@ -89,8 +89,15 @@ export interface EmbindFileHandle {
   /** Releases the parsed file and stream (the object stays until delete). */
   destroy(): void;
   loadFromBuffer(buffer: Uint8Array): boolean;
+  loadFromBufferNamed?(buffer: Uint8Array, filenameHint: string): boolean;
   /** Load a partial handle's header/footer windows and real file length. */
   loadPartial(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
+  loadPartialNamed?(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    filenameHint: string,
+  ): boolean;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
   getBufferSize(): number;
@@ -135,14 +142,21 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     applyPropertyPatch({ [key]: value === "" ? [] : [value] });
 
   const overrides: Record<string, unknown> = {
-    loadFromBuffer(buffer: Uint8Array): boolean {
+    loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {
+      if (filenameHint !== undefined && raw.loadFromBufferNamed !== undefined) {
+        return raw.loadFromBufferNamed(buffer, filenameHint);
+      }
       return raw.loadFromBuffer(buffer);
     },
     loadPartial(
       head: Uint8Array,
       tail: Uint8Array,
       totalSize: number,
+      filenameHint?: string,
     ): boolean {
+      if (filenameHint !== undefined && raw.loadPartialNamed !== undefined) {
+        return raw.loadPartialNamed(head, tail, totalSize, filenameHint);
+      }
       return raw.loadPartial(head, tail, totalSize);
     },
     setProperties(update: Record<string, string[]>): boolean {

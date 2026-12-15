@@ -1,47 +1,22 @@
 /**
  * Deno PlatformIO provider (taglib-xhie split).
+ *
+ * Reads bind to an opened descriptor and verify its fstat before and after the
+ * read against the caller's captured generation.
  */
 
-import { type PlatformIO, toPlatformStat } from "./platform-io.ts";
-import { readFullFile } from "./platform-io-partial.ts";
-
-/** Deno: seek-backed header/footer splice. */
-async function denoReadPartial(
-  D: typeof Deno,
-  path: string,
-  headerSize: number,
-  footerSize: number,
-): Promise<Uint8Array> {
-  const file = await D.open(path, { read: true });
-  try {
-    const fileSize = (await file.stat()).size;
-    const full = await readFullFile(
-      (p) => D.readFile(p),
-      path,
-      headerSize,
-      footerSize,
-      fileSize,
-    );
-    if (full) return full;
-
-    const actualHeader = Math.min(headerSize, fileSize);
-    const header = new Uint8Array(actualHeader);
-    await file.read(header);
-
-    const actualFooter = Math.min(footerSize, fileSize);
-    const footerStart = fileSize - actualFooter;
-    await file.seek(footerStart, D.SeekMode.Start);
-    const footer = new Uint8Array(actualFooter);
-    await file.read(footer);
-
-    const combined = new Uint8Array(actualHeader + actualFooter);
-    combined.set(header, 0);
-    combined.set(footer, actualHeader);
-    return combined;
-  } finally {
-    void file.close();
-  }
-}
+import {
+  identityFromStat,
+  verifyDescriptorAfter,
+  verifyDescriptorBefore,
+  type FileIdentity,
+  type FileStatSnapshot,
+} from "../utils/file-identity.ts";
+import {
+  type PlatformIO,
+  type PlatformStat,
+  toPlatformStat,
+} from "./platform-io.ts";
 
 type DenoStat = {
   size: number;
@@ -53,7 +28,7 @@ type DenoStat = {
   mtimeMs?: number | null;
 };
 
-function denoPlatformStat(s: DenoStat) {
+function denoPlatformStat(s: DenoStat): PlatformStat {
   return toPlatformStat({
     size: s.size,
     ...(typeof s.nlink === "number" ? { nlink: s.nlink } : {}),
@@ -69,10 +44,101 @@ function denoPlatformStat(s: DenoStat) {
   });
 }
 
+async function readAll(file: Deno.FsFile): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const chunk = new Uint8Array(64 * 1024);
+    const n = await file.read(chunk);
+    if (n === null || n === 0) break;
+    chunks.push(chunk.subarray(0, n));
+    total += n;
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
+}
+
+async function readExact(
+  D: typeof Deno,
+  file: Deno.FsFile,
+  position: number,
+  length: number,
+): Promise<Uint8Array> {
+  await file.seek(position, D.SeekMode.Start);
+  const out = new Uint8Array(length);
+  let filled = 0;
+  while (filled < length) {
+    const n = await file.read(out.subarray(filled));
+    if (n === null || n === 0) break;
+    filled += n;
+  }
+  return out;
+}
+
+async function withVerifiedDescriptor<T>(
+  D: typeof Deno,
+  path: string,
+  expected: FileIdentity | undefined,
+  run: (file: Deno.FsFile, stat: FileStatSnapshot) => Promise<T>,
+): Promise<T> {
+  const file = await D.open(path, { read: true });
+  try {
+    const stat = denoPlatformStat(await file.stat());
+    const before = identityFromStat(stat);
+    verifyDescriptorBefore(path, expected, before);
+    const result = await run(file, stat);
+    const after = identityFromStat(denoPlatformStat(await file.stat()));
+    verifyDescriptorAfter(path, expected, before, after);
+    return result;
+  } finally {
+    void file.close();
+  }
+}
+
+async function readFileVerified(
+  D: typeof Deno,
+  path: string,
+  expected?: FileIdentity,
+): Promise<Uint8Array> {
+  return await withVerifiedDescriptor(D, path, expected, (file) =>
+    readAll(file),
+  );
+}
+
+async function readPartialVerified(
+  D: typeof Deno,
+  path: string,
+  headerSize: number,
+  footerSize: number,
+  expected?: FileIdentity,
+): Promise<Uint8Array> {
+  return await withVerifiedDescriptor(D, path, expected, async (file, stat) => {
+    const fileSize = Number(stat.size ?? 0);
+    const actualHeader = Math.min(headerSize, fileSize);
+    const actualFooter = Math.min(footerSize, fileSize);
+    const footerStart = Math.max(0, fileSize - actualFooter);
+    if (footerStart <= actualHeader) {
+      const all = await readAll(file);
+      return all.slice(0, fileSize);
+    }
+    const header = await readExact(D, file, 0, actualHeader);
+    const footer = await readExact(D, file, footerStart, actualFooter);
+    const combined = new Uint8Array(actualHeader + actualFooter);
+    combined.set(header, 0);
+    combined.set(footer, actualHeader);
+    return combined;
+  });
+}
+
 export function createDenoIO(): PlatformIO {
   const D = (globalThis as Record<string, unknown>).Deno as typeof Deno;
   return {
-    readFile: (path) => D.readFile(path),
+    readFile: (path, expected) => readFileVerified(D, path, expected),
     writeFile: (path, data) => D.writeFile(path, data),
     stat: async (path) => denoPlatformStat(await D.stat(path)),
     async *readDir(path) {
@@ -84,8 +150,8 @@ export function createDenoIO(): PlatformIO {
         };
       }
     },
-    readPartial: (path, headerSize, footerSize) =>
-      denoReadPartial(D, path, headerSize, footerSize),
+    readPartial: (path, headerSize, footerSize, expected) =>
+      readPartialVerified(D, path, headerSize, footerSize, expected),
     rename: (from, to) => D.rename(from, to),
     unlink: (path) => D.remove(path),
   };

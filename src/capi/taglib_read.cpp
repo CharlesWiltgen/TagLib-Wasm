@@ -1,15 +1,12 @@
 /**
- * @fileoverview WASI C++ shim - read half.
+ * @fileoverview WASI C++ shim - live state projection.
  *
- * Reads TagLib state into the MessagePack snapshot: properties, derived audio
- * fields, pictures, ratings, chapters, BWF, ID3-strip flags, and numeric
- * mirrors. Split out of taglib_shim.cpp (taglib-1zc.b6d).
+ * Projects TagLib state into the MessagePack snapshot: properties, tag
+ * scalars, derived audio fields, pictures, ratings, chapters, BWF and
+ * ID3-strip flags. Split out of taglib_shim.cpp (taglib-1zc.b6d).
  */
 
-#include "taglib_shim.h"
-#include "taglib_shim_common.h"
 #include "taglib_live_bridge.h"
-#include "core/vector_stream.h"
 #include "taglib_pictures.h"
 #include "taglib_ratings.h"
 #include "taglib_chapters.h"
@@ -21,48 +18,20 @@
 #include "taglib_audio_props.h"
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
-#include "taglib_mp4_genre.h"
 #include "core/taglib_core.h"
 
-#include <array>
-#include <exception>
-
-#include <fileref.h>
+#include <audioproperties.h>
 #include <tag.h>
 #include <tpropertymap.h>
 #include <tbytevector.h>
-#include <tfilestream.h>
-#include <audioproperties.h>
-#include <mpegfile.h>
-#include <flacfile.h>
-#include <mp4file.h>
-#include <oggfile.h>
-#include <vorbisfile.h>
-#include <wavfile.h>
-#include <opusfile.h>
-#include <aifffile.h>
-#include <apefile.h>
-#include <wavpackfile.h>
-#include <mpcfile.h>
-#include <asffile.h>
-#include <dsffile.h>
-#include <trueaudiofile.h>
-#include <oggflacfile.h>
-#include <speexfile.h>
-#include <dsdifffile.h>
-#include <shortenfile.h>
-#include <modfile.h>
-#include <s3mfile.h>
-#include <itfile.h>
-#include <xmfile.h>
-#include <matroskafile.h>
 
 #include <mpack/mpack.h>
 
+#include <exception>
 #include <memory>
 #include <cstring>
 #include <cstdlib>
-
+#include <vector>
 
 #include <string>
 
@@ -75,22 +44,8 @@ static void write_mpack_string(mpack_writer_t* w, const TagLib::String& s) {
 // properties are stored. Narrowing a pair into number + total is the typed
 // surface's job and happens in src/utils/tag-mapping.ts, additively.
 
-// Legacy raw-read ABI only: the old tl_read_tags MessagePack shape carried
-// synthetic numeric mirrors alongside the property map. The live handle reads
-// its scalars from `_tag` and must not emit them.
-struct NumericMirror {
-    const char* prop_key;
-    const char* out_key;
-    int value = 0;
-    bool emit = false;
-};
-
 struct PayloadData {
     uint32_t count = 0;
-    std::array<NumericMirror, 2> mirrors{{
-        {"DATE", "year", 0, false},
-        {"TRACKNUMBER", "track", 0, false},
-    }};
     std::vector<taglib_wasm::MP4FreeformEntry> freeform_entries;
     std::vector<taglib_wasm::MP4ItemValue> item_values;
     uint32_t pic_count = 0;
@@ -109,23 +64,8 @@ uint32_t count_properties(const TagLib::PropertyMap& props) {
     return static_cast<uint32_t>(props.size());
 }
 
-void build_numeric_mirrors(const TagLib::PropertyMap& props,
-                           std::array<NumericMirror, 2>& mirrors,
-                           uint32_t& count) {
-    for (auto& mirror : mirrors) {
-        auto it = props.find(mirror.prop_key);
-        if (it == props.end() || it->second.isEmpty()) continue;
-        const int narrowed = it->second.front().toInt();
-        if (narrowed <= 0) continue;
-        mirror.value = narrowed;
-        mirror.emit = true;
-        count++;
-    }
-}
-
 PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props,
-                            TagLib::AudioProperties* audio,
-                            bool legacy_mirrors) {
+                            TagLib::AudioProperties* audio) {
     PayloadData payload;
     payload.count = count_properties(props);
     if (audio) payload.count += 5;
@@ -150,8 +90,6 @@ PayloadData collect_payload(TagLib::File* file, const TagLib::PropertyMap& props
     payload.id3_strip_keys = count_id3_strip_keys(file);
     payload.count += payload.id3_strip_keys;
 
-    if (legacy_mirrors) build_numeric_mirrors(props, payload.mirrors,
-                                              payload.count);
     if (audio) {
         payload.ext_info = read_audio_properties(file, audio);
         payload.count += count_extended_audio_fields(payload.ext_info);
@@ -231,15 +169,6 @@ void write_freeform(
     mpack_finish_array(writer);
 }
 
-void write_mirrors(mpack_writer_t* writer,
-                   const std::array<NumericMirror, 2>& mirrors) {
-    for (const auto& mirror : mirrors) {
-        if (!mirror.emit) continue;
-        mpack_write_cstr(writer, mirror.out_key);
-        mpack_write_uint(writer, static_cast<uint32_t>(mirror.value));
-    }
-}
-
 void write_tag_scalars(mpack_writer_t* writer, TagLib::File* file) {
     TagLib::Tag* tag = file->tag();
     if (tag == nullptr) return;
@@ -277,12 +206,11 @@ void write_audio(mpack_writer_t* writer, const AudioPropertiesData& info) {
 }
 
 static tl_error_code encode_file_to_msgpack(TagLib::File* file,
-                                            uint8_t** out_buf, size_t* out_size,
-                                            bool legacy_mirrors) {
+                                            uint8_t** out_buf, size_t* out_size) {
     TagLib::PropertyMap props = file->properties();
     TagLib::AudioProperties* audio = file->audioProperties();
 
-    PayloadData payload = collect_payload(file, props, audio, legacy_mirrors);
+    PayloadData payload = collect_payload(file, props, audio);
     if (file->tag() != nullptr) payload.count++;
 
     mpack_writer_t writer;
@@ -295,7 +223,6 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     write_tag_scalars(&writer, file);
     write_mp4_items(&writer, payload.item_values);
     write_freeform(&writer, payload.freeform_entries);
-    write_mirrors(&writer, payload.mirrors);
     if (audio) write_audio(&writer, payload.ext_info);
     if (payload.pic_count > 0) encode_pictures(&writer, file);
     if (payload.rating_count > 0) encode_ratings(&writer, file);
@@ -316,81 +243,17 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     return TL_SUCCESS;
 }
 
-static tl_error_code read_from_buffer(const uint8_t* buf, size_t len,
-                                      tl_format format,
-                                      uint8_t** out_buf, size_t* out_size) {
-    try {
-        taglib_wasm::VectorStream stream(
-            std::span<const char>(reinterpret_cast<const char*>(buf), len));
-
-        if (format == TL_FORMAT_AUTO) {
-            format = tl_detect_format(buf, len);
-        }
-
-        std::unique_ptr<TagLib::File> file(create_file_for_format(format, &stream));
-
-        if (file && file->isValid()) {
-            // MP4 genre precedence: the string ©gen beats a preceding gnre
-            // (taglib-lna2). Reads and the write model share this snapshot, so
-            // normalizing at open covers both halves.
-            taglib_wasm::resolve_mp4_genre_precedence(file.get());
-            return encode_file_to_msgpack(file.get(), out_buf, out_size, true);
-        }
-
-        file.reset();
-        TagLib::FileRef ref(&stream);
-        if (ref.isNull()) return TL_ERROR_PARSE_FAILED;
-        taglib_wasm::resolve_mp4_genre_precedence(ref.file());
-        return encode_file_to_msgpack(ref.file(), out_buf, out_size, true);
-    } catch (const std::exception&) {
-        return TL_ERROR_PARSE_FAILED;
-    }
-}
-
-static tl_error_code read_from_path(const char* path,
-                                    uint8_t** out_buf, size_t* out_size) {
-    try {
-        TagLib::FileRef ref(path);
-        if (ref.isNull()) return TL_ERROR_IO_READ;
-
-        // Same rule in path mode (no bytes held by the TS layer here, which is
-        // why the fix lives in this boundary rather than above it).
-        taglib_wasm::resolve_mp4_genre_precedence(ref.file());
-        return encode_file_to_msgpack(ref.file(), out_buf, out_size, true);
-    } catch (const std::exception&) {
-        return TL_ERROR_PARSE_FAILED;
-    }
-}
-
 namespace taglib_wasm {
 
 tl_error_code encode_snapshot(TagLib::File* file, uint8_t** out_buf,
                               size_t* out_size) {
     if (file == nullptr || out_buf == nullptr || out_size == nullptr)
         return TL_ERROR_INVALID_INPUT;
-    return encode_file_to_msgpack(file, out_buf, out_size, false);
+    try {
+        return encode_file_to_msgpack(file, out_buf, out_size);
+    } catch (const std::exception&) {
+        return TL_ERROR_PARSE_FAILED;
+    }
 }
 
 } // namespace taglib_wasm
-
-extern "C" {
-
-tl_error_code taglib_read_shim(const char* path, const uint8_t* buf, size_t len,
-                               tl_format format, uint8_t** out_buf, size_t* out_size) {
-    if (!out_buf || !out_size) {
-        return TL_ERROR_INVALID_INPUT;
-    }
-
-    *out_buf = nullptr;
-    *out_size = 0;
-
-    if (path && path[0] != '\0') {
-        return read_from_path(path, out_buf, out_size);
-    } else if (buf && len > 0) {
-        return read_from_buffer(buf, len, format, out_buf, out_size);
-    } else {
-        return TL_ERROR_INVALID_INPUT;
-    }
-}
-
-} // extern "C"

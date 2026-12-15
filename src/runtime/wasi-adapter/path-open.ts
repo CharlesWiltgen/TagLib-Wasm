@@ -2,11 +2,12 @@
  * The gated path open for the WASI backend: `WasiFileHandle.loadFromPath` plus
  * the content check a path needs and a buffer does not.
  *
- * `read_from_path` resolves the file class by *extension* first, and upstream's
- * `MPEG::File` reports itself valid for any bytes at all (its `read()` never
- * clears validity, `lib/taglib/taglib/mpeg/mpegfile.cpp`), so `junk.mp3` opens
- * where the same bytes in a buffer are refused. Two independent signals say
- * whether anything was really there, in cost order:
+ * Native path selection is content-first and consults the filename only when
+ * content is inconclusive; upstream's `MPEG::File` still reports itself valid
+ * for any bytes at all (its `read()` never clears validity,
+ * `lib/taglib/taglib/mpeg/mpegfile.cpp`), so `junk.mp3` opens where the same
+ * bytes in a buffer are refused. Two independent signals say whether anything
+ * was really there, in cost order:
  *
  * 1. {@link statesAudioProperties} — whether the parse read an audio property
  *    out of the file. No extra I/O: the snapshot is what the open already
@@ -27,10 +28,10 @@
  * repo's and upstream's corpora (163 fixtures, swept by
  * `tests/checksum-input-contract.test.ts`), and neither signal can refuse a file
  * the buffer form accepts: every detector rule is head-based (MOD's signature at
- * offset 1080 is the deepest, and the window clears it), the ID3v2 rule answers
- * "MP3" rather than giving up when the tag runs past the window
- * (`src/capi/taglib_boundary.c`, `tl_detect_format`), and a head that opens as a
- * buffer *is* the buffer form's own verdict.
+ * offset 1080 is the deepest, and the window clears it), the restricted
+ * tracker/ID3 fallback answers what TagLib content detection cannot place
+ * (`src/capi/taglib_select.cpp`), and a head that opens as a buffer *is* the
+ * buffer form's own verdict.
  *
  * The one asymmetry that survives is upstream's deliberately corrupt fixtures
  * whose bytes still yield a property (`garbage.mp3`, `sv4_header.mpc`,
@@ -200,7 +201,7 @@ function detectsFormat(wasi: WasiModule, head: Uint8Array): boolean {
 
 /** Whether the buffer branch accepts these bytes — the live buffer-opening
  * authority `TagLib.open()` uses for a `Uint8Array`. The temporary handle is
- * disposed immediately; the legacy read ABI is not on this admission path. */
+ * disposed immediately. */
 function opensAsBuffer(wasi: WasiModule, head: Uint8Array): boolean {
   let handle = 0;
   try {

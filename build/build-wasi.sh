@@ -230,7 +230,8 @@ echo "Linking C API with TagLib and MessagePack..."
 CAPI_SOURCES=(
     "$SRC_DIR/taglib_boundary.c"           # Pure C boundary (no exceptions) - WASI exports
     "$SRC_DIR/taglib_shim_common.cpp"     # Shared WASI file factory
-    "$SRC_DIR/taglib_read.cpp"            # Read half: TagLib -> MessagePack snapshot
+    "$SRC_DIR/taglib_select.cpp"           # Shared content-first file-class selection
+    "$SRC_DIR/taglib_read.cpp"            # Read half: live state projection
     "$SRC_DIR/taglib_write.cpp"           # Structured write dispatch + property patch
     "$SRC_DIR/taglib_pictures.cpp"        # C++ picture encode/decode via complexProperties
     "$SRC_DIR/taglib_ratings.cpp"         # C++ rating encode/decode via format-specific APIs
@@ -260,6 +261,7 @@ for src in "${CAPI_SOURCES[@]}"; do
             -I"$SRC_DIR" -I"$MPACK_DIR/src" \
             -O3 -fwasm-exceptions -c -o "$BUILD_DIR/$obj_name"
     elif [[ "$(basename "$src")" == "taglib_shim_common.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_select.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_read.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_write.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_pictures.cpp" ]] || \
@@ -314,8 +316,6 @@ done
     --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
     -mexec-model=reactor \
     -o "$DIST_DIR/taglib-wasi.wasm" \
-    -Wl,--export=tl_read_tags \
-    -Wl,--export=tl_read_tags_ex \
     -Wl,--export=tl_live_open_buffer \
     -Wl,--export=tl_live_open_window \
     -Wl,--export=tl_live_open_path \
@@ -415,8 +415,6 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
   "version": "${TAGLIB_VER}",
   "target": "wasm32-wasip1",
   "exports": [
-    "tl_read_tags",
-    "tl_read_tags_ex",
     "tl_live_open_buffer",
     "tl_live_open_window",
     "tl_live_open_path",

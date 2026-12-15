@@ -75,12 +75,13 @@ taglib_live::SaveOptions saveOptions(int version, int id3v1Mode,
 
 extern "C" {
 
-int tl_live_open_buffer(const uint8_t* buf, size_t len) {
+int tl_live_open_buffer(const uint8_t* buf, size_t len, const char* filename) {
     if (buf == nullptr || len == 0)
         return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty buffer");
     try {
         auto file = taglib_live::LiveFile::openBuffer(
-            std::span<const char>(reinterpret_cast<const char*>(buf), len));
+            std::span<const char>(reinterpret_cast<const char*>(buf), len),
+            filename);
         if (file == nullptr)
             return failOpen(TL_ERROR_PARSE_FAILED,
                             "live open: unsupported audio");
@@ -92,7 +93,7 @@ int tl_live_open_buffer(const uint8_t* buf, size_t len) {
 
 int tl_live_open_window(const uint8_t* head, size_t headLen,
                         const uint8_t* tail, size_t tailLen,
-                        double totalSize) {
+                        double totalSize, const char* filename) {
     if (head == nullptr || headLen == 0 ||
         (tail == nullptr && tailLen > 0) || !std::isfinite(totalSize) ||
         totalSize <= static_cast<double>(headLen + tailLen)) {
@@ -105,7 +106,7 @@ int tl_live_open_window(const uint8_t* head, size_t headLen,
                                   headLen),
             std::span<const char>(reinterpret_cast<const char*>(tail),
                                   tailLen),
-            static_cast<std::int64_t>(totalSize));
+            static_cast<std::int64_t>(totalSize), filename);
         if (file == nullptr)
             return failOpen(TL_ERROR_PARSE_FAILED,
                             "live open window: unsupported audio");

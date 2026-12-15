@@ -40,7 +40,11 @@ import {
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
 import { assertWellFormedString } from "./string-input.ts";
-import { wireTimeMs } from "./wire-time.ts";
+import {
+  chapterTimeMs,
+  ID3_TIME_MAX_MS,
+  MP4_CHAPTER_TIME_MAX_MS,
+} from "./wire-time.ts";
 
 /** Normalize to the documented 0..1 scale; NaN maps to unrated. */
 function sanitizeRatingValue(value: number): number {
@@ -193,30 +197,54 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         operation: "setChapters",
       });
     }
+    const serializesEnd = fmt === "MP3" || fmt === "AAC";
     for (const chapter of chapters) {
       if (chapter.title !== undefined) {
         assertWellFormedString(chapter.title, "chapter title");
       }
       if (chapter.id !== undefined) {
         assertWellFormedString(chapter.id, "chapter id");
+        if (serializesEnd && chapter.id.includes("\0")) {
+          throw new MetadataError(
+            "write",
+            "Invalid chapter id: ID3v2 CHAP element IDs cannot contain a NUL byte",
+          );
+        }
       }
     }
+    const maxTimeMs = fmt === "MP4" ? MP4_CHAPTER_TIME_MAX_MS : ID3_TIME_MAX_MS;
+    const normalized = chapters.map((chapter) => ({
+      ...chapter,
+      startTimeMs: chapterTimeMs(chapter.startTimeMs, maxTimeMs, "startTimeMs"),
+      ...(chapter.endTimeMs !== undefined
+        ? {
+            endTimeMs: chapterTimeMs(chapter.endTimeMs, maxTimeMs, "endTimeMs"),
+          }
+        : {}),
+    }));
     const partial = this.isPartiallyLoaded();
-    const sorted = sortChapters(chapters);
+    const sorted = sortChapters(normalized);
     // Only ID3v2 CHAP serializes the inferred end time. MP4 writers use only
     // the title and start time, so a partial MP4 does not need a last end.
-    const serializesEnd = fmt === "MP3" || fmt === "AAC";
     assertPartialChapterEnd(sorted, partial && serializesEnd, this.sourcePath);
-    const trackEndMs = partial ? undefined : this.audioProperties()?.durationMs;
+    const rawTrackEndMs = partial
+      ? undefined
+      : this.audioProperties()?.durationMs;
+    const trackEndMs =
+      rawTrackEndMs === undefined
+        ? undefined
+        : chapterTimeMs(rawTrackEndMs, maxTimeMs, "track duration");
     const style = options?.mp4ChapterStyle ?? "quicktime";
     // Stamp the target container on each chapter so the live handle reports
     // the requested chapter source.
     const source = fmt === "MP4" ? style : "id3";
     const raw: RawChapter[] = sorted.map((c, i) => ({
       ...(c.id !== undefined ? { id: c.id } : {}),
-      startTimeMs: wireTimeMs(c.startTimeMs),
-      endTimeMs: wireTimeMs(
+      startTimeMs: c.startTimeMs,
+      endTimeMs: chapterTimeMs(
         inferEndTimeMs(sorted, i, trackEndMs) ?? c.startTimeMs,
+        maxTimeMs,
+        "endTimeMs",
       ),
       ...(c.title !== undefined ? { title: c.title } : {}),
       source,

@@ -21,10 +21,9 @@ describe.skipIf(!HAS_WASM)("Security - WASI Path Traversal", () => {
 
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/etc/passwd");
-    const outSizePtr = arena.allocUint32();
 
-    const result = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-    expect(result, "should reject /etc/passwd").toStrictEqual(0);
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
+    expect(handle, "should reject /etc/passwd").toStrictEqual(0);
   });
 
   it("should reject path traversal with ..", async () => {
@@ -35,10 +34,9 @@ describe.skipIf(!HAS_WASM)("Security - WASI Path Traversal", () => {
 
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/test/../../../etc/passwd");
-    const outSizePtr = arena.allocUint32();
 
-    const result = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-    expect(result, "should reject path traversal").toStrictEqual(0);
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
+    expect(handle, "should reject path traversal").toStrictEqual(0);
   });
 
   it("should reject opening a live path outside preopens", async () => {
@@ -62,13 +60,13 @@ describe.skipIf(!HAS_WASM)("Security - Buffer Edge Cases", () => {
       preopens: { "/test": TEST_FILES_DIR_PATH },
     });
 
-    // Read normal tags first to confirm module works
+    // Open a valid file to confirm the live path boundary works
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/test/mp3/kiss-snippet.mp3");
-    const outSizePtr = arena.allocUint32();
 
-    const result = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-    expect(result > 0, "should read valid file").toStrictEqual(true);
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
+    expect(handle > 0, "should open valid file").toStrictEqual(true);
+    if (handle > 0) wasi.tl_live_dispose(handle);
   });
 
   it("should handle zero-length buffer for read", async () => {
@@ -77,11 +75,8 @@ describe.skipIf(!HAS_WASM)("Security - Buffer Edge Cases", () => {
       preopens: { "/test": TEST_FILES_DIR_PATH },
     });
 
-    using arena = new WasmArena(wasi);
-    const outSizePtr = arena.allocUint32();
-
-    // Pass null path and zero-length buffer
-    const result = wasi.tl_read_tags(0, 0, 0, outSizePtr.ptr);
-    expect(result, "should return NULL for zero input").toStrictEqual(0);
+    // Null buffer, zero length
+    const handle = wasi.tl_live_open_buffer(0, 0, 0);
+    expect(handle, "should return 0 for zero input").toStrictEqual(0);
   });
 });

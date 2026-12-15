@@ -12,12 +12,11 @@ import type { SaveOptions } from "../types/save-options.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
 import {
   changedSinceOpenedError,
-  type FileIdentity,
   resolveFileIdentity,
   resolveTargetRelation,
-  sameFileVersion,
   type TargetRelation,
 } from "../utils/file.ts";
+import { sameFileVersion, type FileIdentity } from "../utils/file-identity.ts";
 import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 import { savePartial, type PartialSaveContext } from "./partial-save.ts";
 import type { RecordedEdit } from "./partial-edits.ts";

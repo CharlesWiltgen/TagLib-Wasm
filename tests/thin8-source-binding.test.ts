@@ -1,0 +1,278 @@
+/**
+ * Thin-8: source reads bind to an opened descriptor and verify that
+ * descriptor's identity+version before and after the read.
+ *
+ * Regressions:
+ *  - temporary symlink retarget during an async partial-save source re-read
+ *    (retargeted to same-length B, restored to A before the read returns)
+ *  - the same temporary retarget during path-mode checksum reads (whole file
+ *    and STREAMINFO window)
+ *  - identity-absent path handles refuse instead of silently skipping checks
+ */
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import { FileOperationError } from "../src/errors.ts";
+import {
+  _resetPlatformIO,
+  _setPlatformIOForTesting,
+  getPlatformIO,
+  type PlatformIO,
+} from "../src/runtime/platform-io.ts";
+import { TagLib } from "../src/taglib.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
+import { getNodeFsSync } from "../src/utils/node-fs.ts";
+
+const FLAC = "tests/test-files/flac/kiss-snippet.flac";
+const SMALL_WINDOWS = {
+  partial: true,
+  maxHeaderSize: 4096,
+  maxFooterSize: 1024,
+} as const;
+
+afterEach(() => {
+  _resetPlatformIO();
+});
+
+/** Same-length FLAC B: title "Kiss" -> "Mist" and one STREAMINFO MD5 byte. */
+function mutateFlacSameLength(source: Uint8Array): Uint8Array {
+  const out = source.slice();
+  const needle = new TextEncoder().encode("Kiss");
+  const at = out.findIndex((_, i) =>
+    needle.every((byte, j) => out[i + j] === byte),
+  );
+  if (at < 0) throw new Error("FLAC title Kiss not found");
+  out.set(new TextEncoder().encode("Mist"), at);
+  out[26] ^= 0xff; // STREAMINFO MD5 byte: changes basis:pcm digest
+  return out;
+}
+
+type AsyncRead = (path: string, ...rest: unknown[]) => Promise<Uint8Array>;
+
+/**
+ * Wrap an IO whose read calls retarget `alias` to `targetB`, perform the
+ * real read (opening B), then restore `alias` to `targetA` before returning.
+ * The caller sees A at every pathname check; only a descriptor-bound check
+ * can see that the bytes came from B.
+ */
+function temporaryRetargetIO(
+  readPath: string,
+  alias: string,
+  targetA: string,
+  targetB: string,
+  onRetarget: () => void,
+): PlatformIO {
+  const real = getPlatformIO();
+  const swap = async (target: string) => {
+    await rm(alias, { force: true });
+    await symlink(target, alias);
+  };
+  const run = async (
+    original: AsyncRead,
+    path: string,
+    rest: unknown[],
+  ): Promise<Uint8Array> => {
+    if (path !== readPath) {
+      return await original(path, ...rest);
+    }
+    onRetarget();
+    await swap(targetB);
+    try {
+      return await original(path, ...rest);
+    } finally {
+      await swap(targetA);
+    }
+  };
+  const wrapped: PlatformIO = {
+    ...real,
+    readFile(path: string, ...rest: unknown[]): Promise<Uint8Array> {
+      return run(
+        (real.readFile as unknown as AsyncRead).bind(real),
+        path,
+        rest,
+      );
+    },
+  };
+  if (real.readPartial) {
+    const originalPartial = (real.readPartial as unknown as AsyncRead).bind(
+      real,
+    );
+    wrapped.readPartial = (
+      path: string,
+      headerSize: number,
+      footerSize: number,
+      ...rest: unknown[]
+    ) => run(originalPartial, path, [headerSize, footerSize, ...rest]);
+  }
+  return wrapped;
+}
+
+describe("descriptor-bound source reads", () => {
+  it("[emscripten] refuses a partial save whose source read was temporarily retargeted", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-retarget-"));
+    const targetA = join(dir, "a.flac");
+    const targetB = join(dir, "b.flac");
+    const alias = join(dir, "alias.flac");
+    const original = new Uint8Array(await readFile(FLAC));
+    const replacement = mutateFlacSameLength(original);
+    expect(replacement.length).toStrictEqual(original.length);
+    await writeFile(targetA, original);
+    await writeFile(targetB, replacement);
+    await symlink(targetA, alias);
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    try {
+      const file = await tl.open(alias, SMALL_WINDOWS);
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.tag().setTitle("Edited A");
+        let retargeted = false;
+        _setPlatformIOForTesting(
+          temporaryRetargetIO(alias, alias, targetA, targetB, () => {
+            retargeted = true;
+          }),
+        );
+        await expectRejects(
+          () => file.saveToFile(),
+          FileOperationError,
+          "changed since it was opened",
+        );
+        expect(retargeted).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+      expect(
+        new Uint8Array(await readFile(targetA)),
+        "A must not receive edits rendered from B",
+      ).toStrictEqual(original);
+      expect(
+        new Uint8Array(await readFile(targetB)),
+        "B must stay untouched",
+      ).toStrictEqual(replacement);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] rejects a checksum whose source read was temporarily retargeted`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-checksum-"));
+      const targetA = join(dir, "a.flac");
+      const targetB = join(dir, "b.flac");
+      const alias = join(dir, "alias.flac");
+      const original = new Uint8Array(await readFile(FLAC));
+      const replacement = mutateFlacSameLength(original);
+      await writeFile(targetA, original);
+      await writeFile(targetB, replacement);
+      await symlink(targetA, alias);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      try {
+        const file =
+          backend === "wasi"
+            ? await tl.open(alias)
+            : await tl.open(alias, SMALL_WINDOWS);
+        try {
+          let retargeted = false;
+          _setPlatformIOForTesting(
+            temporaryRetargetIO(alias, alias, targetA, targetB, () => {
+              retargeted = true;
+            }),
+          );
+          await expectRejects(
+            () => file.mediaChecksum(),
+            FileOperationError,
+            "changed since it was opened",
+          );
+          expect(retargeted).toStrictEqual(true);
+
+          retargeted = false;
+          await expectRejects(
+            () => file.mediaChecksum({ basis: "pcm" }),
+            FileOperationError,
+            "changed since it was opened",
+          );
+          expect(retargeted).toStrictEqual(true);
+        } finally {
+          file.dispose();
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("[wasi] refuses readback and checksum when the source identity cannot be established", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-noidentity-"));
+    const source = join(dir, "source.flac");
+    await writeFile(source, new Uint8Array(await readFile(FLAC)));
+    const fs = getNodeFsSync() as unknown as {
+      statSync: (p: string) => { ino?: number };
+    };
+    const originalStat = fs.statSync;
+    fs.statSync = (p: string) => {
+      const info = originalStat(p);
+      return p === source ? { ...info, ino: 0 } : info;
+    };
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    try {
+      const file = await tl.open(source);
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "identity",
+        );
+        await expectRejects(
+          () => file.mediaChecksum(),
+          FileOperationError,
+          "identity",
+        );
+      } finally {
+        file.dispose();
+      }
+    } finally {
+      fs.statSync = originalStat;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("[emscripten] refuses a partial save when the source identity cannot be established", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-noidentity-"));
+    const source = join(dir, "source.flac");
+    await writeFile(source, new Uint8Array(await readFile(FLAC)));
+    const fs = getNodeFsSync() as unknown as {
+      statSync: (p: string) => { ino?: number };
+    };
+    const originalStat = fs.statSync;
+    fs.statSync = (p: string) => {
+      const info = originalStat(p);
+      return p === source ? { ...info, ino: 0 } : info;
+    };
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    try {
+      const file = await tl.open(source, SMALL_WINDOWS);
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.tag().setTitle("No Identity");
+        await expectRejects(
+          () => file.saveToFile(),
+          FileOperationError,
+          "identity",
+        );
+      } finally {
+        file.dispose();
+      }
+    } finally {
+      fs.statSync = originalStat;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

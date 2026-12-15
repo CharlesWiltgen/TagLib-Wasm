@@ -24,7 +24,7 @@ const createMockWasiExports = (
   malloc: (size: number) => 1000,
   free: (ptr: number) => {},
   ...(includeFileOps && {
-    tl_read_tags: () => 0,
+    tl_live_open_path: () => 0,
   }),
 });
 
@@ -228,7 +228,7 @@ describe("UnifiedLoaderComponents", () => {
       "WASI exports not available: WASI binary not loaded or incompatible runtime environment",
       "WASI binary missing required export: memory. Binary may be incompatible or corrupted.",
       "WASI memory not available: Cannot create memory manager",
-      "WASI file operations not available: Missing tl_read_tags export. Ensure TagLib-WASI.wasm is compiled with the MessagePack C API.",
+      "WASI file operations not available: Missing tl_live_open_path export. Ensure TagLib-WASI.wasm is compiled with the live handle API.",
       "WASI format detection not implemented: Requires TagLib-WASI.wasm with format detection exports",
       "FileHandle has been destroyed: Cannot perform operations on disposed handle",
       "No file data loaded: Call loadFromBuffer first",

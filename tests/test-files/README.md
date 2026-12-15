@@ -20,8 +20,16 @@ test-files/
 ├── wv/            # WavPack lossless audio
 ├── tta/           # TrueAudio lossless audio
 ├── wma/           # Windows Media Audio (ASF container)
+├── mod/           # ProTracker module regression fixture
 └── README.md      # This file
 ```
+
+### File-selection fixtures
+
+`mod/mod-id3-title.mod`, `ogg/vorbis-opushead-comment.ogg`, and
+`oga/legacy-ogg-flac.oga` cover content-first native file-class selection,
+Ogg codec identification, and legacy Ogg FLAC; regenerate them with
+`pnpm exec tsx tests/test-files/_gen/make-thin8-fixtures.ts`.
 
 ### Codec-identity fixtures
 
