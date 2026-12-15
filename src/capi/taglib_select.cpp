@@ -1,15 +1,13 @@
 /**
- * @fileoverview Native file-class selection delegated to TagLib.
+ * @fileoverview Native file-class selection (owner decision D1).
  *
- * Content detection is TagLib's own: TagLib::FileRef's detectByContent runs
- * over the stream as-is (the wrapper's streams carry no filename, so FileRef
- * skips its extension step and probes content). Tracker modules are the only
- * classes TagLib has no content detector for: they are recognized by the
- * filename hint's extension. When content detection is inconclusive, the
- * filename extension admits a parse only when it carries audio evidence, and
- * a tag-only MPEG stream (ID3/sync prefix) still opens as MPEG. A reparse
- * after save keeps the established parser class instead of running selection
- * again.
+ * TagLib's FileRef stops at the first content probe that matches, and some
+ * probes match incidental bytes: FLAC and APE look for their magic anywhere in
+ * the first KB, TrueAudio checks only "TTA", and TagLib has no tracker probe
+ * at all. Selection here runs TagLib's probes and parsers itself and weighs
+ * what they find (content_candidates); the filename hint breaks a tie and is
+ * the fallback when content carries no evidence. A reparse after save keeps
+ * the established parser class instead of running selection again.
  */
 
 #include "taglib_select.h"
@@ -17,10 +15,32 @@
 #include "taglib_mp4_genre.h"
 #include "taglib_shim_common.h"
 
+#include <apefile.h>
+#include <aifffile.h>
+#include <asffile.h>
+#include <dsdifffile.h>
+#include <dsffile.h>
 #include <fileref.h>
+#include <flacfile.h>
+#include <id3v2header.h>
+#include <matroskafile.h>
+#include <modfile.h>
+#include <modtag.h>
+#include <mp4file.h>
+#include <mpcfile.h>
+#include <mpegfile.h>
+#include <oggflacfile.h>
+#include <opusfile.h>
+#include <shortenfile.h>
+#include <speexfile.h>
 #include <tfile.h>
 #include <tiostream.h>
+#include <trueaudiofile.h>
+#include <vorbisfile.h>
+#include <wavfile.h>
+#include <wavpackfile.h>
 
+#include <algorithm>
 #include <cctype>
 #include <memory>
 #include <string>
@@ -29,6 +49,9 @@
 namespace {
 
 using taglib_wasm::SelectedFile;
+
+/** The last select_file call's tie message (see last_selection_ambiguity). */
+std::string g_last_ambiguity;
 
 void rewind(TagLib::IOStream* stream) {
     stream->clear();
@@ -131,6 +154,174 @@ SelectedFile try_extension(TagLib::IOStream* stream, const std::string& ext) {
     return {};
 }
 
+/** Offset of the first byte after a leading ID3v2 tag (TagLib's own rule). */
+TagLib::offset_t header_position(TagLib::IOStream* stream) {
+    rewind(stream);
+    const TagLib::ByteVector data =
+        stream->readBlock(TagLib::ID3v2::Header::size());
+    rewind(stream);
+    if (!data.startsWith(TagLib::ID3v2::Header::fileIdentifier())) return 0;
+    return static_cast<TagLib::offset_t>(
+        TagLib::ID3v2::Header(data).completeTagSize());
+}
+
+TagLib::ByteVector read_at(TagLib::IOStream* stream, TagLib::offset_t at,
+                           unsigned int length) {
+    stream->clear();
+    stream->seek(at, TagLib::IOStream::Beginning);
+    const TagLib::ByteVector out = stream->readBlock(length);
+    rewind(stream);
+    return out;
+}
+
+/** CRC-32 (IEEE, reflected), as the TTA1 header stores it. */
+uint32_t crc32_ieee(const TagLib::ByteVector& data) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (const char byte : data) {
+        crc ^= static_cast<unsigned char>(byte);
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+/**
+ * TagLib's TrueAudio probe checks only "TTA" (trueaudiofile.cpp:69-75), which
+ * a tracker title can carry. A TTA1 header ends in a CRC-32 of its first 18
+ * bytes; require it.
+ */
+bool tta1_header_valid(TagLib::IOStream* stream) {
+    const TagLib::ByteVector header =
+        read_at(stream, header_position(stream), 22);
+    if (header.size() < 22 || !header.startsWith("TTA1")) return false;
+    return header.toUInt(18, false) == crc32_ieee(header.mid(0, 18));
+}
+
+/**
+ * Anchored content evidence: TagLib's probes, in detectByContent's order
+ * (fileref.cpp:244-313), tightened where TagLib's probe does not anchor.
+ * FLAC and APE magic may sit anywhere in the first KB (flacfile.cpp:89-95,
+ * apefile.cpp:73-79), so an MP4 or WAV that merely contains "fLaC" or "MAC "
+ * was claimed by them; TrueAudio checks only "TTA". MPEG, whose probe scans
+ * for any frame sync, is the catch-all and not evidence.
+ */
+bool anchored_probe(tl_format format, TagLib::IOStream* stream) {
+    switch (format) {
+        case TL_FORMAT_OGG: return TagLib::Ogg::Vorbis::File::isSupported(stream);
+        case TL_FORMAT_OGG_FLAC: return TagLib::Ogg::FLAC::File::isSupported(stream);
+        case TL_FORMAT_FLAC:
+            return read_at(stream, header_position(stream), 4) == "fLaC";
+        case TL_FORMAT_SPEEX: return TagLib::Ogg::Speex::File::isSupported(stream);
+        case TL_FORMAT_OPUS: return TagLib::Ogg::Opus::File::isSupported(stream);
+        case TL_FORMAT_MPC: return TagLib::MPC::File::isSupported(stream);
+        case TL_FORMAT_WV: return TagLib::WavPack::File::isSupported(stream);
+        case TL_FORMAT_APE:
+            return read_at(stream, header_position(stream), 4) == "MAC ";
+        case TL_FORMAT_TTA: return tta1_header_valid(stream);
+        case TL_FORMAT_M4A: return TagLib::MP4::File::isSupported(stream);
+        case TL_FORMAT_ASF: return TagLib::ASF::File::isSupported(stream);
+        case TL_FORMAT_AIFF: return TagLib::RIFF::AIFF::File::isSupported(stream);
+        case TL_FORMAT_WAV: return TagLib::RIFF::WAV::File::isSupported(stream);
+        case TL_FORMAT_DSF: return TagLib::DSF::File::isSupported(stream);
+        case TL_FORMAT_DSDIFF: return TagLib::DSDIFF::File::isSupported(stream);
+        case TL_FORMAT_SHN: return TagLib::Shorten::File::isSupported(stream);
+        case TL_FORMAT_MATROSKA: return TagLib::Matroska::File::isSupported(stream);
+        default: return false;
+    }
+}
+
+constexpr tl_format kContentOrder[] = {
+    TL_FORMAT_OGG,  TL_FORMAT_OGG_FLAC, TL_FORMAT_FLAC,   TL_FORMAT_SPEEX,
+    TL_FORMAT_OPUS, TL_FORMAT_MPC,      TL_FORMAT_WV,     TL_FORMAT_APE,
+    TL_FORMAT_TTA,  TL_FORMAT_M4A,      TL_FORMAT_ASF,    TL_FORMAT_AIFF,
+    TL_FORMAT_WAV,  TL_FORMAT_DSF,      TL_FORMAT_DSDIFF, TL_FORMAT_SHN,
+    TL_FORMAT_MATROSKA,
+};
+
+/** TagLib's own probe where anchored_probe is stricter; otherwise none. */
+bool unanchored_probe(tl_format format, TagLib::IOStream* stream) {
+    switch (format) {
+        case TL_FORMAT_FLAC: return TagLib::FLAC::File::isSupported(stream);
+        case TL_FORMAT_APE: return TagLib::APE::File::isSupported(stream);
+        case TL_FORMAT_TTA: return TagLib::TrueAudio::File::isSupported(stream);
+        default: return false;
+    }
+}
+
+/**
+ * A MOD's patterns must fit in the file: 1084 header bytes, then 64 rows of
+ * 4 bytes per channel for each pattern the 128-entry order table at offset
+ * 952 references. A signature at offset 1080 alone is a 4-byte coincidence
+ * an MPEG stream or a tag can carry.
+ */
+bool mod_patterns_fit(TagLib::IOStream* stream, const TagLib::File* file) {
+    const TagLib::AudioProperties* props = file->audioProperties();
+    if (props == nullptr || props->channels() <= 0) return false;
+    const TagLib::ByteVector orders = read_at(stream, 952, 128);
+    if (orders.size() < 128) return false;
+    unsigned int patterns = 0;
+    for (const char order : orders) {
+        patterns = std::max(patterns,
+                            static_cast<unsigned int>(
+                                static_cast<unsigned char>(order)) + 1);
+    }
+    const TagLib::offset_t needed =
+        1084 + static_cast<TagLib::offset_t>(patterns) * 64 * 4 *
+                   props->channels();
+    return stream->length() >= needed;
+}
+
+/**
+ * TagLib's MOD parse always succeeds; it counts only when a signature at
+ * offset 1080 named the tracker (modfile.cpp:117-157 falls back to
+ * "NoiseTracker") and the patterns fit.
+ */
+bool mod_recognized(TagLib::IOStream* stream, const SelectedFile& found) {
+    if (found.ref == nullptr) return false;
+    const auto* mod = dynamic_cast<const TagLib::Mod::File*>(found.ref->file());
+    return mod != nullptr && mod->tag() != nullptr &&
+           mod->tag()->trackerName() != "NoiseTracker" &&
+           mod_patterns_fit(stream, mod);
+}
+
+/**
+ * Content arbitration (D1), strongest evidence first: anchored container
+ * magic or a self-validating tracker parse (IT/S3M/XM: itfile.cpp:199,
+ * s3mfile.cpp:168, xmfile.cpp:504); then a recognized MOD; then TagLib's own
+ * unanchored probes. Returns the first non-empty tier; within the first tier
+ * several candidates are a tie.
+ */
+std::vector<SelectedFile> content_candidates(TagLib::IOStream* stream) {
+    std::vector<SelectedFile> anchored;
+    for (const tl_format format : kContentOrder) {
+        if (!anchored_probe(format, stream)) continue;
+        SelectedFile parsed = try_format_selected(stream, format);
+        if (parsed.ref != nullptr) anchored.push_back(std::move(parsed));
+    }
+    for (const tl_format format : {TL_FORMAT_IT, TL_FORMAT_S3M, TL_FORMAT_XM}) {
+        SelectedFile parsed = try_format_selected(stream, format);
+        if (parsed.ref != nullptr) anchored.push_back(std::move(parsed));
+    }
+    if (!anchored.empty()) return anchored;
+
+    std::vector<SelectedFile> weaker;
+    SelectedFile mod = try_format_selected(stream, TL_FORMAT_MOD);
+    if (mod_recognized(stream, mod)) {
+        weaker.push_back(std::move(mod));
+        return weaker;
+    }
+    for (const tl_format format : kContentOrder) {
+        if (!unanchored_probe(format, stream)) continue;
+        SelectedFile parsed = try_format_selected(stream, format);
+        if (parsed.ref != nullptr) {
+            weaker.push_back(std::move(parsed));
+            return weaker;
+        }
+    }
+    return weaker;
+}
+
 /** An ID3 tag with no detectable audio frames still opens as MPEG. */
 bool detect_tag_only_mpeg(TagLib::IOStream* stream, SelectedFile* out) {
     stream->clear();
@@ -154,40 +345,61 @@ bool detect_tag_only_mpeg(TagLib::IOStream* stream, SelectedFile* out) {
 namespace taglib_wasm {
 
 SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
+    g_last_ambiguity.clear();
     if (stream == nullptr || !stream->isOpen()) return {};
     rewind(stream);
-
-    // 1. TagLib's own content detection, as-is.
-    auto ref = std::make_unique<TagLib::FileRef>(
-        stream, true, TagLib::AudioProperties::Average);
-    if (!ref->isNull() && ref->file() != nullptr && ref->file()->isValid()) {
-        resolve_mp4_genre_precedence(ref->file());
-        SelectedFile out;
-        out.format = native_format(ref->file());
-        out.ref = std::move(ref);
-        return out;
-    }
-
-    // 2. Trackers have no TagLib content detector: filename extension only.
     const std::string ext = extension_of(filename_hint);
     const tl_format by_ext = format_for_extension(ext);
+
+    // 1. Content evidence decides (D1). One candidate wins; between several,
+    //    the filename breaks the tie, and a nameless tie is reported.
+    std::vector<SelectedFile> candidates = content_candidates(stream);
+    if (candidates.size() == 1) return std::move(candidates.front());
+    if (candidates.size() > 1) {
+        for (SelectedFile& candidate : candidates) {
+            if (candidate.format == by_ext) return std::move(candidate);
+        }
+        g_last_ambiguity = "Ambiguous audio content: the bytes are a valid";
+        for (size_t i = 0; i < candidates.size(); i++) {
+            g_last_ambiguity += i == 0 ? " " : (i + 1 == candidates.size() ? " and " : ", ");
+            g_last_ambiguity +=
+                native_file_type(candidates[i].ref->file());
+        }
+        g_last_ambiguity +=
+            " file. Open it as { name, data } so the file name's extension "
+            "decides";
+        return {};
+    }
+
+    // 2. A tracker named by its extension, even without a known signature
+    //    (NoiseTracker modules carry none).
     if (is_tracker_format(by_ext)) {
         SelectedFile tracker = try_format_selected(stream, by_ext);
         if (tracker.ref != nullptr) return tracker;
     }
 
-    // 3. Filename admission when content is inconclusive (TagLib's extension
+    // 3. MPEG, TagLib's catch-all content probe.
+    if (TagLib::MPEG::File::isSupported(stream)) {
+        SelectedFile mpeg = try_format_selected(stream, TL_FORMAT_MP3);
+        if (mpeg.ref != nullptr) return mpeg;
+    }
+
+    // 4. Filename admission when content is inconclusive (TagLib's extension
     //    list), requiring real audio evidence so an extension never admits
     //    junk bytes.
     if (SelectedFile found = try_extension(stream, ext); found.ref != nullptr) {
         return found;
     }
 
-    // 4. Tag-only MPEG (an ID3 tag without a detectable audio frame).
+    // 5. Tag-only MPEG (an ID3 tag without a detectable audio frame).
     SelectedFile out;
     if (detect_tag_only_mpeg(stream, &out)) return out;
     return {};
 }
+
+const char* last_selection_ambiguity() { return g_last_ambiguity.c_str(); }
+
+void reset_selection_ambiguity() { g_last_ambiguity.clear(); }
 
 std::unique_ptr<TagLib::FileRef> reselect_file(TagLib::IOStream* stream,
                                                tl_format format) {

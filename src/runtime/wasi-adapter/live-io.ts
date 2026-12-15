@@ -17,14 +17,43 @@ import { ID3V1_SAVE_MODES } from "../../types/save-options.ts";
 import type { RenderOutcome } from "../../wasm.ts";
 import {
   FileOperationError,
+  InvalidFormatError,
   UnsupportedFormatError,
 } from "../../errors/classes.ts";
 import { WasmArena } from "../wasi-memory.ts";
 import { WasiExecutionError, type WasiModule } from "./types.ts";
 import { throwForErrorCode } from "./wasm-io.ts";
 
-// The C boundary's enum, mirrored (src/capi/core/taglib_core.h:19-27).
+// The C boundary's enum, mirrored (src/capi/core/taglib_core.h:19-28).
 const TL_ERROR_UNSUPPORTED_FORMAT = -2;
+const TL_ERROR_AMBIGUOUS_FORMAT = -8;
+
+/** The native last-error message (a NUL-terminated string in Wasm memory). */
+function lastErrorMessage(wasi: WasiModule): string {
+  const ptr = wasi.tl_get_last_error();
+  if (ptr === 0) return "";
+  const view = new Uint8Array(wasi.memory.buffer);
+  let end = ptr;
+  while (end < view.length && view[end] !== 0) end++;
+  return new TextDecoder().decode(view.subarray(ptr, end));
+}
+
+/**
+ * Raise the typed error for a failed open. Content that is a valid file of
+ * several formats carries the native selection's message, which names the
+ * formats and the `{ name, data }` remedy (owner decision D1).
+ */
+function throwForOpenFailure(
+  wasi: WasiModule,
+  where: string,
+  size?: number,
+): never {
+  const code = wasi.tl_get_last_error_code();
+  if (code === TL_ERROR_AMBIGUOUS_FORMAT) {
+    throw new InvalidFormatError(`${lastErrorMessage(wasi)}${where}`, size);
+  }
+  throwForErrorCode(code, "open audio file", where, size);
+}
 
 function copyOut(wasi: WasiModule, ptr: number, size: number): Uint8Array {
   try {
@@ -49,9 +78,8 @@ export function openLiveBuffer(
     name?.ptr ?? 0,
   );
   if (handle === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "open audio file",
+    throwForOpenFailure(
+      wasi,
       `. Buffer size: ${buffer.length} bytes`,
       buffer.length,
     );
@@ -80,12 +108,7 @@ export function openLiveWindow(
     name?.ptr ?? 0,
   );
   if (handle === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "open audio file",
-      `. File size: ${totalSize} bytes`,
-      totalSize,
-    );
+    throwForOpenFailure(wasi, `. File size: ${totalSize} bytes`, totalSize);
   }
   return handle;
 }
@@ -105,11 +128,7 @@ export function openLivePath(wasi: WasiModule, path: string): number {
   const pathAlloc = arena.allocString(path);
   const handle = wasi.tl_live_open_path(pathAlloc.ptr);
   if (handle === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "open audio file",
-      `. Path: ${path}`,
-    );
+    throwForOpenFailure(wasi, `. Path: ${path}`);
   }
   return handle;
 }

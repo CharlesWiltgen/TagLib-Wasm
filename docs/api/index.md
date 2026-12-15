@@ -503,22 +503,25 @@ zero-length input or junk bytes throw `InvalidFormatError`, a path that is not
 there throws `FileOperationError`, and none of them reports a `source`.
 
 **A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
-buffer has none.** Both bindings use the same content-first native selector:
-TagLib's own content detection runs as-is, tracker modules resolve by filename
-extension only (TagLib has no tracker content detector), and other
-extension-selected parses are admitted only when they carry audio evidence.
-Content detection runs before the hint, so a file whose bytes match another
-format's probe (for example a tracker module titled `TTA1…`) opens as that
-probed format, and an anonymous buffer cannot select a tracker (a tracker buffer
-whose bytes begin like an ID3 tag can fall through to the tag-only MPEG
-admission). A named input whose bytes the selector reads _something_ out of can
-still answer a digest where the identical anonymous bytes throw: upstream's
-corrupt `garbage.mp3` answers `source: "audio-payload"` by path and throws as a
-buffer, a junk file named `.mpc` answers `source: "file"` by path, a named
-tracker opens by its extension while an anonymous buffer has none, and an MP4
-carrying a FLAC track answers `source: "audio-payload"` by path while the
-anonymous buffer trips TagLib's substring FLAC probe. The set measured in this
-repository's and upstream's corpora is pinned by
+buffer has none.** Both bindings use the same native selector, and content
+decides first by weighing evidence. Anchored evidence wins: container magic at
+the header position (after any ID3v2 tag), a TrueAudio header whose checksum
+holds, or an IT, S3M or XM parse that validates. Next comes a MOD whose
+signature at offset 1080 names a tracker and whose patterns fit in the file;
+then TagLib's own unanchored probes. So an MP4 that merely contains `fLaC`, a
+WAV whose INFO text contains `MAC `, and a module titled `ID3` or `TTA1` all
+open as what they are, named or not. When two formats are equally supported,
+the filename's extension breaks the tie; an anonymous buffer that is a valid
+file of two formats throws `InvalidFormatError` ("Ambiguous audio content…")
+and names the remedy, opening it as `{ name, data }`. Only when content carries
+no evidence does the hint matter: a named tracker without a signature
+(NoiseTracker) opens by its extension, MPEG is the catch-all, and other
+extension-selected parses are admitted only when they carry audio evidence. A
+named input whose bytes the selector reads _something_ out of can still answer
+a digest where the identical anonymous bytes throw: upstream's corrupt
+`garbage.mp3` answers `source: "audio-payload"` by path and throws as a buffer,
+and a junk file named `.mpc` answers `source: "file"` by path. The set measured
+in this repository's and upstream's corpora is pinned by
 `PATH_ACCEPTS_WHILE_BUFFER_REFUSES` in `tests/checksum-input-contract.test.ts`,
 and property-yielding junk in general behaves this way. Read "the call throws" as
 a promise about zero-length, unrecognizable and missing inputs — not as "no

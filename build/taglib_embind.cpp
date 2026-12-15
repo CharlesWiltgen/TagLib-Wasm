@@ -289,6 +289,7 @@ private:
     // Filename hint consulted only when content detection is inconclusive;
     // retained across the post-save reparse.
     std::string nameHint;
+    std::string openFailure;
     // The native class established at open; a save reparses with this parser.
     tl_format format = TL_FORMAT_AUTO;
 
@@ -312,19 +313,22 @@ private:
 
     /**
      * Parse `s` and adopt the result through the one shared native selection
-     * routine (TagLib content detection first, then tracker extension,
-     * extension admission, and finally the tag-only MPEG prefix).
+     * routine (taglib_select.h); a nameless tie is kept for getOpenFailure.
      */
     bool attach(TagLib::IOStream* s) {
         taglib_wasm::SelectedFile selected = taglib_wasm::select_file(
             s, nameHint.empty() ? nullptr : nameHint.c_str());
         format = selected.format;
         fileRef = std::move(selected.ref);
+        openFailure = taglib_wasm::last_selection_ambiguity();
         return isValid();
     }
 
 public:
     FileHandle() = default;
+
+    /** The last load's selection tie message (owner decision D1), or "". */
+    std::string getOpenFailure() const { return openFailure; }
     
     bool loadFromBufferNamed(const val& jsBuffer,
                              const std::string& pathHint) {
@@ -1354,6 +1358,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("loadFromBufferNamed", &FileHandle::loadFromBufferNamed)
         .function("loadPartial", &FileHandle::loadPartial)
         .function("loadPartialNamed", &FileHandle::loadPartialNamed)
+        .function("getOpenFailure", &FileHandle::getOpenFailure)
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)

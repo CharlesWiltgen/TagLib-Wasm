@@ -9,10 +9,9 @@
  * cursor) and closes the FileStream, so native render writes only into private
  * memory and publication remains the publisher's authority.
  *
- * `name()` is deliberately empty: class selection is content-first through
- * TagLib's content detection, with the path hint consulted only when content
- * is inconclusive (taglib_select.cpp), never through FileRef's extension
- * route.
+ * `name()` is deliberately empty: selection receives the path hint
+ * explicitly and owns it (taglib_select.h), so FileRef's extension route is
+ * never a second carrier of the same fact.
  */
 #pragma once
 

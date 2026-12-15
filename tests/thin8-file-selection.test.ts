@@ -141,91 +141,85 @@ async function mp4WithTrailingMoovBeyond4096(): Promise<Uint8Array> {
 describe("content-first native file class selection", () => {
   for (const backend of BACKENDS) {
     for (const mode of MODES) {
-      (mode === "buffer" ? it.fails : it)(
-        `[${backend}] ${mode}: MOD titled "ID3" saves twice without corrupting the module${mode === "buffer" ? " [taglib-mfmy.2 1a]" : ""}`,
-        async () => {
-          const original = new Uint8Array(await readFile(FIXTURE.mod));
+      it(`[${backend}] ${mode}: MOD titled "ID3" saves twice without corrupting the module`, async () => {
+        const original = new Uint8Array(await readFile(FIXTURE.mod));
+        expect(
+          asciiAt(original, 0, 3),
+          "fixture title starts with ID3",
+        ).toStrictEqual("ID3");
+        const pattern = original.slice(1084);
+        await withOpen(backend, FIXTURE.mod, mode, async (file, path) => {
+          expect(file.getFormat()).toStrictEqual("MOD");
+          file.tag().setTitle("ID3 title updated");
+          expect(file.save()).toStrictEqual(true);
+          const first =
+            mode === "path"
+              ? new Uint8Array(await readFile(path!))
+              : file.getFileBuffer();
           expect(
-            asciiAt(original, 0, 3),
-            "fixture title starts with ID3",
-          ).toStrictEqual("ID3");
-          const pattern = original.slice(1084);
-          await withOpen(backend, FIXTURE.mod, mode, async (file, path) => {
-            expect(file.getFormat()).toStrictEqual("MOD");
-            file.tag().setTitle("ID3 title updated");
-            expect(file.save()).toStrictEqual(true);
+            asciiAt(first, 1080, 4),
+            "first save keeps 8CHN",
+          ).toStrictEqual("8CHN");
+          expect(
+            first.slice(1084),
+            "first save keeps pattern bytes",
+          ).toStrictEqual(pattern);
+
+          expect(file.save()).toStrictEqual(true);
+          const second =
+            mode === "path"
+              ? new Uint8Array(await readFile(path!))
+              : file.getFileBuffer();
+          expect(
+            asciiAt(second, 1080, 4),
+            "second save keeps 8CHN",
+          ).toStrictEqual("8CHN");
+          expect(
+            second.slice(1084),
+            "second save keeps pattern bytes",
+          ).toStrictEqual(pattern);
+          expect(file.getFormat()).toStrictEqual("MOD");
+        });
+      });
+
+      it(`[${backend}] ${mode}: MOD titles matching permissive probes keep MOD through two saves`, async () => {
+        const original = new Uint8Array(await readFile(FIXTURE.mod));
+        const pattern = original.slice(1084);
+        await withOpen(backend, FIXTURE.mod, mode, async (file, path) => {
+          expect(file.getFormat()).toStrictEqual("MOD");
+          for (const title of ["TTA", "MAC ", "MPCKSH"]) {
+            file.tag().setTitle(title);
+            expect(
+              file.save(),
+              `save title ${JSON.stringify(title)}`,
+            ).toStrictEqual(true);
             const first =
               mode === "path"
                 ? new Uint8Array(await readFile(path!))
                 : file.getFileBuffer();
             expect(
               asciiAt(first, 1080, 4),
-              "first save keeps 8CHN",
+              `${title}: first save keeps 8CHN`,
             ).toStrictEqual("8CHN");
+            expect(first.slice(1084)).toStrictEqual(pattern);
             expect(
-              first.slice(1084),
-              "first save keeps pattern bytes",
-            ).toStrictEqual(pattern);
-
-            expect(file.save()).toStrictEqual(true);
+              file.getFormat(),
+              `${title}: reparse retained MOD`,
+            ).toStrictEqual("MOD");
+            expect(file.save(), `${title}: second save`).toStrictEqual(true);
             const second =
               mode === "path"
                 ? new Uint8Array(await readFile(path!))
                 : file.getFileBuffer();
             expect(
               asciiAt(second, 1080, 4),
-              "second save keeps 8CHN",
+              `${title}: second save keeps 8CHN`,
             ).toStrictEqual("8CHN");
-            expect(
-              second.slice(1084),
-              "second save keeps pattern bytes",
-            ).toStrictEqual(pattern);
+            expect(second.slice(1084)).toStrictEqual(pattern);
             expect(file.getFormat()).toStrictEqual("MOD");
-          });
-        },
-      );
-
-      (mode === "buffer" ? it.fails : it)(
-        `[${backend}] ${mode}: MOD titles matching permissive probes keep MOD through two saves${mode === "buffer" ? " [taglib-mfmy.2 1a]" : ""}`,
-        async () => {
-          const original = new Uint8Array(await readFile(FIXTURE.mod));
-          const pattern = original.slice(1084);
-          await withOpen(backend, FIXTURE.mod, mode, async (file, path) => {
-            expect(file.getFormat()).toStrictEqual("MOD");
-            for (const title of ["TTA", "MAC ", "MPCKSH"]) {
-              file.tag().setTitle(title);
-              expect(
-                file.save(),
-                `save title ${JSON.stringify(title)}`,
-              ).toStrictEqual(true);
-              const first =
-                mode === "path"
-                  ? new Uint8Array(await readFile(path!))
-                  : file.getFileBuffer();
-              expect(
-                asciiAt(first, 1080, 4),
-                `${title}: first save keeps 8CHN`,
-              ).toStrictEqual("8CHN");
-              expect(first.slice(1084)).toStrictEqual(pattern);
-              expect(
-                file.getFormat(),
-                `${title}: reparse retained MOD`,
-              ).toStrictEqual("MOD");
-              expect(file.save(), `${title}: second save`).toStrictEqual(true);
-              const second =
-                mode === "path"
-                  ? new Uint8Array(await readFile(path!))
-                  : file.getFileBuffer();
-              expect(
-                asciiAt(second, 1080, 4),
-                `${title}: second save keeps 8CHN`,
-              ).toStrictEqual("8CHN");
-              expect(second.slice(1084)).toStrictEqual(pattern);
-              expect(file.getFormat()).toStrictEqual("MOD");
-            }
-          });
-        },
-      );
+          }
+        });
+      });
     }
 
     it(`[${backend}] Ogg Vorbis with OpusHead in an early comment stays Vorbis`, async () => {
@@ -251,7 +245,7 @@ describe("content-first native file class selection", () => {
     });
 
     for (const mode of MODES) {
-      it.fails(`[${backend}] ${mode}: WAV with an incidental MAC marker in INFO stays WAV [taglib-mfmy.2 1a]`, async () => {
+      it(`[${backend}] ${mode}: WAV with an incidental MAC marker in INFO stays WAV`, async () => {
         const bytes = wavWithInfoComment("FLEETWOOD MAC LIVE");
         expect(bytes.length > 1024).toStrictEqual(true);
         await withContent(backend, bytes, ".wav", mode, async (file, path) => {
@@ -277,7 +271,7 @@ describe("content-first native file class selection", () => {
       });
     }
 
-    it.fails(`[${backend}] every upstream MOD signature selects MOD [taglib-mfmy.2 1a]`, async () => {
+    it(`[${backend}] every upstream MOD signature selects MOD`, async () => {
       const original = new Uint8Array(await readFile(FIXTURE.mod));
       const signatures: ReadonlyArray<readonly [string, number]> = [
         ["M.K.", 4],

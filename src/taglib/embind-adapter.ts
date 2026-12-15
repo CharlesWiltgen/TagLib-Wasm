@@ -26,7 +26,7 @@ import type {
   ContainerFormat,
   MpegAudioProperties,
 } from "../types.ts";
-import { MetadataError } from "../errors.ts";
+import { InvalidFormatError, MetadataError } from "../errors.ts";
 import { isBitrateMode } from "../utils/bitrate-mode.ts";
 
 /** An atom edit C++ could not represent as a string item; never silent. */
@@ -92,6 +92,11 @@ export interface EmbindFileHandle {
   loadFromBufferNamed?(buffer: Uint8Array, filenameHint: string): boolean;
   /** Load a partial handle's header/footer windows and real file length. */
   loadPartial(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
+  /**
+   * Why the last load selected no file class: the native tie message when
+   * the content is a valid file of several formats (owner decision D1), or "".
+   */
+  getOpenFailure?(): string;
   loadPartialNamed?(
     head: Uint8Array,
     tail: Uint8Array,
@@ -126,6 +131,12 @@ type RawPropertyMapHandle = {
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
+  /** A failed load stays `false` unless the content was a genuine tie. */
+  const throwIfAmbiguous = (size: number): false => {
+    const why = raw.getOpenFailure?.() ?? "";
+    if (why !== "") throw new InvalidFormatError(why, size);
+    return false;
+  };
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
@@ -142,10 +153,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {
-      if (filenameHint !== undefined && raw.loadFromBufferNamed !== undefined) {
-        return raw.loadFromBufferNamed(buffer, filenameHint);
-      }
-      return raw.loadFromBuffer(buffer);
+      const loaded =
+        filenameHint !== undefined && raw.loadFromBufferNamed !== undefined
+          ? raw.loadFromBufferNamed(buffer, filenameHint)
+          : raw.loadFromBuffer(buffer);
+      return loaded || throwIfAmbiguous(buffer.byteLength);
     },
     loadPartial(
       head: Uint8Array,
@@ -153,10 +165,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       totalSize: number,
       filenameHint?: string,
     ): boolean {
-      if (filenameHint !== undefined && raw.loadPartialNamed !== undefined) {
-        return raw.loadPartialNamed(head, tail, totalSize, filenameHint);
-      }
-      return raw.loadPartial(head, tail, totalSize);
+      const loaded =
+        filenameHint !== undefined && raw.loadPartialNamed !== undefined
+          ? raw.loadPartialNamed(head, tail, totalSize, filenameHint)
+          : raw.loadPartial(head, tail, totalSize);
+      return loaded || throwIfAmbiguous(totalSize);
     },
     setProperties(update: Record<string, string[]>): boolean {
       return applyPropertyPatch(update);

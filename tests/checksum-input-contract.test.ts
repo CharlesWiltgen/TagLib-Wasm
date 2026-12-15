@@ -397,7 +397,7 @@ const UPSTREAM_CORPUS: Array<[string, string, string]> = [
   ["lib/taglib/tests/data/silence-1.wma", "ASF", "ASF"],
   ["lib/taglib/tests/data/silence-44-s.flac", "FLAC", "FLAC"],
   ["lib/taglib/tests/data/sinewave.flac", "FLAC", "FLAC"],
-  ["lib/taglib/tests/data/stripped.xm", "XM", "throw:INVALID_FORMAT"],
+  ["lib/taglib/tests/data/stripped.xm", "XM", "XM"],
   ["lib/taglib/tests/data/sv4_header.mpc", "MPC", "throw:INVALID_FORMAT"],
   ["lib/taglib/tests/data/sv5_header.mpc", "MPC", "throw:INVALID_FORMAT"],
   ["lib/taglib/tests/data/sv8_header.mpc", "MPC", "MPC"],
@@ -476,18 +476,17 @@ const OWN_CORPUS_EMSCRIPTEN: Array<[string, string, string]> = [
 /**
  * Rows where the path form accepts and the buffer form refuses, measured: the
  * parse reads a property out of upstream's deliberately corrupt bytes (an SV4
- * or SV5 MPC header, junk carrying a frame header, an XM with its tag stripped),
- * so TagLib can read *something* and the path form keeps answering exactly as it
- * did before this change. The buffer form's magic rules cannot place those
- * bytes — the reachability gap taglib-uat8 covers — and refusing them here would
- * mean refusing files the parse did read.
+ * or SV5 MPC header, junk carrying a frame header), so TagLib can read
+ * *something* and the path's extension admits it. A nameless buffer has no
+ * extension and no content evidence for them — the reachability gap
+ * taglib-uat8 covers. (stripped.xm left this set in slice 1a: XM's parser
+ * validates it, so the buffer opens too.)
  *
  * Pinned as a set, not as a count: widening it is the defect this test is here
  * to catch.
  */
 const PATH_ACCEPTS_WHILE_BUFFER_REFUSES: string[] = [
   "lib/taglib/tests/data/garbage.mp3",
-  "lib/taglib/tests/data/stripped.xm",
   "lib/taglib/tests/data/sv4_header.mpc",
   "lib/taglib/tests/data/sv5_header.mpc",
 ];
@@ -519,37 +518,15 @@ async function corpusMismatches(
   return mismatches;
 }
 
-/**
- * The rows the live branch still gets wrong, pinned exactly so every other
- * verdict stays guarded. Slice 1a (taglib-mfmy.2) must empty this list; any
- * other change to it is a regression.
- */
-const KNOWN_RED_CORPUS_ROWS: Readonly<Record<string, readonly string[]>> = {
-  "taglib-mfmy.2 1a: own": [
-    "buffer: tests/test-files/mp4/flac.m4a: throw:INVALID_FORMAT, expected MP4",
-  ],
-  "taglib-mfmy.2 1a: upstream": [
-    "buffer: lib/taglib/tests/data/changed.mod: throw:INVALID_FORMAT, expected MOD",
-    "buffer: lib/taglib/tests/data/changed.s3m: throw:INVALID_FORMAT, expected S3M",
-    "buffer: lib/taglib/tests/data/changed.xm: throw:INVALID_FORMAT, expected XM",
-    "buffer: lib/taglib/tests/data/test.it: throw:INVALID_FORMAT, expected IT",
-    "buffer: lib/taglib/tests/data/test.mod: throw:INVALID_FORMAT, expected MOD",
-    "buffer: lib/taglib/tests/data/test.s3m: throw:INVALID_FORMAT, expected S3M",
-    "buffer: lib/taglib/tests/data/test.xm: throw:INVALID_FORMAT, expected XM",
-  ],
-};
-
 describe("corpus: a path and a buffer reach the verdict their bytes earn", () => {
-  const CORPORA: Array<[string, Array<[string, string, string]>, string]> = [
-    ["tests/test-files", OWN_CORPUS, "taglib-mfmy.2 1a: own"],
-    ["lib/taglib/tests/data", UPSTREAM_CORPUS, "taglib-mfmy.2 1a: upstream"],
+  const CORPORA: Array<[string, Array<[string, string, string]>]> = [
+    ["tests/test-files", OWN_CORPUS],
+    ["lib/taglib/tests/data", UPSTREAM_CORPUS],
   ];
 
-  for (const [corpus, rows, known] of CORPORA) {
+  for (const [corpus, rows] of CORPORA) {
     it(`[wasi] ${corpus}, ${rows.length} fixtures, both forms`, async () => {
-      expect(await corpusMismatches("wasi", rows)).toStrictEqual(
-        KNOWN_RED_CORPUS_ROWS[known],
-      );
+      expect(await corpusMismatches("wasi", rows)).toStrictEqual([]);
     });
   }
 
@@ -570,7 +547,7 @@ describe("corpus: a path and a buffer reach the verdict their bytes earn", () =>
   it("[emscripten] tests/test-files, both forms", async () => {
     expect(
       await corpusMismatches("emscripten", OWN_CORPUS_EMSCRIPTEN),
-    ).toStrictEqual(KNOWN_RED_CORPUS_ROWS["taglib-mfmy.2 1a: own"]);
+    ).toStrictEqual([]);
   });
 });
 

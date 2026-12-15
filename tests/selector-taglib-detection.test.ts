@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
+import { InvalidFormatError } from "../src/errors.ts";
+import { expectRejects } from "./_assert-helpers.ts";
 
 const MOD_FIXTURE = "tests/test-files/mod/mod-id3-title.mod";
 const TTA_FIXTURE = "tests/test-files/tta/kiss-snippet.tta";
@@ -202,48 +204,45 @@ describe("file-class selection delegates to TagLib detection", () => {
         });
       });
 
-      (mode === "buffer" ? it.fails : it)(
-        `[${backend}] ${mode}: IT carrying a tracker signature at offset 1080 stays IT and writes at the IT title offset${mode === "buffer" ? " [taglib-mfmy.2 1a]" : ""}`,
-        async () => {
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const base = new Uint8Array(await readFile(IT_FIXTURE));
-          const source = new Uint8Array(2048);
-          source.set(base, 0);
-          source.set(encoder.encode("8CHN"), 1080);
-          await withTempDir(async (dir) => {
-            const path = join(dir, "reverse.it");
-            if (mode === "path") await writeFile(path, source);
-            const file = await openMode(tl, mode, path, source);
-            let saved: Uint8Array;
-            try {
-              expect(file.getFormat()).toStrictEqual("IT");
-              file.tag().setTitle("IT Kept");
-              expect(file.save()).toStrictEqual(true);
-              saved = await readSaved(file, mode, path);
-            } finally {
-              file.dispose();
-            }
-            expect(bytesAt(saved, 0, 4)).toStrictEqual("IMPM");
-            expect(
-              new TextDecoder("latin1")
-                .decode(saved.subarray(4, 30))
-                .replace(/\0+$/, ""),
-              "IT title written at offset 4",
-            ).toStrictEqual("IT Kept");
-            expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
-            const reopened = await openMode(tl, mode, path, saved);
-            try {
-              expect(reopened.getFormat()).toStrictEqual("IT");
-              expect(reopened.tag().title).toStrictEqual("IT Kept");
-            } finally {
-              reopened.dispose();
-            }
-          });
-        },
-      );
+      it(`[${backend}] ${mode}: IT carrying a tracker signature at offset 1080 stays IT and writes at the IT title offset`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const base = new Uint8Array(await readFile(IT_FIXTURE));
+        const source = new Uint8Array(2048);
+        source.set(base, 0);
+        source.set(encoder.encode("8CHN"), 1080);
+        await withTempDir(async (dir) => {
+          const path = join(dir, "reverse.it");
+          if (mode === "path") await writeFile(path, source);
+          const file = await openMode(tl, mode, path, source);
+          let saved: Uint8Array;
+          try {
+            expect(file.getFormat()).toStrictEqual("IT");
+            file.tag().setTitle("IT Kept");
+            expect(file.save()).toStrictEqual(true);
+            saved = await readSaved(file, mode, path);
+          } finally {
+            file.dispose();
+          }
+          expect(bytesAt(saved, 0, 4)).toStrictEqual("IMPM");
+          expect(
+            new TextDecoder("latin1")
+              .decode(saved.subarray(4, 30))
+              .replace(/\0+$/, ""),
+            "IT title written at offset 4",
+          ).toStrictEqual("IT Kept");
+          expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
+          const reopened = await openMode(tl, mode, path, saved);
+          try {
+            expect(reopened.getFormat()).toStrictEqual("IT");
+            expect(reopened.tag().title).toStrictEqual("IT Kept");
+          } finally {
+            reopened.dispose();
+          }
+        });
+      });
     }
 
-    it.fails(`[${backend}] a tracker opens by extension or by its fixed-offset signature [taglib-mfmy.2 1a]`, async () => {
+    it(`[${backend}] a tracker opens by extension or by its fixed-offset signature`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MOD_FIXTURE));
       await withTempDir(async (dir) => {
@@ -291,7 +290,7 @@ describe("file-class selection delegates to TagLib detection", () => {
     // TagLib's TrueAudio probe matches the "TTA1" title prefix, but the MOD
     // signature at offset 1080 is the stronger evidence (D1). Saving the file as
     // TTA prepends an ID3v2 header and corrupts the module.
-    it.fails(`[${backend}] a MOD titled "TTA1" stays MOD and saves without corrupting the module [taglib-mfmy.2 1a]`, async () => {
+    it(`[${backend}] a MOD titled "TTA1" stays MOD and saves without corrupting the module`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MOD_FIXTURE));
       const source = withTitle(original, "TTA1abcdefghijklmnop");
@@ -306,5 +305,47 @@ describe("file-class selection delegates to TagLib detection", () => {
         file.dispose();
       }
     });
+  }
+});
+
+// Owner decision D1: nameless content that is a valid file of two formats is
+// a genuine tie. It is reported as a typed error naming the remedy, never
+// settled by a fixed preference; a filename's extension decides.
+describe("a genuine content tie (D1)", () => {
+  /** test.xm with byte 28 = 0x1A, byte 29 = 16 and "SCRM" at 44: XM and S3M. */
+  async function xmS3mPolyglot(): Promise<Uint8Array> {
+    const bytes = new Uint8Array(
+      await readFile("lib/taglib/tests/data/test.xm"),
+    );
+    bytes[28] = 0x1a;
+    bytes[29] = 16;
+    bytes.set(encoder.encode("SCRM"), 44);
+    return bytes;
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a nameless polyglot is refused with a typed tie error`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      await expectRejects(
+        async () => tl.open(await xmS3mPolyglot()),
+        InvalidFormatError,
+        "Ambiguous audio content: the bytes are a valid S3M and XM file. Open it as { name, data }",
+      );
+    });
+
+    for (const [name, format] of [
+      ["tie.xm", "XM"],
+      ["tie.s3m", "S3M"],
+    ] as const) {
+      it(`[${backend}] the name ${name} breaks the tie as ${format}`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open({ name, data: await xmS3mPolyglot() });
+        try {
+          expect(file.getFormat()).toStrictEqual(format);
+        } finally {
+          file.dispose();
+        }
+      });
+    }
   }
 });

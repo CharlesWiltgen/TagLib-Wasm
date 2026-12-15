@@ -8,6 +8,7 @@
  */
 
 #include "taglib_live.h"
+#include "taglib_select.h"
 
 #include "core/taglib_core.h"
 
@@ -57,6 +58,12 @@ int fail(tl_error_code code, const char* message) {
  * `bad handle`. The error code itself is still published for the caller.
  */
 int failOpen(tl_error_code code, const std::string& message) {
+    // A selection tie is its own typed failure, whatever the open verb.
+    if (const char* tie = taglib_wasm::last_selection_ambiguity();
+        tie[0] != '\0') {
+        tl_set_error(TL_ERROR_AMBIGUOUS_FORMAT, tie);
+        return 0;
+    }
     tl_set_error(code, message.c_str());
     return 0;
 }
@@ -73,6 +80,7 @@ taglib_live::SaveOptions saveOptions(int version, int id3v1Mode) {
 extern "C" {
 
 int tl_live_open_buffer(const uint8_t* buf, size_t len, const char* filename) {
+    taglib_wasm::reset_selection_ambiguity();
     if (buf == nullptr || len == 0)
         return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty buffer");
     try {
@@ -91,6 +99,7 @@ int tl_live_open_buffer(const uint8_t* buf, size_t len, const char* filename) {
 int tl_live_open_window(const uint8_t* head, size_t headLen,
                         const uint8_t* tail, size_t tailLen,
                         double totalSize, const char* filename) {
+    taglib_wasm::reset_selection_ambiguity();
     if (head == nullptr || headLen == 0 ||
         (tail == nullptr && tailLen > 0) || !std::isfinite(totalSize) ||
         totalSize <= static_cast<double>(headLen + tailLen)) {
@@ -114,6 +123,7 @@ int tl_live_open_window(const uint8_t* head, size_t headLen,
 }
 
 int tl_live_open_path(const char* path) {
+    taglib_wasm::reset_selection_ambiguity();
     if (path == nullptr || path[0] == '\0')
         return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty path");
     try {

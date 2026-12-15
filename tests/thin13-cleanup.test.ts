@@ -152,24 +152,21 @@ describe("thin13 selector evidence", () => {
         });
       });
 
-      (mode === "buffer" ? it.fails : it)(
-        `[${backend}] ${mode}: incidental embedded MPEG frames do not outrank valid MOD geometry${mode === "buffer" ? " [taglib-mfmy.2 1a]" : ""}`,
-        async () => {
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const mod = new Uint8Array(await readFile(MOD_FIXTURE));
-          mod.set(mpegFrameChain(3), 1084);
-          await withTempDir(async (dir) => {
-            const path = join(dir, "incidental.mod");
-            if (mode === "path") await writeFile(path, mod);
-            const file = await openMode(tl, mode, path, mod);
-            try {
-              expect(file.getFormat()).toStrictEqual("MOD");
-            } finally {
-              file.dispose();
-            }
-          });
-        },
-      );
+      it(`[${backend}] ${mode}: incidental embedded MPEG frames do not outrank valid MOD geometry`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const mod = new Uint8Array(await readFile(MOD_FIXTURE));
+        mod.set(mpegFrameChain(3), 1084);
+        await withTempDir(async (dir) => {
+          const path = join(dir, "incidental.mod");
+          if (mode === "path") await writeFile(path, mod);
+          const file = await openMode(tl, mode, path, mod);
+          try {
+            expect(file.getFormat()).toStrictEqual("MOD");
+          } finally {
+            file.dispose();
+          }
+        });
+      });
     }
   }
 });
