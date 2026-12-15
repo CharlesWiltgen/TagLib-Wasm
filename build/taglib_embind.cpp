@@ -356,6 +356,31 @@ public:
     }
 
     /**
+     * Load complete bytes with `like`'s established native class instead of
+     * running selection: a partial save's replay keeps the class its window
+     * chose (slice 1b).
+     */
+    bool loadFromBufferLike(const val& jsBuffer, const FileHandle& like) {
+        partial = false;
+        openFailure.clear();
+        if (like.format == TL_FORMAT_AUTO) return false;
+        try {
+            std::vector<char> buf = copyJsBytes(jsBuffer);
+            if (buf.empty()) return false;
+            fileRef.reset();
+            stream.reset();
+            window.reset();
+            nameHint = like.nameHint;
+            stream = std::make_unique<VectorStream>(std::move(buf));
+            fileRef = taglib_wasm::reselect_file(stream.get(), like.format);
+            format = like.format;
+            return isValid();
+        } catch (...) {
+            return false;
+        }
+    }
+
+    /**
      * Load a partial handle: the caller's header and footer windows plus the
      * real file length. Used for reads only; a partial save re-reads the
      * complete source and replays the recorded edits on a fresh full handle.
@@ -1356,6 +1381,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .constructor<>()
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
         .function("loadFromBufferNamed", &FileHandle::loadFromBufferNamed)
+        .function("loadFromBufferLike", &FileHandle::loadFromBufferLike)
         .function("loadPartial", &FileHandle::loadPartial)
         .function("loadPartialNamed", &FileHandle::loadPartialNamed)
         .function("getOpenFailure", &FileHandle::getOpenFailure)

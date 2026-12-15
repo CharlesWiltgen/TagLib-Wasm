@@ -5,8 +5,9 @@
  * probes match incidental bytes: FLAC and APE look for their magic anywhere in
  * the first KB, TrueAudio checks only "TTA", and TagLib has no tracker probe
  * at all. Selection here runs TagLib's probes and parsers itself and weighs
- * what they find (content_candidates); the filename hint breaks a tie and is
- * the fallback when content carries no evidence. A reparse after save keeps
+ * what they find (select_file). The filename hint breaks a tie among anchored
+ * evidence, outranks weaker evidence, and is the fallback when content
+ * carries none. A reparse after save keeps
  * the established parser class instead of running selection again.
  */
 
@@ -286,40 +287,53 @@ bool mod_recognized(TagLib::IOStream* stream, const SelectedFile& found) {
 }
 
 /**
- * Content arbitration (D1), strongest evidence first: anchored container
- * magic or a self-validating tracker parse (IT/S3M/XM: itfile.cpp:199,
- * s3mfile.cpp:168, xmfile.cpp:504); then a recognized MOD; then TagLib's own
- * unanchored probes. Returns the first non-empty tier; within the first tier
- * several candidates are a tie.
+ * Anchored evidence (D1's strongest tier): container magic at the header
+ * position, or a self-validating tracker parse (IT/S3M/XM: itfile.cpp:199,
+ * s3mfile.cpp:168, xmfile.cpp:504). Several candidates here are a tie.
  */
-std::vector<SelectedFile> content_candidates(TagLib::IOStream* stream) {
-    std::vector<SelectedFile> anchored;
+std::vector<SelectedFile> anchored_candidates(TagLib::IOStream* stream) {
+    std::vector<SelectedFile> found;
     for (const tl_format format : kContentOrder) {
         if (!anchored_probe(format, stream)) continue;
         SelectedFile parsed = try_format_selected(stream, format);
-        if (parsed.ref != nullptr) anchored.push_back(std::move(parsed));
+        if (parsed.ref != nullptr) found.push_back(std::move(parsed));
     }
     for (const tl_format format : {TL_FORMAT_IT, TL_FORMAT_S3M, TL_FORMAT_XM}) {
         SelectedFile parsed = try_format_selected(stream, format);
-        if (parsed.ref != nullptr) anchored.push_back(std::move(parsed));
+        if (parsed.ref != nullptr) found.push_back(std::move(parsed));
     }
-    if (!anchored.empty()) return anchored;
+    return found;
+}
 
-    std::vector<SelectedFile> weaker;
+/**
+ * Weaker content evidence, below the filename: a recognized MOD, then
+ * TagLib's own unanchored probes.
+ */
+SelectedFile weaker_candidate(TagLib::IOStream* stream) {
     SelectedFile mod = try_format_selected(stream, TL_FORMAT_MOD);
-    if (mod_recognized(stream, mod)) {
-        weaker.push_back(std::move(mod));
-        return weaker;
-    }
+    if (mod_recognized(stream, mod)) return mod;
     for (const tl_format format : kContentOrder) {
         if (!unanchored_probe(format, stream)) continue;
         SelectedFile parsed = try_format_selected(stream, format);
-        if (parsed.ref != nullptr) {
-            weaker.push_back(std::move(parsed));
-            return weaker;
-        }
+        if (parsed.ref != nullptr) return parsed;
     }
-    return weaker;
+    return {};
+}
+
+/**
+ * The class a filename names, when TagLib's own probe for it agrees (a
+ * tracker has no probe; its parse decides). The name outranks weaker content
+ * evidence: an .mp3 whose audio happens to hold a MOD signature stays MPEG.
+ */
+SelectedFile named_candidate(TagLib::IOStream* stream, tl_format by_ext) {
+    if (by_ext == TL_FORMAT_AUTO) return {};
+    const bool probed = is_tracker_format(by_ext) ||
+                        (by_ext == TL_FORMAT_MP3
+                             ? TagLib::MPEG::File::isSupported(stream)
+                             : anchored_probe(by_ext, stream) ||
+                                   unanchored_probe(by_ext, stream));
+    if (!probed) return {};
+    return try_format_selected(stream, by_ext);
 }
 
 /** An ID3 tag with no detectable audio frames still opens as MPEG. */
@@ -351,9 +365,9 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
     const std::string ext = extension_of(filename_hint);
     const tl_format by_ext = format_for_extension(ext);
 
-    // 1. Content evidence decides (D1). One candidate wins; between several,
-    //    the filename breaks the tie, and a nameless tie is reported.
-    std::vector<SelectedFile> candidates = content_candidates(stream);
+    // 1. Anchored content evidence decides (D1). One candidate wins; between
+    //    several, the filename breaks the tie, and a nameless tie is reported.
+    std::vector<SelectedFile> candidates = anchored_candidates(stream);
     if (candidates.size() == 1) return std::move(candidates.front());
     if (candidates.size() > 1) {
         for (SelectedFile& candidate : candidates) {
@@ -361,9 +375,10 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
         }
         g_last_ambiguity = "Ambiguous audio content: the bytes are a valid";
         for (size_t i = 0; i < candidates.size(); i++) {
-            g_last_ambiguity += i == 0 ? " " : (i + 1 == candidates.size() ? " and " : ", ");
-            g_last_ambiguity +=
-                native_file_type(candidates[i].ref->file());
+            g_last_ambiguity += i == 0 ? " "
+                                : i + 1 == candidates.size() ? " and "
+                                                             : ", ";
+            g_last_ambiguity += native_file_type(candidates[i].ref->file());
         }
         g_last_ambiguity +=
             " file. Open it as { name, data } so the file name's extension "
@@ -371,14 +386,17 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
         return {};
     }
 
-    // 2. A tracker named by its extension, even without a known signature
-    //    (NoiseTracker modules carry none).
-    if (is_tracker_format(by_ext)) {
-        SelectedFile tracker = try_format_selected(stream, by_ext);
-        if (tracker.ref != nullptr) return tracker;
+    // 2. The filename's class, when TagLib's probe for it agrees (a tracker
+    //    named by its extension needs no signature: NoiseTracker has none).
+    if (SelectedFile named = named_candidate(stream, by_ext);
+        named.ref != nullptr) {
+        return named;
     }
 
-    // 3. MPEG, TagLib's catch-all content probe.
+    // 3. Weaker content evidence, then MPEG, TagLib's catch-all probe.
+    if (SelectedFile weaker = weaker_candidate(stream); weaker.ref != nullptr) {
+        return weaker;
+    }
     if (TagLib::MPEG::File::isSupported(stream)) {
         SelectedFile mpeg = try_format_selected(stream, TL_FORMAT_MP3);
         if (mpeg.ref != nullptr) return mpeg;

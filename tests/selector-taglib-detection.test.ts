@@ -349,3 +349,32 @@ describe("a genuine content tie (D1)", () => {
     }
   }
 });
+
+// A filename outranks weaker content evidence (D1): an MPEG stream whose
+// audio happens to hold a MOD signature at offset 1080 and an order table
+// that fits stays MPEG when it is named .mp3.
+describe("a filename outranks a MOD signature inside audio", () => {
+  async function mp3WithModSignature(): Promise<Uint8Array> {
+    const bytes = new Uint8Array(
+      await readFile("tests/test-files/mp3/bitrate-mode/cbr-lame.mp3"),
+    );
+    bytes.fill(0, 952, 1080);
+    bytes.set(encoder.encode("M.K."), 1080);
+    return bytes;
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a named .mp3 with "M.K." at offset 1080 stays MP3`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open({
+        name: "song.mp3",
+        data: await mp3WithModSignature(),
+      });
+      try {
+        expect(file.getFormat()).toStrictEqual("MP3");
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});

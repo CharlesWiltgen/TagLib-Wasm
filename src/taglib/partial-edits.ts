@@ -53,6 +53,8 @@ export type RecordedEdit = {
 /** Handle methods that are not metadata edits (reads, lifecycle, save). */
 type NonEditHandleMethod =
   | "loadFromBuffer"
+  | "loadFromBufferLike"
+  | "nativeClass"
   | "loadFromPath"
   | "detachBacking"
   | "adoptDetachedBacking"

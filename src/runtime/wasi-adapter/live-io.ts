@@ -87,6 +87,28 @@ export function openLiveBuffer(
   return handle;
 }
 
+/**
+ * Parse complete bytes with the class of the established live handle `like`
+ * instead of running selection (a partial save's replay, slice 1b).
+ */
+export function openLiveBufferLike(
+  wasi: WasiModule,
+  buffer: Uint8Array,
+  like: number,
+): number {
+  using arena = new WasmArena(wasi);
+  const input = arena.allocBuffer(buffer);
+  const handle = wasi.tl_live_open_buffer_like(input.ptr, input.size, like);
+  if (handle === 0) {
+    throwForOpenFailure(
+      wasi,
+      `. Buffer size: ${buffer.length} bytes`,
+      buffer.length,
+    );
+  }
+  return handle;
+}
+
 /** Parse a partial window: head at 0, tail at its real end offsets. */
 export function openLiveWindow(
   wasi: WasiModule,

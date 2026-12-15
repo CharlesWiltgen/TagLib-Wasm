@@ -97,6 +97,7 @@ export interface EmbindFileHandle {
    * the content is a valid file of several formats (owner decision D1), or "".
    */
   getOpenFailure?(): string;
+  loadFromBufferLike?(buffer: Uint8Array, like: EmbindFileHandle): boolean;
   loadPartialNamed?(
     head: Uint8Array,
     tail: Uint8Array,
@@ -158,6 +159,15 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           ? raw.loadFromBufferNamed(buffer, filenameHint)
           : raw.loadFromBuffer(buffer);
       return loaded || throwIfAmbiguous(buffer.byteLength);
+    },
+    nativeClass(): unknown {
+      return raw;
+    },
+    loadFromBufferLike(buffer: Uint8Array, nativeClass: unknown): boolean {
+      return (
+        raw.loadFromBufferLike?.(buffer, nativeClass as EmbindFileHandle) ??
+        false
+      );
     },
     loadPartial(
       head: Uint8Array,

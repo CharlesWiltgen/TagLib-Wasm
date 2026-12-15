@@ -204,7 +204,10 @@ async function flacWithDateAndYear(): Promise<Uint8Array> {
 
 describe("partial journal records the accepted mutation subset", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] a mixed property map keeps the raw frame and applies the accepted key after settlement [taglib-mfmy.2 1b]`, async () => {
+    // Slice 0c retired raw-frame ownership: a later write to the same ID
+    // wins, so both keys of a property map made during an in-flight save
+    // apply after settlement and reach the next save.
+    it(`[${backend}] a property map during a save applies every key after settlement`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await mp3With({ id3v2: [textFrame("TIT2", "Song")] });
       const dst = await createTempFile(".mp3");
@@ -217,18 +220,13 @@ describe("partial journal records the accepted mutation subset", () => {
         const rawBody = fieldsFrame("TCOM", ["Raw Composer"]).subarray(10);
         file.setId3v2Frames("TCOM", [rawBody]);
         const pending = file.saveToFile(dst);
-        // Raw TCOM owns COMPOSER in this generation; ALBUM is still accepted.
         file.setProperties({ COMPOSER: [], ALBUM: ["New album"] });
         await pending;
 
         expect(
           file.getId3v2Frames("TCOM").length,
-          `${backend}: suppressed COMPOSER clear must not delete raw TCOM after settlement`,
-        ).toStrictEqual(1);
-        expect(
-          [...file.getId3v2Frames("TCOM")[0].data],
-          `${backend}: raw TCOM bytes survive settlement`,
-        ).toStrictEqual([...rawBody]);
+          `${backend}: the COMPOSER clear was lost at settlement`,
+        ).toStrictEqual(0);
         expect(
           file.getProperty("ALBUM"),
           `${backend}: accepted ALBUM was applied`,
@@ -243,12 +241,10 @@ describe("partial journal records the accepted mutation subset", () => {
           partial: false,
         });
         try {
-          const frames = reopened.getId3v2Frames("TCOM");
-          expect(frames.length).toStrictEqual(1);
           expect(
-            frameFields(frames[0].data),
-            `${backend}: raw composer survives the second save`,
-          ).toStrictEqual(["Raw Composer"]);
+            reopened.getId3v2Frames("TCOM").length,
+            `${backend}: the next save lost the COMPOSER clear`,
+          ).toStrictEqual(0);
           expect(reopened.getProperty("ALBUM")).toStrictEqual(["New album"]);
         } finally {
           reopened.dispose();

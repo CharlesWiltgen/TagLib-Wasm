@@ -140,7 +140,10 @@ function topLevelAtomEnd(bytes: Uint8Array, type: string): number | undefined {
 
 describe("partial edit journal records accepted edits only", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] an ignored ratings clear during save is not replayed later [taglib-mfmy.2 1b]`, async () => {
+    // Slice 0c retired raw-frame ownership: a later write to the same ID
+    // wins, so a ratings clear made during an in-flight save applies after
+    // settlement and reaches the next save.
+    it(`[${backend}] a ratings clear during a save applies after settlement and is saved next`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await bytesAt(MP3);
       const dst = await createTempFile(".mp3");
@@ -162,13 +165,12 @@ describe("partial edit journal records accepted edits only", () => {
         );
         file.setId3v2Frames("POPM", [popm]);
         const pending = file.saveToFile(dst);
-        // Raw POPM owns the frame in this generation: native ignores the clear.
         file.setRatings([]);
         await pending;
         expect(
           file.getId3v2Frames("POPM").length,
-          `${backend}: the ignored clear must not delete POPM after settlement`,
-        ).toStrictEqual(1);
+          `${backend}: the clear was lost at settlement`,
+        ).toStrictEqual(0);
         await file.saveToFile(dst2);
       } finally {
         file.dispose();
@@ -180,9 +182,9 @@ describe("partial edit journal records accepted edits only", () => {
         try {
           expect(
             reopened.getId3v2Frames("POPM").length,
-            `${backend}: POPM must survive save + settle + next save`,
-          ).toStrictEqual(1);
-          expect(reopened.getRatings().length).toStrictEqual(1);
+            `${backend}: the next save lost the clear`,
+          ).toStrictEqual(0);
+          expect(reopened.getRatings().length).toStrictEqual(0);
         } finally {
           reopened.dispose();
         }

@@ -110,6 +110,23 @@ std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes,
     return live;
 }
 
+std::unique_ptr<LiveFile> LiveFile::openBufferAs(std::span<const char> bytes,
+                                                 tl_format format) {
+    if (bytes.empty() || format == TL_FORMAT_AUTO) return nullptr;
+    auto stream = std::make_unique<taglib_wasm::VectorStream>(bytes);
+    std::unique_ptr<TagLib::FileRef> ref =
+        taglib_wasm::reselect_file(stream.get(), format);
+    if (ref == nullptr || ref->isNull() || ref->file() == nullptr ||
+        !ref->file()->isValid()) {
+        return nullptr;
+    }
+    std::unique_ptr<LiveFile> live(new LiveFile());
+    live->format_ = format;
+    live->ref_ = std::move(ref);
+    live->stream_ = std::move(stream);
+    return live;
+}
+
 std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
                                                std::span<const char> tail,
                                                std::int64_t totalSize,

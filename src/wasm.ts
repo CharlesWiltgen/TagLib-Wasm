@@ -116,6 +116,17 @@ export type RenderOutcome =
 // Embind class interfaces
 export interface FileHandle {
   loadFromBuffer(data: Uint8Array, filenameHint?: string): boolean;
+  /**
+   * An opaque reference to this handle's established native class, for
+   * another handle's loadFromBufferLike.
+   */
+  nativeClass?(): unknown;
+  /**
+   * Load complete bytes with the native class `nativeClass` (from another
+   * handle's nativeClass()) instead of running selection: a partial save's
+   * replay keeps the class its window chose.
+   */
+  loadFromBufferLike?(data: Uint8Array, nativeClass: unknown): boolean;
   loadFromPath?(path: string): boolean;
   /**
    * WASI path-backed handles only: copy the open path stream's bytes into a

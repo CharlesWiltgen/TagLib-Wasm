@@ -994,6 +994,8 @@ function createMockWasiModule(): WasiModule {
       });
       return id;
     },
+    tl_live_open_buffer_like: (bufPtr: number, len: number, like: number) =>
+      handles.has(like) ? mock.tl_live_open_buffer(bufPtr, len) : 0,
     tl_live_open_window: (
       headPtr: number,
       headLen: number,

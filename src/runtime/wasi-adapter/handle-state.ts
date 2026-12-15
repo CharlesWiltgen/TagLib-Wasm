@@ -21,6 +21,7 @@ import { AUDIO_KEYS, INTERNAL_KEYS, preserveEmptyValues } from "./tag-keys.ts";
 import {
   detachLiveBacking,
   openLiveBuffer,
+  openLiveBufferLike,
   openLivePath,
   openLiveWindow,
   readLiveBuffer,
@@ -145,13 +146,17 @@ export function loadBuffer(
   state: HandleState,
   buffer: Uint8Array,
   filenameHint?: string,
+  likeLive?: number,
 ): void {
   closeLive(state);
   state.filePath = null;
   state.partial = false;
   state.detached = false;
   state.sourceBytes = buffer.length;
-  state.live = openLiveBuffer(state.wasi, buffer, filenameHint);
+  state.live =
+    likeLive === undefined
+      ? openLiveBuffer(state.wasi, buffer, filenameHint)
+      : openLiveBufferLike(state.wasi, buffer, likeLive);
   state.stale = true;
   refreshOrRelease(state);
 }

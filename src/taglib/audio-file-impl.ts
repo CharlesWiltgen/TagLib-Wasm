@@ -111,12 +111,14 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
     // The WASI adapter's factory reads its module off `this`, so call it
-    // through the member expression rather than a detached reference.
+    // through the member expression rather than a detached reference. The
+    // replay keeps the class the live handle was opened with (slice 1b).
     return createFullBufferHandle(
       this.module,
       () => this.module.createFileHandle(),
       bytes,
       this.sourcePath,
+      this.handle,
     );
   }
 

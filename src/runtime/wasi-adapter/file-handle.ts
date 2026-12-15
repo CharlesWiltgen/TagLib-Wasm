@@ -78,6 +78,17 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
+  nativeClass(): unknown {
+    return this.live;
+  }
+
+  loadFromBufferLike(buffer: Uint8Array, nativeClass: unknown): boolean {
+    this.checkNotDestroyed();
+    if (typeof nativeClass !== "number" || nativeClass === 0) return false;
+    loadBuffer(this.state, buffer, undefined, nativeClass);
+    return true;
+  }
+
   loadFromPath(path: string): boolean {
     this.checkNotDestroyed();
     loadPath(this.state, path);

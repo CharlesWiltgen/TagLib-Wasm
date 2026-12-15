@@ -96,6 +96,27 @@ int tl_live_open_buffer(const uint8_t* buf, size_t len, const char* filename) {
     }
 }
 
+int tl_live_open_buffer_like(const uint8_t* buf, size_t len, int like) {
+    taglib_wasm::reset_selection_ambiguity();
+    const auto* established = liveHandle(like);
+    if (established == nullptr)
+        return failOpen(TL_ERROR_INVALID_INPUT, "live open like: bad handle");
+    if (buf == nullptr || len == 0)
+        return failOpen(TL_ERROR_INVALID_INPUT, "live open like: empty buffer");
+    try {
+        auto file = taglib_live::LiveFile::openBufferAs(
+            std::span<const char>(reinterpret_cast<const char*>(buf), len),
+            established->format());
+        if (file == nullptr)
+            return failOpen(TL_ERROR_PARSE_FAILED,
+                            "live open like: the bytes do not parse as the "
+                            "established class");
+        return storeHandle(std::move(file));
+    } catch (const std::exception&) {
+        return failOpen(TL_ERROR_PARSE_FAILED, "live open like: parse threw");
+    }
+}
+
 int tl_live_open_window(const uint8_t* head, size_t headLen,
                         const uint8_t* tail, size_t tailLen,
                         double totalSize, const char* filename) {

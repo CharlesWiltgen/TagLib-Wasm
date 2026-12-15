@@ -33,10 +33,16 @@ export function createFullBufferHandle(
   createFileHandle: CreateFileHandle,
   bytes: Uint8Array,
   filenameHint?: string,
+  like?: WasmFileHandle,
 ): WasmFileHandle {
   const fileHandle = createWasmFileHandle(module, createFileHandle);
   try {
-    if (fileHandle.loadFromBuffer(bytes, filenameHint) !== true) {
+    const nativeClass = like?.nativeClass?.();
+    const loaded =
+      nativeClass !== undefined && fileHandle.loadFromBufferLike !== undefined
+        ? fileHandle.loadFromBufferLike(bytes, nativeClass)
+        : fileHandle.loadFromBuffer(bytes, filenameHint);
+    if (loaded !== true) {
       throw new InvalidFormatError(
         "Failed to load audio file. File may be corrupted or in an unsupported format",
         bytes.byteLength,

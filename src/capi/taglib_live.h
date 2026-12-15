@@ -53,6 +53,13 @@ public:
                                                 std::int64_t totalSize,
                                                 const char* filenameHint = nullptr);
     static std::unique_ptr<LiveFile> openPath(const char* path);
+    /**
+     * Parse complete bytes with an established native class instead of
+     * running selection: a partial save's replay must keep the class its
+     * window chose, whatever the full bytes would select (slice 1b).
+     */
+    static std::unique_ptr<LiveFile> openBufferAs(std::span<const char> bytes,
+                                                  tl_format format);
     ~LiveFile();
 
     LiveFile(const LiveFile&) = delete;
@@ -62,6 +69,8 @@ public:
     /** Drop the parsed file: only a failed save settles the handle this way. */
     void invalidate();
     bool isMp4() const;
+    /** The native class established at open. */
+    tl_format format() const { return format_; }
 
     /** Write a basic tag field through file->tag()->setX(); empty clears. */
     bool setScalar(const char* field, std::string_view value);

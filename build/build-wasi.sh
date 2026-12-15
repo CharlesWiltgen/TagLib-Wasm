@@ -319,6 +319,7 @@ done
     -mexec-model=reactor \
     -o "$DIST_DIR/taglib-wasi.wasm" \
     -Wl,--export=tl_live_open_buffer \
+    -Wl,--export=tl_live_open_buffer_like \
     -Wl,--export=tl_live_open_window \
     -Wl,--export=tl_live_open_path \
     -Wl,--export=tl_live_detach \
@@ -416,6 +417,7 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
   "target": "wasm32-wasip1",
   "exports": [
     "tl_live_open_buffer",
+    "tl_live_open_buffer_like",
     "tl_live_open_window",
     "tl_live_open_path",
     "tl_live_detach",

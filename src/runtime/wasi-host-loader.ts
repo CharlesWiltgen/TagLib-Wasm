@@ -179,6 +179,7 @@ function createMetadataOps(
 type LiveOps = Pick<
   WasiModule,
   | "tl_live_open_buffer"
+  | "tl_live_open_buffer_like"
   | "tl_live_open_window"
   | "tl_live_open_path"
   | "tl_live_detach"
@@ -218,6 +219,11 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_open_buffer",
       )(bufPtr, len, filenamePtr),
+    tl_live_open_buffer_like: (bufPtr, len, like) =>
+      liveExport<(b: number, l: number, h: number) => number>(
+        exports,
+        "tl_live_open_buffer_like",
+      )(bufPtr, len, like),
     tl_live_open_window: (
       headPtr,
       headLen,
