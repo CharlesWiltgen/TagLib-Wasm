@@ -64,7 +64,7 @@ function sameDestinationState(
   if (a.kind !== b.kind) return false;
   if (a.kind === "absent") return true;
   if (b.kind !== "existing") return false;
-  return sameFileVersion(a.identity, b.identity);
+  return sameFileVersion(a.identity, b.identity) && a.nlink === b.nlink;
 }
 
 /** Build an existing expectation that keeps this call's bound canonical target. */

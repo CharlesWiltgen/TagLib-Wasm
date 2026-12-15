@@ -243,30 +243,30 @@ export async function writeTagsBatch(
       withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
-      const merged: Record<string, string[]> = {};
-      const setMerged = (key: string, values: string[]) => {
-        Object.defineProperty(merged, key, {
-          value: values,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      };
-      if (update.tags !== undefined) {
-        for (const [key, values] of Object.entries(
-          normalizeTagInput(update.tags),
-        )) {
-          if (values !== undefined) setMerged(key, values);
-        }
-      }
-      // Raw wire-key entries fold into the same map so one setProperties call
-      // carries every change. An empty array removes the key.
-      if (update.properties !== undefined) {
-        for (const [key, values] of Object.entries(update.properties)) {
-          setMerged(fromTagLibKey(key), values);
-        }
-      }
-      audioFile.setProperties(merged);
+          const merged: Record<string, string[]> = {};
+          const setMerged = (key: string, values: string[]) => {
+            Object.defineProperty(merged, key, {
+              value: values,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+          };
+          if (update.tags !== undefined) {
+            for (const [key, values] of Object.entries(
+              normalizeTagInput(update.tags),
+            )) {
+              if (values !== undefined) setMerged(key, values);
+            }
+          }
+          // Raw wire-key entries fold into the same map so one setProperties call
+          // carries every change. An empty array removes the key.
+          if (update.properties !== undefined) {
+            for (const [key, values] of Object.entries(update.properties)) {
+              setMerged(fromTagLibKey(key), values);
+            }
+          }
+          audioFile.setProperties(merged);
         },
         expectation,
       ),
