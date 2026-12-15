@@ -42,7 +42,8 @@ export const INTERNAL_KEYS = new Set([
   "ixml",
   // Exact MP4 atom names for the write path, not a readable property.
   "_mp4ItemNames",
-  // MP4 property-write kind directive (propertyMap / typedSetter / comment).
+  // MP4 property-write kind directive (propertyMap / typedSetter /
+  // singleProperty / comment).
   "_mp4WriteKind",
   // Exact-name raw MP4 items (taglib-5y0s): a read map and a write directive.
   "_mp4Items",
@@ -80,20 +81,17 @@ export function preserveEmptyValues(
 }
 
 /**
- * Structured channels the C++ write applies from the argument map, with the
- * wire keys each one owns. The read projection cannot represent everything a
- * file holds (picture dimensions, CHAP sub-frames, a Nero chpl atom, a 0-100
- * Xiph rating), so a channel the caller did not change must not be sent: C++
- * leaves a channel whose key is absent untouched.
+ * Structured channels the C++ write applies from the argument map. The read
+ * projection cannot represent everything a file holds (picture dimensions,
+ * CHAP sub-frames, a Nero chpl atom, a 0-100 Xiph rating), so a channel the
+ * caller did not change must not be sent: C++ leaves a channel whose key is
+ * absent untouched.
  */
-export const CHANNEL_KEYS = {
-  pictures: ["pictures"],
-  ratings: ["ratings"],
-  chapters: ["chapters", "_mp4ChapterStyle"],
-  synchronizedLyrics: ["synchronizedLyrics"],
-  eventTimingCodes: ["eventTimingCodes"],
-  bextData: ["bextData"],
-  ixml: ["ixml"],
-} as const;
-
-export type StructuredChannel = keyof typeof CHANNEL_KEYS;
+export type StructuredChannel =
+  | "pictures"
+  | "ratings"
+  | "chapters"
+  | "synchronizedLyrics"
+  | "eventTimingCodes"
+  | "bextData"
+  | "ixml";

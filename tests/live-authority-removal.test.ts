@@ -554,3 +554,156 @@ describe("APE-family scalar union reads", () => {
     });
   }
 });
+
+describe("round-8 physical owner precedence", () => {
+  it("FLAC: Xiph TRACKNUMBER/COMMENT edits keep the 30-byte ID3v1.0 block byte-identical", async () => {
+    const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+    const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+    const block = id3v1Tag({
+      title: "V1Title",
+      comment30,
+      genre: 17,
+    });
+    const seed = cat(flac, block);
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({
+          TRACKNUMBER: ["9"],
+          COMMENT: ["Xiph comment"],
+        });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        id3v1AtEnd(saved),
+        `${backend}: untouched ID3v1 block stays byte-identical`,
+      ).toStrictEqual(block);
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend}: Xiph track edit persisted`,
+        ).toStrictEqual(["9"]);
+        expect(
+          reopened.properties().comment,
+          `${backend}: Xiph comment edit persisted`,
+        ).toStrictEqual(["Xiph comment"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("FLAC: total reconciliation preserves every slash-bearing track value", async () => {
+    const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const seedFile = await tlSeed.open(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+    );
+    let seed: Uint8Array;
+    try {
+      seedFile.setProperties({
+        TRACKNUMBER: ["3/12", "4/12"],
+      });
+      expect(seedFile.save(), "seed save").toStrictEqual(true);
+      seed = seedFile.getFileBuffer();
+    } finally {
+      seedFile.dispose();
+    }
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKTOTAL: ["11"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend}: multiplicity or denominator lost`,
+        ).toStrictEqual(["3/11", "4/11"]);
+        expect(reopened.properties().totalTracks).toStrictEqual(["11"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("MPEG: a total-only write keeps the ID3v1-only track number as the numerator", async () => {
+    const seed = await mp3With({
+      id3v2: [textFrame("TIT2", "Song")],
+      id3v1: id3v1Tag({ title: "Song", track: 7, genre: 17 }),
+    });
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKTOTAL: ["12"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        id3v1Track(saved),
+        `${backend}: the total-only write broadcast a number edit to ID3v1`,
+      ).toStrictEqual(7);
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          frameTexts(reopened.getId3v2Frames("TRCK")),
+          `${backend}: the existing ID3v1 number was not retained`,
+        ).toStrictEqual(["7/12"]);
+        expect(reopened.properties().trackNumber).toStrictEqual(["7/12"]);
+        expect(
+          reopened.tag().track,
+          `${backend}: scalar reader disagreed on pair ownership`,
+        ).toStrictEqual(7);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it("MPEG: an explicit TRCK 0/10 owns the scalar even beside an ID3v1 track", async () => {
+    const seed = await mp3With({
+      id3v2: [textFrame("TRCK", "0/10"), textFrame("TIT2", "Song")],
+      id3v1: id3v1Tag({ title: "Song", track: 7, genre: 17 }),
+    });
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ TRACKTOTAL: ["12"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          frameTexts(reopened.getId3v2Frames("TRCK")),
+          `${backend}: explicit zero numerator was replaced`,
+        ).toStrictEqual(["0/12"]);
+        expect(
+          reopened.tag().track,
+          `${backend}: a present explicit-zero pair lost ownership`,
+        ).toStrictEqual(0);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+});

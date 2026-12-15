@@ -3,8 +3,8 @@
  *
  * It is the same model the Embind adapter runs: an MP4 property write is a
  * DELTA the native MP4 property writer applies (the live item map + TagLib's
- * ItemFactory are the authority), and every other format is a merged full-map
- * write. Exact MP4 item operations go straight to the native atom verb.
+ * ItemFactory are the authority), and every other format is a physical-owner
+ * delta. Exact MP4 item operations go straight to the native atom verb.
  */
 
 import type { BasicTagData } from "../../types/tags.ts";
@@ -23,7 +23,7 @@ export interface LiveWriteHost {
   applyMP4PropertyFields(fields: Record<string, string[]>): void;
   /** The file's text properties under their original key spellings. */
   getRawProperties(): Record<string, string[]>;
-  /** Replace-style write of a merged non-MP4 PropertyMap. */
+  /** Apply one non-MP4 PropertyMap delta through the owner dispatcher. */
   mergeProperties(next: Record<string, string[]>): void;
   /** Typed basic-tag setters, in WASI's order. */
   writeTyped(data: Partial<BasicTagData>): void;
@@ -96,7 +96,7 @@ export function createLiveWriteEngine(host: LiveWriteHost): LiveWriteEngine {
       [wireKey]: value === "" ? [] : [value],
     };
     if (host.isMP4()) {
-      applyMp4Write(entries, "propertyMap");
+      applyMp4Write(entries, "singleProperty");
       return;
     }
     // A typed single-value write, never a replace-style PropertyMap write: the

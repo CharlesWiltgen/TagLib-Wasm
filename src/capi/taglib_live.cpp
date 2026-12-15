@@ -56,6 +56,19 @@ constexpr ScalarEntry kScalars[] = {
     {"track", ScalarKind::Track},
 };
 
+const char* scalarFrameId(ScalarKind kind) {
+    switch (kind) {
+    case ScalarKind::Title: return "TIT2";
+    case ScalarKind::Artist: return "TPE1";
+    case ScalarKind::Album: return "TALB";
+    case ScalarKind::Comment: return "COMM";
+    case ScalarKind::Genre: return "TCON";
+    case ScalarKind::Year: return "TDRC";
+    case ScalarKind::Track: return "TRCK";
+    }
+    return nullptr;
+}
+
 bool scalarProperty(const ScalarEntry& entry,
                     const TagLib::String& stringValue,
                     unsigned int number,
@@ -155,9 +168,7 @@ void LiveFile::invalidate() {
     detached_ = false;
     mp4_ = false;
     rawMappedFrameIds_.clear();
-    id3v1CommentEditable_ = true;
-    id3v2Comment_.clear();
-    id3v2Track_ = 0;
+    id3v1Tracker_.reset();
 }
 
 std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
@@ -170,7 +181,6 @@ std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
     live->mp4_ = mp4;
     live->ref_ = std::move(ref);
     live->stream_ = std::move(stream);
-    live->resetId3Tracking();
     return live;
 }
 
@@ -188,7 +198,6 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
         return nullptr;
     taglib_wasm::resolve_mp4_genre_precedence(live->ref_->file());
     live->mp4_ = dynamic_cast<TagLib::MP4::File*>(live->ref_->file()) != nullptr;
-    live->resetId3Tracking();
     return live;
 }
 
@@ -270,43 +279,6 @@ bool LiveFile::reparseDetached() {
     return true;
 }
 
-void LiveFile::resetId3Tracking() {
-    const taglib_wasm::Id3CommentTrack pair =
-        taglib_wasm::read_id3v2_comment_track(
-            ref_ != nullptr ? ref_->file() : nullptr);
-    id3v2Comment_ = pair.comment;
-    id3v2Track_ = pair.track;
-}
-
-/**
- * A comment or track change may legitimately re-render ID3v1's 30-byte
- * comment as the v1.1 28+NUL+track layout, so the v1.0 restore must stand
- * down. A title/artist/album/genre edit leaves both values alone.
- */
-void LiveFile::noteTagMutation() {
-    const taglib_wasm::Id3CommentTrack pair =
-        taglib_wasm::read_id3v2_comment_track(
-            ref_ != nullptr ? ref_->file() : nullptr);
-    if (pair.comment != id3v2Comment_ || pair.track != id3v2Track_)
-        id3v1CommentEditable_ = false;
-    id3v2Comment_ = pair.comment;
-    id3v2Track_ = pair.track;
-}
-
-/**
- * Note the property fields an operation named, before comparing tag values.
- *
- * The comparison in noteTagMutation() cannot see an explicit clear when the
- * ID3v2 field was already empty: the caller's `removeProperty("COMMENT")`
- * changes only ID3v1, and the captured 30-byte comment would then be restored
- * over the clear. The named field is the fact, so it decides.
- */
-void LiveFile::noteFieldsWritten(const std::set<std::string>& keys) {
-    if (keys.count("COMMENT") != 0 || keys.count("TRACKNUMBER") != 0)
-        id3v1CommentEditable_ = false;
-    noteTagMutation();
-}
-
 bool LiveFile::setScalar(const char* field, std::string_view value) {
     if (field == nullptr || !isValid()) return false;
     TagLib::Tag* tag = ref_->tag();
@@ -319,6 +291,11 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
 
     for (const auto& entry : kScalars) {
         if (std::strcmp(field, entry.name) != 0) continue;
+        const char* frameId = scalarFrameId(entry.kind);
+        if (frameId != nullptr &&
+            taglib_wasm::id3v2_raw_write_blocks_frame(ref_->file(), frameId)) {
+            return true;
+        }
         if (entry.kind == ScalarKind::Comment)
             return setProperty("COMMENT", text);
         // APEv2's scalar track/year share the property ownership: the property
@@ -339,8 +316,6 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
             TagLib::String scalarValue;
             scalarProperty(entry, stringValue, number, key, scalarValue);
             taglib_wasm::apply_matroska_scalar(matroska, key, scalarValue);
-            if (entry.kind == ScalarKind::Track) id3v1CommentEditable_ = false;
-            noteTagMutation();
             return true;
         }
         if (auto* asf = dynamic_cast<TagLib::ASF::File*>(ref_->file())) {
@@ -348,8 +323,6 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
             TagLib::String scalarValue;
             scalarProperty(entry, stringValue, number, key, scalarValue);
             taglib_wasm::apply_asf_scalar(asf, key, scalarValue);
-            if (entry.kind == ScalarKind::Track) id3v1CommentEditable_ = false;
-            noteTagMutation();
             return true;
         }
         const char* frame = nullptr;
@@ -382,8 +355,10 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
             break;
         }
         taglib_wasm::force_text_frame_utf8(ref_->file(), frame);
-        if (entry.kind == ScalarKind::Track) id3v1CommentEditable_ = false;
-        noteTagMutation();
+        if (entry.kind == ScalarKind::Track &&
+            taglib_wasm::has_live_id3v1_tag(ref_->file())) {
+            id3v1Tracker_.noteCommentOrTrackMutation();
+        }
         return true;
     }
     return false;
@@ -399,7 +374,6 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
         TagLib::PropertyMap map;
         map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
         taglib_wasm::apply_mp4_written_properties(file, map, {});
-        noteTagMutation();
         return true;
     }
     // A DELTA: one key reaches the physical owner(s) that can hold it, and
@@ -407,8 +381,7 @@ bool LiveFile::setProperty(const char* key, std::string_view value) {
     // strings; pair totals are folded by the owner itself.
     TagLib::PropertyMap map;
     map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
-    taglib_wasm::apply_live_property_delta(file, map);
-    noteFieldsWritten({name});
+    taglib_wasm::apply_live_property_delta(file, map, &id3v1Tracker_);
     return true;
 }
 
@@ -417,23 +390,19 @@ tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
     std::set<std::string> written;
     std::set<std::string> removed;
     std::set<std::string> writtenKeys;
-    const tl_error_code rc =
-        taglib_wasm::apply_live_write_map(ref_->file(), msgpack, &written,
-                                          &removed, &writtenKeys);
+    const tl_error_code rc = taglib_wasm::apply_live_write_map(
+        ref_->file(), msgpack, &written, &removed, &writtenKeys,
+        &id3v1Tracker_);
     for (const auto& id : removed) rawMappedFrameIds_.erase(id);
     for (const auto& id : written) rawMappedFrameIds_.insert(id);
-    noteFieldsWritten(writtenKeys);
     return rc;
 }
 
 tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
     std::set<std::string> writtenKeys;
-    const tl_error_code rc =
-        taglib_wasm::apply_live_property_map(ref_->file(), msgpack,
-                                             &writtenKeys);
-    noteFieldsWritten(writtenKeys);
-    return rc;
+    return taglib_wasm::apply_live_property_map(
+        ref_->file(), msgpack, &writtenKeys, &id3v1Tracker_);
 }
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {
@@ -444,6 +413,7 @@ bool LiveFile::stripId3Tags(bool v1, bool v2) {
     if (v1) mask |= TagLib::FLAC::File::ID3v1;
     if (v2) mask |= TagLib::FLAC::File::ID3v2;
     if (mask != 0) flac->strip(mask);
+    if (v1) id3v1Tracker_.noteCommentOrTrackMutation();
     return true;
 }
 
@@ -461,7 +431,7 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
 LiveSaveOutcome LiveFile::save(const SaveOptions& options) {
     if (!isValid()) return {};
     auto outcome = save_live_file(
-        ref_, options, id3v1CommentEditable_, rawMappedFrameIds_,
+        ref_, options, id3v1Tracker_, rawMappedFrameIds_,
         [this] { return residentBytes(); },
         [this] { return mutableResidentBytes(); },
         [this] { return detached_ ? reparseDetached() : reparseBuffer(); });
@@ -470,8 +440,7 @@ LiveSaveOutcome LiveFile::save(const SaveOptions& options) {
         return outcome;
     }
     rawMappedFrameIds_.clear();
-    id3v1CommentEditable_ = true;
-    resetId3Tracking();
+    id3v1Tracker_.reset();
     return outcome;
 }
 

@@ -90,31 +90,23 @@ inline constexpr size_t kId3v1BlockSize = 128;
 
 using Id3v1Comment = std::array<char, kId3v1CommentSize>;
 
-/** The ID3v2 comment/track as last observed, for the v1.0 restore decision. */
-struct Id3CommentTrack {
-    std::string comment;
-    unsigned int track = 0;
-
-    bool operator==(const Id3CommentTrack& other) const {
-        return comment == other.comment && track == other.track;
-    }
-};
-
 /**
- * The live ID3v2 comment/track pair. A comment or track change legitimately
- * re-renders ID3v1's 30-byte comment as the v1.1 28+NUL+track layout, so the
- * restore must stand down when either value moved since it was recorded. A
- * title/artist/album/genre edit leaves both alone.
+ * Physical ID3v1 mutation intent, shared by both bindings and the save policy.
+ *
+ * The v1.0 30-byte comment may only be restored when this write/save neither
+ * changed ID3v1's comment or track nor explicitly stripped the tag. The fact is
+ * recorded where the mutation actually happens (the physical ID3v1 owner), not
+ * inferred from logical property names or another tag's scalar projection.
  */
-inline Id3CommentTrack read_id3v2_comment_track(TagLib::File* file) {
-    Id3CommentTrack out;
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    TagLib::ID3v2::Tag* v2 = mpeg ? mpeg->ID3v2Tag() : nullptr;
-    if (v2 == nullptr) return out;
-    out.comment = v2->comment().to8Bit(true);
-    out.track = v2->track();
-    return out;
-}
+class Id3v1MutationTracker {
+public:
+    void noteCommentOrTrackMutation() { mutated_ = true; }
+    bool commentOrTrackMutated() const { return mutated_; }
+    void reset() { mutated_ = false; }
+
+private:
+    bool mutated_ = false;
+};
 
 /**
  * Return the 30-byte comment region when `block` is a 128-byte TAG block whose

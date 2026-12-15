@@ -586,9 +586,10 @@ static void record_written_keys(const TagLib::PropertyMap& propMap,
     }
 }
 
-tl_error_code apply_live_property_map(TagLib::File* file,
-                                      std::span<const uint8_t> data,
-                                      std::set<std::string>* writtenKeys) {
+tl_error_code apply_live_property_map(
+    TagLib::File* file, std::span<const uint8_t> data,
+    std::set<std::string>* writtenKeys,
+    Id3v1MutationTracker* id3v1Tracker) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     TagLib::PropertyMap propMap;
     if (tl_error_code rc = decode_msgpack_to_propmap(data.data(), data.size(), propMap);
@@ -604,16 +605,17 @@ tl_error_code apply_live_property_map(TagLib::File* file,
         // A live map is a DELTA (taglib_live_bridge.h): each named field goes
         // to its physical owner instead of replacing every tag from the union
         // projection.
-        apply_live_property_delta(file, propMap);
+        apply_live_property_delta(file, propMap, id3v1Tracker);
     }
     return TL_SUCCESS;
 }
 
-tl_error_code apply_live_write_map(TagLib::File* file,
-                                   std::span<const uint8_t> data,
-                                   std::set<std::string>* rawMappedIdsWritten,
-                                   std::set<std::string>* rawMappedIdsRemoved,
-                                   std::set<std::string>* writtenKeys) {
+tl_error_code apply_live_write_map(
+    TagLib::File* file, std::span<const uint8_t> data,
+    std::set<std::string>* rawMappedIdsWritten,
+    std::set<std::string>* rawMappedIdsRemoved,
+    std::set<std::string>* writtenKeys,
+    Id3v1MutationTracker* id3v1Tracker) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     if (data.empty()) return TL_SUCCESS;
 
@@ -637,7 +639,7 @@ tl_error_code apply_live_write_map(TagLib::File* file,
             file, propMap, read_mp4_item_names(data.data(), data.size()),
             read_mp4_write_kind(data.data(), data.size()));
     } else if (!propMap.isEmpty()) {
-        apply_live_property_delta(file, propMap);
+        apply_live_property_delta(file, propMap, id3v1Tracker);
     }
 
     tl_error_code rc = apply_pictures_from_msgpack(file, data);

@@ -43,8 +43,6 @@ export function sameGroup(
 export interface BasicTagWrite {
   /** The values the write carried; `""`/`0` are clears. */
   readonly entries: Record<string, string[]>;
-  /** A typed track clear also clears the sibling total. */
-  readonly clearingTrack: boolean;
 }
 
 /** One typed setter value as its property entries (`""`/`0` are clears). */
@@ -69,7 +67,6 @@ export function basicTagWriteEntries(
     const value = data[key];
     entries[key] = entryValue(value);
   }
-  const clearingTrack = data.track !== undefined && data.track <= 0;
-  if (clearingTrack) entries.totalTracks = [];
-  return { entries, clearingTrack };
+  if (data.track !== undefined && data.track <= 0) entries.totalTracks = [];
+  return { entries };
 }

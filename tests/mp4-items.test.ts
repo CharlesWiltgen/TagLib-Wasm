@@ -4899,4 +4899,148 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     }
   });
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] exact-atom contract: clearing a typed MOOD leaves both typed case variants`, async () => {
+      const seed = await seeded([
+        ["MOOD", 7, APPLE, 21],
+        ["Mood", 8, APPLE, 21],
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.removeProperty("MOOD");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the clear rewrote a typed atom`,
+        ).toStrictEqual(seed.atoms);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a FOO_BAR property write leaves a binary FOO-BAR atom`, async () => {
+      const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
+      const seeder = await tlSeed.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      let seedBytes: Uint8Array;
+      try {
+        seeder.setMP4FreeformItems([
+          {
+            mean: APPLE,
+            name: "FOO-BAR",
+            type: "jpeg",
+            value: new Uint8Array([1, 2, 3]),
+          },
+        ]);
+        expect(seeder.save(), "seed save").toStrictEqual(true);
+        seedBytes = new Uint8Array(seeder.getFileBuffer());
+      } finally {
+        seeder.dispose();
+      }
+      const binaryLine = `${APPLE}:FOO-BAR=#13:010203`;
+      expect(
+        freeformAtomsOnDisk(seedBytes).includes(binaryLine),
+        "seed lacks the binary atom",
+      ).toStrictEqual(true);
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seedBytes);
+      try {
+        file.setProperties({ FOO_BAR: ["new text"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const after = freeformAtomsOnDisk(file.getFileBuffer());
+        expect(
+          after.includes(binaryLine),
+          `${backend}: the binary FOO-BAR atom was overwritten`,
+        ).toStrictEqual(true);
+        expect(
+          after.includes(`${APPLE}:FOO_BAR=new text`),
+          `${backend}: the text FOO_BAR atom was not written`,
+        ).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a logical total write drops stale text totals and aliases`, async () => {
+      const seed = await seeded(
+        [
+          ["TRACKTOTAL", "10"],
+          ["TOTALTRACKS", "9"],
+          ["DISCTOTAL", "5"],
+        ],
+        { trkn: "3/10", disk: "2/5" },
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ totalTracks: ["12"], totalDiscs: ["6"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const reopened = await tl.open(file.getFileBuffer());
+        try {
+          expect(
+            reopened.properties().totalTracks,
+            `${backend}: a stale text total supplied the typed total`,
+          ).toBeUndefined();
+          expect(reopened.properties().totalDiscs).toBeUndefined();
+        } finally {
+          reopened.dispose();
+        }
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the saved atom list`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            trkn: "3/12",
+            disk: "2/6",
+            [freeformLineKey("TRACKTOTAL")]: null,
+            [freeformLineKey("TOTALTRACKS")]: null,
+            [freeformLineKey("DISCTOTAL")]: null,
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a logical total write preserves a typed total atom`, async () => {
+      const seed = await seeded([["TRACKTOTAL", 11, APPLE, 21]], {
+        trkn: "3/10",
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ totalTracks: ["12"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the typed total atom was removed`,
+        ).toStrictEqual(withDelta(seed.atoms, { trkn: "3/12" }));
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: setTrack ignores a freeform TRACKNUMBER denominator`, async () => {
+      const seed = await seeded([["TRACKNUMBER", "7/15"]], {}, ["trkn"]);
+      for (const via of ["tag().setTrack", "setProperty"] as const) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          if (via === "tag().setTrack") file.tag().setTrack(4);
+          else file.setProperty("TRACKNUMBER", "4");
+          expect(file.save(), `${backend}/${via}: save`).toStrictEqual(true);
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}/${via}: a freeform twin supplied the denominator`,
+          ).toStrictEqual(withDelta(seed.atoms, { trkn: "4/0" }));
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+  }
 });

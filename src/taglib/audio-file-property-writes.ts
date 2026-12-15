@@ -85,9 +85,9 @@ export function setPropertyOnHandle(
 /**
  * A bare number write on an int-pair field keeps an existing total, matching
  * tag().setTrack() and applyTags({track}) (taglib-eq3). A raw "n/total" and an
- * empty clear still win. Emscripten folds the total eagerly, so without this,
- * setting the total before the number lost it where WASI's save-time fold kept
- * it.
+ * empty clear still win. On MP4 the native owner reads the live trkn/disk
+ * denominator itself (single-property write kind), so a freeform TRACKNUMBER
+ * twin can never supply it.
  */
 function preserveIntPairTotal(
   handle: WasmFileHandle,
@@ -97,7 +97,8 @@ function preserveIntPairTotal(
   if (
     (wireKey !== "TRACKNUMBER" && wireKey !== "DISCNUMBER") ||
     value === "" ||
-    value.includes("/")
+    value.includes("/") ||
+    handle.isMP4()
   ) {
     return value;
   }

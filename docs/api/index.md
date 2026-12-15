@@ -1374,12 +1374,12 @@ Every setter returns the same `MutableTag`, so writes can be chained. `save()` i
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
 On MP4 these setters are field-level, not atom-level. A clear (`""` or `0`)
-removes only the standard atom (`©nam`, `trkn`, `©day`, …) and leaves
-an unowned freeform twin such as `----:com.apple.iTunes:TITLE` in place. The
-comment setter is the exception: `setComment("")` writes the full PropertyMap,
-so it applies the freeform twin-clear as well. `setTrack(n)` keeps a stated
-pair's denominator; a `setProperties({ trackNumber })` write replaces the raw
-pair.
+removes only the standard atom (`©nam`, `trkn`, `©day`, …) and leaves an
+unowned freeform twin such as `----:com.apple.iTunes:TITLE` in place. The
+comment clear is a field-level comment delta that also removes text freeform
+COMMENT twins (typed twins stay). `setTrack(n)` keeps a stated pair's
+denominator at the native `trkn`/`disk` owner; a `setProperties({ trackNumber })`
+write replaces the raw pair.
 
 #### Property Map Methods
 
@@ -1408,11 +1408,12 @@ the same way; `setProperties({ albumArtist: ["VA"] })` changes only
 `albumArtist`.
 
 A total-only write (`{ TRACKTOTAL: ["12"] }` or `{ DISCTOTAL: … }`) pairs with
-the number already on the file, in every format (`"5/11"` → `"5/12"`). Vorbis
-(FLAC, OGG), WAV and AIFF store the result as separate `TRACKNUMBER`/
-`TRACKTOTAL` fields; ID3 (MP3) and MP4 store the combined `"n/total"` value. A
-pair supplied in the same map wins. A total needs a number: on a file with no
-number, the pair encodes as `0/<total>` (`"0/12"`).
+the number already on the file (`"5/11"` → `"5/12"`). ID3 (MP3), MP4 and
+WAV/AIFF (through their ID3v2 tag) store the combined `"n/total"` value.
+Separate-field owners (Vorbis FLAC/OGG, APEv2) reconcile every existing
+slash-form number in place and store the total as its own field; they do not
+synthesize a number when none exists. On a combined-pair format with no number,
+the pair encodes as `0/<total>` (`"0/12"`). A pair supplied in the same map wins.
 
 ```typescript
 setProperties(properties: PropertyMap): void
@@ -1433,9 +1434,9 @@ getProperty(key: string): string[] | undefined
 Set a single property value.
 
 A `TRACKTOTAL`/`DISCTOTAL` write follows the same rule as `setProperties`: it
-replaces a denominator the number field already states, in every format —
-separate `TRACKNUMBER`/`TRACKTOTAL` fields on Vorbis (FLAC, OGG), WAV and AIFF;
-the combined `"n/total"` value on ID3 (MP3) and MP4.
+replaces a denominator the number field already states on ID3 (MP3), MP4 and
+WAV/AIFF (combined `"n/total"` in ID3v2), and reconciles every slash-form number
+on separate-field owners (Vorbis, APEv2).
 
 ```typescript
 setProperty(key: string, value: string): void
@@ -1902,12 +1903,14 @@ setMP4Item(key: string, value: string): void
   is the advisory byte, an integer 0–255 (an empty value removes it).
 - `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
   call changes exactly the atom it names. Calls apply in order: a property
-  write drops the pending text atoms it supersedes, and the item/list log is
-  applied to the file last, so an item write after a property write wins for
-  that atom in the same save. A typed (non-UTF-8) freeform atom is never
-  removed by a property clear; it is replaced by a non-empty item/list write
-  under its own key, or by a property write TagLib stores on that exact atom
-  (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin survives).
+  write drops the pending text atoms it supersedes, so an item write after a
+  property write wins for that atom in the same save. A typed (non-UTF-8)
+  freeform atom is never removed by a property clear; it is replaced by a
+  non-empty item/list write under its own key, or by a property write TagLib
+  stores on that exact atom (a `title` write lands on `©nam`, so a typed
+  `----:…:TITLE` twin survives). The `rtng` advisory is the exception: it routes
+  through the advisory property writer, which also drops a legacy freeform
+  `----:com.apple.iTunes:ITUNESADVISORY` atom regardless of type.
 
 ##### Throws
 
@@ -1926,7 +1929,8 @@ removeMP4Item(key: string): void
 
 Removes exactly the atom named. An unowned freeform twin of the same field, a
 typed atom, and every other atom are left alone. `covr`, `stem` and `chpl` are
-rejected; `rtng` clears the advisory byte.
+rejected; `rtng` clears the advisory byte and also removes a legacy freeform
+`----:com.apple.iTunes:ITUNESADVISORY` atom.
 
 ##### Parameters
 
@@ -2352,13 +2356,14 @@ interface TagInput {
 ```
 
 Writing `totalTracks`/`totalDiscs` replaces a denominator the number field
-already states, in every format: `applyTags({ totalTracks: 11 })` on a file
-reading `"3/12"` writes `"3/11"`. Vorbis (FLAC, OGG), WAV and AIFF store the
-result as a separate `TRACKNUMBER`/`TRACKTOTAL` pair; ID3 (MP3) and MP4 store
-the combined `"n/total"` value. On one open handle the later of a pair and a
+already states: `applyTags({ totalTracks: 11 })` on a file reading `"3/12"`
+writes `"3/11"`. ID3 (MP3), MP4 and WAV/AIFF (through their ID3v2 tag) store
+the combined `"n/total"` value; Vorbis (FLAC, OGG) and APEv2 reconcile every
+existing slash-form number and store the total separately, without synthesizing
+a number when none exists. On a combined-pair format with no number, the pair
+encodes as `0/<total>` (`"0/12"`). On one open handle the later of a pair and a
 total wins; a pair supplied in the same update still clears a stale separate
-total. A total needs a number: on a file with no number, the pair encodes as
-`0/<total>` (`"0/12"`).
+total.
 
 #### PictureType
 

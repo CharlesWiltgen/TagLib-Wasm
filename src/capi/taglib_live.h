@@ -118,18 +118,10 @@ private:
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
-    void noteTagMutation();
-    /** Note property fields an operation named, then the value comparison. */
-    void noteFieldsWritten(const std::set<std::string>& keys);
-    void resetId3Tracking();
-
-    /** The ID3v2 comment/track as last observed by a write. */
-    std::string id3v2Comment_;
-    unsigned int id3v2Track_ = 0;
 
     bool mp4_ = false;
-    /** False once a write may legitimately re-render the ID3v1 comment/track. */
-    bool id3v1CommentEditable_ = true;
+    /** Physical ID3v1 comment/track mutation intent (shared save policy). */
+    taglib_wasm::Id3v1MutationTracker id3v1Tracker_;
     /**
      * ID3V1-mapped frame IDs currently holding a raw-written value on this
      * handle (Embind's rawMappedFrameIds twin). Non-empty => save() must skip

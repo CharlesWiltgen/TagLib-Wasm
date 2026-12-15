@@ -782,6 +782,40 @@ function decodeTit2Text(body: Uint8Array): string {
   }
 }
 
+it("raw TIT2 survives a typed clear and typed property write until removed", async () => {
+  for (const backend of BACKENDS) {
+    const { taglib, file } = await openMp3(backend);
+    const body = utf8TextFrame("Raw Keep");
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("TIT2", [body]);
+      file.tag().setTitle("");
+      file.setProperties({ TITLE: ["Typed Loses"] });
+      const live = file.getId3v2Frames("TIT2");
+      expect(
+        live.length,
+        `${backend}: typed writes changed the raw frame set`,
+      ).toStrictEqual(1);
+      expect([...live[0].data], `${backend}: raw body`).toStrictEqual([
+        ...body,
+      ]);
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      const frames = reopened.getId3v2Frames("TIT2");
+      expect(frames.length).toStrictEqual(1);
+      expect([...frames[0].data]).toStrictEqual([...body]);
+      expect(reopened.tag().title).toStrictEqual("Raw Keep");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 it("read-freshness for modeled IDs reports the live tag on both backends (spec caveat 3)", async () => {
   const results: Record<string, string> = {};
   for (const backend of BACKENDS) {

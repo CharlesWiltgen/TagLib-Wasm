@@ -13,4 +13,8 @@ export const MP4_ITEM_NAMES_KEY = "_mp4ItemNames";
 export const MP4_WRITE_KIND_KEY = "_mp4WriteKind";
 
 /** The property-surface write kind the native MP4 writer needs. */
-export type MP4PropertyWriteKind = "propertyMap" | "typedSetter" | "comment";
+export type MP4PropertyWriteKind =
+  | "propertyMap"
+  | "typedSetter"
+  | "singleProperty"
+  | "comment";

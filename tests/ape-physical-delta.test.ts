@@ -455,3 +455,46 @@ describe("APEv2 ID3v1 v1.0 comment preservation", () => {
     }
   }
 });
+
+describe("APEv2 slash-form track total reconciliation", () => {
+  for (const backend of BACKENDS) {
+    for (const format of FORMATS) {
+      it(`[${backend}] ${format.name}: a total write reconciles physical TRACK and preserves flags`, async () => {
+        const src = await seedItems(format.path, [
+          apeItem("TRACK", "3/12", true),
+          apeItem("COMPOSER", "Old", true),
+        ]);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(src);
+        let saved: Uint8Array;
+        try {
+          file.setProperties({ TRACKTOTAL: ["11"] });
+          expect(file.save(), `${backend}/${format.name}: save`).toStrictEqual(
+            true,
+          );
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        expect(
+          itemOf(saved, "TRACK"),
+          `${backend}/${format.name}: physical TRACK denominator`,
+        ).toStrictEqual({ key: "TRACK", value: "3/11", flags: 1 });
+        expect(
+          itemOf(saved, "COMPOSER"),
+          `${backend}/${format.name}: untouched item and flag`,
+        ).toStrictEqual({ key: "COMPOSER", value: "Old", flags: 1 });
+        const reopened = await tl.open(saved);
+        try {
+          expect(
+            reopened.properties().trackNumber,
+            `${backend}/${format.name}: projected track`,
+          ).toStrictEqual(["3/11"]);
+          expect(reopened.properties().totalTracks).toStrictEqual(["11"]);
+        } finally {
+          reopened.dispose();
+        }
+      });
+    }
+  }
+});

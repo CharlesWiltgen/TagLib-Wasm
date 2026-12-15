@@ -7,7 +7,10 @@ import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
-import { mergeTagUpdatesInto } from "../utils/tag-mapping.ts";
+import {
+  exactPairProperties,
+  mergeTagUpdatesInto,
+} from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -138,7 +141,10 @@ export async function writeTagsBatch(
       const update = byPath.get(displayPath)!;
       const merged =
         update.tags !== undefined
-          ? mergeTagUpdatesInto(audioFile.properties(), update.tags)
+          ? mergeTagUpdatesInto(
+              exactPairProperties(audioFile, audioFile.properties()),
+              update.tags,
+            )
           : {};
       // Raw wire-key entries fold into the same map so one setProperties call
       // carries every change (taglib-pmhp review). The empty-array removal

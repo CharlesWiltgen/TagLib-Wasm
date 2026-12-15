@@ -76,19 +76,25 @@ function stageTrackWrite(
   if (value > 0 && total !== undefined) {
     // The raw TRACKNUMBER is the one canonical pair field on both backends.
     // A positive total writes "n/total"; a non-positive one must drop the
-    // denominator, and a bare value through the handle does exactly that
-    // (the AudioFile.setProperty facade is what re-attaches stated totals).
-    handle.setProperty(
-      RAW_TRACK_WIRE_KEY,
-      total > 0 ? `${value}/${total}` : String(value),
-    );
+    // denominator. On MP4 a bare single-property write preserves the live
+    // trkn/disk denominator, so use the replace-pair property-map kind there.
+    if (total > 0) {
+      handle.setProperty(RAW_TRACK_WIRE_KEY, `${value}/${total}`);
+    } else if (handle.isMP4()) {
+      handle.setProperties({ [RAW_TRACK_WIRE_KEY]: [String(value)] });
+    } else {
+      handle.setProperty(RAW_TRACK_WIRE_KEY, String(value));
+    }
     return;
   }
   // ID3v2::Tag::setTrack replaces the whole TRCK/trkn field, so a bare number
   // over a stated "3/12" would destroy the total. When the raw field carries a
   // pair, rewrite it through the property surface with the new numerator
   // (taglib-eq3). A non-positive value is a clear and takes the setTagData path.
-  const existing = value > 0 ? handle.getProperty(RAW_TRACK_WIRE_KEY) : "";
+  // MP4 resolves the live trkn/disk denominator at its native owner; its
+  // flattened TRACKNUMBER property can be fed by an unrelated freeform twin.
+  const existing =
+    value > 0 && !handle.isMP4() ? handle.getProperty(RAW_TRACK_WIRE_KEY) : "";
   const slash = existing.indexOf("/");
   if (slash !== -1) {
     handle.setProperty(RAW_TRACK_WIRE_KEY, `${value}${existing.slice(slash)}`);

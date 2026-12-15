@@ -110,11 +110,34 @@ export function mergeTagUpdatesInto(
   return newProps;
 }
 
+/**
+ * MP4's flattened property projection can carry a freeform TRACKNUMBER twin
+ * beside the standard trkn/disk pair. Read each pair from its live atom so
+ * number-only reconciliation never inherits a twin's denominator.
+ */
+export function exactPairProperties(
+  file: AudioFile,
+  props: PropertyMap,
+): PropertyMap {
+  if (!file.isMP4()) return props;
+  const next: PropertyMap = { ...props };
+  for (const [rawKey, atom] of [
+    ["trackNumber", "trkn"],
+    ["discNumber", "disk"],
+  ] as const) {
+    const exact = file.getMP4Item(atom);
+    if (exact === undefined) delete next[rawKey];
+    else next[rawKey] = [exact];
+  }
+  return next;
+}
+
 export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
 ): void {
-  file.setProperties(mergeTagUpdatesInto(file.properties(), tags));
+  const current = exactPairProperties(file, file.properties());
+  file.setProperties(mergeTagUpdatesInto(current, tags));
 }
 
 /** Apply the basic text fields. */

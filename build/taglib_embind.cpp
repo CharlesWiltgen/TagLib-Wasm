@@ -674,15 +674,8 @@ private:
     std::set<std::string> rawMappedFrameIds;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
-    // The ID3v2 comment/track as last observed by a save. A change since then
-    // legitimately re-renders ID3v1's 30-byte v1.0 comment as v1.1, so the
-    // restore stands down (taglib_id3v1_comment.h).
-    std::string id3v2Comment_;
-    unsigned int id3v2Track_ = 0;
-    // False once the caller named COMMENT/TRACKNUMBER: an explicit clear can
-    // leave ID3v2's value unchanged (it was already empty), so comparing the
-    // pair alone cannot see it and the old footer would come back.
-    bool id3v1CommentEditable_ = true;
+    // Physical ID3v1 comment/track mutation intent (shared save policy).
+    taglib_wasm::Id3v1MutationTracker id3v1Tracker_;
     // A pre-write refusal (e.g. unrepresentable ASF order), read after a failed
     // save so the JS layer can surface a clear error instead of a silent reorder.
     std::string lastSaveError_;
@@ -692,39 +685,6 @@ private:
     /** Reject every later verb once a failed save dropped the parsed file. */
     void requireValid() const {
         if (!isValid()) throw_invalid_live_handle();
-    }
-
-    void resetId3Tracking() {
-        const taglib_wasm::Id3CommentTrack pair =
-            taglib_wasm::read_id3v2_comment_track(
-                fileRef && fileRef->file() ? fileRef->file() : nullptr);
-        id3v2Comment_ = pair.comment;
-        id3v2Track_ = pair.track;
-        id3v1CommentEditable_ = true;
-    }
-
-    /** Re-check the ID3v2 comment/track pair, mirroring LiveFile. */
-    void noteTagMutation() {
-        const taglib_wasm::Id3CommentTrack pair =
-            taglib_wasm::read_id3v2_comment_track(
-                fileRef && fileRef->file() ? fileRef->file() : nullptr);
-        if (pair.comment != id3v2Comment_ || pair.track != id3v2Track_)
-            id3v1CommentEditable_ = false;
-        id3v2Comment_ = pair.comment;
-        id3v2Track_ = pair.track;
-    }
-
-    /** Mark a COMMENT/TRACKNUMBER write as an edit (either spelling). */
-    void noteFieldWritten(const std::string& key) {
-        const TagLib::String upper =
-            TagLib::String(key, TagLib::String::UTF8).upper();
-        if (upper == "COMMENT" || upper == "TRACKNUMBER")
-            id3v1CommentEditable_ = false;
-    }
-
-    void noteFieldsWritten(const std::set<std::string>& keys) {
-        for (const auto& key : keys) noteFieldWritten(key);
-        noteTagMutation();
     }
 
     /**
@@ -742,7 +702,6 @@ private:
             // model, so resolving it at load fixes tag().genre,
             // properties(), getMP4Item("©gen") and save() at once.
             taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-            resetId3Tracking();
             return true;
         }
 
@@ -789,7 +748,6 @@ private:
             // letting `detected` keep ownership too would free it twice.
             fileRef = std::make_unique<TagLib::FileRef>(detected.release());
             taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-            resetId3Tracking();
             return !fileRef->isNull();
         }
 
@@ -878,9 +836,7 @@ public:
         stream.reset();
         rawMappedFrameIds.clear();
         partial = false;
-        id3v2Comment_.clear();
-        id3v2Track_ = 0;
-        id3v1CommentEditable_ = true;
+        id3v1Tracker_.reset();
     }
 
     bool save() { return save_with_id3_options(4, 0, false); }
@@ -893,7 +849,7 @@ public:
 
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
         // A partial handle holds the sparse head+tail image, not the file.
-        // Its save path re-reads the source and applies a diff instead.
+        // Its save path re-reads the source and replays the recorded edits.
         if (!fileRef || partial || !stream) return false;
         lastSaveError_.clear();
         taglib_live::SaveOptions options;
@@ -904,7 +860,7 @@ public:
         options.explicitId3v1 = explicitOptions;
         const taglib_live::LiveSaveOutcome outcome =
             taglib_live::save_live_file(
-                fileRef, options, id3v1CommentEditable_, rawMappedFrameIds,
+                fileRef, options, id3v1Tracker_, rawMappedFrameIds,
                 [this]() {
                     return std::span<const char>(stream->bufData(),
                                                  stream->bufSize());
@@ -918,6 +874,7 @@ public:
             // The reparse turned every raw write into a typed frame, so the
             // Duplicate-suppression set describes the PREVIOUS save.
             rawMappedFrameIds.clear();
+            id3v1Tracker_.reset();
             return true;
         }
         if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
@@ -1026,11 +983,6 @@ public:
         // projection, so an unrelated COMPOSER write overwrote an artist the
         // caller never edited.
         TagLib::PropertyMap propMap;
-        // Record the caller's keys BEFORE the int-pair fold: a total-only
-        // TRACKTOTAL write synthesizes TRACKNUMBER in propMap, and naming that
-        // synthesized key must not count as a TRACKNUMBER edit (WASI records
-        // the same pre-fold set in taglib_write.cpp).
-        std::set<std::string> writtenKeys;
         val keys = val::global("Object").call<val>("keys", properties);
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
@@ -1051,11 +1003,10 @@ public:
             }
             // An empty list is an explicit clear and must reach the delta.
             propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
-            writtenKeys.insert(key);
         }
 
-        taglib_wasm::apply_live_property_delta(fileRef->file(), propMap);
-        noteFieldsWritten(writtenKeys);
+        taglib_wasm::apply_live_property_delta(
+            fileRef->file(), propMap, &id3v1Tracker_);
     }
     
     // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
@@ -1129,9 +1080,8 @@ public:
         if (!value.empty())
             values.append(TagLib::String(value, TagLib::String::UTF8));
         delta["COMMENT"] = values;
-        taglib_wasm::apply_live_property_delta(fileRef->file(), delta);
-        id3v1CommentEditable_ = false;
-        noteTagMutation();
+        taglib_wasm::apply_live_property_delta(
+            fileRef->file(), delta, &id3v1Tracker_);
     }
 
     // One named field, applied as a DELTA to the physical owner(s) that can
@@ -1149,10 +1099,9 @@ public:
             taglib_wasm::apply_mp4_written_properties(
                 fileRef->file(), delta, {});
         } else {
-            taglib_wasm::apply_live_property_delta(fileRef->file(), delta);
+            taglib_wasm::apply_live_property_delta(
+                fileRef->file(), delta, &id3v1Tracker_);
         }
-        noteFieldWritten(key);
-        noteTagMutation();
     }
     
     // MP4-specific methods
@@ -1835,6 +1784,9 @@ public:
         if (!v1.isUndefined() && v1.as<bool>()) mask |= TagLib::FLAC::File::ID3v1;
         if (!v2.isUndefined() && v2.as<bool>()) mask |= TagLib::FLAC::File::ID3v2;
         if (mask) flac->strip(mask);
+        if (mask & TagLib::FLAC::File::ID3v1) {
+            id3v1Tracker_.noteCommentOrTrackMutation();
+        }
     }
 
     // Get all ratings from the audio file
@@ -2247,25 +2199,16 @@ unsigned int TagWrapper::year() const {
 unsigned int TagWrapper::track() const {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return 0;
-    // Share APEv2 numeric ownership with the property projection: a physical
-    // TRACKNUMBER alias (no TRACK) still reads its number on both backends.
-    if (file != nullptr && taglib_wasm::is_ape_family(file)) {
+    // The scalar reader uses the same property projection WASI reads, so a
+    // present primary pair owns the value (including an explicit zero) and an
+    // absent pair falls through the ordered physical fallbacks identically on
+    // both backends.
+    if (file != nullptr) {
         const TagLib::PropertyMap props = taglib_wasm::read_live_properties(file);
         auto it = props.find("TRACKNUMBER");
         return it != props.end() && !it->second.isEmpty()
                    ? static_cast<unsigned int>(it->second.front().toInt())
                    : 0;
-    }
-    if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
-        // Read from the same property projection WASI uses, so legacy
-        // WM/Track ownership (taglib_asf_properties.h) and the numeric mirror
-        // agree on both backends.
-        TagLib::PropertyMap props = asf->properties();
-        taglib_wasm::merge_asf_unsupported_properties_into(asf, props);
-        auto it = props.find("TRACKNUMBER");
-        if (it != props.end() && !it->second.isEmpty())
-            return static_cast<unsigned int>(it->second.front().toInt());
-        return 0;
     }
     return tag->track();
 }
@@ -2273,69 +2216,63 @@ unsigned int TagWrapper::track() const {
 void TagWrapper::setTitle(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TIT2")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "TITLE", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "TITLE", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     tag->setTitle(text);
     taglib_wasm::force_text_frame_utf8(file, "TIT2");
-    if (owner != nullptr) owner->noteTagMutation();
 }
 
 void TagWrapper::setArtist(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TPE1")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "ARTIST", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "ARTIST", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     tag->setArtist(text);
     taglib_wasm::force_text_frame_utf8(file, "TPE1");
-    if (owner != nullptr) owner->noteTagMutation();
 }
 
 void TagWrapper::setAlbum(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TALB")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "ALBUM", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "ALBUM", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     tag->setAlbum(text);
     taglib_wasm::force_text_frame_utf8(file, "TALB");
-    if (owner != nullptr) owner->noteTagMutation();
 }
 
 void TagWrapper::setComment(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "COMM")) return;
     // MP4 has one tag whose item surface the property engine does not own;
     // the typed setter is already the per-field write there.
     if (file == nullptr ||
         dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
         tag->setComment(TagLib::String(value, TagLib::String::UTF8));
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     // Same mutation engine as a property COMMENT write: a typed comment must
@@ -2345,35 +2282,31 @@ void TagWrapper::setComment(const std::string& value) {
     if (!value.empty())
         values.append(TagLib::String(value, TagLib::String::UTF8));
     delta["COMMENT"] = values;
-    taglib_wasm::apply_live_property_delta(file, delta);
-    if (owner != nullptr) {
-        owner->noteFieldWritten("COMMENT");
-        owner->noteTagMutation();
-    }
+    taglib_wasm::apply_live_property_delta(
+        file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr);
 }
 
 void TagWrapper::setGenre(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TCON")) return;
     const TagLib::String text(value, TagLib::String::UTF8);
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "GENRE", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "GENRE", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     tag->setGenre(text);
     taglib_wasm::force_text_frame_utf8(file, "TCON");
-    if (owner != nullptr) owner->noteTagMutation();
 }
 
 void TagWrapper::setYear(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TDRC")) return;
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
@@ -2383,28 +2316,26 @@ void TagWrapper::setYear(unsigned int value) {
         TagLib::StringList values;
         if (!text.isEmpty()) values.append(text);
         delta["DATE"] = values;
-        taglib_wasm::apply_live_property_delta(file, delta);
-        if (owner != nullptr) owner->noteTagMutation();
+        taglib_wasm::apply_live_property_delta(
+            file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr);
         return;
     }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "DATE", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "DATE", text);
-        if (owner != nullptr) owner->noteTagMutation();
         return;
     }
     tag->setYear(value);
     taglib_wasm::force_text_frame_utf8(file, "TDRC");
-    if (owner != nullptr) owner->noteTagMutation();
 }
 
 void TagWrapper::setTrack(unsigned int value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return;
+    if (taglib_wasm::id3v2_raw_write_blocks_frame(file, "TRCK")) return;
     const TagLib::String text =
         value != 0 ? TagLib::String::number(value) : TagLib::String();
     if (file != nullptr && taglib_wasm::is_ape_family(file)) {
@@ -2414,36 +2345,22 @@ void TagWrapper::setTrack(unsigned int value) {
         TagLib::StringList values;
         if (!text.isEmpty()) values.append(text);
         delta["TRACKNUMBER"] = values;
-        taglib_wasm::apply_live_property_delta(file, delta);
-        if (owner != nullptr) {
-            owner->noteFieldWritten("TRACKNUMBER");
-            owner->noteTagMutation();
-        }
+        taglib_wasm::apply_live_property_delta(
+            file, delta, owner != nullptr ? &owner->id3v1Tracker_ : nullptr);
         return;
     }
     if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         taglib_wasm::apply_matroska_scalar(matroska, "TRACKNUMBER", text);
-        if (owner != nullptr) {
-            owner->noteFieldWritten("TRACKNUMBER");
-            owner->noteTagMutation();
-        }
         return;
     }
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         taglib_wasm::apply_asf_scalar(asf, "TRACKNUMBER", text);
-        if (owner != nullptr) {
-            owner->noteFieldWritten("TRACKNUMBER");
-            owner->noteTagMutation();
-        }
         return;
     }
     tag->setTrack(value);
     taglib_wasm::force_text_frame_utf8(file, "TRCK");
-    if (owner != nullptr) {
-        // The named TRACKNUMBER operation stands the ID3v1 v1.0 comment
-        // restore down even when the value itself did not change.
-        owner->noteFieldWritten("TRACKNUMBER");
-        owner->noteTagMutation();
+    if (owner != nullptr && taglib_wasm::has_live_id3v1_tag(file)) {
+        owner->id3v1Tracker_.noteCommentOrTrackMutation();
     }
 }
 

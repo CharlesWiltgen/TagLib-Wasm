@@ -196,11 +196,14 @@ Audio metadata is typically stored in specific locations:
 - **Header (first 1MB)**: ID3v2 tags (MP3), FLAC metadata blocks, MP4 atoms
 - **Footer (last 128KB)**: ID3v1 tags (MP3), APE tags
 
-For a 500MB audio file, Smart Partial Loading:
+For a 500MB audio file that fits the partial-loading rules, Smart Partial Loading:
 
 - **Without**: Loads all 500MB into memory
 - **With**: Loads only ~1.1MB (1MB header + 128KB footer)
 - **Performance gain**: ~450x less memory usage
+
+Files that cannot be windowed (see Limitations) fall back to a full load, so the
+saving applies only to eligible files.
 
 ### Usage
 
@@ -233,10 +236,10 @@ The window applies to:
 
 ### What the Window Saves
 
-With the default windows the file data in memory is capped at about 1.1MB
+For an eligible file the data kept in memory is capped at about 1.1MB
 regardless of file size — roughly 450x less than a full read of a 500MB file.
 Raising the window sizes raises that cap, and never by more than the windows
-themselves.
+themselves. A file that falls back to a full load is not capped.
 
 ### Smart Save Behavior
 
@@ -274,9 +277,10 @@ example `{ id3v2Version: 3 }`) therefore reads back normalized.
 ### Best Practices
 
 1. **Use it for reads**: a `File` larger than the windows is windowed by
-   default; there is nothing to switch on.
-2. **Budget the window, not the file**: with the defaults the memory cost is
-   about 1.1MB for any file size.
+   default when the format is eligible; files that cannot be windowed are read
+   in full.
+2. **Budget the window, not the file**: when the window applies, the default
+   memory cost is about 1.1MB; a full-load fallback reads the whole file.
 3. **Use `saveToFile()` for partial handles**: it re-reads the complete source
    and writes the result. `save()` and `getFileBuffer()` throw when only the
    windows are in memory, so use `{ partial: false }` when you need the bytes.

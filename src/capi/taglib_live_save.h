@@ -124,7 +124,7 @@ inline bool save_with_policy(TagLib::FileRef& ref, const SaveOptions& options,
 template <typename ResidentBytes, typename MutableResidentBytes, typename Reparse>
 inline LiveSaveOutcome save_live_file(
     std::unique_ptr<TagLib::FileRef>& ref, const SaveOptions& options,
-    bool id3v1CommentEditable,
+    const taglib_wasm::Id3v1MutationTracker& id3v1Tracker,
     const std::set<std::string>& rawMappedFrameIds,
     ResidentBytes&& residentBytes, MutableResidentBytes&& mutableResidentBytes,
     Reparse&& reparse) {
@@ -137,8 +137,8 @@ inline LiveSaveOutcome save_live_file(
         mpeg != nullptr && options.explicitAny() && options.id3v1Mode == 2;
 
     std::optional<taglib_wasm::Id3v1Comment> comment30;
-    if (taglib_wasm::has_live_id3v1_tag(file) && id3v1CommentEditable &&
-        !removingId3v1) {
+    if (taglib_wasm::has_live_id3v1_tag(file) &&
+        !id3v1Tracker.commentOrTrackMutated() && !removingId3v1) {
         const std::span<const char> resident = residentBytes();
         if (resident.empty()) {
             // An unreadable footer is never a reason to save blind: the v1.0

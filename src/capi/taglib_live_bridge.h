@@ -28,6 +28,8 @@
 
 namespace taglib_wasm {
 
+class Id3v1MutationTracker;
+
 /** Read projection of `file`, defined in taglib_read.cpp. */
 tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
                               size_t* outSize);
@@ -42,9 +44,10 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
  * live handle can tell an explicit clear (a field it must treat as edited)
  * from a read-back echo.
  */
-tl_error_code apply_live_property_map(TagLib::File* file,
-                                      std::span<const uint8_t> data,
-                                      std::set<std::string>* writtenKeys = nullptr);
+tl_error_code apply_live_property_map(
+    TagLib::File* file, std::span<const uint8_t> data,
+    std::set<std::string>* writtenKeys = nullptr,
+    Id3v1MutationTracker* id3v1Tracker = nullptr);
 
 /**
  * Apply one live write map to an open file. The map carries only the keys the
@@ -56,11 +59,12 @@ tl_error_code apply_live_property_map(TagLib::File* file,
  * calls. The batch save path passes NULL and derives its one-shot flag from the
  * returned written set instead.
  */
-tl_error_code apply_live_write_map(TagLib::File* file,
-                                   std::span<const uint8_t> data,
-                                   std::set<std::string>* rawMappedIdsWritten,
-                                   std::set<std::string>* rawMappedIdsRemoved,
-                                   std::set<std::string>* writtenKeys = nullptr);
+tl_error_code apply_live_write_map(
+    TagLib::File* file, std::span<const uint8_t> data,
+    std::set<std::string>* rawMappedIdsWritten,
+    std::set<std::string>* rawMappedIdsRemoved,
+    std::set<std::string>* writtenKeys = nullptr,
+    Id3v1MutationTracker* id3v1Tracker = nullptr);
 
 } // namespace taglib_wasm
 
