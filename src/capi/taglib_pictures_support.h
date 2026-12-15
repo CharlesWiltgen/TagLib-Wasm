@@ -471,12 +471,23 @@ inline bool replace_picture_by_type(TagLib::File* file,
     if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(tag)) {
         const auto targetType =
             TagLib::FLAC::Picture::typeFromString(typeName);
-        const TagLib::List<TagLib::FLAC::Picture*> pictures =
-            xiph->pictureList();
-        for (auto* existing : pictures) {
-            if (existing->type() == targetType) {
-                xiph->removePicture(existing, true);
+        // pictureList() returns an implicitly shared copy whose internal list
+        // owns the pictures (autoDelete). Collect pointers into an independent
+        // non-owning vector and destroy that shared copy BEFORE any mutation:
+        // otherwise its destructor deletes removed/untouched pictures still
+        // owned by the tag (or the removed pointer again).
+        std::vector<TagLib::FLAC::Picture*> matching;
+        {
+            const TagLib::List<TagLib::FLAC::Picture*> pictures =
+                xiph->pictureList();
+            for (auto* existing : pictures) {
+                if (existing->type() == targetType) {
+                    matching.push_back(existing);
+                }
             }
+        }
+        for (auto* existing : matching) {
+            xiph->removePicture(existing, true);
         }
         xiph->addPicture(flac_picture_from_variant(picture));
         return true;

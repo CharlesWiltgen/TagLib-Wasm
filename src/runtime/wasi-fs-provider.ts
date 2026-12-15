@@ -7,10 +7,13 @@
 
 import type { FileIdentity } from "../utils/file-identity.ts";
 
-/** A host file descriptor opened for the guest, with its generation snapshot. */
+/** A host file descriptor opened for the guest, with both generations. */
 export type OpenedFileIdentity = {
   readonly path: string;
+  /** Descriptor generation sampled when the host opened it. */
   readonly identity?: FileIdentity;
+  /** Descriptor generation sampled again after native load + projection. */
+  readonly afterIdentity?: FileIdentity;
 };
 
 export type WasiFileHandle = {
@@ -19,7 +22,7 @@ export type WasiFileHandle = {
   seekSync(offset: number, whence: 0 | 1 | 2): number;
   truncateSync(size: number): void;
   close(): void;
-  /** The opened descriptor's generation (fstat at open), when reportable. */
+  /** The live descriptor's current generation, when reportable. */
   identity(): FileIdentity | undefined;
 };
 

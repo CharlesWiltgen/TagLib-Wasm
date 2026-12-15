@@ -25,6 +25,7 @@
 #include <matroskafile.h>
 #include <mp4file.h>
 #include <mpegfile.h>
+#include <mpegheader.h>
 #include <mpcfile.h>
 #include <oggflacfile.h>
 #include <opusfile.h>
@@ -160,6 +161,33 @@ int mod_channels(const char* s) {
     return 0;
 }
 
+class MpegHeaderFile : public TagLib::File {
+public:
+    explicit MpegHeaderFile(TagLib::IOStream* stream)
+        : TagLib::File(stream) {}
+    TagLib::Tag* tag() const override { return nullptr; }
+    TagLib::AudioProperties* audioProperties() const override { return nullptr; }
+    bool save() override { return false; }
+};
+
+/** An anchored MPEG frame chain: two consecutive valid frames at audio start. */
+bool mpeg_anchored_stream(TagLib::IOStream* stream,
+                          TagLib::offset_t start) {
+    if (start < 0) return false;
+    MpegHeaderFile file(stream);
+    const TagLib::MPEG::Header first(&file, start, false);
+    if (!first.isValid() || first.frameLength() <= 0) return false;
+    const TagLib::offset_t secondOffset =
+        start + static_cast<TagLib::offset_t>(first.frameLength());
+    const TagLib::MPEG::Header second(&file, secondOffset, false);
+    stream->clear();
+    stream->seek(0, TagLib::IOStream::Beginning);
+    if (!second.isValid()) return false;
+    return first.version() == second.version() &&
+           first.layer() == second.layer() &&
+           first.sampleRate() == second.sampleRate();
+}
+
 bool is_printable_fourcc(const char* p) {
     for (int i = 0; i < 4; ++i) {
         const unsigned c = u8(p + i);
@@ -234,15 +262,21 @@ bool aiff_structure_valid(TagLib::IOStream* stream) {
     return hasKnownChunk;
 }
 
+enum class CandidateStrength {
+    Structural,
+    Compatibility,
+    Speculative,
+};
+
 struct Candidate {
     tl_format format;
     std::unique_ptr<TagLib::FileRef> ref;
-    bool speculative = false;
+    CandidateStrength strength = CandidateStrength::Structural;
 };
 
 void push_candidate(std::vector<Candidate>& candidates, tl_format format,
                     taglib_wasm::SelectedFile&& found,
-                    bool speculative = false) {
+                    CandidateStrength strength = CandidateStrength::Structural) {
     if (found.ref == nullptr) return;
     for (const Candidate& existing : candidates) {
         if (existing.format == format) return;
@@ -250,7 +284,7 @@ void push_candidate(std::vector<Candidate>& candidates, tl_format format,
     Candidate candidate;
     candidate.format = format;
     candidate.ref = std::move(found.ref);
-    candidate.speculative = speculative;
+    candidate.strength = strength;
     candidates.push_back(std::move(candidate));
 }
 
@@ -399,34 +433,47 @@ void collect_structural(TagLib::IOStream* stream, TagLib::offset_t id3End,
                        try_selected<TagLib::Matroska::File>(
                            stream, TL_FORMAT_MATROSKA));
     }
-    // MPEG frame scanning is speculative: an embedded valid frame header
-    // inside another container is not container evidence.
+    // An anchored, consecutively verified MPEG frame chain at the audio start
+    // is structural evidence; an incidental frame header found elsewhere by
+    // the permissive scan is only speculative.
+    const bool anchoredMpeg = mpeg_anchored_stream(stream, id3End);
     push_candidate(candidates, TL_FORMAT_MP3,
                    try_selected<TagLib::MPEG::File>(stream, TL_FORMAT_MP3),
-                   true);
+                   anchoredMpeg ? CandidateStrength::Structural
+                                : CandidateStrength::Speculative);
 }
 
-bool mod_layout_valid(TagLib::IOStream* stream, const std::vector<char>& head,
-                      TagLib::offset_t id3End) {
-    if (head.size() < 1084 || inside_metadata(1080, id3End)) return false;
+enum class TrackerLayout { Invalid, Truncated, Valid };
+
+TrackerLayout mod_layout(TagLib::IOStream* stream, const std::vector<char>& head,
+                         TagLib::offset_t id3End) {
+    if (head.size() < 1084 || inside_metadata(1080, id3End)) {
+        return TrackerLayout::Invalid;
+    }
     const char* signature = head.data() + 1080;
     const int channels = mod_channels(signature);
-    if (channels <= 0) return false;
+    if (channels <= 0) return TrackerLayout::Invalid;
     const unsigned songLength = u8(&head[950]);
-    if (songLength == 0 || songLength > 128) return false;
+    if (songLength == 0 || songLength > 128) return TrackerLayout::Invalid;
     unsigned maxOrder = 0;
     for (unsigned i = 0; i < songLength; ++i) {
         const unsigned order = u8(&head[952 + i]);
-        if (order >= 128) return false;
+        if (order >= 128) return TrackerLayout::Invalid;
         if (order > maxOrder) maxOrder = order;
     }
     const uint64_t patterns = static_cast<uint64_t>(maxOrder) + 1;
-    // A four-channel pattern block is the minimum valid storage; the
-    // signature channel count is not used as a hard file-size floor because
-    // truncated modules still open in TagLib's parser.
-    const uint64_t minimum = 1084ULL + patterns * 64ULL * 4ULL * 4ULL;
+    // One pattern row is 64 rows * channels * 4 bytes: the declared channel
+    // count is part of the geometry (a 2-channel module is smaller than a
+    // four-channel one; an 8-channel one requires more). A header whose file
+    // is shorter than its declared geometry is admitted only as compatibility
+    // evidence (TagLib's parser still opens truncated modules), never as
+    // strong evidence competing with another structural candidate.
+    const uint64_t minimum =
+        1084ULL + patterns * 64ULL * static_cast<uint64_t>(channels) * 4ULL;
     const TagLib::offset_t length = stream_length(stream);
-    return length >= 0 && static_cast<uint64_t>(length) >= minimum;
+    if (length < 0) return TrackerLayout::Invalid;
+    return static_cast<uint64_t>(length) >= minimum ? TrackerLayout::Valid
+                                                    : TrackerLayout::Truncated;
 }
 
 bool it_layout_valid(const std::vector<char>& head, TagLib::offset_t length) {
@@ -502,9 +549,13 @@ void collect_trackers(TagLib::IOStream* stream, TagLib::offset_t id3End,
         push_candidate(candidates, TL_FORMAT_S3M,
                        try_format_selected(stream, TL_FORMAT_S3M));
     }
-    if (mod_layout_valid(stream, head, id3End)) {
+    if (const TrackerLayout layout = mod_layout(stream, head, id3End);
+        layout != TrackerLayout::Invalid) {
         push_candidate(candidates, TL_FORMAT_MOD,
-                       try_format_selected(stream, TL_FORMAT_MOD));
+                       try_format_selected(stream, TL_FORMAT_MOD),
+                       layout == TrackerLayout::Valid
+                           ? CandidateStrength::Structural
+                           : CandidateStrength::Compatibility);
     }
 }
 
@@ -591,8 +642,10 @@ void collect_weak_probes(TagLib::IOStream* stream, TagLib::offset_t start,
         }
     }
 
-    // TrueAudio: validated TTA1 header with CRC (or a non-empty TTA2 header),
-    // with the truncated degenerate head preserved for very short streams.
+    // TrueAudio: validated TTA1 header with CRC, with the truncated degenerate
+    // head preserved for very short streams. A non-empty TTA2 prefix is never
+    // validated structural evidence: it is admitted only speculatively, like
+    // an incidental signature, so it cannot outrank a real container/tracker.
     if (matches_at(head.data(), head.size(), 0, "TTA", 3) &&
         head.size() >= 4 && (head[3] == '1' || head[3] == '2')) {
         const char version = head[3];
@@ -627,7 +680,10 @@ void collect_weak_probes(TagLib::IOStream* stream, TagLib::offset_t start,
         if (valid) {
             push_candidate(candidates, TL_FORMAT_TTA,
                            try_selected<TagLib::TrueAudio::File>(
-                               stream, TL_FORMAT_TTA));
+                               stream, TL_FORMAT_TTA),
+                           version == '1'
+                               ? CandidateStrength::Structural
+                               : CandidateStrength::Speculative);
         }
     }
 }
@@ -649,18 +705,31 @@ SelectedFile select_file(TagLib::IOStream* stream,
     collect_trackers(stream, id3End, candidates);
     collect_weak_probes(stream, id3End, candidates);
 
-    // A speculative frame scan cannot compete with validated evidence.
-    const bool hasNonSpeculative = std::any_of(
+    // Keep only the strongest evidence tier: structural evidence beats
+    // compatibility admission (truncated modules), which beats speculative
+    // frame/prefix scans. Two candidates in the winning tier remain a genuine
+    // conflict and are refused below.
+    const bool hasStructural = std::any_of(
         candidates.begin(), candidates.end(),
-        [](const Candidate& candidate) { return !candidate.speculative; });
-    if (hasNonSpeculative) {
-        candidates.erase(
-            std::remove_if(candidates.begin(), candidates.end(),
-                           [](const Candidate& candidate) {
-                               return candidate.speculative;
-                           }),
-            candidates.end());
-    }
+        [](const Candidate& candidate) {
+            return candidate.strength == CandidateStrength::Structural;
+        });
+    const bool hasCompatibility = std::any_of(
+        candidates.begin(), candidates.end(),
+        [](const Candidate& candidate) {
+            return candidate.strength == CandidateStrength::Compatibility;
+        });
+    const CandidateStrength preferred =
+        hasStructural
+            ? CandidateStrength::Structural
+            : (hasCompatibility ? CandidateStrength::Compatibility
+                                : CandidateStrength::Speculative);
+    candidates.erase(
+        std::remove_if(candidates.begin(), candidates.end(),
+                       [preferred](const Candidate& candidate) {
+                           return candidate.strength != preferred;
+                       }),
+        candidates.end());
 
     if (candidates.size() == 1) {
         return {std::move(candidates[0].ref), candidates[0].format};

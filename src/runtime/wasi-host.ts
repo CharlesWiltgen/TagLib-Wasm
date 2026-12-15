@@ -3,6 +3,7 @@ import type {
   OpenedFileIdentity,
   WasiFileHandle,
 } from "./wasi-fs-provider.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import { joinPath as join } from "../utils/path.ts";
 import { UTF8_DECODER } from "../utils/utf8.ts";
 
@@ -26,6 +27,20 @@ type FdEntry =
   | { type: "preopen"; realPath: string; virtualPath: string }
   | { type: "file"; file: WasiFileHandle; path: string };
 
+type OpenedFileTrace = {
+  readonly path: string;
+  readonly file: WasiFileHandle;
+  readonly identity?: FileIdentity;
+};
+
+function liveIdentity(file: WasiFileHandle): FileIdentity | undefined {
+  try {
+    return file.identity();
+  } catch {
+    return undefined;
+  }
+}
+
 type WasiImports = Record<
   string,
   (...args: any[]) => number | void | OpenedFileIdentity[]
@@ -43,7 +58,7 @@ export function createWasiImports(
 ): WasiImportDisposable {
   const fds = new Map<number, FdEntry>();
   let nextFd = 3;
-  const openedFiles: OpenedFileIdentity[] = [];
+  const openedFiles: OpenedFileTrace[] = [];
 
   for (const [virtualPath, realPath] of Object.entries(config.preopens)) {
     fds.set(nextFd, { type: "preopen", realPath, virtualPath });
@@ -235,6 +250,7 @@ export function createWasiImports(
         file = undefined;
         openedFiles.push({
           path: realPath,
+          file: opened,
           ...(identity !== undefined ? { identity } : {}),
         });
         const { dv } = getMemory();
@@ -278,7 +294,14 @@ export function createWasiImports(
       openedFiles.length = 0;
     },
     takeOpenedFileIdentities: () => {
-      const entries = openedFiles.map((entry) => ({ ...entry }));
+      const entries = openedFiles.map((entry) => {
+        const afterIdentity = liveIdentity(entry.file);
+        return {
+          path: entry.path,
+          ...(entry.identity !== undefined ? { identity: entry.identity } : {}),
+          ...(afterIdentity !== undefined ? { afterIdentity } : {}),
+        };
+      });
       openedFiles.length = 0;
       return entries;
     },

@@ -11,13 +11,19 @@
  * requested path and destination identity, apply the current mode to the temp,
  * then rename atomically over the resolved destination (or write through the
  * verified descriptor when it has hard links — non-atomic by design, so both
- * the link and its aliases see the edit). A replacement performed by another
- * process after the final check remains an OS-level race; for absent
- * destinations the same synchronous stat check is that boundary.
+ * the link and its aliases see the edit). A missing destination binds a
+ * canonical parent path and that parent's identity; an unresolvable parent or
+ * an unavailable parent identity is indeterminate and refused. A replacement
+ * performed by another process after the final check remains an OS-level race;
+ * for absent destinations the same synchronous stat/link check is that
+ * boundary.
  *
- * A failure never leaves a temp file behind or truncates the destination for
- * atomic publication; the hard-link write-through is the documented exception
- * (it truncates and rewrites the shared inode through a verified descriptor).
+ * Temp cleanup is ownership-checked on both success and failure: the temp
+ * pathname is unlinked only when an lstat shows a regular file whose
+ * descriptor-derived identity still matches the publication's own temp; an
+ * unowned or unverifiable entry is left alone. The hard-link write-through is
+ * the documented exception to atomic publication (it truncates and rewrites
+ * the shared inode through a verified descriptor).
  */
 import { errorMessage, FileOperationError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
@@ -386,11 +392,17 @@ function captureAbsentExpectation(target: string): PublishExpectation {
     const parentIdentity = identityFromStat(
       statExistingSync(fs, resolvedParent),
     );
+    if (parentIdentity === undefined) {
+      return {
+        kind: "absent",
+        indeterminate: `cannot establish the identity of the destination's parent directory (${resolvedParent})`,
+      };
+    }
     return {
       kind: "absent",
       parent: resolvedParent,
       resolved: joinHostPath(resolvedParent, leaf),
-      ...(parentIdentity !== undefined ? { parentIdentity } : {}),
+      parentIdentity,
     };
   } catch (error) {
     return { kind: "absent", indeterminate: errorMessage(error) };
@@ -534,7 +546,12 @@ function checkAbsentExpectation(
   }
   if (resolved === undefined || expectation.resolved === undefined) return;
   if (resolved !== expectation.resolved) throw destinationChanged(target);
-  if (expectation.parentIdentity === undefined) return;
+  if (expectation.parentIdentity === undefined) {
+    throw indeterminateDestinationError(
+      target,
+      "the parent directory identity cannot be established",
+    );
+  }
   const parent =
     expectation.parent ?? splitHostPath(expectation.resolved).parent;
   const parentPath = parent === "" ? "." : parent;
@@ -645,6 +662,30 @@ function ensureResolvedTargetSync(
   checkAbsentExpectation(fs, expectation, resolved, target);
 }
 
+/** Unlink the temp name only while it still names our regular temp inode. */
+function removeOwnedTemp(
+  fs: SyncFs,
+  temp: string,
+  ownedIdentity: FileIdentity,
+): void {
+  try {
+    const entry = lstatExistingSync(fs, temp);
+    if (
+      entry === undefined ||
+      entry.isSymbolicLink === true ||
+      entry.isFile !== true
+    ) {
+      return;
+    }
+    const current = identityFromStat(entry);
+    if (current !== undefined && sameFileIdentity(ownedIdentity, current)) {
+      fs.unlink(temp);
+    }
+  } catch {
+    // The temp file is already gone, replaced, or cannot be removed here.
+  }
+}
+
 function writeAtomicSync(
   fs: SyncFs,
   resolved: string,
@@ -707,11 +748,7 @@ function writeAtomicSync(
         if (isAlreadyExists(linkError)) throw destinationChanged(target);
         throw linkError;
       }
-      try {
-        fs.unlink(temp);
-      } catch {
-        // The committed destination already owns the inode.
-      }
+      removeOwnedTemp(fs, temp, writtenIdentity);
     } else {
       fs.rename(temp, resolved);
     }
@@ -726,24 +763,7 @@ function writeAtomicSync(
       }
     }
     if (created && ownedIdentity !== undefined) {
-      try {
-        const entry = lstatExistingSync(fs, temp);
-        if (
-          entry !== undefined &&
-          entry.isSymbolicLink !== true &&
-          entry.isFile === true
-        ) {
-          const current = identityFromStat(entry);
-          if (
-            current !== undefined &&
-            sameFileIdentity(ownedIdentity, current)
-          ) {
-            fs.unlink(temp);
-          }
-        }
-      } catch {
-        // The temp file is already gone, replaced, or cannot be removed here.
-      }
+      removeOwnedTemp(fs, temp, ownedIdentity);
     }
     throw error;
   }

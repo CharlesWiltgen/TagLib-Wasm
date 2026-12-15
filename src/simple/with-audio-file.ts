@@ -1,12 +1,20 @@
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
-import { bindPath, readFileData, resolveAbsolutePath } from "../utils/file.ts";
+import {
+  bindPath,
+  readFileAcquisition,
+  resolveAbsolutePath,
+  type FileDataAcquisition,
+} from "../utils/file.ts";
 import {
   FileIdentityChangedError,
   type FileIdentity,
 } from "../utils/file-identity.ts";
-import { openWithExpectedIdentity } from "../taglib/taglib-class.ts";
+import {
+  openPrivateBufferWithHint,
+  openWithExpectedIdentity,
+} from "../taglib/taglib-class.ts";
 import { getTagLib } from "./config.ts";
 
 async function usingAudioFile<T>(
@@ -67,10 +75,10 @@ export async function withAudioFileSave(
   // saves in place and rewrites the caller's file. The disk surfaces are
   // applyTagsToFile and the batch writers.
   const bound = bindPath(file);
-  let input: AudioFileInput = bound;
   if (typeof bound === "string") {
+    let acquired: FileDataAcquisition;
     try {
-      input = await readFileData(bound, expectedIdentity);
+      acquired = await readFileAcquisition(bound, expectedIdentity);
     } catch (error) {
       if (error instanceof FileIdentityChangedError) {
         throw new FileOperationError(
@@ -82,9 +90,29 @@ export async function withAudioFileSave(
       }
       throw error;
     }
+    const taglib = await getTagLib();
+    // Private bytes with the original path hint: extension-assisted parsing
+    // works, the acquisition generation is carried, and no in-place save
+    // destination is attached.
+    const audioFile = openPrivateBufferWithHint(
+      taglib,
+      acquired.data,
+      bound,
+      acquired.identity ?? expectedIdentity,
+    );
+    return usingAudioFile(audioFile, (audioFile) => {
+      fn(audioFile);
+      if (!audioFile.save()) {
+        throw new FileOperationError(
+          "save",
+          "Failed to save metadata changes. The file may be read-only or corrupted.",
+        );
+      }
+      return audioFile.getFileBuffer();
+    });
   }
   return withAudioFile(
-    input,
+    bound,
     (audioFile) => {
       fn(audioFile);
       if (!audioFile.save()) {

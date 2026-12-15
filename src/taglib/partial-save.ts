@@ -30,7 +30,7 @@ import {
   partialGeometryAvailable,
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
-import type { Backing, WindowLayout } from "./persistence.ts";
+import type { Backing, SaveOutcome, WindowLayout } from "./persistence.ts";
 import { sourceReadError } from "./open-handle.ts";
 import { renderFailure, runRender } from "./persistence.ts";
 import {
@@ -277,7 +277,7 @@ function settleAfterPublish(
 
 export async function savePartial(
   context: PartialSaveContext,
-): Promise<Backing> {
+): Promise<SaveOutcome> {
   const { backing, target } = context;
   const origin = backing.originPath;
   const relation = resolveTargetRelation(origin, backing.identity, target);
@@ -321,7 +321,7 @@ export async function savePartial(
     // Take the remaining edits after publication completes: edits recorded
     // while the publication was suspended belong to the next batch.
     const remaining = backing.edits.slice(batch.length);
-    return settleAfterPublish(context, {
+    const settled = settleAfterPublish(context, {
       windows,
       remaining,
       batchLength: batch.length,
@@ -329,6 +329,7 @@ export async function savePartial(
       inPlace: same,
       committedIdentity,
     });
+    return { backing: settled, committedIdentity };
   } catch (error) {
     unwrapRecordedHandle(context.handle()).invalidate?.();
     throw error;

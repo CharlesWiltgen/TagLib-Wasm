@@ -168,12 +168,9 @@ export async function openFromBuffer(
   // pathname lookup: an unavailable identity stays unavailable and operations
   // that depend on it refuse.
   const captureIdentity = loaded.identity;
-  const rawHandle = createFileHandle();
-  const fileHandle: WasmFileHandle = module.isWasi
-    ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
-    : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
-  try {
-    if (loaded.kind === "window") {
+  if (loaded.kind === "window") {
+    const fileHandle = createWasmFileHandle(module, createFileHandle);
+    try {
       const { head, tail, totalSize } = loaded.window;
       if (fileHandle.loadPartial?.(head, tail, totalSize, parseName) !== true) {
         throw new InvalidFormatError(
@@ -196,21 +193,74 @@ export async function openFromBuffer(
         input,
         backing,
       );
+    } catch (error) {
+      if (typeof fileHandle.destroy === "function") {
+        fileHandle.destroy();
+      }
+      throw error;
     }
-    const uint8Array = loaded.data;
-    const success = fileHandle.loadFromBuffer(uint8Array, parseName);
-    if (!success) {
+  }
+  const fileHandle = createFullBufferHandle(
+    module,
+    loaded.data,
+    parseName,
+    createFileHandle,
+  );
+  const backing = createFullBacking(boundSource, captureIdentity);
+  return new AudioFileImpl(module, fileHandle, boundSource, input, backing);
+}
+
+function createWasmFileHandle(
+  module: TagLibModule,
+  createFileHandle: CreateFileHandle,
+): WasmFileHandle {
+  const rawHandle = createFileHandle();
+  return module.isWasi
+    ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
+    : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
+}
+
+function createFullBufferHandle(
+  module: TagLibModule,
+  bytes: Uint8Array,
+  filenameHint: string | undefined,
+  createFileHandle: CreateFileHandle,
+): WasmFileHandle {
+  const fileHandle = createWasmFileHandle(module, createFileHandle);
+  try {
+    if (fileHandle.loadFromBuffer(bytes, filenameHint) !== true) {
       throw new InvalidFormatError(
         "Failed to load audio file. File may be corrupted or in an unsupported format",
-        uint8Array.byteLength,
+        bytes.byteLength,
       );
     }
-    const backing = createFullBacking(boundSource, captureIdentity);
-    return new AudioFileImpl(module, fileHandle, boundSource, input, backing);
+    return fileHandle;
   } catch (error) {
     if (typeof fileHandle.destroy === "function") {
       fileHandle.destroy();
     }
     throw error;
   }
+}
+
+/**
+ * Open already-acquired private bytes with the original path as the selector's
+ * filename hint and the acquisition identity, but no source/origin path: the
+ * handle renders in memory and has no in-place save destination.
+ */
+export function openPrivateBuffer(
+  module: TagLibModule,
+  bytes: Uint8Array,
+  filenameHint: string | undefined,
+  identity: FileIdentity | undefined,
+  createFileHandle: CreateFileHandle,
+): AudioFile {
+  const fileHandle = createFullBufferHandle(
+    module,
+    bytes,
+    filenameHint,
+    createFileHandle,
+  );
+  const backing = createFullBacking(undefined, identity);
+  return new AudioFileImpl(module, fileHandle, undefined, bytes, backing);
 }

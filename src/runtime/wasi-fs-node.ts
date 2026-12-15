@@ -24,10 +24,9 @@ function mapOpenFlags(options: WasiOpenOptions): string {
 
 function createNodeFileHandle(fs: NodeFs, fd: number): WasiFileHandle {
   let position = 0;
-  const identity = identityFromStat(fs.fstatSync(fd));
 
   return {
-    identity: () => identity,
+    identity: () => identityFromStat(fs.fstatSync(fd)),
     readSync(target: Uint8Array): number | null {
       const n = fs.readSync(fd, target, 0, target.length, position);
       if (n === 0) return null;

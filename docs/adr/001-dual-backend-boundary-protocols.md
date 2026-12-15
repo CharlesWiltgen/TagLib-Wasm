@@ -25,10 +25,11 @@
 > reads were added, the staged `ExtendedTag.id3v2Frames` field was removed, and
 > absent scalar values/types changed; this document is kept as the historical
 > record of the decision that shaped the wrappers, not as current guidance.
-> `_`-prefixed keys still appear in the live model only as transient
-> structured-verb arguments (for example `_addPicture`,
-> `_replacePictureByType`, `_mp4ChapterStyle`, `_mp4AtomEdits`), never as
-> stored tag data.
+> `_`-prefixed keys still appear in the live model, but never as stored tag
+> data: `_tag`, `_mp4Items`, and `_mp4Freeform` are read-projection fields
+> returned by `tl_live_get_state`, while structured-verb arguments (for
+> example `_addPicture`, `_replacePictureByType`, `_mp4ChapterStyle`,
+> `_mp4AtomEdits`) are transient write verbs.
 
 ## Context
 
@@ -97,8 +98,9 @@ diverge in ways that have already caused real bugs:
    rather than being a write-time directive: foreign-`mean` MP4 atom names rode
    it out of C++ so `getMP4Item()` could resolve a name TagLib's PropertyMap
    cannot represent, and back in so a staged overwrite kept the slot current.
-   The live model later replaced it with the `_mp4Items` / `_mp4Freeform` read
-   projection channels and the `_mp4AtomEdits` structured write verb. That was
+   The live model later replaced it with the `_tag` / `_mp4Items` /
+   `_mp4Freeform` read projection fields and the `_mp4AtomEdits` structured
+   write verb. That was
    three ad-hoc channels on a boundary with no protocol for them, which is the
    cost this ADR predicted rather than a departure from it.
 

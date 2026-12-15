@@ -99,12 +99,27 @@ function verifyOpenedIdentity(
   const matched = opened.filter((entry) => entry.path === hostPath);
   const entries = matched.length > 0 ? matched : opened;
   if (expectedIdentity === undefined) {
-    return entries.length === 1 ? entries[0].identity : undefined;
+    if (entries.length !== 1) return undefined;
+    const entry = entries[0];
+    if (
+      entry.identity !== undefined &&
+      entry.afterIdentity !== undefined &&
+      !sameFileVersion(entry.identity, entry.afterIdentity)
+    ) {
+      throw new FileOperationError(
+        "read",
+        `${displayPath} changed while it was being read`,
+        displayPath,
+      );
+    }
+    return entry.afterIdentity ?? entry.identity;
   }
   const matches = entries.every(
     (entry) =>
       entry.identity !== undefined &&
-      sameFileVersion(expectedIdentity, entry.identity),
+      entry.afterIdentity !== undefined &&
+      sameFileVersion(expectedIdentity, entry.identity) &&
+      sameFileVersion(expectedIdentity, entry.afterIdentity),
   );
   if (entries.length === 0 || !matches) {
     throw new FileOperationError(
@@ -113,5 +128,5 @@ function verifyOpenedIdentity(
       displayPath,
     );
   }
-  return entries[0].identity ?? expectedIdentity;
+  return entries[0].afterIdentity ?? expectedIdentity;
 }

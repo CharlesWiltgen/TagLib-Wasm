@@ -1211,9 +1211,9 @@ await taglib.copyWithTags("original.mp3", "copy.mp3", {
   comment: "This is a copy",
 });
 
-// Transcode workflow: copy tags to a re-encoded file
-await taglib.copyWithTags("master.flac", "output.mp3", {
-  comment: "Converted from FLAC",
+// Save a tagged copy (audio bytes are copied as-is; no transcoding)
+await taglib.copyWithTags("master.flac", "archive/master.flac", {
+  comment: "Archived copy",
 });
 ```
 
@@ -2280,24 +2280,28 @@ Loading**: when the file was opened with partial loading enabled, `saveToFile()`
 re-reads the complete source, replays the edits the handle accepted onto a
 fresh full handle, and writes the result. Saving in place (no `path`) replaces
 the source through a verified temporary sibling; a different destination
-leaves the source untouched. An absent destination is published with a
-no-replace hard link: if a file appears at that path before the link commits,
-the save aborts without overwriting it. A hard-linked destination is rewritten
-in place through its shared inode via a descriptor whose identity is verified
-first (non-atomic by design: a failure partway through can leave partial bytes
-visible through every link). The commit is one synchronous step: the temp
-sibling is created exclusively and written through its descriptor, whose
-post-write fstat identity is checked against the lstat'd temp directory entry
-without following symlinks, and that entry must remain a regular file before
-it can become the destination; the destination is canonicalized with
+leaves the source untouched. An absent destination binds its canonical parent
+directory and requires that parent's identity (an unresolvable parent or an
+unavailable parent identity is refused as indeterminate), then is published
+with a no-replace hard link: if a file appears at that path before the link
+commits, the save aborts without overwriting it. A hard-linked destination is
+rewritten in place through its shared inode via a descriptor whose identity is
+verified first (non-atomic by design: a failure partway through can leave
+partial bytes visible through every link). The commit is one synchronous step:
+the temp sibling is created exclusively and written through its descriptor,
+whose post-write fstat identity is checked against the lstat'd temp directory
+entry without following symlinks, and that entry must remain a regular file
+before it can become the destination; the destination is canonicalized with
 filesystem-faithful realpath, its parent directory is captured at validation
-and revalidated, and its identity, exact link count and current mode are
-revalidated immediately before the rename (or the verified-descriptor
-write-through); the current mode is applied to the temp sibling. A replaced
-temp pathname, retargeted symlink, replaced destination or changed hard-link
-count aborts without writing, and cleanup removes a temp only when the entry is
-a regular file whose identity still matches the descriptor this publication
-owns. No await separates the checks from
+and revalidated with its identity, and the destination's identity, exact link
+count and current mode are revalidated immediately before the rename (or the
+verified-descriptor write-through); the current mode is applied to the temp
+sibling. A replaced temp pathname, retargeted symlink, replaced destination or
+changed hard-link count aborts without writing, and cleanup — on both the
+failure path and the no-replace success path — removes a temp only when lstat
+shows a regular file whose identity still matches the descriptor this
+publication owns; an unowned or unverifiable entry is left in place. No await
+separates the checks from
 the commit (an external process racing the final OS syscall remains an OS-level
 race). A WASI path-backed save-as re-checks the source generation after
 detaching it. Publication returns the descriptor-derived identity the handle

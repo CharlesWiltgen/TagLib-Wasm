@@ -269,24 +269,28 @@ describe("content-first native file class selection", () => {
 
     it(`[${backend}] every upstream MOD signature selects MOD`, async () => {
       const original = new Uint8Array(await readFile(FIXTURE.mod));
-      const signatures = [
-        "M.K.",
-        "M!K!",
-        "M&K!",
-        "N.T.",
-        "CD81",
-        "OKTA",
-        "FLT4",
-        "TDZ4",
-        "4CHN",
-        "6CHN",
-        "8CHN",
-        "10CH",
-        "16CN",
+      const signatures: ReadonlyArray<readonly [string, number]> = [
+        ["M.K.", 4],
+        ["M!K!", 4],
+        ["M&K!", 4],
+        ["N.T.", 4],
+        ["CD81", 8],
+        ["OKTA", 8],
+        ["FLT4", 4],
+        ["TDZ4", 4],
+        ["4CHN", 4],
+        ["6CHN", 6],
+        ["8CHN", 8],
+        ["10CH", 10],
+        ["16CN", 16],
       ];
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      for (const signature of signatures) {
-        const bytes = original.slice();
+      for (const [signature, channels] of signatures) {
+        // A valid one-pattern module with the declared channel count:
+        // header/orders (1084) + 64 rows * channels * 4 bytes.
+        const minimum = 1084 + 64 * channels * 4;
+        const bytes = new Uint8Array(Math.max(original.length, minimum));
+        bytes.set(original);
         bytes.set(new TextEncoder().encode(signature), 1080);
         const file = await tl.open(bytes);
         try {

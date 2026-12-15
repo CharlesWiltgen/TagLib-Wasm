@@ -9,7 +9,11 @@ import { TagLibInitializationError } from "../errors.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { mergeTagUpdates } from "../utils/tag-mapping.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
-import { openFromBuffer, openWasiPath } from "./open-audio-file.ts";
+import {
+  openFromBuffer,
+  openPrivateBuffer,
+  openWasiPath,
+} from "./open-audio-file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
 import { captureDestinationExpectation } from "../utils/publish.ts";
 import { saveToFileWithTargetExpectation } from "./audio-file-impl.ts";
@@ -83,6 +87,33 @@ export function openWithExpectedIdentity(
     );
   }
   return openWithModule(module, input, options, expectedIdentity);
+}
+
+/**
+ * @internal Open private bytes carrying the original path as filename hint
+ * and acquisition identity, with no in-place save destination.
+ */
+export function openPrivateBufferWithHint(
+  taglib: TagLib,
+  bytes: Uint8Array,
+  filenameHint: string | undefined,
+  identity: FileIdentity | undefined,
+): AudioFile {
+  const module = tagLibModules.get(taglib);
+  if (module === undefined) {
+    throw new TagLibInitializationError(
+      "TagLib instance is not bound to an initialized module",
+    );
+  }
+  if (!module.createFileHandle) {
+    throw new TagLibInitializationError(
+      "TagLib module not properly initialized: createFileHandle not found. " +
+        "Make sure the module is fully loaded before calling open.",
+    );
+  }
+  return openPrivateBuffer(module, bytes, filenameHint, identity, () =>
+    module.createFileHandle(),
+  );
 }
 
 /**

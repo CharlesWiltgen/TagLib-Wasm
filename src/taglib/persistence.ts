@@ -54,17 +54,24 @@ export type Backing =
       readonly edits: RecordedEdit[];
     };
 
+/** A completed save: the settled backing and the destination identity committed. */
+export type SaveOutcome = {
+  readonly backing: Backing;
+  readonly committedIdentity: FileIdentity;
+};
+
 export interface Persistence {
   /**
-   * Save the live object to `target` and return the backing it now describes
-   * (a partial save may settle to a different source layout, or to a full
-   * image when the rendered metadata no longer fits the windows).
+   * Save the live object to `target` and return the settled backing plus the
+   * destination generation just committed (a partial save may settle to a
+   * different source layout, or to a full image when the rendered metadata no
+   * longer fits the windows).
    */
   saveToFile(
     target: string,
     options?: SaveOptions,
     expectation?: PublishExpectation,
-  ): Promise<Backing>;
+  ): Promise<SaveOutcome>;
 }
 
 function fullBacking(
@@ -296,7 +303,7 @@ export function commitFullSave(
   target: string,
   options: SaveOptions | undefined,
   capturedExpectation?: PublishExpectation,
-): Backing {
+): SaveOutcome {
   const relation = validateFullSaveTarget(backing, target);
   const inPlace = relation.relation === "same";
   const expectation =
@@ -319,7 +326,10 @@ export function commitFullSave(
     throw error;
   }
   const identity = inPlace ? committed : backing.identity;
-  return createSettledFullBacking(backing.originPath, identity);
+  return {
+    backing: createSettledFullBacking(backing.originPath, identity),
+    committedIdentity: committed,
+  };
 }
 
 /**
@@ -334,7 +344,7 @@ async function saveFull(
   target: string,
   options: SaveOptions | undefined,
   expectation?: PublishExpectation,
-): Promise<Backing> {
+): Promise<SaveOutcome> {
   return commitFullSave(handle(), backing, target, options, expectation);
 }
 

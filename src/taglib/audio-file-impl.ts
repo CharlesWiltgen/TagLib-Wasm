@@ -15,6 +15,7 @@ import {
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { readFileIdentitySync, resolveAbsolutePath } from "../utils/file.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import {
   assertSavableHandle,
   type Backing,
@@ -25,7 +26,10 @@ import {
   renderFailure,
   runRender,
 } from "./persistence.ts";
-import type { PublishExpectation } from "../utils/publish.ts";
+import {
+  captureDestinationExpectation,
+  type PublishExpectation,
+} from "../utils/publish.ts";
 import { createBufferHandle } from "./open-handle.ts";
 
 type ExpectationTargetSaver = (
@@ -33,6 +37,18 @@ type ExpectationTargetSaver = (
   options: SaveOptions | undefined,
   expectation: PublishExpectation,
 ) => Promise<void>;
+
+/** One public saveToFile call queued on this handle. */
+type QueuedSave = {
+  readonly targetPath: string;
+  readonly options: SaveOptions | undefined;
+  /** Destination expectation captured before this call's first await. */
+  readonly capturedExpectation: PublishExpectation;
+  /** The newest earlier pending save for the same target path. */
+  readonly predecessor: QueuedSave | undefined;
+  /** The identity this save committed, available to later saves on the same handle. */
+  committedIdentity?: FileIdentity;
+};
 
 const expectationSavers = new WeakMap<AudioFile, ExpectationTargetSaver>();
 
@@ -67,6 +83,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private readonly persistence: Persistence;
   private saveTail: Promise<void> | null = null;
   private pendingSaves = 0;
+  /** The newest pending save for each target path on this handle. */
+  private readonly pendingTargets = new Map<string, QueuedSave>();
 
   constructor(
     module: TagLibModule,
@@ -175,7 +193,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       return true;
     }
 
-    this.backing = commitFullSave(handle, backing, origin, options);
+    this.backing = commitFullSave(handle, backing, origin, options).backing;
     this.clearCaches();
     return true;
   }
@@ -264,19 +282,25 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  private async performSaveToFile(
-    targetPath: string,
-    options: SaveOptions | undefined,
-    expectation?: PublishExpectation,
-  ): Promise<void> {
+  private async performSaveToFile(entry: QueuedSave): Promise<void> {
+    const predecessorIdentity = entry.predecessor?.committedIdentity;
+    const expectation =
+      predecessorIdentity !== undefined
+        ? {
+            kind: "existing" as const,
+            identity: predecessorIdentity,
+            nlink: predecessorIdentity.nlink,
+          }
+        : entry.capturedExpectation;
     this.clearCaches();
     try {
-      const next = await this.persistence.saveToFile(
-        targetPath,
-        options,
+      const outcome = await this.persistence.saveToFile(
+        entry.targetPath,
+        entry.options,
         expectation,
       );
-      this.backing = next;
+      entry.committedIdentity = outcome.committedIdentity;
+      this.backing = outcome.backing;
     } finally {
       this.clearCaches();
     }
@@ -287,14 +311,28 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     options: SaveOptions | undefined,
     expectation?: PublishExpectation,
   ): Promise<void> {
+    if (this.fileHandle !== null) {
+      assertSavableHandle(this.fileHandle, targetPath);
+    }
+    const entry: QueuedSave = {
+      targetPath,
+      options,
+      capturedExpectation:
+        expectation ?? captureDestinationExpectation(targetPath),
+      predecessor: this.pendingTargets.get(targetPath),
+    };
+    this.pendingTargets.set(targetPath, entry);
     this.pendingSaves++;
-    const run = () => this.performSaveToFile(targetPath, options, expectation);
+    const run = () => this.performSaveToFile(entry);
     const previous = this.saveTail;
     const current = previous === null ? run() : previous.then(run, run);
     this.saveTail = current;
     try {
       await current;
     } finally {
+      if (this.pendingTargets.get(targetPath) === entry) {
+        this.pendingTargets.delete(targetPath);
+      }
       this.pendingSaves--;
       if (this.saveTail === current) this.saveTail = null;
     }
