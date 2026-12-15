@@ -6,14 +6,7 @@
  *  - batch entries and queued saves bind their own destination independently;
  *    a later entry or queued save whose captured destination changes rejects
  */
-import {
-  link,
-  mkdtemp,
-  readFile,
-  rm,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { link, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -190,7 +183,7 @@ describe("queued saves bind independently", () => {
       });
     });
 
-    it(`[${backend}] preserves the link count captured by a queued save`, async () => {
+    it(`[${backend}] rejects a queued save when the destination gains a hard link before commit`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MP3));
       await withTempDir(async (dir) => {
@@ -203,20 +196,19 @@ describe("queued saves bind independently", () => {
         );
         try {
           file.tag().setTitle("First");
-          const one = file.saveToFile(target);
+          const save = file.saveToFile(target);
           await started;
-          // The queued call captures a two-link expectation ...
           await link(target, alias);
-          file.tag().setTitle("Second");
-          const two = file.saveToFile(target);
-          // ... that the file no longer matches at commit time.
-          await unlink(alias);
           release();
-          await one;
-          await expectRejects(() => two, FileOperationError);
+          await expectRejects(
+            () => save,
+            FileOperationError,
+            "more hard links",
+          );
         } finally {
           file.dispose();
         }
+        expect(new Uint8Array(await readFile(target))).toStrictEqual(original);
       });
     });
   }

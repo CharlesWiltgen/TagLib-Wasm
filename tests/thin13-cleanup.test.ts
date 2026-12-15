@@ -115,7 +115,7 @@ async function partialWithSuspendedSave(
 describe("thin13 selector evidence", () => {
   for (const backend of BACKENDS) {
     for (const mode of MODES) {
-      it(`[${backend}] ${mode}: padded consecutive MPEG stream is structural despite truncated 8CHN metadata`, async () => {
+      it(`[${backend}] ${mode}: padded consecutive MPEG stream opens as MP3 and round-trips through save`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const frames = mpegFrameChain(5);
         const bytes = new Uint8Array(frames.length + 1);
@@ -148,7 +148,7 @@ describe("thin13 selector evidence", () => {
         });
       });
 
-      it(`[${backend}] ${mode}: incidental embedded MPEG frames do not outrank valid MOD geometry`, async () => {
+      it(`[${backend}] ${mode}: incidental MPEG frames past TagLib's first-KB probe do not outrank the .mod extension`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const mod = new Uint8Array(await readFile(MOD_FIXTURE));
         mod.set(mpegFrameChain(3), 1084);
@@ -279,7 +279,7 @@ describe("thin13 queued destination binding", () => {
   }
 
   it.skipIf(process.platform === "win32")(
-    "does not adopt a predecessor that committed to a different canonical target",
+    "rejects a queued save when its symlink target is retargeted between capture and commit",
     async () => {
       const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
       await withTempDir(async (dir) => {
