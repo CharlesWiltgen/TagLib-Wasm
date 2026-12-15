@@ -11,7 +11,7 @@ import {
   resolveAbsolutePath,
   resolveFileIdentity,
 } from "../utils/file.ts";
-import { joinHostPath, splitHostPath } from "../utils/path.ts";
+import { joinDisplayPath, joinHostPath, splitHostPath } from "../utils/path.ts";
 import { publishExistingFile } from "../utils/publish.ts";
 
 /**
