@@ -1,6 +1,7 @@
 /**
  * Named audio input for buffer-based operations.
- * Provides a name for correlation in batch results.
+ * The name is the filename hint for format selection (for example opening a
+ * tracker by extension) and correlates the input in batch results.
  */
 export interface NamedAudioInput {
   readonly name: string;

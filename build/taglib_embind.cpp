@@ -312,8 +312,8 @@ private:
 
     /**
      * Parse `s` and adopt the result through the one shared native selection
-     * routine (content-first, then tracker signatures, filename hint, and
-     * finally the speculative ID3 prefix).
+     * routine (TagLib content detection first, then tracker extension,
+     * extension admission, and finally the tag-only MPEG prefix).
      */
     bool attach(TagLib::IOStream* s) {
         taglib_wasm::SelectedFile selected = taglib_wasm::select_file(

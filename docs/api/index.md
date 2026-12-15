@@ -43,8 +43,9 @@ JavaScript/TypeScript.
 The Simple API provides the easiest way to read and write audio metadata. Every
 function takes an [`AudioFileInput`](#audiofileinput) — a file path (string),
 buffers (Uint8Array/ArrayBuffer), a browser `File`, or a
-[`NamedAudioInput`](#namedaudioinput): a buffer paired with a name, so batch
-results can be correlated back to their source.
+[`NamedAudioInput`](#namedaudioinput): a buffer paired with a name, used as the
+filename hint for format selection and to correlate batch results back to their
+source.
 
 ### readTags()
 
@@ -502,26 +503,31 @@ zero-length input or junk bytes throw `InvalidFormatError`, a path that is not
 there throws `FileOperationError`, and none of them reports a `source`.
 
 **A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
-buffer has none.** Both bindings use the same content-first native selector, which
-delegates content detection to TagLib as-is, resolves trackers by filename
-extension only, and admits other extension-selected parses only when they carry
-audio evidence. So a named input whose bytes the selector reads _something_ out
-of can still answer a digest where the identical anonymous bytes throw: upstream's
+buffer has none.** Both bindings use the same content-first native selector:
+TagLib's own content detection runs as-is, tracker modules resolve by filename
+extension only (TagLib has no tracker content detector), and other
+extension-selected parses are admitted only when they carry audio evidence.
+Content detection runs before the hint, so a file whose bytes match another
+format's probe (for example a tracker module titled `TTA1…`) opens as that
+probed format, and an anonymous buffer cannot select a tracker (a tracker buffer
+whose bytes begin like an ID3 tag can fall through to the tag-only MPEG
+admission). A named input whose bytes the selector reads _something_ out of can
+still answer a digest where the identical anonymous bytes throw: upstream's
 corrupt `garbage.mp3` answers `source: "audio-payload"` by path and throws as a
-buffer, a junk file named `.mpc` answers `source: "file"` by path, a named tracker
-opens by its extension while an anonymous buffer has none, and an MP4 carrying a
-FLAC track answers `source: "audio-payload"` by path while the anonymous buffer
-trips TagLib's substring FLAC probe. The set measured in this repository's and
-upstream's corpora is pinned by `PATH_ACCEPTS_WHILE_BUFFER_REFUSES` in
-`tests/checksum-input-contract.test.ts`, and property-yielding junk in general
-behaves this way. Read "the call throws" as a promise about zero-length,
-unrecognizable and missing inputs — not as "no corrupt file on disk can answer a
-digest".
+buffer, a junk file named `.mpc` answers `source: "file"` by path, a named
+tracker opens by its extension while an anonymous buffer has none, and an MP4
+carrying a FLAC track answers `source: "audio-payload"` by path while the
+anonymous buffer trips TagLib's substring FLAC probe. The set measured in this
+repository's and upstream's corpora is pinned by
+`PATH_ACCEPTS_WHILE_BUFFER_REFUSES` in `tests/checksum-input-contract.test.ts`,
+and property-yielding junk in general behaves this way. Read "the call throws" as
+a promise about zero-length, unrecognizable and missing inputs — not as "no
+corrupt file on disk can answer a digest".
 
 A path _is_ refused for being nothing at all: zero-byte files are refused whatever
-the extension, and an extension-selected parse must have read audio evidence, so
-`empty.mp3` and a junk `.mp3` are refused exactly as the same bytes are as a
-buffer. A structurally identified container is admitted even with zero measured
+the extension, and a non-tracker extension-admitted parse must have read audio
+evidence, so `empty.mp3` and a junk `.mp3` are refused exactly as the same bytes
+are as a buffer. A structurally identified container is admitted even with zero measured
 audio properties (a metadata-only MP4 whose trailing `moov` lies past the first
 4 KiB, say), and a file whose head is unreadable but whose audio TagLib does read
 (an MP3 behind a large APEv2 tag, say) still opens.
@@ -825,10 +831,12 @@ function writeTagsBatch(
 ```
 
 Each update is applied in one save through TagLib's `PropertyMap`
-(`setProperties`), merging the typed `tags` and raw `properties` channels. A
-path may appear more than once: identical resolved targets share one save with
-the last update winning, while results still cover every input update in input
-order and `onProgress` is called as each input completes (completion order).
+(`setProperties`), merging the typed `tags` and raw `properties` channels. Each
+entry binds its own destination when the batch is invoked and is saved
+independently; a path may appear more than once, and the entry that loses a
+commit race against an earlier duplicate rejects as a changed destination, while
+results still cover every input update in input order and `onProgress` is called
+as each input completes (completion order).
 On MP4, the property-map write erases any mapped freeform atom whose
 projection is empty (for example an Apple-mean binary `BARCODE` item read as
 `barcode: []`) even when the update does not name it; use the Full API's
@@ -2431,8 +2439,9 @@ type AudioFileInput =
 
 #### NamedAudioInput
 
-A buffer paired with a name, so batch results can be correlated back to their
-source.
+A buffer paired with a name. The name is the filename hint for format selection
+(required to open tracker modules from a buffer) and identifies the input in
+batch results.
 
 ```typescript
 interface NamedAudioInput {

@@ -101,13 +101,15 @@ const results = await readTagsBatch(files, { concurrency: 8 });
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // Batch writes: same BatchOptions contract (concurrency, continueOnError,
 // onProgress, signal). Per-file ok/error items in input order; onProgress runs
-// in completion order. A file that
-// fails during its save may be left partially written (saves write in place,
-// not to a temp file); abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
+// in completion order. Saves publish atomically except hard-linked destinations
+// (rewritten in place through the verified inode, so a failure can expose
+// partial bytes); abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
 // — `tags` is the typed merge; `properties` is a raw WIRE-key map with the
 // SAME shape and rule as the Full API's setProperties (empty array removes
-// the key; no empty-string carrier). Both apply in ONE save. A duplicate
-// path applies the last update; an update with no fields still re-saves.
+// the key; no empty-string carrier). Both apply in ONE save. Each entry binds
+// its own destination and is saved independently; a duplicate path is
+// processed once per entry and a later entry whose destination changed rejects;
+// an update with no fields still re-saves.
 await writeTagsBatch([
   { path: "song.mp3", tags: { title: "New" } },
   {

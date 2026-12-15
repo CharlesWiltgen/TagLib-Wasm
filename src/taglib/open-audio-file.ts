@@ -136,7 +136,7 @@ export async function openFromBuffer(
   const readInput = typeof input === "string" ? (boundSource ?? input) : input;
   // A path, browser File, or NamedAudioInput carries a filename hint; an
   // anonymous buffer stays content-only. Content detection still runs before
-  // the hint, and extension admission requires audio evidence.
+  // the hint, and non-tracker extension admission requires audio evidence.
   const parseName =
     filenameHint ??
     (typeof input === "string" ? (boundSource ?? input) : undefined);

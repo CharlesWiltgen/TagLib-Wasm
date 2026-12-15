@@ -564,10 +564,15 @@ authoritative list is the [`SUPPORTED_FORMATS`](src/errors/base.ts) constant
   (`.dsf`/`.dff`), Shorten (`.shn`), the tracker modules
   (`.mod`/`.s3m`/`.it`/`.xm`), and Matroska (`.mka`/`.mkv`/`.webm`)
 
-These open and report their format on both backends. One difference remains: on
-Emscripten, `audioProperties().containerFormat` and `.codec` still report
-`"unknown"` for the formats its sniffer cannot place (APE, DSF, DSDIFF, MPC,
-SHN, and the tracker modules) — their tags and remaining properties load.
+These open and report their format on both backends. Tracker modules select by
+filename extension: open them by path, a browser `File`, or a `NamedAudioInput`
+carrying the extension, since an anonymous `Uint8Array`/`ArrayBuffer` has no
+tracker content detector. Content detection is TagLib's own and runs first, so a
+tracker whose bytes match another format's probe (for example a MOD titled
+`TTA1…`) opens as that probed format. One difference remains: on Emscripten,
+`audioProperties().containerFormat` and `.codec` still report `"unknown"` for
+the formats its sniffer cannot place (APE, DSF, DSDIFF, MPC, SHN, and the tracker
+modules) — their tags and remaining properties load.
 
 ## Performance and Best Practices
 
