@@ -166,54 +166,6 @@ describe("thin13 selector evidence", () => {
         });
       });
 
-      for (const title of ["MPCKSE Live", "MP+7 Live"] as const) {
-        it(`[${backend}] ${mode}: truncated 8CHN MOD titled ${JSON.stringify(title)} stays MOD through a fresh reopen`, async () => {
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const original = new Uint8Array(await readFile(MOD_FIXTURE));
-          const truncated = original.slice(0, 2108);
-          truncated.fill(0, 0, 20);
-          truncated.set(encoder.encode(title), 0);
-          await withTempDir(async (dir) => {
-            const path = join(dir, "truncated.mod");
-            if (mode === "path") await writeFile(path, truncated);
-            const file = await openMode(tl, mode, path, truncated);
-            let saved: Uint8Array;
-            try {
-              expect(file.getFormat()).toStrictEqual("MOD");
-              file.tag().setTitle("Edited MOD");
-              expect(file.save()).toStrictEqual(true);
-              saved = await readSaved(file, mode, path);
-            } finally {
-              file.dispose();
-            }
-            expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
-            const reopened = await openMode(tl, mode, path, saved);
-            try {
-              expect(reopened.getFormat()).toStrictEqual("MOD");
-              expect(reopened.tag().title).toStrictEqual("Edited MOD");
-            } finally {
-              reopened.dispose();
-            }
-          });
-        });
-
-        it(`[${backend}] ${mode}: complete 8CHN MOD titled ${JSON.stringify(title)} is not refused against the weak probe`, async () => {
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const original = new Uint8Array(await readFile(MOD_FIXTURE));
-          original.fill(0, 0, 20);
-          original.set(encoder.encode(title), 0);
-          await withTempDir(async (dir) => {
-            const path = join(dir, "complete.mod");
-            if (mode === "path") await writeFile(path, original);
-            const file = await openMode(tl, mode, path, original);
-            try {
-              expect(file.getFormat()).toStrictEqual("MOD");
-            } finally {
-              file.dispose();
-            }
-          });
-        });
-      }
     }
   }
 });

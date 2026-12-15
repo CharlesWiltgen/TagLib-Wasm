@@ -1,32 +1,19 @@
 /**
- * Thin-12:
- *  - Xiph targeted picture replacement uses an independent pointer snapshot
- *    and destroys the shared Xiph list before mutating, so existing front/back
- *    pictures keep their payloads and geometry (Vorbis + Opus, both backends)
- *  - anchored verified MPEG streams and valid tracker geometry are both
- *    structural evidence; an unresolved conflict is refused
- *  - low-channel MOD geometry is respected, truncated modules are admitted
- *    only as compatibility evidence, and a non-empty TTA2 prefix is not
- *    validated structural evidence
+ * Thin-12: Xiph targeted picture replacement uses an independent pointer
+ * snapshot and destroys the shared Xiph list before mutating, so existing
+ * front/back pictures keep their payloads and geometry (Vorbis + Opus, both
+ * backends).
  */
 import { Buffer } from "node:buffer";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
-import { InvalidFormatError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
-import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { replaceAudioFilePictureByType } from "../src/taglib/audio-file-surface.ts";
 import type { Picture } from "../src/types.ts";
-import { expectRejects } from "./_assert-helpers.ts";
 import { BLUE_JPEG, RED_PNG } from "./test-utils.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 type Backend = (typeof BACKENDS)[number];
-type Mode = "buffer" | "path";
-const MODES: readonly Mode[] = ["buffer", "path"];
-const MOD_FIXTURE = "tests/test-files/mod/mod-id3-title.mod";
 const encoder = new TextEncoder();
 
 function bytesAt(bytes: Uint8Array, offset: number, length: number): string {
@@ -466,144 +453,3 @@ for (const backend of BACKENDS) {
   }
 }
 
-function mpegFrameChain(frameCount: number): Uint8Array {
-  const frameLength = 417;
-  const bytes = new Uint8Array(frameCount * frameLength);
-  for (let i = 0; i < frameCount; i++) {
-    const at = i * frameLength;
-    bytes[at] = 0xff;
-    bytes[at + 1] = 0xfb;
-    bytes[at + 2] = 0x90;
-    bytes[at + 3] = 0x00;
-  }
-  return bytes;
-}
-
-async function openMode(
-  tl: TagLib,
-  mode: Mode,
-  path: string,
-  bytes: Uint8Array,
-): Promise<AudioFile> {
-  return mode === "path" ? tl.open(path, { partial: false }) : tl.open(bytes);
-}
-
-async function readSaved(
-  file: AudioFile,
-  mode: Mode,
-  path: string,
-): Promise<Uint8Array> {
-  return mode === "path"
-    ? new Uint8Array(await readFile(path))
-    : file.getFileBuffer();
-}
-
-async function withTempPath(
-  name: string,
-  run: (path: string) => Promise<void>,
-): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), "taglib-thin12-select-"));
-  try {
-    await run(join(dir, name));
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-describe("thin12 selector evidence and tracker geometry", () => {
-  for (const backend of BACKENDS) {
-    for (const mode of MODES) {
-      it(`[${backend}] ${mode}: anchored MPEG stream conflicting with valid 8-channel MOD geometry is refused`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const bytes = mpegFrameChain(8);
-        bytes[950] = 1;
-        bytes[952] = 0;
-        bytes.set(encoder.encode("8CHN"), 1080);
-        await withTempPath("conflict.mp3", async (path) => {
-          if (mode === "path") await writeFile(path, bytes);
-          await expectRejects(
-            () => openMode(tl, mode, path, bytes),
-            InvalidFormatError,
-          );
-        });
-      });
-
-      it(`[${backend}] ${mode}: one-pattern 2CHN module titled TTA2 Live opens as MOD and saves at MOD offsets`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const original = new Uint8Array(await readFile(MOD_FIXTURE));
-        const bytes = new Uint8Array(1596);
-        bytes.set(original.subarray(0, 1084), 0);
-        for (let i = 1084; i < bytes.length; i++) bytes[i] = (i * 7) & 0xff;
-        bytes.fill(0, 0, 20);
-        bytes.set(encoder.encode("TTA2 Live"), 0);
-        bytes.set(encoder.encode("2CHN"), 1080);
-        const pattern = bytes.slice(1084);
-        await withTempPath("low-channel.mod", async (path) => {
-          if (mode === "path") await writeFile(path, bytes);
-          const file = await openMode(tl, mode, path, bytes);
-          let saved: Uint8Array;
-          try {
-            expect(
-              file.getFormat(),
-              "low-channel MOD is structural despite TTA2 title",
-            ).toStrictEqual("MOD");
-            file.tag().setTitle("Low Channel MOD");
-            expect(file.save()).toStrictEqual(true);
-            saved = await readSaved(file, mode, path);
-          } finally {
-            file.dispose();
-          }
-          expect(
-            new TextDecoder("latin1")
-              .decode(saved.subarray(0, 20))
-              .replace(/\0+$/, ""),
-          ).toStrictEqual("Low Channel MOD");
-          expect(bytesAt(saved, 1080, 4)).toStrictEqual("2CHN");
-          expect(saved.slice(1084)).toStrictEqual(pattern);
-          const reopened = await openMode(tl, mode, path, saved);
-          try {
-            expect(reopened.getFormat()).toStrictEqual("MOD");
-            expect(reopened.tag().title).toStrictEqual("Low Channel MOD");
-          } finally {
-            reopened.dispose();
-          }
-        });
-      });
-
-      it(`[${backend}] ${mode}: truncated 8-channel module is compatibility evidence, not an anchored-MPEG conflict`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const bytes = mpegFrameChain(6);
-        bytes[950] = 1;
-        bytes[952] = 0;
-        bytes.set(encoder.encode("8CHN"), 1080);
-        await withTempPath("short-mpeg.mp3", async (path) => {
-          if (mode === "path") await writeFile(path, bytes);
-          const file = await openMode(tl, mode, path, bytes);
-          try {
-            expect(file.getFormat()).toStrictEqual("MP3");
-          } finally {
-            file.dispose();
-          }
-        });
-      });
-
-      it(`[${backend}] ${mode}: truncated module alone still opens as MOD compatibility`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const original = new Uint8Array(await readFile(MOD_FIXTURE));
-        const bytes = original.slice(0, 2108);
-        bytes.fill(0, 0, 20);
-        bytes.set(encoder.encode("Short MOD"), 0);
-        bytes.set(encoder.encode("8CHN"), 1080);
-        await withTempPath("truncated.mod", async (path) => {
-          if (mode === "path") await writeFile(path, bytes);
-          const file = await openMode(tl, mode, path, bytes);
-          try {
-            expect(file.getFormat()).toStrictEqual("MOD");
-          } finally {
-            file.dispose();
-          }
-        });
-      });
-    }
-  }
-});

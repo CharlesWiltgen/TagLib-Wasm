@@ -510,6 +510,32 @@ export function captureDestinationExpectation(
   return existingExpectation(identityFromStat(info), nlinkOf(info), target);
 }
 
+/**
+ * One destination-equivalence key shared by batch coalescing and queued
+ * saves. Existing destinations the publisher writes through (hard-linked,
+ * nlink > 1) are the same file through any of their names, so they associate
+ * by verified inode identity; absent and atomic-replacement destinations
+ * associate by canonical path (target + parent) because a rename changes the
+ * inode.
+ */
+export function destinationAssociationKey(
+  expectation: PublishExpectation,
+): string | undefined {
+  if (expectation.indeterminate !== undefined) return undefined;
+  if (expectation.kind === "existing") {
+    const expectedLinks = expectation.nlink ?? expectation.identity.nlink;
+    if (expectedLinks > 1) {
+      return `inode:${String(expectation.identity.dev)}:${String(expectation.identity.ino)}`;
+    }
+    return expectation.resolved !== undefined
+      ? `path:${expectation.resolved}`
+      : undefined;
+  }
+  return expectation.resolved !== undefined
+    ? `path:${expectation.resolved}`
+    : undefined;
+}
+
 export function publicationExpectation(
   relation: TargetRelation,
   sourceIdentity: FileIdentity | undefined,

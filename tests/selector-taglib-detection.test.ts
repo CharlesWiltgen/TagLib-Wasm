@@ -1,32 +1,24 @@
 /**
- * Thin-11: selector precedence must be decided from independent structural
- * evidence (with metadata regions excluded from container evidence), competing
- * tracker layouts validated, and genuinely unresolved conflicts refused.
+ * File-class selection delegates to TagLib.
  *
- * Regressions:
- *  - TTA with "8CHN" inside its ID3v2 tag (offset 1080) stays TTA; MOD titled
- *    "TTA1..." still opens/saves as MOD at the MOD offsets
- *  - MOD titled "RIFFabcdWAVEdata" with an empty first instrument name stays
- *    MOD; a genuine WAV carrying "8CHN" at offset 1080 stays WAV
- *  - MOD titled "IMPM" with an empty first instrument name stays MOD; a
- *    genuine IT carrying "8CHN" at offset 1080 stays IT
- *  - a file that is structurally both WAV and MOD is refused, not assigned by
- *    precedence
+ * Content detection is TagLib's own probe list (FileRef::detectByContent's
+ * format classes and order: isSupported() + a valid parse) run over the
+ * content-first stream, so a mislabeled extension never selects the writer
+ * ahead of recognizable content. Trackers - the only classes TagLib has no
+ * content detector for - are resolved by extension or fixed-offset signature,
+ * then TagLib's extension list, then a tag-only MPEG stream.
  */
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { InvalidFormatError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
-import { expectRejects } from "./_assert-helpers.ts";
 
 const MOD_FIXTURE = "tests/test-files/mod/mod-id3-title.mod";
 const TTA_FIXTURE = "tests/test-files/tta/kiss-snippet.tta";
 const IT_FIXTURE = "lib/taglib/tests/data/test.it";
 const BACKENDS = ["wasi", "emscripten"] as const;
-type Backend = (typeof BACKENDS)[number];
 type Mode = "buffer" | "path";
 const MODES: readonly Mode[] = ["buffer", "path"];
 const encoder = new TextEncoder();
@@ -99,12 +91,6 @@ function withTitle(source: Uint8Array, title: string): Uint8Array {
   return out;
 }
 
-function zeroFirstInstrumentName(source: Uint8Array): Uint8Array {
-  const out = source.slice();
-  out.fill(0, 20, 42);
-  return out;
-}
-
 async function openMode(
   tl: TagLib,
   mode: Mode,
@@ -124,7 +110,16 @@ async function readSaved(
     : file.getFileBuffer();
 }
 
-describe("thin11 selector structural evidence", () => {
+async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "taglib-select-"));
+  try {
+    await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+describe("file-class selection delegates to TagLib detection", () => {
   for (const backend of BACKENDS) {
     for (const mode of MODES) {
       it(`[${backend}] ${mode}: TTA with 8CHN inside its ID3v2 tag stays TTA and writes through TTA`, async () => {
@@ -134,8 +129,7 @@ describe("thin11 selector structural evidence", () => {
         const source = original.slice();
         source.set(encoder.encode("8CHN"), 1080);
         expect(bytesAt(source, 1102, 4)).toStrictEqual("TTA1");
-        const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-tta-"));
-        try {
+        await withTempDir(async (dir) => {
           const path = join(dir, "shadowed.tta");
           if (mode === "path") await writeFile(path, source);
           const file = await openMode(tl, mode, path, source);
@@ -163,104 +157,18 @@ describe("thin11 selector structural evidence", () => {
           } finally {
             reopened.dispose();
           }
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      });
-
-      it(`[${backend}] ${mode}: MOD titled TTA1... stays MOD and saves at the MOD title offset`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const original = new Uint8Array(await readFile(MOD_FIXTURE));
-        const source = withTitle(original, "TTA1abcdefghijklmnop");
-        const pattern = original.slice(1084);
-        const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-modtta-"));
-        try {
-          const path = join(dir, "reverse.mod");
-          if (mode === "path") await writeFile(path, source);
-          const file = await openMode(tl, mode, path, source);
-          let saved: Uint8Array;
-          try {
-            expect(file.getFormat()).toStrictEqual("MOD");
-            file.tag().setTitle("MOD TTA Title");
-            expect(file.save()).toStrictEqual(true);
-            saved = await readSaved(file, mode, path);
-          } finally {
-            file.dispose();
-          }
-          expect(
-            new TextDecoder("latin1")
-              .decode(saved.subarray(0, 20))
-              .replace(/\0+$/, ""),
-            "MOD title written at offset 0",
-          ).toStrictEqual("MOD TTA Title");
-          expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
-          expect(saved.slice(1084)).toStrictEqual(pattern);
-          const reopened = await openMode(tl, mode, path, saved);
-          try {
-            expect(reopened.getFormat()).toStrictEqual("MOD");
-            expect(reopened.tag().title).toStrictEqual("MOD TTA Title");
-          } finally {
-            reopened.dispose();
-          }
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      });
-
-      it(`[${backend}] ${mode}: MOD titled RIFF/WAVE with an empty instrument stays MOD and writes at offset 0`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const original = new Uint8Array(await readFile(MOD_FIXTURE));
-        const source = zeroFirstInstrumentName(
-          withTitle(original, "RIFFabcdWAVEdata"),
-        );
-        const pattern = original.slice(1084);
-        const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-modriff-"));
-        try {
-          const path = join(dir, "riff.mod");
-          if (mode === "path") await writeFile(path, source);
-          const file = await openMode(tl, mode, path, source);
-          let saved: Uint8Array;
-          try {
-            expect(file.getFormat()).toStrictEqual("MOD");
-            file.tag().setTitle("MOD over RIFF");
-            expect(file.save()).toStrictEqual(true);
-            saved = await readSaved(file, mode, path);
-          } finally {
-            file.dispose();
-          }
-          expect(
-            new TextDecoder("latin1")
-              .decode(saved.subarray(0, 20))
-              .replace(/\0+$/, ""),
-          ).toStrictEqual("MOD over RIFF");
-          expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
-          expect(saved.slice(1084)).toStrictEqual(pattern);
-          const reopened = await openMode(tl, mode, path, saved);
-          try {
-            expect(reopened.getFormat()).toStrictEqual("MOD");
-            expect(reopened.tag().title).toStrictEqual("MOD over RIFF");
-          } finally {
-            reopened.dispose();
-          }
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
+        });
       });
 
       it(`[${backend}] ${mode}: WAV with a tracker signature at offset 1080 stays WAV and saves through WAV`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const original = zeroWav();
         expect(bytesAt(original, 0, 4)).toStrictEqual("RIFF");
-        expect(
-          original[950],
-          "MOD song length byte must be invalid",
-        ).toStrictEqual(0);
         const source = original.slice();
         source.set(encoder.encode("8CHN"), 1080);
         expect(bytesAt(source, 1080, 4)).toStrictEqual("8CHN");
         const payload = wavDataPayload(source);
-        const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-wavmod-"));
-        try {
+        await withTempDir(async (dir) => {
           const path = join(dir, "reverse.wav");
           if (mode === "path") await writeFile(path, source);
           const file = await openMode(tl, mode, path, source);
@@ -286,47 +194,7 @@ describe("thin11 selector structural evidence", () => {
           } finally {
             reopened.dispose();
           }
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      });
-
-      it(`[${backend}] ${mode}: MOD titled IMPM with an empty first instrument stays MOD and writes at offset 0`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const original = new Uint8Array(await readFile(MOD_FIXTURE));
-        const source = zeroFirstInstrumentName(withTitle(original, "IMPM"));
-        const pattern = original.slice(1084);
-        const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-modit-"));
-        try {
-          const path = join(dir, "impm.mod");
-          if (mode === "path") await writeFile(path, source);
-          const file = await openMode(tl, mode, path, source);
-          let saved: Uint8Array;
-          try {
-            expect(file.getFormat()).toStrictEqual("MOD");
-            file.tag().setTitle("MOD IMPM");
-            expect(file.save()).toStrictEqual(true);
-            saved = await readSaved(file, mode, path);
-          } finally {
-            file.dispose();
-          }
-          expect(
-            new TextDecoder("latin1")
-              .decode(saved.subarray(0, 20))
-              .replace(/\0+$/, ""),
-          ).toStrictEqual("MOD IMPM");
-          expect(bytesAt(saved, 1080, 4)).toStrictEqual("8CHN");
-          expect(saved.slice(1084)).toStrictEqual(pattern);
-          const reopened = await openMode(tl, mode, path, saved);
-          try {
-            expect(reopened.getFormat()).toStrictEqual("MOD");
-            expect(reopened.tag().title).toStrictEqual("MOD IMPM");
-          } finally {
-            reopened.dispose();
-          }
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
+        });
       });
 
       it(`[${backend}] ${mode}: IT carrying a tracker signature at offset 1080 stays IT and writes at the IT title offset`, async () => {
@@ -335,8 +203,7 @@ describe("thin11 selector structural evidence", () => {
         const source = new Uint8Array(2048);
         source.set(base, 0);
         source.set(encoder.encode("8CHN"), 1080);
-        const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-itmod-"));
-        try {
+        await withTempDir(async (dir) => {
           const path = join(dir, "reverse.it");
           if (mode === "path") await writeFile(path, source);
           const file = await openMode(tl, mode, path, source);
@@ -364,19 +231,43 @@ describe("thin11 selector structural evidence", () => {
           } finally {
             reopened.dispose();
           }
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
+        });
       });
     }
 
-    it(`[${backend}] buffer: a structurally valid WAV and MOD conflict is refused`, async () => {
+    it(`[${backend}] a tracker opens by extension or by its fixed-offset signature`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MOD_FIXTURE));
-      const conflict = withTitle(original, "RIFFabcdWAVEdata");
-      // 20-byte title: RIFF + size(abcd) + WAVE + "data" chunk with size 4.
-      conflict.set(new Uint8Array([4, 0, 0, 0]), 16);
-      await expectRejects(() => tl.open(conflict), InvalidFormatError);
+      await withTempDir(async (dir) => {
+        const path = join(dir, "signature.mod");
+        await writeFile(path, original);
+        const byPath = await tl.open(path, { partial: false });
+        try {
+          expect(byPath.getFormat()).toStrictEqual("MOD");
+        } finally {
+          byPath.dispose();
+        }
+        const bySignature = await tl.open(original);
+        try {
+          expect(bySignature.getFormat()).toStrictEqual("MOD");
+        } finally {
+          bySignature.dispose();
+        }
+      });
+    });
+
+    it(`[${backend}] a tracker title matching a TagLib content probe is selected by TagLib's detection`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const original = new Uint8Array(await readFile(MOD_FIXTURE));
+      const source = withTitle(original, "TTA1abcdefghijklmnop");
+      const file = await tl.open(source);
+      try {
+        // TagLib's TrueAudio probe checks the "TTA" prefix; content detection
+        // decides before any custom tracker knowledge.
+        expect(file.getFormat()).toStrictEqual("TTA");
+      } finally {
+        file.dispose();
+      }
     });
   }
 });

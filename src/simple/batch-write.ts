@@ -7,6 +7,11 @@ import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { bindPathSafely } from "../utils/file.ts";
+import {
+  captureDestinationExpectation,
+  destinationAssociationKey,
+  type PublishExpectation,
+} from "../utils/publish.ts";
 import { normalizeTagInput } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
@@ -51,6 +56,8 @@ type WriteSlot = { readonly index: number; readonly displayPath: string };
 type BoundWriteTarget = {
   boundPath: string;
   slots: WriteSlot[];
+  /** Destination generation (or absence) captured at invocation. */
+  expectation: PublishExpectation;
 };
 
 type TagUpdateTarget = BoundWriteTarget & { update: WriteTagUpdate };
@@ -78,14 +85,30 @@ function bindWriteTargets(
       ordered.push({ slots: [slot], error: binding.error });
       continue;
     }
-    const existing = targets.get(binding.bound);
+    let expectation: PublishExpectation;
+    try {
+      expectation = captureDestinationExpectation(binding.bound);
+    } catch (error) {
+      ordered.push({
+        slots: [slot],
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+      continue;
+    }
+    // Same destination equivalence as queued saves: hard-linked write-through
+    // destinations share one inode; otherwise the canonical target (resolved
+    // parent + leaf for an absent destination) names the file.
+    const key =
+      destinationAssociationKey(expectation) ?? `spelling:${binding.bound}`;
+    const existing = targets.get(key);
     if (existing === undefined) {
       const target: TagUpdateTarget = {
         boundPath: binding.bound,
         slots: [slot],
+        expectation,
         update,
       };
-      targets.set(binding.bound, target);
+      targets.set(key, target);
       ordered.push(target);
     } else {
       existing.slots.push(slot);
@@ -102,7 +125,18 @@ function bindEditTargets(
     const slot = { index, displayPath };
     const binding = bindPathSafely(displayPath);
     if ("error" in binding) return { slots: [slot], error: binding.error };
-    return { boundPath: binding.bound, slots: [slot] };
+    try {
+      return {
+        boundPath: binding.bound,
+        slots: [slot],
+        expectation: captureDestinationExpectation(binding.bound),
+      };
+    } catch (error) {
+      return {
+        slots: [slot],
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
   });
 }
 
@@ -202,8 +236,13 @@ export async function writeTagsBatch(
   options: BatchOptions = {},
 ): Promise<BatchResult<void>> {
   const targets = bindWriteTargets(updates);
-  return executeWriteBatch(targets, options, ({ boundPath, update }) =>
-    withAudioFileSaveToFile(boundPath, (audioFile) => {
+  return executeWriteBatch(
+    targets,
+    options,
+    ({ boundPath, update, expectation }) =>
+      withAudioFileSaveToFile(
+        boundPath,
+        (audioFile) => {
       const merged: Record<string, string[]> = {};
       const setMerged = (key: string, values: string[]) => {
         Object.defineProperty(merged, key, {
@@ -228,7 +267,9 @@ export async function writeTagsBatch(
         }
       }
       audioFile.setProperties(merged);
-    }),
+        },
+        expectation,
+      ),
   );
 }
 
@@ -257,8 +298,10 @@ export async function editTagsBatch(
   options: BatchOptions = {},
 ): Promise<BatchResult<void>> {
   return executeWriteBatch(bindEditTargets(files), options, (target) =>
-    withAudioFileSaveToFile(target.boundPath, (audioFile) =>
-      mutator(audioFile, target.slots[0].displayPath),
+    withAudioFileSaveToFile(
+      target.boundPath,
+      (audioFile) => mutator(audioFile, target.slots[0].displayPath),
+      target.expectation,
     ),
   );
 }

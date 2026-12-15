@@ -28,6 +28,7 @@ import {
 } from "./persistence.ts";
 import {
   captureDestinationExpectation,
+  destinationAssociationKey,
   type PublishExpectation,
 } from "../utils/publish.ts";
 import { createFullBufferHandle } from "./open-handle.ts";
@@ -38,15 +39,22 @@ type ExpectationTargetSaver = (
   expectation: PublishExpectation,
 ) => Promise<void>;
 
-/** The observed destination state: absence or one file generation. */
+/** The observed destination state: absence or one file generation + link count. */
 type DestinationState =
   | { readonly kind: "absent" }
-  | { readonly kind: "existing"; readonly identity: FileIdentity };
+  | {
+      readonly kind: "existing";
+      readonly identity: FileIdentity;
+      readonly nlink: number;
+    };
 
 function destinationStateOf(expectation: PublishExpectation): DestinationState {
-  return expectation.kind === "absent"
-    ? { kind: "absent" }
-    : { kind: "existing", identity: expectation.identity };
+  if (expectation.kind === "absent") return { kind: "absent" };
+  return {
+    kind: "existing",
+    identity: expectation.identity,
+    nlink: expectation.nlink ?? expectation.identity.nlink,
+  };
 }
 
 function sameDestinationState(
@@ -64,10 +72,14 @@ function expectationWithIdentity(
   binding: PublishExpectation,
   identity: FileIdentity,
 ): PublishExpectation {
+  const expectedLinks =
+    binding.kind === "existing"
+      ? (binding.nlink ?? binding.identity.nlink)
+      : identity.nlink;
   return {
     kind: "existing",
     identity,
-    nlink: identity.nlink,
+    nlink: expectedLinks,
     ...(binding.resolved !== undefined ? { resolved: binding.resolved } : {}),
     ...(binding.parent !== undefined ? { parent: binding.parent } : {}),
     ...(binding.parentIdentity !== undefined
@@ -330,11 +342,18 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     const predecessor = entry.predecessor;
     const predecessorIdentity = predecessor?.committedIdentity;
     const capturedState = destinationStateOf(entry.capturedExpectation);
+    // An inode-keyed association (hard-linked write-through destination) has
+    // already verified the shared file; path-keyed association must also
+    // commit to the same canonical destination.
+    const sameDestinationBinding =
+      entry.bindingKey !== undefined &&
+      (entry.bindingKey.startsWith("inode:") ||
+        (predecessor?.committedResolved !== undefined &&
+          `path:${predecessor.committedResolved}` === entry.bindingKey));
     const acceptsSuccessor =
       predecessorIdentity !== undefined &&
-      entry.bindingKey !== undefined &&
-      predecessor?.committedResolved === entry.bindingKey &&
-      predecessor.successorStates !== undefined &&
+      sameDestinationBinding &&
+      predecessor?.successorStates !== undefined &&
       predecessor.successorStates.some((state) =>
         sameDestinationState(state, capturedState),
       );
@@ -358,6 +377,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
             {
               kind: "existing",
               identity: predecessorIdentity,
+              nlink: predecessorIdentity.nlink,
             },
           ]
         : [capturedState];
@@ -377,10 +397,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     }
     const capturedExpectation =
       expectation ?? captureDestinationExpectation(targetPath);
-    const bindingKey =
-      capturedExpectation.indeterminate === undefined
-        ? capturedExpectation.resolved
-        : undefined;
+    const bindingKey = destinationAssociationKey(capturedExpectation);
     const entry: QueuedSave = {
       targetPath,
       options,

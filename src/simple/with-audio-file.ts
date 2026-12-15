@@ -13,8 +13,14 @@ import {
 } from "../utils/file-identity.ts";
 import {
   openPrivateBufferWithHint,
+  openWithDestinationExpectation,
   openWithExpectedIdentity,
 } from "../taglib/taglib-class.ts";
+import { saveToFileWithTargetExpectation } from "../taglib/audio-file-impl.ts";
+import {
+  captureDestinationExpectation,
+  type PublishExpectation,
+} from "../utils/publish.ts";
 import { getTagLib } from "./config.ts";
 
 async function usingAudioFile<T>(
@@ -130,12 +136,25 @@ export async function withAudioFileSave(
 export async function withAudioFileSaveToFile(
   file: string,
   fn: (audioFile: AudioFile) => void,
+  expectation?: PublishExpectation,
 ): Promise<void> {
   const bound = resolveAbsolutePath(file);
-  return withAudioFile(bound, async (audioFile) => {
+  // Bind the destination generation (or absence) before the first await: the
+  // open and the publication both verify against this binding.
+  const destinationExpectation =
+    expectation ?? captureDestinationExpectation(bound);
+  const taglib = await getTagLib();
+  const audioFile = await openWithDestinationExpectation(
+    taglib,
+    bound,
+    destinationExpectation,
+  );
+  return usingAudioFile(audioFile, async (audioFile) => {
     fn(audioFile);
-    // The handle already owns the source path bound at open; passing the
-    // original relative string again would resolve against a later cwd.
-    await audioFile.saveToFile();
+    await saveToFileWithTargetExpectation(
+      audioFile,
+      bound,
+      destinationExpectation,
+    );
   });
 }

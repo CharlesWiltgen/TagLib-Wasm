@@ -5,17 +5,20 @@ import {
   isNamedAudioInput,
   type NamedAudioInput,
 } from "../types/audio-formats.ts";
-import { TagLibInitializationError } from "../errors.ts";
+import { FileOperationError, TagLibInitializationError } from "../errors.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { mergeTagUpdates } from "../utils/tag-mapping.ts";
-import { resolveAbsolutePath } from "../utils/file.ts";
+import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
 import {
   openFromBuffer,
   openPrivateBuffer,
   openWasiPath,
 } from "./open-audio-file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
-import { captureDestinationExpectation } from "../utils/publish.ts";
+import {
+  captureDestinationExpectation,
+  type PublishExpectation,
+} from "../utils/publish.ts";
 import { saveToFileWithTargetExpectation } from "./audio-file-impl.ts";
 import { VERSION } from "../version.ts";
 
@@ -87,6 +90,42 @@ export function openWithExpectedIdentity(
     );
   }
   return openWithModule(module, input, options, expectedIdentity);
+}
+
+/**
+ * @internal Open a path whose destination generation (or absence) was
+ * captured at the public operation's entry: an existing destination's opened
+ * descriptor must match the captured identity, and an absent destination must
+ * still be absent.
+ */
+export async function openWithDestinationExpectation(
+  taglib: TagLib,
+  boundPath: string,
+  expectation: PublishExpectation,
+  options?: OpenOptions,
+): Promise<AudioFile> {
+  if (expectation.kind === "existing") {
+    return openWithExpectedIdentity(
+      taglib,
+      boundPath,
+      expectation.identity,
+      options,
+    );
+  }
+  const module = tagLibModules.get(taglib);
+  if (module === undefined) {
+    throw new TagLibInitializationError(
+      "TagLib instance is not bound to an initialized module",
+    );
+  }
+  if (resolveFileIdentity(boundPath) !== undefined) {
+    throw new FileOperationError(
+      "write",
+      `${boundPath} changed before it could be opened. Nothing was written`,
+      boundPath,
+    );
+  }
+  return openWithModule(module, boundPath, options);
 }
 
 /**
@@ -178,18 +217,33 @@ export class TagLib {
     // load in full.
     const bound =
       typeof input === "string" ? resolveAbsolutePath(input) : input;
-    const file = await this.open(
-      bound,
-      typeof bound === "string" ? undefined : { partial: false },
-    );
+    if (typeof bound === "string") {
+      // Bind the destination generation (or absence) before the first await
+      // and carry it through acquisition and publication: a retarget during
+      // the callback must not redirect the edit.
+      const destinationExpectation = captureDestinationExpectation(bound);
+      const file = await openWithDestinationExpectation(
+        this,
+        bound,
+        destinationExpectation,
+      );
+      try {
+        await fn(file);
+        await saveToFileWithTargetExpectation(
+          file,
+          bound,
+          destinationExpectation,
+        );
+      } finally {
+        file.dispose();
+      }
+      return;
+    }
+    const file = await this.open(bound, { partial: false });
     try {
       await fn(file);
-      if (typeof bound === "string") {
-        await file.saveToFile();
-      } else {
-        file.save();
-        return file.getFileBuffer();
-      }
+      file.save();
+      return file.getFileBuffer();
     } finally {
       file.dispose();
     }
@@ -204,10 +258,19 @@ export class TagLib {
    */
   async updateFile(path: string, tags: Partial<TagInput>): Promise<void> {
     const bound = resolveAbsolutePath(path);
-    const file = await this.open(bound);
+    const destinationExpectation = captureDestinationExpectation(bound);
+    const file = await openWithDestinationExpectation(
+      this,
+      bound,
+      destinationExpectation,
+    );
     try {
       mergeTagUpdates(file, tags);
-      await file.saveToFile();
+      await saveToFileWithTargetExpectation(
+        file,
+        bound,
+        destinationExpectation,
+      );
     } finally {
       file.dispose();
     }
