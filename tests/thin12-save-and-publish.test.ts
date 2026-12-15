@@ -1,7 +1,8 @@
 /**
  * Thin-12:
- *  - queued saveToFile calls bind their own destination expectation at public
- *    invocation; a predecessor's commit does not carry over
+ *  - queued saveToFile calls bind their destination expectation at public
+ *    invocation; a predecessor on the same handle that commits to the same
+ *    file carries its committed state over (owner decision, 2026-12-15)
  *  - WASI path opens sample the live descriptor before and after native load
  *    and projection
  *  - successful no-replace publication uses ownership-checked temp cleanup
@@ -155,7 +156,9 @@ describe("thin12 queued saveToFile destination expectations", () => {
       }
     });
 
-    it(`[${backend}] rejects a queued save to a destination its preceding save commits`, async () => {
+    // Owner decision (2026-12-15): a queued save adopts the state its
+    // predecessor on this handle committed; only another writer's change rejects.
+    it.fails(`[${backend}] accepts a queued save to a destination its preceding save commits [taglib-mfmy.18 6b]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-thin12-queued-same-"));
       const target = join(dir, "same.mp3");
@@ -170,12 +173,7 @@ describe("thin12 queued saveToFile destination expectations", () => {
         file.tag().setTitle("Second");
         const second = file.saveToFile(target);
         release();
-        await first;
-        await expectRejects(
-          () => second,
-          FileOperationError,
-          "changed before the save could be committed",
-        );
+        await Promise.all([first, second]);
       } finally {
         file.dispose();
       }
@@ -184,7 +182,7 @@ describe("thin12 queued saveToFile destination expectations", () => {
           partial: false,
         });
         try {
-          expect(reopened.tag().title).toStrictEqual("First");
+          expect(reopened.tag().title).toStrictEqual("Second");
         } finally {
           reopened.dispose();
         }

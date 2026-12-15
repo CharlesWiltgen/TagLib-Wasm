@@ -4,7 +4,8 @@
  *    extension only
  *  - existing destinations bind and revalidate their canonical target and
  *    parent identity
- *  - queued saves each bind independently with one captured destination
+ *  - queued saves to one file, however spelled, apply in call order; only
+ *    another writer's change rejects
  */
 import {
   mkdirSync,
@@ -246,7 +247,9 @@ describe("thin13 existing destination binding", () => {
 
 describe("thin13 queued destination binding", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] queued saves bind independently across destination spellings`, async () => {
+    // Owner decision (2026-12-15): a queued save adopts the state its
+    // predecessor on this handle committed; only another writer's change rejects.
+    it.fails(`[${backend}] associates queued saves by canonical destination across spelling [taglib-mfmy.18 6b]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       await withTempDir(async (dir) => {
         const canonical = join(dir, "same.mp3");
@@ -262,12 +265,7 @@ describe("thin13 queued destination binding", () => {
           file.tag().setTitle("Second");
           const second = file.saveToFile(dotted);
           release();
-          await first;
-          await expectRejects(
-            () => second,
-            FileOperationError,
-            "changed before the save could be committed",
-          );
+          await Promise.all([first, second]);
         } finally {
           file.dispose();
         }
@@ -276,7 +274,7 @@ describe("thin13 queued destination binding", () => {
           { partial: false },
         );
         try {
-          expect(reopened.tag().title).toStrictEqual("First");
+          expect(reopened.tag().title).toStrictEqual("Second");
         } finally {
           reopened.dispose();
         }

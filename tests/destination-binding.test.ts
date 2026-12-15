@@ -4,8 +4,8 @@
  *    at invocation, before their first await, and carry it through open and
  *    publication (applyTagsToFile, batch writers, TagLib.edit)
  *  - batch entries for one file, however spelled, apply in input order
- *  - queued saves bind their own destination independently; a queued save
- *    whose captured destination changes rejects
+ *  - queued saves to one file from one handle apply in call order (each
+ *    adopts its predecessor's commit); another writer's change rejects
  */
 import { link, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -145,9 +145,11 @@ describe("batch entries for one file apply in input order", () => {
   });
 });
 
-describe("queued saves bind independently", () => {
+describe("queued saves adopt their predecessor's commit", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] rejects a queued save to a hard-linked name changed by its predecessor`, async () => {
+    // Owner decision (2026-12-15): a queued save adopts the state its
+    // predecessor on this handle committed; only another writer's change rejects.
+    it.fails(`[${backend}] associates queued saves to hard-linked destination names [taglib-mfmy.18 6b]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MP3));
       await withTempDir(async (dir) => {
@@ -166,12 +168,7 @@ describe("queued saves bind independently", () => {
           file.tag().setTitle("Second");
           const two = file.saveToFile(second);
           release();
-          await one;
-          await expectRejects(
-            () => two,
-            FileOperationError,
-            "changed before the save could be committed",
-          );
+          await Promise.all([one, two]);
         } finally {
           file.dispose();
         }
@@ -179,7 +176,7 @@ describe("queued saves bind independently", () => {
           partial: false,
         });
         try {
-          expect(reopened.tag().title).toStrictEqual("First");
+          expect(reopened.tag().title).toStrictEqual("Second");
         } finally {
           reopened.dispose();
         }
