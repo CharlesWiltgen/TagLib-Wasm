@@ -317,32 +317,17 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 
 // MP4 items (MP4/M4A only). Standard atoms take TagLib's item name ("trkn",
 // "©nam"); a freeform atom takes the full `----:mean:name` key. Each call
-// changes exactly the atom it names. Calls apply in order: a
-// property write drops the pending text atoms it supersedes, and the
-// item/list log is applied to the file last, so an item or list write after
-// a property write wins for its atom. getMP4Item answers only the exact atom
-// (a `----:...:TRACKNUMBER` twin does not answer "trkn"), and a pending write
-// is visible before save, normalized like a fresh read (trkn "07/09" reads
-// "7/9", cpil "true" reads "0"). A typed freeform atom (type ≠ utf8) is
-// never removed by a property clear; it is replaced by a non-empty item/list
-// write under its own key, or by a property write TagLib stores on that exact
-// atom (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin
-// survives it).
+// changes exactly the atom it names through TagLib's item API. getMP4Item
+// answers the exact atom (a `----:...:TRACKNUMBER` twin does not answer
+// "trkn"), and a pending write is visible before save, normalized like a fresh
+// read (trkn "07/09" reads "7/9", cpil "true" reads "0"). Property writes go
+// through TagLib's PropertyMap under TagLib's canonical property spelling;
+// use the exact-atom calls when an atom name must be preserved.
 audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 audioFile.setMP4Item("----:com.apple.iTunes:MOOD", "Happy");
 audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
 // covr, stem and chpl are rejected with MetadataError (use getPictures() /
 // getChapters()); rtng is the advisory byte, an integer 0-255 ("" removes).
-// tag() setters are field-level, not atom-level: a title/artist/album/genre/
-// track/year clear removes only the standard atom and keeps an unowned
-// freeform twin; setComment("") is the exception and clears the freeform
-// COMMENT twin too. A save is a delta: it applies only the fields and atoms
-// the caller wrote, so an unrelated freeform atom or pair total is never
-// re-encoded; a property write does replace or delete the other spellings of
-// its own field.
-// Twin-only tag()/properties() reads (a freeform twin answering for a standard
-// atom it does not own) remain a separate, pre-existing divergence
-// (taglib-6ubi.22).
 
 // Typed MP4 freeform atoms — the lossless path for binary/typed items
 // (Acoustid fingerprints, vendor tags) that properties() would coerce to text.
@@ -369,25 +354,13 @@ const rgadBody = new Uint8Array([/* raw frame body bytes */]);
 audioFile.setId3v2Frames("RGAD", [rgadBody]); // replaces ALL frames with this ID
 audioFile.removeId3v2Frames("NCON"); // = setId3v2Frames("NCON", [])
 // data excludes the 10-byte frame header; bytes round-trip verbatim for
-// frames TagLib doesn't model. For modeled IDs (TIT2, APIC, ...): a typed
-// getter sees a raw write only after save() (the save re-reads the handle
-// from the bytes it wrote), and the bytes may be normalized by that or a
-// later save. A pending raw write to a frame ID wins over typed mutations of
-// that same ID until that raw frame is removed or the file is saved: typed
-// property writes/clears targeting the ID and structured channels replacing
-// it (ratings/POPM, setPictures/removePictures/APIC, chapters/CHAP,
-// synchronized lyrics/SYLT, event timing codes/ETCO) are ignored.
-// addPicture stays additive beside a pending raw APIC frame. Frames parsed
-// from disk as unknown (encrypted/compressed) are not raw writes. TagLib
-// blanks header flags at render, so an unrelated save with such a frame is
-// refused before writing; an explicit typed write/clear (or
-// setId3v2Frames/removeId3v2Frames) replaces it with the typed frame. A
-// COMM-backed edit only replaces an unreadable COMM whose description it can
-// prove matches, never an unidentified encrypted COMM. flags is reserved for
-// forward compat and is never populated on read (TagLib blanks header flags
-// at render). On both backends, a raw write to an ID3v1-mapped ID
-// (TIT2/TPE1/TALB/COMM/TCON/TDRC/TRCK) suspends the usual ID3v1<->ID3v2
-// duplicate-sync on save() until the raw frame is removed or the file is saved.
+// frames TagLib doesn't model. Frames are built with TagLib's frame factory:
+// a modeled ID (TIT2, COMM, APIC, ...) becomes that real frame type and typed
+// getters see it immediately; a save renders it through TagLib and may
+// normalize the bytes. Raw and typed writes act on the same live tag, so for
+// the same ID the later write wins. setId3v2Frames replaces every frame with
+// that ID ([] removes them). flags is reserved for forward compat and is never
+// populated on read (TagLib blanks header flags at render).
 ```
 
 ### RatingUtils
@@ -552,14 +525,14 @@ property — `ALBUM ARTIST`/`ALBUM_ARTIST`→albumArtist, `ORGANIZATION`→label
 `CONTENTADVISORY`/`EXPLICIT`→itunesAdvisory. `PUBLISHER` is its own property,
 not a spelling of `label`.
 **Content advisory**: typed `advisory: "explicit" | "clean" | "unspecified"`
-on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". On MP4 the
-value lives in the native `rtng` atom (0/1/2), bridged in C++ on both backends; other
-formats use ITUNESADVISORY (TXXX/freeform/Vorbis/APE/ASF). `"unspecified"` clears the
-representation (removes rtng + freeform atom on MP4, the TXXX frame/freeform/Vorbis
-field elsewhere).
-`DATE` is canonical; a `YEAR`-only file populates `year`/`date` on the typed surface
-(properties() keeps the raw `YEAR` key), and a typed write canonicalizes it. Canonical
-spelling wins when a file carries both; writes through setProperties normalize aliases.
+on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". Stored
+as the `ITUNESADVISORY` property on every format (TagLib maps it per format;
+MP4 uses a freeform atom); `"unspecified"` clears that property. MP4's native
+`rtng` atom is an exact item, not bridged to the property.
+`DATE` is canonical on the typed surface; a `YEAR`-only file populates
+`year`/`date` on read (`properties()` keeps the raw `YEAR` key). Canonical
+spelling wins when a file carries both; writes through setProperties resolve
+aliases to the canonical key and replace or remove every spelling of the field.
 
 ## Error Handling
 
@@ -883,11 +856,11 @@ that cache, and it is never sent back as write state.
   a `VectorStream`, saves the same object into them, and keeps that reparsed
   detached object as a buffer-backed handle (clearing path mode without
   reloading, so edits made while an async save was in flight survive).
-- **Property writes are deltas**: `src/capi/taglib_live_property_delta.h` (shared
-  by both backends) names the fields changed, picks the physical owner(s) from
-  TagLib's own contract, and mutates only those records. Never feed a merged
-  read projection back through replace-style `setProperties` — that destroys
-  unrelated frames/tags across the tag union.
+- **Property writes share one merge boundary**: `src/taglib/property-merge.ts`
+  resolves public/alias keys to the same field identity and merges a caller's
+  partial update onto the live native property map, preserving untouched wire
+  spellings before TagLib's `File::setProperties()` applies the merged map.
+  Simple/batch writers submit only their normalized input.
 - **Partial loading** keeps only the header and footer windows in memory. The
   handle parses a read-only window stream for reads: head at offset 0, tail at
   its real file offsets, and the true total length over an opaque gap, so
@@ -895,10 +868,10 @@ that cache, and it is never sent back as write state.
   window spans head, gap and tail as one logical range (so TagLib's backward
   Ogg page search can reach the tail); a read wholly inside the gap returns
   nothing. Every mutation the physical owner accepts is recorded as the
-  caller's own call (`src/taglib/partial-edits.ts`); a call the owner ignores
-  (for example a typed write blocked by a pending raw ID3v2 frame) is not. A
-  save re-reads the complete source, opens a fresh full handle, replays the
-  recorded calls through TagLib's setters, saves, and publishes atomically.
+  caller's own call (`src/taglib/partial-edits.ts`); a call that returns false
+  is not. A save re-reads the complete source, opens a fresh full handle,
+  replays the recorded calls through TagLib's setters, saves, and publishes
+  atomically.
   Full handles never replay: they save the live object directly.
 - **Publication** goes through one synchronous commit (`commitBytesSync` in
   `src/utils/publish.ts`; async saves only render/read first): the destination
@@ -924,10 +897,9 @@ that cache, and it is never sent back as write state.
   failed partial fresh render, publication, or settlement/replay) invalidates
   the live handle, and every later `save()`/`saveToFile()` rejects until the
   file is reopened; failures before rendering (target validation, source
-  re-read, applying the accepted edits onto a fresh handle, or a named
-  pre-write refusal such as an unrepresentable ASF attribute order) leave the
-  live handle at its pre-save state. Overlapping `saveToFile()` calls serialize
-  in order, and `save()` throws while one is in flight.
+  re-read, or applying the accepted edits onto a fresh handle) leave the live
+  handle at its pre-save state. Overlapping `saveToFile()` calls serialize in
+  order, and `save()` throws while one is in flight.
 
 #### Rules when adding or changing an `AudioFile` method
 
@@ -940,8 +912,8 @@ that cache, and it is never sent back as write state.
    the detector selects the WASI backend, so such a test is _not_ parity coverage.
 3. Prefer one seed-then-assert scenario looped over both backends, so the test
    can actually fail on divergence.
-4. A write must name only the fields it changes and touch only their physical
-   records; never rebuild a tag from its lossy property projection.
+4. A write must name only the fields it changes and preserve untouched native
+   spellings; never rebuild a tag from its lossy public property projection.
 5. Tests must prove they exercised the intended loading mode (for partial
    loading, assert the handle really is partial), not just pass on a full load.
 6. Update `tests/PARITY-COVERAGE.md`, the per-method × backend matrix.

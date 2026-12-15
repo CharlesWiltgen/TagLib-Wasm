@@ -112,7 +112,6 @@ private:
     bool reparseDetached();
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
-    std::span<char> mutableResidentBytes();
 
     bool mp4_ = false;
     /**

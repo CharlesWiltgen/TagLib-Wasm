@@ -24,7 +24,6 @@ typedef enum {
     TL_ERROR_IO_WRITE = -5,
     TL_ERROR_PARSE_FAILED = -6,
     TL_ERROR_SERIALIZE_FAILED = -7,
-    TL_ERROR_SAVE_REFUSED = -8,
     TL_ERROR_NOT_IMPLEMENTED = -99
 } tl_error_code;
 

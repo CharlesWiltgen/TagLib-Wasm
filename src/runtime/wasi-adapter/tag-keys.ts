@@ -42,11 +42,6 @@ export const INTERNAL_KEYS = new Set([
   "_mp4ChapterStyle",
   "bextData",
   "ixml",
-  // Exact MP4 atom names for the write path, not a readable property.
-  "_mp4ItemNames",
-  // MP4 property-write kind directive (propertyMap / typedSetter /
-  // singleProperty / comment).
-  "_mp4WriteKind",
   // Exact-name raw MP4 items (taglib-5y0s): a read map and a write directive.
   "_mp4Items",
   // Typed MP4 freeform values (taglib-gja): the read snapshot's freeform

@@ -17,6 +17,7 @@
 #include "taglib_bwf.h"
 #include "taglib_id3_strip.h"
 #include "taglib_id3v2_frames.h"
+#include "taglib_tag_scalar.h"
 #include "taglib_audio_props.h"
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
@@ -251,7 +252,7 @@ void write_tag_scalars(mpack_writer_t* writer, TagLib::File* file) {
     mpack_write_cstr(writer, "album");
     write_mpack_string(writer, tag->album());
     mpack_write_cstr(writer, "comment");
-    write_mpack_string(writer, tag->comment());
+    write_mpack_string(writer, taglib_wasm::read_file_comment(file));
     mpack_write_cstr(writer, "genre");
     write_mpack_string(writer, tag->genre());
     mpack_write_cstr(writer, "year");

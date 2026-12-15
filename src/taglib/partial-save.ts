@@ -145,11 +145,6 @@ function renderReplay(
       );
     }
     const outcome = runRender(fresh, options);
-    if (outcome.status === "refused") {
-      // A named pre-write refusal wrote nothing: leave the live handle valid
-      // and unchanged, exactly like the full-handle path.
-      throw renderFailure(outcome, target);
-    }
     if (outcome.status === "failed") {
       // Rendering started and failed: the live handle may be out of sync with
       // the source, so it settles invalid like any failed render.

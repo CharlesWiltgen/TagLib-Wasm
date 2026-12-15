@@ -14,23 +14,39 @@ import type {
   RawSynchronizedLyrics,
 } from "../../wasm.ts";
 
+/** Clone a projection value so callers never mutate the cached read state. */
+function cloneReadValue<T>(value: T): T {
+  if (value instanceof Uint8Array) {
+    return new Uint8Array(value) as unknown as T;
+  }
+  if (Array.isArray(value)) return value.map(cloneReadValue) as T;
+  if (value !== null && typeof value === "object") {
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      copy[key] = cloneReadValue(entry);
+    }
+    return copy as T;
+  }
+  return value;
+}
+
 export function getPictures(
   tagData: Record<string, unknown> | null,
 ): RawPicture[] {
-  return (tagData?.pictures as RawPicture[] | undefined) ?? [];
+  return cloneReadValue((tagData?.pictures as RawPicture[] | undefined) ?? []);
 }
 
 export function getChapters(
   tagData: Record<string, unknown> | null,
 ): RawChapter[] {
-  return (tagData?.chapters as RawChapter[] | undefined) ?? [];
+  return cloneReadValue((tagData?.chapters as RawChapter[] | undefined) ?? []);
 }
 
 export function getSynchronizedLyrics(
   tagData: Record<string, unknown> | null,
 ): RawSynchronizedLyrics[] {
-  return (
-    (tagData?.synchronizedLyrics as RawSynchronizedLyrics[] | undefined) ?? []
+  return cloneReadValue(
+    (tagData?.synchronizedLyrics as RawSynchronizedLyrics[] | undefined) ?? [],
   );
 }
 
@@ -40,13 +56,14 @@ export function getEventTimingCodes(
   const value = tagData?.eventTimingCodes;
   return value === null || value === undefined
     ? undefined
-    : (value as RawEventTimingCodes);
+    : cloneReadValue(value as RawEventTimingCodes);
 }
 
 export function getBextData(
   tagData: Record<string, unknown> | null,
 ): Uint8Array | undefined {
-  return (tagData?.bextData as Uint8Array | undefined) ?? undefined;
+  const value = tagData?.bextData;
+  return value instanceof Uint8Array ? new Uint8Array(value) : undefined;
 }
 
 export function getIxml(
@@ -67,10 +84,10 @@ export function hasId3Tags(tagData: Record<string, unknown> | null): {
 export function getRatings(
   tagData: Record<string, unknown> | null,
 ): { rating: number; email: string; counter: number }[] {
-  return (
+  return cloneReadValue(
     (tagData?.ratings as
       | { rating: number; email: string; counter: number }[]
-      | undefined) ?? []
+      | undefined) ?? [],
   );
 }
 

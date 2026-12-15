@@ -309,4 +309,31 @@ describe("embedded-null single-string multi-value (taglib-ktfn)", () => {
       "backends produced different TCON bytes for the same input",
     ).toStrictEqual(written[1]);
   });
+
+  it("'Pop\\0Rock' survives property and scalar reads on both backends", async () => {
+    const value = "Pop\u0000Rock";
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      );
+      try {
+        file.setProperties({ title: [value] });
+        expect(
+          file.getProperty("title"),
+          `${backend}: property read truncated at NUL`,
+        ).toStrictEqual([value]);
+        expect(
+          file.properties().title,
+          `${backend}: properties() read truncated at NUL`,
+        ).toStrictEqual([value]);
+        expect(
+          file.tag().title,
+          `${backend}: scalar read truncated at NUL`,
+        ).toStrictEqual(value);
+      } finally {
+        file.dispose();
+      }
+    }
+  });
 });

@@ -37,14 +37,19 @@ import * as props from "./property-surface.ts";
 import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
 import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
-import { toTagLibKey } from "../../constants/properties.ts";
 import {
   applyLiveWrite,
   readLiveId3v2Frames,
+  setLiveProperty,
   setLiveProperties,
   stripLiveId3Tags,
   writeLiveScalar,
 } from "./live-io.ts";
+import {
+  canUseNativeSinglePropertyWrite,
+  canonicalPropertyKey,
+  mergePropertyUpdate,
+} from "../../taglib/property-merge.ts";
 
 const encoder = new TextEncoder();
 
@@ -169,18 +174,25 @@ export class WasiFileHandle implements FileHandle {
     return isMp4(this.state);
   }
 
+  /** Fresh native property map; never exposes the cached arrays. */
+  private nativeProperties(): Record<string, string[]> {
+    ensureFresh(this.state);
+    return this.state.rawProperties ?? {};
+  }
+
   getProperties(): Record<string, string[]> {
     this.checkNotDestroyed();
-    ensureFresh(this.state);
-    return { ...this.state.rawProperties };
+    const native = this.nativeProperties();
+    const copy: Record<string, string[]> = {};
+    for (const [key, values] of Object.entries(native)) {
+      copy[key] = [...values];
+    }
+    return copy;
   }
 
   setProperties(properties: Record<string, string[]>): boolean {
     this.checkNotDestroyed();
-    const merged = { ...this.getProperties() };
-    for (const [key, values] of Object.entries(properties)) {
-      merged[key] = values;
-    }
+    const merged = mergePropertyUpdate(this.nativeProperties(), properties);
     const accepted = setLiveProperties(this.state.wasi, this.live, merged);
     invalidate(this.state);
     return accepted;
@@ -193,10 +205,18 @@ export class WasiFileHandle implements FileHandle {
 
   setProperty(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    const wireKey = toTagLibKey(key);
-    const properties = this.getProperties();
-    properties[wireKey] = value === "" ? [] : [value];
-    return this.setProperties(properties);
+    const wireKey = canonicalPropertyKey(key);
+    if (canUseNativeSinglePropertyWrite(this.nativeProperties(), wireKey)) {
+      const accepted = setLiveProperty(
+        this.state.wasi,
+        this.live,
+        wireKey,
+        value,
+      );
+      invalidate(this.state);
+      return accepted;
+    }
+    return this.setProperties({ [wireKey]: value === "" ? [] : [value] });
   }
 
   getMP4Item(key: string): string {

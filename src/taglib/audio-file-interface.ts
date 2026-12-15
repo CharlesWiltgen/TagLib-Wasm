@@ -53,12 +53,11 @@ export interface AudioFile {
   properties(): PropertyMap;
 
   /**
-   * Merge a partial PropertyMap into the file: named keys are replaced and an
-   * empty array removes a key; keys the map omits are kept by reading the
-   * file's current `properties()` first. The resulting full map is written
-   * through TagLib's replace-style `File::setProperties()`, so TagLib's own
-   * per-format behavior applies (for example it updates existing secondary
-   * tags from the map it is given).
+   * Merge a partial PropertyMap into the file's live TagLib property map:
+   * named keys are replaced, keys the map omits keep their existing native
+   * spelling, and an empty array removes a key. Editing a field replaces or
+   * removes every native spelling of it (read aliases resolve to the canonical
+   * key). The merged map is written through TagLib's `File::setProperties()`.
    */
   setProperties(properties: PropertyMap): void;
 
@@ -138,9 +137,7 @@ export interface AudioFile {
    * file at its source path is rewritten. A successful save settles the handle
    * to the representation TagLib rendered. Once rendering starts, any save
    * failure settles the handle to an invalid state; a failure before rendering
-   * (for example a changed-source rejection) leaves it unchanged. A named
-   * pre-write refusal (for example saving an ASF file whose attribute order
-   * cannot be represented) leaves the handle valid and unchanged. Once
+   * (for example a changed-source rejection) leaves it unchanged. Once
    * invalidated, every later `save()` and `saveToFile()` rejects immediately
    * until the file is reopened. Calling `save()` while any `saveToFile()` is in
    * flight throws, and overlapping `saveToFile()` calls are serialized in
@@ -213,9 +210,7 @@ export interface AudioFile {
    * source re-read, or applying the accepted edits onto a fresh handle) leave
    * the handle at its pre-save state, except a source-generation mismatch
    * detected after a path-backed handle detaches: the detached stream is no
-   * longer trusted, so the handle is invalidated. A named pre-write refusal
-   * (for example saving an ASF file whose attribute order cannot be
-   * represented) also leaves the handle valid and unchanged. Overlapping
+   * longer trusted, so the handle is invalidated. Overlapping
    * `saveToFile()` calls are serialized in order, and `save()` throws while any
    * `saveToFile()` is in flight. It throws {@link FileOperationError} when the
    * source cannot be re-read, changed since it was opened, or the destination
@@ -350,31 +345,22 @@ export interface AudioFile {
   /**
    * Raw ID3v2 frame bodies by frame ID (MP3/ADTS AAC only) — the escape
    * hatch for vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Raw
-   * reads report the live tag, including pending typed edits and pending raw
-   * writes, identically on both backends. A pending raw write to a frame ID
-   * wins over typed mutations of that same ID until that raw frame is removed
-   * or the file is saved: typed property writes/clears targeting the ID are
-   * ignored, as are structured channels that replace it (ratings/POPM,
-   * setPictures/removePictures/APIC, chapters/CHAP, synchronized lyrics/SYLT,
-   * event timing codes/ETCO). `addPicture()` stays additive and still appends
-   * beside a pending raw APIC frame. Frames parsed from disk as unknown
-   * (encrypted or compressed) are not pending raw writes. TagLib blanks frame
-   * header flags when rendering, so an unrelated save of a file that still
-   * carries such a frame is refused before writing — its semantics cannot be
-   * preserved. Remove or replace it with `setId3v2Frames()` or an explicit
-   * typed write/clear to that field, which replaces the unreadable frame with
-   * the typed frame; a COMMENT-backed edit only replaces an unreadable COMM
-   * whose description it can prove matches, never an unidentified encrypted
-   * COMM. A raw write to an ID3v1-mapped frame ID suspends the usual
-   * ID3v1↔ID3v2 duplicate-sync on save until the raw frame is removed or the
-   * file is saved.
+   * reads report the live tag, including typed edits made before save. Frames
+   * are built with TagLib's frame factory: a modeled ID (TIT2, COMM, APIC, …)
+   * becomes that real frame type, so typed getters see it immediately and a
+   * save renders it through TagLib (bytes may be normalized); an unmodeled ID
+   * stays an unknown frame and its bytes round-trip verbatim. Raw and typed
+   * writes operate on the same live tag, so for the same frame ID the later
+   * write wins. Frames with compression/encryption flags are not supported for
+   * write.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 
   /**
    * Replace ALL frames carrying `id` with the given bodies (per-ID list
-   * replace; empty array removes them all). Bytes round-trip verbatim for
-   * IDs TagLib does not model. MP3/ADTS AAC only.
+   * replace; empty array removes them all). Modeled IDs are constructed with
+   * TagLib's frame factory; bytes round-trip verbatim for IDs TagLib does not
+   * model. MP3/ADTS AAC only.
    */
   setId3v2Frames(id: string, data: Uint8Array[]): void;
 

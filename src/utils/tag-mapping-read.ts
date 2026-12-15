@@ -165,7 +165,7 @@ function applyExtendedProperty(
     tag[camelKey] = values[0] === "1" || values[0] === "true";
   } else if (camelKey === "itunesAdvisory") {
     // Content advisory tri-state (taglib-an30), pinned contract:
-    // rtng/ITUNESADVISORY "1" -> explicit, "2" -> clean, "0" -> unspecified.
+    // ITUNESADVISORY "1" -> explicit, "2" -> clean, "0" -> unspecified.
     // The raw field stays for unknown values.
     tag[camelKey] = values;
     if (values[0] === "1") tag.advisory = "explicit";

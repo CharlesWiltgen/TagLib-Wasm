@@ -328,6 +328,7 @@ done
     -Wl,--export=tl_live_set_scalar \
     -Wl,--export=tl_live_get_state \
     -Wl,--export=tl_live_apply_write \
+    -Wl,--export=tl_live_set_property \
     -Wl,--export=tl_live_set_properties \
     -Wl,--export=tl_live_get_id3v2_frames \
     -Wl,--export=tl_live_strip_id3 \
@@ -429,6 +430,7 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_live_set_scalar",
     "tl_live_get_state",
     "tl_live_apply_write",
+    "tl_live_set_property",
     "tl_live_set_properties",
     "tl_live_get_id3v2_frames",
     "tl_live_strip_id3",

@@ -18,12 +18,6 @@
 #include <string_view>
 #include <vector>
 
-// taglib-b67: MPEG::File::save()'s default Duplicate mode synchronizes
-// ID3v1<->ID3v2 through TagLib::Tag's typed getters/setters, not raw frame
-// bytes. A raw UnknownFrame under an ID3v1-mapped ID (the shared
-// is_id3v1_mapped_frame_id list) is unreadable to those getters, so the save
-// policy skips the Duplicate pass while that ID is owned.
-
 // v2.4 frame header layout: bytes 0-3 ID, 4-7 syncsafe size, 8-9 flags.
 static uint16_t frame_flags(const TagLib::ByteVector& rendered) {
     if (rendered.size() < 10) return 0;
@@ -115,12 +109,7 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
     tag->removeFrames(idBv);
     for (const auto& body : bodies) {
-        TagLib::ByteVector full;
-        full.append(idBv);
-        full.append(TagLib::ID3v2::SynchData::fromUInt(body.size()));
-        full.append(TagLib::ByteVector("\0\0", 2));  // zero flags (v1)
-        full.append(body);
-        tag->addFrame(new TagLib::ID3v2::UnknownFrame(full));
+        tag->addFrame(create_id3v2_frame(idBv, body, tag->header()));
     }
 }
 

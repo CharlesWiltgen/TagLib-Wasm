@@ -102,9 +102,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     options: SaveOptions | undefined,
   ): boolean {
     const outcome = runRender(handle, options);
-    if (outcome.status === "refused") {
-      throw renderFailure(outcome, this.sourcePath);
-    }
     if (outcome.status === "failed") {
       // A path-mode native error arrives as a FileOperationError cause; keep
       // that contract. Every other generic render failure returns false.

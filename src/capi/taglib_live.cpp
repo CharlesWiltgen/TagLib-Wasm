@@ -14,6 +14,7 @@
 #include "taglib_live_bridge.h"
 #include "taglib_mp4_genre.h"
 #include "taglib_shim_common.h"
+#include "taglib_tag_scalar.h"
 
 #include <apetag.h>
 #include <fileref.h>
@@ -210,16 +211,6 @@ std::span<const char> LiveFile::residentBytes() const {
     return std::span<const char>(stream_->bufData(), stream_->bufSize());
 }
 
-std::span<char> LiveFile::mutableResidentBytes() {
-    if (detached_ && pathStream_ != nullptr) {
-        auto* memory = pathStream_->memory();
-        if (memory == nullptr) return {};
-        return std::span<char>(memory->mutableBufData(), memory->bufSize());
-    }
-    if (stream_ == nullptr) return {};
-    return std::span<char>(stream_->mutableBufData(), stream_->bufSize());
-}
-
 bool LiveFile::reparseBuffer() {
     if (stream_ == nullptr) return false;
     // Transfer the resident storage into the fresh stream instead of copying
@@ -271,7 +262,7 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
         return true;
     }
     if (std::strcmp(field, "comment") == 0) {
-        tag->setComment(stringValue);
+        taglib_wasm::write_file_comment(ref_->file(), stringValue);
         return true;
     }
     if (std::strcmp(field, "genre") == 0) {

@@ -1370,23 +1370,18 @@ console.log(tag.title); // Read
 tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 ```
 
-A multi-value field reads as its **first** value, the same scalar view on both
-backends (e.g. a FLAC `TITLE` holding `["T1", "T2"]` reads as `"T1"`). Use
-`properties()`, `getProperty()`, and `setProperties()` for the array view.
-Writing the scalar read back is a no-op while the field holds more than one
-value, so a read-modify-write loop never drops hidden values; to collapse it
-deliberately, write a one-element list through `setProperties()`.
+The scalar accessors call TagLib's own tag getters on the live tag. Where
+TagLib's scalar getter joins multiple values (for example Xiph comments), the
+joined string is returned with `" / "` between values. Use `properties()`,
+`getProperty()`, and `setProperties()` for the array view; scalar writes call
+TagLib's tag setters and write the value you give them.
 
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
-On MP4 these setters are field-level, not atom-level. A clear (`""` or `0`)
-removes only the standard atom (`©nam`, `trkn`, `©day`, …) and leaves an
-unowned freeform twin such as `----:com.apple.iTunes:TITLE` in place. The
-comment clear is a field-level comment delta that also removes text freeform
-COMMENT twins (typed twins stay). `setTrack(n)` keeps a stated pair's
-denominator at the native `trkn`/`disk` owner; a `setProperties({ trackNumber })`
-write replaces the raw pair.
+On MP4 these setters call TagLib's MP4 tag setters. A `setProperties({
+trackNumber })` write goes through TagLib's PropertyMap and replaces the
+field's property representation.
 
 #### Property Map Methods
 
@@ -1409,18 +1404,12 @@ type PropertyMap =
 
 ##### setProperties()
 
-Merge a partial PropertyMap into the file: keys in the map are replaced, keys it
-omits are left unchanged, and an empty array removes a key. Both backends behave
-the same way; `setProperties({ albumArtist: ["VA"] })` changes only
-`albumArtist`.
-
-A total-only write (`{ TRACKTOTAL: ["12"] }` or `{ DISCTOTAL: … }`) pairs with
-the number already on the file (`"5/11"` → `"5/12"`). ID3 (MP3), MP4 and
-WAV/AIFF (through their ID3v2 tag) store the combined `"n/total"` value.
-Separate-field owners (Vorbis FLAC/OGG, APEv2) reconcile every existing
-slash-form number in place and store the total as its own field; they do not
-synthesize a number when none exists. On a combined-pair format with no number,
-the pair encodes as `0/<total>` (`"0/12"`). A pair supplied in the same map wins.
+Merge a partial PropertyMap into the file's live TagLib property map: keys in
+the map are replaced, keys it omits are left unchanged in their existing native
+spelling, and an empty array removes a key. Editing a field replaces or removes
+every native spelling of that field (read aliases such as `ALBUM ARTIST` for
+`albumArtist` resolve to the canonical key). The merged map is written through
+TagLib's `File::setProperties()`, so TagLib's per-format behavior applies.
 
 ```typescript
 setProperties(properties: PropertyMap): void
@@ -1438,12 +1427,8 @@ getProperty(key: string): string[] | undefined
 
 ##### setProperty()
 
-Set a single property value.
-
-A `TRACKTOTAL`/`DISCTOTAL` write follows the same rule as `setProperties`: it
-replaces a denominator the number field already states on ID3 (MP3), MP4 and
-WAV/AIFF (combined `"n/total"` in ID3v2), and reconciles every slash-form number
-on separate-field owners (Vorbis, APEv2).
+Set a single property value; an empty value removes the field. Uses the same
+alias-aware field identity as `setProperties()`.
 
 ```typescript
 setProperty(key: string, value: string): void
@@ -1832,31 +1817,18 @@ removeId3v2Frames(id: string): void
 ```
 
 `data` is the frame body without the 10-byte header — the caller owns the body
-encoding. Bytes round-trip verbatim for frames TagLib does not model. For
-TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only after
-`save()`, which re-reads the handle from the bytes it wrote; bytes may be
-normalized by that save or a later one; and raw reads report the live tag,
-including pending typed edits and pending raw writes, identically on both
-backends. A pending raw write to a frame ID wins over typed mutations of that
-same ID until that raw frame is removed or the file is saved: typed property
-writes and clears targeting the ID are ignored, and structured channels that
-replace its ID (ratings/POPM, `setPictures()`/`removePictures()`/APIC,
-chapters/CHAP, synchronized lyrics/SYLT, event timing codes/ETCO) are ignored
-too. `addPicture()` is deliberately additive and still appends beside a pending
-raw APIC frame. Frames parsed from disk as unknown (encrypted or compressed)
-are not pending raw writes. TagLib always blanks frame header flags when
-re-rendering a frame, so an unrelated save of a file that still carries such a
-frame is refused before writing — its semantics cannot be preserved. Remove or
-replace it with `setId3v2Frames()` or an explicit typed write or clear to that
-field, which replaces the unreadable frame with the typed frame; a COMM-backed
-edit only replaces an unreadable COMM whose description it can prove matches,
-never an unidentified encrypted COMM. Frames with
-compression/encryption flags are not supported for write (writes emit zero
-flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
-populate it today — TagLib always blanks header flags when re-rendering a frame.
-On both backends, a raw write to an ID3v1-mapped frame ID (`TIT2`, `TPE1`,
-`TALB`, `COMM`, `TCON`, `TDRC`, `TRCK`) suspends the usual ID3v1↔ID3v2
-duplicate-sync on `save()` until the raw frame is removed or the file is saved.
+encoding. Frames are built with TagLib's frame factory: an ID TagLib models
+(`TIT2`, `COMM`, `APIC`, …) becomes that real frame type, so typed getters see
+the value immediately and a save renders it through TagLib (the bytes may be
+normalized); an unmodeled ID (`RGAD`, `NCON`, `SYTC`, …) stays an unknown frame
+and its bytes round-trip verbatim. Raw reads report the live tag's current
+frames, including typed edits made before save. Raw and typed writes operate on
+the same live TagLib tag, so for the same frame ID the later write wins.
+`setId3v2Frames()` replaces every frame with that ID (an empty array removes
+them); `removeId3v2Frames()` is the same as `setId3v2Frames(id, [])`.
+`Id3v2Frame.flags` exists for forward compatibility, but TagLib renders zero
+frame header flags, so reads normally omit it. Frames with compression or
+encryption flags are not supported for write.
 
 ```typescript
 const file = await taglib.open("song.mp3");
@@ -1919,18 +1891,13 @@ setMP4Item(key: string, value: string): void
   `----:mean:name` freeform key (mean and name non-empty, neither containing
   `:`). An atom with no property mapping (for example `abcd`) is written as
   that atom on both backends; a bare key that is neither form is rejected.
-  `covr`, `stem` and `chpl` are rejected; `rtng`
-  is the advisory byte, an integer 0–255 (an empty value removes it).
+  `covr`, `stem` and `chpl` are rejected; `rtng` is the advisory byte, an
+  integer 0–255 (an empty value removes it).
 - `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
-  call changes exactly the atom it names. Calls apply in order: a property
-  write drops the pending text atoms it supersedes, so an item write after a
-  property write wins for that atom in the same save. A typed (non-UTF-8)
-  freeform atom is never removed by a property clear; it is replaced by a
-  non-empty item/list write under its own key, or by a property write TagLib
-  stores on that exact atom (a `title` write lands on `©nam`, so a typed
-  `----:…:TITLE` twin survives). The `rtng` advisory is the exception: it routes
-  through the advisory property writer, which also drops a legacy freeform
-  `----:com.apple.iTunes:ITUNESADVISORY` atom regardless of type.
+  call changes exactly the atom it names through TagLib's item API. Property
+  writes go through TagLib's PropertyMap, which uses TagLib's canonical
+  property spelling for the atoms it touches; use the exact-atom calls when a
+  specific atom name must be preserved.
 
 ##### Throws
 
@@ -1947,10 +1914,8 @@ Remove an MP4-specific metadata item.
 removeMP4Item(key: string): void
 ```
 
-Removes exactly the atom named. An unowned freeform twin of the same field, a
-typed atom, and every other atom are left alone. `covr`, `stem` and `chpl` are
-rejected; `rtng` clears the advisory byte and also removes a legacy freeform
-`----:com.apple.iTunes:ITUNESADVISORY` atom.
+Removes exactly the atom named. Other atoms are left alone. `covr`, `stem` and
+`chpl` are rejected; `rtng` removes the advisory byte.
 
 ##### Parameters
 
@@ -1977,14 +1942,11 @@ if (file.isMP4()) {
 }
 ```
 
-The exact-atom guarantee covers the atoms these calls name. A save is a
-delta: it applies only the fields and atoms the caller wrote, so an unrelated
-freeform atom or pair total is never re-encoded. A property write applies to
-its own field only, but "field" includes that field's other spellings: a clear
-deletes an unowned UTF-8 freeform twin, and a write replaces an alias spelling
-it finds (a typed, non-UTF-8 twin survives). `tag()`/`properties()` twin-only
-reads — a freeform twin answering for a standard atom it does not own — remain
-a separate, pre-existing divergence (`taglib-6ubi.22`).
+`getMP4Item()`, `setMP4Item()` and `removeMP4Item()` address the exact atom they
+name through TagLib's item API. `properties()`/`setProperties()` use TagLib's
+PropertyMap, which writes property keys under TagLib's canonical spelling (for
+example an uppercase freeform atom name); use the exact-atom methods when an
+atom name must be preserved.
 
 ##### getMP4FreeformItems()
 
@@ -2150,14 +2112,11 @@ save(options?: SaveOptions): boolean
 ```
 
 Returns `true` if successful. A generic render failure on an in-memory
-(buffer or `File`) handle returns `false`; a file-path handle, a partially
-loaded handle (open with `{ partial: false }` or use `saveToFile()`), and a
-named pre-write refusal throw `FileOperationError`. Once rendering starts, any
-save failure invalidates the handle, and every later `save()` or `saveToFile()`
-rejects until the file is reopened. A named pre-write refusal (for example
-saving an ASF file whose attribute order cannot be represented) is decided
-before any byte is written and leaves the handle valid and unchanged. Calling
-`save()` while any `saveToFile()` is in flight throws.
+(buffer or `File`) handle returns `false`; a file-path handle and a partially
+loaded handle (open with `{ partial: false }` or use `saveToFile()`) throw
+`FileOperationError`. Once rendering starts, any save failure invalidates the
+handle, and every later `save()` or `saveToFile()` rejects until the file is
+reopened. Calling `save()` while any `saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2192,10 +2151,7 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 A full handle saves its live TagLib object directly. **Smart Save for Partial
 Loading**: when the file was opened with partial loading enabled, `saveToFile()`
 re-reads the complete source, replays the edits the handle accepted onto a
-fresh full handle, and writes the result. ASF multi-value attributes that
-TagLib's serializer cannot keep in the requested order are refused before any
-byte is written (a known upstream serializer limitation), leaving the handle
-valid and unchanged. Saving in place (no `path`) replaces
+fresh full handle, and writes the result. Saving in place (no `path`) replaces
 the source through a verified temporary sibling; a different destination
 leaves the source untouched. An absent destination is published with a
 no-replace hard link: if a file appears at that path before the link commits,
@@ -2215,10 +2171,8 @@ Publication returns the committed identity the handle settles to; a failure
 after rendering invalidates the handle so later saves reject until reopened.
 Failures before rendering leave it at its pre-save state, except a
 source-generation mismatch detected after a path-backed handle detaches, which
-invalidates the handle because the detached stream can no longer be trusted. A
-named pre-write refusal (for example saving an ASF file whose attribute order
-cannot be represented) leaves the handle valid and unchanged. Overlapping
-`saveToFile()` calls are serialized in order.
+invalidates the handle because the detached stream can no longer be trusted.
+Overlapping `saveToFile()` calls are serialized in order.
 
 ##### Example
 
@@ -2381,15 +2335,10 @@ interface TagInput {
 }
 ```
 
-Writing `totalTracks`/`totalDiscs` replaces a denominator the number field
-already states: `applyTags({ totalTracks: 11 })` on a file reading `"3/12"`
-writes `"3/11"`. ID3 (MP3), MP4 and WAV/AIFF (through their ID3v2 tag) store
-the combined `"n/total"` value; Vorbis (FLAC, OGG) and APEv2 reconcile every
-existing slash-form number and store the total separately, without synthesizing
-a number when none exists. On a combined-pair format with no number, the pair
-encodes as `0/<total>` (`"0/12"`). On one open handle the later of a pair and a
-total wins; a pair supplied in the same update still clears a stale separate
-total.
+`totalTracks` and `totalDiscs` write the `TRACKTOTAL` and `DISCTOTAL` properties
+through TagLib's property map; no automatic pairing or reconciliation with the
+number field is performed. For a combined pair, write the property field
+directly (for example `trackNumber: "3/12"`).
 
 #### PictureType
 

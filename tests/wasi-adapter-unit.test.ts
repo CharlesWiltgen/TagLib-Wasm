@@ -1003,6 +1003,23 @@ function createMockWasiModule(): WasiModule {
       applyWriteMap(entry.snapshot, data);
       return 0;
     },
+    tl_live_set_property: (
+      handle: number,
+      keyPtr: number,
+      valuePtr: number,
+      valueLen: number,
+    ) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      const key = readCString(memory, keyPtr);
+      const value = new TextDecoder().decode(
+        new Uint8Array(memory.buffer).slice(valuePtr, valuePtr + valueLen),
+      );
+      entry.snapshot = stageSnapshotProperties(entry.snapshot, {
+        [key]: value === "" ? [] : [value],
+      });
+      return 0;
+    },
     tl_live_set_properties: (handle: number, dataPtr: number, len: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return -1;

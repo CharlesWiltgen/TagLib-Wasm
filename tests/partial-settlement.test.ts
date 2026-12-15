@@ -1,7 +1,6 @@
 /**
- * Partial-save settlement shares the full-handle render outcome: a named
- * pre-write refusal leaves the live handle valid while a failed render
- * invalidates it.
+ * Partial-save settlement shares the full-handle render outcome: a failed
+ * render invalidates both the live and fresh handles.
  */
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
@@ -66,16 +65,6 @@ async function runPartialRender(outcome: RenderOutcome) {
 }
 
 describe("partial-save render outcome", () => {
-  it("leaves the live handle valid on a named pre-write refusal", async () => {
-    const result = await runPartialRender({
-      status: "refused",
-      message: "pre-write refusal",
-    });
-    expect(result.liveInvalidated).toStrictEqual(false);
-    expect(result.freshInvalidated).toStrictEqual(false);
-    expect(result.targetBytes).toStrictEqual(result.sourceBytes);
-  });
-
   it("invalidates the live handle on a failed fresh render", async () => {
     const result = await runPartialRender({
       status: "failed",

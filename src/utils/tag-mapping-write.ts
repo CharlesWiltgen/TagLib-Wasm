@@ -1,43 +1,18 @@
 /**
  * Write half of the typed PropertyMap bridge: public field -> property key
- * mapping and the read-modify-write merge used by partial updates.
+ * mapping. Callers submit only the fields they change; the shared handle
+ * merge preserves every untouched native spelling.
  */
 
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, TagInput } from "../types.ts";
 import { BASIC_FIELDS, NUMERIC_FIELDS } from "./tag-mapping-shared.ts";
 
-/**
- * Merge normalized typed tag input into the file's current property map.
- * Empty value arrays stay in the map so the adapter clears that key in the
- * replace-style write it sends to TagLib.
- */
-export function mergeTagUpdatesInto(
-  currentProps: PropertyMap,
-  tags: Partial<TagInput>,
-): PropertyMap {
-  const merged: Record<string, string[]> = {};
-  for (const [key, values] of Object.entries(currentProps)) {
-    if (values !== undefined && values.length > 0) merged[key] = [...values];
-  }
-  for (const [key, values] of Object.entries(normalizeTagInput(tags))) {
-    if (values === undefined) continue;
-    merged[key] = values;
-  }
-  return merged;
-}
-
 export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
 ): void {
-  const current: Record<string, string[]> = {};
-  for (const [key, values] of Object.entries(file.properties())) {
-    if (values !== undefined && values.length > 0) current[key] = values;
-  }
-  const lyrics = file.getLyrics().map((lyric) => lyric.text);
-  if (lyrics.length > 0) current.lyrics = lyrics;
-  file.setProperties(mergeTagUpdatesInto(current, tags));
+  file.setProperties(normalizeTagInput(tags));
 }
 
 /** Apply the basic text fields. */

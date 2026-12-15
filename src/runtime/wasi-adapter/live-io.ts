@@ -20,19 +20,8 @@ import { WasmArena } from "../wasi-memory.ts";
 import { WasiExecutionError, type WasiModule } from "./types.ts";
 import { throwForErrorCode } from "./wasm-io.ts";
 
-const decoder = new TextDecoder();
-
 // The C boundary's enum, mirrored (src/capi/core/taglib_core.h:19-27).
 const TL_ERROR_UNSUPPORTED_FORMAT = -2;
-const TL_ERROR_SAVE_REFUSED = -8;
-
-function readCString(wasi: WasiModule, ptr: number): string | undefined {
-  if (ptr === 0) return undefined;
-  const view = new Uint8Array(wasi.memory.buffer);
-  let end = ptr;
-  while (end < view.length && view[end] !== 0) end++;
-  return decoder.decode(view.subarray(ptr, end));
-}
 
 function copyOut(wasi: WasiModule, ptr: number, size: number): Uint8Array {
   try {
@@ -178,6 +167,33 @@ export function applyLiveWrite(
   return true;
 }
 
+/** Set or clear one property natively through file->properties(). */
+export function setLiveProperty(
+  wasi: WasiModule,
+  handle: number,
+  key: string,
+  value: string,
+): boolean {
+  using arena = new WasmArena(wasi);
+  const keyAlloc = arena.allocString(key);
+  const valueAlloc = arena.allocString(value);
+  if (
+    wasi.tl_live_set_property(
+      handle,
+      keyAlloc.ptr,
+      valueAlloc.ptr,
+      valueAlloc.size - 1,
+    ) !== 0
+  ) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "write tags",
+      " (live handle)",
+    );
+  }
+  return true;
+}
+
 /**
  * Replace the file's properties through TagLib::File::setProperties(): an
  * empty list removes a key, and keys absent from the map are cleared.
@@ -249,13 +265,6 @@ function saveArgs(
   ];
 }
 
-/** The boundary's last error message, when one is published. */
-function lastWasiErrorMessage(wasi: WasiModule): string | undefined {
-  const ptr = wasi.tl_get_last_error();
-  if (ptr === 0) return undefined;
-  return readCString(wasi, ptr);
-}
-
 /** Save the live file in place; `pathMode` throws on a generic failure. */
 export function saveLiveFile(
   wasi: WasiModule,
@@ -265,15 +274,6 @@ export function saveLiveFile(
 ): RenderOutcome {
   const result = wasi.tl_live_save(handle, ...saveArgs(options));
   if (result === 0) return { status: "saved" };
-  // A pre-write refusal (e.g. unrepresentable ASF order) leaves the native
-  // handle valid and is surfaced with its message, on both buffer and
-  // path-backed saves. Generic failures keep the historical contract.
-  if (result === TL_ERROR_SAVE_REFUSED) {
-    return {
-      status: "refused",
-      message: lastWasiErrorMessage(wasi) ?? "Failed to save changes",
-    };
-  }
   if (pathMode) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),

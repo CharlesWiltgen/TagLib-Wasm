@@ -112,7 +112,7 @@ export const SPECIALIZED_PROPERTIES = {
   itunesAdvisory: {
     key: "ITUNESADVISORY",
     description:
-      "Content advisory in the ITUNESADVISORY convention ('1' = explicit, '2' = clean, '0' = unspecified). On MP4 the value is stored in the native rtng atom and surfaced here. The typed tri-state lives on ExtendedTag.advisory; aliases CONTENTADVISORY and EXPLICIT resolve here",
+      "Content advisory in the ITUNESADVISORY convention ('1' = explicit, '2' = clean, '0' = unspecified). TagLib maps it per format (MP4 uses a freeform atom). The typed tri-state lives on ExtendedTag.advisory; aliases CONTENTADVISORY and EXPLICIT resolve here",
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis", "APE", "ASF"] as const,
     mappings: {

@@ -77,8 +77,8 @@ export function setMP4ItemOnHandle(
     throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
   }
   if (key === "rtng") {
-    // The advisory path on both backends: the WASI handle's rtng special case
-    // and the Emscripten wrapper's property override (ADR-010 decision 11).
+    // rtng is the native advisory byte: validate its range, then use the same
+    // exact-atom write as every other item.
     assertAdvisoryValue(value);
     if (value === "") handle.removeMP4Item(key);
     else handle.setMP4Item(key, value);

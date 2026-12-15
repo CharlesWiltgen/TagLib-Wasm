@@ -7,7 +7,7 @@ import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
-import { mergeTagUpdatesInto } from "../utils/tag-mapping.ts";
+import { normalizeTagInput } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -113,15 +113,15 @@ async function executeWriteBatch(
  * The batch write counterpart to {@link readTagsBatch}: same
  * {@link BatchOptions} contract (concurrency, continueOnError, onProgress,
  * signal). Each file is updated in ONE save via a single `setProperties`
- * fold: the typed `tags` merge ({@link mergeTagUpdatesInto} — the same
- * semantics as {@link applyTagsToFile}) plus the raw wire-key `properties`
- * entries. Saves write in place: a file that fails during its save may be left
- * partially written.
+ * fold: the normalized typed `tags` input (the same semantics as
+ * {@link applyTagsToFile}) plus the raw wire-key `properties` entries. Saves
+ * write in place: a file that fails during its save may be left partially
+ * written.
  *
  * @param updates - Per-file tag updates; a path may appear more than once
  *   (the last update for a path wins).
  * @param options - Batch processing options (concurrency, error handling,
- *   progress, abort).
+ * progress, abort).
  * @returns A `BatchItem` per update in input order plus total duration in ms.
  * @throws If `continueOnError` is `false` and any file fails to process.
  */
@@ -134,16 +134,14 @@ export async function writeTagsBatch(
   return executeWriteBatch(bound, options, ({ boundPath, displayPath }) =>
     withAudioFileSaveToFile(boundPath, (audioFile) => {
       const update = byPath.get(displayPath)!;
-      const current: Record<string, string[]> = {};
-      for (const [key, values] of Object.entries(audioFile.properties())) {
-        if (values !== undefined && values.length > 0) current[key] = values;
+      const merged: Record<string, string[]> = {};
+      if (update.tags !== undefined) {
+        for (const [key, values] of Object.entries(
+          normalizeTagInput(update.tags),
+        )) {
+          if (values !== undefined) merged[key] = values;
+        }
       }
-      const lyrics = audioFile.getLyrics().map((lyric) => lyric.text);
-      if (lyrics.length > 0) current.lyrics = lyrics;
-      const merged =
-        update.tags !== undefined
-          ? mergeTagUpdatesInto(current, update.tags)
-          : current;
       // Raw wire-key entries fold into the same map so one setProperties call
       // carries every change. An empty array removes the key.
       if (update.properties !== undefined) {

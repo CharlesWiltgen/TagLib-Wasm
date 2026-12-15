@@ -3,10 +3,9 @@
  *
  * A partial handle holds only the head and tail of its source, so its live
  * object cannot be saved directly. Every mutating call the physical owner
- * accepts is recorded here; a call it ignores (for example a typed write
- * blocked by a pending raw ID3v2 frame) is not. Saving re-reads the complete
- * source, opens a fresh full handle, replays these calls in order, and asks
- * TagLib to save.
+ * accepts is recorded here; a call that returns false (rejected) is not.
+ * Saving re-reads the complete source, opens a fresh full handle, replays
+ * these calls in order, and asks TagLib to save.
  *
  * A recorded edit is the caller's own operation (method name + argument
  * snapshot) — not a metadata snapshot and not derived from a read.

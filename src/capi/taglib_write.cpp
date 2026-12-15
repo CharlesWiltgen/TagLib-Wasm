@@ -37,25 +37,23 @@
 #include <vector>
 
 // MUST stay sorted (byte-wise strcmp) — this array is binary-searched.
-// Audio/derived keys ride the same wire as tags (the WASI read merges them
-// into the snapshot) but are never properties: writing them through the
-// PropertyMap would materialize junk frames (e.g. TXXX:bitrateMode).
-static constexpr std::array<const char*, 29> SKIP_KEYS = {{
-    "bextData", "bitrate", "bitrateMode", "bitsPerSample", "channels",
-    "chapters", "codec", "codecId", "containerFormat", "duration",
-    "eventTimingCodes", "formatVersion",
-    "id3Tags", "id3v2Frames", "isEncrypted", "isLossless", "ixml", "length",
-    // "lyrics" stays skipped: the batch encoder ships the raw structured
-    // key and this list keeps it off the PropertyMap.
-    "lengthMs", "lyrics", "mpegLayer", "mpegVersion", "outputGainDb",
-    "pictures", "ratings", "sampleRate", "synchronizedLyrics", "track", "year",
+// Audio/derived keys and structured operation arguments ride the same wire as
+// tags but are never properties. Only the actual internal channels are listed:
+// a legitimate native property key (including one starting with `_`) must
+// reach TagLib's PropertyMap.
+static constexpr std::array<const char*, 32> SKIP_KEYS = {{
+    "_addPicture", "_mp4AtomEdits", "_mp4ChapterStyle", "bextData",
+    "bitrate", "bitrateMode", "bitsPerSample", "channels", "chapters",
+    "codec", "codecId", "containerFormat", "duration", "eventTimingCodes",
+    "formatVersion", "id3Tags", "id3v2Frames", "isEncrypted", "isLossless",
+    "ixml", "length", "lengthMs", "lyrics", "mpegLayer", "mpegVersion",
+    "outputGainDb", "pictures", "ratings", "sampleRate",
+    "synchronizedLyrics", "track", "year",
 }};
 
 static bool should_skip(const char* key) {
     // A full `----:mean:name` key is the foreign-atom read channel.
     if (strncmp(key, "----:", 5) == 0) return true;
-    // Write-time directives ride `_`-prefixed pseudo-keys; never properties.
-    if (key[0] == '_' && key[1] >= 'a' && key[1] <= 'z') return true;
     int left = 0;
     int right = static_cast<int>(std::size(SKIP_KEYS)) - 1;
     while (left <= right) {

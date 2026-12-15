@@ -366,6 +366,64 @@ for (const backend of BACKENDS) {
   });
 }
 
+for (const backend of BACKENDS) {
+  it(`[${backend}] raw TIT2 write is readable as title after save+reload`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    // TIT2 body: encoding 0x03 (UTF-8) + text
+    const body = new Uint8Array([
+      0x03,
+      ...new TextEncoder().encode("Raw Title"),
+    ]);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("TIT2", [body]);
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      expect(reopened.tag().title).toStrictEqual("Raw Title");
+    } finally {
+      reopened.dispose();
+    }
+  });
+
+  it(`[${backend}] raw COMM write survives save when the typed comment is empty (C1)`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    // kiss-snippet.mp3 ships with comment == "" (no COMM frame), the exact
+    // condition that let MPEG::File's default Duplicate sync clobber a raw
+    // write via ID3v1<->ID3v2 comment mirroring before the C1 fix.
+    // Body must be a syntactically valid COMM payload (encoding + 3-byte
+    // language + description + \0 + text) — TagLib's frame factory
+    // reconstructs a CommentsFrame from these bytes on reopen, so an
+    // arbitrary/malformed body would legitimately reparse differently.
+    const body = new Uint8Array([
+      0x00,
+      ...new TextEncoder().encode("eng"),
+      0x00,
+      ...new TextEncoder().encode("Raw Comment"),
+    ]);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("COMM", [body]);
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      const frames = reopened.getId3v2Frames("COMM");
+      expect(frames.length).toStrictEqual(1);
+      expect([...frames[0].data]).toStrictEqual([...body]);
+    } finally {
+      reopened.dispose();
+    }
+  });
+}
+
 function decodeTit2Text(body: Uint8Array): string {
   const text = body.subarray(1);
   switch (body[0]) {

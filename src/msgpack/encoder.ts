@@ -28,12 +28,6 @@ export const PASSTHROUGH_KEYS = new Set([
   "bextData",
   "ixml",
   "id3Tags",
-  // Exact MP4 atom names — must reach C++ verbatim, not via toTagLibKey.
-  "_mp4ItemNames",
-  // Typed DATE/year canonicalization directive.
-  "_typedDate",
-  // MP4 property-write kind (propertyMap / typedSetter / comment).
-  "_mp4WriteKind",
   // Exact MP4 atom edits: `[key, type, values]` tuples, never remapped.
   "_mp4AtomEdits",
 ]);

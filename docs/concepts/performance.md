@@ -317,7 +317,7 @@ partially loaded file, and `saveToFile()` throws when the source is no longer
 readable, has changed since it was opened, or the destination changed before
 the write could commit. Once rendering starts, a failed save invalidates the
 handle, every later save rejects until you reopen it, and failures before
-rendering (including a named pre-write refusal) leave the handle unchanged.
+rendering leave the handle unchanged.
 
 ```typescript
 import { FileOperationError } from "taglib-wasm";

@@ -1660,7 +1660,7 @@ for (const backend of BACKENDS) {
     }
   });
 
-  it(`[${backend}] an rtng item write survives the advisory bridge`, async () => {
+  it(`[${backend}] an rtng item write round-trips through the item API`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const file = await tl.open(
       new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -1776,6 +1776,35 @@ for (const backend of BACKENDS) {
       );
     } finally {
       file.dispose();
+    }
+  });
+
+  it(`[${backend}] the accepted 1 MiB item boundary survives immediate read, save and reopen`, async () => {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const value = "z".repeat(1_048_576);
+    const file = await tl.open(
+      new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+    );
+    let saved: Uint8Array;
+    try {
+      file.setMP4Item("abcd", value);
+      expect(
+        file.getMP4Item("abcd"),
+        `${backend}: immediate read`,
+      ).toStrictEqual(value);
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await tl.open(saved);
+    try {
+      expect(
+        reopened.getMP4Item("abcd"),
+        `${backend}: value after save and reopen`,
+      ).toStrictEqual(value);
+    } finally {
+      reopened.dispose();
     }
   });
 

@@ -606,6 +606,48 @@ describe.skipIf(process.platform === "win32")(
   },
 );
 
+describe("publication temp cleanup", () => {
+  it("never unlinks a temp path this call did not create", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-temp-owned-"));
+    const target = join(dir, "out.mp3");
+    const crypto = globalThis.crypto;
+    const originalRandomUUID = Object.getOwnPropertyDescriptor(
+      crypto,
+      "randomUUID",
+    );
+    try {
+      await writeFile(target, await bytesAt(MP3));
+      const resolved = resolveRealPath(target);
+      expect(resolved).toBeDefined();
+      const token = "00000000-0000-4000-8000-000000000000";
+      Object.defineProperty(crypto, "randomUUID", {
+        value: () => token,
+        configurable: true,
+      });
+      const temp = `${resolved}.taglib-${token}.tmp`;
+      const sentinel = Uint8Array.from([0xaa, 0xbb]);
+      await writeFile(temp, sentinel);
+      const bytes = await bytesAt(MP3);
+
+      expectThrows(
+        () => commitBytesSync(target, bytes, { kind: "existing" }),
+        FileOperationError,
+      );
+      expect(
+        await bytesAt(temp),
+        "another owner's temp was removed",
+      ).toStrictEqual(sentinel);
+    } finally {
+      if (originalRandomUUID === undefined) {
+        Reflect.deleteProperty(crypto, "randomUUID");
+      } else {
+        Object.defineProperty(crypto, "randomUUID", originalRandomUUID);
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("publication expected identity", () => {
   it("rejects a destination that changed after validation", async () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-expect-"));

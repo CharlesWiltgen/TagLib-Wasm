@@ -185,6 +185,224 @@ describe("legacy-name FLAC read on both backends (taglib-7ru2)", () => {
   }
 });
 
+// Embind's raw PropertyMap keeps the file's own spelling (ALBUM ARTIST,
+// ORGANIZATION) while writes arrive canonical (ALBUMARTIST, LABEL), so a merge
+// keyed on spelling could neither remove nor replace an aliased field.
+describe("setProperties replaces and removes aliased fields on both backends", () => {
+  const ALIASED: Array<[string, string]> = [
+    ["ALBUM ARTIST", "Old VA"],
+    ["ORGANIZATION", "Old Label"],
+  ];
+  const enc = new TextEncoder();
+  const count = (hay: Uint8Array, s: string): number => {
+    const n = enc.encode(s);
+    let found = 0;
+    outer: for (let i = 0; i + n.length <= hay.length; i++) {
+      for (let j = 0; j < n.length; j++)
+        if (hay[i + j] !== n[j]) continue outer;
+      found++;
+    }
+    return found;
+  };
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] removes an aliased field with []`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        ALIASED,
+        [],
+      );
+      const file = await tl.open(seeded);
+      file.setProperties({ albumArtist: [], label: [] });
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await tl.open(saved.slice());
+      const { albumArtist, label } = reopened.properties();
+      reopened.dispose();
+      expect({ albumArtist, label }).toStrictEqual({
+        albumArtist: undefined,
+        label: undefined,
+      });
+    });
+
+    it(`[${backend}] replaces an aliased field instead of adding a second one`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        ALIASED,
+        [],
+      );
+      const file = await tl.open(seeded);
+      file.setProperties({ albumArtist: ["New VA"] });
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await tl.open(saved.slice());
+      const label = reopened.properties().label;
+      reopened.dispose();
+      expect({
+        stale: count(saved, "ALBUM ARTIST=Old VA"),
+        canonical: count(saved, "ALBUMARTIST=New VA"),
+        label,
+      }).toStrictEqual({ stale: 0, canonical: 1, label: ["Old Label"] });
+    });
+  }
+});
+
+describe("untouched alias spellings survive a merge", () => {
+  const enc = new TextEncoder();
+  const count = (hay: Uint8Array, s: string): number => {
+    const n = enc.encode(s);
+    let found = 0;
+    outer: for (let i = 0; i + n.length <= hay.length; i++) {
+      for (let j = 0; j < n.length; j++)
+        if (hay[i + j] !== n[j]) continue outer;
+      found++;
+    }
+    return found;
+  };
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a partial-load removal of an aliased field sticks`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["ALBUM ARTIST", "VA"]],
+        [],
+      );
+      const out = await mkdtemp(join(tmpdir(), "alias-"));
+      try {
+        // A File input engages partial replay on BOTH backends (a WASI path
+        // open would take full path mode and never exercise the journal).
+        const work = join(out, "a.flac");
+        await writeFile(work, seeded);
+        const file = await tl.open(
+          new File([new Uint8Array(seeded)], "a.flac"),
+          {
+            partial: true,
+            maxHeaderSize: 4096,
+            maxFooterSize: 1024,
+          },
+        );
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        file.setProperties({ albumArtist: [] });
+        await file.saveToFile(work);
+        file.dispose();
+        const saved = new Uint8Array(await readFile(work));
+        expect({
+          alias: count(saved, "ALBUM ARTIST=VA"),
+          canonical: count(saved, "ALBUMARTIST=VA"),
+        }).toStrictEqual({ alias: 0, canonical: 0 });
+      } finally {
+        await rm(out, { recursive: true, force: true });
+      }
+    });
+
+    it(`[${backend}] setProperty replaces an aliased field`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["ALBUM ARTIST", "VA"]],
+        [],
+      );
+      const file = await tl.open(seeded);
+      file.setProperty("albumArtist", "NEW");
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      expect({
+        stale: count(saved, "ALBUM ARTIST=VA"),
+        canonical: count(saved, "ALBUMARTIST=NEW"),
+      }).toStrictEqual({ stale: 0, canonical: 1 });
+    });
+
+    // The read-modify-write helpers sent the whole collapsed properties() map,
+    // so every field looked edited and every alias spelling was removed.
+    it(`[${backend}] an applyTags-style edit keeps untouched alias spellings`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["ORGANIZATION", "Org"],
+          ["LABEL", "Lab"],
+          ["UPC", "111"],
+          ["EAN", "222"],
+        ],
+        [],
+      );
+      const file = await tl.open(seeded);
+      mergeTagUpdates(file, { title: "Edited" });
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      expect({
+        org: count(saved, "ORGANIZATION=Org"),
+        label: count(saved, "LABEL=Lab"),
+        upc: count(saved, "UPC=111"),
+        ean: count(saved, "EAN=222"),
+        title: count(saved, "TITLE=Edited"),
+      }).toStrictEqual({ org: 1, label: 1, upc: 1, ean: 1, title: 1 });
+    });
+
+    // An untouched alias-only field is written back as read: no canonical copy
+    // is added beside it.
+    it(`[${backend}] a save adds no canonical copy of an alias-only field`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["ORGANIZATION", "Org"]],
+        [],
+      );
+      const file = await tl.open(seeded);
+      file.tag().setTitle("Edited");
+      file.save();
+      const saved = file.getFileBuffer();
+      file.dispose();
+      expect({
+        org: count(saved, "ORGANIZATION=Org"),
+        label: count(saved, "LABEL="),
+      }).toStrictEqual({ org: 1, label: 0 });
+    });
+  }
+
+  // writeTagsBatch with raw properties only must not rewrite untouched fields.
+  // It runs on the simple API's default backend, WASI.
+  it("writeTagsBatch with raw properties keeps untouched alias spellings", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "alias-batch-"));
+    const path = join(dir, "a.flac");
+    try {
+      await writeFile(
+        path,
+        patchFlacComments(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+          [
+            ["ORGANIZATION", "Org"],
+            ["LABEL", "Lab"],
+          ],
+          [],
+        ),
+      );
+      const result = await writeTagsBatch([
+        { path, properties: { TITLE: ["Edited"] } },
+      ]);
+      expect(result.items.map((i) => i.status)).toStrictEqual(["ok"]);
+      const saved = new Uint8Array(await readFile(path));
+      expect({
+        org: count(saved, "ORGANIZATION=Org"),
+        label: count(saved, "LABEL=Lab"),
+      }).toStrictEqual({ org: 1, label: 1 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("write normalization (taglib-7ru2)", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] setProperties with an alias name writes the canonical key`, async () => {

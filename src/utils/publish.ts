@@ -586,8 +586,10 @@ function writeAtomicSync(
 ): FileIdentity {
   const temp = tempPath(resolved);
   let fd: number | undefined;
+  let created = false;
   try {
     fd = fs.openExclusive(temp, mode);
+    created = true;
     fs.write(fd, bytes);
     fs.fsync(fd);
     fs.close(fd);
@@ -631,10 +633,12 @@ function writeAtomicSync(
         // The descriptor was already closed or never usable.
       }
     }
-    try {
-      fs.unlink(temp);
-    } catch {
-      // The temp file was never created or is already gone.
+    if (created) {
+      try {
+        fs.unlink(temp);
+      } catch {
+        // The temp file is already gone or cannot be removed here.
+      }
     }
     throw error;
   }

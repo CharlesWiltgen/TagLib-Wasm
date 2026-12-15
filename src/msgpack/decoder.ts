@@ -13,7 +13,9 @@ import { remapKeysFromTagLib } from "../constants/properties.ts";
 
 const MSGPACK_DECODE_OPTIONS: DecoderOptions = {
   useBigInt64: false,
-  maxStrLength: 1_000_000,
+  // Match the transport's binary bound: accepted public values include 1 MiB
+  // MP4 item strings, and the WASI read projection decodes them on refresh.
+  maxStrLength: 50_000_000,
   maxBinLength: 50_000_000,
   maxArrayLength: 10_000,
   maxMapLength: 1_000,

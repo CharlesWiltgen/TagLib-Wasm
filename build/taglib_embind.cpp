@@ -69,6 +69,8 @@
 #include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_rating_core.h"
 #include "../src/capi/taglib_live_save.h"
+#include "../src/capi/taglib_id3v2_frames.h"
+#include "../src/capi/taglib_tag_scalar.h"
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
 #include "../src/capi/core/vector_stream.h"
@@ -648,9 +650,6 @@ private:
     std::unique_ptr<TagLib::FileRef> fileRef;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
-    // Reserved for save diagnostics; a failed save carries no message in the
-    // thin wrapper (TagLib reports failure as a boolean).
-    std::string lastSaveError_;
 
     friend class TagWrapper;
 
@@ -837,13 +836,10 @@ public:
         return save_with_id3_options(version, id3v1Mode, true);
     }
 
-    std::string lastSaveError() const { return lastSaveError_; }
-
     bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
         // A partial handle holds only its windows: the JS layer cannot save it
         // natively and replays recorded edits on a fresh full handle instead.
         if (!fileRef || partial || !stream) return false;
-        lastSaveError_.clear();
         taglib_live::SaveOptions options;
         options.id3v2Version = version == 3 ? 3 : 4;
         options.id3v1Mode =
@@ -933,9 +929,9 @@ public:
             for (const auto& prop : properties) {
                 val array = val::array();
                 for (const auto& value : prop.second) {
-                    array.call<void>("push", std::string(value.toCString(true)));
+                    array.call<void>("push", value.to8Bit(true));
                 }
-                obj.set(std::string(prop.first.toCString(true)), array);
+                obj.set(prop.first.to8Bit(true), array);
             }
         }
         
@@ -949,8 +945,6 @@ public:
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
             std::string key = keys[i].as<std::string>();
-            // `_`+lowercase keys are write-time directives, never properties.
-            if (!key.empty() && key[0] == '_') continue;
             val values = properties[key];
             if (!values.isArray()) continue;
             TagLib::StringList stringList;
@@ -974,7 +968,7 @@ public:
             fileRef->file()->properties();
         TagLib::String tagKey(key, TagLib::String::UTF8);
         if (properties.contains(tagKey) && !properties[tagKey].isEmpty()) {
-            return std::string(properties[tagKey].front().toCString(true));
+            return properties[tagKey].front().to8Bit(true);
         }
         return "";
     }
@@ -983,7 +977,8 @@ public:
         requireValid();
         TagLib::Tag* tag = fileRef->tag();
         if (tag == nullptr) return false;
-        tag->setComment(TagLib::String(value, TagLib::String::UTF8));
+        taglib_wasm::write_file_comment(
+            fileRef->file(), TagLib::String(value, TagLib::String::UTF8));
         return true;
     }
 
@@ -1038,7 +1033,7 @@ public:
                 if (item.type() == TagLib::MP4::Item::Type::Int) {
                     return std::to_string(item.toInt());
                 } else if (item.type() == TagLib::MP4::Item::Type::StringList && !item.toStringList().isEmpty()) {
-                    return std::string(item.toStringList().front().toCString(true));
+                    return item.toStringList().front().to8Bit(true);
                 } else if (item.type() == TagLib::MP4::Item::Type::Bool) {
                     return item.toBool() ? "true" : "false";
                 } else if (item.type() == TagLib::MP4::Item::Type::Byte) {
@@ -1328,7 +1323,7 @@ public:
             auto mimeType = picture.find("mimeType");
             pictureObj.set("mimeType",
                 mimeType != picture.end()
-                    ? std::string(mimeType->second.toString().toCString(true))
+                    ? mimeType->second.toString().to8Bit(true)
                     : std::string("application/octet-stream"));
 
             // An MP4 covr atom carries no per-picture type; covr is album art
@@ -1344,8 +1339,7 @@ public:
             auto description = picture.find("description");
             pictureObj.set("description",
                 description != picture.end()
-                    ? std::string(
-                          description->second.toString().toCString(true))
+                    ? description->second.toString().to8Bit(true)
                     : std::string(""));
 
             pictureObj.set("data",
@@ -1429,7 +1423,7 @@ public:
                 if (!embedded.isEmpty()) {
                     if (auto* tit2 = dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(
                             embedded.front()))
-                        obj.set("title", std::string(tit2->toString().toCString(true)));
+                        obj.set("title", tit2->toString().to8Bit(true));
                 }
                 chapters.call<void>("push", obj);
             }
@@ -1443,7 +1437,7 @@ public:
                 obj.set("startTimeMs", static_cast<double>(st < 0 ? 0 : st));
                 obj.set("source", std::string(source));
                 if (!ch.title().isEmpty())
-                    obj.set("title", std::string(ch.title().toCString(true)));
+                    obj.set("title", ch.title().to8Bit(true));
                 chapters.call<void>("push", obj);
             }
         }
@@ -1525,14 +1519,14 @@ public:
             val obj = val::object();
             const TagLib::ByteVector language = sylt->language();
             obj.set("language", std::string(language.data(), language.size()));
-            obj.set("description", std::string(sylt->description().toCString(true)));
+            obj.set("description", sylt->description().to8Bit(true));
             obj.set("type", static_cast<int>(sylt->type()));
             obj.set("timestampFormat", static_cast<int>(sylt->timestampFormat()));
             val lines = val::array();
             for (const auto& line : sylt->synchedText()) {
                 val entry = val::object();
                 entry.set("timeMs", static_cast<double>(line.time));
-                entry.set("text", std::string(line.text.toCString(true)));
+                entry.set("text", line.text.to8Bit(true));
                 lines.call<void>("push", entry);
             }
             obj.set("lines", lines);
@@ -1851,12 +1845,7 @@ public:
         tag->removeFrames(idBv);
         for (int i = 0; i < length; i++) {
             TagLib::ByteVector body = uint8ArrayToByteVector(bodies[i]);
-            TagLib::ByteVector full;
-            full.append(idBv);
-            full.append(TagLib::ID3v2::SynchData::fromUInt(body.size()));
-            full.append(TagLib::ByteVector("\0\0", 2));  // zero flags (v1)
-            full.append(body);
-            tag->addFrame(new TagLib::ID3v2::UnknownFrame(full));
+            tag->addFrame(create_id3v2_frame(idBv, body, tag->header()));
         }
         return true;
     }
@@ -1880,27 +1869,27 @@ public:
 // TagWrapper methods forward to the live TagLib tag object.
 std::string TagWrapper::title() const {
     if (owner != nullptr) owner->requireValid();
-    return tag ? tag->title().toCString(true) : "";
+    return tag ? tag->title().to8Bit(true) : "";
 }
 
 std::string TagWrapper::artist() const {
     if (owner != nullptr) owner->requireValid();
-    return tag ? tag->artist().toCString(true) : "";
+    return tag ? tag->artist().to8Bit(true) : "";
 }
 
 std::string TagWrapper::album() const {
     if (owner != nullptr) owner->requireValid();
-    return tag ? tag->album().toCString(true) : "";
+    return tag ? tag->album().to8Bit(true) : "";
 }
 
 std::string TagWrapper::comment() const {
     if (owner != nullptr) owner->requireValid();
-    return tag ? tag->comment().toCString(true) : "";
+    return taglib_wasm::read_file_comment(file).to8Bit(true);
 }
 
 std::string TagWrapper::genre() const {
     if (owner != nullptr) owner->requireValid();
-    return tag ? tag->genre().toCString(true) : "";
+    return tag ? tag->genre().to8Bit(true) : "";
 }
 
 unsigned int TagWrapper::year() const {
@@ -1937,7 +1926,8 @@ bool TagWrapper::setAlbum(const std::string& value) {
 bool TagWrapper::setComment(const std::string& value) {
     if (owner != nullptr) owner->requireValid();
     if (!tag) return false;
-    tag->setComment(TagLib::String(value, TagLib::String::UTF8));
+    taglib_wasm::write_file_comment(
+        file, TagLib::String(value, TagLib::String::UTF8));
     return true;
 }
 
@@ -1971,7 +1961,6 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
-        .function("lastSaveError", &FileHandle::lastSaveError)
         .function("invalidate", &FileHandle::invalidate)
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)

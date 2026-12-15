@@ -16,7 +16,11 @@ import type {
 } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import { toTagLibKey } from "../constants/properties.ts";
+import {
+  canUseNativeSinglePropertyWrite,
+  canonicalPropertyKey,
+  mergePropertyUpdate,
+} from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -96,7 +100,6 @@ export interface EmbindFileHandle {
   loadPartial(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
-  lastSaveError?(): string;
   getBufferSize(): number;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
@@ -137,6 +140,19 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
+  const mergeAndSet = (update: Record<string, string[]>): boolean => {
+    const merged = mergePropertyUpdate(rawProperties.getProperties(), update);
+    return rawProperties.setProperties(merged);
+  };
+  const setSingle = (key: string, value: string): boolean => {
+    const wireKey = canonicalPropertyKey(key);
+    if (
+      canUseNativeSinglePropertyWrite(rawProperties.getProperties(), wireKey)
+    ) {
+      return raw.setProperty(wireKey, value);
+    }
+    return mergeAndSet({ [wireKey]: value === "" ? [] : [value] });
+  };
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array): boolean {
@@ -150,14 +166,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return raw.loadPartial(head, tail, totalSize);
     },
     setProperties(update: Record<string, string[]>): boolean {
-      const merged = { ...rawProperties.getProperties() };
-      for (const [key, values] of Object.entries(update)) {
-        merged[key] = values;
-      }
-      return rawProperties.setProperties(merged);
+      return mergeAndSet(update);
     },
     setProperty(key: string, value: string): boolean {
-      return raw.setProperty(toTagLibKey(key), value);
+      return setSingle(key, value);
     },
     setMP4Item(key: string, value: string): boolean {
       const edited = raw.setMP4Item(key, value);
@@ -211,10 +223,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return { status: "failed", error };
       }
       if (ok) return { status: "saved" };
-      const message = raw.lastSaveError?.();
-      if (typeof message === "string" && message.length > 0) {
-        return { status: "refused", message };
-      }
       return { status: "failed", error: undefined };
     },
     getTagData(): BasicTagData {
@@ -291,10 +299,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       const texts = lyrics
         .map((lyric) => lyric.text)
         .filter((text) => !mp4 || text !== "");
-      return rawProperties.setProperties({
-        ...rawProperties.getProperties(),
-        LYRICS: texts,
-      });
+      return mergeAndSet({ LYRICS: texts });
     },
     // The ratings channel mirrors the RATING atom natively.
     setRatings(

@@ -434,32 +434,18 @@ file.save();
 ```
 
 `data` is the frame body without the 10-byte header; the caller owns the body
-encoding. Bytes round-trip verbatim for frames TagLib does not model. For
-TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only
-after `save()`, which re-reads the handle from the bytes it wrote; bytes may be
-normalized by that save or a later one; and raw reads report the live tag,
-including pending typed edits and pending raw writes, identically on both
-backends. A pending raw write to a frame ID wins over typed mutations of that
-same ID until that raw frame is removed or the file is saved: typed property
-writes and clears targeting the ID are ignored, and structured channels that
-replace its ID (ratings/POPM, `setPictures()`/`removePictures()`/APIC,
-chapters/CHAP, synchronized lyrics/SYLT, event timing codes/ETCO) are ignored
-too. `addPicture()` is deliberately additive and still appends beside a pending
-raw APIC frame. Frames parsed from disk as unknown (encrypted or compressed)
-are not pending raw writes. TagLib always blanks frame header flags when
-re-rendering a frame, so an unrelated save of a file that still carries such a
-frame is refused before writing — its semantics cannot be preserved. Remove or
-replace it with `setId3v2Frames()` or an explicit typed write or clear to that
-field, which replaces the unreadable frame with the typed frame; a COMM-backed
-edit only replaces an unreadable COMM whose description it can prove matches,
-never an unidentified encrypted COMM. Frames with
-compression/encryption flags are not supported for write (writes emit zero
-flags). `flags` exists on the returned frames for forward compatibility, but
-reads never populate it today — TagLib always blanks header flags when
-re-rendering a frame. On both backends, a raw write to an ID3v1-mapped frame ID
-(`TIT2`, `TPE1`, `TALB`, `COMM`, `TCON`, `TDRC`, `TRCK`) suspends the usual
-ID3v1↔ID3v2 duplicate-sync on `save()` until the raw frame is removed or the
-file is saved.
+encoding. Frames are built with TagLib's frame factory: an ID TagLib models
+(`TIT2`, `COMM`, `APIC`, …) becomes that real frame type, so typed getters see
+the value immediately and a save renders it through TagLib (the bytes may be
+normalized); an unmodeled ID (`RGAD`, `NCON`, `SYTC`, …) stays an unknown
+frame and its bytes round-trip verbatim. Raw reads report the live tag's
+current frames, including typed edits made before save. Raw and typed writes
+operate on the same live TagLib tag, so for the same frame ID the later write
+wins. `setId3v2Frames()` replaces every frame with that ID (an empty array
+removes them); `removeId3v2Frames()` is the same as `setId3v2Frames(id, [])`.
+`flags` exists on the returned frames for forward compatibility, but TagLib
+renders zero frame header flags, so reads normally omit it. Frames with
+compression/encryption flags are not supported for write.
 
 ### Container Format and Codec Detection
 
@@ -848,11 +834,9 @@ under every bundler:
   the window options unless the path takes the host-buffer fallback (for
   example a POSIX path with `..` or a backslash). See the
   [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
-- **ASF multi-value attribute order** – TagLib 2.3.1's ASF serializer rotates
-  multi-value attributes when a header-object order separates their buckets.
-  Representable orders round-trip in order; an order that cannot be represented
-  is refused before any byte is written (`FileOperationError`) rather than
-  silently reordered.
+- **ASF multi-value attribute order** – Saves go through TagLib's own ASF
+  serializer, which may reorder multi-value attributes when a header-object
+  order separates them.
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
   mitigates this)
 

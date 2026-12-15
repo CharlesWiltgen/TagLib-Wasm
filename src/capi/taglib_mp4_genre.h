@@ -1,6 +1,10 @@
 /*
  * MP4 genre precedence: the string ©gen wins over the numeric gnre (taglib-lna2).
  *
+ * PRODUCT EXCEPTION to the thin-wrapper rule: this open-time normalization is
+ * kept intentionally (pinned by tests/mp4-genre-precedence.test.ts) because
+ * TagLib's first-wins fold otherwise loses the string value on any save.
+ *
  * TagLib folds the legacy numeric `gnre` atom into the `©gen` item at parse
  * (mp4itemfactory.cpp:346, :124-125 -> parseGnre at :555-568, value
  * ID3v1::genre(idx - 1)) and MP4::Tag::addItem is FIRST-WINS

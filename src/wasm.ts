@@ -107,13 +107,9 @@ export interface EmscriptenModule {
   onRuntimeInitialized?: () => void;
 }
 
-/**
- * Native save result: a completed render, a named pre-write refusal (the
- * handle stays valid and no byte was written), or a failure.
- */
+/** Native save result: a completed render or a failed render. */
 export type RenderOutcome =
   | { readonly status: "saved" }
-  | { readonly status: "refused"; readonly message: string }
   | { readonly status: "failed"; readonly error: unknown };
 
 // Embind class interfaces

@@ -35,8 +35,9 @@ export interface Tag {
 
 /**
  * Basic tag data as returned by the internal FileHandle interface.
- * Single string values (not arrays): each scalar field is the first value of
- * its property map entry, the same read on both backends.
+ * Single string values (not arrays): each scalar field comes from the live
+ * TagLib tag's scalar getter (multi-value fields are joined with " / " where
+ * TagLib's getter does that).
  * @internal
  */
 export interface BasicTagData {
@@ -124,10 +125,9 @@ export interface TagInput {
   /** Content advisory in the ITUNESADVISORY convention ('1' = explicit, '2' = clean, '0' = unspecified) */
   readonly itunesAdvisory?: string | string[];
   /**
-   * Content advisory tri-state (taglib-an30): "explicit" | "clean" |
-   * "unspecified". Stored as MP4's native rtng atom on MP4, ITUNESADVISORY
-   * elsewhere. "unspecified" clears the representation; undefined leaves it
-   * unchanged.
+   * Content advisory tri-state: "explicit" | "clean" | "unspecified". Stored
+   * as the ITUNESADVISORY property on every format (TagLib maps it per
+   * format). "unspecified" clears the property; undefined leaves it unchanged.
    */
   readonly advisory?: "explicit" | "clean" | "unspecified";
   readonly replayGainTrackGain?: string | string[];
