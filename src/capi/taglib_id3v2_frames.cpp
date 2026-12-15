@@ -101,12 +101,10 @@ tl_error_code read_id3v2_frames_to_msgpack(
 }
 
 static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
-                            const std::vector<TagLib::ByteVector>& bodies,
-                            taglib_wasm::Id3v2RawOwnership* ownership)
+                            const std::vector<TagLib::ByteVector>& bodies)
 {
     TagLib::ByteVector idBv(id, 4);
     if (bodies.empty()) {
-        if (ownership != nullptr) ownership->noteRemoved(std::string_view(id, 4));
         // Same live-tag rule as the reader above: a removal must reach a frame
         // that only exists on the in-memory tag.
         if (TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag()) {
@@ -114,7 +112,6 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
         }
         return;
     }
-    if (ownership != nullptr) ownership->noteWritten(std::string_view(id, 4));
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
     tag->removeFrames(idBv);
     for (const auto& body : bodies) {
@@ -133,8 +130,7 @@ static void apply_frame_set(TagLib::MPEG::File* mpeg, const char id[4],
 // modules). Returns TL_ERROR_PARSE_FAILED on malformed input; the caller is
 // responsible for destroying the reader and propagating the failure.
 static tl_error_code parse_one_frame_entry(
-    mpack_reader_t* reader, TagLib::MPEG::File* mpeg,
-    taglib_wasm::Id3v2RawOwnership* ownership)
+    mpack_reader_t* reader, TagLib::MPEG::File* mpeg)
 {
     uint32_t idlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_SUCCESS;
@@ -166,10 +162,7 @@ static tl_error_code parse_one_frame_entry(
     }
     mpack_done_array(reader);
 
-    if (mpeg) {
-        apply_frame_set(mpeg, frame_id.data(), bodies, ownership);
-        if (ownership != nullptr) ownership->noteApplied();
-    }
+    if (mpeg) apply_frame_set(mpeg, frame_id.data(), bodies);
     return TL_SUCCESS;
 }
 
@@ -179,8 +172,7 @@ static tl_error_code parse_one_frame_entry(
 // silent-skip idiom of other modules. Returns TL_ERROR_PARSE_FAILED on
 // malformed input; the caller is responsible for destroying the reader.
 static tl_error_code apply_id3v2_frames_map(
-    mpack_reader_t* reader, TagLib::File* file,
-    taglib_wasm::Id3v2RawOwnership* ownership)
+    mpack_reader_t* reader, TagLib::File* file)
 {
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpack_tag_t tag = mpack_peek_tag(reader); tag.type != mpack_type_map) {
@@ -190,7 +182,7 @@ static tl_error_code apply_id3v2_frames_map(
 
     uint32_t id_count = mpack_expect_map(reader);
     for (uint32_t j = 0; j < id_count; j++) {
-        if (parse_one_frame_entry(reader, mpeg, ownership) != TL_SUCCESS) {
+        if (parse_one_frame_entry(reader, mpeg) != TL_SUCCESS) {
             return TL_ERROR_PARSE_FAILED;
         }
         if (mpack_reader_error(reader) != mpack_ok) break;
@@ -200,8 +192,7 @@ static tl_error_code apply_id3v2_frames_map(
 }
 
 tl_error_code apply_id3v2_frames_from_msgpack(
-    TagLib::File* file, const uint8_t* data, size_t len,
-    taglib_wasm::Id3v2RawOwnership* ownership)
+    TagLib::File* file, const uint8_t* data, size_t len)
 {
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
@@ -230,7 +221,7 @@ tl_error_code apply_id3v2_frames_from_msgpack(
             continue;
         }
         found = true;
-        if (apply_id3v2_frames_map(&reader, file, ownership) != TL_SUCCESS) {
+        if (apply_id3v2_frames_map(&reader, file) != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return TL_ERROR_PARSE_FAILED;
         }

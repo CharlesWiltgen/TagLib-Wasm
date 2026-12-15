@@ -1,30 +1,23 @@
 /**
  * @fileoverview Live TagLib handle: the parsed file object is the state.
  *
- * Reads project the live object; writes call TagLib setters and apply the
- * format-specific write helpers; save calls File::save() with the preservation
- * policy the project already requires (the non-destructive ID3v1<->ID3v2
- * duplicate pass and the ID3v1 v1.0 30-byte comment restore).
+ * Reads project the live object; writes call TagLib setters directly and
+ * apply the structured channel helpers; save calls File::save() (or the MPEG
+ * save mask selected by SaveOptions) and reparses the rendered bytes.
  */
 
 #include "taglib_live.h"
 
 #include "core/switchable_stream.h"
 #include "core/vector_stream.h"
-#include "taglib_id3v2_encoding.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_live_bridge.h"
-#include "taglib_live_property_delta.h"
 #include "taglib_mp4_genre.h"
-#include "taglib_mp4_properties.h"
 #include "taglib_shim_common.h"
 
 #include <apetag.h>
-#include <audioproperties.h>
 #include <fileref.h>
 #include <flacfile.h>
-#include <id3v1tag.h>
-#include <id3v2tag.h>
 #include <mpegfile.h>
 #include <mp4file.h>
 #include <tfile.h>
@@ -38,64 +31,11 @@
 #include <cstring>
 #include <exception>
 #include <limits>
-
+#include <vector>
 
 namespace taglib_live {
 
 namespace {
-
-enum class ScalarKind { Title, Artist, Album, Comment, Genre, Year, Track };
-
-struct ScalarEntry {
-    const char* name;
-    ScalarKind kind;
-};
-
-constexpr ScalarEntry kScalars[] = {
-    {"title", ScalarKind::Title},     {"artist", ScalarKind::Artist},
-    {"album", ScalarKind::Album},     {"comment", ScalarKind::Comment},
-    {"genre", ScalarKind::Genre},     {"year", ScalarKind::Year},
-    {"track", ScalarKind::Track},
-};
-
-const char* scalarFrameId(ScalarKind kind) {
-    switch (kind) {
-    case ScalarKind::Title: return "TIT2";
-    case ScalarKind::Artist: return "TPE1";
-    case ScalarKind::Album: return "TALB";
-    case ScalarKind::Comment: return "COMM";
-    case ScalarKind::Genre: return "TCON";
-    case ScalarKind::Year: return "TDRC";
-    case ScalarKind::Track: return "TRCK";
-    }
-    return nullptr;
-}
-
-bool scalarProperty(const ScalarEntry& entry,
-                    const TagLib::String& stringValue,
-                    unsigned int number,
-                    const char*& key,
-                    TagLib::String& value) {
-    value = stringValue;
-    switch (entry.kind) {
-    case ScalarKind::Title:  key = "TITLE"; return true;
-    case ScalarKind::Artist: key = "ARTIST"; return true;
-    case ScalarKind::Album:  key = "ALBUM"; return true;
-    case ScalarKind::Genre:  key = "GENRE"; return true;
-    case ScalarKind::Year:
-        key = "DATE";
-        value = number != 0 ? TagLib::String::number(number)
-                            : TagLib::String();
-        return true;
-    case ScalarKind::Track:
-        key = "TRACKNUMBER";
-        value = number != 0 ? TagLib::String::number(number)
-                            : TagLib::String();
-        return true;
-    case ScalarKind::Comment: break;
-    }
-    return false;
-}
 
 bool isMp4Bytes(std::span<const char> bytes) {
     return bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
@@ -106,6 +46,15 @@ TagLib::StringList toValues(const std::string& value) {
     if (!value.empty())
         values.append(TagLib::String(value, TagLib::String::UTF8));
     return values;
+}
+
+unsigned int parsePositiveNumber(const std::string& text) {
+    char* numericEnd = nullptr;
+    const long long signedNumber = std::strtoll(text.c_str(), &numericEnd, 10);
+    if (numericEnd == text.c_str() || signedNumber <= 0) return 0;
+    return static_cast<unsigned int>(std::min<long long>(
+        signedNumber,
+        static_cast<long long>(std::numeric_limits<unsigned int>::max())));
 }
 
 /**
@@ -163,11 +112,6 @@ bool LiveFile::isValid() const {
            ref_->file()->isValid();
 }
 
-void LiveFile::resetGenerationState() {
-    rawOwnership_.reset();
-    id3v1Tracker_.reset();
-}
-
 void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
@@ -175,7 +119,6 @@ void LiveFile::invalidate() {
     window_.reset();
     detached_ = false;
     mp4_ = false;
-    resetGenerationState();
 }
 
 std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes) {
@@ -291,7 +234,6 @@ bool LiveFile::reparseBuffer() {
     mp4_ = mp4;
     ref_ = std::move(ref);
     stream_ = std::move(fresh);
-    resetGenerationState();
     return true;
 }
 
@@ -306,7 +248,6 @@ bool LiveFile::reparseDetached() {
     if (!adoptStream(pathStream_.get(), bytes, &mp4, &ref)) return false;
     mp4_ = mp4;
     ref_ = std::move(ref);
-    resetGenerationState();
     return true;
 }
 
@@ -314,107 +255,35 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
     if (field == nullptr || !isValid()) return false;
     TagLib::Tag* tag = ref_->tag();
     if (tag == nullptr) return false;
-    rawOwnership_.beginWrite();
 
     const std::string text(value);
     const TagLib::String stringValue(text, TagLib::String::UTF8);
-    // Keep non-positive/invalid numeric scalars as 0: the typed contract is
-    // "non-positive clears", and strtoul("-1") would wrap into a huge track.
-    char* numericEnd = nullptr;
-    const long long signedNumber =
-        std::strtoll(text.c_str(), &numericEnd, 10);
-    const bool parsedNumber = numericEnd != text.c_str();
-    const unsigned int number =
-        parsedNumber && signedNumber > 0
-            ? static_cast<unsigned int>(std::min<long long>(
-                  signedNumber,
-                  static_cast<long long>(
-                      std::numeric_limits<unsigned int>::max())))
-            : 0;
-
-    for (const auto& entry : kScalars) {
-        if (std::strcmp(field, entry.name) != 0) continue;
-        const char* frameId = scalarFrameId(entry.kind);
-        if (frameId != nullptr && rawOwnership_.owns(frameId)) {
-            rawOwnership_.noteSuppressed();
-            return true;
-        }
-        if (entry.kind == ScalarKind::Comment)
-            return setProperty("COMMENT", text);
-        // APEv2's scalar track/year share the property ownership: the property
-        // delta removes BOTH the canonical item (TRACK/YEAR) and its alias
-        // (TRACKNUMBER/DATE) and writes the canonical one. Using the typed
-        // Tag::setTrack/setYear here left an alias-only track behind (getter 0,
-        // clear leaving TRACKNUMBER). Route through that one authority.
-        if (taglib_wasm::is_ape_family(ref_->file()) &&
-            (entry.kind == ScalarKind::Track || entry.kind == ScalarKind::Year)) {
-            const char* key =
-                entry.kind == ScalarKind::Track ? "TRACKNUMBER" : "DATE";
-            const std::string next =
-                number != 0 ? std::to_string(number) : std::string();
-            return setProperty(key, next);
-        }
-        if (auto* matroska = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
-            const char* key = nullptr;
-            TagLib::String scalarValue;
-            scalarProperty(entry, stringValue, number, key, scalarValue);
-            taglib_wasm::apply_matroska_scalar(matroska, key, scalarValue);
-            return true;
-        }
-        if (auto* asf = dynamic_cast<TagLib::ASF::File*>(ref_->file())) {
-            const char* key = nullptr;
-            TagLib::String scalarValue;
-            scalarProperty(entry, stringValue, number, key, scalarValue);
-            taglib_wasm::apply_asf_scalar(asf, key, scalarValue);
-            return true;
-        }
-        const char* frame = nullptr;
-        switch (entry.kind) {
-        case ScalarKind::Title:
-            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TIT2");
-            tag->setTitle(stringValue);
-            frame = "TIT2";
-            break;
-        case ScalarKind::Artist:
-            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TPE1");
-            tag->setArtist(stringValue);
-            frame = "TPE1";
-            break;
-        case ScalarKind::Album:
-            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TALB");
-            tag->setAlbum(stringValue);
-            frame = "TALB";
-            break;
-        case ScalarKind::Comment:
-            return setProperty("COMMENT", text);
-        case ScalarKind::Genre:
-            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TCON");
-            tag->setGenre(stringValue);
-            frame = "TCON";
-            break;
-        case ScalarKind::Year:
-            if (auto* v2 = taglib_wasm::live_id3v2_tag(ref_->file())) {
-                taglib_wasm::remove_id3v2_txxx_key_frames(v2, "YEAR");
-            }
-            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TDRC");
-            tag->setYear(number);
-            frame = "TDRC";
-            break;
-        case ScalarKind::Track:
-            if (auto* v2 = taglib_wasm::live_id3v2_tag(ref_->file())) {
-                taglib_wasm::remove_id3v2_txxx_key_frames(v2,
-                                                          "TRACKNUMBER");
-            }
-            taglib_wasm::prepare_typed_id3v2_frame(ref_->file(), "TRCK");
-            tag->setTrack(number);
-            frame = "TRCK";
-            break;
-        }
-        taglib_wasm::force_text_frame_utf8(ref_->file(), frame);
-        if (entry.kind == ScalarKind::Track &&
-            taglib_wasm::has_live_id3v1_tag(ref_->file())) {
-            id3v1Tracker_.noteCommentOrTrackMutation();
-        }
+    if (std::strcmp(field, "title") == 0) {
+        tag->setTitle(stringValue);
+        return true;
+    }
+    if (std::strcmp(field, "artist") == 0) {
+        tag->setArtist(stringValue);
+        return true;
+    }
+    if (std::strcmp(field, "album") == 0) {
+        tag->setAlbum(stringValue);
+        return true;
+    }
+    if (std::strcmp(field, "comment") == 0) {
+        tag->setComment(stringValue);
+        return true;
+    }
+    if (std::strcmp(field, "genre") == 0) {
+        tag->setGenre(stringValue);
+        return true;
+    }
+    if (std::strcmp(field, "year") == 0) {
+        tag->setYear(parsePositiveNumber(text));
+        return true;
+    }
+    if (std::strcmp(field, "track") == 0) {
+        tag->setTrack(parsePositiveNumber(text));
         return true;
     }
     return false;
@@ -422,52 +291,37 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
 
 bool LiveFile::setProperty(const char* key, std::string_view value) {
     if (key == nullptr || !isValid()) return false;
-    rawOwnership_.beginWrite();
-    const std::string text(value);
-    const std::string name(key);
     TagLib::File* file = ref_->file();
-
-    if (mp4_) {
-        TagLib::PropertyMap map;
-        map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
-        taglib_wasm::apply_mp4_written_properties(file, map, {});
-        return true;
+    TagLib::PropertyMap map = file->properties();
+    const TagLib::String name(key, TagLib::String::UTF8);
+    const std::string text(value);
+    if (text.empty()) {
+        map.erase(name);
+    } else {
+        map[name] = toValues(text);
     }
-    // A DELTA: one key reaches the physical owner(s) that can hold it, and
-    // no other field of any tag is rebuilt. DATE/TRACKNUMBER keep their raw
-    // strings; pair totals are folded by the owner itself.
-    TagLib::PropertyMap map;
-    map[TagLib::String(name, TagLib::String::UTF8)] = toValues(text);
-    taglib_wasm::apply_live_property_delta(file, map, &id3v1Tracker_,
-                                           &rawOwnership_);
+    file->setProperties(map);
     return true;
 }
 
 tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
-    rawOwnership_.beginWrite();
-    return taglib_wasm::apply_live_write_map(ref_->file(), msgpack,
-                                             &rawOwnership_, &id3v1Tracker_);
+    return taglib_wasm::apply_live_write_map(ref_->file(), msgpack);
 }
 
 tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
-    rawOwnership_.beginWrite();
-    return taglib_wasm::apply_live_property_map(ref_->file(), msgpack,
-                                                &rawOwnership_,
-                                                &id3v1Tracker_);
+    return taglib_wasm::apply_live_property_map(ref_->file(), msgpack);
 }
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {
     if (!isValid()) return false;
-    rawOwnership_.beginWrite();
     auto* flac = dynamic_cast<TagLib::FLAC::File*>(ref_->file());
     if (flac == nullptr) return true;  // No-op on every other format.
     int mask = 0;
     if (v1) mask |= TagLib::FLAC::File::ID3v1;
     if (v2) mask |= TagLib::FLAC::File::ID3v2;
     if (mask != 0) flac->strip(mask);
-    if (v1) id3v1Tracker_.noteCommentOrTrackMutation();
     return true;
 }
 
@@ -485,9 +339,7 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
 LiveSaveOutcome LiveFile::save(const SaveOptions& options) {
     if (!isValid()) return {};
     auto outcome = save_live_file(
-        ref_, options, id3v1Tracker_, rawOwnership_,
-        [this] { return residentBytes(); },
-        [this] { return mutableResidentBytes(); },
+        ref_, options,
         [this] { return detached_ ? reparseDetached() : reparseBuffer(); });
     if (outcome.status == LiveSaveStatus::Failed) invalidate();
     return outcome;
@@ -500,29 +352,6 @@ std::span<const char> LiveFile::buffer() const {
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
     return taglib_wasm::encode_snapshot(ref_->file(), outBuf, outSize);
-}
-
-tl_error_code LiveFile::encodeAcceptedProperties(uint8_t** outBuf,
-                                                 size_t* outSize) const {
-    if (!isValid() || outBuf == nullptr || outSize == nullptr)
-        return TL_ERROR_INVALID_INPUT;
-    const auto& keys = rawOwnership_.acceptedPropertyKeys();
-    char* buf = nullptr;
-    size_t used = 0;
-    mpack_writer_t writer;
-    mpack_writer_init_growable(&writer, &buf, &used);
-    mpack_start_array(&writer, static_cast<uint32_t>(keys.size()));
-    for (const auto& key : keys) {
-        mpack_write_str(&writer, key.data(), static_cast<uint32_t>(key.size()));
-    }
-    mpack_finish_array(&writer);
-    if (mpack_writer_destroy(&writer) != mpack_ok) {
-        if (buf != nullptr) free(buf);
-        return TL_ERROR_SERIALIZE_FAILED;
-    }
-    *outBuf = reinterpret_cast<uint8_t*>(buf);
-    *outSize = used;
-    return TL_SUCCESS;
 }
 
 } // namespace taglib_live

@@ -33,18 +33,32 @@ export interface AudioFile {
   /** Get the audio file format. */
   getFormat(): FileType;
 
-  /** Get the tag object for reading/writing basic metadata. */
+  /**
+   * Get the tag object for reading/writing basic metadata.
+   *
+   * Scalar reads and writes forward directly to TagLib's `Tag` accessors
+   * (`tag()->title()`, `tag()->setTitle()`, ...), including TagLib's tag-union
+   * semantics on formats that carry more than one tag.
+   */
   tag(): MutableTag;
 
-  /** Get audio properties (duration, bitrate, sample rate, etc.). */
+  /** Get audio properties (duration, bitrate, sample rate, etc). */
   audioProperties(): AudioProperties | undefined;
 
-  /** Get all metadata properties as a key-value map. */
+  /**
+   * Get all metadata properties from TagLib's `File::properties()`. The map is
+   * the format owner's property projection, with no merged secondary-tag
+   * fallbacks.
+   */
   properties(): PropertyMap;
 
   /**
-   * Merge a partial PropertyMap into the file: named keys are replaced, keys
-   * the map omits are left unchanged, and an empty array removes a key.
+   * Merge a partial PropertyMap into the file: named keys are replaced and an
+   * empty array removes a key; keys the map omits are kept by reading the
+   * file's current `properties()` first. The resulting full map is written
+   * through TagLib's replace-style `File::setProperties()`, so TagLib's own
+   * per-format behavior applies (for example it updates existing secondary
+   * tags from the map it is given).
    */
   setProperties(properties: PropertyMap): void;
 
@@ -68,27 +82,19 @@ export interface AudioFile {
    */
   getProperty(key: string): string[] | undefined;
 
-  /** Set a single property value (typed version). */
+  /**
+   * Set a single property value (typed version): reads `File::properties()`,
+   * replaces the key, and writes the map back through `File::setProperties()`.
+   */
   setProperty<K extends import("../constants.ts").PropertyKey>(
     key: K,
     value: import("../constants.ts").PropertyValue<K>,
   ): void;
 
-  /** Set a single property value (string version). */
+  /** Set a single property value (string version). The read-modify-write form. */
   setProperty(key: string, value: string): void;
 
-  /**
-   * Remove a single property by key.
-   *
-   * Equivalent to `setProperty(key, "")` — the empty-string clearing contract,
-   * made explicit (taglib-qyw2). On both backends an empty write removes the
-   * property from the file on save.
-   *
-   * Only the format's property-map owner tags are cleared: a value stored only
-   * in a tag outside that set (for example an APEv2-only artist in an MPEG
-   * file, or an embedded ID3 tag in FLAC) can still appear in the `tag()`/union
-   * view (taglib-addh).
-   */
+  /** Remove a single property by key. Equivalent to `setProperty(key, "")`. */
   removeProperty(key: string): void;
 
   /** Type-narrowing check: returns true if this file matches the given format. */

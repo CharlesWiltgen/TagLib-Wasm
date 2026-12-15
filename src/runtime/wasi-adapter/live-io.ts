@@ -151,7 +151,7 @@ export function writeLiveScalar(
       `Cannot write ${field}: the live handle is no longer valid`,
     );
   }
-  return wasi.tl_live_last_write_accepted(handle) === 1;
+  return true;
 }
 
 /**
@@ -175,12 +175,12 @@ export function applyLiveWrite(
       " (live handle)",
     );
   }
-  return wasi.tl_live_last_write_accepted(handle) === 1;
+  return true;
 }
 
 /**
- * Apply an explicit PropertyMap delta: named keys change, an empty list clears
- * that key, omitted keys are untouched, and an empty map is a no-op merge.
+ * Replace the file's properties through TagLib::File::setProperties(): an
+ * empty list removes a key, and keys absent from the map are cleared.
  */
 export function setLiveProperties(
   wasi: WasiModule,
@@ -197,25 +197,7 @@ export function setLiveProperties(
       " (live handle)",
     );
   }
-  return wasi.tl_live_last_write_accepted(handle) === 1;
-}
-
-/** Property keys the physical owner accepted in the last write. */
-export function readLiveAcceptedProperties(
-  wasi: WasiModule,
-  handle: number,
-): string[] {
-  using arena = new WasmArena(wasi);
-  const outSize = arena.allocUint32();
-  const ptr = wasi.tl_live_get_accepted_properties(handle, outSize.ptr);
-  if (ptr === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "write tags",
-      " (live handle)",
-    );
-  }
-  return decodeMessagePack<string[]>(copyOut(wasi, ptr, outSize.readUint32()));
+  return true;
 }
 
 export function readLiveId3v2Frames(

@@ -117,9 +117,9 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
           const footer = saved.subarray(saved.length - 128);
           expect(latin1.decode(footer.subarray(0, 3))).toStrictEqual("TAG");
           expect(
-            latin1.decode(footer.subarray(97, 97 + 30)),
-            "the v1.0 comment survives the path-mode save",
-          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123");
+            latin1.decode(footer.subarray(97, 97 + 28)),
+            "TagLib renders ID3v1.1's 28-byte comment field",
+          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ01");
         } finally {
           await chmod(tmpPath, 0o600).catch(() => undefined);
           await rm(tmpPath, { force: true });

@@ -16,12 +16,8 @@ import type {
 } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import { BASIC_WIRE_KEYS, basicTagStrings } from "../utils/basic-tag.ts";
+import { toTagLibKey } from "../constants/properties.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
-import {
-  createLiveWriteEngine,
-  type LiveWriteHost,
-} from "./live-write-engine.ts";
 import type {
   AudioCodec,
   AudioProperties,
@@ -120,14 +116,10 @@ export interface EmbindFileHandle {
   applyMP4AtomEdits(
     edits: readonly (readonly [string, number, readonly Uint8Array[]])[],
   ): boolean;
-  /** Property keys the physical owner accepted in the last write. */
-  lastAcceptedProperties?(): string[];
-  /** Apply only the named MP4 property fields (the written-fields delta). */
-  applyMP4PropertyFields(properties: Record<string, string[]>): boolean;
   getMP4FreeformItems(): RawMP4FreeformItem[];
   isMP4(): boolean;
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): boolean;
-  writeComment(value: string): boolean;
+  setProperty(key: string, value: string): boolean;
   [key: string]: unknown;
 }
 
@@ -145,45 +137,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
-  const writes = createLiveWriteEngine({
-    isMP4: () => raw.isMP4(),
-    getRawProperties: () => rawProperties.getProperties(),
-    applyMP4PropertyFields: (fields) => raw.applyMP4PropertyFields(fields),
-    mergeProperties: (next) => rawProperties.setProperties(next),
-    writeTyped: (data) => {
-      const tw = raw.getTag();
-      try {
-        let accepted = true;
-        if (data.title !== undefined) {
-          accepted = tw.setTitle(data.title) && accepted;
-        }
-        if (data.artist !== undefined) {
-          accepted = tw.setArtist(data.artist) && accepted;
-        }
-        if (data.album !== undefined) {
-          accepted = tw.setAlbum(data.album) && accepted;
-        }
-        // Route the typed comment through the native property delta so the
-        // physical COMM owner applies it, matching WASI's write path.
-        if (data.comment !== undefined) {
-          accepted = raw.writeComment(data.comment) && accepted;
-        }
-        if (data.genre !== undefined) {
-          accepted = tw.setGenre(data.genre) && accepted;
-        }
-        if (data.year !== undefined) {
-          accepted = tw.setYear(data.year) && accepted;
-        }
-        if (data.track !== undefined) {
-          accepted = tw.setTrack(data.track) && accepted;
-        }
-        return accepted;
-      } finally {
-        tw.delete();
-      }
-    },
-    writeComment: (value) => raw.writeComment(value),
-  } satisfies LiveWriteHost);
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array): boolean {
@@ -197,23 +150,21 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return raw.loadPartial(head, tail, totalSize);
     },
     setProperties(update: Record<string, string[]>): boolean {
-      return writes.setProperties(update);
+      const merged = { ...rawProperties.getProperties() };
+      for (const [key, values] of Object.entries(update)) {
+        merged[key] = values;
+      }
+      return rawProperties.setProperties(merged);
     },
     setProperty(key: string, value: string): boolean {
-      return writes.writeProperty(key, value);
+      return raw.setProperty(toTagLibKey(key), value);
     },
     setMP4Item(key: string, value: string): boolean {
-      if (key === "rtng") {
-        return writes.writeProperty("ITUNESADVISORY", value);
-      }
       const edited = raw.setMP4Item(key, value);
       assertAtomEdit(edited, key);
       return edited;
     },
     removeMP4Item(key: string): boolean {
-      if (key === "rtng") {
-        return writes.writeProperty("ITUNESADVISORY", "");
-      }
       const edited = raw.removeMP4Item(key);
       assertAtomEdit(edited, key);
       return edited;
@@ -268,30 +219,34 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     },
     getTagData(): BasicTagData {
       const tw = raw.getTag();
-      let year: number;
-      let track: number;
       try {
-        year = tw.year();
-        track = tw.track();
+        return {
+          title: tw.title(),
+          artist: tw.artist(),
+          album: tw.album(),
+          comment: tw.comment(),
+          genre: tw.genre(),
+          year: tw.year(),
+          track: tw.track(),
+        };
       } finally {
         tw.delete();
       }
-      // Every scalar field is the property map's first value, as WASI reads
-      // it: the scalar view must not depend on which backend is in use
-      // (taglib-6ubi.14). Tag accessors join multi-values ("T1 / T2") and
-      // Tag::comment() falls back to the first DESCRIBED frame, so an echoed
-      // read could collapse a field or store iTunNORM's hex as the comment.
-      const properties = (
-        raw as unknown as RawPropertyMapHandle
-      ).getProperties();
-      return {
-        ...basicTagStrings((field) => properties[BASIC_WIRE_KEYS[field]]),
-        year,
-        track,
-      };
     },
     setTagData(data: Partial<BasicTagData>): boolean {
-      return writes.setTagData(data);
+      const tw = raw.getTag();
+      try {
+        if (data.title !== undefined) tw.setTitle(data.title);
+        if (data.artist !== undefined) tw.setArtist(data.artist);
+        if (data.album !== undefined) tw.setAlbum(data.album);
+        if (data.comment !== undefined) tw.setComment(data.comment);
+        if (data.genre !== undefined) tw.setGenre(data.genre);
+        if (data.year !== undefined) tw.setYear(data.year);
+        if (data.track !== undefined) tw.setTrack(data.track);
+        return true;
+      } finally {
+        tw.delete();
+      }
     },
     getBextData(): Uint8Array | undefined {
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();
@@ -332,7 +287,14 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }));
     },
     setLyrics(lyrics: RawLyrics[]): boolean {
-      return writes.setLyrics(lyrics);
+      const mp4 = raw.isMP4();
+      const texts = lyrics
+        .map((lyric) => lyric.text)
+        .filter((text) => !mp4 || text !== "");
+      return rawProperties.setProperties({
+        ...rawProperties.getProperties(),
+        LYRICS: texts,
+      });
     },
     // The ratings channel mirrors the RATING atom natively.
     setRatings(

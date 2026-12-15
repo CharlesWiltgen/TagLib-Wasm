@@ -80,9 +80,7 @@ echo "🔗 Compiling Wasm module with Embind..."
 
 # Compile the Wasm module with Embind.
 # -I"$TAGLIB_DIR/taglib" (last, so installed headers win everywhere else) makes
-# the internal tagunion.h reachable: it is not in TagLib's install set, and the
-# live property-delta header both backends share needs TagUnion to pick the
-# projection owner (src/capi/taglib_live_property_delta.h).
+# internal TagLib headers reachable.
 # DEFAULT_TO_CXX: Emscripten >= 6.0.4 tightened the C++ runtime default for
 # emcc on .cpp inputs (wasm-ld: undefined symbol: operator new); opt in
 # explicitly so old and new toolchains link C++ deterministically.

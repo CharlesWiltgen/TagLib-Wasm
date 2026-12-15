@@ -62,30 +62,7 @@ export function getMP4ItemFromHandle(
 ): string | undefined {
   assertMp4(handle, format);
   assertItemKey(key, "read");
-  // The advisory byte is read natively, never from a property/freeform slot
-  // (ADR-010 decision 11). It is not in the standard atom table either.
-  if (key === "rtng") return emptyToUndefined(handle.getMP4Item(key));
-
-  // A `----:` key is an exact atom: the effective freeform list answers it,
-  // never a property slot (ADR-010 decision 8).
-  if (key.startsWith("----:")) {
-    return emptyToUndefined(handle.getMP4Item(key));
-  }
-  // Standard-atom detection is TagLib's own native property mapping, not a
-  // duplicated JavaScript vocabulary: `tvsn`/`tves`/`pgap`/`pcst`/`shwm` and
-  // friends are typed items whose read is the property form (taglib-6ubi.19
-  // carry-in).
-  const property = handle.getMP4ItemProperty?.(key) ?? "";
-  if (property === "") {
-    return emptyToUndefined(handle.getMP4Item(key));
-  }
-  // A standard atom must EXIST before the property surface renders it: a
-  // freeform twin feeds the same property key and would answer for an atom
-  // the file does not have (taglib-6ubi.19).
-  if (handle.hasMP4Item !== undefined && !handle.hasMP4Item(key)) {
-    return undefined;
-  }
-  return emptyToUndefined(handle.getProperty(property));
+  return emptyToUndefined(handle.getMP4Item(key));
 }
 
 export function setMP4ItemOnHandle(

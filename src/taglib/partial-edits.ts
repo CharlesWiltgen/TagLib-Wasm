@@ -13,7 +13,6 @@
  */
 
 import type { WasmFileHandle } from "../wasm.ts";
-import { toTagLibKey } from "../constants/properties.ts";
 
 export type RecordedEdit = readonly [method: string, args: readonly unknown[]];
 
@@ -103,43 +102,10 @@ export function recordEdits(
         if (!state.active) return fn.apply(target, args);
         const snapshot = args.map(cloneValue);
         const result = fn.apply(target, args);
-        // A false return means the physical owner ignored or rejected the
-        // operation; replaying it on a fresh generation would apply it.
+        // A false return means the operation was rejected; replaying it on a
+        // fresh generation would wrongly apply it.
         if (result !== false) {
-          let recorded = snapshot;
-          if (prop === "setProperties" && snapshot.length > 0) {
-            const accepted = target.lastAcceptedProperties?.();
-            const original = snapshot[0];
-            if (
-              Array.isArray(accepted) &&
-              original !== null &&
-              typeof original === "object" &&
-              !Array.isArray(original)
-            ) {
-              const acceptedSet = new Set(accepted);
-              const filtered: Record<string, unknown> = {};
-              let hadPropertyKey = false;
-              for (const [key, value] of Object.entries(
-                original as Record<string, unknown>,
-              )) {
-                if (key.startsWith("_")) {
-                  filtered[key] = value;
-                  continue;
-                }
-                hadPropertyKey = true;
-                if (acceptedSet.has(key) || acceptedSet.has(toTagLibKey(key))) {
-                  filtered[key] = value;
-                }
-              }
-              const hasAccepted = Object.keys(filtered).some(
-                (key) => !key.startsWith("_"),
-              );
-              // A mixed map journals only what the physical owner accepted.
-              if (hadPropertyKey && !hasAccepted) return result;
-              recorded = [filtered, ...snapshot.slice(1)];
-            }
-          }
-          state.edits.push([prop, recorded]);
+          state.edits.push([prop, snapshot]);
         }
         return result;
       };

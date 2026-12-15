@@ -1,23 +1,20 @@
 /**
  * @fileoverview WASI C++ shim - live write map decoding and application.
  *
- * Decodes the MessagePack argument map of one live-handle write operation and
- * applies it through the format-specific appliers. The old full-file snapshot
- * writer (`taglib_write_shim` / `tl_write_tags`) is gone: full handles save
- * their live object directly through taglib_live.cpp.
+ * Decodes the MessagePack argument map of one live-handle write operation.
+ * Property fields go straight to TagLib::File::setProperties(); the structured
+ * channels use their per-format helpers. Full handles save their live object
+ * directly through taglib_live.cpp.
  */
 
 #include "taglib_shim_common.h"
 #include "taglib_live_bridge.h"
-#include "taglib_live_property_delta.h"
 #include "taglib_pictures.h"
 #include "taglib_ratings.h"
 #include "taglib_chapters.h"
 #include "taglib_synchronized.h"
 #include "taglib_bwf.h"
 #include "taglib_id3v2_frames.h"
-#include "taglib_mp4_atoms.h"
-#include "taglib_mp4_properties.h"
 #include "taglib_mp4_items.h"
 #include "core/taglib_msgpack_safe.h"
 #include "core/taglib_core.h"
@@ -34,7 +31,6 @@
 #include <cstring>
 #include <iterator>
 #include <numeric>
-#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -50,22 +46,15 @@ static constexpr std::array<const char*, 29> SKIP_KEYS = {{
     "eventTimingCodes", "formatVersion",
     "id3Tags", "id3v2Frames", "isEncrypted", "isLossless", "ixml", "length",
     // "lyrics" stays skipped: the batch encoder ships the raw structured
-    // key and this list keeps it off the PropertyMap (taglib-0mx removed
-    // the dead complexProperties path, not this guard).
+    // key and this list keeps it off the PropertyMap.
     "lengthMs", "lyrics", "mpegLayer", "mpegVersion", "outputGainDb",
     "pictures", "ratings", "sampleRate", "synchronizedLyrics", "track", "year",
 }};
 
 static bool should_skip(const char* key) {
-    // A full `----:mean:name` key is the foreign-atom read channel
-    // (taglib-5ibr). The atom already lives in the file's own bytes; pushing
-    // the key through the PropertyMap would re-file it in Apple's namespace
-    // under a mangled name. Never a property, whatever its case.
+    // A full `----:mean:name` key is the foreign-atom read channel.
     if (strncmp(key, "----:", 5) == 0) return true;
-    // Write-time directives ride `_`-prefixed pseudo-keys (_mp4ChapterStyle,
-    // _mp4ItemNames, ...); never properties. Narrow to the
-    // `_`+lowercase convention those keys use, so a legitimate user property
-    // like an all-uppercase "_FOO" still round-trips (taglib-984r review).
+    // Write-time directives ride `_`-prefixed pseudo-keys; never properties.
     if (key[0] == '_' && key[1] >= 'a' && key[1] <= 'z') return true;
     int left = 0;
     int right = static_cast<int>(std::size(SKIP_KEYS)) - 1;
@@ -190,20 +179,13 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
             rc != TL_SUCCESS) {
             return rc;
         }
-        // An EMPTY list is the delta protocol's explicit clear (taglib-6ubi.22)
-        // and is stored: the C++ side applies only the fields it is handed, so
-        // a written field with no values must reach it to remove the atom.
+        // An empty list is the removal signal: omit the key so TagLib's
+        // replace-style setProperties() clears it.
+        if (list.isEmpty()) return TL_SUCCESS;
         const char* mapped = map_camel_to_prop(key.c_str());
         if (mapped) {
             propMap[TagLib::String(mapped, TagLib::String::UTF8)] = list;
         } else {
-            // Any non-skipped key reaches the PropertyMap verbatim.
-            // Channel/pseudo keys are filtered by should_skip, so
-            // raw lowercase wire names (ASF attributes like
-            // "replaygain_track_gain", Xiph fields) survive the
-            // round-trip — the old uppercase gate dropped them,
-            // which made a no-op save DELETE the attribute
-            // (taglib-984r review).
             propMap[keyString] = list;
         }
         return TL_SUCCESS;
@@ -228,8 +210,6 @@ static tl_error_code decode_property_entry(mpack_reader_t& reader,
         propMap[TagLib::String(mapped, TagLib::String::UTF8)] =
             TagLib::StringList(value);
     } else {
-        // Same verbatim rule as the array branch: should_skip filters
-        // channel/pseudo keys, everything else is a real wire name.
         propMap[keyString] = TagLib::StringList(value);
     }
     return TL_SUCCESS;
@@ -261,99 +241,6 @@ static tl_error_code decode_msgpack_to_propmap(
     return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
 }
 
-/*! Read one top-level entry; \a matched reports the wanted key was consumed. */
-static bool read_mp4_key_list_entry(mpack_reader_t& reader, const char* want,
-                                    std::vector<std::string>& names,
-                                    bool& matched) {
-    const uint32_t klen = mpack_expect_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return false;
-
-    std::array<char, 64> key{};
-    if (klen >= key.size()) {
-        // A key too long to be ours: SKIP it and keep scanning. Breaking out
-        // here abandoned the rest of the map, so one long user property key
-        // encoded before "_mp4ItemNames" silently reverted the atom-casing
-        // fix with no error (taglib-bnhl review).
-        mpack_skip_bytes(&reader, klen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-        taglib_wasm::discard_value(&reader);
-        return true;
-    }
-    mpack_read_bytes(&reader, key.data(), klen);
-    mpack_done_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return false;
-    key[klen] = '\0';
-
-    if (strcmp(key.data(), want) != 0) {
-        taglib_wasm::discard_value(&reader);
-        return true;
-    }
-
-    const uint32_t count = mpack_expect_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return false;
-    for (uint32_t j = 0; j < count; j++) {
-        const uint32_t nlen = mpack_expect_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-        if (!taglib_wasm::msgpack_has_remaining(&reader, nlen)) {
-            taglib_wasm::msgpack_flag_malformed(&reader);
-            return false;
-        }
-        std::string name(nlen, '\0');
-        if (nlen > 0) mpack_read_bytes(&reader, name.data(), nlen);
-        mpack_done_str(&reader);
-        if (mpack_reader_error(&reader) != mpack_ok) return false;
-        names.push_back(std::move(name));
-    }
-    mpack_done_array(&reader);
-    matched = true;
-    return mpack_reader_error(&reader) == mpack_ok;
-}
-
-/*!
- * Exact MP4 atom names the JS layer is creating this save, sent under the
- * reserved "_mp4ItemNames" key (setMP4Item's argument, or the canonical atom
- * name from the PROPERTIES table for a typed property). A name that is not yet
- * on disk cannot be captured from the file, so the caller has to supply it —
- * see taglib_mp4_atoms.h (taglib-bnhl).
- */
-static std::vector<std::string> read_mp4_key_list(const uint8_t* data, size_t len,
-                                                  const char* want)
-{
-    std::vector<std::string> names;
-    mpack_reader_t reader;
-    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
-    const uint32_t map_count = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) {
-        mpack_reader_destroy(&reader);
-        return names;
-    }
-
-    for (uint32_t i = 0; i < map_count; i++) {
-        bool matched = false;
-        if (!read_mp4_key_list_entry(reader, want, names, matched) || matched)
-            break;
-    }
-
-    mpack_reader_destroy(&reader);
-    return names;
-}
-
-static std::vector<std::string> read_mp4_item_names(const uint8_t* data, size_t len)
-{
-    return read_mp4_key_list(data, len, "_mp4ItemNames");
-}
-
-/*! The [kind] directive for the MP4 property writer (defaults to propertyMap). */
-static taglib_wasm::MP4WriteKind read_mp4_write_kind(const uint8_t* data,
-                                                     size_t len)
-{
-    const auto kinds = read_mp4_key_list(data, len, "_mp4WriteKind");
-    return kinds.empty()
-               ? taglib_wasm::MP4WriteKind::PropertyMap
-               : taglib_wasm::mp4_write_kind_from_string(kinds.front());
-}
-
 /*! Read the `key` field of an edit. */
 static tl_error_code read_edit_key(mpack_reader_t& reader, std::string& key) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
@@ -366,8 +253,6 @@ static tl_error_code read_edit_key(mpack_reader_t& reader, std::string& key) {
         taglib_wasm::msgpack_flag_malformed(&reader);
         return TL_ERROR_PARSE_FAILED;
     }
-    // No fixed key buffer: the log accepts the same long foreign keys the
-    // item API does (ADR-010 decision 4).
     key.assign(key_len, '\0');
     mpack_read_bytes(&reader, key.data(), key_len);
     mpack_done_str(&reader);
@@ -424,12 +309,12 @@ static tl_error_code read_edit_values(
         if (rc != TL_SUCCESS) return rc;
         values.push_back(value);
     }
-    mpack_done_array(&reader);  // values
+    mpack_done_array(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     return TL_SUCCESS;
 }
 
-/*! Read one `[key, type, values]` edit (ADR-010 decision 4). */
+/*! Read one `[key, type, values]` edit. */
 static tl_error_code read_mp4_atom_edit(mpack_reader_t& reader,
                                         taglib_wasm::MP4AtomEdit& edit) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
@@ -450,7 +335,7 @@ static tl_error_code read_mp4_atom_edit(mpack_reader_t& reader,
         rc != TL_SUCCESS) {
         return rc;
     }
-    mpack_done_array(&reader);  // the [key, type, values] entry
+    mpack_done_array(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     return TL_SUCCESS;
 }
@@ -493,10 +378,7 @@ static tl_error_code read_edit_list(
 
 /*!
  * Exact MP4 atom edits (`_mp4AtomEdits`): one `[key, type, values]` entry per
- * atom operation, applied in order. A syntactically malformed payload is
- * TL_ERROR_PARSE_FAILED; a well-formed payload whose entries are not edits is
- * TL_ERROR_INVALID_INPUT. Nothing is applied here — the caller validates the
- * whole vector before replaying any edit.
+ * atom operation, applied in order.
  */
 static tl_error_code read_mp4_atom_edits(
     const uint8_t* data, size_t len,
@@ -537,98 +419,57 @@ static tl_error_code read_mp4_atom_edits(
 
 namespace taglib_wasm {
 
-/*! The `_typedDate` write-time directive (typed DATE/year canonicalization). */
-static bool read_typed_date_intent(const uint8_t* data, size_t len) {
-    const auto values = read_mp4_key_list(data, len, "_typedDate");
-    return !values.empty() && values.front() == "1";
-}
-
 tl_error_code apply_live_property_map(
-    TagLib::File* file, std::span<const uint8_t> data,
-    const Id3v2RawOwnership* rawOwnership,
-    Id3v1MutationTracker* id3v1Tracker) {
+    TagLib::File* file, std::span<const uint8_t> data) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     TagLib::PropertyMap propMap;
-    if (tl_error_code rc = decode_msgpack_to_propmap(data.data(), data.size(), propMap);
+    if (const tl_error_code rc =
+            decode_msgpack_to_propmap(data.data(), data.size(), propMap);
         rc != TL_SUCCESS) {
         return rc;
     }
-    const bool typedDate = read_typed_date_intent(data.data(), data.size());
-    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
-        apply_mp4_written_properties(
-            file, propMap, read_mp4_item_names(data.data(), data.size()),
-            read_mp4_write_kind(data.data(), data.size()), typedDate);
-        if (rawOwnership != nullptr) {
-            for (const auto& [key, _] : propMap)
-                rawOwnership->noteAcceptedPropertyKey(key.to8Bit(true));
-        }
-    } else {
-        // A live map is a DELTA (taglib_live_bridge.h): each named field goes
-        // to its physical owner instead of replacing every tag from the union
-        // projection.
-        apply_live_property_delta(file, propMap, id3v1Tracker, rawOwnership,
-                                  typedDate);
-    }
+    file->setProperties(propMap);
     return TL_SUCCESS;
 }
 
 tl_error_code apply_live_write_map(
-    TagLib::File* file, std::span<const uint8_t> data,
-    Id3v2RawOwnership* rawOwnership,
-    Id3v1MutationTracker* id3v1Tracker) {
+    TagLib::File* file, std::span<const uint8_t> data) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     if (data.empty()) return TL_SUCCESS;
 
-    // Property fields and directives first: decode_msgpack_to_propmap skips
-    // the structured channels and the `_`-prefixed directives.
     TagLib::PropertyMap propMap;
-    if (tl_error_code rc = decode_msgpack_to_propmap(data.data(), data.size(), propMap);
+    if (const tl_error_code rc =
+            decode_msgpack_to_propmap(data.data(), data.size(), propMap);
         rc != TL_SUCCESS) {
         return rc;
     }
     std::vector<taglib_wasm::MP4AtomEdit> atomEdits;
-    if (tl_error_code rc =
+    if (const tl_error_code rc =
             read_mp4_atom_edits(data.data(), data.size(), atomEdits);
         rc != TL_SUCCESS) {
         return rc;
     }
 
-    const bool typedDate = read_typed_date_intent(data.data(), data.size());
-    if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
-        apply_mp4_written_properties(
-            file, propMap, read_mp4_item_names(data.data(), data.size()),
-            read_mp4_write_kind(data.data(), data.size()), typedDate);
-        if (rawOwnership != nullptr) {
-            for (const auto& [key, _] : propMap)
-                rawOwnership->noteAcceptedPropertyKey(key.to8Bit(true));
-        }
-    } else if (!propMap.isEmpty()) {
-        apply_live_property_delta(file, propMap, id3v1Tracker, rawOwnership,
-                                  typedDate);
-    }
+    if (!propMap.isEmpty()) file->setProperties(propMap);
 
-    tl_error_code rc = apply_pictures_from_msgpack(file, data, rawOwnership);
+    tl_error_code rc = apply_pictures_from_msgpack(file, data);
     if (rc == TL_SUCCESS) {
-        rc = apply_ratings_from_msgpack(file, data, rawOwnership);
+        rc = apply_ratings_from_msgpack(file, data);
     }
     if (rc == TL_SUCCESS) {
-        rc = apply_chapters_from_msgpack(file, data, rawOwnership);
+        rc = apply_chapters_from_msgpack(file, data);
     }
     if (rc == TL_SUCCESS) {
-        rc = apply_synchronized_from_msgpack(file, data, rawOwnership);
+        rc = apply_synchronized_from_msgpack(file, data);
     }
     if (rc == TL_SUCCESS) rc = apply_bwf_from_msgpack(file, data);
     if (rc != TL_SUCCESS) return rc;
 
-    rc = apply_id3v2_frames_from_msgpack(file, data.data(), data.size(),
-                                         rawOwnership);
+    rc = apply_id3v2_frames_from_msgpack(file, data.data(), data.size());
     if (rc != TL_SUCCESS) return rc;
 
-    // Exact atom edits are the last mutation, after every property and
-    // structured channel.
     if (atomEdits.empty()) return TL_SUCCESS;
     const bool replayed = taglib_wasm::replay_mp4_atom_edits(file, atomEdits);
-    if (replayed && rawOwnership != nullptr) rawOwnership->noteApplied();
     return replayed ? TL_SUCCESS : TL_ERROR_INVALID_INPUT;
 }
 

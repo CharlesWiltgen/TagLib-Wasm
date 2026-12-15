@@ -7,12 +7,7 @@ import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { fromTagLibKey } from "../constants/properties.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
-import { TYPED_DATE_INTENT_KEY } from "../taglib/live-property-encoding.ts";
-import {
-  exactPairProperties,
-  hasPairIntent,
-  mergeTagUpdatesInto,
-} from "../utils/tag-mapping.ts";
+import { mergeTagUpdatesInto } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -139,29 +134,22 @@ export async function writeTagsBatch(
   return executeWriteBatch(bound, options, ({ boundPath, displayPath }) =>
     withAudioFileSaveToFile(boundPath, (audioFile) => {
       const update = byPath.get(displayPath)!;
+      const current: Record<string, string[]> = {};
+      for (const [key, values] of Object.entries(audioFile.properties())) {
+        if (values !== undefined && values.length > 0) current[key] = values;
+      }
+      const lyrics = audioFile.getLyrics().map((lyric) => lyric.text);
+      if (lyrics.length > 0) current.lyrics = lyrics;
       const merged =
         update.tags !== undefined
-          ? mergeTagUpdatesInto(
-              hasPairIntent(update.tags)
-                ? exactPairProperties(audioFile, audioFile.properties())
-                : {},
-              update.tags,
-            )
-          : {};
+          ? mergeTagUpdatesInto(current, update.tags)
+          : current;
       // Raw wire-key entries fold into the same map so one setProperties call
-      // carries every change (taglib-pmhp review). The empty-array removal
-      // (qyw2/nc5) is the map's own rule: `{ COMPILATION: [] }` removes the
-      // key with no empty-string carrier (setProperty(key, "") leaves one).
+      // carries every change. An empty array removes the key.
       if (update.properties !== undefined) {
         for (const [key, values] of Object.entries(update.properties)) {
           merged[fromTagLibKey(key)] = values;
         }
-      }
-      if (
-        update.tags !== undefined &&
-        (update.tags.date !== undefined || update.tags.year !== undefined)
-      ) {
-        merged[TYPED_DATE_INTENT_KEY] = ["1"];
       }
       audioFile.setProperties(merged);
     }),

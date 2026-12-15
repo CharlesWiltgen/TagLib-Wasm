@@ -18,16 +18,9 @@
 #include "taglib_id3_strip.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_audio_props.h"
-#include "taglib_mp4_atoms.h"
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
-#include "taglib_id3_duplicate.h"
-#include "taglib_read_fallbacks.h"
-#include "taglib_asf_multi_value.h"
-#include "taglib_asf_properties.h"
-#include "taglib_mp4_advisory.h"
 #include "taglib_mp4_genre.h"
-#include "taglib_intpair.h"
 #include "core/taglib_core.h"
 
 #include <array>
@@ -77,20 +70,9 @@ static void write_mpack_string(mpack_writer_t* w, const TagLib::String& s) {
     mpack_write_str(w, utf8.c_str(), static_cast<uint32_t>(utf8.size()));
 }
 
-// NOTE: there is deliberately no int-pair SPLIT here any more. (The
-// write-side fold lives in taglib_intpair.h and runs before the save.)
-//
-// The shim used to rewrite an "n/total" TRACKNUMBER into TRACKNUMBER + TRACKTOTAL
-// on read for MPEG/MP4 and merge it back on write. Emscripten never did, so the
-// SAME FILE reported trackNumber "3" + totalTracks 12 on one backend and "3/12"
-// on the other — and once the raw string became a public typed field, the same
-// input produced different FILES per backend (taglib-asg, taglib-febo).
-//
-// The raw string is now canonical everywhere: the PropertyMap crosses this layer
-// untouched and TagLib decides how to store it, so both backends agree by
-// construction rather than by us keeping two transformations in sync. Narrowing
-// a pair into number + total is the typed surface's job and happens in
-// src/utils/tag-mapping.ts, where it is additive and cannot destroy the raw value.
+// The PropertyMap crosses the boundary untouched: TagLib decides how the
+// properties are stored. Narrowing a pair into number + total is the typed
+// surface's job and happens in src/utils/tag-mapping.ts, additively.
 
 struct NumericMirror {
     const char* prop_key;
@@ -257,6 +239,28 @@ void write_mirrors(mpack_writer_t* writer,
     }
 }
 
+void write_tag_scalars(mpack_writer_t* writer, TagLib::File* file) {
+    TagLib::Tag* tag = file->tag();
+    if (tag == nullptr) return;
+    mpack_write_cstr(writer, "_tag");
+    mpack_start_map(writer, 7);
+    mpack_write_cstr(writer, "title");
+    write_mpack_string(writer, tag->title());
+    mpack_write_cstr(writer, "artist");
+    write_mpack_string(writer, tag->artist());
+    mpack_write_cstr(writer, "album");
+    write_mpack_string(writer, tag->album());
+    mpack_write_cstr(writer, "comment");
+    write_mpack_string(writer, tag->comment());
+    mpack_write_cstr(writer, "genre");
+    write_mpack_string(writer, tag->genre());
+    mpack_write_cstr(writer, "year");
+    mpack_write_uint(writer, tag->year());
+    mpack_write_cstr(writer, "track");
+    mpack_write_uint(writer, tag->track());
+    mpack_finish_map(writer);
+}
+
 void write_audio(mpack_writer_t* writer, const TagLib::AudioProperties* audio,
                  const ExtendedAudioInfo& ext_info) {
     mpack_write_cstr(writer, "bitrate");
@@ -274,10 +278,11 @@ void write_audio(mpack_writer_t* writer, const TagLib::AudioProperties* audio,
 
 static tl_error_code encode_file_to_msgpack(TagLib::File* file,
                                             uint8_t** out_buf, size_t* out_size) {
-    TagLib::PropertyMap props = taglib_wasm::read_live_properties(file);
+    TagLib::PropertyMap props = file->properties();
     TagLib::AudioProperties* audio = file->audioProperties();
 
     PayloadData payload = collect_payload(file, props, audio);
+    if (file->tag() != nullptr) payload.count++;
 
     mpack_writer_t writer;
     char* data = nullptr;
@@ -286,6 +291,7 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_start_map(&writer, payload.count);
 
     write_properties(&writer, props);
+    write_tag_scalars(&writer, file);
     write_mp4_items(&writer, payload.item_values);
     write_freeform(&writer, payload.freeform_entries);
     write_mirrors(&writer, payload.mirrors);

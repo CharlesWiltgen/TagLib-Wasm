@@ -1,11 +1,11 @@
 /**
- * Shared MP4 write helpers used by both backends: the raw freeform group diff
- * a list write records and the property entries a typed `tag()` setter writes.
+ * Shared MP4 write helpers used by both backends: the exact-atom edits a raw
+ * freeform-list write implies.
  *
  * Everything here is pure; the backends keep their own state and write paths.
  */
 
-import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
+import type { RawMP4FreeformItem } from "../types/tags.ts";
 
 /** Group raw freeform items by their full `----:mean:name` atom key. */
 export function groupByAtom(
@@ -66,36 +66,4 @@ export function freeformAtomEdits(
     });
   }
   return edits;
-}
-
-/** The property entries a `setTagData` write records, with its pair rule. */
-export interface BasicTagWrite {
-  /** The values the write carried; `""`/`0` are clears. */
-  readonly entries: Record<string, string[]>;
-}
-
-/** One typed setter value as its property entries (`""`/`0` are clears). */
-function entryValue(value: string | number | undefined): string[] {
-  if (typeof value === "number") return value > 0 ? [String(value)] : [];
-  if (typeof value === "string" && value !== "") return [value];
-  return [];
-}
-
-/**
- * The property entries a typed `tag()` setter records: numbers as decimal
- * strings, `""`/`0` as clears. A typed track clear removes the WHOLE pair, so
- * it extends to the pending total; without that clear the recorded total
- * outlives the cleared number and a later write would produce `0/total`
- * (Emscripten's live `setTrack(0)` removes `trkn`).
- */
-export function basicTagWriteEntries(
-  data: Partial<BasicTagData>,
-): BasicTagWrite {
-  const entries: Record<string, string[]> = {};
-  for (const key of Object.keys(data) as (keyof BasicTagData)[]) {
-    const value = data[key];
-    entries[key] = entryValue(value);
-  }
-  if (data.track !== undefined && data.track <= 0) entries.totalTracks = [];
-  return { entries };
 }

@@ -13,10 +13,8 @@
  *
  * The fold discards the numeric atom's identity, so TagLib's parsed item alone
  * cannot tell "the string said Rock & Roll" from "the table said Rock". The raw
- * ilst bytes still can, and they are readable here — which is exactly the shape
- * of the two boundary fixes that precede this one (taglib_mp4_advisory.h for
- * rtng, taglib_mp4_atoms.h for freeform names). No upstream patch: lib/taglib
- * is a pristine submodule, so the rule lives in our boundary.
+ * ilst bytes still can, and they are readable here. No upstream patch:
+ * lib/taglib is a pristine submodule, so the rule lives in our boundary.
  *
  * The rule, applied once at file open:
  *

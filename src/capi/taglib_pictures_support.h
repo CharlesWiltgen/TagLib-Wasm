@@ -53,8 +53,6 @@
 #include <cctype>
 #include <string>
 
-#include "taglib_id3v2_raw_ownership.h"
-
 namespace taglib_wasm {
 
 /** Canonical MIME spelling for a picture write.
@@ -109,19 +107,8 @@ inline void ensure_picture_tag(TagLib::File* file) {
  *
  * \returns whether the write found a tag that can store pictures. */
 inline bool set_pictures(
-    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures,
-    const Id3v2RawOwnership* rawOwnership = nullptr) {
+    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
     if (!file) return false;
-    // A pending raw APIC frame wins: replacing or clearing pictures would
-    // remove it. add_picture stays deliberately additive and is not gated.
-    if (rawOwnership != nullptr &&
-        dynamic_cast<TagLib::MPEG::File*>(file) != nullptr &&
-        rawOwnership->owns("APIC")) {
-        rawOwnership->noteSuppressed();
-        return true;
-    }
-    if (rawOwnership != nullptr) rawOwnership->noteApplied();
-
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         if (pictures.isEmpty()) {
             if (auto* tag = mp4->tag()) tag->removeItem("covr");

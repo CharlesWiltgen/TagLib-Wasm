@@ -274,11 +274,6 @@ int tl_live_save(int handle, int version, int id3v1Mode, int explicitVersion,
         const taglib_live::LiveSaveOutcome outcome = file->save(
             saveOptions(version, id3v1Mode, explicitVersion, explicitId3v1));
         if (outcome.status == taglib_live::LiveSaveStatus::Saved) return 0;
-        if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
-            return fail(TL_ERROR_SAVE_REFUSED,
-                        outcome.message.empty() ? "live save: refused"
-                                                : outcome.message.c_str());
-        }
         return fail(TL_ERROR_IO_WRITE, "live save: save failed");
     } catch (const std::exception&) {
         return fail(TL_ERROR_PARSE_FAILED, "live save: threw");
@@ -290,31 +285,6 @@ size_t tl_live_buffer_size(int handle) {
     const auto* file = liveHandle(handle);
     if (file == nullptr) return 0;
     return file->buffer().size();
-}
-
-int tl_live_last_write_accepted(int handle) {
-    const auto* file = liveHandle(handle);
-    return file != nullptr && file->lastWriteAccepted() ? 1 : 0;
-}
-
-uint8_t* tl_live_get_accepted_properties(int handle, size_t* outSize) {
-    const auto* file = liveHandle(handle);
-    if (file == nullptr || outSize == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live accepted: bad handle");
-        return nullptr;
-    }
-    uint8_t* out = nullptr;
-    const tl_error_code rc = file->encodeAcceptedProperties(&out, outSize);
-    if (rc != TL_SUCCESS) {
-        tl_set_error(rc, "live accepted: encode failed");
-        return nullptr;
-    }
-    if (out == nullptr) {
-        tl_set_error(TL_ERROR_SERIALIZE_FAILED,
-                     "live accepted: empty encoding");
-        return nullptr;
-    }
-    return out;
 }
 
 /**

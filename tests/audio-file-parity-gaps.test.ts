@@ -258,7 +258,7 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
     }
   };
 
-  it("reads the first value of a multi-value field on both backends", async () => {
+  it("reads a multi-value field through TagLib's scalar join on both backends", async () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await multiTitle(taglib);
@@ -270,30 +270,26 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
         ).toStrictEqual(["T1", "T2"]);
         expect(
           file.tag().title,
-          `${backend}: tag() must read first`,
-        ).toStrictEqual("T1");
+          `${backend}: tag() scalar getter`,
+        ).toStrictEqual("T1 / T2");
       } finally {
         file.dispose();
       }
     }
   });
 
-  it("agrees on what writing a multi-value field does on both backends", async () => {
+  it("writes a multi-value field through TagLib's scalar setter on both backends", async () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await multiTitle(taglib);
 
-      // Writing back the scalar read is an echo: the hidden second value
-      // survives. Before the fix Emscripten read "T1 / T2", so "T1" was not
-      // recognized as the echo and collapsed the field.
       expect(
         await titleAfterSave(taglib, bytes, (file) =>
           file.tag().setTitle("T1"),
         ),
-        `${backend}: first-value write must not collapse`,
-      ).toStrictEqual(["T1", "T2"]);
+        `${backend}: scalar write`,
+      ).toStrictEqual(["T1"]);
 
-      // A literal joined string is a real write on both backends.
       expect(
         await titleAfterSave(taglib, bytes, (file) =>
           file.tag().setTitle("T1 / T2"),
@@ -301,12 +297,11 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
         `${backend}: literal write`,
       ).toStrictEqual(["T1 / T2"]);
 
-      // The property map is the deliberate collapse: a one-element list.
       expect(
         await titleAfterSave(taglib, bytes, (file) =>
           file.setProperties({ title: ["T1"] }),
         ),
-        `${backend}: property-map collapse`,
+        `${backend}: property-map write`,
       ).toStrictEqual(["T1"]);
     }
   });

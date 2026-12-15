@@ -37,75 +37,23 @@ import * as props from "./property-surface.ts";
 import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
 import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
+import { toTagLibKey } from "../../constants/properties.ts";
 import {
   applyLiveWrite,
-  readLiveAcceptedProperties,
   readLiveId3v2Frames,
   setLiveProperties,
   stripLiveId3Tags,
   writeLiveScalar,
 } from "./live-io.ts";
-import {
-  createLiveWriteEngine,
-  type LiveWriteEngine,
-  type LiveWriteHost,
-} from "../../taglib/live-write-engine.ts";
 
 const encoder = new TextEncoder();
 
 export class WasiFileHandle implements FileHandle {
   private readonly state: HandleState;
-  private readonly writes: LiveWriteEngine;
   private destroyed = false;
 
   constructor(wasiModule: WasiModule) {
     this.state = createHandleState(wasiModule);
-    const host: LiveWriteHost = {
-      isMP4: () => isMp4(this.state),
-      getRawProperties: () => {
-        ensureFresh(this.state);
-        return { ...this.state.rawProperties };
-      },
-      applyMP4PropertyFields: (writeFields) => {
-        const accepted = applyLiveWrite(
-          this.state.wasi,
-          this.live,
-          writeFields,
-        );
-        invalidate(this.state);
-        return accepted;
-      },
-      mergeProperties: (next) => {
-        const accepted = setLiveProperties(this.state.wasi, this.live, next);
-        invalidate(this.state);
-        return accepted;
-      },
-      writeTyped: (data) => {
-        let accepted = true;
-        for (const [field, value] of Object.entries(data)) {
-          const applied = writeLiveScalar(
-            this.state.wasi,
-            this.live,
-            field,
-            String(value ?? ""),
-          );
-          accepted = applied && accepted;
-        }
-        invalidate(this.state);
-        return accepted;
-      },
-      writeComment: (value) => {
-        const accepted = writeLiveScalar(
-          this.state.wasi,
-          this.live,
-          "comment",
-          value,
-        );
-        invalidate(this.state);
-        return accepted;
-      },
-    };
-    this.writes = createLiveWriteEngine(host);
   }
 
   private get live(): number {
@@ -178,7 +126,27 @@ export class WasiFileHandle implements FileHandle {
 
   setTagData(data: Partial<BasicTagData>): boolean {
     this.checkNotDestroyed();
-    return this.writes.setTagData(data);
+    let accepted = true;
+    for (const field of [
+      "title",
+      "artist",
+      "album",
+      "comment",
+      "genre",
+      "year",
+      "track",
+    ] as const) {
+      if (data[field] === undefined) continue;
+      const applied = writeLiveScalar(
+        this.state.wasi,
+        this.live,
+        field,
+        String(data[field] ?? ""),
+      );
+      accepted = applied && accepted;
+    }
+    invalidate(this.state);
+    return accepted;
   }
 
   getAudioProperties(): AudioProperties | null {
@@ -203,17 +171,19 @@ export class WasiFileHandle implements FileHandle {
 
   getProperties(): Record<string, string[]> {
     this.checkNotDestroyed();
-    return props.getProperties(this.data);
-  }
-
-  lastAcceptedProperties(): string[] {
-    this.checkNotDestroyed();
-    return readLiveAcceptedProperties(this.state.wasi, this.live);
+    ensureFresh(this.state);
+    return { ...this.state.rawProperties };
   }
 
   setProperties(properties: Record<string, string[]>): boolean {
     this.checkNotDestroyed();
-    return this.writes.setProperties(properties);
+    const merged = { ...this.getProperties() };
+    for (const [key, values] of Object.entries(properties)) {
+      merged[key] = values;
+    }
+    const accepted = setLiveProperties(this.state.wasi, this.live, merged);
+    invalidate(this.state);
+    return accepted;
   }
 
   getProperty(key: string): string {
@@ -223,7 +193,10 @@ export class WasiFileHandle implements FileHandle {
 
   setProperty(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    return this.writes.writeProperty(key, value);
+    const wireKey = toTagLibKey(key);
+    const properties = this.getProperties();
+    properties[wireKey] = value === "" ? [] : [value];
+    return this.setProperties(properties);
   }
 
   getMP4Item(key: string): string {
@@ -238,9 +211,6 @@ export class WasiFileHandle implements FileHandle {
 
   setMP4Item(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    if (key === "rtng") {
-      return this.writes.writeProperty("ITUNESADVISORY", value);
-    }
     return this.applyAtomEdit(
       key,
       1,
@@ -255,9 +225,6 @@ export class WasiFileHandle implements FileHandle {
 
   removeMP4Item(key: string): boolean {
     this.checkNotDestroyed();
-    if (key === "rtng") {
-      return this.writes.writeProperty("ITUNESADVISORY", "");
-    }
     return this.applyAtomEdit(key, 1, []);
   }
 
@@ -398,7 +365,11 @@ export class WasiFileHandle implements FileHandle {
 
   setLyrics(lyrics: RawLyrics[]): boolean {
     this.checkNotDestroyed();
-    return this.writes.setLyrics(lyrics);
+    const mp4 = isMp4(this.state);
+    const texts = lyrics
+      .map((lyric) => lyric.text)
+      .filter((text) => !mp4 || text !== "");
+    return this.setProperties({ LYRICS: texts });
   }
 
   getId3v2Frames(id: string): RawId3v2Frame[] {

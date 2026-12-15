@@ -426,8 +426,7 @@ void encode_synchronized_keys(mpack_writer_t* writer, TagLib::File* file) {
 }
 
 tl_error_code apply_synchronized_from_msgpack(
-    TagLib::File* file, std::span<const uint8_t> data,
-    const taglib_wasm::Id3v2RawOwnership* rawOwnership)
+    TagLib::File* file, std::span<const uint8_t> data)
 {
     mpack_reader_t reader;
     mpack_reader_init_data(
@@ -448,22 +447,10 @@ tl_error_code apply_synchronized_from_msgpack(
     if (!mpeg) return TL_SUCCESS; // Other formats: silently skip.
 
     TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
-    if (sylt_found) {
-        if (rawOwnership != nullptr && rawOwnership->owns("SYLT")) {
-            rawOwnership->noteSuppressed();
-        } else {
-            write_sylt(tag, sylt);
-            if (rawOwnership != nullptr) rawOwnership->noteApplied();
-        }
-    }
+    if (sylt_found) write_sylt(tag, sylt);
     if (etco_found) {
-        if (rawOwnership != nullptr && rawOwnership->owns("ETCO")) {
-            rawOwnership->noteSuppressed();
-        } else {
-            if (etco_clear) tag->removeFrames("ETCO");
-            else write_etco(tag, etco);
-            if (rawOwnership != nullptr) rawOwnership->noteApplied();
-        }
+        if (etco_clear) tag->removeFrames("ETCO");
+        else write_etco(tag, etco);
     }
     return TL_SUCCESS;
 }

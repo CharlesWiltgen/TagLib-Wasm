@@ -329,8 +329,6 @@ done
     -Wl,--export=tl_live_get_state \
     -Wl,--export=tl_live_apply_write \
     -Wl,--export=tl_live_set_properties \
-    -Wl,--export=tl_live_last_write_accepted \
-    -Wl,--export=tl_live_get_accepted_properties \
     -Wl,--export=tl_live_get_id3v2_frames \
     -Wl,--export=tl_live_strip_id3 \
     -Wl,--export=tl_live_save \
@@ -432,8 +430,6 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_live_get_state",
     "tl_live_apply_write",
     "tl_live_set_properties",
-    "tl_live_last_write_accepted",
-    "tl_live_get_accepted_properties",
     "tl_live_get_id3v2_frames",
     "tl_live_strip_id3",
     "tl_live_save",

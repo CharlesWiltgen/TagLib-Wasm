@@ -66,10 +66,6 @@ export interface WasiModule {
   tl_live_get_state(handle: number, outSizePtr: number): number;
   tl_live_apply_write(handle: number, dataPtr: number, len: number): number;
   tl_live_set_properties(handle: number, dataPtr: number, len: number): number;
-  /** 1 when the last live write was accepted, 0 when raw ownership ignored it. */
-  tl_live_last_write_accepted(handle: number): number;
-  /** MessagePack array of the property keys the last write accepted. */
-  tl_live_get_accepted_properties(handle: number, outSizePtr: number): number;
   tl_live_get_id3v2_frames(
     handle: number,
     idPtr: number,

@@ -171,8 +171,7 @@ void encode_ratings(mpack_writer_t* writer, TagLib::File* file) {
 }
 
 tl_error_code apply_ratings_from_msgpack(
-    TagLib::File* file, std::span<const uint8_t> data,
-    const taglib_wasm::Id3v2RawOwnership* rawOwnership) {
+    TagLib::File* file, std::span<const uint8_t> data) {
     mpack_reader_t reader;
     mpack_reader_init_data(
         &reader, reinterpret_cast<const char*>(data.data()), data.size());
@@ -222,7 +221,7 @@ tl_error_code apply_ratings_from_msgpack(
     const mpack_error_t error = mpack_reader_destroy(&reader);
     if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
     if (found) {
-        taglib_wasm::apply_ratings_to_file(file, entries, rawOwnership);
+        taglib_wasm::apply_ratings_to_file(file, entries);
     }
     return TL_SUCCESS;
 }

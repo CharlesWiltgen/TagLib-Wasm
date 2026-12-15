@@ -31,6 +31,8 @@ export const AUDIO_KEYS = new Set([
 
 /** Structured fields and write-time directives, never properties. */
 export const INTERNAL_KEYS = new Set([
+  // Live TagLib tag() scalar getters (title/artist/album/year/track/...).
+  "_tag",
   "pictures",
   "ratings",
   "lyrics",

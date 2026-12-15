@@ -17,7 +17,6 @@
 #define TAGLIB_LIVE_H
 
 #include "core/taglib_core.h"
-#include "taglib_id3v2_raw_ownership.h"
 #include "taglib_live_save.h"
 
 #include <cstddef>
@@ -26,9 +25,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <vector>
-
-#include <tpropertymap.h>
 
 namespace TagLib {
 class File;
@@ -65,43 +61,23 @@ public:
     /** Drop the parsed file: only a failed save settles the handle this way. */
     void invalidate();
     bool isMp4() const { return mp4_; }
-    /** True unless the last mutation was suppressed by pending raw frames. */
-    bool lastWriteAccepted() const { return rawOwnership_.writeAccepted(); }
 
-    /** Property keys the physical owner accepted in the last write. */
-    const std::vector<std::string>& acceptedPropertyKeys() const {
-        return rawOwnership_.acceptedPropertyKeys();
-    }
-
-    /** MessagePack array of the last write's accepted property keys. */
-    tl_error_code encodeAcceptedProperties(uint8_t** outBuf,
-                                           size_t* outSize) const;
-
-    /** Write a basic tag field; an empty value clears it. */
+    /** Write a basic tag field through file->tag()->setX(); empty clears. */
     bool setScalar(const char* field, std::string_view value);
 
     /**
-     * Write one Text-protocol key. Basic single-value fields go through their
-     * typed Tag setter (never a replace-style PropertyMap write, which would
-     * copy the union projection into every secondary tag); DATE/TRACKNUMBER
-     * keep the raw string; MP4 is a per-field delta.
+     * Write one property: read file->properties(), modify the key (an empty
+     * value removes it), then file->setProperties(map).
      */
     bool setProperty(const char* key, std::string_view value);
 
     /**
-     * Apply a MessagePack write map: properties (camel or wire keys) plus the
-     * structured channels and the write-time directives (`_mp4ItemNames`,
-     * `_mp4AtomEdits`).
-     *
-     * The map is a delta: only what it names is applied. The caller sends one
-     * operation's value at a time.
+     * Apply one live write map to the open file: property fields, structured
+     * channels, raw ID3v2 frames and exact MP4 atom edits.
      */
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 
-    /**
-     * Apply an explicit PropertyMap delta (named keys change; an empty list
-     * clears that key; omitted keys are untouched).
-     */
+    /** Replace the file's properties through file->setProperties(map). */
     tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack);
 
     /** FLAC ID3v1/v2 strip; inert on every other format. */
@@ -134,21 +110,11 @@ private:
     LiveFile() = default;
     bool reparseBuffer();
     bool reparseDetached();
-    /** Drop all per-parsed-file mutation state for a fresh generation. */
-    void resetGenerationState();
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
     std::span<char> mutableResidentBytes();
 
     bool mp4_ = false;
-    /** Physical ID3v1 comment/track mutation intent (shared save policy). */
-    taglib_wasm::Id3v1MutationTracker id3v1Tracker_;
-    /**
-     * Pending raw ID3v2 frame IDs written in this parsed-file generation
-     * (the single record shared with Embind). A raw ID wins over every typed
-     * mutation of that ID until removed or until a save adopts a fresh parse.
-     */
-    taglib_wasm::Id3v2RawOwnership rawOwnership_;
     /**
      * Backings: full buffer bytes (`stream_`), a path-backed stream
      * (`pathStream_`), or a partial window (`window_`). A handle holds at most

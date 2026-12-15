@@ -193,8 +193,6 @@ type LiveOps = Pick<
   | "tl_live_get_state"
   | "tl_live_apply_write"
   | "tl_live_set_properties"
-  | "tl_live_last_write_accepted"
-  | "tl_live_get_accepted_properties"
   | "tl_live_get_id3v2_frames"
   | "tl_live_strip_id3"
   | "tl_live_save"
@@ -266,16 +264,6 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_set_properties",
       )(handle, dataPtr, len),
-    tl_live_last_write_accepted: (handle) =>
-      liveExport<(h: number) => number>(
-        exports,
-        "tl_live_last_write_accepted",
-      )(handle),
-    tl_live_get_accepted_properties: (handle, outSizePtr) =>
-      liveExport<(h: number, o: number) => number>(
-        exports,
-        "tl_live_get_accepted_properties",
-      )(handle, outSizePtr),
     tl_live_get_id3v2_frames: (handle, idPtr, outSizePtr) =>
       liveExport<(h: number, i: number, o: number) => number>(
         exports,

@@ -79,6 +79,15 @@ inline std::vector<MP4ItemValue> collect_mp4_item_values(TagLib::File* file) {
                           atom.data(TagLib::String::Latin1))
                     : TagLib::String();
         const std::string propertyKey = property.to8Bit(true);
+        // Mapped atoms use TagLib's property form (e.g. trkn -> "3/12"),
+        // matching the Embind getter.
+        if (factory != nullptr && !propertyKey.empty()) {
+            const auto parsed = factory->itemToProperty(
+                atom.data(TagLib::String::Latin1), item);
+            if (!parsed.second.isEmpty()) {
+                value = parsed.second.front().to8Bit(true);
+            }
+        }
         // Every non-freeform item is listed, even one with no string form and
         // no property key (UInt/LongLong `sfID`/`plID`/`cnID`, covers): the
         // map's EXISTENCE is what the read-side exact-atom checks need, and
@@ -120,6 +129,11 @@ public:
             default:
                 return false;
         }
+    }
+
+    bool storedAsByte(const TagLib::String& name) const {
+        using enum TagLib::MP4::ItemFactory::ItemHandlerType;
+        return handlerTypeForName(name.data(TagLib::String::Latin1)) == Byte;
     }
 };
 
@@ -227,7 +241,9 @@ inline bool apply_mp4_atom_edit(TagLib::MP4::Tag* tag,
                            static_cast<size_t>(edit.values.front().size()));
     char* end = nullptr;
     const long number = std::strtol(text.c_str(), &end, 10);
-    if (end != nullptr && *end == '\0' && probe.storedAsInt(atom)) {
+    if (end != nullptr && *end == '\0' && probe.storedAsByte(atom)) {
+        tag->setItem(atom, TagLib::MP4::Item(static_cast<unsigned char>(number)));
+    } else if (end != nullptr && *end == '\0' && probe.storedAsInt(atom)) {
         tag->setItem(atom, TagLib::MP4::Item(static_cast<int>(number)));
     } else {
         tag->setItem(

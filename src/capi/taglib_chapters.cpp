@@ -282,8 +282,7 @@ static MapEntryScan scan_chapters_map_entry(mpack_reader_t* reader, bool& found,
 }
 
 tl_error_code apply_chapters_from_msgpack(
-    TagLib::File* file, std::span<const uint8_t> data,
-    const taglib_wasm::Id3v2RawOwnership* rawOwnership)
+    TagLib::File* file, std::span<const uint8_t> data)
 {
     auto* id3 = get_id3v2_tag(file);
     auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
@@ -315,12 +314,6 @@ tl_error_code apply_chapters_from_msgpack(
     if (!found) return TL_SUCCESS;
     if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
 
-    if (rawOwnership != nullptr && rawOwnership->owns("CHAP")) {
-        // A pending raw CHAP frame wins over the typed chapter replace/clear.
-        rawOwnership->noteSuppressed();
-        return TL_SUCCESS;
-    }
-    if (rawOwnership != nullptr) rawOwnership->noteApplied();
     if (id3) write_id3_chapters(id3, entries);
     else if (mp4) write_mp4_chapters(mp4, entries, style);
     return TL_SUCCESS;

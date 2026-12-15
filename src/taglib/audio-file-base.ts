@@ -15,10 +15,6 @@ import type { MutableTag } from "./mutable-tag.ts";
 import type { TypedAudioFile } from "./audio-file-interface.ts";
 import { buildMutableTag } from "./mutable-tag-impl.ts";
 import {
-  setPropertiesOnHandle,
-  setPropertyOnHandle,
-} from "./audio-file-property-writes.ts";
-import {
   getMP4FreeformItemsFromHandle,
   getMP4ItemFromHandle,
   removeMP4ItemFromHandle,
@@ -28,10 +24,8 @@ import {
 import { registerAutoDispose, unregisterAutoDispose } from "./auto-dispose.ts";
 
 // Lyrics (ID3v2 USLT / Vorbis LYRICS) is a structured field surfaced through the
-// dedicated get/setLyrics() accessor, like pictures/ratings/chapters. It is
-// excluded from the text properties() map AND preserved across a text-only
-// setProperties, so get/setLyrics() is the single canonical owner and a
-// read-modify-write (applyTags) can never drop it.
+// dedicated get/setLyrics() accessor, like pictures/ratings/chapters, and is
+// hidden from the public properties() map.
 const LYRICS_PROPERTY_KEY = "lyrics"; // camelCase
 
 /**
@@ -97,7 +91,12 @@ export abstract class BaseAudioFileImpl {
   }
 
   setProperties(properties: PropertyMap): void {
-    setPropertiesOnHandle(this.handle, properties);
+    const wire: Record<string, string[]> = {};
+    for (const [key, values] of Object.entries(properties)) {
+      if (values === undefined) continue;
+      wire[toTagLibKey(fromTagLibKey(key))] = values;
+    }
+    this.handle.setProperties(wire);
   }
 
   getProperty(key: string): string[] | undefined {
@@ -130,7 +129,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   setProperty(key: string, value: string): void {
-    setPropertyOnHandle(this.handle, key, value);
+    this.handle.setProperty(toTagLibKey(fromTagLibKey(key)), value);
   }
 
   /**

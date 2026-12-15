@@ -13,7 +13,10 @@ import { WasiExecutionError } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import type { RenderOutcome } from "../../wasm.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
-import { remapKeysFromTagLib } from "../../constants/properties.ts";
+import {
+  remapKeysFromTagLib,
+  toTagLibKey,
+} from "../../constants/properties.ts";
 import { AUDIO_KEYS, INTERNAL_KEYS, preserveEmptyValues } from "./tag-keys.ts";
 import {
   detachLiveBacking,
@@ -33,11 +36,7 @@ export interface HandleState {
   live: number;
   filePath: string | null;
   tagData: Record<string, unknown> | null;
-  /**
-   * The read projection's text properties with their ORIGINAL key spellings
-   * (before alias remapping). A merge write starts from these so an untouched
-   * alias spelling (ORGANIZATION, UPC, "ALBUM ARTIST") round-trips as written.
-   */
+  /** The read projection's wire properties with their original key spellings. */
   rawProperties: Record<string, string[]> | null;
   /**
    * Byte length of a buffer-opened source, so a load failure reports the size
@@ -85,13 +84,11 @@ function refresh(state: HandleState): void {
   const raw = decodeMessagePack<Record<string, unknown>>(
     readLiveState(state.wasi, state.live, state.sourceBytes),
   );
-  const tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
+  state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
   const properties: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(raw)) {
     if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;
     if (key.startsWith("----:")) continue;
-    // Numeric mirrors share their raw partner's wire key; the raw string
-    // (date/trackNumber) is authoritative for a write.
     if (key === "year" || key === "track") continue;
     if (value === undefined || value === null) continue;
     const texts = Array.isArray(value) ? value : [value];
@@ -101,9 +98,10 @@ function refresh(state: HandleState): void {
         typeof entry === "number" ||
         typeof entry === "boolean",
     );
-    if (strings.length > 0) properties[key] = strings.map(String);
+    if (strings.length > 0) {
+      properties[toTagLibKey(key)] = strings.map(String);
+    }
   }
-  state.tagData = tagData;
   state.rawProperties = properties;
   state.stale = false;
 }

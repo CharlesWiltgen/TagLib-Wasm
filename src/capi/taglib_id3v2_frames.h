@@ -6,8 +6,6 @@
 
 #ifdef __cplusplus
 
-#include "taglib_id3v2_raw_ownership.h"
-
 #include <string>
 
 namespace TagLib { class File; }
@@ -22,13 +20,8 @@ tl_error_code read_id3v2_frames_to_msgpack(
 // Save-path handler for the declarative "id3v2Frames" tagData key
 // ({id: [bin, ...]}): per-ID replace with synthesized UnknownFrames.
 //
-// `ownership` (may be NULL) is the explicit raw-frame ownership record: a
-// non-empty body list marks the ID raw-written; an empty list (removal)
-// retires it. The live handle keeps this one record across calls, so every
-// same-ID typed mutation can consult it until a removal or save.
 tl_error_code apply_id3v2_frames_from_msgpack(
-    TagLib::File* file, const uint8_t* data, size_t len,
-    taglib_wasm::Id3v2RawOwnership* ownership = nullptr);
+    TagLib::File* file, const uint8_t* data, size_t len);
 
 #endif
 

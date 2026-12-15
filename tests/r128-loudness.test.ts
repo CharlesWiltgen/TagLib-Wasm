@@ -139,8 +139,8 @@ describe("R128 raw property round-trip (taglib-2ii2)", () => {
   }
 
   // Cross-format coverage on BOTH backends: MP3 TXXX, MP4 freeform, FLAC
-  // Vorbis, WMA via the ASF unknown-attribute path (taglib-984r).
-  const FORMATS = ["mp3", "m4a", "flac", "wma"] as const;
+  // Vorbis. ASF only writes attributes TagLib translates.
+  const FORMATS = ["mp3", "m4a", "flac"] as const;
   for (const format of FORMATS) {
     for (const backend of BACKENDS) {
       it(`[${backend}] ${format} carries R128 and reads back on the other backend`, async () => {

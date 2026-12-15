@@ -253,16 +253,15 @@ static tl_error_code parse_add_picture(mpack_reader_t* reader,
     return TL_SUCCESS;
 }
 
-static tl_error_code parse_picture_array(
-    mpack_reader_t* reader, TagLib::File* file,
-    const taglib_wasm::Id3v2RawOwnership* rawOwnership) {
+static tl_error_code parse_picture_array(mpack_reader_t* reader,
+                                        TagLib::File* file) {
     uint32_t count = mpack_expect_array(reader);
     TagLib::List<TagLib::VariantMap> pictures;
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t fields = mpack_expect_map(reader);
         if (mpack_reader_error(reader) != mpack_ok) {
-            taglib_wasm::set_pictures(file, pictures, rawOwnership);
+            taglib_wasm::set_pictures(file, pictures);
             return TL_ERROR_PARSE_FAILED;
         }
 
@@ -275,19 +274,18 @@ static tl_error_code parse_picture_array(
         if (result == ReaderError) {
             // Match the old parser: apply the completed list plus the partial
             // entry, then fail.
-            taglib_wasm::set_pictures(file, pictures, rawOwnership);
+            taglib_wasm::set_pictures(file, pictures);
             return TL_ERROR_PARSE_FAILED;
         }
     }
 
     mpack_done_array(reader);
-    taglib_wasm::set_pictures(file, pictures, rawOwnership);
+    taglib_wasm::set_pictures(file, pictures);
     return TL_SUCCESS;
 }
 
 tl_error_code apply_pictures_from_msgpack(
-    TagLib::File* file, std::span<const uint8_t> data,
-    const taglib_wasm::Id3v2RawOwnership* rawOwnership)
+    TagLib::File* file, std::span<const uint8_t> data)
 {
     mpack_reader_t reader;
     mpack_reader_init_data(
@@ -333,8 +331,7 @@ tl_error_code apply_pictures_from_msgpack(
             continue;
         }
 
-        if (tl_error_code result =
-                parse_picture_array(&reader, file, rawOwnership);
+        if (tl_error_code result = parse_picture_array(&reader, file);
             result != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return result;

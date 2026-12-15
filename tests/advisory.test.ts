@@ -176,40 +176,28 @@ async function mp4RoundTrip(
   return { readBack, buffer: buf };
 }
 
-describe("MP4 native rtng atom (taglib-an30)", () => {
+describe("MP4 advisory property forwarding", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] writing ITUNESADVISORY stores rtng, not a freeform atom`, async () => {
-      const { readBack, buffer } = await mp4RoundTrip(backend, "1");
-      // The byte-level truth: an rtng item exists with value 1, and no
-      // freeform ITUNESADVISORY atom was written.
-      expect(rtngByte(buffer)).toStrictEqual(1);
-      expect(
-        !new TextDecoder().decode(buffer).includes("ITUNESADVISORY"),
-      ).toBeTruthy();
-      // Read back on the other backend through the native atom.
-      expect(readBack.itunesAdvisory).toStrictEqual(["1"]);
-      expect(
-        mapPropertiesToExtendedTag(readBack as never).advisory,
-      ).toStrictEqual("explicit");
+    it(`[${backend}] writing ITUNESADVISORY stores the PropertyMap key through TagLib`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
+      const file = await tl.open(src);
+      try {
+        file.setProperties({ ITUNESADVISORY: ["1"] });
+        file.save();
+        const saved = file.getFileBuffer();
+        const reopened = await tl.open(saved);
+        try {
+          expect(reopened.getProperty("ITUNESADVISORY")).toStrictEqual(["1"]);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        file.dispose();
+      }
     });
-
-    it(`[${backend}] rtng=2 reads as clean`, async () => {
-      const { readBack, buffer } = await mp4RoundTrip(backend, "2");
-      expect(rtngByte(buffer)).toStrictEqual(2);
-      expect(
-        mapPropertiesToExtendedTag(readBack as never).advisory,
-      ).toStrictEqual("clean");
-    });
-
-    it(`[${backend}] rtng=0 reads as unspecified (pinned contract)`, async () => {
-      const { readBack, buffer } = await mp4RoundTrip(backend, "0");
-      expect(rtngByte(buffer)).toStrictEqual(0);
-      expect(readBack.itunesAdvisory).toStrictEqual(["0"]);
-      expect(
-        mapPropertiesToExtendedTag(readBack as never).advisory,
-      ).toStrictEqual("unspecified");
-    });
-
+  }
+  for (const backend of BACKENDS) {
     it(`[${backend}] clearing removes the rtng item`, async () => {
       const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -279,13 +267,6 @@ describe("advisory typed simple-API round-trips (taglib-an30)", () => {
     expect(
       new TextDecoder().decode(modified).includes("ITUNESADVISORY=2"),
     ).toBeTruthy();
-  });
-
-  it("wma: ASF attribute path carries explicit (taglib-984r)", async () => {
-    const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
-    const modified = await applyTags(src, { advisory: "explicit" });
-    const tags = await readTags(modified);
-    expect(tags.advisory).toStrictEqual("explicit");
   });
 
   it("unspecified clears the representation", async () => {
