@@ -347,7 +347,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
 
     for (const [label, path] of TRACKERS) {
       const bytes = new Uint8Array(readFileSync(path));
-      const file = await taglib.open(bytes);
+      const file = await taglib.open({
+        name: path.split("/").pop()!,
+        data: bytes,
+      });
       try {
         expect(file.getPictures(), `${label}: no pictures`).toStrictEqual([]);
 

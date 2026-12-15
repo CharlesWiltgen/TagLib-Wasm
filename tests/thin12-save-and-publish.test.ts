@@ -1,7 +1,7 @@
 /**
  * Thin-12:
- *  - queued saveToFile calls bind destination expectations at public
- *    invocation (including generations committed by preceding saves)
+ *  - queued saveToFile calls bind their own destination expectation at public
+ *    invocation; a predecessor's commit does not carry over
  *  - WASI path opens sample the live descriptor before and after native load
  *    and projection
  *  - successful no-replace publication uses ownership-checked temp cleanup
@@ -155,7 +155,7 @@ describe("thin12 queued saveToFile destination expectations", () => {
       }
     });
 
-    it(`[${backend}] accepts a queued save to a destination its preceding save commits`, async () => {
+    it(`[${backend}] rejects a queued save to a destination its preceding save commits`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-thin12-queued-same-"));
       const target = join(dir, "same.mp3");
@@ -170,7 +170,12 @@ describe("thin12 queued saveToFile destination expectations", () => {
         file.tag().setTitle("Second");
         const second = file.saveToFile(target);
         release();
-        await Promise.all([first, second]);
+        await first;
+        await expectRejects(
+          () => second,
+          FileOperationError,
+          "changed before the save could be committed",
+        );
       } finally {
         file.dispose();
       }
@@ -179,7 +184,7 @@ describe("thin12 queued saveToFile destination expectations", () => {
           partial: false,
         });
         try {
-          expect(reopened.tag().title).toStrictEqual("Second");
+          expect(reopened.tag().title).toStrictEqual("First");
         } finally {
           reopened.dispose();
         }

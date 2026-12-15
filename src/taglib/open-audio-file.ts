@@ -123,6 +123,7 @@ export async function openFromBuffer(
   boundSource: string | undefined,
   createFileHandle: CreateFileHandle,
   expectedIdentity?: FileIdentity,
+  filenameHint?: string,
 ): Promise<AudioFile> {
   const opts = {
     partial: true,
@@ -133,10 +134,12 @@ export async function openFromBuffer(
   // The caller binds any string input to an absolute path before the first
   // await; thread that bound spelling through the read and the backing.
   const readInput = typeof input === "string" ? (boundSource ?? input) : input;
-  // Only a path string carries a filename hint: File/NamedAudioInput buffers
-  // stay content-only, so a mislabeled buffer name cannot admit junk bytes.
+  // A path, browser File, or NamedAudioInput carries a filename hint; an
+  // anonymous buffer stays content-only. Content detection still runs before
+  // the hint, and extension admission requires audio evidence.
   const parseName =
-    typeof input === "string" ? (boundSource ?? input) : undefined;
+    filenameHint ??
+    (typeof input === "string" ? (boundSource ?? input) : undefined);
   // Capture the source identity BEFORE reading/parsing. The load read is
   // bound to an opened descriptor and fstat-verified against this generation
   // before and after the read, so the handle never pairs read bytes with

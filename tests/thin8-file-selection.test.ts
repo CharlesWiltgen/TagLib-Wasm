@@ -1,10 +1,11 @@
 /**
- * Thin-8: one content-first native selection routine for both bindings.
+ * Thin-8: native selection delegates content detection to TagLib as-is (no
+ * wrapper probe guards) and resolves trackers by filename extension only.
  *
  * Regressions:
- *  - a real MOD whose 20-byte title starts with "ID3" must stay a MOD through
- *    two saves (the speculative ID3 prefix must not beat the signature at 1080)
- *  - Ogg Vorbis carrying "OpusHead" in an early comment must stay Vorbis
+ *  - a MOD with a .mod filename hint whose title starts with "ID3" stays MOD
+ *    through two saves
+ *  - Ogg Vorbis carrying "OpusHead" in an early comment stays Vorbis
  *  - FLAC 1.1.0/1.1.1 legacy Ogg FLAC (packet 0 "fLaC", packet 1 STREAMINFO)
  */
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -35,25 +36,13 @@ async function withOpen(
   mode: Mode,
   run: (file: AudioFile, path: string | undefined) => Promise<void>,
 ): Promise<void> {
-  return withContent(
-    backend,
-    new Uint8Array(await readFile(fixture)),
-    extname(fixture),
-    mode,
-    run,
-  );
-}
-
-async function withContent(
-  backend: Backend,
-  source: Uint8Array,
-  ext: string,
-  mode: Mode,
-  run: (file: AudioFile, path: string | undefined) => Promise<void>,
-): Promise<void> {
+  const source = new Uint8Array(await readFile(fixture));
+  const ext = extname(fixture);
   const tl = await TagLib.initialize({ forceWasmType: backend });
   if (mode === "buffer") {
-    const file = await tl.open(source);
+    // Named buffer: the filename hint supplies the tracker extension, as a
+    // browser File's .name does.
+    const file = await tl.open({ name: `fixture${ext}`, data: source });
     try {
       await run(file, undefined);
     } finally {
@@ -74,47 +63,6 @@ async function withContent(
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}
-
-/** A valid mono PCM WAV whose INFO comment holds an incidental "MAC " marker. */
-function wavWithInfoComment(text: string): Uint8Array {
-  const enc = new TextEncoder().encode(text);
-  const pad = enc.length & 1 ? 1 : 0;
-  const infoPayload = 4 + 8 + enc.length + pad;
-  const list = new Uint8Array(8 + infoPayload);
-  const listView = new DataView(list.buffer);
-  list.set(new TextEncoder().encode("LIST"), 0);
-  listView.setUint32(4, infoPayload, true);
-  list.set(new TextEncoder().encode("INFO"), 8);
-  list.set(new TextEncoder().encode("ICMT"), 12);
-  listView.setUint32(16, enc.length, true);
-  list.set(enc, 20);
-  const fmt = new Uint8Array(8 + 16);
-  const fmtView = new DataView(fmt.buffer);
-  fmt.set(new TextEncoder().encode("fmt "), 0);
-  fmtView.setUint32(4, 16, true);
-  fmtView.setUint16(8, 1, true);
-  fmtView.setUint16(10, 1, true);
-  fmtView.setUint32(12, 8000, true);
-  fmtView.setUint32(16, 16000, true);
-  fmtView.setUint16(20, 2, true);
-  fmtView.setUint16(22, 16, true);
-  const data = new Uint8Array(8 + 8000);
-  new DataView(data.buffer).setUint32(4, 8000, true);
-  data.set(new TextEncoder().encode("data"), 0);
-  const bodyLength = 4 + list.length + fmt.length + data.length;
-  const out = new Uint8Array(12 + list.length + fmt.length + data.length);
-  const view = new DataView(out.buffer);
-  out.set(new TextEncoder().encode("RIFF"), 0);
-  view.setUint32(4, bodyLength, true);
-  out.set(new TextEncoder().encode("WAVE"), 8);
-  let at = 12;
-  out.set(list, at);
-  at += list.length;
-  out.set(fmt, at);
-  at += fmt.length;
-  out.set(data, at);
-  return out;
 }
 
 /** The metadata-only MP4 fixture with its trailing moov moved past 4096 bytes. */
@@ -238,69 +186,6 @@ describe("content-first native file class selection", () => {
         expect(file.audioProperties()?.codec).toStrictEqual("FLAC");
         expect(file.audioProperties()?.isLossless).toStrictEqual(true);
       });
-    });
-
-    for (const mode of MODES) {
-      it(`[${backend}] ${mode}: WAV with an incidental MAC marker in INFO stays WAV`, async () => {
-        const bytes = wavWithInfoComment("FLEETWOOD MAC LIVE");
-        expect(bytes.length > 1024).toStrictEqual(true);
-        await withContent(backend, bytes, ".wav", mode, async (file, path) => {
-          expect(file.getFormat()).toStrictEqual("WAV");
-          expect(file.audioProperties()?.sampleRate).toStrictEqual(8000);
-          file.tag().setTitle("Kept WAV");
-          expect(file.save()).toStrictEqual(true);
-          const first =
-            mode === "path"
-              ? new Uint8Array(await readFile(path!))
-              : file.getFileBuffer();
-          expect(asciiAt(first, 0, 4)).toStrictEqual("RIFF");
-          expect(asciiAt(first, 8, 4)).toStrictEqual("WAVE");
-          expect(file.getFormat()).toStrictEqual("WAV");
-          expect(file.save()).toStrictEqual(true);
-          const second =
-            mode === "path"
-              ? new Uint8Array(await readFile(path!))
-              : file.getFileBuffer();
-          expect(asciiAt(second, 0, 4)).toStrictEqual("RIFF");
-          expect(file.getFormat()).toStrictEqual("WAV");
-        });
-      });
-    }
-
-    it(`[${backend}] every upstream MOD signature selects MOD`, async () => {
-      const original = new Uint8Array(await readFile(FIXTURE.mod));
-      const signatures: ReadonlyArray<readonly [string, number]> = [
-        ["M.K.", 4],
-        ["M!K!", 4],
-        ["M&K!", 4],
-        ["N.T.", 4],
-        ["CD81", 8],
-        ["OKTA", 8],
-        ["FLT4", 4],
-        ["TDZ4", 4],
-        ["4CHN", 4],
-        ["6CHN", 6],
-        ["8CHN", 8],
-        ["10CH", 10],
-        ["16CN", 16],
-      ];
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      for (const [signature, channels] of signatures) {
-        // A valid one-pattern module with the declared channel count:
-        // header/orders (1084) + 64 rows * channels * 4 bytes.
-        const minimum = 1084 + 64 * channels * 4;
-        const bytes = new Uint8Array(Math.max(original.length, minimum));
-        bytes.set(original);
-        bytes.set(new TextEncoder().encode(signature), 1080);
-        const file = await tl.open(bytes);
-        try {
-          expect(file.getFormat(), `signature ${signature}`).toStrictEqual(
-            "MOD",
-          );
-        } finally {
-          file.dispose();
-        }
-      }
     });
 
     it(`[${backend}] path and buffer agree on metadata-only MP4 with moov past 4096 bytes`, async () => {

@@ -39,6 +39,11 @@ async function openWithModule(
 
   const createHandle = () => module.createFileHandle();
   const actualInput = isNamedAudioInput(input) ? input.data : input;
+  const filenameHint = isNamedAudioInput(input)
+    ? input.name
+    : typeof File !== "undefined" && actualInput instanceof File
+      ? actualInput.name
+      : undefined;
   // Bind a string path once, before the first await, so a cwd change while
   // open is in flight cannot redirect either route.
   const sourcePath =
@@ -67,6 +72,7 @@ async function openWithModule(
     sourcePath,
     createHandle,
     expectedIdentity,
+    filenameHint,
   );
 }
 

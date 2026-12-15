@@ -5,8 +5,9 @@
  * format classes and order: isSupported() + a valid parse) run over the
  * content-first stream, so a mislabeled extension never selects the writer
  * ahead of recognizable content. Trackers - the only classes TagLib has no
- * content detector for - are resolved by extension or fixed-offset signature,
- * then TagLib's extension list, then a tag-only MPEG stream.
+ * content detector for - are resolved by filename extension only (a path, a
+ * browser File, or a NamedAudioInput name), then TagLib's extension list for
+ * other formats, then a tag-only MPEG stream.
  */
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -97,7 +98,10 @@ async function openMode(
   path: string,
   bytes: Uint8Array,
 ): Promise<AudioFile> {
-  return mode === "path" ? tl.open(path, { partial: false }) : tl.open(bytes);
+  return mode === "path"
+    ? tl.open(path, { partial: false })
+    : // Named buffer: supplies the tracker extension hint, like a File.name.
+      tl.open({ name: path, data: bytes });
 }
 
 async function readSaved(
@@ -235,7 +239,7 @@ describe("file-class selection delegates to TagLib detection", () => {
       });
     }
 
-    it(`[${backend}] a tracker opens by extension or by its fixed-offset signature`, async () => {
+    it(`[${backend}] a tracker opens by extension only`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MOD_FIXTURE));
       await withTempDir(async (dir) => {
@@ -247,11 +251,14 @@ describe("file-class selection delegates to TagLib detection", () => {
         } finally {
           byPath.dispose();
         }
-        const bySignature = await tl.open(original);
+        const byName = await tl.open({
+          name: "signature.mod",
+          data: original,
+        });
         try {
-          expect(bySignature.getFormat()).toStrictEqual("MOD");
+          expect(byName.getFormat()).toStrictEqual("MOD");
         } finally {
-          bySignature.dispose();
+          byName.dispose();
         }
       });
     });

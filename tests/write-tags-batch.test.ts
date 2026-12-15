@@ -16,6 +16,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expectRejects } from "./_assert-helpers.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import {
   editTagsBatch,
@@ -270,16 +271,17 @@ function runScenarios(): void {
     expect(props.compilation).toStrictEqual(undefined);
   });
 
-  it("duplicate paths share one last-wins save and keep input-order results", async () => {
+  it("duplicate paths are independent saves; a later entry reports the changed destination", async () => {
     const { mp3, flac } = await makeTempFiles();
     const progress: Array<[number, number, string]> = [];
     const result = await writeTagsBatch(
       [
-        { path: mp3, tags: { title: "First", artist: "Ignored" } },
+        { path: mp3, tags: { title: "First", artist: "Kept" } },
         { path: flac, tags: { title: "Other" } },
         { path: mp3, tags: { title: "Last" } },
       ],
       {
+        concurrency: 1,
         onProgress: (processed, total, file) =>
           progress.push([processed, total, file]),
       },
@@ -287,15 +289,15 @@ function runScenarios(): void {
     expect(result.items.map((item) => item.status)).toStrictEqual([
       "ok",
       "ok",
-      "ok",
+      "error",
     ]);
     expect(result.items.map((item) => item.path)).toStrictEqual([
       mp3,
       flac,
       mp3,
     ]);
-    expect((await readTags(mp3)).title).toStrictEqual(["Last"]);
-    expect((await readTags(mp3)).artist).not.toStrictEqual(["Ignored"]);
+    expect((await readTags(mp3)).title).toStrictEqual(["First"]);
+    expect((await readTags(mp3)).artist).toStrictEqual(["Kept"]);
     expect((await readTags(flac)).title).toStrictEqual(["Other"]);
     expect(progress.map(([, total]) => total)).toStrictEqual([3, 3, 3]);
     expect(
@@ -305,17 +307,21 @@ function runScenarios(): void {
     expect(progress.filter(([, , file]) => file === flac)).toHaveLength(1);
   });
 
-  it("duplicate paths do not reject with continueOnError=false", async () => {
+  it("duplicate paths reject with continueOnError=false when the destination changed", async () => {
     const { mp3 } = await makeTempFiles();
-    const result = await writeTagsBatch(
-      [
-        { path: mp3, tags: { title: "First" } },
-        { path: mp3, tags: { title: "Second" } },
-      ],
-      { concurrency: 1, continueOnError: false },
+    await expectRejects(
+      () =>
+        writeTagsBatch(
+          [
+            { path: mp3, tags: { title: "First" } },
+            { path: mp3, tags: { title: "Second" } },
+          ],
+          { concurrency: 1, continueOnError: false },
+        ),
+      FileOperationError,
+      "changed while it was being read",
     );
-    expect(result.items.map((item) => item.status)).toStrictEqual(["ok", "ok"]);
-    expect((await readTags(mp3)).title).toStrictEqual(["Second"]);
+    expect((await readTags(mp3)).title).toStrictEqual(["First"]);
   });
 
   it("writeTagsBatch properties take precedence over tags for the same key", async () => {

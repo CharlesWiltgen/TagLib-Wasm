@@ -1,14 +1,10 @@
 /**
  * Thin-13:
- *  - a verified consecutive MPEG stream after leading padding is structural
- *    audio evidence (not discarded by incomplete tracker geometry)
- *  - Musepack probe evidence requires a real stream header before structural
- *    strength; degenerate probes stay speculative
+ *  - content detection delegates to TagLib as-is; trackers use filename
+ *    extension only
  *  - existing destinations bind and revalidate their canonical target and
  *    parent identity
- *  - queued saves associate by the verified canonical destination, not path
- *    spelling, and only adopt a predecessor that committed a successor of the
- *    generation/absence captured at invocation
+ *  - queued saves each bind independently with one captured destination
  */
 import {
   mkdirSync,
@@ -63,7 +59,9 @@ async function openMode(
   path: string,
   bytes: Uint8Array,
 ): Promise<AudioFile> {
-  return mode === "path" ? tl.open(path, { partial: false }) : tl.open(bytes);
+  return mode === "path"
+    ? tl.open(path, { partial: false })
+    : tl.open({ name: path, data: bytes });
 }
 
 async function readSaved(
@@ -242,7 +240,7 @@ describe("thin13 existing destination binding", () => {
 
 describe("thin13 queued destination binding", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] associates queued saves by canonical destination across spelling`, async () => {
+    it(`[${backend}] queued saves bind independently across destination spellings`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       await withTempDir(async (dir) => {
         const canonical = join(dir, "same.mp3");
@@ -258,7 +256,12 @@ describe("thin13 queued destination binding", () => {
           file.tag().setTitle("Second");
           const second = file.saveToFile(dotted);
           release();
-          await Promise.all([first, second]);
+          await first;
+          await expectRejects(
+            () => second,
+            FileOperationError,
+            "changed before the save could be committed",
+          );
         } finally {
           file.dispose();
         }
@@ -267,7 +270,7 @@ describe("thin13 queued destination binding", () => {
           { partial: false },
         );
         try {
-          expect(reopened.tag().title).toStrictEqual("Second");
+          expect(reopened.tag().title).toStrictEqual("First");
         } finally {
           reopened.dispose();
         }

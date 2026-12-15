@@ -264,7 +264,7 @@ const OWN_CORPUS: Array<[string, string, string]> = [
   ["tests/test-files/mp4/chapters-both.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/chapters-qt.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/eac3.m4a", "MP4", "MP4"],
-  ["tests/test-files/mp4/flac.m4a", "MP4", "MP4"],
+  ["tests/test-files/mp4/flac.m4a", "MP4", "throw:INVALID_FORMAT"],
   ["tests/test-files/mp4/genre-gnre-after.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/genre-gnre-before.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/genre-gnre-omit.m4a", "MP4", "MP4"],
@@ -304,9 +304,9 @@ const UPSTREAM_CORPUS: Array<[string, string, string]> = [
   ["lib/taglib/tests/data/ape-id3v2.mp3", "MP3", "MP3"],
   ["lib/taglib/tests/data/ape.mp3", "MP3", "MP3"],
   ["lib/taglib/tests/data/bladeenc.mp3", "MP3", "MP3"],
-  ["lib/taglib/tests/data/changed.mod", "MOD", "MOD"],
-  ["lib/taglib/tests/data/changed.s3m", "S3M", "S3M"],
-  ["lib/taglib/tests/data/changed.xm", "XM", "XM"],
+  ["lib/taglib/tests/data/changed.mod", "MOD", "throw:INVALID_FORMAT"],
+  ["lib/taglib/tests/data/changed.s3m", "S3M", "throw:INVALID_FORMAT"],
+  ["lib/taglib/tests/data/changed.xm", "XM", "throw:INVALID_FORMAT"],
   ["lib/taglib/tests/data/click.mpc", "MPC", "MPC"],
   ["lib/taglib/tests/data/click.wv", "WV", "WV"],
   ["lib/taglib/tests/data/compressed_id3_frame.mp3", "MP3", "MP3"],
@@ -404,11 +404,11 @@ const UPSTREAM_CORPUS: Array<[string, string, string]> = [
   ["lib/taglib/tests/data/tagged.tta", "TTA", "TTA"],
   ["lib/taglib/tests/data/tagged.wv", "WV", "WV"],
   ["lib/taglib/tests/data/tags-before-cues.mkv", "MATROSKA", "MATROSKA"],
-  ["lib/taglib/tests/data/test.it", "IT", "IT"],
-  ["lib/taglib/tests/data/test.mod", "MOD", "MOD"],
+  ["lib/taglib/tests/data/test.it", "IT", "throw:INVALID_FORMAT"],
+  ["lib/taglib/tests/data/test.mod", "MOD", "throw:INVALID_FORMAT"],
   ["lib/taglib/tests/data/test.ogg", "OGG", "OGG"],
-  ["lib/taglib/tests/data/test.s3m", "S3M", "S3M"],
-  ["lib/taglib/tests/data/test.xm", "XM", "XM"],
+  ["lib/taglib/tests/data/test.s3m", "S3M", "throw:INVALID_FORMAT"],
+  ["lib/taglib/tests/data/test.xm", "XM", "throw:INVALID_FORMAT"],
   ["lib/taglib/tests/data/toc_many_children.mp3", "MP3", "MP3"],
   ["lib/taglib/tests/data/uint8we.wav", "WAV", "WAV"],
   ["lib/taglib/tests/data/w000.mp3", "MP3", "MP3"],
@@ -447,7 +447,7 @@ const OWN_CORPUS_EMSCRIPTEN: Array<[string, string, string]> = [
   ["tests/test-files/mp4/chapters-both.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/chapters-qt.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/eac3.m4a", "MP4", "MP4"],
-  ["tests/test-files/mp4/flac.m4a", "MP4", "MP4"],
+  ["tests/test-files/mp4/flac.m4a", "MP4", "throw:INVALID_FORMAT"],
   ["tests/test-files/mp4/genre-gnre-after.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/genre-gnre-before.m4a", "MP4", "MP4"],
   ["tests/test-files/mp4/genre-gnre-omit.m4a", "MP4", "MP4"],
@@ -476,20 +476,26 @@ const OWN_CORPUS_EMSCRIPTEN: Array<[string, string, string]> = [
 /**
  * Rows where the path form accepts and the buffer form refuses, measured: the
  * parse reads a property out of upstream's deliberately corrupt bytes (an SV4
- * or SV5 MPC header, junk carrying a frame header, an XM with its tag stripped),
- * so TagLib can read *something* and the path form keeps answering exactly as it
- * did before this change. The buffer form's magic rules cannot place those
- * bytes — the reachability gap taglib-uat8 covers — and refusing them here would
- * mean refusing files the parse did read.
+ * or SV5 MPC header, junk carrying a frame header, an XM with its tag stripped);
+ * trackers resolve by the path's extension only (an anonymous buffer has none);
+ * and an MP4 carrying a FLAC track trips TagLib's substring FLAC probe on an
+ * unnamed buffer while the path's .m4a extension admits it.
  *
- * Pinned as a set, not as a count: widening it is the defect this test is here
- * to catch.
+ * Pinned as a set, not as a count: any further widening is visible here.
  */
 const PATH_ACCEPTS_WHILE_BUFFER_REFUSES: string[] = [
+  "lib/taglib/tests/data/changed.mod",
+  "lib/taglib/tests/data/changed.s3m",
+  "lib/taglib/tests/data/changed.xm",
   "lib/taglib/tests/data/garbage.mp3",
   "lib/taglib/tests/data/stripped.xm",
   "lib/taglib/tests/data/sv4_header.mpc",
   "lib/taglib/tests/data/sv5_header.mpc",
+  "lib/taglib/tests/data/test.it",
+  "lib/taglib/tests/data/test.mod",
+  "lib/taglib/tests/data/test.s3m",
+  "lib/taglib/tests/data/test.xm",
+  "tests/test-files/mp4/flac.m4a",
 ];
 
 describe("corpus: a path and a buffer reach the verdict their bytes earn", () => {

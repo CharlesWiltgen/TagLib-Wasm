@@ -15,7 +15,6 @@ import {
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { readFileIdentitySync, resolveAbsolutePath } from "../utils/file.ts";
-import { sameFileVersion, type FileIdentity } from "../utils/file-identity.ts";
 import {
   assertSavableHandle,
   type Backing,
@@ -28,7 +27,6 @@ import {
 } from "./persistence.ts";
 import {
   captureDestinationExpectation,
-  destinationAssociationKey,
   type PublishExpectation,
 } from "../utils/publish.ts";
 import { createFullBufferHandle } from "./open-handle.ts";
@@ -39,71 +37,12 @@ type ExpectationTargetSaver = (
   expectation: PublishExpectation,
 ) => Promise<void>;
 
-/** The observed destination state: absence or one file generation + link count. */
-type DestinationState =
-  | { readonly kind: "absent" }
-  | {
-      readonly kind: "existing";
-      readonly identity: FileIdentity;
-      readonly nlink: number;
-    };
-
-function destinationStateOf(expectation: PublishExpectation): DestinationState {
-  if (expectation.kind === "absent") return { kind: "absent" };
-  return {
-    kind: "existing",
-    identity: expectation.identity,
-    nlink: expectation.nlink ?? expectation.identity.nlink,
-  };
-}
-
-function sameDestinationState(
-  a: DestinationState,
-  b: DestinationState,
-): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "absent") return true;
-  if (b.kind !== "existing") return false;
-  return sameFileVersion(a.identity, b.identity) && a.nlink === b.nlink;
-}
-
-/** Build an existing expectation that keeps this call's bound canonical target. */
-function expectationWithIdentity(
-  binding: PublishExpectation,
-  identity: FileIdentity,
-): PublishExpectation {
-  const expectedLinks =
-    binding.kind === "existing"
-      ? (binding.nlink ?? binding.identity.nlink)
-      : identity.nlink;
-  return {
-    kind: "existing",
-    identity,
-    nlink: expectedLinks,
-    ...(binding.resolved !== undefined ? { resolved: binding.resolved } : {}),
-    ...(binding.parent !== undefined ? { parent: binding.parent } : {}),
-    ...(binding.parentIdentity !== undefined
-      ? { parentIdentity: binding.parentIdentity }
-      : {}),
-  };
-}
-
 /** One public saveToFile call queued on this handle. */
 type QueuedSave = {
   readonly targetPath: string;
   readonly options: SaveOptions | undefined;
   /** Verified destination expectation captured before this call's first await. */
   readonly capturedExpectation: PublishExpectation;
-  /** Canonical destination key used to associate queued saves. */
-  readonly bindingKey: string | undefined;
-  /** The newest earlier pending save for the same canonical destination. */
-  readonly predecessor: QueuedSave | undefined;
-  /** The identity this save committed, available to later saves on the same handle. */
-  committedIdentity?: FileIdentity;
-  /** Canonical destination path this save committed to. */
-  committedResolved?: string;
-  /** Destination states this save's committed generation is a successor of. */
-  successorStates?: DestinationState[];
 };
 
 const expectationSavers = new WeakMap<AudioFile, ExpectationTargetSaver>();
@@ -139,8 +78,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private readonly persistence: Persistence;
   private saveTail: Promise<void> | null = null;
   private pendingSaves = 0;
-  /** The newest pending save for each target path on this handle. */
-  private readonly pendingTargets = new Map<string, QueuedSave>();
 
   constructor(
     module: TagLibModule,
@@ -339,48 +276,13 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   private async performSaveToFile(entry: QueuedSave): Promise<void> {
-    const predecessor = entry.predecessor;
-    const predecessorIdentity = predecessor?.committedIdentity;
-    const capturedState = destinationStateOf(entry.capturedExpectation);
-    // An inode-keyed association (hard-linked write-through destination) has
-    // already verified the shared file; path-keyed association must also
-    // commit to the same canonical destination.
-    const sameDestinationBinding =
-      entry.bindingKey !== undefined &&
-      (entry.bindingKey.startsWith("inode:") ||
-        (predecessor?.committedResolved !== undefined &&
-          `path:${predecessor.committedResolved}` === entry.bindingKey));
-    const acceptsSuccessor =
-      predecessorIdentity !== undefined &&
-      sameDestinationBinding &&
-      predecessor?.successorStates !== undefined &&
-      predecessor.successorStates.some((state) =>
-        sameDestinationState(state, capturedState),
-      );
-    const expectation = acceptsSuccessor
-      ? expectationWithIdentity(entry.capturedExpectation, predecessorIdentity)
-      : entry.capturedExpectation;
     this.clearCaches();
     try {
       const outcome = await this.persistence.saveToFile(
         entry.targetPath,
         entry.options,
-        expectation,
+        entry.capturedExpectation,
       );
-      entry.committedIdentity = outcome.committedIdentity;
-      if (expectation.resolved !== undefined) {
-        entry.committedResolved = expectation.resolved;
-      }
-      entry.successorStates = acceptsSuccessor
-        ? [
-            ...(predecessor?.successorStates ?? []),
-            {
-              kind: "existing",
-              identity: predecessorIdentity,
-              nlink: predecessorIdentity.nlink,
-            },
-          ]
-        : [capturedState];
       this.backing = outcome.backing;
     } finally {
       this.clearCaches();
@@ -397,20 +299,11 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     }
     const capturedExpectation =
       expectation ?? captureDestinationExpectation(targetPath);
-    const bindingKey = destinationAssociationKey(capturedExpectation);
     const entry: QueuedSave = {
       targetPath,
       options,
       capturedExpectation,
-      bindingKey,
-      predecessor:
-        bindingKey !== undefined
-          ? this.pendingTargets.get(bindingKey)
-          : undefined,
     };
-    if (bindingKey !== undefined) {
-      this.pendingTargets.set(bindingKey, entry);
-    }
     this.pendingSaves++;
     const run = () => this.performSaveToFile(entry);
     const previous = this.saveTail;
@@ -419,12 +312,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     try {
       await current;
     } finally {
-      if (
-        bindingKey !== undefined &&
-        this.pendingTargets.get(bindingKey) === entry
-      ) {
-        this.pendingTargets.delete(bindingKey);
-      }
       this.pendingSaves--;
       if (this.saveTail === current) this.saveTail = null;
     }

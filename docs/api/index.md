@@ -501,18 +501,22 @@ nothing it fails the same way whatever the input form and whichever backend: a
 zero-length input or junk bytes throw `InvalidFormatError`, a path that is not
 there throws `FileOperationError`, and none of them reports a `source`.
 
-**A path is opened with a filename hint; a buffer has none.** Both bindings use
-the same content-first native selector, which consults the hint only when content
-is inconclusive and admits an extension-selected parse only when it carries audio
-evidence. So a path whose bytes the parse reads _something_ out of can still
-answer a digest where the identical bytes as a buffer throw. Upstream's corrupt
-`garbage.mp3` answers `source: "audio-payload"` by path and throws as a buffer,
-and a junk file named `.mpc` answers `source: "file"` by path; the set measured in
-this repository's and upstream's corpora is pinned by
-`PATH_ACCEPTS_WHILE_BUFFER_REFUSES` in `tests/checksum-input-contract.test.ts`,
-and property-yielding junk in general behaves this way. Read "the call throws" as
-a promise about zero-length, unrecognizable and missing inputs — not as "no
-corrupt file on disk can answer a digest".
+**A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
+buffer has none.** Both bindings use the same content-first native selector, which
+delegates content detection to TagLib as-is, resolves trackers by filename
+extension only, and admits other extension-selected parses only when they carry
+audio evidence. So a named input whose bytes the selector reads _something_ out
+of can still answer a digest where the identical anonymous bytes throw: upstream's
+corrupt `garbage.mp3` answers `source: "audio-payload"` by path and throws as a
+buffer, a junk file named `.mpc` answers `source: "file"` by path, a named tracker
+opens by its extension while an anonymous buffer has none, and an MP4 carrying a
+FLAC track answers `source: "audio-payload"` by path while the anonymous buffer
+trips TagLib's substring FLAC probe. The set measured in this repository's and
+upstream's corpora is pinned by `PATH_ACCEPTS_WHILE_BUFFER_REFUSES` in
+`tests/checksum-input-contract.test.ts`, and property-yielding junk in general
+behaves this way. Read "the call throws" as a promise about zero-length,
+unrecognizable and missing inputs — not as "no corrupt file on disk can answer a
+digest".
 
 A path _is_ refused for being nothing at all: zero-byte files are refused whatever
 the extension, and an extension-selected parse must have read audio evidence, so

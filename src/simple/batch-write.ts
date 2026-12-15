@@ -9,7 +9,6 @@ import { fromTagLibKey } from "../constants/properties.ts";
 import { bindPathSafely } from "../utils/file.ts";
 import {
   captureDestinationExpectation,
-  destinationAssociationKey,
   type PublishExpectation,
 } from "../utils/publish.ts";
 import { normalizeTagInput } from "../utils/tag-mapping.ts";
@@ -50,12 +49,12 @@ export interface WriteTagUpdate {
 /** One input update's result/progress slot. */
 type WriteSlot = { readonly index: number; readonly displayPath: string };
 
-/** One bound publication target: all duplicate updates for the same resolved
- * path share its single open/save, and for tag updates the last entry wins.
+/** One bound publication target: each entry binds its own path and destination
+ * and is saved independently — there is no cross-entry coalescing.
  */
 type BoundWriteTarget = {
   boundPath: string;
-  slots: WriteSlot[];
+  slot: WriteSlot;
   /** Destination generation (or absence) captured at invocation. */
   expectation: PublishExpectation;
 };
@@ -64,80 +63,48 @@ type TagUpdateTarget = BoundWriteTarget & { update: WriteTagUpdate };
 
 /** A path binding that failed before any await; carried as a per-input error. */
 type FailedWriteTarget = {
-  readonly slots: readonly WriteSlot[];
+  readonly slot: WriteSlot;
   readonly error: Error;
 };
 
 /**
- * Bind each update's path synchronously and coalesce identical resolved
- * targets. A binding failure becomes a failed target with its original slot;
- * it is never re-resolved after the first await.
+ * Bind one input's path synchronously (never re-resolved after the first
+ * await) and capture its destination generation or absence.
  */
+function bindTarget(
+  index: number,
+  displayPath: string,
+): BoundWriteTarget | FailedWriteTarget {
+  const slot = { index, displayPath };
+  const binding = bindPathSafely(displayPath);
+  if ("error" in binding) return { slot, error: binding.error };
+  try {
+    return {
+      boundPath: binding.bound,
+      slot,
+      expectation: captureDestinationExpectation(binding.bound),
+    };
+  } catch (error) {
+    return {
+      slot,
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
+  }
+}
+
 function bindWriteTargets(
   updates: WriteTagUpdate[],
 ): (TagUpdateTarget | FailedWriteTarget)[] {
-  const targets = new Map<string, TagUpdateTarget>();
-  const ordered: (TagUpdateTarget | FailedWriteTarget)[] = [];
-  for (const [index, update] of updates.entries()) {
-    const slot = { index, displayPath: update.path };
-    const binding = bindPathSafely(update.path);
-    if ("error" in binding) {
-      ordered.push({ slots: [slot], error: binding.error });
-      continue;
-    }
-    let expectation: PublishExpectation;
-    try {
-      expectation = captureDestinationExpectation(binding.bound);
-    } catch (error) {
-      ordered.push({
-        slots: [slot],
-        error: error instanceof Error ? error : new Error(String(error)),
-      });
-      continue;
-    }
-    // Same destination equivalence as queued saves: hard-linked write-through
-    // destinations share one inode; otherwise the canonical target (resolved
-    // parent + leaf for an absent destination) names the file.
-    const key =
-      destinationAssociationKey(expectation) ?? `spelling:${binding.bound}`;
-    const existing = targets.get(key);
-    if (existing === undefined) {
-      const target: TagUpdateTarget = {
-        boundPath: binding.bound,
-        slots: [slot],
-        expectation,
-        update,
-      };
-      targets.set(key, target);
-      ordered.push(target);
-    } else {
-      existing.slots.push(slot);
-      existing.update = update;
-    }
-  }
-  return ordered;
+  return updates.map((update, index) => {
+    const target = bindTarget(index, update.path);
+    return "error" in target ? target : { ...target, update };
+  });
 }
 
 function bindEditTargets(
   files: string[],
 ): (BoundWriteTarget | FailedWriteTarget)[] {
-  return files.map((displayPath, index) => {
-    const slot = { index, displayPath };
-    const binding = bindPathSafely(displayPath);
-    if ("error" in binding) return { slots: [slot], error: binding.error };
-    try {
-      return {
-        boundPath: binding.bound,
-        slots: [slot],
-        expectation: captureDestinationExpectation(binding.bound),
-      };
-    } catch (error) {
-      return {
-        slots: [slot],
-        error: error instanceof Error ? error : new Error(String(error)),
-      };
-    }
-  });
+  return files.map((displayPath, index) => bindTarget(index, displayPath));
 }
 
 /**
@@ -153,7 +120,7 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
   options: BatchOptions,
   writer: (target: T) => Promise<void>,
 ): Promise<BatchResult<void>> {
-  const total = targets.reduce((sum, target) => sum + target.slots.length, 0);
+  const total = targets.length;
   if (total === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
   // rejects the batch instead of surfacing as a per-file error item under
@@ -177,28 +144,22 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
         try {
           if ("error" in target) throw target.error;
           await writer(target);
-          for (const slot of target.slots) {
-            items[slot.index] = {
-              status: "ok",
-              path: slot.displayPath,
-              data: undefined,
-            };
-          }
+          items[target.slot.index] = {
+            status: "ok",
+            path: target.slot.displayPath,
+            data: undefined,
+          };
         } catch (error) {
           const err = error instanceof Error ? error : new Error(String(error));
-          for (const slot of target.slots) {
-            items[slot.index] = {
-              status: "error",
-              path: slot.displayPath,
-              error: err,
-            };
-          }
+          items[target.slot.index] = {
+            status: "error",
+            path: target.slot.displayPath,
+            error: err,
+          };
           if (!continueOnError) throw err;
         }
-        for (const slot of target.slots) {
-          processed++;
-          onProgress?.(processed, total, slot.displayPath);
-        }
+        processed++;
+        onProgress?.(processed, total, target.slot.displayPath);
       }),
     );
   }
@@ -223,9 +184,10 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
  * `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
  * that erasure.
  *
- * @param updates - Per-file tag updates; a path may appear more than once
- *   (the last update for a path wins). Identical resolved targets share one
- *   save while results and progress still cover every input update.
+ * @param updates - Per-file tag updates. Each entry binds its own destination
+ *   and is saved independently; a path listed more than once is processed once
+ *   per entry (entries that run concurrently against the same path may reject
+ *   the later save as a changed destination).
  * @param options - Batch processing options (concurrency, error handling,
  * progress, abort).
  * @returns A `BatchItem` per update in input order plus total duration in ms.
@@ -300,7 +262,7 @@ export async function editTagsBatch(
   return executeWriteBatch(bindEditTargets(files), options, (target) =>
     withAudioFileSaveToFile(
       target.boundPath,
-      (audioFile) => mutator(audioFile, target.slots[0].displayPath),
+      (audioFile) => mutator(audioFile, target.slot.displayPath),
       target.expectation,
     ),
   );

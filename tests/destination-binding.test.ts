@@ -1,12 +1,10 @@
 /**
- * Destination binding and equivalence:
+ * Destination binding:
  *  - public in-place writers capture the destination generation (or absence)
  *    at invocation, before their first await, and carry it through open and
  *    publication (applyTagsToFile, batch writers, TagLib.edit)
- *  - batch coalescing and the save queue share one destination-equivalence
- *    model: hard-linked write-through destinations associate by verified
- *    inode, absent/atomic destinations by canonical target; the captured link
- *    count is part of successor eligibility
+ *  - batch entries and queued saves bind their own destination independently;
+ *    a later entry or queued save whose captured destination changes rejects
  */
 import {
   link,
@@ -112,8 +110,8 @@ describe("public in-place writers bind the destination before their first await"
   }
 });
 
-describe("batch coalescing uses the filesystem-aware destination binding", () => {
-  it("coalesces dotted spelling aliases of one target; last update wins", async () => {
+describe("batch entries bind destinations independently", () => {
+  it("duplicate spellings of one target do not coalesce; the later entry rejects the changed destination", async () => {
     const original = new Uint8Array(await readFile(MP3));
     await withTempDir(async (dir) => {
       const target = join(dir, "song.mp3");
@@ -134,7 +132,7 @@ describe("batch coalescing uses the filesystem-aware destination binding", () =>
       );
       expect(result.items.map((item) => item.status)).toStrictEqual([
         "ok",
-        "ok",
+        "error",
       ]);
       expect(progress).toStrictEqual(2);
       const tl = await TagLib.initialize({ forceWasmType: "wasi" });
@@ -142,8 +140,8 @@ describe("batch coalescing uses the filesystem-aware destination binding", () =>
         partial: false,
       });
       try {
-        expect(reopened.tag().title).toStrictEqual("Last");
-        expect(reopened.tag().artist).not.toStrictEqual("Ignored");
+        expect(reopened.tag().artist).toStrictEqual("Ignored");
+        expect(reopened.tag().title).toStrictEqual("Kiss");
       } finally {
         reopened.dispose();
       }
@@ -151,9 +149,9 @@ describe("batch coalescing uses the filesystem-aware destination binding", () =>
   });
 });
 
-describe("queued saves use the destination-equivalence model", () => {
+describe("queued saves bind independently", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] associates queued saves to hard-linked destination names`, async () => {
+    it(`[${backend}] rejects a queued save to a hard-linked name changed by its predecessor`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MP3));
       await withTempDir(async (dir) => {
@@ -172,7 +170,12 @@ describe("queued saves use the destination-equivalence model", () => {
           file.tag().setTitle("Second");
           const two = file.saveToFile(second);
           release();
-          await Promise.all([one, two]);
+          await one;
+          await expectRejects(
+            () => two,
+            FileOperationError,
+            "changed before the save could be committed",
+          );
         } finally {
           file.dispose();
         }
@@ -180,7 +183,7 @@ describe("queued saves use the destination-equivalence model", () => {
           partial: false,
         });
         try {
-          expect(reopened.tag().title).toStrictEqual("Second");
+          expect(reopened.tag().title).toStrictEqual("First");
         } finally {
           reopened.dispose();
         }

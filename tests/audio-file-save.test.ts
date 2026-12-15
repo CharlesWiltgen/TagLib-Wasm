@@ -112,9 +112,10 @@ describe("rendered-representation settlement", () => {
   for (const backend of ["wasi", "emscripten"] as const) {
     it(`[${backend}] MOD title truncation is reflected by the live handle after save`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(
-        new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
-      );
+      const file = await tl.open({
+        name: "fixture.mod",
+        data: new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
+      });
       const longTitle = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
       let afterSave: string | undefined;
       let saved: Uint8Array;
@@ -126,7 +127,7 @@ describe("rendered-representation settlement", () => {
       } finally {
         file.dispose();
       }
-      const reopened = await tl.open(saved);
+      const reopened = await tl.open({ name: "fixture.mod", data: saved });
       try {
         const rendered = reopened.tag().title;
         expect(rendered, `${backend}: rendered 20-byte title`).toStrictEqual(
@@ -143,9 +144,10 @@ describe("rendered-representation settlement", () => {
 
     it(`[${backend}] a retained tag() facade reads the rendered representation after save`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(
-        new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
-      );
+      const file = await tl.open({
+        name: "fixture.mod",
+        data: new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
+      });
       const longTitle = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
       const retained = file.tag();
       try {

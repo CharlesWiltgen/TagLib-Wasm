@@ -1,14 +1,11 @@
 /**
  * @fileoverview One native file-class selection routine for both bindings.
  *
- * Content detection is TagLib's own: the format probes and order of
- * TagLib::FileRef's detectByContent (each class's isSupported() plus a valid
- * parse), run over an extension-neutral stream first so a mislabeled
- * extension never selects the writer ahead of recognizable content. The
- * filename is consulted only when content is inconclusive: tracker modules
- * (the classes TagLib has no content detector for), then TagLib's extension
- * list. A tag-only MPEG stream (an ID3 tag with no detectable frame) is the
- * final admission.
+ * Content detection is TagLib's own: TagLib::FileRef's detectByContent runs
+ * over the stream as-is (the wrapper's streams carry no filename, so FileRef
+ * skips its extension step). Tracker modules are the only classes TagLib has
+ * no content detector for: they are recognized by the filename hint's
+ * extension.
  */
 #ifndef TAGLIB_SELECT_H
 #define TAGLIB_SELECT_H
