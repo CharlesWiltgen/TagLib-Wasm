@@ -26,7 +26,7 @@ function createNodeFileHandle(fs: NodeFs, fd: number): WasiFileHandle {
   let position = 0;
 
   return {
-    identity: () => identityFromStat(fs.fstatSync(fd)),
+    identity: () => identityFromStat(fs.fstatSync(fd, { bigint: true })),
     readSync(target: Uint8Array): number | null {
       const n = fs.readSync(fd, target, 0, target.length, position);
       if (n === 0) return null;

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { decode, encode } from "@msgpack/msgpack";
-import { readFile } from "node:fs/promises";
-import { expectDefined, expectThrows } from "./_assert-helpers.ts";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  expectDefined,
+  expectRejects,
+  expectThrows,
+} from "./_assert-helpers.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
 import { readTagsFromWasm } from "./wasi-test-helpers.ts";
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
@@ -1142,3 +1148,50 @@ function seedLiveSnapshot(
 function seedLiveSnapshotWithAudio(mock: WasiModule) {
   seedLiveSnapshot(mock, { title: "Test", sampleRate: 44100 });
 }
+
+describe("partial replay projection failure", () => {
+  it("releases the fresh native handle and returns to the live-handle baseline", async () => {
+    const mock = createMockWasiModule();
+    seedLiveSnapshot(mock);
+    const originalGetState = mock.tl_live_get_state.bind(mock);
+    let projectionCalls = 0;
+    mock.tl_live_get_state = (handle, outSizePtr) => {
+      projectionCalls += 1;
+      if (projectionCalls > 1) throw new Error("projection decode failed");
+      return originalGetState(handle, outSizePtr);
+    };
+    const adapter = new WasiToTagLibAdapter(mock);
+    Object.assign(adapter, { isWasi: true });
+    const taglib = new TagLib(adapter);
+    const bytes = new Uint8Array(
+      await readFile("tests/test-files/mp3/kiss-snippet.mp3"),
+    );
+    const dir = await mkdtemp(join(tmpdir(), "taglib-thin13-replay-"));
+    try {
+      const source = new File([bytes], "src.mp3");
+      const file = await taglib.open(source, {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(mock.tl_live_handle_count()).toStrictEqual(1);
+        const target = join(dir, "out.mp3");
+        await expectRejects(
+          () => file.saveToFile(target),
+          Error,
+          "projection decode failed",
+        );
+        expect(
+          mock.tl_live_handle_count(),
+          "failed replay acquisition must not retain a native handle",
+        ).toStrictEqual(1);
+      } finally {
+        file.dispose();
+      }
+      expect(mock.tl_live_handle_count()).toStrictEqual(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -202,7 +202,7 @@ function statIdentity(path: string): FileIdentity | undefined {
     const deno = (globalThis as { Deno?: unknown }).Deno as DenoStat;
     stat = deno?.statSync(path);
   } else {
-    stat = getNodeFsSync()?.statSync(path);
+    stat = getNodeFsSync()?.statSync(path, { bigint: true });
   }
   return stat === undefined
     ? undefined
@@ -239,7 +239,7 @@ type DenoSyncFile = {
 
 type NodeSyncReadFs = {
   openSync(path: string, flags: string): number;
-  fstatSync(fd: number): unknown;
+  fstatSync(fd: number, options?: unknown): unknown;
   readFileSync(fd: number): Uint8Array;
   closeSync(fd: number): void;
 };
@@ -309,10 +309,14 @@ export function readFileIdentitySync(
   let fd: number | undefined;
   try {
     fd = fs.openSync(path, "r");
-    const before = identityFromStat(fs.fstatSync(fd) as FileStatSnapshot);
+    const before = identityFromStat(
+      fs.fstatSync(fd, { bigint: true }) as FileStatSnapshot,
+    );
     verifyDescriptorBefore(path, expected, before);
     const data = fs.readFileSync(fd);
-    const after = identityFromStat(fs.fstatSync(fd) as FileStatSnapshot);
+    const after = identityFromStat(
+      fs.fstatSync(fd, { bigint: true }) as FileStatSnapshot,
+    );
     verifyDescriptorAfter(path, expected, before, after);
     return new Uint8Array(data);
   } catch (error) {

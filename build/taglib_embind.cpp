@@ -106,9 +106,8 @@ private:
     // The owning file: the ID3v2 text frames a typed setter writes live on it,
     // and they must render UTF-8 whichever route carried the value.
     TagLib::File* file;
-    // The owning handle: typed setters report the named operation so the
-    // ID3v1 comment-restoration decision matches WASI, and an invalidated
-    // handle rejects reads/writes instead of silently no-oping.
+    // The owning handle: an invalidated handle rejects reads/writes instead
+    // of silently no-oping.
     FileHandle* owner;
     
 public:
@@ -424,13 +423,13 @@ public:
         format = TL_FORMAT_AUTO;
     }
 
-    bool save() { return save_with_id3_options(4, 0, false); }
+    bool save() { return save_with_id3_options(4, 0); }
 
     bool saveWithId3Options(int version, int id3v1Mode) {
-        return save_with_id3_options(version, id3v1Mode, true);
+        return save_with_id3_options(version, id3v1Mode);
     }
 
-    bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
+    bool save_with_id3_options(int version, int id3v1Mode) {
         // A partial handle holds only its windows: the JS layer cannot save it
         // natively and replays recorded edits on a fresh full handle instead.
         if (!fileRef || partial || !stream) return false;
@@ -438,8 +437,6 @@ public:
         options.id3v2Version = version == 3 ? 3 : 4;
         options.id3v1Mode =
             id3v1Mode >= 0 && id3v1Mode <= 2 ? id3v1Mode : 0;
-        options.explicitVersion = explicitOptions;
-        options.explicitId3v1 = explicitOptions;
         const taglib_live::LiveSaveOutcome outcome =
             taglib_live::save_live_file(
                 fileRef, options,
@@ -526,29 +523,6 @@ public:
         return "";
     }
 
-    bool writeComment(const std::string& value) {
-        requireValid();
-        TagLib::Tag* tag = fileRef->tag();
-        if (tag == nullptr) return false;
-        taglib_wasm::write_file_comment(
-            fileRef->file(), TagLib::String(value, TagLib::String::UTF8));
-        return true;
-    }
-
-    bool setProperty(const std::string& key, const std::string& value) {
-        requireValid();
-        if (key.find('\0') != std::string::npos) return false;
-        std::vector<taglib_wasm::PropertyEdit> edits;
-        taglib_wasm::PropertyEdit edit;
-        edit.key = key;
-        if (!value.empty()) {
-            edit.values.append(TagLib::String(value, TagLib::String::UTF8));
-        }
-        edits.push_back(std::move(edit));
-        taglib_wasm::apply_property_patch(fileRef->file(), edits);
-        return true;
-    }
-    
     // MP4-specific methods
     bool isMP4() const {
         return fileRef && dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
@@ -1388,8 +1362,6 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getProperties", &FileHandle::getProperties)
         .function("setProperties", &FileHandle::setProperties)
         .function("getProperty", &FileHandle::getProperty)
-        .function("setProperty", &FileHandle::setProperty)
-        .function("writeComment", &FileHandle::writeComment)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)
         .function("setMP4Item", &FileHandle::setMP4Item)

@@ -120,11 +120,12 @@ export function joinPath(...segments: string[]): string {
   if (!windowsOf()) return parts.join("/").replaceAll(/\/+/g, "/");
   let out = "";
   for (const part of parts) {
+    const normalized = part.replaceAll("/", "\\");
     if (out === "") {
-      out = part;
+      out = normalized;
       continue;
     }
-    out = joinHostPath(out, part.replace(/^[\\/]+/, ""));
+    out = joinHostPath(out, normalized.replace(/^[\\/]+/, ""));
   }
   return out;
 }

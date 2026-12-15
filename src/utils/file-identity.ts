@@ -8,11 +8,13 @@
  */
 
 export type FileIdentity = {
-  readonly dev: number;
-  readonly ino: number;
+  readonly dev: number | bigint;
+  readonly ino: number | bigint;
   readonly nlink: number;
   readonly size: number;
   readonly mtimeMs: number;
+  /** Exact nanosecond timestamp when the platform reports it (bigint stats). */
+  readonly mtimeNs?: bigint;
 };
 
 export type FileStatSnapshot = {
@@ -21,6 +23,7 @@ export type FileStatSnapshot = {
   nlink?: number | bigint | null;
   size?: number | bigint | null;
   mtimeMs?: number | bigint | null;
+  mtimeNs?: number | bigint | null;
   mtime?: Date | number | null;
 };
 
@@ -36,47 +39,80 @@ export class FileIdentityChangedError extends Error {
 }
 
 /** Normalize a platform stat snapshot into a comparable file identity. */
+function identityNumber(value: number | bigint): number | bigint | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  return Number.isFinite(Number(value)) ? value : undefined;
+}
+
+function mtimeMilliseconds(info: FileStatSnapshot): number {
+  if (info.mtimeNs !== undefined && info.mtimeNs !== null) {
+    const ns = Number(info.mtimeNs);
+    if (Number.isFinite(ns)) return ns / 1e6;
+  }
+  return typeof info.mtimeMs === "number"
+    ? info.mtimeMs
+    : typeof info.mtimeMs === "bigint"
+      ? Number(info.mtimeMs)
+      : info.mtime instanceof Date
+        ? info.mtime.getTime()
+        : typeof info.mtime === "number"
+          ? info.mtime
+          : 0;
+}
+
 export function identityFromStat(
   info: FileStatSnapshot | undefined,
 ): FileIdentity | undefined {
   if (info === undefined) return undefined;
-  const ino = Number(info.ino);
+  const ino =
+    info.ino === undefined || info.ino === null
+      ? undefined
+      : identityNumber(info.ino);
   // ino 0 means the platform does not report identity (some Windows
-  // filesystems); there is nothing to compare then.
-  if (!Number.isFinite(ino) || ino === 0) return undefined;
+  // filesystems); there is nothing to compare then. BigInt stats preserve
+  // Windows' full 64-bit file IDs instead of rounding them to one double.
+  if (ino === undefined || (typeof ino === "bigint" ? ino === 0n : ino === 0)) {
+    return undefined;
+  }
   const dev =
-    info.dev === undefined || info.dev === null ? 0 : Number(info.dev);
-  if (!Number.isFinite(dev)) return undefined;
+    info.dev === undefined || info.dev === null ? 0 : identityNumber(info.dev);
+  if (dev === undefined) return undefined;
   const nlink =
     info.nlink === undefined || info.nlink === null ? 1 : Number(info.nlink);
   const size =
     info.size === undefined || info.size === null ? 0 : Number(info.size);
-  const mtimeMs =
-    typeof info.mtimeMs === "number"
-      ? info.mtimeMs
-      : typeof info.mtimeMs === "bigint"
-        ? Number(info.mtimeMs)
-        : info.mtime instanceof Date
-          ? info.mtime.getTime()
-          : typeof info.mtime === "number"
-            ? info.mtime
-            : 0;
+  const mtimeMs = mtimeMilliseconds(info);
+  const mtimeNs = typeof info.mtimeNs === "bigint" ? info.mtimeNs : undefined;
   return {
     dev,
     ino,
     nlink: Number.isFinite(nlink) ? nlink : 1,
     size: Number.isFinite(size) ? size : 0,
     mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+    ...(mtimeNs !== undefined ? { mtimeNs } : {}),
   };
 }
 
 /** Whether two identities name the same file (inode). */
+function sameIdentifier(a: number | bigint, b: number | bigint): boolean {
+  if (typeof a === typeof b) return a === b;
+  if (typeof a === "bigint" && typeof b === "number") {
+    return Number(a) === b;
+  }
+  if (typeof a === "number" && typeof b === "bigint") {
+    return Number(b) === a;
+  }
+  return false;
+}
+
 export function sameFileIdentity(
   a: FileIdentity | undefined,
   b: FileIdentity | undefined,
 ): boolean {
   if (a === undefined || b === undefined) return false;
-  return a.ino === b.ino && a.dev === b.dev;
+  return sameIdentifier(a.ino, b.ino) && sameIdentifier(a.dev, b.dev);
 }
 
 /**
@@ -84,12 +120,24 @@ export function sameFileIdentity(
  * mtime must all agree. `nlink` is deliberately excluded — creating a hard
  * link changes the publication policy, not the file's contents.
  */
+function sameMtime(a: FileIdentity, b: FileIdentity): boolean {
+  if (a.mtimeNs !== undefined && b.mtimeNs !== undefined) {
+    return a.mtimeNs === b.mtimeNs;
+  }
+  if (a.mtimeNs !== undefined || b.mtimeNs !== undefined) {
+    // Mixed bigint/number stats snapshots (for example a mocked path stat):
+    // both representations agree at millisecond resolution.
+    return Math.trunc(a.mtimeMs) === Math.trunc(b.mtimeMs);
+  }
+  return a.mtimeMs === b.mtimeMs;
+}
+
 export function sameFileVersion(
   a: FileIdentity | undefined,
   b: FileIdentity | undefined,
 ): boolean {
   if (a === undefined || b === undefined) return false;
-  return sameFileIdentity(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+  return sameFileIdentity(a, b) && a.size === b.size && sameMtime(a, b);
 }
 
 /**

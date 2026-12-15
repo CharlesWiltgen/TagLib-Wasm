@@ -58,7 +58,7 @@ describe("WASI native save boundary", () => {
         expect(
           wasi.tl_live_set_scalar(handle, field.ptr, value.ptr, value.size - 1),
         ).toStrictEqual(0);
-        expect(wasi.tl_live_save(handle, 4, 0, 0, 0)).not.toStrictEqual(0);
+        expect(wasi.tl_live_save(handle, 4, 0)).not.toStrictEqual(0);
       } finally {
         wasi.tl_live_dispose(handle);
       }

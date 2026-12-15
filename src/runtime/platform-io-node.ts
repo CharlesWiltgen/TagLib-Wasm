@@ -62,11 +62,11 @@ async function withVerifiedDescriptor<T>(
 ): Promise<T> {
   const file = await fs.open(path, "r");
   try {
-    const stat = (await file.stat()) as FileStatSnapshot;
+    const stat = (await file.stat({ bigint: true })) as FileStatSnapshot;
     const before = identityFromStat(stat);
     verifyDescriptorBefore(path, expected, before);
     const result = await run(file, stat, before);
-    const after = identityFromStat(await file.stat());
+    const after = identityFromStat(await file.stat({ bigint: true }));
     verifyDescriptorAfter(path, expected, before, after);
     return result;
   } finally {

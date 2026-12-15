@@ -243,14 +243,10 @@ export function stripLiveId3Tags(
 }
 
 /** The ID3 save controls as the boundary's argument tuple. */
-function saveArgs(
-  options: SaveOptions | undefined,
-): [number, number, number, number] {
+function saveArgs(options: SaveOptions | undefined): [number, number] {
   return [
     options?.id3v2Version === 3 ? 3 : 4,
     options?.id3v1 === undefined ? 0 : ID3V1_SAVE_MODES[options.id3v1],
-    options?.id3v2Version === undefined ? 0 : 1,
-    options?.id3v1 === undefined ? 0 : 1,
   ];
 }
 

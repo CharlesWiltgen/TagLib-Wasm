@@ -127,6 +127,19 @@ function closeLive(state: HandleState): void {
   }
 }
 
+/** Refresh the projection, releasing the native handle if decoding throws. */
+function refreshOrRelease(state: HandleState): void {
+  try {
+    refresh(state);
+  } catch (error) {
+    closeLive(state);
+    state.tagData = null;
+    state.rawProperties = null;
+    state.stale = true;
+    throw error;
+  }
+}
+
 /** Read + project a buffer source into a fresh live handle. */
 export function loadBuffer(
   state: HandleState,
@@ -140,7 +153,7 @@ export function loadBuffer(
   state.sourceBytes = buffer.length;
   state.live = openLiveBuffer(state.wasi, buffer, filenameHint);
   state.stale = true;
-  refresh(state);
+  refreshOrRelease(state);
 }
 
 /** Read + project a partial header/footer window over the real file length. */
@@ -158,19 +171,20 @@ export function loadPartial(
   state.sourceBytes = head.length + tail.length;
   state.live = openLiveWindow(state.wasi, head, tail, totalSize, filenameHint);
   state.stale = true;
-  refresh(state);
+  refreshOrRelease(state);
 }
 
 /** Read + project a path source into a fresh live handle. */
 export function loadPath(state: HandleState, path: string): void {
   closeLive(state);
-  state.filePath = path;
+  state.filePath = null;
   state.partial = false;
   state.detached = false;
   delete state.sourceBytes;
   state.live = openLivePath(state.wasi, path);
   state.stale = true;
-  refresh(state);
+  refreshOrRelease(state);
+  state.filePath = path;
 }
 
 /** Detach a path-backed handle into private bytes, closing the source stream. */

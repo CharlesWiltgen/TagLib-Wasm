@@ -21,10 +21,6 @@ namespace taglib_live {
 struct SaveOptions {
     int id3v2Version = 4;   // 3 or 4
     int id3v1Mode = 0;      // 0=write, 1=keep, 2=remove
-    bool explicitVersion = false;
-    bool explicitId3v1 = false;
-
-    bool explicitAny() const { return explicitVersion || explicitId3v1; }
 };
 
 enum class LiveSaveStatus {
@@ -44,7 +40,7 @@ inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options) 
     if (mpeg == nullptr) return ref.save();
 
     const bool defaults = options.id3v2Version == 4 &&
-                          options.id3v1Mode == 0 && !options.explicitAny();
+                          options.id3v1Mode == 0;
     if (defaults) return ref.save();
 
     const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3

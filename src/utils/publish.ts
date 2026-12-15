@@ -46,6 +46,7 @@ type StatLike = {
   ino?: number | bigint | null;
   size?: number | bigint | null;
   mtimeMs?: number | bigint | null;
+  mtimeNs?: number | bigint | null;
 };
 
 type DirEntryLike = StatLike & {
@@ -72,12 +73,15 @@ type SyncFs = {
 
 type NodeFs = NodeFsLike & {
   realpathSync: NonNullable<NodeFsLike["realpathSync"]>;
-  lstatSync: (path: string) => {
+  lstatSync: (
+    path: string,
+    options?: unknown,
+  ) => {
     isSymbolicLink?: boolean | (() => boolean);
     isFile?: boolean | (() => boolean);
   };
   openSync: (path: string, flags: string, mode?: number) => number;
-  fstatSync: (fd: number) => unknown;
+  fstatSync: (fd: number, options?: unknown) => unknown;
   ftruncateSync: (fd: number, len: number) => void;
   writeSync: (fd: number, data: Uint8Array) => number;
   fsyncSync: (fd: number) => void;
@@ -197,7 +201,7 @@ function nodeSyncFs(): SyncFs | undefined {
       return resolved;
     },
     lstat: (p) => {
-      const info = fs.lstatSync(p);
+      const info = fs.lstatSync(p, { bigint: true });
       const link =
         typeof info.isSymbolicLink === "function"
           ? info.isSymbolicLink()
@@ -212,13 +216,10 @@ function nodeSyncFs(): SyncFs | undefined {
         isFile: file,
       };
     },
-    stat: (p) => {
-      const info = fs.statSync(p) as StatLike;
-      return info;
-    },
+    stat: (p) => fs.statSync(p, { bigint: true }) as StatLike,
     openExclusive: (p, mode) => fs.openSync(p, "wx", mode),
     openExisting: (p) => fs.openSync(p, "r+"),
-    fstat: (fd) => fs.fstatSync(fd) as StatLike,
+    fstat: (fd) => fs.fstatSync(fd, { bigint: true }) as StatLike,
     truncate: (fd) => fs.ftruncateSync(fd, 0),
     write: (fd, data) => writeLoop((chunk) => fs.writeSync(fd, chunk), data),
     fsync: (fd) => fs.fsyncSync(fd),
@@ -374,6 +375,14 @@ export type PublishExpectation =
       readonly identity: FileIdentity;
       /** Expected hard-link count captured at validation. */
       readonly nlink?: number;
+      /** Canonical target path captured at validation. */
+      readonly resolved?: string;
+      /** Canonical parent directory of the resolved target. */
+      readonly parent?: string;
+      /** Parent directory identity captured at validation. */
+      readonly parentIdentity?: FileIdentity;
+      /** Why validation could not capture the canonical target/parent. */
+      readonly indeterminate?: string;
     };
 
 function captureAbsentExpectation(target: string): PublishExpectation {
@@ -409,6 +418,18 @@ function captureAbsentExpectation(target: string): PublishExpectation {
   }
 }
 
+/**
+ * Split a canonical realpath result with the grammar that produced it. Host
+ * realpaths on POSIX start with "/", including when a caller bound a Windows
+ * shape on a POSIX host; Windows realpaths are drive/UNC paths.
+ */
+function splitResolvedHostPath(path: string): {
+  readonly parent: string;
+  readonly leaf: string;
+} {
+  return splitHostPath(path, { windows: !path.startsWith("/") });
+}
+
 function missingDestinationIdentityError(target: string): FileOperationError {
   return new FileOperationError(
     "write",
@@ -425,16 +446,54 @@ function existingExpectation(
   if (identity === undefined) {
     throw missingDestinationIdentityError(target);
   }
-  return {
-    kind: "existing",
+  const base = {
+    kind: "existing" as const,
     identity,
     nlink: nlink ?? identity.nlink,
   };
+  const fs = syncFs();
+  if (fs === undefined) return base;
+  let resolved: string;
+  try {
+    resolved = resolvedTargetSync(fs, target);
+  } catch (error) {
+    return { ...base, indeterminate: errorMessage(error) };
+  }
+  const { parent } = splitResolvedHostPath(resolved);
+  const parentPath = parent === "" ? "." : parent;
+  let parentIdentity: FileIdentity | undefined;
+  try {
+    parentIdentity = identityFromStat(statExistingSync(fs, parentPath));
+  } catch (error) {
+    return {
+      ...base,
+      resolved,
+      parent: parentPath,
+      indeterminate: errorMessage(error),
+    };
+  }
+  if (parentIdentity === undefined) {
+    return {
+      ...base,
+      resolved,
+      parent: parentPath,
+      indeterminate: `cannot establish the identity of the destination's parent directory (${parentPath})`,
+    };
+  }
+  return { ...base, resolved, parent: parentPath, parentIdentity };
+}
+
+/** Capture an existing destination's canonical binding at operation entry. */
+export function captureExistingDestinationExpectation(
+  target: string,
+  identity: FileIdentity,
+): PublishExpectation {
+  return existingExpectation(identity, identity.nlink, target);
 }
 
 /**
- * Capture the destination's generation (or absence + parent identity) at a
- * public operation's entry, before its first await.
+ * Capture the destination's generation (or absence) and its canonical target
+ * plus parent identity at a public operation's entry, before its first await.
  */
 export function captureDestinationExpectation(
   target: string,
@@ -534,13 +593,12 @@ function indeterminateDestinationError(
   );
 }
 
-function checkAbsentExpectation(
+function checkBindingExpectation(
   fs: SyncFs,
   expectation: PublishExpectation,
   resolved: string | undefined,
   target: string,
 ): void {
-  if (expectation.kind !== "absent") return;
   if (expectation.indeterminate !== undefined) {
     throw indeterminateDestinationError(target, expectation.indeterminate);
   }
@@ -553,7 +611,7 @@ function checkAbsentExpectation(
     );
   }
   const parent =
-    expectation.parent ?? splitHostPath(expectation.resolved).parent;
+    expectation.parent ?? splitResolvedHostPath(expectation.resolved).parent;
   const parentPath = parent === "" ? "." : parent;
   const currentParent = identityFromStat(statExistingSync(fs, parentPath));
   if (
@@ -659,7 +717,7 @@ function ensureResolvedTargetSync(
   if (resolvedTargetSync(fs, target) !== resolved) {
     throw destinationChanged(target);
   }
-  checkAbsentExpectation(fs, expectation, resolved, target);
+  checkBindingExpectation(fs, expectation, resolved, target);
 }
 
 /** Unlink the temp name only while it still names our regular temp inode. */
@@ -835,9 +893,9 @@ export function commitBytesSync(
     );
   }
   try {
-    checkAbsentExpectation(fs, expectation, undefined, target);
+    checkBindingExpectation(fs, expectation, undefined, target);
     const resolved = resolvedTargetSync(fs, target);
-    checkAbsentExpectation(fs, expectation, resolved, target);
+    checkBindingExpectation(fs, expectation, resolved, target);
     const info = statExistingSync(fs, resolved);
     checkExpectation(expectation, info, target);
     if (info !== undefined && nlinkOf(info) > 1) {
@@ -856,11 +914,10 @@ export function commitBytesSync(
 export async function publishExistingFile(
   target: string,
   bytes: Uint8Array,
-  identity: FileIdentity,
+  expectation: PublishExpectation,
 ): Promise<void> {
-  commitBytesSync(target, bytes, {
-    kind: "existing",
-    identity,
-    nlink: identity.nlink,
-  });
+  if (expectation.kind !== "existing") {
+    throw missingDestinationIdentityError(target);
+  }
+  commitBytesSync(target, bytes, expectation);
 }

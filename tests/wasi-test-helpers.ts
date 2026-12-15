@@ -196,7 +196,7 @@ export function writeTagsWasi(
       const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
       throw new Error(`tl_live_detach failed for ${virtualPath}: ${errMsg}`);
     }
-    if (wasi.tl_live_save(handle, 4, 0, 0, 0) !== 0) {
+    if (wasi.tl_live_save(handle, 4, 0) !== 0) {
       const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
       throw new Error(`tl_live_save failed for ${virtualPath}: ${errMsg}`);
     }

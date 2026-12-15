@@ -287,22 +287,11 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_strip_id3",
       )(handle, stripV1, stripV2),
-    tl_live_save: (
-      handle,
-      version,
-      id3v1Mode,
-      explicitVersion,
-      explicitId3v1,
-    ) =>
-      liveExport<
-        (h: number, v: number, m: number, ev: number, ei: number) => number
-      >(exports, "tl_live_save")(
-        handle,
-        version,
-        id3v1Mode,
-        explicitVersion,
-        explicitId3v1,
-      ),
+    tl_live_save: (handle, version, id3v1Mode) =>
+      liveExport<(h: number, v: number, m: number) => number>(
+        exports,
+        "tl_live_save",
+      )(handle, version, id3v1Mode),
     tl_live_buffer_size: (handle) =>
       liveExport<(h: number) => number>(exports, "tl_live_buffer_size")(handle),
     tl_live_buffer_ptr: (handle) =>

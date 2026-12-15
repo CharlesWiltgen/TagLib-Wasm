@@ -3,7 +3,7 @@
  * WASI path opens, and buffer opens.
  */
 
-import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
+import type { TagLibModule } from "../wasm.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
@@ -17,7 +17,7 @@ import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
 import { loadAudioData } from "./load-audio-data.ts";
 import { recordEdits } from "./partial-edits.ts";
-import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
+import { createFullBufferHandle, createWasmFileHandle } from "./open-handle.ts";
 import {
   createFullBacking,
   createPartialBacking,
@@ -202,45 +202,12 @@ export async function openFromBuffer(
   }
   const fileHandle = createFullBufferHandle(
     module,
+    createFileHandle,
     loaded.data,
     parseName,
-    createFileHandle,
   );
   const backing = createFullBacking(boundSource, captureIdentity);
   return new AudioFileImpl(module, fileHandle, boundSource, input, backing);
-}
-
-function createWasmFileHandle(
-  module: TagLibModule,
-  createFileHandle: CreateFileHandle,
-): WasmFileHandle {
-  const rawHandle = createFileHandle();
-  return module.isWasi
-    ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
-    : wrapEmbindHandle(rawHandle as unknown as EmbindFileHandle);
-}
-
-function createFullBufferHandle(
-  module: TagLibModule,
-  bytes: Uint8Array,
-  filenameHint: string | undefined,
-  createFileHandle: CreateFileHandle,
-): WasmFileHandle {
-  const fileHandle = createWasmFileHandle(module, createFileHandle);
-  try {
-    if (fileHandle.loadFromBuffer(bytes, filenameHint) !== true) {
-      throw new InvalidFormatError(
-        "Failed to load audio file. File may be corrupted or in an unsupported format",
-        bytes.byteLength,
-      );
-    }
-    return fileHandle;
-  } catch (error) {
-    if (typeof fileHandle.destroy === "function") {
-      fileHandle.destroy();
-    }
-    throw error;
-  }
 }
 
 /**
@@ -257,9 +224,9 @@ export function openPrivateBuffer(
 ): AudioFile {
   const fileHandle = createFullBufferHandle(
     module,
+    createFileHandle,
     bytes,
     filenameHint,
-    createFileHandle,
   );
   const backing = createFullBacking(undefined, identity);
   return new AudioFileImpl(module, fileHandle, undefined, bytes, backing);

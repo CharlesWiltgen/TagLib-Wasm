@@ -170,22 +170,93 @@ public:
     bool save() override { return false; }
 };
 
-/** An anchored MPEG frame chain: two consecutive valid frames at audio start. */
-bool mpeg_anchored_stream(TagLib::IOStream* stream,
-                          TagLib::offset_t start) {
+/**
+ * Walk a consecutive MPEG frame chain from \a start: every frame header must be
+ * valid and agree on version, layer and sample rate, and the next frame must sit
+ * exactly at the previous frame's end. Stops after \a maxFrames frames,
+ * reporting the chain extent so callers can tell a stream that spans the file
+ * from a short accidental patch of frame-like bytes.
+ */
+bool mpeg_frame_chain(TagLib::IOStream* stream, TagLib::offset_t start,
+                      int maxFrames, int& frames, TagLib::offset_t& end) {
+    frames = 0;
+    end = start;
     if (start < 0) return false;
+    const TagLib::offset_t length = stream_length(stream);
+    if (length <= start) return false;
     MpegHeaderFile file(stream);
     const TagLib::MPEG::Header first(&file, start, false);
-    if (!first.isValid() || first.frameLength() <= 0) return false;
-    const TagLib::offset_t secondOffset =
-        start + static_cast<TagLib::offset_t>(first.frameLength());
-    const TagLib::MPEG::Header second(&file, secondOffset, false);
+    if (!first.isValid() || first.frameLength() <= 0) {
+        stream->clear();
+        stream->seek(0, TagLib::IOStream::Beginning);
+        return false;
+    }
+    const int version = first.version();
+    const int layer = first.layer();
+    const int sampleRate = first.sampleRate();
+    TagLib::offset_t at = start;
+    while (frames < maxFrames) {
+        const TagLib::MPEG::Header header(&file, at, false);
+        if (!header.isValid() || header.frameLength() <= 0) break;
+        if (header.version() != version || header.layer() != layer ||
+            header.sampleRate() != sampleRate) {
+            break;
+        }
+        frames++;
+        at += static_cast<TagLib::offset_t>(header.frameLength());
+        end = at;
+        if (at >= length) break;
+    }
     stream->clear();
     stream->seek(0, TagLib::IOStream::Beginning);
-    if (!second.isValid()) return false;
-    return first.version() == second.version() &&
-           first.layer() == second.layer() &&
-           first.sampleRate() == second.sampleRate();
+    return frames > 0;
+}
+
+/** How a verified MPEG stream frames its evidence for candidate ranking. */
+enum class MpegEvidence { None, Incidental, Padded, Anchored };
+
+/**
+ * Classify MPEG frame evidence. An anchored chain at the audio start is
+ * structural. A consecutive stream after a small leading padding window is
+ * structural too, but only when the chain spans the file (or reaches the
+ * frame-chain cap): a short embedded patch inside another container does not
+ * qualify. Anything else remains incidental/speculative.
+ */
+MpegEvidence mpeg_stream_evidence(TagLib::IOStream* stream,
+                                  TagLib::offset_t start) {
+    if (start < 0) return MpegEvidence::None;
+    int frames = 0;
+    TagLib::offset_t end = start;
+    if (mpeg_frame_chain(stream, start, 2, frames, end) && frames >= 2) {
+        return MpegEvidence::Anchored;
+    }
+    const TagLib::offset_t length = stream_length(stream);
+    if (length <= start) return MpegEvidence::None;
+    constexpr TagLib::offset_t kMaxPadding = 64;
+    const TagLib::offset_t prefixSize =
+        std::min<TagLib::offset_t>(kMaxPadding + 4, length - start);
+    std::vector<char> prefix;
+    if (!read_at(stream, start, static_cast<size_t>(prefixSize), prefix)) {
+        return MpegEvidence::None;
+    }
+    for (TagLib::offset_t pad = 1; pad <= kMaxPadding; ++pad) {
+        if (pad + 4 > static_cast<TagLib::offset_t>(prefix.size())) break;
+        if (u8(&prefix[static_cast<size_t>(pad)]) != 0xff) continue;
+        if ((u8(&prefix[static_cast<size_t>(pad) + 1]) & 0xe0) != 0xe0) {
+            continue;
+        }
+        int chainFrames = 0;
+        TagLib::offset_t chainEnd = 0;
+        if (!mpeg_frame_chain(stream, start + pad, 512, chainFrames,
+                              chainEnd)) {
+            continue;
+        }
+        if (chainFrames < 2) continue;
+        if (chainFrames >= 512 || chainEnd >= length - 128) {
+            return MpegEvidence::Padded;
+        }
+    }
+    return MpegEvidence::None;
 }
 
 bool is_printable_fourcc(const char* p) {
@@ -433,13 +504,15 @@ void collect_structural(TagLib::IOStream* stream, TagLib::offset_t id3End,
                        try_selected<TagLib::Matroska::File>(
                            stream, TL_FORMAT_MATROSKA));
     }
-    // An anchored, consecutively verified MPEG frame chain at the audio start
-    // is structural evidence; an incidental frame header found elsewhere by
-    // the permissive scan is only speculative.
-    const bool anchoredMpeg = mpeg_anchored_stream(stream, id3End);
+    // A verified consecutive MPEG stream at the audio start (or after a small
+    // leading padding window) is structural evidence; an incidental frame
+    // header found elsewhere by the permissive scan is only speculative.
+    const MpegEvidence mpeg = mpeg_stream_evidence(stream, id3End);
+    const bool credibleMpeg =
+        mpeg == MpegEvidence::Anchored || mpeg == MpegEvidence::Padded;
     push_candidate(candidates, TL_FORMAT_MP3,
                    try_selected<TagLib::MPEG::File>(stream, TL_FORMAT_MP3),
-                   anchoredMpeg ? CandidateStrength::Structural
+                   credibleMpeg ? CandidateStrength::Structural
                                 : CandidateStrength::Speculative);
 }
 
@@ -560,6 +633,8 @@ void collect_trackers(TagLib::IOStream* stream, TagLib::offset_t id3End,
 }
 
 bool mpc_sv8_prefix_valid(TagLib::IOStream* stream, TagLib::offset_t start) {
+    // Degenerate prefix probe: admits a weak Musepack candidate so a lone
+    // "MPCK" file still opens as MPC, but never establishes the stream header.
     std::vector<char> bytes;
     if (!read_at(stream, start, 64, bytes) || bytes.size() < 6) return false;
     if (bytes.size() == 6) return true;
@@ -581,18 +656,123 @@ bool mpc_sv8_prefix_valid(TagLib::IOStream* stream, TagLib::offset_t start) {
     return size >= headerSize;
 }
 
+/**
+ * Actual SV8 stream-header evidence: the first packet is "SH" with a bounded
+ * payload that parses like TagLib's readSV8 (version, sample frames, begin
+ * silence, flags with a known sample rate). Degenerate prefixes stay
+ * speculative.
+ */
+bool mpc_sv8_stream_header_valid(TagLib::IOStream* stream,
+                                 TagLib::offset_t start) {
+    const TagLib::offset_t length = stream_length(stream);
+    if (length <= start + 6) return false;
+    std::vector<char> packetType;
+    if (!read_at(stream, start + 4, 2, packetType) ||
+        packetType.size() < 2 || packetType[0] != 'S' ||
+        packetType[1] != 'H') {
+        return false;
+    }
+    std::vector<char> sizeBytes;
+    if (!read_at(stream, start + 6, 10, sizeBytes) || sizeBytes.empty()) {
+        return false;
+    }
+    uint64_t packetSize = 0;
+    uint64_t sizeLength = 0;
+    bool terminated = false;
+    for (const char raw : sizeBytes) {
+        const unsigned char byte = static_cast<unsigned char>(raw);
+        sizeLength++;
+        if (packetSize > (UINT64_MAX >> 7)) return false;
+        packetSize = (packetSize << 7) | (byte & 0x7f);
+        if ((byte & 0x80) == 0) {
+            terminated = true;
+            break;
+        }
+    }
+    if (!terminated) return false;
+    const uint64_t headerSize = 2 + sizeLength;
+    if (packetSize < headerSize) return false;
+    const uint64_t dataSize = packetSize - headerSize;
+    if (dataSize <= 5 || dataSize > (1ULL << 20)) return false;
+    const TagLib::offset_t payloadStart =
+        start + 4 + static_cast<TagLib::offset_t>(headerSize);
+    if (payloadStart < 0 ||
+        static_cast<uint64_t>(payloadStart) + dataSize >
+            static_cast<uint64_t>(length)) {
+        return false;
+    }
+    std::vector<char> data;
+    if (!read_at(stream, payloadStart, static_cast<size_t>(dataSize), data) ||
+        data.size() < dataSize) {
+        return false;
+    }
+    unsigned pos = 4;
+    const unsigned version = u8(&data[pos]);
+    pos += 1;
+    auto readVarint = [&](uint64_t& value) -> bool {
+        value = 0;
+        unsigned count = 0;
+        while (pos < dataSize && count < 10) {
+            const unsigned char byte =
+                static_cast<unsigned char>(data[pos++]);
+            count++;
+            if (value > (UINT64_MAX >> 7)) return false;
+            value = (value << 7) | (byte & 0x7f);
+            if ((byte & 0x80) == 0) return true;
+        }
+        return false;
+    };
+    uint64_t sampleFrames = 0;
+    if (!readVarint(sampleFrames)) return false;
+    if (pos > dataSize - 3) return false;
+    uint64_t beginSilence = 0;
+    if (!readVarint(beginSilence)) return false;
+    if (pos > dataSize - 2) return false;
+    const uint16_t flags = read_u16le(data.data() + pos);
+    static const uint32_t kSampleRates[] = {44100, 48000, 37800, 32000,
+                                            0,     0,     0,     0};
+    const uint32_t sampleRate = kSampleRates[(flags >> 13) & 0x07];
+    return sampleRate > 0 && version > 0;
+}
+
+/** Actual SV7 fixed-header evidence: usable version and a bounded duration. */
+bool mpc_sv7_stream_header_valid(TagLib::IOStream* stream,
+                                 TagLib::offset_t start) {
+    std::vector<char> head;
+    if (!read_at(stream, start, 22, head) || head.size() < 12) return false;
+    if (!matches_at(head.data(), head.size(), 0, "MP+", 3)) return false;
+    const unsigned version = u8(&head[3]) & 15;
+    if (version < 7) return false;
+    const uint32_t totalFrames = read_u32le(head.data() + 4);
+    if (totalFrames == 0) return false;
+    const TagLib::offset_t length = stream_length(stream);
+    if (length < 56) return false;
+    const uint32_t flags = read_u32le(head.data() + 8);
+    static const uint32_t kSampleRates[] = {44100, 48000, 37800, 32000};
+    const uint32_t sampleRate = kSampleRates[(flags >> 16) & 0x03];
+    if (sampleRate == 0) return false;
+    const double lengthMs = static_cast<double>(totalFrames) * 1152.0 *
+                            1000.0 / static_cast<double>(sampleRate);
+    return lengthMs > 0.0 && lengthMs + 0.5 <= 2147483647.0;
+}
+
 void collect_weak_probes(TagLib::IOStream* stream, TagLib::offset_t start,
                          std::vector<Candidate>& candidates) {
     std::vector<char> head;
     if (!read_at(stream, start, 22, head) || head.size() < 4) return;
 
-    // Musepack: SV8 packet framing or SV7 header fields (frame count is
+    // Musepack: a genuine SV8 "SH" stream header or usable SV7 header is
+    // structural; degenerate magic/prefix probes stay speculative so they
+    // cannot outrank real tracker or container evidence (frame count is
     // little-endian, matching mpcproperties.cpp:298).
     if (matches_at(head.data(), head.size(), 0, "MPCK", 4)) {
         if (mpc_sv8_prefix_valid(stream, start)) {
             push_candidate(candidates, TL_FORMAT_MPC,
                            try_selected<TagLib::MPC::File>(
-                               stream, TL_FORMAT_MPC));
+                               stream, TL_FORMAT_MPC),
+                           mpc_sv8_stream_header_valid(stream, start)
+                               ? CandidateStrength::Structural
+                               : CandidateStrength::Speculative);
         }
     } else if (matches_at(head.data(), head.size(), 0, "MP+", 3) &&
                head.size() >= 12 &&
@@ -601,7 +781,10 @@ void collect_weak_probes(TagLib::IOStream* stream, TagLib::offset_t start,
         if (frames > 0) {
             push_candidate(candidates, TL_FORMAT_MPC,
                            try_selected<TagLib::MPC::File>(
-                               stream, TL_FORMAT_MPC));
+                               stream, TL_FORMAT_MPC),
+                           mpc_sv7_stream_header_valid(stream, start)
+                               ? CandidateStrength::Structural
+                               : CandidateStrength::Speculative);
         }
     }
 

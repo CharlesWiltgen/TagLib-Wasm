@@ -1,14 +1,13 @@
 /**
  * @fileoverview IOStream whose delegate can be swapped without reparsing.
  *
- * A path-backed live file must be parsed through a caller-owned stream so an
- * ordinary save keeps writing straight to disk. A save cannot redirect an
- * already parsed file to another destination — upstream establishes the stream
- * at construction and exposes no setter (taglib/toolkit/tfile.h). Swapping the
- * delegate keeps the parsed object and its stream address stable: detach
- * copies the path-backed bytes into a private VectorStream (preserving the
- * cursor) and closes the FileStream, so the parsed object saves into private
- * memory.
+ * The parsed TagLib object cannot be redirected to another destination after
+ * construction — upstream establishes the stream at construction and exposes
+ * no setter (taglib/toolkit/tfile.h). Swapping the delegate keeps the parsed
+ * object and its stream address stable: a path-backed handle is read-only
+ * until detach copies its bytes into a private VectorStream (preserving the
+ * cursor) and closes the FileStream, so native render writes only into private
+ * memory and publication remains the publisher's authority.
  *
  * `name()` is deliberately empty: class selection is content-first through
  * TagLib's content detection, with the path hint consulted only when content

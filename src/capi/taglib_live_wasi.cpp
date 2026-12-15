@@ -61,13 +61,10 @@ int failOpen(tl_error_code code, const std::string& message) {
     return 0;
 }
 
-taglib_live::SaveOptions saveOptions(int version, int id3v1Mode,
-                                     int explicitVersion, int explicitId3v1) {
+taglib_live::SaveOptions saveOptions(int version, int id3v1Mode) {
     taglib_live::SaveOptions options;
     options.id3v2Version = version == 3 ? 3 : 4;
     options.id3v1Mode = id3v1Mode >= 0 && id3v1Mode <= 2 ? id3v1Mode : 0;
-    options.explicitVersion = explicitVersion != 0;
-    options.explicitId3v1 = explicitId3v1 != 0;
     return options;
 }
 
@@ -267,14 +264,13 @@ int tl_live_strip_id3(int handle, int stripV1, int stripV2) {
                : fail(TL_ERROR_IO_WRITE, "live strip: failed");
 }
 
-int tl_live_save(int handle, int version, int id3v1Mode, int explicitVersion,
-                 int explicitId3v1) {
+int tl_live_save(int handle, int version, int id3v1Mode) {
     auto* file = liveHandle(handle);
     if (file == nullptr)
         return fail(TL_ERROR_INVALID_INPUT, "live save: bad handle");
     try {
-        const taglib_live::LiveSaveOutcome outcome = file->save(
-            saveOptions(version, id3v1Mode, explicitVersion, explicitId3v1));
+        const taglib_live::LiveSaveOutcome outcome =
+            file->save(saveOptions(version, id3v1Mode));
         if (outcome.status == taglib_live::LiveSaveStatus::Saved) return 0;
         return fail(TL_ERROR_IO_WRITE, "live save: save failed");
     } catch (const std::exception&) {

@@ -10,7 +10,7 @@ type NodeRealpathSync = ((path: string) => string) & {
 
 /** Structural subset of node:fs used by taglib-wasm's sync call sites. */
 export type NodeFsLike = {
-  statSync: (path: string) => unknown;
+  statSync: (path: string, options?: unknown) => unknown;
   readFileSync: (path: string) => Uint8Array;
   realpathSync?: NodeRealpathSync;
   /** Present on every real node:fs; optional so shape checks stay minimal. */

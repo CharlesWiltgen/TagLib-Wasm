@@ -66,13 +66,7 @@ export interface WasiModule {
     outSizePtr: number,
   ): number;
   tl_live_strip_id3(handle: number, stripV1: number, stripV2: number): number;
-  tl_live_save(
-    handle: number,
-    version: number,
-    id3v1Mode: number,
-    explicitVersion: number,
-    explicitId3v1: number,
-  ): number;
+  tl_live_save(handle: number, version: number, id3v1Mode: number): number;
   tl_live_buffer_size(handle: number): number;
   /**
    * Borrowed pointer to the resident recording (valid until the handle is

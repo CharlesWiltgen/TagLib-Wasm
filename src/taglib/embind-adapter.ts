@@ -114,7 +114,6 @@ export interface EmbindFileHandle {
   getMP4FreeformItems(): RawMP4FreeformItem[];
   isMP4(): boolean;
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): boolean;
-  setProperty(key: string, value: string): boolean;
   [key: string]: unknown;
 }
 
