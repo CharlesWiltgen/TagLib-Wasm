@@ -1,10 +1,9 @@
 /**
- * Internal key classification for the WASI tag-data snapshot.
+ * Internal key classification for the WASI live read projection.
  *
  * AUDIO_KEYS and INTERNAL_KEYS are excluded from the property surface
- * (getProperties); preserveEmptyValues keeps empty-string fields alive for
- * the save round-trip (taglib-yc1x). Extracted from file-handle.ts in the
- * taglib-1dfc split.
+ * (getProperties); preserveEmptyValues keeps empty-string fields alive in the
+ * projection cache (taglib-yc1x).
  */
 
 /** Audio metrics emitted by the C++ read path, not tag properties. */
@@ -30,7 +29,7 @@ export const AUDIO_KEYS = new Set([
   "sampleRate",
 ]);
 
-/** Structured fields and write-time directives, never properties. */
+/** Structured fields emitted by the read projection, never properties. */
 export const INTERNAL_KEYS = new Set([
   // Live TagLib tag() scalar getters (title/artist/album/year/track/...).
   "_tag",
@@ -40,34 +39,31 @@ export const INTERNAL_KEYS = new Set([
   "chapters",
   "synchronizedLyrics",
   "eventTimingCodes",
-  "_mp4ChapterStyle",
   "bextData",
   "ixml",
-  // Exact-name raw MP4 items (taglib-5y0s): a read map and a write directive.
+  // Exact-name raw MP4 items (taglib-5y0s). Writes travel through the
+  // _mp4AtomEdits structured write verb, never through a read key.
   "_mp4Items",
-  // Typed MP4 freeform values (taglib-gja): the read snapshot's freeform
-  // list. Read state only; exact item writes use _mp4AtomEdits.
+  // Typed MP4 freeform values (taglib-gja): the read projection's freeform
+  // list (writes also use _mp4AtomEdits).
   "_mp4Freeform",
-  // Exact MP4 atom edit operations applied by C++.
-  "_mp4AtomEdits",
   // FLAC ID3v1/v2 presence flags.
   "id3Tags",
 ]);
 
 /**
  * A frame that exists holding an empty string is not the same state as no frame
- * at all, and the live read projection must say so — otherwise the property
- * map sees the field as absent, and a later write can drop a frame the caller
- * never touched (taglib-yc1x).
+ * at all, and the live read projection must say so — otherwise property
+ * consumers see the field as absent, and a later write can drop a frame the
+ * caller never touched (taglib-yc1x).
  *
- * The C++ read projection emits a single value as a bare string, and both
- * `cleanObject` and `getProperties` drop a bare `""`. An ARRAY containing `""`
- * already survives every one of those layers, so promoting the bare form to
- * `[""]` here carries the value end to end without touching the encoder or the
+ * The C++ read projection emits a single value as a bare string. Promoting a
+ * bare `""` to the one-element list `[""]` keeps the value-list shape for every
+ * readable property in the projection cache without touching the encoder or the
  * decoder.
  *
  * This only concerns readable tag properties: audio metrics and the internal
- * read/write channels keep their own shapes.
+ * read channels keep their own shapes.
  */
 export function preserveEmptyValues(
   data: Record<string, unknown>,

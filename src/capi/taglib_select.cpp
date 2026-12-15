@@ -1,17 +1,13 @@
 /**
  * @fileoverview Shared content-first file-class selection.
  *
- * Structural container signatures and validated TagLib parsers choose the
- * writer before permissive upstream probes are considered; weak probes
- * (APE's "MAC ", TrueAudio's header, MPC's prefix, etc.) must supply their
- * own structural header validation and can never override tracker evidence.
- *
- * Ambiguity policy at initial selection: container magic > tracker signature
- * at its fixed offset > structurally validated weak probe > filename hint >
- * speculative ID3/MPEG prefix. Conflicting candidates are resolved by that
- * evidence hierarchy, never by nonzero AudioProperties derived from the same
- * ambiguous bytes. A reparse after save keeps the established parser instead
- * of running selection again.
+ * Every candidate must establish its own structural evidence: container magic
+ * backed by a valid chunk/box/stream structure, a tracker signature at its
+ * fixed offset with a valid tracker layout, or a weak probe with a validated
+ * header. Signatures inside a recognized ID3v2 metadata region are never
+ * container evidence. Conflicting validated candidates are refused rather
+ * than resolved by detector precedence. A reparse after save keeps the
+ * established parser instead of running selection again.
  */
 
 #include "taglib_select.h"
@@ -71,25 +67,57 @@ bool read_at(TagLib::IOStream* stream, TagLib::offset_t offset, size_t length,
     return true;
 }
 
+TagLib::offset_t stream_length(TagLib::IOStream* stream) {
+    stream->clear();
+    return stream->length();
+}
+
+unsigned u8(const char* p) { return static_cast<unsigned char>(*p); }
+
+uint16_t read_u16le(const char* p) {
+    return static_cast<uint16_t>(u8(p) | (u8(p + 1) << 8));
+}
+
+uint32_t read_u32le(const char* p) {
+    return static_cast<uint32_t>(u8(p)) |
+           (static_cast<uint32_t>(u8(p + 1)) << 8) |
+           (static_cast<uint32_t>(u8(p + 2)) << 16) |
+           (static_cast<uint32_t>(u8(p + 3)) << 24);
+}
+
+uint32_t read_u32be(const char* p) {
+    return (static_cast<uint32_t>(u8(p)) << 24) |
+           (static_cast<uint32_t>(u8(p + 1)) << 16) |
+           (static_cast<uint32_t>(u8(p + 2)) << 8) |
+           static_cast<uint32_t>(u8(p + 3));
+}
+
 /** Offset of the audio stream after a valid ID3v2 header, or 0. */
 TagLib::offset_t audio_start_offset(TagLib::IOStream* stream) {
     std::vector<char> header;
     if (!read_at(stream, 0, 10, header) || header.size() < 10) return 0;
     if (header[0] != 'I' || header[1] != 'D' || header[2] != '3') return 0;
+    const unsigned major = u8(&header[3]);
+    const unsigned revision = u8(&header[4]);
+    if (major < 2 || major > 4 || revision == 0xFF) return 0;
     for (int i = 6; i < 10; ++i) {
-        if (static_cast<unsigned char>(header[i]) & 0x80) return 0;
+        if (u8(&header[i]) & 0x80) return 0;
     }
     const TagLib::offset_t tagSize =
-        (static_cast<TagLib::offset_t>(
-             static_cast<unsigned char>(header[6])) << 21) |
-        (static_cast<TagLib::offset_t>(
-             static_cast<unsigned char>(header[7])) << 14) |
-        (static_cast<TagLib::offset_t>(
-             static_cast<unsigned char>(header[8])) << 7) |
-        static_cast<TagLib::offset_t>(static_cast<unsigned char>(header[9]));
+        (static_cast<TagLib::offset_t>(u8(&header[6])) << 21) |
+        (static_cast<TagLib::offset_t>(u8(&header[7])) << 14) |
+        (static_cast<TagLib::offset_t>(u8(&header[8])) << 7) |
+        static_cast<TagLib::offset_t>(u8(&header[9]));
     const TagLib::offset_t footer =
-        (static_cast<unsigned char>(header[5]) & 0x10) ? 10 : 0;
-    return 10 + tagSize + footer;
+        (major == 4 && (u8(&header[5]) & 0x10)) ? 10 : 0;
+    const TagLib::offset_t offset = 10 + tagSize + footer;
+    const TagLib::offset_t length = stream_length(stream);
+    if (length > 0 && offset > length) return 0;
+    return offset;
+}
+
+bool inside_metadata(TagLib::offset_t offset, TagLib::offset_t id3End) {
+    return id3End > 0 && offset < id3End;
 }
 
 bool matches_at_offset(TagLib::IOStream* stream, TagLib::offset_t offset,
@@ -103,44 +131,127 @@ bool matches_at_offset(TagLib::IOStream* stream, TagLib::offset_t offset,
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
-/** Full upstream Mod::File signature inventory (modfile.cpp:123-151). */
-bool is_mod_signature(const char* s) {
+/** Channel count from the full upstream Mod::File signature inventory. */
+int mod_channels(const char* s) {
     if (matches_at(s, 4, 0, "M.K.", 4) ||
         matches_at(s, 4, 0, "M!K!", 4) ||
         matches_at(s, 4, 0, "M&K!", 4) ||
-        matches_at(s, 4, 0, "N.T.", 4) ||
-        matches_at(s, 4, 0, "CD81", 4) ||
+        matches_at(s, 4, 0, "N.T.", 4)) {
+        return 4;
+    }
+    if (matches_at(s, 4, 0, "CD81", 4) ||
         matches_at(s, 4, 0, "OKTA", 4)) {
-        return true;
+        return 8;
     }
     if ((matches_at(s, 4, 0, "FLT", 3) || matches_at(s, 4, 0, "TDZ", 3)) &&
         is_digit(s[3])) {
-        return true;
+        const int channels = s[3] - '0';
+        return channels > 0 ? channels : 0;
     }
     if (s[1] == 'C' && s[2] == 'H' && s[3] == 'N' && is_digit(s[0])) {
-        return true;
+        const int channels = s[0] - '0';
+        return channels > 0 ? channels : 0;
     }
     if (s[2] == 'C' && (s[3] == 'H' || s[3] == 'N') && is_digit(s[0]) &&
         is_digit(s[1])) {
-        return true;
+        const int channels = (s[0] - '0') * 10 + (s[1] - '0');
+        return channels > 0 ? channels : 0;
     }
-    return false;
+    return 0;
 }
 
-/** Tracker formats whose fixed-offset signature matches, in try order. */
-std::vector<tl_format> tracker_candidates(const char* data, size_t size) {
-    std::vector<tl_format> formats;
-    if (matches_at(data, size, 0, "IMPM", 4)) formats.push_back(TL_FORMAT_IT);
-    if (matches_at(data, size, 0, "Extended Module: ", 17)) {
-        formats.push_back(TL_FORMAT_XM);
+bool is_printable_fourcc(const char* p) {
+    for (int i = 0; i < 4; ++i) {
+        const unsigned c = u8(p + i);
+        if (c < 32 || c > 126) return false;
     }
-    if (matches_at(data, size, 44, "SCRM", 4)) {
-        formats.push_back(TL_FORMAT_S3M);
+    return true;
+}
+
+/** RIFF/RF64/BW64 WAVE with at least one structurally valid positive chunk. */
+bool wav_structure_valid(TagLib::IOStream* stream) {
+    std::vector<char> header;
+    if (!read_at(stream, 0, 12, header) || header.size() < 12) return false;
+    const bool longForm = std::memcmp(header.data(), "RF64", 4) == 0 ||
+                          std::memcmp(header.data(), "BW64", 4) == 0;
+    if (!longForm && std::memcmp(header.data(), "RIFF", 4) != 0) return false;
+    if (std::memcmp(header.data() + 8, "WAVE", 4) != 0) return false;
+    const TagLib::offset_t length = stream_length(stream);
+    if (length < 20) return true;
+    TagLib::offset_t offset = 12;
+    bool hasContent = false;
+    while (offset >= 0 && length - offset >= 8) {
+        std::vector<char> chunk;
+        if (!read_at(stream, offset, 8, chunk) || chunk.size() < 8) break;
+        if (!is_printable_fourcc(chunk.data())) break;
+        const uint32_t declared = read_u32le(chunk.data() + 4);
+        if (declared == 0xffffffffu) {
+            // Long-form WAVE data sentinel; ds64 supplied the earlier chunk
+            // evidence, so there is nothing more to verify here.
+            break;
+        }
+        const TagLib::offset_t available = length - offset - 8;
+        if (static_cast<TagLib::offset_t>(declared) > available) break;
+        if (declared > 0) hasContent = true;
+        offset += 8 + static_cast<TagLib::offset_t>(declared) +
+                  (declared & 1u);
     }
-    if (size >= 1084 && is_mod_signature(data + 1080)) {
-        formats.push_back(TL_FORMAT_MOD);
+    return hasContent;
+}
+
+/** FORM AIFF/AIFC with at least one recognized audio chunk inside bounds. */
+bool aiff_structure_valid(TagLib::IOStream* stream) {
+    std::vector<char> header;
+    if (!read_at(stream, 0, 12, header) || header.size() < 12) return false;
+    if (std::memcmp(header.data(), "FORM", 4) != 0) return false;
+    if (std::memcmp(header.data() + 8, "AIFF", 4) != 0 &&
+        std::memcmp(header.data() + 8, "AIFC", 4) != 0) {
+        return false;
     }
-    return formats;
+    static const char* const kKnownChunks[] = {
+        "COMM", "SSND", "FVER", "MARK", "INST", "AUTH", "NAME",
+        "(c) ", "ANNO", "COMT", "ID3 ", "id3 ", "TEST",
+    };
+    const TagLib::offset_t length = stream_length(stream);
+    TagLib::offset_t offset = 12;
+    bool hasKnownChunk = false;
+    while (offset >= 0 && length - offset >= 8) {
+        std::vector<char> chunk;
+        if (!read_at(stream, offset, 8, chunk) || chunk.size() < 8) break;
+        if (!is_printable_fourcc(chunk.data())) break;
+        const uint32_t declared = read_u32be(chunk.data() + 4);
+        const TagLib::offset_t available = length - offset - 8;
+        if (static_cast<TagLib::offset_t>(declared) > available) break;
+        for (const char* known : kKnownChunks) {
+            if (std::memcmp(chunk.data(), known, 4) == 0) {
+                hasKnownChunk = true;
+                break;
+            }
+        }
+        offset += 8 + static_cast<TagLib::offset_t>(declared) +
+                  (declared & 1u);
+    }
+    return hasKnownChunk;
+}
+
+struct Candidate {
+    tl_format format;
+    std::unique_ptr<TagLib::FileRef> ref;
+    bool speculative = false;
+};
+
+void push_candidate(std::vector<Candidate>& candidates, tl_format format,
+                    taglib_wasm::SelectedFile&& found,
+                    bool speculative = false) {
+    if (found.ref == nullptr) return;
+    for (const Candidate& existing : candidates) {
+        if (existing.format == format) return;
+    }
+    Candidate candidate;
+    candidate.format = format;
+    candidate.ref = std::move(found.ref);
+    candidate.speculative = speculative;
+    candidates.push_back(std::move(candidate));
 }
 
 std::unique_ptr<TagLib::FileRef> wrap_file(
@@ -230,193 +341,295 @@ taglib_wasm::SelectedFile try_format_selected(TagLib::IOStream* stream,
     return {wrap_file(std::move(file)), format};
 }
 
-/** Structural container identification, each gated by its own magic. */
-taglib_wasm::SelectedFile detect_structural(TagLib::IOStream* stream) {
-    if (matches_at_offset(stream, 0, "OggS", 4)) {
-        if (auto found = try_selected<TagLib::Ogg::Vorbis::File>(
-                stream, TL_FORMAT_OGG);
-            found.ref)
-            return found;
-        if (auto found = try_selected<TagLib::Ogg::FLAC::File>(
-                stream, TL_FORMAT_OGG_FLAC);
-            found.ref)
-            return found;
-        if (auto found = try_selected<TagLib::Ogg::Speex::File>(
-                stream, TL_FORMAT_SPEEX);
-            found.ref)
-            return found;
-        if (auto found = try_selected<TagLib::Ogg::Opus::File>(
-                stream, TL_FORMAT_OPUS);
-            found.ref)
-            return found;
+void collect_structural(TagLib::IOStream* stream, TagLib::offset_t id3End,
+                        std::vector<Candidate>& candidates) {
+    if (matches_at_offset(stream, 0, "OggS", 4) &&
+        !inside_metadata(0, id3End)) {
+        push_candidate(candidates, TL_FORMAT_OGG,
+                       try_selected<TagLib::Ogg::Vorbis::File>(
+                           stream, TL_FORMAT_OGG));
+        push_candidate(candidates, TL_FORMAT_OGG_FLAC,
+                       try_selected<TagLib::Ogg::FLAC::File>(
+                           stream, TL_FORMAT_OGG_FLAC));
+        push_candidate(candidates, TL_FORMAT_SPEEX,
+                       try_selected<TagLib::Ogg::Speex::File>(
+                           stream, TL_FORMAT_SPEEX));
+        push_candidate(candidates, TL_FORMAT_OPUS,
+                       try_selected<TagLib::Ogg::Opus::File>(
+                           stream, TL_FORMAT_OPUS));
     }
-    if (matches_at_offset(stream, audio_start_offset(stream), "fLaC", 4)) {
-        if (auto found =
-                try_selected<TagLib::FLAC::File>(stream, TL_FORMAT_FLAC);
-            found.ref)
-            return found;
+    if (matches_at_offset(stream, id3End, "fLaC", 4)) {
+        push_candidate(candidates, TL_FORMAT_FLAC,
+                       try_selected<TagLib::FLAC::File>(stream, TL_FORMAT_FLAC));
     }
-    if (auto found = try_selected<TagLib::MP4::File>(stream, TL_FORMAT_M4A);
-        found.ref)
-        return found;
-    if (auto found = try_selected<TagLib::ASF::File>(stream, TL_FORMAT_ASF);
-        found.ref)
-        return found;
-    if (auto found =
-            try_selected<TagLib::RIFF::AIFF::File>(stream, TL_FORMAT_AIFF);
-        found.ref)
-        return found;
-    if (auto found =
-            try_selected<TagLib::RIFF::WAV::File>(stream, TL_FORMAT_WAV);
-        found.ref)
-        return found;
-    if (auto found = try_selected<TagLib::DSF::File>(stream, TL_FORMAT_DSF);
-        found.ref)
-        return found;
-    if (auto found =
-            try_selected<TagLib::DSDIFF::File>(stream, TL_FORMAT_DSDIFF);
-        found.ref)
-        return found;
-    if (auto found =
-            try_selected<TagLib::Shorten::File>(stream, TL_FORMAT_SHN);
-        found.ref)
-        return found;
-    if (auto found =
-            try_selected<TagLib::Matroska::File>(stream, TL_FORMAT_MATROSKA);
-        found.ref)
-        return found;
-    if (auto found = try_selected<TagLib::MPEG::File>(stream, TL_FORMAT_MP3);
-        found.ref)
-        return found;
-    return {};
+    if (!inside_metadata(4, id3End) &&
+        matches_at_offset(stream, 4, "ftyp", 4)) {
+        push_candidate(candidates, TL_FORMAT_M4A,
+                       try_selected<TagLib::MP4::File>(stream, TL_FORMAT_M4A));
+    }
+    push_candidate(candidates, TL_FORMAT_ASF,
+                   try_selected<TagLib::ASF::File>(stream, TL_FORMAT_ASF));
+    if (aiff_structure_valid(stream)) {
+        push_candidate(candidates, TL_FORMAT_AIFF,
+                       try_selected<TagLib::RIFF::AIFF::File>(
+                           stream, TL_FORMAT_AIFF));
+    }
+    if (wav_structure_valid(stream)) {
+        push_candidate(candidates, TL_FORMAT_WAV,
+                       try_selected<TagLib::RIFF::WAV::File>(
+                           stream, TL_FORMAT_WAV));
+    }
+    if (matches_at_offset(stream, 0, "DSD ", 4)) {
+        push_candidate(candidates, TL_FORMAT_DSF,
+                       try_selected<TagLib::DSF::File>(stream, TL_FORMAT_DSF));
+    }
+    if (matches_at_offset(stream, 0, "FRM8", 4) &&
+        matches_at_offset(stream, 12, "DSD ", 4)) {
+        push_candidate(candidates, TL_FORMAT_DSDIFF,
+                       try_selected<TagLib::DSDIFF::File>(
+                           stream, TL_FORMAT_DSDIFF));
+    }
+    if (matches_at_offset(stream, 0, "ajkg", 4)) {
+        push_candidate(candidates, TL_FORMAT_SHN,
+                       try_selected<TagLib::Shorten::File>(stream,
+                                                           TL_FORMAT_SHN));
+    }
+    if (matches_at_offset(stream, 0, "\x1A\x45\xDF\xA3", 4)) {
+        push_candidate(candidates, TL_FORMAT_MATROSKA,
+                       try_selected<TagLib::Matroska::File>(
+                           stream, TL_FORMAT_MATROSKA));
+    }
+    // MPEG frame scanning is speculative: an embedded valid frame header
+    // inside another container is not container evidence.
+    push_candidate(candidates, TL_FORMAT_MP3,
+                   try_selected<TagLib::MPEG::File>(stream, TL_FORMAT_MP3),
+                   true);
 }
 
-taglib_wasm::SelectedFile try_trackers(TagLib::IOStream* stream) {
+bool mod_layout_valid(TagLib::IOStream* stream, const std::vector<char>& head,
+                      TagLib::offset_t id3End) {
+    if (head.size() < 1084 || inside_metadata(1080, id3End)) return false;
+    const char* signature = head.data() + 1080;
+    const int channels = mod_channels(signature);
+    if (channels <= 0) return false;
+    const unsigned songLength = u8(&head[950]);
+    if (songLength == 0 || songLength > 128) return false;
+    unsigned maxOrder = 0;
+    for (unsigned i = 0; i < songLength; ++i) {
+        const unsigned order = u8(&head[952 + i]);
+        if (order >= 128) return false;
+        if (order > maxOrder) maxOrder = order;
+    }
+    const uint64_t patterns = static_cast<uint64_t>(maxOrder) + 1;
+    // A four-channel pattern block is the minimum valid storage; the
+    // signature channel count is not used as a hard file-size floor because
+    // truncated modules still open in TagLib's parser.
+    const uint64_t minimum = 1084ULL + patterns * 64ULL * 4ULL * 4ULL;
+    const TagLib::offset_t length = stream_length(stream);
+    return length >= 0 && static_cast<uint64_t>(length) >= minimum;
+}
+
+bool it_layout_valid(const std::vector<char>& head, TagLib::offset_t length) {
+    if (head.size() < 64 || !matches_at(head.data(), head.size(), 0, "IMPM", 4)) {
+        return false;
+    }
+    const unsigned orders = read_u16le(head.data() + 32);
+    const unsigned instruments = read_u16le(head.data() + 34);
+    const unsigned samples = read_u16le(head.data() + 36);
+    const unsigned patterns = read_u16le(head.data() + 38);
+    const unsigned createdWith = read_u16le(head.data() + 40);
+    const unsigned compatibleWith = read_u16le(head.data() + 42);
+    if (orders == 0 || orders > 256) return false;
+    if (patterns == 0 || patterns > 256) return false;
+    if (instruments > 256 || samples > 256) return false;
+    if (createdWith < 0x0100 || createdWith > 0x0FFF) return false;
+    if (compatibleWith > 0x0FFF) return false;
+    const uint64_t tables =
+        192ULL + orders + 4ULL * (instruments + samples + patterns);
+    return length >= 0 && static_cast<uint64_t>(length) >= tables;
+}
+
+bool xm_layout_valid(TagLib::IOStream* stream, const std::vector<char>& head) {
+    if (head.size() < 80 ||
+        !matches_at(head.data(), head.size(), 0, "Extended Module: ", 17)) {
+        return false;
+    }
+    if (u8(&head[37]) != 0x1A) return false;
+    const uint32_t headerSize = read_u32le(head.data() + 60);
+    if (headerSize < 20) return false;
+    const TagLib::offset_t length = stream_length(stream);
+    if (length < 0 ||
+        static_cast<uint64_t>(60) + headerSize > static_cast<uint64_t>(length)) {
+        return false;
+    }
+    const unsigned channels = read_u16le(head.data() + 68);
+    const unsigned patterns = read_u16le(head.data() + 70);
+    return channels > 0 && patterns > 0;
+}
+
+bool s3m_layout_valid(const std::vector<char>& head,
+                      TagLib::offset_t length) {
+    if (head.size() < 48 || !matches_at(head.data(), head.size(), 44, "SCRM", 4)) {
+        return false;
+    }
+    if (u8(&head[28]) != 0x1A || u8(&head[29]) != 0x10) return false;
+    const unsigned orders = read_u16le(head.data() + 32);
+    const unsigned instruments = read_u16le(head.data() + 34);
+    const unsigned patterns = read_u16le(head.data() + 36);
+    if (orders == 0 || orders > 256) return false;
+    if (patterns == 0 || patterns > 256) return false;
+    if (instruments > 256) return false;
+    const uint64_t minimum = 96ULL + orders;
+    return length >= 0 && static_cast<uint64_t>(length) >= minimum;
+}
+
+void collect_trackers(TagLib::IOStream* stream, TagLib::offset_t id3End,
+                      std::vector<Candidate>& candidates) {
     std::vector<char> head;
-    if (!read_at(stream, 0, 1084, head) || head.empty()) return {};
-    for (const tl_format format : tracker_candidates(head.data(), head.size())) {
-        if (auto found = try_format_selected(stream, format); found.ref) {
-            return found;
+    if (!read_at(stream, 0, 1084, head) || head.empty()) return;
+    const TagLib::offset_t length = stream_length(stream);
+    if (!inside_metadata(0, id3End) &&
+        matches_at(head.data(), head.size(), 0, "IMPM", 4) &&
+        it_layout_valid(head, length)) {
+        push_candidate(candidates, TL_FORMAT_IT,
+                       try_format_selected(stream, TL_FORMAT_IT));
+    }
+    if (!inside_metadata(0, id3End) && xm_layout_valid(stream, head)) {
+        push_candidate(candidates, TL_FORMAT_XM,
+                       try_format_selected(stream, TL_FORMAT_XM));
+    }
+    if (!inside_metadata(44, id3End) && s3m_layout_valid(head, length)) {
+        push_candidate(candidates, TL_FORMAT_S3M,
+                       try_format_selected(stream, TL_FORMAT_S3M));
+    }
+    if (mod_layout_valid(stream, head, id3End)) {
+        push_candidate(candidates, TL_FORMAT_MOD,
+                       try_format_selected(stream, TL_FORMAT_MOD));
+    }
+}
+
+bool mpc_sv8_prefix_valid(TagLib::IOStream* stream, TagLib::offset_t start) {
+    std::vector<char> bytes;
+    if (!read_at(stream, start, 64, bytes) || bytes.size() < 6) return false;
+    if (bytes.size() == 6) return true;
+    size_t at = 6;
+    size_t sizeLength = 0;
+    uint64_t size = 0;
+    bool terminated = false;
+    while (at < bytes.size()) {
+        const unsigned char byte = static_cast<unsigned char>(bytes[at++]);
+        sizeLength++;
+        size = (size << 7) | (byte & 0x7f);
+        if ((byte & 0x80) == 0) {
+            terminated = true;
+            break;
         }
     }
-    return {};
+    if (!terminated) return true;
+    const uint64_t headerSize = 2 + sizeLength;
+    return size >= headerSize;
 }
 
-taglib_wasm::SelectedFile try_weak_mpc(TagLib::IOStream* stream) {
+void collect_weak_probes(TagLib::IOStream* stream, TagLib::offset_t start,
+                         std::vector<Candidate>& candidates) {
     std::vector<char> head;
-    if (!read_at(stream, audio_start_offset(stream), 12, head) ||
-        head.size() < 4) {
-        return {};
-    }
-    const bool sv8 = matches_at(head.data(), head.size(), 0, "MPCK", 4);
-    bool sv7 = false;
-    if (matches_at(head.data(), head.size(), 0, "MP+", 3) &&
-        (static_cast<unsigned char>(head[3]) & 15) >= 7 &&
-        head.size() >= 8) {
-        // SV7 carries a big-endian frame count at offset 4; a zero count is
-        // not a stream, only bytes that merely start with "MP+7".
-        const uint32_t frames =
-            (static_cast<uint32_t>(static_cast<unsigned char>(head[4]))
-             << 24) |
-            (static_cast<uint32_t>(static_cast<unsigned char>(head[5]))
-             << 16) |
-            (static_cast<uint32_t>(static_cast<unsigned char>(head[6]))
-             << 8) |
-            static_cast<uint32_t>(static_cast<unsigned char>(head[7]));
-        sv7 = frames > 0;
-    }
-    if (!sv8 && !sv7) return {};
-    return try_selected<TagLib::MPC::File>(stream, TL_FORMAT_MPC);
-}
+    if (!read_at(stream, start, 22, head) || head.size() < 4) return;
 
-taglib_wasm::SelectedFile try_weak_wavpack(TagLib::IOStream* stream) {
-    std::vector<char> head;
-    if (!read_at(stream, 0, 10, head) || head.size() < 4) return {};
-    if (!matches_at(head.data(), head.size(), 0, "wvpk", 4)) return {};
-    if (head.size() >= 10) {
-        const unsigned version = static_cast<unsigned char>(head[8]) |
-                                 (static_cast<unsigned char>(head[9]) << 8);
-        if (version != 0 && (version < 0x402 || version > 0x410)) {
-            return {};
+    // Musepack: SV8 packet framing or SV7 header fields (frame count is
+    // little-endian, matching mpcproperties.cpp:298).
+    if (matches_at(head.data(), head.size(), 0, "MPCK", 4)) {
+        if (mpc_sv8_prefix_valid(stream, start)) {
+            push_candidate(candidates, TL_FORMAT_MPC,
+                           try_selected<TagLib::MPC::File>(
+                               stream, TL_FORMAT_MPC));
+        }
+    } else if (matches_at(head.data(), head.size(), 0, "MP+", 3) &&
+               head.size() >= 12 &&
+               (static_cast<unsigned>(u8(&head[3])) & 15) >= 7) {
+        const uint32_t frames = read_u32le(head.data() + 4);
+        if (frames > 0) {
+            push_candidate(candidates, TL_FORMAT_MPC,
+                           try_selected<TagLib::MPC::File>(
+                               stream, TL_FORMAT_MPC));
         }
     }
-    return try_selected<TagLib::WavPack::File>(stream, TL_FORMAT_WV);
-}
 
-taglib_wasm::SelectedFile try_weak_ape(TagLib::IOStream* stream) {
-    std::vector<char> head;
-    if (!read_at(stream, audio_start_offset(stream), 8, head) ||
-        head.size() < 4) {
-        return {};
-    }
-    if (!matches_at(head.data(), head.size(), 0, "MAC ", 4)) return {};
-    return try_selected<TagLib::APE::File>(stream, TL_FORMAT_APE);
-}
-
-uint32_t tta_header_crc(const char* header) {
-    uint32_t crc = 0xffffffffu;
-    for (int i = 0; i < 18; ++i) {
-        crc ^= static_cast<unsigned char>(header[i]);
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0u);
-        }
-    }
-    return ~crc;
-}
-
-taglib_wasm::SelectedFile try_weak_trueaudio(TagLib::IOStream* stream) {
-    const TagLib::offset_t start = audio_start_offset(stream);
-    std::vector<char> magic;
-    if (!read_at(stream, start, 4, magic) || magic.size() < 4) return {};
-    if (!matches_at(magic.data(), magic.size(), 0, "TTA", 3)) return {};
-    if (magic[3] != '1' && magic[3] != '2') return {};
-    if (magic[3] == '1') {
-        std::vector<char> head;
-        if (!read_at(stream, start, 22, head) || head.size() < 4) return {};
-        if (head.size() >= 18) {
-            const unsigned channels =
-                static_cast<unsigned char>(head[6]) |
-                (static_cast<unsigned char>(head[7]) << 8);
-            const unsigned bits = static_cast<unsigned char>(head[8]) |
-                                  (static_cast<unsigned char>(head[9]) << 8);
-            const unsigned rate =
-                static_cast<unsigned char>(head[10]) |
-                (static_cast<unsigned char>(head[11]) << 8) |
-                (static_cast<unsigned char>(head[12]) << 16) |
-                (static_cast<unsigned char>(head[13]) << 24);
-            const unsigned frames =
-                static_cast<unsigned char>(head[14]) |
-                (static_cast<unsigned char>(head[15]) << 8) |
-                (static_cast<unsigned char>(head[16]) << 16) |
-                (static_cast<unsigned char>(head[17]) << 24);
-            if (channels == 0 || bits == 0 || rate == 0 || frames == 0) {
-                return {};
+    // WavPack block header. A head too short to carry the version field is
+    // still accepted as the magic-only degenerate head the contract pins.
+    if (matches_at(head.data(), head.size(), 0, "wvpk", 4)) {
+        const TagLib::offset_t length = stream_length(stream);
+        if (length < 32) {
+            push_candidate(candidates, TL_FORMAT_WV,
+                           try_selected<TagLib::WavPack::File>(
+                               stream, TL_FORMAT_WV));
+        } else if (head.size() >= 10) {
+            const uint16_t version = read_u16le(head.data() + 8);
+            const uint32_t blockSize = read_u32le(head.data() + 4);
+            if (version >= 0x402 && version <= 0x410 && blockSize >= 24) {
+                push_candidate(candidates, TL_FORMAT_WV,
+                               try_selected<TagLib::WavPack::File>(
+                                   stream, TL_FORMAT_WV));
             }
         }
-        if (head.size() >= 22) {
-            const uint32_t stored =
-                static_cast<unsigned char>(head[18]) |
-                (static_cast<uint32_t>(
-                     static_cast<unsigned char>(head[19]))
-                 << 8) |
-                (static_cast<uint32_t>(
-                     static_cast<unsigned char>(head[20]))
-                 << 16) |
-                (static_cast<uint32_t>(
-                     static_cast<unsigned char>(head[21]))
-                 << 24);
-            if (tta_header_crc(head.data()) != stored) return {};
+    }
+
+    // Monkey's Audio: "MAC " plus a non-zero descriptor version; a short
+    // header is the pinned degenerate head.
+    if (matches_at(head.data(), head.size(), 0, "MAC ", 4)) {
+        const TagLib::offset_t length = stream_length(stream);
+        if (length < 32) {
+            push_candidate(candidates, TL_FORMAT_APE,
+                           try_selected<TagLib::APE::File>(
+                               stream, TL_FORMAT_APE));
+        } else if (head.size() >= 6) {
+            const uint16_t version = read_u16le(head.data() + 4);
+            if (version > 0 && version <= 0x0FFF) {
+                push_candidate(candidates, TL_FORMAT_APE,
+                               try_selected<TagLib::APE::File>(
+                                   stream, TL_FORMAT_APE));
+            }
         }
     }
-    return try_selected<TagLib::TrueAudio::File>(stream, TL_FORMAT_TTA);
-}
 
-taglib_wasm::SelectedFile try_weak_probes(TagLib::IOStream* stream) {
-    if (auto found = try_weak_mpc(stream); found.ref) return found;
-    if (auto found = try_weak_wavpack(stream); found.ref) return found;
-    if (auto found = try_weak_ape(stream); found.ref) return found;
-    if (auto found = try_weak_trueaudio(stream); found.ref) return found;
-    return {};
+    // TrueAudio: validated TTA1 header with CRC (or a non-empty TTA2 header),
+    // with the truncated degenerate head preserved for very short streams.
+    if (matches_at(head.data(), head.size(), 0, "TTA", 3) &&
+        head.size() >= 4 && (head[3] == '1' || head[3] == '2')) {
+        const char version = head[3];
+        bool valid = false;
+        if (head.size() < 22) {
+            valid = stream_length(stream) < 22;
+        } else if (version == '1') {
+            const unsigned channels = read_u16le(head.data() + 6);
+            const unsigned bits = read_u16le(head.data() + 8);
+            const uint32_t rate = read_u32le(head.data() + 10);
+            const uint32_t frames = read_u32le(head.data() + 14);
+            const uint32_t stored = read_u32le(head.data() + 18);
+            uint32_t crc = 0xffffffffu;
+            for (int i = 0; i < 18; ++i) {
+                crc ^= static_cast<unsigned char>(head[i]);
+                for (int bit = 0; bit < 8; ++bit) {
+                    crc = (crc >> 1) ^
+                          ((crc & 1u) ? 0xedb88320u : 0u);
+                }
+            }
+            crc = ~crc;
+            valid = channels != 0 && bits != 0 && rate != 0 &&
+                    frames != 0 && crc == stored;
+        } else {
+            for (int i = 4; i < 22; ++i) {
+                if (head[i] != 0) {
+                    valid = true;
+                    break;
+                }
+            }
+        }
+        if (valid) {
+            push_candidate(candidates, TL_FORMAT_TTA,
+                           try_selected<TagLib::TrueAudio::File>(
+                               stream, TL_FORMAT_TTA));
+        }
+    }
 }
 
 }  // namespace
@@ -427,22 +640,40 @@ SelectedFile select_file(TagLib::IOStream* stream,
                          const char* filename_hint) {
     if (stream == nullptr || !stream->isOpen()) return {};
 
-    // 1. Structural container detection over the extension-neutral stream.
-    //    Upstream's permissive substring probes are gated by our own canonical
-    //    magic checks inside detect_structural.
     stream->clear();
     stream->seek(0, TagLib::IOStream::Beginning);
-    if (auto found = detect_structural(stream); found.ref) return found;
+    const TagLib::offset_t id3End = audio_start_offset(stream);
 
-    // 2. Fixed-offset tracker signatures are structural evidence and win over
-    //    weak prefix probes, whose parsed properties are derived from the same
-    //    ambiguous bytes (a MOD title can look like an MPC/TTA header).
-    if (auto found = try_trackers(stream); found.ref) return found;
-    if (auto found = try_weak_probes(stream); found.ref) return found;
+    std::vector<Candidate> candidates;
+    collect_structural(stream, id3End, candidates);
+    collect_trackers(stream, id3End, candidates);
+    collect_weak_probes(stream, id3End, candidates);
 
-    // 3. Filename only when content is inconclusive. Extension-selected
-    //    parses must still yield audio evidence: an extension alone never
-    //    admits junk bytes (junk.mp3).
+    // A speculative frame scan cannot compete with validated evidence.
+    const bool hasNonSpeculative = std::any_of(
+        candidates.begin(), candidates.end(),
+        [](const Candidate& candidate) { return !candidate.speculative; });
+    if (hasNonSpeculative) {
+        candidates.erase(
+            std::remove_if(candidates.begin(), candidates.end(),
+                           [](const Candidate& candidate) {
+                               return candidate.speculative;
+                           }),
+            candidates.end());
+    }
+
+    if (candidates.size() == 1) {
+        return {std::move(candidates[0].ref), candidates[0].format};
+    }
+    if (candidates.size() > 1) {
+        // Genuinely unresolved structural conflict: never pick a writer by
+        // detector precedence.
+        return {};
+    }
+
+    // Filename only when content is inconclusive. Extension-selected parses
+    // must still yield audio evidence: an extension alone never admits junk
+    // bytes (junk.mp3).
     const std::string ext = extension_of(filename_hint);
     if (!ext.empty()) {
         const tl_format fmt = format_for_extension(ext);
@@ -458,7 +689,7 @@ SelectedFile select_file(TagLib::IOStream* stream,
         }
     }
 
-    // 4. Speculative prefix fallback (ID3 tag-only files, MPEG sync junk).
+    // Speculative prefix fallback (ID3 tag-only files, MPEG sync junk).
     {
         std::vector<char> head;
         if (read_at(stream, 0, 12, head) && head.size() >= 12) {

@@ -8,7 +8,10 @@ import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
-import { FileIdentityChangedError } from "../utils/file-identity.ts";
+import {
+  FileIdentityChangedError,
+  type FileIdentity,
+} from "../utils/file-identity.ts";
 import { isWindowsPlatform, type PathPlatform } from "../utils/path.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
@@ -101,16 +104,13 @@ export async function openWasiPath(
   module: TagLibModule,
   input: string,
   absolute: string,
+  expectedIdentity?: FileIdentity,
 ): Promise<AudioFile | undefined> {
   if (!module.isWasi || !module.loadAudioPath) return undefined;
   const bound = resolveAbsolutePath(absolute);
   if (needsHostPathResolution(bound)) return undefined;
-  const expectedIdentity = resolveFileIdentity(bound);
-  const opened = await module.loadAudioPath(
-    toWasiPath(bound),
-    input,
-    expectedIdentity,
-  );
+  const captured = expectedIdentity ?? resolveFileIdentity(bound);
+  const opened = await module.loadAudioPath(toWasiPath(bound), input, captured);
   const backing = createWasiPathBacking(bound, opened.identity);
   return new AudioFileImpl(module, opened.handle, bound, input, backing);
 }
@@ -122,6 +122,7 @@ export async function openFromBuffer(
   options: OpenOptions | undefined,
   boundSource: string | undefined,
   createFileHandle: CreateFileHandle,
+  expectedIdentity?: FileIdentity,
 ): Promise<AudioFile> {
   const opts = {
     partial: true,
@@ -141,7 +142,11 @@ export async function openFromBuffer(
   // before and after the read, so the handle never pairs read bytes with
   // another file's identity.
   const identity =
-    boundSource !== undefined ? resolveFileIdentity(boundSource) : undefined;
+    expectedIdentity !== undefined
+      ? expectedIdentity
+      : boundSource !== undefined
+        ? resolveFileIdentity(boundSource)
+        : undefined;
   let loaded;
   try {
     loaded = await loadAudioData(readInput, opts, identity);

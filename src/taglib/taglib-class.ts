@@ -10,7 +10,80 @@ import type { AudioFile } from "./audio-file-interface.ts";
 import { mergeTagUpdates } from "../utils/tag-mapping.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
 import { openFromBuffer, openWasiPath } from "./open-audio-file.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
+import { captureDestinationExpectation } from "../utils/publish.ts";
+import { saveToFileWithTargetExpectation } from "./audio-file-impl.ts";
 import { VERSION } from "../version.ts";
+
+const tagLibModules = new WeakMap<TagLib, TagLibModule>();
+
+async function openWithModule(
+  module: TagLibModule,
+  input: AudioFileInput,
+  options: OpenOptions | undefined,
+  expectedIdentity?: FileIdentity,
+): Promise<AudioFile> {
+  if (!module.createFileHandle) {
+    throw new TagLibInitializationError(
+      "TagLib module not properly initialized: createFileHandle not found. " +
+        "Make sure the module is fully loaded before calling open.",
+    );
+  }
+
+  const createHandle = () => module.createFileHandle();
+  const actualInput = isNamedAudioInput(input) ? input.data : input;
+  // Bind a string path once, before the first await, so a cwd change while
+  // open is in flight cannot redirect either route.
+  const sourcePath =
+    typeof actualInput === "string"
+      ? resolveAbsolutePath(actualInput)
+      : undefined;
+
+  if (
+    typeof actualInput === "string" &&
+    sourcePath !== undefined &&
+    module.isWasi
+  ) {
+    const opened = await openWasiPath(
+      module,
+      actualInput,
+      sourcePath,
+      expectedIdentity,
+    );
+    if (opened) return opened;
+  }
+
+  return openFromBuffer(
+    module,
+    actualInput,
+    options,
+    sourcePath,
+    createHandle,
+    expectedIdentity,
+  );
+}
+
+/**
+ * @internal Open a path-bound audio file whose source generation was already
+ * captured by the caller (used by utilities that must verify the descriptor
+ * against an earlier read of the same path).
+ */
+export function openWithExpectedIdentity(
+  taglib: TagLib,
+  input: string,
+  expectedIdentity: FileIdentity,
+  options?: OpenOptions,
+): Promise<AudioFile> {
+  const module = tagLibModules.get(taglib);
+  if (module === undefined) {
+    return Promise.reject(
+      new TagLibInitializationError(
+        "TagLib instance is not bound to an initialized module",
+      ),
+    );
+  }
+  return openWithModule(module, input, options, expectedIdentity);
+}
 
 /**
  * Main TagLib interface for audio metadata operations.
@@ -20,6 +93,7 @@ export class TagLib {
 
   constructor(module: WasmModule) {
     this.module = module as TagLibModule;
+    tagLibModules.set(this, this.module);
   }
 
   /**
@@ -43,38 +117,7 @@ export class TagLib {
    * @throws {InvalidFormatError} If the file is corrupted or unsupported.
    */
   async open(input: AudioFileInput, options?: OpenOptions): Promise<AudioFile> {
-    if (!this.module.createFileHandle) {
-      throw new TagLibInitializationError(
-        "TagLib module not properly initialized: createFileHandle not found. " +
-          "Make sure the module is fully loaded before calling open.",
-      );
-    }
-
-    const createHandle = () => this.module.createFileHandle();
-    const actualInput = isNamedAudioInput(input) ? input.data : input;
-    // Bind a string path once, before the first await, so a cwd change while
-    // open is in flight cannot redirect either route.
-    const sourcePath =
-      typeof actualInput === "string"
-        ? resolveAbsolutePath(actualInput)
-        : undefined;
-
-    if (
-      typeof actualInput === "string" &&
-      sourcePath !== undefined &&
-      this.module.isWasi
-    ) {
-      const opened = await openWasiPath(this.module, actualInput, sourcePath);
-      if (opened) return opened;
-    }
-
-    return openFromBuffer(
-      this.module,
-      actualInput,
-      options,
-      sourcePath,
-      createHandle,
-    );
+    return openWithModule(this.module, input, options);
   }
 
   /**
@@ -156,12 +199,20 @@ export class TagLib {
     // the source await would otherwise follow a cwd change to another file.
     const boundSource = resolveAbsolutePath(sourcePath);
     const boundDest = resolveAbsolutePath(destPath);
+    // Capture the destination's generation (or absence + parent identity)
+    // before the first await: a destination created or retargeted while the
+    // source opens must be refused by publication, not overwritten.
+    const destinationExpectation = captureDestinationExpectation(boundDest);
     // A partial source can save-as to a different destination: saveToFile
     // re-reads the complete source and replays the accepted edits.
     const file = await this.open(boundSource);
     try {
       mergeTagUpdates(file, tags);
-      await file.saveToFile(boundDest);
+      await saveToFileWithTargetExpectation(
+        file,
+        boundDest,
+        destinationExpectation,
+      );
     } finally {
       file.dispose();
     }

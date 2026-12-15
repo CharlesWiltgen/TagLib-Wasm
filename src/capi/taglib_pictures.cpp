@@ -217,6 +217,23 @@ static tl_error_code parse_add_picture(mpack_reader_t* reader,
     return TL_SUCCESS;
 }
 
+static tl_error_code parse_replace_picture(mpack_reader_t* reader,
+                                           TagLib::File* file) {
+    if (mpack_peek_tag(reader).type != mpack_type_map) {
+        taglib_wasm::discard_value(reader);
+        return TL_SUCCESS;
+    }
+    const uint32_t fields = mpack_expect_map(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+
+    ParsedPicture parsed;
+    if (parse_picture_entry(reader, fields, parsed) != Ok) {
+        return TL_ERROR_PARSE_FAILED;
+    }
+    taglib_wasm::replace_picture_by_type(file, picture_variant(parsed));
+    return TL_SUCCESS;
+}
+
 static tl_error_code parse_picture_array(mpack_reader_t* reader,
                                         TagLib::File* file) {
     uint32_t count = mpack_expect_array(reader);
@@ -277,6 +294,15 @@ tl_error_code apply_pictures_from_msgpack(
         if (std::strcmp(key.data(), "_addPicture") == 0) {
             found = true;
             if (tl_error_code result = parse_add_picture(&reader, file);
+                result != TL_SUCCESS) {
+                mpack_reader_destroy(&reader);
+                return result;
+            }
+            continue;
+        }
+        if (std::strcmp(key.data(), "_replacePictureByType") == 0) {
+            found = true;
+            if (tl_error_code result = parse_replace_picture(&reader, file);
                 result != TL_SUCCESS) {
                 mpack_reader_destroy(&reader);
                 return result;

@@ -58,7 +58,7 @@ bool parseUnsignedField(const std::string& text, unsigned int& out) {
 }
 
 bool adoptSelected(TagLib::IOStream* stream, const char* filenameHint,
-                   bool* mp4, tl_format* format,
+                   tl_format* format,
                    std::unique_ptr<TagLib::FileRef>* ref) {
     if (stream == nullptr) return false;
     taglib_wasm::SelectedFile selected =
@@ -67,7 +67,6 @@ bool adoptSelected(TagLib::IOStream* stream, const char* filenameHint,
         selected.ref->file() == nullptr || !selected.ref->file()->isValid()) {
         return false;
     }
-    *mp4 = dynamic_cast<TagLib::MP4::File*>(selected.ref->file()) != nullptr;
     *format = selected.format;
     *ref = std::move(selected.ref);
     return true;
@@ -82,13 +81,17 @@ bool LiveFile::isValid() const {
            ref_->file()->isValid();
 }
 
+bool LiveFile::isMp4() const {
+    return ref_ != nullptr && ref_->file() != nullptr &&
+           dynamic_cast<TagLib::MP4::File*>(ref_->file()) != nullptr;
+}
+
 void LiveFile::invalidate() {
     ref_.reset();
     stream_.reset();
     pathStream_.reset();
     window_.reset();
     detached_ = false;
-    mp4_ = false;
     format_ = TL_FORMAT_AUTO;
 }
 
@@ -96,17 +99,14 @@ std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes,
                                                const char* filenameHint) {
     if (bytes.empty()) return nullptr;
     auto stream = std::make_unique<taglib_wasm::VectorStream>(bytes);
-    bool mp4 = false;
     tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(stream.get(), filenameHint, &mp4, &format, &ref))
+    if (!adoptSelected(stream.get(), filenameHint, &format, &ref))
         return nullptr;
     std::unique_ptr<LiveFile> live(new LiveFile());
-    live->mp4_ = mp4;
     live->format_ = format;
     live->ref_ = std::move(ref);
     live->stream_ = std::move(stream);
-    live->pathHint_ = filenameHint == nullptr ? "" : filenameHint;
     return live;
 }
 
@@ -121,17 +121,14 @@ std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
     }
     auto window = std::make_unique<taglib_wasm::WindowStream>(
         head, tail, static_cast<TagLib::offset_t>(totalSize));
-    bool mp4 = false;
     tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(window.get(), filenameHint, &mp4, &format, &ref))
+    if (!adoptSelected(window.get(), filenameHint, &format, &ref))
         return nullptr;
     std::unique_ptr<LiveFile> live(new LiveFile());
-    live->mp4_ = mp4;
     live->format_ = format;
     live->ref_ = std::move(ref);
     live->window_ = std::move(window);
-    live->pathHint_ = filenameHint == nullptr ? "" : filenameHint;
     return live;
 }
 
@@ -143,16 +140,13 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     live->pathStream_ = std::make_unique<taglib_wasm::SwitchableStream>(
         std::make_unique<TagLib::FileStream>(TagLib::FileName(path), true));
     if (!live->pathStream_->isOpen()) return nullptr;
-    bool mp4 = false;
     tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(live->pathStream_.get(), path, &mp4, &format, &ref)) {
+    if (!adoptSelected(live->pathStream_.get(), path, &format, &ref)) {
         return nullptr;
     }
-    live->mp4_ = mp4;
     live->format_ = format;
     live->ref_ = std::move(ref);
-    live->pathHint_ = path;
     return live;
 }
 
@@ -208,7 +202,6 @@ bool LiveFile::reparseBuffer() {
         !ref->file()->isValid()) {
         return false;
     }
-    mp4_ = dynamic_cast<TagLib::MP4::File*>(ref->file()) != nullptr;
     ref_ = std::move(ref);
     stream_ = std::move(fresh);
     return true;
@@ -225,7 +218,6 @@ bool LiveFile::reparseDetached() {
         !ref->file()->isValid()) {
         return false;
     }
-    mp4_ = dynamic_cast<TagLib::MP4::File*>(ref->file()) != nullptr;
     ref_ = std::move(ref);
     return true;
 }

@@ -39,6 +39,7 @@
 #include <mp4tag.h>
 #include <mpcfile.h>
 #include <mpeg/id3v2/frames/attachedpictureframe.h>
+#include <mpeg/id3v2/id3v2tag.h>
 #include <mpegfile.h>
 #include <tfile.h>
 #include <tlist.h>
@@ -52,6 +53,7 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <vector>
 
 namespace taglib_wasm {
 
@@ -140,16 +142,38 @@ inline TagLib::ByteVector variant_data(const TagLib::VariantMap& picture) {
                                : it->second.toByteVector();
 }
 
-inline void append_id3v2_picture(TagLib::ID3v2::Tag* tag,
-                                 const TagLib::VariantMap& picture) {
-    if (tag == nullptr) return;
+inline TagLib::ID3v2::AttachedPictureFrame* id3v2_picture_frame(
+    const TagLib::VariantMap& picture) {
     auto* frame = new TagLib::ID3v2::AttachedPictureFrame;
     frame->setPicture(variant_data(picture));
     frame->setMimeType(variant_string(picture, "mimeType"));
     frame->setDescription(variant_string(picture, "description"));
     frame->setType(TagLib::ID3v2::AttachedPictureFrame::typeFromString(
         variant_string(picture, "pictureType")));
-    tag->addFrame(frame);
+    return frame;
+}
+
+inline void append_id3v2_picture(TagLib::ID3v2::Tag* tag,
+                                 const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return;
+    tag->addFrame(id3v2_picture_frame(picture));
+}
+
+inline bool replace_id3v2_picture(TagLib::ID3v2::Tag* tag,
+                                  const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return false;
+    const auto targetType =
+        TagLib::ID3v2::AttachedPictureFrame::typeFromString(
+            variant_string(picture, "pictureType"));
+    const TagLib::ID3v2::FrameList frames = tag->frameList("APIC");
+    for (auto* frame : frames) {
+        if (auto* apic =
+                dynamic_cast<TagLib::ID3v2::AttachedPictureFrame*>(frame)) {
+            if (apic->type() == targetType) tag->removeFrame(apic, true);
+        }
+    }
+    append_id3v2_picture(tag, picture);
+    return true;
 }
 
 inline TagLib::FLAC::Picture* flac_picture_from_variant(
@@ -167,26 +191,8 @@ inline TagLib::FLAC::Picture* flac_picture_from_variant(
     return out;
 }
 
-inline bool append_ape_tag_picture(TagLib::APE::Tag* tag,
-                                   const TagLib::VariantMap& picture) {
-    if (tag == nullptr) return false;
-    const TagLib::String frontKey("COVER ART (FRONT)");
-    const TagLib::String backKey("COVER ART (BACK)");
-    const TagLib::String type = variant_string(picture, "pictureType");
-    const auto& items = tag->itemListMap();
-    TagLib::String key;
-    if (type == "Back Cover") {
-        // Back covers are first-wins; never disturb the front slot.
-        if (items.contains(backKey)) return true;
-        key = backKey;
-    } else if (type == "Front Cover") {
-        // A FrontCover wins the front slot; never disturb the back slot.
-        key = frontKey;
-    } else {
-        // Other types fill the front slot only when empty.
-        if (items.contains(frontKey)) return true;
-        key = frontKey;
-    }
+inline void set_ape_cover(TagLib::APE::Tag* tag, const TagLib::String& key,
+                          const TagLib::VariantMap& picture) {
     const TagLib::ByteVector data =
         variant_string(picture, "description")
             .data(TagLib::String::UTF8)
@@ -197,6 +203,48 @@ inline bool append_ape_tag_picture(TagLib::APE::Tag* tag,
     item.setBinaryData(data);
     item.setKey(key);
     tag->setItem(key, item);
+}
+
+inline bool append_ape_tag_picture(TagLib::APE::Tag* tag,
+                                   const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return false;
+    const TagLib::String frontKey("COVER ART (FRONT)");
+    const TagLib::String backKey("COVER ART (BACK)");
+    const TagLib::String type = variant_string(picture, "pictureType");
+    const auto& items = tag->itemListMap();
+    if (type == "Back Cover") {
+        // Back covers are first-wins; never disturb the front slot.
+        if (items.contains(backKey)) return true;
+        set_ape_cover(tag, backKey, picture);
+        return true;
+    }
+    if (type != "Front Cover" && items.contains(frontKey)) {
+        // Other types fill the front slot only when empty.
+        return true;
+    }
+    set_ape_cover(tag, frontKey, picture);
+    return true;
+}
+
+inline bool replace_ape_tag_picture(TagLib::APE::Tag* tag,
+                                    const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return false;
+    const TagLib::String frontKey("COVER ART (FRONT)");
+    const TagLib::String backKey("COVER ART (BACK)");
+    const TagLib::String type = variant_string(picture, "pictureType");
+    if (type == "Back Cover") {
+        set_ape_cover(tag, backKey, picture);
+        return true;
+    }
+    if (type == "Front Cover") {
+        set_ape_cover(tag, frontKey, picture);
+        return true;
+    }
+    // The projection maps both APE slots to Front/Back Cover; a replacement
+    // for another type follows the append rule (fills the front slot only
+    // when it is empty).
+    if (tag->itemListMap().contains(frontKey)) return true;
+    set_ape_cover(tag, frontKey, picture);
     return true;
 }
 
@@ -209,16 +257,37 @@ inline bool append_mp4_tag_picture(TagLib::MP4::Tag* tag,
     return tag->setComplexProperties("PICTURE", pictures);
 }
 
-inline void append_asf_picture(TagLib::ASF::Tag* tag,
-                               const TagLib::VariantMap& picture) {
-    if (tag == nullptr) return;
+inline TagLib::ASF::Picture asf_picture_from_variant(
+    const TagLib::VariantMap& picture) {
     TagLib::ASF::Picture asfPicture;
     asfPicture.setPicture(variant_data(picture));
     asfPicture.setMimeType(variant_string(picture, "mimeType"));
     asfPicture.setDescription(variant_string(picture, "description"));
     asfPicture.setType(TagLib::ASF::Picture::typeFromString(
         variant_string(picture, "pictureType")));
-    tag->addAttribute("WM/Picture", TagLib::ASF::Attribute(asfPicture));
+    return asfPicture;
+}
+
+inline void append_asf_picture(TagLib::ASF::Tag* tag,
+                               const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return;
+    tag->addAttribute("WM/Picture",
+                      TagLib::ASF::Attribute(asf_picture_from_variant(picture)));
+}
+
+inline bool replace_asf_picture(TagLib::ASF::Tag* tag,
+                                const TagLib::VariantMap& picture) {
+    if (tag == nullptr) return false;
+    const auto targetType = TagLib::ASF::Picture::typeFromString(
+        variant_string(picture, "pictureType"));
+    TagLib::ASF::AttributeList kept;
+    for (const auto& attr : tag->attribute("WM/Picture")) {
+        const TagLib::ASF::Picture existing = attr.toPicture();
+        if (existing.type() != targetType) kept.append(attr);
+    }
+    kept.append(TagLib::ASF::Attribute(asf_picture_from_variant(picture)));
+    tag->setAttribute("WM/Picture", kept);
+    return true;
 }
 
 inline TagLib::String matroska_file_name(const TagLib::String& mime) {
@@ -311,6 +380,120 @@ inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
     if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
         append_asf_picture(asf, picture);
         return true;
+    }
+    return false;
+}
+
+/** Replace every picture of the requested type in the physical picture-owning
+ * tag, leaving all other native picture entries untouched (FLAC/Xiph geometry
+ * and palette fields stay on their existing objects). */
+inline bool replace_picture_by_type(TagLib::File* file,
+                                    const TagLib::VariantMap& picture) {
+    using namespace picture_append_detail;
+    if (!file) return false;
+    const TagLib::String typeName = variant_string(picture, "pictureType");
+
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        const auto targetType =
+            TagLib::FLAC::Picture::typeFromString(typeName);
+        const TagLib::List<TagLib::FLAC::Picture*> pictures =
+            flac->pictureList();
+        for (auto* existing : pictures) {
+            if (existing->type() == targetType) {
+                flac->removePicture(existing, true);
+            }
+        }
+        flac->addPicture(flac_picture_from_variant(picture));
+        return true;
+    }
+    if (auto* matroska = dynamic_cast<TagLib::Matroska::File*>(file)) {
+        // Matroska attachments carry no picture type; the projection maps
+        // every image attachment to "Other".
+        if (typeName == "Other") {
+            auto* attachments = matroska->attachments(true);
+            std::vector<unsigned long long> imageUids;
+            for (const auto& attached : attachments->attachedFileList()) {
+                if (attached.mediaType().startsWith("image/")) {
+                    imageUids.push_back(attached.uid());
+                }
+            }
+            for (const auto uid : imageUids) {
+                attachments->removeAttachedFile(uid);
+            }
+        }
+        append_matroska_picture(matroska, picture);
+        return true;
+    }
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+        auto* tag = mp4->tag();
+        if (tag == nullptr) return false;
+        if (typeName == "Front Cover") {
+            TagLib::List<TagLib::VariantMap> list;
+            list.append(picture);
+            return tag->setComplexProperties("PICTURE", list);
+        }
+        return append_mp4_tag_picture(tag, picture);
+    }
+    if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
+        return replace_asf_picture(asf->tag(), picture);
+    }
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
+        return replace_id3v2_picture(mpeg->ID3v2Tag(true), picture);
+    }
+    if (auto* tta = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+        return replace_id3v2_picture(tta->ID3v2Tag(true), picture);
+    }
+    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) {
+        return replace_ape_tag_picture(wv->APETag(true), picture);
+    }
+    if (auto* ape = dynamic_cast<TagLib::APE::File*>(file)) {
+        return replace_ape_tag_picture(ape->APETag(true), picture);
+    }
+    if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file)) {
+        return replace_ape_tag_picture(mpc->APETag(true), picture);
+    }
+    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        auto* id3 = wav->ID3v2Tag();
+        if (id3 == nullptr) return false;
+        return replace_id3v2_picture(id3, picture);
+    }
+    if (auto* dsd = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        auto* id3 = dsd->ID3v2Tag(true);
+        if (id3 == nullptr) return false;
+        return replace_id3v2_picture(id3, picture);
+    }
+
+    TagLib::Tag* tag = file->tag();
+    if (tag == nullptr) return false;
+    if (auto* id3 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
+        return replace_id3v2_picture(id3, picture);
+    }
+    if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(tag)) {
+        const auto targetType =
+            TagLib::FLAC::Picture::typeFromString(typeName);
+        const TagLib::List<TagLib::FLAC::Picture*> pictures =
+            xiph->pictureList();
+        for (auto* existing : pictures) {
+            if (existing->type() == targetType) {
+                xiph->removePicture(existing, true);
+            }
+        }
+        xiph->addPicture(flac_picture_from_variant(picture));
+        return true;
+    }
+    if (auto* ape = dynamic_cast<TagLib::APE::Tag*>(tag)) {
+        return replace_ape_tag_picture(ape, picture);
+    }
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag)) {
+        if (typeName == "Front Cover") {
+            TagLib::List<TagLib::VariantMap> list;
+            list.append(picture);
+            return mp4->setComplexProperties("PICTURE", list);
+        }
+        return append_mp4_tag_picture(mp4, picture);
+    }
+    if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
+        return replace_asf_picture(asf, picture);
     }
     return false;
 }

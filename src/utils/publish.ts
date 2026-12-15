@@ -42,9 +42,14 @@ type StatLike = {
   mtimeMs?: number | bigint | null;
 };
 
+type DirEntryLike = StatLike & {
+  isSymbolicLink?: boolean;
+  isFile?: boolean;
+};
+
 type SyncFs = {
   realpath(path: string): string;
-  lstat(path: string): { isSymbolicLink?: boolean };
+  lstat(path: string): DirEntryLike;
   stat(path: string): StatLike;
   openExclusive(path: string, mode: number): number;
   openExisting(path: string): number;
@@ -63,6 +68,7 @@ type NodeFs = NodeFsLike & {
   realpathSync: NonNullable<NodeFsLike["realpathSync"]>;
   lstatSync: (path: string) => {
     isSymbolicLink?: boolean | (() => boolean);
+    isFile?: boolean | (() => boolean);
   };
   openSync: (path: string, flags: string, mode?: number) => number;
   fstatSync: (fd: number) => unknown;
@@ -87,7 +93,11 @@ type DenoFileSync = {
 
 type DenoSync = {
   realPathSync?: (path: string) => string;
-  lstatSync?: (path: string) => { isSymbolicLink?: boolean };
+  lstatSync?: (path: string) => {
+    isSymbolicLink?: boolean | (() => boolean);
+    isSymlink?: boolean;
+    isFile?: boolean | (() => boolean);
+  };
   statSync(path: string): unknown;
   openSync(path: string, options: unknown): DenoFileSync;
   chmodSync?: (path: string, mode: number) => void;
@@ -186,7 +196,15 @@ function nodeSyncFs(): SyncFs | undefined {
         typeof info.isSymbolicLink === "function"
           ? info.isSymbolicLink()
           : info.isSymbolicLink === true;
-      return { isSymbolicLink: link };
+      const file =
+        typeof info.isFile === "function"
+          ? info.isFile()
+          : info.isFile === true;
+      return {
+        ...(info as unknown as StatLike),
+        isSymbolicLink: link,
+        isFile: file,
+      };
     },
     stat: (p) => {
       const info = fs.statSync(p) as StatLike;
@@ -256,7 +274,25 @@ function denoSyncFs(): SyncFs | undefined {
       }
       return real(p);
     },
-    lstat: (p) => deno.lstatSync?.(p) ?? { isSymbolicLink: false },
+    lstat: (p) => {
+      const info = deno.lstatSync?.(p);
+      if (info === undefined) return { isSymbolicLink: false };
+      const linkFlag = info.isSymbolicLink ?? info.isSymlink;
+      const link =
+        typeof linkFlag === "function"
+          ? linkFlag.call(info)
+          : linkFlag === true;
+      const fileFlag = info.isFile;
+      const file =
+        typeof fileFlag === "function"
+          ? fileFlag.call(info)
+          : fileFlag === true;
+      return {
+        ...denoStatLike(info as DenoStatInfo),
+        isSymbolicLink: link,
+        isFile: file,
+      };
+    },
     stat: (p) => denoStatLike(deno.statSync(p) as DenoStatInfo),
     openExclusive: (p, mode) => {
       const fd = nextFd++;
@@ -329,7 +365,7 @@ export type PublishExpectation =
     }
   | {
       readonly kind: "existing";
-      readonly identity?: FileIdentity;
+      readonly identity: FileIdentity;
       /** Expected hard-link count captured at validation. */
       readonly nlink?: number;
     };
@@ -361,6 +397,48 @@ function captureAbsentExpectation(target: string): PublishExpectation {
   }
 }
 
+function missingDestinationIdentityError(target: string): FileOperationError {
+  return new FileOperationError(
+    "write",
+    `Cannot publish to ${target}: the existing destination's identity cannot be established. Nothing was written`,
+    target,
+  );
+}
+
+function existingExpectation(
+  identity: FileIdentity | undefined,
+  nlink: number | undefined,
+  target: string,
+): PublishExpectation {
+  if (identity === undefined) {
+    throw missingDestinationIdentityError(target);
+  }
+  return {
+    kind: "existing",
+    identity,
+    nlink: nlink ?? identity.nlink,
+  };
+}
+
+/**
+ * Capture the destination's generation (or absence + parent identity) at a
+ * public operation's entry, before its first await.
+ */
+export function captureDestinationExpectation(
+  target: string,
+): PublishExpectation {
+  const fs = syncFs();
+  if (fs === undefined) return { kind: "absent" };
+  let info: StatLike | undefined;
+  try {
+    info = statExistingSync(fs, target);
+  } catch (error) {
+    throw toWriteError(error, target);
+  }
+  if (info === undefined) return captureAbsentExpectation(target);
+  return existingExpectation(identityFromStat(info), nlinkOf(info), target);
+}
+
 export function publicationExpectation(
   relation: TargetRelation,
   sourceIdentity: FileIdentity | undefined,
@@ -369,22 +447,17 @@ export function publicationExpectation(
   if (relation.relation === "same") {
     const identity = sourceIdentity ?? relation.identity;
     const observed = relation.identity ?? sourceIdentity;
-    return {
-      kind: "existing",
-      nlink: observed !== undefined ? observed.nlink : 1,
-      ...(identity !== undefined ? { identity } : {}),
-    };
+    return existingExpectation(identity, observed?.nlink, target);
   }
   if (
     (relation.relation === "different" || relation.relation === "changed") &&
     relation.exists
   ) {
-    const identity = relation.identity;
-    return {
-      kind: "existing",
-      nlink: identity !== undefined ? identity.nlink : 1,
-      ...(identity !== undefined ? { identity } : {}),
-    };
+    return existingExpectation(
+      relation.identity,
+      relation.identity?.nlink,
+      target,
+    );
   }
   return captureAbsentExpectation(target);
 }
@@ -484,13 +557,13 @@ function checkExpectation(
     return;
   }
   if (info === undefined) throw destinationChanged(target);
+  const expectedIdentity: FileIdentity | undefined = expectation.identity;
+  if (expectedIdentity === undefined) {
+    throw missingDestinationIdentityError(target);
+  }
   checkLinkCount(expectedLinkCount(expectation), nlinkOf(info), target);
-  if (expectation.identity === undefined) return;
   const current = identityFromStat(info);
-  if (
-    current === undefined ||
-    !sameFileVersion(expectation.identity, current)
-  ) {
+  if (current === undefined || !sameFileVersion(expectedIdentity, current)) {
     throw destinationChanged(target);
   }
 }
@@ -498,6 +571,18 @@ function checkExpectation(
 function statExistingSync(fs: SyncFs, resolved: string): StatLike | undefined {
   try {
     return fs.stat(resolved);
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+function lstatExistingSync(
+  fs: SyncFs,
+  entriesPath: string,
+): DirEntryLike | undefined {
+  try {
+    return fs.lstat(entriesPath);
   } catch (error) {
     if (isNotFound(error)) return undefined;
     throw error;
@@ -584,9 +669,18 @@ function writeAtomicSync(
     ownedIdentity = writtenIdentity;
     fs.close(fd);
     fd = undefined;
-    // Verify the temp pathname still names the descriptor we wrote before it
-    // can become the destination; return the descriptor-derived identity.
-    const tempPathIdentity = identityFromStat(statExistingSync(fs, temp));
+    // Verify the temp directory entry itself (never following a symlink) is
+    // still the regular file the descriptor wrote before it can become the
+    // destination; return the descriptor-derived identity.
+    const tempEntry = lstatExistingSync(fs, temp);
+    if (tempEntry === undefined) throw committedIdentityError(target);
+    if (tempEntry.isSymbolicLink === true || tempEntry.isFile !== true) {
+      // The pathname no longer names our regular file: do not delete another
+      // owner's replacement during cleanup and never publish a symlink.
+      created = false;
+      throw destinationChanged(target);
+    }
+    const tempPathIdentity = identityFromStat(tempEntry);
     if (tempPathIdentity === undefined) throw committedIdentityError(target);
     if (!sameFileVersion(writtenIdentity, tempPathIdentity)) {
       // The pathname no longer names our file: do not delete another owner's
@@ -631,15 +725,21 @@ function writeAtomicSync(
         // The descriptor was already closed or never usable.
       }
     }
-    if (created) {
+    if (created && ownedIdentity !== undefined) {
       try {
-        const current = identityFromStat(statExistingSync(fs, temp));
+        const entry = lstatExistingSync(fs, temp);
         if (
-          current === undefined ||
-          ownedIdentity === undefined ||
-          sameFileIdentity(ownedIdentity, current)
+          entry !== undefined &&
+          entry.isSymbolicLink !== true &&
+          entry.isFile === true
         ) {
-          fs.unlink(temp);
+          const current = identityFromStat(entry);
+          if (
+            current !== undefined &&
+            sameFileIdentity(ownedIdentity, current)
+          ) {
+            fs.unlink(temp);
+          }
         }
       } catch {
         // The temp file is already gone, replaced, or cannot be removed here.

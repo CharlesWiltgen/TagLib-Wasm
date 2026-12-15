@@ -20,11 +20,15 @@
 
 > **Superseded notice:** The declarative WASI snapshot exchange described
 > below (staged JS `tagData`, `tl_read_tags` / `tl_write_tags` snapshots,
-> `_`-prefixed write directives) is retired. The live-handle model replaced it
-> with public API changes too: typed property reads were added, the staged
-> `ExtendedTag.id3v2Frames` field was removed, and absent scalar values/types
-> changed; this document is kept as the historical record of the decision that
-> shaped the wrappers, not as current guidance.
+> and `_`-prefixed directives inside that staged tag data) is retired. The
+> live-handle model replaced it with public API changes too: typed property
+> reads were added, the staged `ExtendedTag.id3v2Frames` field was removed, and
+> absent scalar values/types changed; this document is kept as the historical
+> record of the decision that shaped the wrappers, not as current guidance.
+> `_`-prefixed keys still appear in the live model only as transient
+> structured-verb arguments (for example `_addPicture`,
+> `_replacePictureByType`, `_mp4ChapterStyle`, `_mp4AtomEdits`), never as
+> stored tag data.
 
 ## Context
 
@@ -82,21 +86,21 @@ diverge in ways that have already caused real bugs:
    test debugging — the original test passed on WASI but failed on Embind for
    non-obvious reasons.
 
-3. **Imperative directives in declarative tag data.** WASI uses `_`-prefixed
-   keys in the tag-data MessagePack to smuggle write-time ops
-   (`_mp4ChapterStyle`, `_stripId3`). Each new directive must reinvent
-   optimistic local-cache update, multi-call composition, and post-save
-   persistence behavior. See `taglib-7gs` for a deeper analysis.
+3. **Imperative directives in declarative tag data.** At the time, the WASI
+   staging protocol used `_`-prefixed keys in the tag-data MessagePack to
+   smuggle write-time ops (`_mp4ChapterStyle`, `_stripId3`). Each new directive
+   had to reinvent optimistic local-cache update, multi-call composition, and
+   post-save persistence behavior. See `taglib-7gs` for a deeper analysis.
 
-   **A third channel has since appeared, as predicted: `_mp4ItemNames`**
-   (added in `v1.6.1`, `taglib-5ibr`). It differs from the first two in a way
-   worth noting — it carries data in **both** directions rather than being a
-   write-time directive. Foreign-`mean` MP4 atom names ride it out of C++ so
-   `getMP4Item()` can resolve a name TagLib's PropertyMap cannot represent, and
-   back in so a staged overwrite keeps the slot current. It is also filtered
-   out of `properties()` on the way through, so the public surface never sees
-   it. That is three ad-hoc channels on a boundary with no protocol for them,
-   which is the cost this ADR predicted rather than a departure from it.
+   **A third channel appeared later as predicted: `_mp4ItemNames`**
+   (added in `v1.6.1`, `taglib-5ibr`). It carried data in **both** directions
+   rather than being a write-time directive: foreign-`mean` MP4 atom names rode
+   it out of C++ so `getMP4Item()` could resolve a name TagLib's PropertyMap
+   cannot represent, and back in so a staged overwrite kept the slot current.
+   The live model later replaced it with the `_mp4Items` / `_mp4Freeform` read
+   projection channels and the `_mp4AtomEdits` structured write verb. That was
+   three ad-hoc channels on a boundary with no protocol for them, which is the
+   cost this ADR predicted rather than a departure from it.
 
 4. **Doubled feature implementation cost.** A single feature (`taglib-y91`)
    touched 8 files because the feature must exist twice: once as Embind binding

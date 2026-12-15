@@ -162,6 +162,7 @@ export interface FileHandle {
   getPictures(): RawPicture[];
   setPictures(pictures: RawPicture[]): void;
   addPicture(picture: RawPicture): void;
+  replacePictureByType(picture: RawPicture): void;
   removePictures(): void;
   getChapters(): RawChapter[];
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void;

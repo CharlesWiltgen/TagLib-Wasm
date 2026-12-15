@@ -787,6 +787,14 @@ public:
         return true;
     }
 
+    // Replace every picture of the requested type through the native picture
+    // collection, leaving untouched picture entries intact.
+    bool replacePictureByType(const val& picture) {
+        requireValid();
+        return taglib_wasm::replace_picture_by_type(
+            fileRef->file(), pictureEntryFromVal(picture));
+    }
+
     // Remove all pictures from the audio file. An empty list has nothing to
     // store, so the public surface permits it on every format.
     bool removePictures() {
@@ -1395,6 +1403,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getPictures", &FileHandle::getPictures)
         .function("setPictures", &FileHandle::setPictures)
         .function("addPicture", &FileHandle::addPicture)
+        .function("replacePictureByType", &FileHandle::replacePictureByType)
         .function("removePictures", &FileHandle::removePictures)
         .function("getChapters", &FileHandle::getChapters)
         .function("setChapters", &FileHandle::setChapters)

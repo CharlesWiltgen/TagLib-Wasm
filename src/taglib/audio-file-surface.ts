@@ -7,6 +7,7 @@
 import type { RawChapter, RawLyrics } from "../wasm.ts";
 import type { Picture } from "../types.ts";
 import { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";
+import type { AudioFile } from "./audio-file-interface.ts";
 import type { Chapter, SetChaptersOptions } from "../types/chapters.ts";
 import type {
   EventTimingCodes,
@@ -151,6 +152,24 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       assertWellFormedString(picture.description, "picture description");
     }
     this.handle.addPicture({
+      mimeType: picture.mimeType,
+      data: picture.data,
+      type: PICTURE_TYPE_VALUES[picture.type] ?? 0,
+      description: picture.description ?? "",
+    });
+  }
+
+  /**
+   * Replace only the pictures whose type matches `picture` through the native
+   * picture collection, keeping every other native picture entry untouched.
+   */
+  replacePictureByType(picture: Picture): void {
+    assertPicturesSupported(this.getFormat());
+    assertWellFormedString(picture.mimeType, "picture mime type");
+    if (picture.description !== undefined) {
+      assertWellFormedString(picture.description, "picture description");
+    }
+    this.handle.replacePictureByType({
       mimeType: picture.mimeType,
       data: picture.data,
       type: PICTURE_TYPE_VALUES[picture.type] ?? 0,
@@ -423,4 +442,12 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       v2: opts?.v2 ?? true,
     });
   }
+}
+
+/** @internal Shared native targeted replacement used by picture utilities. */
+export function replaceAudioFilePictureByType(
+  audioFile: AudioFile,
+  picture: Picture,
+): void {
+  (audioFile as unknown as AudioFileSurface).replacePictureByType(picture);
 }

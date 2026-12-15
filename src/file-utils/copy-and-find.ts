@@ -1,36 +1,15 @@
-import { FileOperationError, MetadataError } from "../errors/classes.ts";
-import { readPictures } from "../simple/index.ts";
-import { withAudioFileSave } from "../simple/with-audio-file.ts";
+import { MetadataError } from "../errors/classes.ts";
+import {
+  withAudioFileSave,
+  withAudioFileWithIdentity,
+} from "../simple/with-audio-file.ts";
 import {
   readFileData,
   requireFileIdentity,
   resolveAbsolutePath,
 } from "../utils/file.ts";
-import {
-  FileIdentityChangedError,
-  type FileIdentity,
-} from "../utils/file-identity.ts";
 import { joinDisplayPath, joinHostPath, splitHostPath } from "../utils/path.ts";
 import { publishExistingFile } from "../utils/publish.ts";
-
-async function readSourceAudio(
-  path: string,
-  identity: FileIdentity,
-): Promise<Uint8Array> {
-  try {
-    return await readFileData(path, identity);
-  } catch (error) {
-    if (error instanceof FileIdentityChangedError) {
-      throw new FileOperationError(
-        "read",
-        `${path} changed while it was being read`,
-        path,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-}
 
 /**
  * Copy cover art from one audio file to another
@@ -63,8 +42,15 @@ export async function copyCoverArt(
   const boundTarget = resolveAbsolutePath(targetPath);
   const sourceIdentity = requireFileIdentity(boundSource);
   const identity = requireFileIdentity(boundTarget);
-  const sourceBytes = await readSourceAudio(boundSource, sourceIdentity);
-  const pictures = await readPictures(sourceBytes);
+  // Open the source by path (filename hint preserved) while verifying its
+  // descriptor against the generation captured above; anonymous buffer bytes
+  // would lose extension-assisted parsing and materialize the source on WASI.
+  const pictures = await withAudioFileWithIdentity(
+    boundSource,
+    sourceIdentity,
+    (audioFile) => audioFile.getPictures(),
+    { partial: false },
+  );
   if (options.copyAll) {
     if (pictures.length === 0) {
       throw new MetadataError("read", `No pictures found. Path: ${sourcePath}`);

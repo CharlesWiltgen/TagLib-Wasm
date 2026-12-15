@@ -20,7 +20,11 @@ import {
   FileIdentityChangedError,
   type FileIdentity,
 } from "../utils/file-identity.ts";
-import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
+import {
+  commitBytesSync,
+  publicationExpectation,
+  type PublishExpectation,
+} from "../utils/publish.ts";
 import {
   metadataFitsInHeader,
   partialGeometryAvailable,
@@ -44,6 +48,8 @@ export type PartialSaveContext = {
   target: string;
   options: SaveOptions | undefined;
   createHandle: (bytes: Uint8Array) => WasmFileHandle;
+  /** Destination expectation captured at the public operation's entry. */
+  expectation?: PublishExpectation;
 };
 
 type Windows = { head: Uint8Array; tail: Uint8Array; layout: WindowLayout };
@@ -286,11 +292,9 @@ export async function savePartial(
     throw identityChangedError(origin ?? target);
   }
   const same = relation.relation === "same";
-  const expectation = publicationExpectation(
-    relation,
-    backing.identity,
-    target,
-  );
+  const expectation =
+    context.expectation ??
+    publicationExpectation(relation, backing.identity, target);
 
   // Snapshot the batch before the first await: edits made while this save is
   // in flight belong to the next save.

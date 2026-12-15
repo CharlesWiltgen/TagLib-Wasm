@@ -1,4 +1,5 @@
 import type { AudioFileInput, Picture, PictureType } from "../types.ts";
+import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import { bindPath } from "../utils/file.ts";
 import { withAudioFile, withAudioFileSave } from "./with-audio-file.ts";
 
@@ -152,16 +153,11 @@ export async function replacePictureByType(
   file: AudioFileInput,
   newPicture: Picture,
 ): Promise<Uint8Array> {
-  const bound = bindPath(file);
-  const pictures = await readPictures(bound);
-
-  const filteredPictures = pictures.filter(
-    (pic) => pic.type !== newPicture.type,
-  );
-
-  filteredPictures.push(newPicture);
-
-  return applyPictures(bound, filteredPictures);
+  return withAudioFileSave(bindPath(file), (audioFile) => {
+    // One acquired recording and one native targeted operation; untouched
+    // native entries keep their geometry, depth and palette fields.
+    replaceAudioFilePictureByType(audioFile, newPicture);
+  });
 }
 
 /**

@@ -443,25 +443,26 @@ export function resolveTargetRelation(
       : { relation: "different", exists: false };
   }
   const identity = probe.identity;
+  if (identity === undefined) {
+    // An existing destination without a reportable identity cannot be
+    // verified against a later replacement: refuse instead of guessing.
+    return {
+      relation: "indeterminate",
+      reason: `cannot establish the file identity for ${targetPath}`,
+    };
+  }
   if (
     sourceIdentity !== undefined &&
-    identity !== undefined &&
     (sourceIsTarget || sameFileIdentity(sourceIdentity, identity))
   ) {
     return sameFileVersion(sourceIdentity, identity)
       ? { relation: "same", identity, exists: true }
       : { relation: "changed", identity, exists: true };
   }
-  // Without a reportable identity the spelling is all there is; two different
-  // spellings can never be PROVEN to name the same file.
   if (sourceIsTarget) {
-    return identity !== undefined
-      ? { relation: "same", identity, exists: true }
-      : { relation: "same", exists: true };
+    return { relation: "same", identity, exists: true };
   }
-  return identity !== undefined
-    ? { relation: "different", identity, exists: true }
-    : { relation: "different", exists: true };
+  return { relation: "different", identity, exists: true };
 }
 
 /** The one "source changed underneath the handle" error for full saves. */

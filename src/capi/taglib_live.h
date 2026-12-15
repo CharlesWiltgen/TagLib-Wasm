@@ -23,7 +23,6 @@
 #include <cstdint>
 #include <memory>
 #include <span>
-#include <string>
 #include <string_view>
 
 namespace TagLib {
@@ -62,7 +61,7 @@ public:
     bool isValid() const;
     /** Drop the parsed file: only a failed save settles the handle this way. */
     void invalidate();
-    bool isMp4() const { return mp4_; }
+    bool isMp4() const;
 
     /** Write a basic tag field through file->tag()->setX(); empty clears. */
     bool setScalar(const char* field, std::string_view value);
@@ -109,7 +108,6 @@ private:
     /** Complete resident bytes, empty for path mode. */
     std::span<const char> residentBytes() const;
 
-    bool mp4_ = false;
     /** The native class selected at open; reparse keeps this parser. */
     tl_format format_ = TL_FORMAT_AUTO;
     /**
@@ -122,8 +120,6 @@ private:
     std::unique_ptr<taglib_wasm::WindowStream> window_;
     bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
-    /** Filename hint for reopen/reparse when content is inconclusive. */
-    std::string pathHint_;
 };
 
 } // namespace taglib_live

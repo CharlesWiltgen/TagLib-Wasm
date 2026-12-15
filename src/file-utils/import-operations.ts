@@ -1,6 +1,7 @@
 import type { Picture, PictureType } from "../types.ts";
 import { FileOperationError } from "../errors.ts";
 import { withAudioFileSave } from "../simple/with-audio-file.ts";
+import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import {
   readFileData,
   requireFileIdentity,
@@ -137,11 +138,10 @@ export async function importPictureWithType(
   const modifiedBuffer = await withAudioFileSave(
     boundAudio,
     (audioFile) => {
-      const pictures = audioFile
-        .getPictures()
-        .filter((existing) => existing.type !== type);
-      pictures.push(picture);
-      audioFile.setPictures(pictures);
+      // Native targeted replace preserves untouched entries' native fields
+      // (FLAC/Xiph geometry, depth, palette) instead of rebuilding from the
+      // lossy public picture projection.
+      replaceAudioFilePictureByType(audioFile, picture);
     },
     identity,
   );

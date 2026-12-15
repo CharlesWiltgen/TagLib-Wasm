@@ -6,18 +6,13 @@ import {
   FileIdentityChangedError,
   type FileIdentity,
 } from "../utils/file-identity.ts";
+import { openWithExpectedIdentity } from "../taglib/taglib-class.ts";
 import { getTagLib } from "./config.ts";
 
-export async function withAudioFile<T>(
-  file: AudioFileInput,
+async function usingAudioFile<T>(
+  audioFile: AudioFile,
   fn: (audioFile: AudioFile) => T | Promise<T>,
-  options?: OpenOptions,
 ): Promise<T> {
-  // Bind before the first await (including initialization): a cwd change while
-  // getTagLib() is pending must not redirect the open to another file.
-  const bound = bindPath(file);
-  const taglib = await getTagLib();
-  const audioFile = await taglib.open(bound, options);
   try {
     if (!audioFile.isValid()) {
       throw new InvalidFormatError(
@@ -28,6 +23,38 @@ export async function withAudioFile<T>(
   } finally {
     audioFile.dispose();
   }
+}
+
+export async function withAudioFile<T>(
+  file: AudioFileInput,
+  fn: (audioFile: AudioFile) => T | Promise<T>,
+  options?: OpenOptions,
+): Promise<T> {
+  // Bind before the first await (including initialization): a cwd change while
+  // getTagLib() is pending must not redirect the open to another file.
+  const bound = bindPath(file);
+  const taglib = await getTagLib();
+  return usingAudioFile(await taglib.open(bound, options), fn);
+}
+
+/**
+ * Open a bound path through the normal path-opening route while verifying the
+ * opened descriptor against a generation captured before the first await.
+ */
+export async function withAudioFileWithIdentity<T>(
+  boundPath: string,
+  expectedIdentity: FileIdentity,
+  fn: (audioFile: AudioFile) => T | Promise<T>,
+  options?: OpenOptions,
+): Promise<T> {
+  const taglib = await getTagLib();
+  const audioFile = await openWithExpectedIdentity(
+    taglib,
+    boundPath,
+    expectedIdentity,
+    options,
+  );
+  return usingAudioFile(audioFile, fn);
 }
 
 export async function withAudioFileSave(

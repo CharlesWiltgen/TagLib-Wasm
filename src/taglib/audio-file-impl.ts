@@ -25,7 +25,35 @@ import {
   renderFailure,
   runRender,
 } from "./persistence.ts";
+import type { PublishExpectation } from "../utils/publish.ts";
 import { createBufferHandle } from "./open-handle.ts";
+
+type ExpectationTargetSaver = (
+  targetPath: string,
+  options: SaveOptions | undefined,
+  expectation: PublishExpectation,
+) => Promise<void>;
+
+const expectationSavers = new WeakMap<AudioFile, ExpectationTargetSaver>();
+
+/** @internal Save to an explicit target with a captured destination expectation. */
+export function saveToFileWithTargetExpectation(
+  file: AudioFile,
+  targetPath: string,
+  expectation: PublishExpectation,
+): Promise<void> {
+  const saver = expectationSavers.get(file);
+  if (saver === undefined) {
+    return Promise.reject(
+      new FileOperationError(
+        "save",
+        "Cannot bind the destination expectation to this audio file",
+        targetPath,
+      ),
+    );
+  }
+  return saver(targetPath, undefined, expectation);
+}
 
 /**
  * Implementation of AudioFile interface using Embind API.
@@ -53,6 +81,9 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       () => this.handle,
       () => this.backing,
       (bytes) => this.replayHandle(bytes),
+    );
+    expectationSavers.set(this, (targetPath, options, expectation) =>
+      this.enqueueSave(targetPath, options, expectation),
     );
   }
 
@@ -236,13 +267,36 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private async performSaveToFile(
     targetPath: string,
     options: SaveOptions | undefined,
+    expectation?: PublishExpectation,
   ): Promise<void> {
     this.clearCaches();
     try {
-      const next = await this.persistence.saveToFile(targetPath, options);
+      const next = await this.persistence.saveToFile(
+        targetPath,
+        options,
+        expectation,
+      );
       this.backing = next;
     } finally {
       this.clearCaches();
+    }
+  }
+
+  private async enqueueSave(
+    targetPath: string,
+    options: SaveOptions | undefined,
+    expectation?: PublishExpectation,
+  ): Promise<void> {
+    this.pendingSaves++;
+    const run = () => this.performSaveToFile(targetPath, options, expectation);
+    const previous = this.saveTail;
+    const current = previous === null ? run() : previous.then(run, run);
+    this.saveTail = current;
+    try {
+      await current;
+    } finally {
+      this.pendingSaves--;
+      if (this.saveTail === current) this.saveTail = null;
     }
   }
 
@@ -255,16 +309,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
     const targetPath = resolveAbsolutePath(source);
-    this.pendingSaves++;
-    const run = () => this.performSaveToFile(targetPath, options);
-    const previous = this.saveTail;
-    const current = previous === null ? run() : previous.then(run, run);
-    this.saveTail = current;
-    try {
-      await current;
-    } finally {
-      this.pendingSaves--;
-      if (this.saveTail === current) this.saveTail = null;
-    }
+    return this.enqueueSave(targetPath, options);
   }
 }

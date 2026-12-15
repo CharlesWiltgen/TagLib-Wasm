@@ -272,6 +272,13 @@ export class WasiFileHandle implements FileHandle {
     return this.applyStructured({ _addPicture: picture });
   }
 
+  replacePictureByType(picture: RawPicture): boolean {
+    this.checkNotDestroyed();
+    // Targeted native replace keeps untouched entries (FLAC/Xiph dimensions,
+    // depth and palette fields) intact.
+    return this.applyStructured({ _replacePictureByType: picture });
+  }
+
   removePictures(): boolean {
     this.checkNotDestroyed();
     return this.setPictures([]);

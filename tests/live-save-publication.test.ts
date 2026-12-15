@@ -575,11 +575,34 @@ describe.skipIf(process.platform === "win32")(
         const file = await tl.open(src, { partial: false });
         try {
           file.tag().setTitle("Unverified Identity");
-          const fs = getNodeFsSync() as unknown as PatchableNodeFs;
+          const fs = getNodeFsSync() as unknown as PatchableNodeFs & {
+            lstatSync: (path: string) => {
+              ino?: number;
+              isFile?: () => boolean;
+              isSymbolicLink?: () => boolean;
+            };
+          };
           const originalStat = fs.statSync;
+          const originalLstat = fs.lstatSync;
           fs.statSync = (path: string) => {
             const info = originalStat(path) as { ino?: number };
             return path.includes(".taglib-") ? { ...info, ino: 0 } : info;
+          };
+          fs.lstatSync = (path: string) => {
+            const info = originalLstat(path);
+            if (!path.includes(".taglib-")) return info;
+            const patched: {
+              ino?: number;
+              isFile?: () => boolean;
+              isSymbolicLink?: () => boolean;
+            } = { ...info, ino: 0 };
+            if (typeof info.isFile === "function") {
+              patched.isFile = info.isFile.bind(info);
+            }
+            if (typeof info.isSymbolicLink === "function") {
+              patched.isSymbolicLink = info.isSymbolicLink.bind(info);
+            }
+            return patched;
           };
           try {
             await expectRejects(
@@ -589,6 +612,7 @@ describe.skipIf(process.platform === "win32")(
             );
           } finally {
             fs.statSync = originalStat;
+            fs.lstatSync = originalLstat;
           }
           expect(await bytesAt(src)).toStrictEqual(original);
           expect(file.isValid()).toStrictEqual(false);
@@ -630,7 +654,11 @@ describe("publication temp cleanup", () => {
       const bytes = await bytesAt(MP3);
 
       expectThrows(
-        () => commitBytesSync(target, bytes, { kind: "existing" }),
+        () =>
+          commitBytesSync(target, bytes, {
+            kind: "existing",
+            identity: resolveFileIdentity(target)!,
+          }),
         FileOperationError,
       );
       expect(

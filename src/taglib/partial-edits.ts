@@ -27,6 +27,7 @@ export interface HandleMutations {
   setTagData: WasmFileHandle["setTagData"];
   setPictures: WasmFileHandle["setPictures"];
   addPicture: WasmFileHandle["addPicture"];
+  replacePictureByType: WasmFileHandle["replacePictureByType"];
   removePictures: WasmFileHandle["removePictures"];
   setChapters: WasmFileHandle["setChapters"];
   setSynchronizedLyrics: WasmFileHandle["setSynchronizedLyrics"];
@@ -101,6 +102,7 @@ const MUTATORS = {
   setTagData: true,
   setPictures: true,
   addPicture: true,
+  replacePictureByType: true,
   removePictures: true,
   setChapters: true,
   setSynchronizedLyrics: true,
