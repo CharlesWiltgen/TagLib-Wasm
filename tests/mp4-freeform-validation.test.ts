@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
-import { TagLib } from "../src/taglib.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { MetadataError } from "../src/errors.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -408,69 +408,42 @@ describe("MP4 edits keep mapped binary freeform atoms", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] setProperties, scalar and exact-item edits all preserve it [taglib-mfmy.5 2d]`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const seed = await seedBinaryBarcode(tl);
-
-      const propertyWriter = await tl.open(seed.slice());
-      let propertySaved: Uint8Array;
-      try {
-        propertyWriter.setProperties({ title: ["New"] });
-        expect(propertyWriter.save()).toStrictEqual(true);
-        propertySaved = propertyWriter.getFileBuffer();
-      } finally {
-        propertyWriter.dispose();
-      }
-      const propertyReader = await tl.open(propertySaved);
-      try {
-        expect(propertyReader.getMP4Item("©nam")).toStrictEqual("New");
-        expect(
-          hasBinaryBarcode(propertyReader),
-          `${backend}: setProperties erased the unedited mapped atom`,
-        ).toStrictEqual(true);
-      } finally {
-        propertyReader.dispose();
-      }
-
-      const scalarWriter = await tl.open(seed.slice());
-      let scalarSaved: Uint8Array;
-      try {
-        scalarWriter.tag().setTitle("New");
-        expect(scalarWriter.save()).toStrictEqual(true);
-        scalarSaved = scalarWriter.getFileBuffer();
-      } finally {
-        scalarWriter.dispose();
-      }
-      const scalarReader = await tl.open(scalarSaved);
-      try {
-        expect(scalarReader.getMP4Item("©nam")).toStrictEqual("New");
-        expect(
-          hasBinaryBarcode(scalarReader),
-          `${backend}: scalar tag write must leave the binary atom alone`,
-        ).toStrictEqual(true);
-      } finally {
-        scalarReader.dispose();
-      }
-
-      const exactWriter = await tl.open(seed.slice());
-      let exactSaved: Uint8Array;
-      try {
-        exactWriter.setMP4Item("©nam", "New");
-        expect(exactWriter.save()).toStrictEqual(true);
-        exactSaved = exactWriter.getFileBuffer();
-      } finally {
-        exactWriter.dispose();
-      }
-      const exactReader = await tl.open(exactSaved);
-      try {
-        expect(exactReader.getMP4Item("©nam")).toStrictEqual("New");
-        expect(
-          hasBinaryBarcode(exactReader),
-          `${backend}: exact-item write must leave the binary atom alone`,
-        ).toStrictEqual(true);
-      } finally {
-        exactReader.dispose();
-      }
-    });
+    const edits: Array<[string, (file: AudioFile) => void, string?]> = [
+      [
+        "setProperties",
+        (file) => file.setProperties({ title: ["New"] }),
+        "taglib-mfmy.5 2d",
+      ],
+      ["a scalar tag write", (file) => file.tag().setTitle("New")],
+      ["an exact-item write", (file) => file.setMP4Item("©nam", "New")],
+    ];
+    for (const [label, edit, red] of edits) {
+      (red ? it.fails : it)(
+        `[${backend}] ${label} keeps it${red ? ` [${red}]` : ""}`,
+        async () => {
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const seed = await seedBinaryBarcode(tl);
+          const writer = await tl.open(seed.slice());
+          let saved: Uint8Array;
+          try {
+            edit(writer);
+            expect(writer.save()).toStrictEqual(true);
+            saved = writer.getFileBuffer();
+          } finally {
+            writer.dispose();
+          }
+          const reader = await tl.open(saved);
+          try {
+            expect(reader.getMP4Item("©nam")).toStrictEqual("New");
+            expect(
+              hasBinaryBarcode(reader),
+              `${backend}: ${label} erased the unedited mapped atom`,
+            ).toStrictEqual(true);
+          } finally {
+            reader.dispose();
+          }
+        },
+      );
+    }
   }
 });

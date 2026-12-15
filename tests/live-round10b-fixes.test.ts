@@ -138,6 +138,62 @@ function topLevelAtomEnd(bytes: Uint8Array, type: string): number | undefined {
   return undefined;
 }
 
+describe("partial edit journal records accepted edits only", () => {
+  for (const backend of BACKENDS) {
+    it.fails(`[${backend}] an ignored ratings clear during save is not replayed later [taglib-mfmy.2 1b]`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const bytes = await bytesAt(MP3);
+      const dst = await createTempFile(".mp3");
+      const dst2 = await createTempFile(".mp3");
+      const file = await tl.open(new File([bytes], "src.mp3"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          FileOperationError,
+          "partially loaded",
+        );
+        const popm = cat(
+          enc.encode("a@b.c"),
+          new Uint8Array([0, 0x80, 0, 0, 0, 7]),
+        );
+        file.setId3v2Frames("POPM", [popm]);
+        const pending = file.saveToFile(dst);
+        // Raw POPM owns the frame in this generation: native ignores the clear.
+        file.setRatings([]);
+        await pending;
+        expect(
+          file.getId3v2Frames("POPM").length,
+          `${backend}: the ignored clear must not delete POPM after settlement`,
+        ).toStrictEqual(1);
+        await file.saveToFile(dst2);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(await bytesAt(dst2), {
+          partial: false,
+        });
+        try {
+          expect(
+            reopened.getId3v2Frames("POPM").length,
+            `${backend}: POPM must survive save + settle + next save`,
+          ).toStrictEqual(1);
+          expect(reopened.getRatings().length).toStrictEqual(1);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+        await rm(dst2).catch(() => {});
+      }
+    });
+  }
+});
+
 describe("small footer with ID3v1 and APEv2", () => {
   async function xingWithApeAndId3v1(): Promise<Uint8Array<ArrayBuffer>> {
     return cat(

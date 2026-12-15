@@ -198,7 +198,36 @@ function withId3v1Artist(tta: Uint8Array): Uint8Array {
 }
 
 describe("secondary-tag reads", () => {
-  it.fails("reads an INFO-only title and keeps it through a read-back save on both backends [taglib-mfmy.3 2b]", async () => {
+  it("reads an INFO-only title and keeps it through a read-back save on both backends (saved bytes and typed reads)", async () => {
+    const wav = wavWithTitleFrame(
+      new Uint8Array(await readFile(FIXTURE_PATH.wav)),
+      "remove",
+    );
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(wav.slice());
+      expect(file.tag().title, `${backend}: tag()`).toStrictEqual("Kiss");
+      file.tag().setTitle(file.tag().title ?? "");
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      const saved = file.getFileBuffer();
+      file.dispose();
+      expect(
+        riffInfoValue(saved, "INAM"),
+        `${backend}: the INFO INAM value must survive the save`,
+      ).toStrictEqual("Kiss");
+      const reopened = await taglib.open(saved.slice());
+      try {
+        expect(
+          reopened.tag().title,
+          `${backend}: title after the round-trip`,
+        ).toStrictEqual("Kiss");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it.fails("reads an INFO-only title and keeps it through a read-back save on both backends (properties() projection) [taglib-mfmy.3 2b]", async () => {
     const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
       "remove",
@@ -233,7 +262,37 @@ describe("secondary-tag reads", () => {
   // A present-but-empty projection is not a value: TagLib's own accessors fall
   // back for it, so the map must too, or a read-back save sends "" and INFO's
   // INAM is erased (taglib-fs46 review, observation A).
-  it.fails("falls back when the ID3v2 title frame is present but empty [taglib-mfmy.3 2b]", async () => {
+  it("falls back when the ID3v2 title frame is present but empty (saved bytes and typed reads)", async () => {
+    const wav = wavWithTitleFrame(
+      new Uint8Array(await readFile(FIXTURE_PATH.wav)),
+      "empty",
+    );
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(wav.slice());
+      // WAV has no frame API; inspect the seed's ID3v2 chunk. The frame must
+      // still be present (size 1 = its encoding byte); a zero-size frame is
+      // dropped by the parser and would make this an absent-frame case.
+      const tit2 = asciiIndex(wav, "TIT2");
+      expect(tit2, `${backend}: seeded TIT2`).toBeGreaterThan(-1);
+      expect(synchsafe(wav, tit2 + 4), `${backend}: TIT2 size`).toBe(1);
+      expect(file.tag().title, `${backend}: tag()`).toStrictEqual("Kiss");
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      const saved = file.getFileBuffer();
+      file.dispose();
+      const reopened = await taglib.open(saved.slice());
+      try {
+        expect(
+          reopened.tag().title,
+          `${backend}: title after the round-trip`,
+        ).toStrictEqual("Kiss");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it.fails("falls back when the ID3v2 title frame is present but empty (properties() projection) [taglib-mfmy.3 2b]", async () => {
     const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
       "empty",
@@ -300,7 +359,37 @@ describe("secondary-tag reads", () => {
   // The tag union covers more than WAV/MPEG/FLAC: TrueAudio, WavPack, APE and
   // MPC also fall back to ID3v1/ID3v2, and their setProperties writes every
   // source tag, so the merge is safe there too (taglib-fs46 review).
-  it.fails("reads an ID3v1-only artist from a TrueAudio tag union [taglib-mfmy.3 2b]", async () => {
+  it("reads an ID3v1-only artist from a TrueAudio tag union (saved bytes and typed reads)", async () => {
+    const tta = withId3v1Artist(
+      new Uint8Array(await readFile(FIXTURE_PATH.tta)),
+    );
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(tta.slice());
+      expect(v1ArtistOf(tta), `${backend}: seeded ID3v1 artist`).toStrictEqual(
+        "V1 Artist",
+      );
+      expect(file.tag().artist, `${backend}: tag()`).toStrictEqual("V1 Artist");
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      const saved = file.getFileBuffer();
+      expect(
+        v1ArtistOf(saved),
+        `${backend}: ID3v1 artist after the save`,
+      ).toStrictEqual("V1 Artist");
+      file.dispose();
+      const reopened = await taglib.open(saved.slice());
+      try {
+        expect(
+          reopened.tag().artist,
+          `${backend}: artist after the round-trip`,
+        ).toStrictEqual("V1 Artist");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  it.fails("reads an ID3v1-only artist from a TrueAudio tag union (properties() projection) [taglib-mfmy.3 2b]", async () => {
     const tta = withId3v1Artist(
       new Uint8Array(await readFile(FIXTURE_PATH.tta)),
     );

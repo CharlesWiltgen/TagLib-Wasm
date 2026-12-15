@@ -179,6 +179,38 @@ for (const backend of BACKENDS) {
     }
   });
 
+  // Main's wasm-io case seeded the raw frame in one save and wrote the typed
+  // title in a later session; the frame must survive a fresh handle too.
+  it(`[${backend}] an unrelated typed write preserves a raw frame already on disk`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    let seeded: Uint8Array;
+    try {
+      file.setId3v2Frames("NCON", [new Uint8Array([9, 9, 9])]);
+      file.save();
+      seeded = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const editor = await taglib.open(seeded);
+    let out: Uint8Array;
+    try {
+      editor.tag().setTitle("New Title");
+      editor.save();
+      out = editor.getFileBuffer();
+    } finally {
+      editor.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      expect(
+        reopened.getId3v2Frames("NCON").map((f) => [...f.data]),
+      ).toStrictEqual([[9, 9, 9]]);
+      expect(reopened.tag().title).toStrictEqual("New Title");
+    } finally {
+      reopened.dispose();
+    }
+  });
+
   it(`[${backend}] an unrelated typed write preserves an existing raw frame`, async () => {
     const { taglib, file } = await openMp3(backend);
     let out: Uint8Array;
@@ -443,19 +475,21 @@ for (const backend of BACKENDS) {
     }
   });
 
-  // Main pinned "raw wins": TagLib's setTextFrame() wrote into the raw
-  // UnknownFrame and the typed write was silently lost. The live handle
-  // applies writes in order, so the later typed write lands.
-  it(`[${backend}] a typed write after a raw write to the same ID wins`, async () => {
+  // I3: "raw and typed writes compose last-write-wins" is FALSE for
+  // raw-then-typed on the same ID. tag.title = "..." calls
+  // ID3v2::Tag::setTextFrame(), which does front()->setText() on the existing
+  // frame object — a no-op on the raw UnknownFrame — so the typed write is
+  // silently discarded and the raw bytes persist through save+reload.
+  it.fails(`[${backend}] raw-then-typed write to the same ID: raw wins (I3 spec amendment) [taglib-mfmy.3 2a]`, async () => {
     const { taglib, file } = await openMp3(backend);
     const body = new Uint8Array([
       0x03,
-      ...new TextEncoder().encode("Raw First"),
+      ...new TextEncoder().encode("Raw Wins"),
     ]);
     let out: Uint8Array;
     try {
       file.setId3v2Frames("TIT2", [body]);
-      file.tag().setTitle("Typed Last");
+      file.tag().setTitle("Typed Loses");
       file.save();
       out = file.getFileBuffer();
     } finally {
@@ -463,8 +497,7 @@ for (const backend of BACKENDS) {
     }
     const reopened = await taglib.open(out);
     try {
-      expect(reopened.tag().title).toStrictEqual("Typed Last");
-      expect(reopened.getId3v2Frames("TIT2").length).toStrictEqual(1);
+      expect(reopened.tag().title).toStrictEqual("Raw Wins");
     } finally {
       reopened.dispose();
     }
@@ -685,6 +718,40 @@ for (const backend of BACKENDS) {
 // save-as reconstruct (saveViaFreshHandle → copyExtraState → the
 // "id3v2Frames" EXTRA_FIELDS entry). Mirrors the taglib-cd0 save-as
 // scenario in tests/audio-file-save.test.ts:115.
+it.fails("raw TIT2 survives a typed clear and typed property write until removed [taglib-mfmy.3 2a]", async () => {
+  for (const backend of BACKENDS) {
+    const { taglib, file } = await openMp3(backend);
+    const body = utf8TextFrame("Raw Keep");
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("TIT2", [body]);
+      file.tag().setTitle("");
+      file.setProperties({ TITLE: ["Typed Loses"] });
+      const live = file.getId3v2Frames("TIT2");
+      expect(
+        live.length,
+        `${backend}: typed writes changed the raw frame set`,
+      ).toStrictEqual(1);
+      expect([...live[0].data], `${backend}: raw body`).toStrictEqual([
+        ...body,
+      ]);
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      const frames = reopened.getId3v2Frames("TIT2");
+      expect(frames.length).toStrictEqual(1);
+      expect([...frames[0].data]).toStrictEqual([...body]);
+      expect(reopened.tag().title).toStrictEqual("Raw Keep");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 it("[wasi] staged raw frames survive save-as reconstruct (extra-state registry)", async () => {
   const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
   const dir = await mkdtemp(join(tmpdir(), "taglib-id3v2-"));

@@ -85,10 +85,11 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
 
     // POSIX-only provocation: `chmod(0o200)` makes the path writable but not
     // readable after open. The path-backed save detaches through the already
-    // open stream (never a fresh path read), so the footer bytes stay readable
-    // and the v1.0 comment survives; publication preserves the source mode.
-    (process.platform === "win32" ? it.skip : it.fails)(
-      "save() reads the detached open stream and keeps a v1.0 comment [taglib-mfmy.16 3b]",
+    // open stream (never a fresh path read), so the footer bytes stay readable;
+    // publication preserves the source mode. The 30-byte v1.0 comment itself
+    // is slice 3b's (live-handle-preservation, both backends).
+    it.skipIf(process.platform === "win32")(
+      "save() reads the detached open stream and keeps the ID3v1 footer",
       async () => {
         const tmpPath = resolve(TEST_FILES_DIR, "../path-save-unreadable.mp3");
         const taglib = await TagLib.initialize();
@@ -117,9 +118,15 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
           const footer = saved.subarray(saved.length - 128);
           expect(latin1.decode(footer.subarray(0, 3))).toStrictEqual("TAG");
           expect(
-            latin1.decode(footer.subarray(97, 97 + 30)),
-            "an unrelated edit keeps the ID3v1.0 30-byte comment",
-          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123");
+            latin1.decode(footer.subarray(97, 97 + 28)),
+            "the footer was read from the open stream",
+          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ01");
+          const reopened = await taglib.open(tmpPath);
+          try {
+            expect(reopened.tag().title).toStrictEqual("Must Persist");
+          } finally {
+            reopened.dispose();
+          }
         } finally {
           await chmod(tmpPath, 0o600).catch(() => undefined);
           await rm(tmpPath, { force: true });

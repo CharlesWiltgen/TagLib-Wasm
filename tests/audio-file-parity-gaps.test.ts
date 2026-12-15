@@ -258,7 +258,9 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
     }
   };
 
-  it.fails("reads the first value of a multi-value field on both backends [taglib-mfmy.7 2f]", async () => {
+  // Plan slice 2f: tag() reads TagLib's joined value, and writing back the
+  // current joined value is an echo, a no-op that keeps every value.
+  it("reads a multi-value field as TagLib's joined scalar on both backends", async () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await multiTitle(taglib);
@@ -268,45 +270,41 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
           file.properties().title,
           `${backend}: property map`,
         ).toStrictEqual(["T1", "T2"]);
-        expect(
-          file.tag().title,
-          `${backend}: tag() must read first`,
-        ).toStrictEqual("T1");
+        expect(file.tag().title, `${backend}: tag()`).toStrictEqual("T1 / T2");
       } finally {
         file.dispose();
       }
     }
   });
 
-  it.fails("agrees on what writing a multi-value field does on both backends [taglib-mfmy.7 2f]", async () => {
+  it.fails("writing back the joined scalar keeps every value on both backends [taglib-mfmy.7 2f]", async () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await multiTitle(taglib);
+      expect(
+        await titleAfterSave(taglib, bytes, (file) =>
+          file.tag().setTitle(file.tag().title ?? ""),
+        ),
+        `${backend}: the echo collapsed the field`,
+      ).toStrictEqual(["T1", "T2"]);
+    }
+  });
 
-      // Writing back the scalar read is an echo: the hidden second value
-      // survives. Before the fix Emscripten read "T1 / T2", so "T1" was not
-      // recognized as the echo and collapsed the field.
+  it("a different scalar or a property write replaces the field on both backends", async () => {
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const bytes = await multiTitle(taglib);
       expect(
         await titleAfterSave(taglib, bytes, (file) =>
           file.tag().setTitle("T1"),
         ),
-        `${backend}: first-value write must not collapse`,
-      ).toStrictEqual(["T1", "T2"]);
-
-      // A literal joined string is a real write on both backends.
-      expect(
-        await titleAfterSave(taglib, bytes, (file) =>
-          file.tag().setTitle("T1 / T2"),
-        ),
-        `${backend}: literal write`,
-      ).toStrictEqual(["T1 / T2"]);
-
-      // The property map is the deliberate collapse: a one-element list.
+        `${backend}: scalar write`,
+      ).toStrictEqual(["T1"]);
       expect(
         await titleAfterSave(taglib, bytes, (file) =>
           file.setProperties({ title: ["T1"] }),
         ),
-        `${backend}: property-map collapse`,
+        `${backend}: property-map write`,
       ).toStrictEqual(["T1"]);
     }
   });

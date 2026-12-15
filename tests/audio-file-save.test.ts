@@ -764,6 +764,50 @@ describe("AudioFileImpl.saveToFile()", () => {
 // Parity: taglib-0iq — the Emscripten full-load saveToFile path (open a full
 // buffer -> edit -> saveToFile(target)) had no dedicated test; only partial-load
 // saves and the WASI path-mode "save as" were covered.
+// Main's atom-edit-log cases checked that a save-as never consumed the edit;
+// on the live object the edit must simply reach every later saveToFile().
+describe("an edit reaches every later saveToFile()", () => {
+  for (const backend of ["wasi", "emscripten"] as const) {
+    for (const via of ["buffer", "path"] as const) {
+      it(`[${backend}] ${via}: two saveToFile() calls both carry one edit`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const source = await createTempFile(".mp3");
+        const first = await createTempFile(".mp3");
+        const second = await createTempFile(".mp3");
+        try {
+          const bytes = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+          await writeFile(source, bytes);
+          const file = await tl.open(via === "path" ? source : bytes);
+          try {
+            file.tag().setTitle("Saved Twice");
+            await file.saveToFile(first);
+            await file.saveToFile(second);
+          } finally {
+            file.dispose();
+          }
+          for (const target of [first, second]) {
+            const reopened = await tl.open(
+              new Uint8Array(await readFile(target)),
+            );
+            try {
+              expect(
+                reopened.tag().title,
+                `${backend}: ${target}`,
+              ).toStrictEqual("Saved Twice");
+            } finally {
+              reopened.dispose();
+            }
+          }
+        } finally {
+          for (const path of [source, first, second]) {
+            await rm(path).catch(() => {});
+          }
+        }
+      });
+    }
+  }
+});
+
 describe("AudioFileImpl.saveToFile() full-load (taglib-0iq)", () => {
   it("[emscripten] writes a full-load edit to the target path", async () => {
     const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });

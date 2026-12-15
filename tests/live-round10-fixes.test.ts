@@ -190,10 +190,30 @@ function frameText(file: AudioFile, id: string): string | undefined {
   if (frames.length === 0) return undefined;
   const body = frames[0].data;
   const encoding = body[0];
+  const text = body.subarray(1);
+  if (encoding === 1 || encoding === 2) {
+    // UTF-16 (with BOM) or UTF-16BE: the field ends at a 2-byte NUL.
+    let end = text.length;
+    for (let i = 0; i + 1 < text.length; i += 2) {
+      if (text[i] === 0 && text[i + 1] === 0) {
+        end = i;
+        break;
+      }
+    }
+    const field = text.subarray(0, end);
+    const bigEndian =
+      encoding === 2 || (field[0] === 0xfe && field[1] === 0xff);
+    const hasBom =
+      encoding === 1 &&
+      ((field[0] === 0xfe && field[1] === 0xff) ||
+        (field[0] === 0xff && field[1] === 0xfe));
+    return new TextDecoder(bigEndian ? "utf-16be" : "utf-16le").decode(
+      hasBom ? field.subarray(2) : field,
+    );
+  }
   if (encoding !== 0 && encoding !== 3) {
     throw new Error(`unexpected text encoding: ${encoding}`);
   }
-  const text = body.subarray(1);
   const nul = text.indexOf(0);
   const raw = nul === -1 ? text : text.subarray(0, nul);
   return encoding === 0 ? decLatin1.decode(raw) : decUtf8.decode(raw);
@@ -226,6 +246,87 @@ function frameFields(data: Uint8Array): string[] {
 }
 
 // --- 1. encrypted / unreadable ID3v2 frames ---------------------------------
+
+describe("encrypted ID3v2 frames", () => {
+  for (const backend of BACKENDS) {
+    const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
+    const encrypted = frame("TIT2", encryptedBody, [0x00, 0x04]);
+
+    it.fails(`[${backend}] an unrelated COMPOSER edit cannot preserve an encrypted TIT2 and refuses the save [taglib-mfmy.3 2a]`, async () => {
+      const seed = await mp3With({ id3v2: [encrypted] });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      try {
+        file.setProperties({ COMPOSER: ["Comp"] });
+        expect(
+          file.getId3v2Frames("TIT2").length,
+          `${backend}: live encrypted TIT2 survives the write`,
+        ).toStrictEqual(1);
+        expect(
+          [...file.getId3v2Frames("TIT2")[0].data],
+          `${backend}: live payload bytes must be preserved`,
+        ).toStrictEqual([...encryptedBody]);
+        // TagLib's render blanks frame header flags, so keeping the ciphertext
+        // would turn it into an ordinary text frame on reopen. The save must be
+        // refused before writing instead of claiming preservation.
+        expectThrows(
+          () => file.save(),
+          FileOperationError,
+          "cannot be preserved",
+        );
+        expect(file.isValid(), `${backend}: handle stays valid`).toStrictEqual(
+          true,
+        );
+        expect(
+          containsBytes(file.getFileBuffer(), encryptedBody),
+          `${backend}: refused save wrote nothing`,
+        ).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it.fails(`[${backend}] explicit setTitle replaces the encrypted TIT2 [taglib-mfmy.4 2c]`, async () => {
+      const seed = await mp3With({ id3v2: [encrypted] });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle("replacement");
+        expect(
+          file.getId3v2Frames("TIT2").length,
+          `${backend}: replacement must leave one TIT2 frame`,
+        ).toStrictEqual(1);
+        expect(
+          frameText(file, "TIT2"),
+          `${backend}: live typed frame carries the replacement`,
+        ).toStrictEqual("replacement");
+        expect(file.save({ id3v1: "keep" }), `${backend}: save`).toStrictEqual(
+          true,
+        );
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames("TIT2").length,
+          `${backend}: one TIT2 after reopen`,
+        ).toStrictEqual(1);
+        expect(
+          frameText(reopened, "TIT2"),
+          `${backend}: replacement persisted`,
+        ).toStrictEqual("replacement");
+        expect(reopened.tag().title).toStrictEqual("replacement");
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
+});
+
+// --- 2. WASI rating transport / shared rating model -------------------------
 
 describe("rating transport and shared collection", () => {
   for (const backend of BACKENDS) {
@@ -366,8 +467,150 @@ describe("rating transport and shared collection", () => {
 
 // --- 3. single MPEG duplicate policy ---------------------------------------
 
+describe("MPEG duplicate policy", () => {
+  for (const backend of BACKENDS) {
+    it.fails(`[${backend}] APEv2 artist outranks ID3v1 after an unrelated save [taglib-mfmy.3 2b]`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "V2Title")],
+        ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
+        id3v1: {
+          title: "V1Title",
+          artist: "V1Artist",
+          album: "V1Album",
+          genre: 17,
+        },
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ COMPOSER: ["Comp"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getProperty("ARTIST"),
+          `${backend}: APEv2 artist must remain the effective value`,
+        ).toStrictEqual(["ApeArtist"]);
+        expect(
+          reopened.getId3v2Frames("TPE1").length,
+          `${backend}: ID3v1 must not be copied into ID3v2 and shadow APEv2`,
+        ).toStrictEqual(0);
+      } finally {
+        reopened.dispose();
+      }
+      const block = id3v1AtEnd(saved);
+      expect(block, `${backend}: ID3v1 block present`).toBeDefined();
+      expect(
+        id3v1Field(block, 33, 30),
+        `${backend}: ID3v1 artist untouched`,
+      ).toStrictEqual("V1Artist");
+      expect(
+        saved.some((_, i) =>
+          saved
+            .subarray(i, i + apeText("ARTIST", "ApeArtist").length)
+            .every((b, j) => b === apeText("ARTIST", "ApeArtist")[j]),
+        ),
+        `${backend}: APEv2 ARTIST bytes untouched`,
+      ).toStrictEqual(true);
+    });
+
+    it.fails(`[${backend}] a physically present ID3v1 genre byte 250 survives an untouched save [taglib-mfmy.1 3a]`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "Song")],
+        id3v1: { title: "Song", genre: 250 },
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        saved[saved.length - 1],
+        `${backend}: ID3v1 genre byte 250 must not become 255`,
+      ).toStrictEqual(250);
+    });
+  }
+});
+
+// --- 4. scalar track: TXXX resolution and negative clear --------------------
+
 describe("scalar track writes", () => {
   for (const backend of BACKENDS) {
+    it.fails(`[${backend}] setTrack(8) supersedes TXXX:TRACKNUMBER [taglib-mfmy.7 2f]`, async () => {
+      const seed = await mp3With({
+        id3v2: [
+          fieldsFrame("TXXX", ["TRACKNUMBER", "7"]),
+          textFrame("TIT2", "Song"),
+        ],
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTrack(8);
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          frameText(reopened, "TRCK"),
+          `${backend}: TRCK updated`,
+        ).toStrictEqual("8");
+        expect(
+          reopened.getId3v2Frames("TXXX").length,
+          `${backend}: superseded TXXX:TRACKNUMBER removed`,
+        ).toStrictEqual(0);
+        expect(reopened.getProperty("TRACKNUMBER")).toStrictEqual(["8"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it.fails(`[${backend}] setTrack(0) clears TXXX:TRACKNUMBER too [taglib-mfmy.7 2f]`, async () => {
+      const seed = await mp3With({
+        id3v2: [
+          fieldsFrame("TXXX", ["TRACKNUMBER", "7"]),
+          textFrame("TIT2", "Song"),
+        ],
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setTrack(0);
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames("TRCK").length,
+          `${backend}: no TRCK`,
+        ).toStrictEqual(0);
+        expect(
+          reopened.getId3v2Frames("TXXX").length,
+          `${backend}: no TXXX:TRACKNUMBER`,
+        ).toStrictEqual(0);
+        expect(reopened.getProperty("TRACKNUMBER")).toStrictEqual(undefined);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`[${backend}] a negative track value clears, with or without a total`, async () => {
       for (const total of [undefined, 12] as const) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -431,3 +674,73 @@ describe("MP4 item key grammar reserves ----", () => {
 });
 
 // --- 6. property destination resolution through the factory -----------------
+
+describe("ID3v2 property destination resolution", () => {
+  for (const backend of BACKENDS) {
+    it.fails(`[${backend}] pending raw TXXX blocks setProperty("YEAR") [taglib-mfmy.3 2a]`, async () => {
+      const seed = await mp3With({ id3v2: [textFrame("TIT2", "Song")] });
+      const rawBody = fieldsFrame("TXXX", ["FOO", "bar"]).subarray(10);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setId3v2Frames("TXXX", [rawBody]);
+        file.setProperty("YEAR", "1986");
+        const frames = file.getId3v2Frames("TXXX");
+        expect(
+          frames.length,
+          `${backend}: raw TXXX owns the TXXX destination`,
+        ).toStrictEqual(1);
+        expect([...frames[0].data]).toStrictEqual([...rawBody]);
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames("TXXX").length,
+          `${backend}: no YEAR TXXX was added`,
+        ).toStrictEqual(1);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] pending raw TDRC does not block setProperty("YEAR")`, async () => {
+      const seed = await mp3With({ id3v2: [textFrame("TIT2", "Song")] });
+      const rawBody = textFrame("TDRC", "1999").subarray(10);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.setId3v2Frames("TDRC", [rawBody]);
+        file.setProperty("YEAR", "1986");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getId3v2Frames("TDRC").length,
+          `${backend}: raw TDRC preserved`,
+        ).toStrictEqual(1);
+        expect([...reopened.getId3v2Frames("TDRC")[0].data]).toStrictEqual([
+          ...rawBody,
+        ]);
+        const txxx = reopened
+          .getId3v2Frames("TXXX")
+          .map((entry) => frameFields(entry.data));
+        expect(
+          txxx.some((fields) => fields[0] === "YEAR" && fields[1] === "1986"),
+          `${backend}: YEAR lands in TXXX via the factory destination`,
+        ).toStrictEqual(true);
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
+});

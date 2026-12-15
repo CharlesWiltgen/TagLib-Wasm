@@ -263,6 +263,108 @@ for (const via of VIAS) {
   });
 }
 
+// The same defect on a DIRECT non-basic property write: re-sending the union
+// projection to the replace-style map write rewrote the secondary tags' basic
+// fields. Both backends now apply the named keys as a delta to their physical
+// owners, so an unrelated COMPOSER write must leave both artists alone.
+it.fails("a non-basic property write leaves APEv2's and ID3v1's artists intact on both backends [taglib-mfmy.3 2a]", async () => {
+  const seed = await mp3With({
+    id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
+    ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
+    id3v1: {
+      title: "V1Title",
+      artist: "V1Artist",
+      album: "V1Album",
+      genre: 17,
+    },
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ COMPOSER: ["Comp"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+      `${backend}: APEv2 ARTIST is untouched`,
+    ).toBe(true);
+    expect(
+      id3v1Field(id3v1AtEnd(saved), 33, 30),
+      `${backend}: ID3v1 artist`,
+    ).toStrictEqual("V1Artist");
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getProperty("COMPOSER"),
+        `${backend}: COMPOSER`,
+      ).toStrictEqual(["Comp"]);
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// An unrelated property write must not rewrite other frames: two bare COMM
+// frames in different languages both project to COMMENT, so a whole-map
+// setProperties replace would drop frames that disagree with the merged list.
+it.fails("a property write leaves multilingual COMM frames intact on both backends [taglib-mfmy.3 2a]", async () => {
+  const comm = (lang: string, text: string) =>
+    frame(
+      "COMM",
+      cat(
+        new Uint8Array([3]),
+        enc.encode(lang),
+        new Uint8Array([0]),
+        enc.encode(text),
+      ),
+    );
+  const seed = await mp3With({
+    id3v2: [
+      textFrame("TIT2", "V2Title"),
+      comm("eng", "Hello"),
+      comm("fra", "Bonjour"),
+    ],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ COMPOSER: ["Only V2"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, enc.encode("Hello")),
+      `${backend}: eng comment survives`,
+    ).toBe(true);
+    expect(
+      containsBytes(saved, enc.encode("Bonjour")),
+      `${backend}: fra comment survives`,
+    ).toBe(true);
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getId3v2Frames("COMM"),
+        `${backend}: both COMM frames survive`,
+      ).toHaveLength(2);
+      expect(
+        reopened.getProperty("COMPOSER"),
+        `${backend}: COMPOSER`,
+      ).toStrictEqual(["Only V2"]);
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 /** The concatenated text bodies of every frame `id` on a reopened file. */
 function frameTexts(
   file: { getId3v2Frames(id: string): { data: Uint8Array }[] },
@@ -443,6 +545,54 @@ it("a typed comment leaves unrelated artists alone on both backends", async () =
         reopened.tag().comment,
         `${backend}: the comment was written`,
       ).toStrictEqual("New comment");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// setLyrics is a LYRICS mutation. Emscripten used to re-send the whole
+// projection beside it, which pushed ID3v2's artist into ID3v1 and APEv2.
+it.fails("a lyrics edit leaves unrelated artists alone on both backends [taglib-mfmy.3 2a]", async () => {
+  const seed = await mp3With({
+    id3v2: [
+      textFrame("TIT2", "V2Title"),
+      textFrame("TPE1", "V2Artist"),
+      lyricsFrame("old lyric"),
+    ],
+    ape: [apeText("ARTIST", "ApeArtist")],
+    id3v1: {
+      title: "V1Title",
+      artist: "V1Artist",
+      album: "V1Album",
+      genre: 17,
+    },
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setLyrics([{ text: "New lyric" }]);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, apeText("ARTIST", "ApeArtist")),
+      `${backend}: APEv2 ARTIST is untouched`,
+    ).toBe(true);
+    expect(
+      id3v1Field(id3v1AtEnd(saved), 33, 30),
+      `${backend}: ID3v1 artist is untouched`,
+    ).toStrictEqual("V1Artist");
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.getLyrics().map((lyric) => lyric.text),
+        `${backend}: the lyrics were written`,
+      ).toStrictEqual(["New lyric"]);
     } finally {
       reopened.dispose();
     }

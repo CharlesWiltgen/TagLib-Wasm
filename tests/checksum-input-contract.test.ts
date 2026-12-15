@@ -519,15 +519,37 @@ async function corpusMismatches(
   return mismatches;
 }
 
+/**
+ * The rows the live branch still gets wrong, pinned exactly so every other
+ * verdict stays guarded. Slice 1a (taglib-mfmy.2) must empty this list; any
+ * other change to it is a regression.
+ */
+const KNOWN_RED_CORPUS_ROWS: Readonly<Record<string, readonly string[]>> = {
+  "taglib-mfmy.2 1a: own": [
+    "buffer: tests/test-files/mp4/flac.m4a: throw:INVALID_FORMAT, expected MP4",
+  ],
+  "taglib-mfmy.2 1a: upstream": [
+    "buffer: lib/taglib/tests/data/changed.mod: throw:INVALID_FORMAT, expected MOD",
+    "buffer: lib/taglib/tests/data/changed.s3m: throw:INVALID_FORMAT, expected S3M",
+    "buffer: lib/taglib/tests/data/changed.xm: throw:INVALID_FORMAT, expected XM",
+    "buffer: lib/taglib/tests/data/test.it: throw:INVALID_FORMAT, expected IT",
+    "buffer: lib/taglib/tests/data/test.mod: throw:INVALID_FORMAT, expected MOD",
+    "buffer: lib/taglib/tests/data/test.s3m: throw:INVALID_FORMAT, expected S3M",
+    "buffer: lib/taglib/tests/data/test.xm: throw:INVALID_FORMAT, expected XM",
+  ],
+};
+
 describe("corpus: a path and a buffer reach the verdict their bytes earn", () => {
-  const CORPORA: Array<[string, Array<[string, string, string]>]> = [
-    ["tests/test-files", OWN_CORPUS],
-    ["lib/taglib/tests/data", UPSTREAM_CORPUS],
+  const CORPORA: Array<[string, Array<[string, string, string]>, string]> = [
+    ["tests/test-files", OWN_CORPUS, "taglib-mfmy.2 1a: own"],
+    ["lib/taglib/tests/data", UPSTREAM_CORPUS, "taglib-mfmy.2 1a: upstream"],
   ];
 
-  for (const [corpus, rows] of CORPORA) {
-    it.fails(`[wasi] ${corpus}, ${rows.length} fixtures, both forms [taglib-mfmy.2 1a]`, async () => {
-      expect(await corpusMismatches("wasi", rows)).toStrictEqual([]);
+  for (const [corpus, rows, known] of CORPORA) {
+    it(`[wasi] ${corpus}, ${rows.length} fixtures, both forms`, async () => {
+      expect(await corpusMismatches("wasi", rows)).toStrictEqual(
+        KNOWN_RED_CORPUS_ROWS[known],
+      );
     });
   }
 
@@ -545,10 +567,10 @@ describe("corpus: a path and a buffer reach the verdict their bytes earn", () =>
     );
   });
 
-  it.fails("[emscripten] tests/test-files, both forms [taglib-mfmy.2 1a]", async () => {
+  it("[emscripten] tests/test-files, both forms", async () => {
     expect(
       await corpusMismatches("emscripten", OWN_CORPUS_EMSCRIPTEN),
-    ).toStrictEqual([]);
+    ).toStrictEqual(KNOWN_RED_CORPUS_ROWS["taglib-mfmy.2 1a: own"]);
   });
 });
 

@@ -273,41 +273,44 @@ function runScenarios(): void {
 
   // Owner decision (2026-12-15): entries for the same file apply in input
   // order and all report ok.
-  it.fails("duplicate paths apply in input order and all report ok [taglib-mfmy.18 6b]", async () => {
-    const { mp3, flac } = await makeTempFiles();
-    const progress: Array<[number, number, string]> = [];
-    const result = await writeTagsBatch(
-      [
-        { path: mp3, tags: { title: "First", artist: "Kept" } },
-        { path: flac, tags: { title: "Other" } },
-        { path: mp3, tags: { title: "Last" } },
-      ],
-      {
-        concurrency: 1,
-        onProgress: (processed, total, file) =>
-          progress.push([processed, total, file]),
-      },
-    );
-    expect(result.items.map((item) => item.status)).toStrictEqual([
-      "ok",
-      "ok",
-      "ok",
-    ]);
-    expect(result.items.map((item) => item.path)).toStrictEqual([
-      mp3,
-      flac,
-      mp3,
-    ]);
-    expect((await readTags(mp3)).title).toStrictEqual(["Last"]);
-    expect((await readTags(mp3)).artist).toStrictEqual(["Kept"]);
-    expect((await readTags(flac)).title).toStrictEqual(["Other"]);
-    expect(progress.map(([, total]) => total)).toStrictEqual([3, 3, 3]);
-    expect(
-      progress.map(([processed]) => processed).sort((a, b) => a - b),
-    ).toStrictEqual([1, 2, 3]);
-    expect(progress.filter(([, , file]) => file === mp3)).toHaveLength(2);
-    expect(progress.filter(([, , file]) => file === flac)).toHaveLength(1);
-  });
+  // The default concurrency is 4: same-file entries must still serialize.
+  for (const concurrency of [1, 4]) {
+    it.fails(`duplicate paths apply in input order and all report ok (concurrency ${concurrency}) [taglib-mfmy.18 6b]`, async () => {
+      const { mp3, flac } = await makeTempFiles();
+      const progress: Array<[number, number, string]> = [];
+      const result = await writeTagsBatch(
+        [
+          { path: mp3, tags: { title: "First", artist: "Kept" } },
+          { path: flac, tags: { title: "Other" } },
+          { path: mp3, tags: { title: "Last" } },
+        ],
+        {
+          concurrency,
+          onProgress: (processed, total, file) =>
+            progress.push([processed, total, file]),
+        },
+      );
+      expect(result.items.map((item) => item.status)).toStrictEqual([
+        "ok",
+        "ok",
+        "ok",
+      ]);
+      expect(result.items.map((item) => item.path)).toStrictEqual([
+        mp3,
+        flac,
+        mp3,
+      ]);
+      expect((await readTags(mp3)).title).toStrictEqual(["Last"]);
+      expect((await readTags(mp3)).artist).toStrictEqual(["Kept"]);
+      expect((await readTags(flac)).title).toStrictEqual(["Other"]);
+      expect(progress.map(([, total]) => total)).toStrictEqual([3, 3, 3]);
+      expect(
+        progress.map(([processed]) => processed).sort((a, b) => a - b),
+      ).toStrictEqual([1, 2, 3]);
+      expect(progress.filter(([, , file]) => file === mp3)).toHaveLength(2);
+      expect(progress.filter(([, , file]) => file === flac)).toHaveLength(1);
+    });
+  }
 
   it.fails("duplicate paths do not reject with continueOnError=false [taglib-mfmy.18 6b]", async () => {
     const { mp3 } = await makeTempFiles();

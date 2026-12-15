@@ -24,6 +24,7 @@ import {
   toRawFreeformItem,
 } from "../src/utils/mp4-freeform.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { TEST_PICTURES } from "./test-utils.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 // A standard uppercase freeform key (round-trips losslessly on both backends)
@@ -3018,11 +3019,19 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: pending item edits read normalized before save [taglib-mfmy.5 2d]`, async () => {
+    it.fails(`[${backend}] exact-atom contract: a pending BPM item edit reads normalized before save [taglib-mfmy.5 2d]`, async () => {
       const file = await openFixture(backend);
       try {
         file.setMP4Item("tmpo", "120.5");
         expect(file.getMP4Item("tmpo"), "BPM normalized").toStrictEqual("120");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: pending item edits read normalized before save`, async () => {
+      const file = await openFixture(backend);
+      try {
         file.setMP4Item("trkn", "07/09");
         expect(file.getMP4Item("trkn"), "pair normalized").toStrictEqual("7/9");
         file.setMP4Item("disk", "5/0");
@@ -3039,6 +3048,64 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         expect(file.tag().track, "the typed track").toStrictEqual(5);
         file.removeMP4Item("©nam");
         expect(file.tag().title, "a pending removal").toStrictEqual("");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: a pending item edit reads through the property surface`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4Item("tmpo", "120");
+        expect(
+          file.getProperty("BPM"),
+          `${backend}: a newly created atom's property`,
+        ).toStrictEqual(["120"]);
+        file.setMP4Item("©day", "2021-05");
+        expect(
+          file.getProperty("DATE"),
+          `${backend}: a pending date edit`,
+        ).toStrictEqual(["2021-05"]);
+        expect(file.tag().year, `${backend}: the year mirror`).toStrictEqual(
+          2021,
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // The WASI read projection resolves pending alias spellings through the
+    // same READ_ALIASES table the snapshot overlay used. Emscripten's public
+    // property read does not resolve the pending alias spelling (measured),
+    // so its user-facing alias coverage lives in tests/read-aliases.test.ts
+    // and tests/mp4-atom-property-map.test.ts.
+    it("[wasi] exact-atom contract: a pending alias atom edit reads through its field", async () => {
+      const seed = await seeded([["UPC", "111"]]);
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item(atom("UPC"), "I");
+        expect(file.getProperty("BARCODE"), "the alias spelling").toStrictEqual(
+          ["I"],
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it("[wasi] exact-atom contract: a pending alias edit does not beat the canonical spelling", async () => {
+      const seed = await seeded([
+        ["BARCODE", "111"],
+        ["UPC", "222"],
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setMP4Item(atom("UPC"), "I");
+        expect(
+          file.properties()["barcode"],
+          "the canonical spelling lost the slot",
+        ).toStrictEqual(["111"]);
       } finally {
         file.dispose();
       }
@@ -3069,40 +3136,35 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    (backend === "wasi" ? it.fails : it)(
-      `[${backend}] exact-atom contract: an unrelated edit keeps a twin-only tag() read${backend === "wasi" ? " [taglib-mfmy.5 2d]" : ""}`,
-      async () => {
-        const seed = await seeded([["ARTIST", "y"]], {}, ["©ART"]);
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file = await tl.open(seed.bytes);
+    it(`[${backend}] exact-atom contract: an unrelated edit keeps a twin-only tag() read`, async () => {
+      const seed = await seeded([["ARTIST", "y"]], {}, ["©ART"]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        // Both backends read the native ©ART atom, so a lone freeform ARTIST
+        // twin provisions nothing (main's WASI read the twin through its
+        // snapshot). The rule under test is that the read source does not
+        // switch.
+        const fresh = file.tag().artist;
+        file.setMP4Item(atom("UPC"), "1");
+        expect(
+          file.tag().artist,
+          `${backend}: an unrelated edit changed the read source`,
+        ).toStrictEqual(fresh);
+        file.save();
+        const reopened = await tl.open(file.getFileBuffer());
         try {
-          const fresh = file.tag().artist;
-          // WASI derives tag() from the property surface without a pending edit;
-          // Emscripten reads the native atom, so the lone twin provisions
-          // neither. The rule under test is that the read source does not switch.
-          if (backend === "wasi") {
-            expect(fresh, "the twin-only fresh read").toStrictEqual("y");
-          }
-          file.setMP4Item(atom("UPC"), "1");
           expect(
-            file.tag().artist,
-            `${backend}: an unrelated edit changed the read source`,
+            reopened.tag().artist,
+            `${backend}: pre-save read != reopen`,
           ).toStrictEqual(fresh);
-          file.save();
-          const reopened = await tl.open(file.getFileBuffer());
-          try {
-            expect(
-              reopened.tag().artist,
-              `${backend}: pre-save read != reopen`,
-            ).toStrictEqual(fresh);
-          } finally {
-            reopened.dispose();
-          }
         } finally {
-          file.dispose();
+          reopened.dispose();
         }
-      },
-    );
+      } finally {
+        file.dispose();
+      }
+    });
 
     it(`[${backend}] exact-atom contract: a property write drops an alias spelling it skips`, async () => {
       const seed = await seeded([["ALBUM ARTIST", "x"]], { aART: "AA" });
@@ -3481,6 +3543,37 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
+    it(`[${backend}] exact-atom contract: a rejected covr removal keeps the artwork`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await openFixture(backend);
+      let seeded: Uint8Array;
+      try {
+        seed.addPicture(TEST_PICTURES.frontCover);
+        expect(seed.save()).toStrictEqual(true);
+        seeded = seed.getFileBuffer();
+      } finally {
+        seed.dispose();
+      }
+      const file = await tl.open(seeded);
+      let saved: Uint8Array;
+      try {
+        expect(() => file.removeMP4Item("covr")).toThrow(MetadataError);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          reopened.getPictures().map((p) => [...p.data]),
+          `${backend}: the rejected removal lost the artwork`,
+        ).toStrictEqual([[...TEST_PICTURES.frontCover.data]]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`[${backend}] exact-atom contract: complex atom keys are rejected`, async () => {
       const file = await openFixture(backend);
       try {
@@ -3610,6 +3703,35 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         ).toStrictEqual(seed.atoms);
       } finally {
         file.dispose();
+      }
+    });
+
+    it.fails(`[${backend}] exact-atom contract: removeProperty and setProperties clear preserve a typed MusicBrainz Track Id twin [taglib-mfmy.5 2d]`, async () => {
+      const seed = await seeded([["MusicBrainz Track Id", 7, APPLE, 21]]);
+      for (const via of ["removeProperty", "setProperties"] as const) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          if (via === "removeProperty") {
+            file.removeProperty("MUSICBRAINZ_TRACKID");
+          } else {
+            file.setProperties({ MUSICBRAINZ_TRACKID: [] });
+          }
+          expect(
+            file
+              .getMP4FreeformItems()
+              .filter((item) => item.name === "MusicBrainz Track Id")
+              .map((item) => ({ type: item.type, value: item.value })),
+            `${backend}: ${via} dropped the typed twin before saving`,
+          ).toStrictEqual([{ type: "integer", value: 7 }]);
+          file.save();
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}: ${via} deleted the typed twin on disk`,
+          ).toStrictEqual(seed.atoms);
+        } finally {
+          file.dispose();
+        }
       }
     });
 
@@ -4167,6 +4289,148 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         file.dispose();
       }
     });
+
+    it.fails(`[${backend}] exact-atom contract: clearing a typed MOOD leaves both typed case variants [taglib-mfmy.5 2d]`, async () => {
+      const seed = await seeded([
+        ["MOOD", 7, APPLE, 21],
+        ["Mood", 8, APPLE, 21],
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.removeProperty("MOOD");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the clear rewrote a typed atom`,
+        ).toStrictEqual(seed.atoms);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it.fails(`[${backend}] exact-atom contract: a FOO_BAR property write leaves a binary FOO-BAR atom [taglib-mfmy.5 2d]`, async () => {
+      const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
+      const seeder = await tlSeed.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      let seedBytes: Uint8Array;
+      try {
+        seeder.setMP4FreeformItems([
+          {
+            mean: APPLE,
+            name: "FOO-BAR",
+            type: "jpeg",
+            value: new Uint8Array([1, 2, 3]),
+          },
+        ]);
+        expect(seeder.save(), "seed save").toStrictEqual(true);
+        seedBytes = new Uint8Array(seeder.getFileBuffer());
+      } finally {
+        seeder.dispose();
+      }
+      const binaryLine = `${APPLE}:FOO-BAR=#13:010203`;
+      expect(
+        freeformAtomsOnDisk(seedBytes).includes(binaryLine),
+        "seed lacks the binary atom",
+      ).toStrictEqual(true);
+
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seedBytes);
+      try {
+        file.setProperties({ FOO_BAR: ["new text"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const after = freeformAtomsOnDisk(file.getFileBuffer());
+        expect(
+          after.includes(binaryLine),
+          `${backend}: the binary FOO-BAR atom was overwritten`,
+        ).toStrictEqual(true);
+        expect(
+          after.includes(`${APPLE}:FOO_BAR=new text`),
+          `${backend}: the text FOO_BAR atom was not written`,
+        ).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it.fails(`[${backend}] exact-atom contract: a logical total write drops stale text totals and aliases [taglib-mfmy.5 2d]`, async () => {
+      const seed = await seeded(
+        [
+          ["TRACKTOTAL", "10"],
+          ["TOTALTRACKS", "9"],
+          ["DISCTOTAL", "5"],
+        ],
+        { trkn: "3/10", disk: "2/5" },
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ totalTracks: ["12"], totalDiscs: ["6"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const reopened = await tl.open(file.getFileBuffer());
+        try {
+          expect(
+            reopened.properties().totalTracks,
+            `${backend}: a stale text total supplied the typed total`,
+          ).toBeUndefined();
+          expect(reopened.properties().totalDiscs).toBeUndefined();
+        } finally {
+          reopened.dispose();
+        }
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the saved atom list`,
+        ).toStrictEqual(
+          withDelta(seed.atoms, {
+            trkn: "3/12",
+            disk: "2/6",
+            [freeformLineKey("TRACKTOTAL")]: null,
+            [freeformLineKey("TOTALTRACKS")]: null,
+            [freeformLineKey("DISCTOTAL")]: null,
+          }),
+        );
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it.fails(`[${backend}] exact-atom contract: a logical total write preserves a typed total atom [taglib-mfmy.5 2d]`, async () => {
+      const seed = await seeded([["TRACKTOTAL", 11, APPLE, 21]], {
+        trkn: "3/10",
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.bytes);
+      try {
+        file.setProperties({ totalTracks: ["12"] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the typed total atom was removed`,
+        ).toStrictEqual(withDelta(seed.atoms, { trkn: "3/12" }));
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] exact-atom contract: setTrack ignores a freeform TRACKNUMBER denominator`, async () => {
+      const seed = await seeded([["TRACKNUMBER", "7/15"]], {}, ["trkn"]);
+      for (const via of ["tag().setTrack", "setProperty"] as const) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          if (via === "tag().setTrack") file.tag().setTrack(4);
+          else file.setProperty("TRACKNUMBER", "4");
+          expect(file.save(), `${backend}/${via}: save`).toStrictEqual(true);
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}/${via}: a freeform twin supplied the denominator`,
+          ).toStrictEqual(withDelta(seed.atoms, { trkn: "4/0" }));
+        } finally {
+          file.dispose();
+        }
+      }
+    });
   }
   // -----------------------------------------------------------------------
   // Task 4 rebuilds (ADR-010 decision 10; taglib-6ubi.21).
@@ -4182,7 +4446,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   const ALAC_FIXTURE = join(dirname(FIXTURE_PATH.m4a), "alac.m4a");
   const ITUNSMPB_LABEL = freeformLineKey("iTunSMPB");
   const RATING_LABEL = freeformLineKey("RATING");
-  const REBUILD_VIAS = ["path", "partial"] as const;
+  const REBUILD_VIAS = ["path", "partial", "buffer"] as const;
   type RebuildVia = (typeof REBUILD_VIAS)[number];
 
   /**
@@ -4252,6 +4516,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       if (via === "path") {
         await writeFile(src, seedBytes);
         file = await tl.open(src);
+      } else if (via === "buffer") {
+        // A full buffer load saved to another path (the branch's save-as).
+        file = await tl.open(new Uint8Array(seedBytes));
       } else {
         file = await tl.open(new File([seedBytes.slice()], "seed.m4a"), {
           partial: true,
@@ -4668,7 +4935,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   // order must match that reference exactly: a write applies only the fields
   // and atoms it names, so no untouched atom may change.
   // -----------------------------------------------------------------------
-  it.fails("property-based: item/list interleavings agree on both backends [taglib-mfmy.5 2d]", async () => {
+  describe("property-based: item/list interleavings", () => {
     const OPS: Array<(file: AudioFile) => void> = [
       (file) => file.setMP4Item(atom("UPC"), "111"),
       (file) => file.setMP4Item(atom("UPC"), "222"),
@@ -4769,81 +5036,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       };
     };
 
-    const seed = await seeded(
-      [
-        ["Mood", "calm"],
-        ["LABEL", "L"],
-        ["LABEL", "F", "com.foo"],
-        ["UPC", 7, APPLE, 21],
-        ["BARCODE", 7, APPLE, 21],
-        ["TITLE", 5, APPLE, 21],
-        ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
-        ["ALBUM ARTIST", "x"],
-        ["MusicBrainz Track Id", "a"],
-      ],
-      { aART: "AA" },
-    );
-    const opIndices = fc.array(fc.integer({ min: 0, max: OPS.length - 1 }), {
-      minLength: 2,
-      maxLength: 5,
-    });
-
-    await fc.assert(
-      fc.asyncProperty(opIndices, async (indices) => {
-        const saved: Record<string, string[]> = {};
-        for (const backend of BACKENDS) {
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const file = await tl.open(seed.bytes);
-          try {
-            for (const index of indices) OPS[index](file);
-            const preSave = readState(file);
-            expect(file.save(), `${backend}: save`).toStrictEqual(true);
-            const bytes = file.getFileBuffer();
-            saved[backend] = namedAtoms(bytes);
-            const reopened = await tl.open(bytes);
-            try {
-              expect(
-                readState(reopened),
-                `${backend}: pre-save read != post-reopen for ${JSON.stringify(indices)}`,
-              ).toStrictEqual(preSave);
-            } finally {
-              reopened.dispose();
-            }
-          } finally {
-            file.dispose();
-          }
-        }
-        expect(
-          saved.wasi,
-          `cross-backend item/list delta for ${JSON.stringify(indices)}`,
-        ).toStrictEqual(saved.emscripten);
-      }),
-      { seed: 20261210, numRuns: 50 },
-    );
-
-    // A rebuild saves the live edit onto a fresh source, so its saved atoms
-    // must land on the contract's result —
-    // the WASI plain save. The leg's alphabet adds the full self-map write
-    // (`setProperties(properties())`), which Emscripten replays through one
-    // full PropertyMap write; a generated order that folds the seed's typed
-    // aliases there fails loudly and must be classified deliberately.
-    const rebuildSeed = await seededAlac(
-      [
-        ["Mood", "calm"],
-        ["LABEL", "L"],
-        ["LABEL", "F", "com.foo"],
-        ["UPC", 7, APPLE, 21],
-        // No typed BARCODE atom: `setProperties(file.properties())` reads a
-        // typed twin's field differently per backend (the remaining twin-only
-        // read divergence, taglib-6ubi.22), which is not this leg's subject.
-        // Typed atoms stay covered by the rebuild cases above.
-        ["TITLE", 5, APPLE, 21],
-        ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
-        ["ALBUM ARTIST", "x"],
-        ["MusicBrainz Track Id", "a"],
-      ],
-      { aART: "AA", trkn: "1/9", disk: "2/3" },
-    );
     // The rebuild leg also exercises the pair/total writes the property
     // alphabet keeps out: a total write drops a pending pair edit and must
     // carry the folded raw pair, or the rebuild replays only the total.
@@ -4869,69 +5061,156 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     const runOps = (file: AudioFile, indices: readonly number[]): void => {
       for (const index of indices) REBUILD_OPS[index](file);
     };
-    const rebuildIndices = fc.array(
-      fc.integer({ min: 0, max: REBUILD_OPS.length - 1 }),
-      { minLength: 2, maxLength: 5 },
-    );
-    await fc.assert(
-      fc.asyncProperty(rebuildIndices, async (indices) => {
-        const reference = await plainSaved("wasi", rebuildSeed.bytes, (file) =>
-          runOps(file, indices),
-        );
-        for (const backend of BACKENDS) {
-          const rebuilt = await rebuildEdit(
-            backend,
-            REBUILD_VIA[backend],
+    const interleavingSeed = () =>
+      seeded(
+        [
+          ["Mood", "calm"],
+          ["LABEL", "L"],
+          ["LABEL", "F", "com.foo"],
+          ["UPC", 7, APPLE, 21],
+          ["BARCODE", 7, APPLE, 21],
+          ["TITLE", 5, APPLE, 21],
+          ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
+          ["ALBUM ARTIST", "x"],
+          ["MusicBrainz Track Id", "a"],
+        ],
+        { aART: "AA" },
+      );
+
+    it.fails("random item/list orders agree on both backends [taglib-mfmy.5 2d]", async () => {
+      const seed = await interleavingSeed();
+      const opIndices = fc.array(fc.integer({ min: 0, max: OPS.length - 1 }), {
+        minLength: 2,
+        maxLength: 5,
+      });
+
+      await fc.assert(
+        fc.asyncProperty(opIndices, async (indices) => {
+          const saved: Record<string, string[]> = {};
+          for (const backend of BACKENDS) {
+            const tl = await TagLib.initialize({ forceWasmType: backend });
+            const file = await tl.open(seed.bytes);
+            try {
+              for (const index of indices) OPS[index](file);
+              const preSave = readState(file);
+              expect(file.save(), `${backend}: save`).toStrictEqual(true);
+              const bytes = file.getFileBuffer();
+              saved[backend] = namedAtoms(bytes);
+              const reopened = await tl.open(bytes);
+              try {
+                expect(
+                  readState(reopened),
+                  `${backend}: pre-save read != post-reopen for ${JSON.stringify(indices)}`,
+                ).toStrictEqual(preSave);
+              } finally {
+                reopened.dispose();
+              }
+            } finally {
+              file.dispose();
+            }
+          }
+          expect(
+            saved.wasi,
+            `cross-backend item/list delta for ${JSON.stringify(indices)}`,
+          ).toStrictEqual(saved.emscripten);
+        }),
+        { seed: 20261210, numRuns: 50 },
+      );
+    });
+
+    it("random orders land on the plain save through a rebuild", async () => {
+      // A rebuild saves the live edit onto a fresh source, so its saved atoms
+      // must land on the contract's result —
+      // the WASI plain save. The leg's alphabet adds the full self-map write
+      // (`setProperties(properties())`), which Emscripten replays through one
+      // full PropertyMap write; a generated order that folds the seed's typed
+      // aliases there fails loudly and must be classified deliberately.
+      const rebuildSeed = await seededAlac(
+        [
+          ["Mood", "calm"],
+          ["LABEL", "L"],
+          ["LABEL", "F", "com.foo"],
+          ["UPC", 7, APPLE, 21],
+          // No typed BARCODE atom: `setProperties(file.properties())` reads a
+          // typed twin's field differently per backend (the remaining twin-only
+          // read divergence, taglib-6ubi.22), which is not this leg's subject.
+          // Typed atoms stay covered by the rebuild cases above.
+          ["TITLE", 5, APPLE, 21],
+          ["REPLAYGAIN_TRACK_GAIN", "-6 dB"],
+          ["ALBUM ARTIST", "x"],
+          ["MusicBrainz Track Id", "a"],
+        ],
+        { aART: "AA", trkn: "1/9", disk: "2/3" },
+      );
+      const rebuildIndices = fc.array(
+        fc.integer({ min: 0, max: REBUILD_OPS.length - 1 }),
+        { minLength: 2, maxLength: 5 },
+      );
+      await fc.assert(
+        fc.asyncProperty(rebuildIndices, async (indices) => {
+          const reference = await plainSaved(
+            "wasi",
             rebuildSeed.bytes,
             (file) => runOps(file, indices),
           );
-          // Every order must land on the WASI plain save; a full-map fold or
-          // an unrelated write leaking into a standard atom fails loudly here.
-          expect(
-            rebuilt.atoms,
-            `${backend}: ${REBUILD_VIA[backend]} rebuild vs the plain save for ${JSON.stringify(indices)}`,
-          ).toStrictEqual(reference);
-        }
-      }),
-      { seed: 20261210, numRuns: 50 },
-    );
-
-    // Exhaustive 2-step sweep over the same alphabet: every ordered pair must
-    // leave the same FULL atom list on both backends and the same editable
-    // read before saving as after reopening.
-    for (const first of OPS.keys()) {
-      for (const second of OPS.keys()) {
-        const pair = [first, second];
-        const atoms: string[] = [];
-        for (const backend of BACKENDS) {
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const file = await tl.open(seed.bytes);
-          let preSave: ReturnType<typeof readState>;
-          let bytes: Uint8Array;
-          try {
-            for (const index of pair) OPS[index](file);
-            preSave = readState(file);
-            expect(file.save(), `${backend}: save`).toStrictEqual(true);
-            bytes = new Uint8Array(file.getFileBuffer());
-            atoms.push(freeformAtomsOnDisk(bytes).join("\n"));
-          } finally {
-            file.dispose();
-          }
-          const reopened = await tl.open(bytes);
-          try {
+          for (const backend of BACKENDS) {
+            const rebuilt = await rebuildEdit(
+              backend,
+              REBUILD_VIA[backend],
+              rebuildSeed.bytes,
+              (file) => runOps(file, indices),
+            );
+            // Every order must land on the WASI plain save; a full-map fold or
+            // an unrelated write leaking into a standard atom fails loudly here.
             expect(
-              readState(reopened),
-              `${backend}: pair ${JSON.stringify(pair)} pre-save != reopen`,
-            ).toStrictEqual(preSave);
-          } finally {
-            reopened.dispose();
+              rebuilt.atoms,
+              `${backend}: ${REBUILD_VIA[backend]} rebuild vs the plain save for ${JSON.stringify(indices)}`,
+            ).toStrictEqual(reference);
           }
+        }),
+        { seed: 20261210, numRuns: 50 },
+      );
+    });
+
+    it.fails("every ordered pair agrees on both backends and survives a reopen [taglib-mfmy.5 2d]", async () => {
+      const seed = await interleavingSeed();
+      // Exhaustive 2-step sweep over the same alphabet: every ordered pair must
+      // leave the same FULL atom list on both backends and the same editable
+      // read before saving as after reopening.
+      for (const first of OPS.keys()) {
+        for (const second of OPS.keys()) {
+          const pair = [first, second];
+          const atoms: string[] = [];
+          for (const backend of BACKENDS) {
+            const tl = await TagLib.initialize({ forceWasmType: backend });
+            const file = await tl.open(seed.bytes);
+            let preSave: ReturnType<typeof readState>;
+            let bytes: Uint8Array;
+            try {
+              for (const index of pair) OPS[index](file);
+              preSave = readState(file);
+              expect(file.save(), `${backend}: save`).toStrictEqual(true);
+              bytes = new Uint8Array(file.getFileBuffer());
+              atoms.push(freeformAtomsOnDisk(bytes).join("\n"));
+            } finally {
+              file.dispose();
+            }
+            const reopened = await tl.open(bytes);
+            try {
+              expect(
+                readState(reopened),
+                `${backend}: pair ${JSON.stringify(pair)} pre-save != reopen`,
+              ).toStrictEqual(preSave);
+            } finally {
+              reopened.dispose();
+            }
+          }
+          expect(
+            atoms[0],
+            `pair ${JSON.stringify(pair)} diverged across backends`,
+          ).toStrictEqual(atoms[1]);
         }
-        expect(
-          atoms[0],
-          `pair ${JSON.stringify(pair)} diverged across backends`,
-        ).toStrictEqual(atoms[1]);
       }
-    }
+    });
   });
 });

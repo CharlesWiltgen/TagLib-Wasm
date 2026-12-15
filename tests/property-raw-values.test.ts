@@ -1188,6 +1188,33 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
       }
     });
 
+    // The read above goes through properties(), so a save that zeroes the
+    // ID3v1 track byte would stay hidden until 2b; this asserts the byte.
+    it.fails(`an unrelated edit keeps the ID3v1-only track byte on disk [${backend}] [taglib-mfmy.1 3a]`, async () => {
+      const path = await id3v1Only("track", "5");
+      try {
+        const file = await taglibs[backend].open(path);
+        let saved: Uint8Array;
+        try {
+          file.setProperty("title", "Unrelated edit");
+          file.save();
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const v1 = saved.subarray(saved.length - 128);
+        expect(
+          new TextDecoder("latin1").decode(v1.subarray(0, 3)),
+        ).toStrictEqual("TAG");
+        expect(
+          [v1[125], v1[126]],
+          `${backend}: the ID3v1.1 track byte changed`,
+        ).toStrictEqual([0, 5]);
+      } finally {
+        await rm(path).catch(() => {});
+      }
+    });
+
     it.fails(`carries an ID3v1-only track through an unrelated edit [${backend}] [taglib-mfmy.3 2b]`, async () => {
       // And the original defect: an ordinary save must not lose it.
       const path = await id3v1Only("track", "5");
@@ -1910,11 +1937,14 @@ describe("removeProperty (taglib-qyw2)", () => {
       final.dispose();
     });
 
-    it.fails(`[${backend}] removeProperty clears an MP4 freeform-backed property from the raw file [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] removeProperty clears an MP4 freeform-backed property from the raw file`, async () => {
       // The read surface masks an empty-valued freeform atom ("" reads as
       // absent), so only the raw-bytes assertion can fail on the residue
       // defect: before the fix, [""] wrote an empty iTunNORM atom that
-      // survived the save (taglib-qyw2 review).
+      // survived the save (taglib-qyw2 review). The atom's casing is matched
+      // case-insensitively here; Apple's casing is the subject of the
+      // mp4-items "writes Apple's iTunNORM casing" case (slice 2d).
+      const soundCheckAtom = /itunnorm/i;
       const taglib = taglibs[backend];
       const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
 
@@ -1924,7 +1954,7 @@ describe("removeProperty (taglib-qyw2)", () => {
       const seeded = seed.getFileBuffer();
       seed.dispose();
       expect(
-        new TextDecoder().decode(seeded).includes("iTunNORM"),
+        soundCheckAtom.test(new TextDecoder("latin1").decode(seeded)),
         `${backend}: seed did not write the freeform atom`,
       ).toStrictEqual(true);
 
@@ -1934,7 +1964,7 @@ describe("removeProperty (taglib-qyw2)", () => {
       const removed = file.getFileBuffer();
       file.dispose();
       expect(
-        new TextDecoder().decode(removed).includes("iTunNORM"),
+        soundCheckAtom.test(new TextDecoder("latin1").decode(removed)),
         `${backend}: empty freeform atom survives removeProperty`,
       ).toStrictEqual(false);
     });

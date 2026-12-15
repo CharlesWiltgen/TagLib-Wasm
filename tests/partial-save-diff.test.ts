@@ -236,6 +236,42 @@ describe("partial save in place", () => {
     }
   });
 
+  it.fails("[emscripten] leaves an untouched owner's items intact [taglib-mfmy.3 2a]", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const seed = await mp3WithApeAndId3v1();
+    const path = await createTempFile(".mp3");
+    await writeFile(path, seed);
+    try {
+      const before = await bytesAt(path);
+      const apeBefore = apeTagBytes(before);
+      const v1Before = before.subarray(before.length - 128);
+      const file = await tl.open(path, WINDOWS);
+      try {
+        // A non-basic property write reaches ID3v2 only; APEv2 and ID3v1 are
+        // owners this edit never names.
+        file.setProperties({ COMPOSER: ["Only V2"] });
+        await file.saveToFile();
+      } finally {
+        file.dispose();
+      }
+      const saved = await bytesAt(path);
+      const apeAfter = apeTagBytes(saved);
+      // The item payload is untouched; TagLib's own save normalizes the
+      // footer's "header present" flag bit, as it does for a full-handle save.
+      expect(apeAfter.subarray(0, apeAfter.length - 32)).toStrictEqual(
+        apeBefore.subarray(0, apeBefore.length - 32),
+      );
+      expect(apeAfter.length).toStrictEqual(apeBefore.length);
+      expect(saved.subarray(saved.length - 128)).toStrictEqual(v1Before);
+      const reopened = await tl.open(new Uint8Array(saved), { partial: false });
+      const composer = reopened.getProperty("COMPOSER");
+      reopened.dispose();
+      expect(composer).toStrictEqual(["Only V2"]);
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+
   it("[emscripten] refuses a moved source loudly and touches nothing", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
     const path = await createTempFile(".mp3");
