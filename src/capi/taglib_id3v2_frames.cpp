@@ -18,14 +18,6 @@
 #include <string_view>
 #include <vector>
 
-// v2.4 frame header layout: bytes 0-3 ID, 4-7 syncsafe size, 8-9 flags.
-static uint16_t frame_flags(const TagLib::ByteVector& rendered) {
-    if (rendered.size() < 10) return 0;
-    return static_cast<uint16_t>(
-        (std::to_integer<uint8_t>(static_cast<std::byte>(rendered[8])) << 8) |
-        std::to_integer<uint8_t>(static_cast<std::byte>(rendered[9])));
-}
-
 static bool frame_matches_filter(const TagLib::ID3v2::Frame* frame,
                                    const char* filter, bool has_filter,
                                    size_t filter_len)
@@ -69,21 +61,17 @@ tl_error_code read_id3v2_frames_to_msgpack(
 
     mpack_start_array(&writer, static_cast<uint32_t>(matched.size()));
     for (const auto* frame : matched) {
-        TagLib::ByteVector rendered = frame->render();
-        // Frame::render() always emits the 10-byte v2.3/v2.4 header (the
-        // frame's current header version may still be the source tag's 2.2
-        // while headerSize() reports 6). The rendered field data is frame->size().
-        TagLib::ByteVector body = rendered.mid(rendered.size() - frame->size());
+        const RenderedId3v2Frame rendered = render_id3v2_frame(*frame);
         TagLib::ByteVector id = frame->frameID();
 
         mpack_start_map(&writer, 3);
         mpack_write_cstr(&writer, "id");
         mpack_write_str(&writer, id.data(), static_cast<uint32_t>(id.size()));
         mpack_write_cstr(&writer, "data");
-        mpack_write_bin(&writer, body.data(),
-                        static_cast<uint32_t>(body.size()));
+        mpack_write_bin(&writer, rendered.body.data(),
+                        static_cast<uint32_t>(rendered.body.size()));
         mpack_write_cstr(&writer, "flags");
-        mpack_write_u16(&writer, frame_flags(rendered));
+        mpack_write_u16(&writer, rendered.flags);
         mpack_finish_map(&writer);
     }
     mpack_finish_array(&writer);

@@ -1342,20 +1342,21 @@ Get the tag object for reading/writing basic metadata.
 tag(): MutableTag
 ```
 
-Returns a `MutableTag` object with getters and setters for metadata fields. Each
-read field is `undefined` when the tag does not carry it:
+Returns a `MutableTag` object with getters and setters for metadata fields. The
+scalar getters return TagLib's raw scalar values — an empty string or `0` when
+absent; `date` is `undefined` when absent:
 
 ```typescript
 interface MutableTag {
-  // Read properties (readonly; undefined when absent)
-  readonly title: string | undefined;
-  readonly artist: string | undefined;
-  readonly album: string | undefined;
-  readonly comment: string | undefined;
-  readonly genre: string | undefined;
-  readonly year: number | undefined;
+  // Read properties (readonly)
+  readonly title: string;
+  readonly artist: string;
+  readonly album: string;
+  readonly comment: string;
+  readonly genre: string;
+  readonly year: number; // 0 when absent
   readonly date: string | undefined; // Full release date (e.g. "1975-10-31"), the lossless companion to `year`. Same underlying tag at higher precision.
-  readonly track: number | undefined;
+  readonly track: number; // 0 when absent
 
   // Write methods (chainable)
   setTitle(value: string): MutableTag;
@@ -1364,8 +1365,8 @@ interface MutableTag {
   setComment(value: string): MutableTag;
   setGenre(value: string): MutableTag;
   setYear(value: number): MutableTag;
-  setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears both date and year.
-  setTrack(value: number, total?: number): MutableTag; // Explicit total writes "n/total"; omitted or non-positive total calls Tag::setTrack (bare number, clearing any stated total); non-positive value clears the field.
+  setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears DATE (a legacy Xiph YEAR field can still remain).
+  setTrack(value: number, total?: number): MutableTag; // Supplying total writes through the TRACKNUMBER property: "n/total" when total > 0, bare "n" otherwise (retaining a legacy Xiph TRACKNUM). Omitting total calls Tag::setTrack (bare number, clearing any stated total and Xiph TRACKNUM). A non-positive value clears the field.
 }
 ```
 
@@ -1424,9 +1425,11 @@ setProperties(properties: PropertyMap): void
 
 ##### getProperty()
 
-Get all values for a property key. Tag reads are arrays (taglib-sip2) —
-`undefined` means the key is absent; use `?.[0]` for the first value. The scalar
-convenience lives in the typed accessors (`tag().title`).
+Get all values for a property key. Tag reads are arrays of raw strings
+(taglib-sip2) — `undefined` means the key is absent; use `?.[0]` for the first
+value. Boolean/numeric interpretation lives on `ExtendedTag` /
+`readExtendedTag()`, not on this raw PropertyMap getter. The scalar convenience
+lives in the typed accessors (`tag().title`).
 
 ```typescript
 getProperty(key: string): string[] | undefined
@@ -2101,17 +2104,21 @@ file.getProperty("replayGainAlbumPeak"); // string[] | undefined
 
 ##### Apple Sound Check and gapless playback
 
-Both are freeform MP4 atoms, written with Apple's exact casing (`iTunNORM` /
-`iTunSMPB`) rather than an upper-cased variant, so other tools recognise them.
+Both are freeform MP4 atoms. PropertyMap writes use TagLib's canonical
+upper-cased freeform fallback (`----:com.apple.iTunes:ITUNNORM` /
+`----:com.apple.iTunes:ITUNSMPB`), as explained in the
+[MP4 freeform casing note](./property-map.md). When another tool requires
+Apple's exact casing (`iTunNORM` / `iTunSMPB`), write the exact atom with
+`setMP4Item()` / `getMP4Item()` or the typed freeform API.
 
 ```typescript
-// Volume normalization (iTunNORM)
-file.setProperty("appleSoundCheck", iTunNORM);
-file.getProperty("appleSoundCheck"); // string[] | undefined
+// Volume normalization with Apple's exact casing (iTunNORM)
+file.setMP4Item("----:com.apple.iTunes:iTunNORM", iTunNORM);
+file.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 
-// Gapless playback: encoder delay and padding (iTunSMPB)
-file.setProperty("appleGaplessInfo", iTunSMPB);
-file.getProperty("appleGaplessInfo"); // string[] | undefined
+// Gapless playback with Apple's exact casing (iTunSMPB)
+file.setMP4Item("----:com.apple.iTunes:iTunSMPB", iTunSMPB);
+file.getMP4Item("----:com.apple.iTunes:iTunSMPB"); // string | undefined
 ```
 
 #### File Operations
@@ -2138,10 +2145,12 @@ reopened. Calling `save()` while any `saveToFile()` is in flight throws.
   output is TagLib's documented lossy downgrade: TDRC becomes TYER+TDAT+TIME,
   TDOR becomes TORY, TIPL/TMCL become IPLS, v2.4-only frames are dropped, and
   UTF-8 text is coerced to UTF-16.
-- `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) syncs ID3v1 from
-  ID3v2; `"keep"` writes only ID3v2, leaving the on-disk ID3v1 block untouched;
-  `"remove"` deletes the ID3v1 block. The values are exported as the
-  `Id3v1SaveMode` type.
+- `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) makes TagLib
+  fill missing ID3v1 fields from ID3v2 without overwriting existing non-empty
+  ID3v1 fields (and fills missing ID3v2 fields from ID3v1 the same way), so
+  conflicting values can remain different; `"keep"` writes only ID3v2, leaving
+  the on-disk ID3v1 block untouched; `"remove"` deletes the ID3v1 block. The
+  values are exported as the `Id3v1SaveMode` type.
 
 **Note**: For a buffer or `File` input this modifies the in-memory
 representation only; write the buffer to disk or use `saveToFile()`. A handle
@@ -2522,9 +2531,7 @@ interface TypedAudioFile<F extends FileType> extends Omit<
 > {
   getFormat(): F;
   audioProperties(): TypedAudioProperties<F> | undefined;
-  getProperty<K extends FormatPropertyKey<F>>(
-    key: K,
-  ): PropertyValue<K>[] | undefined;
+  getProperty<K extends FormatPropertyKey<F>>(key: K): string[] | undefined;
   setProperty<K extends FormatPropertyKey<F>>(
     key: K,
     value: PropertyValue<K>,

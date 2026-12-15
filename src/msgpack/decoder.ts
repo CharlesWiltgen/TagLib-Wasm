@@ -11,30 +11,36 @@ import type {
 import type { MessagePackDataType, RawTagData } from "./types.ts";
 import { remapKeysFromTagLib } from "../constants/properties.ts";
 
-// Native writes are unbounded, and TagLib's own parse caps are 50,000 ID3v2
-// frames / Xiph fields; a WASI projection snapshot carries those properties
-// plus fixed channels, so its container limits must cover both the map and a
-// property's value array. Explicit and bounded rather than the library's
-// UINT32_MAX default so a malformed buffer cannot demand unlimited entries.
-const MAX_CONTAINER_LENGTH = 100_000;
+/**
+ * Derive decoder limits from the payload itself. Every array element, map
+ * entry, string, binary or extension consumes at least one byte of the encoded
+ * buffer, so a valid MessagePack value cannot declare more entries/bytes than
+ * the buffer holds. This replaces arbitrary fixed caps (which rejected valid
+ * high-cardinality properties) while still rejecting a malformed header that
+ * claims more than the available bytes can supply.
+ */
+function decodeOptionsFor(buffer: Uint8Array): DecoderOptions {
+  const limit = Math.max(1, buffer.length);
+  return {
+    useBigInt64: false,
+    maxStrLength: limit,
+    maxBinLength: limit,
+    maxArrayLength: limit,
+    maxMapLength: limit,
+    maxExtLength: limit,
+  };
+}
 
 const MSGPACK_DECODE_OPTIONS: DecoderOptions = {
   useBigInt64: false,
-  // Match the transport's binary bound: accepted public values include 1 MiB
-  // MP4 item strings, and the WASI read projection decodes them on refresh.
-  maxStrLength: 50_000_000,
-  maxBinLength: 50_000_000,
-  maxArrayLength: MAX_CONTAINER_LENGTH,
-  maxMapLength: MAX_CONTAINER_LENGTH,
-  maxExtLength: 50_000_000,
 };
 
 export function decodeTagData(msgpackBuffer: Uint8Array): RawTagData {
   try {
-    const raw = decode(msgpackBuffer, MSGPACK_DECODE_OPTIONS) as Record<
-      string,
-      unknown
-    >;
+    const raw = decode(
+      msgpackBuffer,
+      decodeOptionsFor(msgpackBuffer),
+    ) as Record<string, unknown>;
     return remapKeysFromTagLib(raw);
   } catch (error) {
     throw new MetadataError(
@@ -48,10 +54,10 @@ export function decodeAudioProperties(
   msgpackBuffer: Uint8Array,
 ): AudioProperties {
   try {
-    const raw = decode(msgpackBuffer, MSGPACK_DECODE_OPTIONS) as Record<
-      string,
-      unknown
-    >;
+    const raw = decode(
+      msgpackBuffer,
+      decodeOptionsFor(msgpackBuffer),
+    ) as Record<string, unknown>;
     if ("length" in raw && !("duration" in raw)) {
       raw.duration = raw.length;
       delete raw.length;
@@ -67,7 +73,10 @@ export function decodeAudioProperties(
 
 export function decodePropertyMap(msgpackBuffer: Uint8Array): PropertyMap {
   try {
-    return decode(msgpackBuffer, MSGPACK_DECODE_OPTIONS) as PropertyMap;
+    return decode(
+      msgpackBuffer,
+      decodeOptionsFor(msgpackBuffer),
+    ) as PropertyMap;
   } catch (error) {
     throw new MetadataError(
       "read",
@@ -78,9 +87,12 @@ export function decodePropertyMap(msgpackBuffer: Uint8Array): PropertyMap {
 
 export function decodePicture(msgpackBuffer: Uint8Array): Picture {
   try {
-    const picture = decode(msgpackBuffer, MSGPACK_DECODE_OPTIONS) as any;
+    const picture = decode(
+      msgpackBuffer,
+      decodeOptionsFor(msgpackBuffer),
+    ) as Record<string, unknown>;
     coercePictureData(picture);
-    return picture as Picture;
+    return picture as unknown as Picture;
   } catch (error) {
     throw new MetadataError(
       "read",
@@ -91,10 +103,14 @@ export function decodePicture(msgpackBuffer: Uint8Array): Picture {
 
 export function decodePictureArray(msgpackBuffer: Uint8Array): Picture[] {
   try {
-    const pictures = decode(msgpackBuffer, MSGPACK_DECODE_OPTIONS) as any[];
+    const pictures = decode(
+      msgpackBuffer,
+      decodeOptionsFor(msgpackBuffer),
+    ) as unknown[];
     return pictures.map((picture) => {
-      coercePictureData(picture);
-      return picture as Picture;
+      const record = picture as Record<string, unknown>;
+      coercePictureData(record);
+      return record as unknown as Picture;
     });
   } catch (error) {
     throw new MetadataError(
@@ -109,7 +125,10 @@ export function decodeMessagePack<T = unknown>(
   options: Partial<DecoderOptions> = {},
 ): T {
   try {
-    const mergedOptions = { ...MSGPACK_DECODE_OPTIONS, ...options };
+    const mergedOptions = {
+      ...decodeOptionsFor(msgpackBuffer),
+      ...options,
+    };
     return decode(msgpackBuffer, mergedOptions) as T;
   } catch (error) {
     throw new MetadataError(
@@ -157,7 +176,7 @@ export function decodeMessagePackAuto(
   msgpackBuffer: Uint8Array,
 ): ExtendedTag | AudioProperties | Picture | PropertyMap {
   try {
-    const decoded = decode(msgpackBuffer, MSGPACK_DECODE_OPTIONS);
+    const decoded = decode(msgpackBuffer, decodeOptionsFor(msgpackBuffer));
     if (decoded && typeof decoded === "object") {
       const obj = decoded as Record<string, unknown>;
       if (isAudioProperties(obj)) {
@@ -192,14 +211,7 @@ export function decodeMessagePackAuto(
 
 export function isValidMessagePack(buffer: Uint8Array): boolean {
   try {
-    decode(buffer, {
-      ...MSGPACK_DECODE_OPTIONS,
-      maxStrLength: 1000,
-      maxBinLength: 1000,
-      maxArrayLength: 100,
-      maxMapLength: 100,
-      maxExtLength: 1000,
-    });
+    decode(buffer, decodeOptionsFor(buffer));
     return true;
   } catch {
     return false;
@@ -230,14 +242,7 @@ export function getMessagePackInfo(buffer: Uint8Array): {
   if (buffer.length === 0) return info;
 
   try {
-    const decoded = decode(buffer, {
-      ...MSGPACK_DECODE_OPTIONS,
-      maxStrLength: 100,
-      maxBinLength: 100,
-      maxArrayLength: 10,
-      maxMapLength: 10,
-      maxExtLength: 100,
-    });
+    const decoded = decode(buffer, decodeOptionsFor(buffer));
     info.isValid = true;
     info.type = detectType(decoded);
   } catch {
@@ -250,12 +255,10 @@ export function decodeFastTagData(
   msgpackBuffer: Uint8Array,
 ): Pick<ExtendedTag, "title" | "artist" | "album" | "year" | "track"> {
   try {
-    const decoded = decode(msgpackBuffer, {
-      ...MSGPACK_DECODE_OPTIONS,
-      maxStrLength: 10_000,
-      maxArrayLength: 100,
-      maxMapLength: 50,
-    }) as ExtendedTag;
+    const decoded = decode(
+      msgpackBuffer,
+      decodeOptionsFor(msgpackBuffer),
+    ) as ExtendedTag;
     return {
       ...(decoded.title !== undefined ? { title: decoded.title } : {}),
       ...(decoded.artist !== undefined ? { artist: decoded.artist } : {}),

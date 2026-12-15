@@ -42,13 +42,6 @@ bool isMp4Bytes(std::span<const char> bytes) {
     return bytes.size() >= 12 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
 }
 
-TagLib::StringList toValues(const std::string& value) {
-    TagLib::StringList values;
-    if (!value.empty())
-        values.append(TagLib::String(value, TagLib::String::UTF8));
-    return values;
-}
-
 unsigned int parsePositiveNumber(const std::string& text) {
     char* numericEnd = nullptr;
     const long long signedNumber = std::strtoll(text.c_str(), &numericEnd, 10);
@@ -278,22 +271,6 @@ bool LiveFile::setScalar(const char* field, std::string_view value) {
         return true;
     }
     return false;
-}
-
-bool LiveFile::setProperty(std::string_view key, std::string_view value) {
-    if (key.empty() || !isValid()) return false;
-    TagLib::File* file = ref_->file();
-    TagLib::PropertyMap map = file->properties();
-    const std::string keyText(key);
-    const TagLib::String name(keyText, TagLib::String::UTF8);
-    const std::string text(value);
-    if (text.empty()) {
-        map.erase(name);
-    } else {
-        map[name] = toValues(text);
-    }
-    file->setProperties(map);
-    return true;
 }
 
 tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {

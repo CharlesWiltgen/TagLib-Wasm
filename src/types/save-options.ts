@@ -28,7 +28,9 @@ export interface SaveOptions {
   /**
    * ID3v1 handling for MP3 files. Default `"write"`.
    *
-   * - `"write"`: sync ID3v1 from ID3v2 (the historical default)
+   * - `"write"`: TagLib fills missing fields in both directions without
+   *   overwriting existing non-empty values (so conflicting values can remain
+   *   different)
    * - `"keep"`: do not write ID3v1; the on-disk block stays untouched
    * - `"remove"`: delete the ID3v1 block
    */

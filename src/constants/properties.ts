@@ -163,22 +163,32 @@ export function propertyKeyAliases(key: string): string[] {
   return [...(_spellingsByIdentity[identity] ?? [])];
 }
 
+/**
+ * Deterministic rank of one spelling within a property field: the canonical
+ * wire spelling ranks first, then the declared READ_ALIASES order. Unknown
+ * keys rank last so a known identity always wins.
+ */
+export function propertySpellingRank(
+  identity: string,
+  spelling: string,
+): number {
+  const index = propertyKeyAliases(identity).indexOf(asciiUpper(spelling));
+  return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+}
+
 /** Remap all keys of an object from TagLib ALL_CAPS to camelCase. */
 export function remapKeysFromTagLib<V>(
   obj: Record<string, V>,
 ): Record<string, V> {
   const result: Record<string, V> = {};
+  const ranks: Record<string, number> = {};
   for (const [key, value] of Object.entries(obj)) {
-    // Canonical spelling wins over an alias when both are present. The WASI
-    // read sends a known field under its camelCase name, so either form counts.
-    const canonical = READ_ALIASES[key];
-    if (
-      canonical !== undefined &&
-      (canonical in obj || fromTagLibKey(canonical) in obj)
-    ) {
-      continue;
+    const outKey = fromTagLibKey(key);
+    const rank = propertySpellingRank(outKey, key);
+    if (!(outKey in result) || rank < ranks[outKey]) {
+      result[outKey] = value;
+      ranks[outKey] = rank;
     }
-    result[fromTagLibKey(key)] = value;
   }
   return result;
 }

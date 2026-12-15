@@ -22,7 +22,6 @@ const MUTATORS: ReadonlySet<string> = new Set([
   "setMP4Item",
   "removeMP4Item",
   "setMP4FreeformItems",
-  "applyMP4AtomEdit",
   "setTagData",
   "setPictures",
   "addPicture",

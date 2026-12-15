@@ -3,8 +3,7 @@
  *
  * The projection carries every non-freeform item under `_mp4Items` and the
  * typed freeform list under `_mp4Freeform`, both generated from the live
- * MP4::Tag. Exact-atom existence is therefore a map lookup, never a property
- * slot: a freeform twin must not answer for an atom the file does not have.
+ * MP4::Tag. A freeform twin never answers for an atom the file does not have.
  */
 
 import type { RawMP4FreeformItem } from "../../types/tags.ts";
@@ -14,7 +13,6 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 interface ItemEntry {
   value?: unknown;
-  property?: string;
 }
 
 function itemMap(tagData: Record<string, unknown>): Record<string, ItemEntry> {
@@ -46,14 +44,6 @@ function exactFreeformItem(
   );
 }
 
-/** The property key TagLib maps this exact atom to, when any. */
-export function itemProperty(
-  tagData: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  return itemMap(tagData)[key]?.property;
-}
-
 /** `getMP4Item`: the exact atom's string form, never a field's value. */
 export function getMP4Item(
   tagData: Record<string, unknown>,
@@ -67,15 +57,4 @@ export function getMP4Item(
   return typeof value === "string" || typeof value === "number"
     ? String(value)
     : "";
-}
-
-/** Exact-atom existence: the raw item map or the typed freeform list. */
-export function hasMP4Item(
-  tagData: Record<string, unknown>,
-  key: string,
-): boolean {
-  if (key.startsWith("----:")) {
-    return exactFreeformItem(tagData, key) !== undefined;
-  }
-  return itemMap(tagData)[key] !== undefined;
 }

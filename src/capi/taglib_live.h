@@ -66,13 +66,6 @@ public:
     bool setScalar(const char* field, std::string_view value);
 
     /**
-     * Write one property: read file->properties(), modify the key (an empty
-     * value removes it), then file->setProperties(map). \a key is length-
-     * delimited so an embedded NUL cannot truncate to another field.
-     */
-    bool setProperty(std::string_view key, std::string_view value);
-
-    /**
      * Apply one live write map to the open file: property fields, structured
      * channels, raw ID3v2 frames and exact MP4 atom edits.
      */

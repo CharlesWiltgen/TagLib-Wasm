@@ -26,22 +26,22 @@
  * ```
  */
 export interface MutableTag {
-  /** Track title (undefined when absent) */
-  readonly title: string | undefined;
-  /** Artist name (undefined when absent) */
-  readonly artist: string | undefined;
-  /** Album name (undefined when absent) */
-  readonly album: string | undefined;
-  /** Comment (undefined when absent) */
-  readonly comment: string | undefined;
-  /** Genre (undefined when absent) */
-  readonly genre: string | undefined;
-  /** Year (undefined when absent) */
-  readonly year: number | undefined;
-  /** Full release date, e.g. "1975-10-31" or "1975". Lossless companion to {@link year}. */
+  /** Track title (empty string when absent) */
+  readonly title: string;
+  /** Artist name (empty string when absent) */
+  readonly artist: string;
+  /** Album name (empty string when absent) */
+  readonly album: string;
+  /** Comment (empty string when absent) */
+  readonly comment: string;
+  /** Genre (empty string when absent) */
+  readonly genre: string;
+  /** Year (0 when absent) */
+  readonly year: number;
+  /** Full release date, e.g. "1975-10-31" or "1975" (`undefined` when absent). Lossless companion to {@link year}. */
   readonly date: string | undefined;
-  /** Track number (undefined when absent) */
-  readonly track: number | undefined;
+  /** Track number (0 when absent) */
+  readonly track: number;
   /** Set the track title */
   setTitle(value: string): MutableTag;
   /** Set the artist name */
@@ -61,11 +61,12 @@ export interface MutableTag {
    */
   setDate(value: string): MutableTag;
   /**
-   * Set the track number. Pass `total` to write an explicit `"n/total"` pair
-   * through the TRACKNUMBER property; omit it to call TagLib's
-   * `Tag::setTrack`, which writes the bare number and clears any stated
-   * denominator. A non-positive `total` writes the bare number; a non-positive
-   * `value` clears the field.
+   * Set the track number. Pass `total` to write through the TRACKNUMBER
+   * property: a positive total writes `"n/total"`, a non-positive total writes
+   * the bare number; property writes retain a legacy Xiph `TRACKNUM` field.
+   * Omit `total` to call TagLib's `Tag::setTrack`, which writes the bare
+   * number and clears any stated denominator (on Xiph it also removes legacy
+   * `TRACKNUM`). A non-positive `value` clears the field.
    */
   setTrack(value: number, total?: number): MutableTag;
 }

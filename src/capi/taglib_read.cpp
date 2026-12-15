@@ -170,10 +170,15 @@ void write_property_entry(
     mpack_writer_t* writer,
     const std::pair<const TagLib::String, TagLib::StringList>& entry) {
     if (entry.second.isEmpty()) return;
-    std::string prop_key = entry.first.to8Bit(true);
-    const FieldMapping* mapping = find_by_prop(prop_key.c_str());
-    const char* out_key = mapping ? mapping->camel : prop_key.c_str();
-    mpack_write_cstr(writer, out_key);
+    const std::string prop_key = entry.first.to8Bit(true);
+    if (const FieldMapping* mapping = find_by_prop(prop_key)) {
+        mpack_write_cstr(writer, mapping->camel);
+    } else {
+        // Length-aware: a key with an embedded NUL must not be truncated to a
+        // different property (or its prefix) on the wire.
+        mpack_write_str(writer, prop_key.data(),
+                        static_cast<uint32_t>(prop_key.size()));
+    }
     // Raw property transport is lossless: every value and spelling crosses
     // verbatim. Boolean interpretation belongs to the typed surface only.
     write_string_list(writer, entry.second);
@@ -192,16 +197,10 @@ void write_mp4_items(mpack_writer_t* writer,
     for (const auto& entry : items) {
         write_mpack_string(writer,
                            TagLib::String(entry.name, TagLib::String::UTF8));
-        mpack_start_map(writer, entry.property.empty() ? 1 : 2);
+        mpack_start_map(writer, 1);
         mpack_write_cstr(writer, "value");
         write_mpack_string(writer,
                            TagLib::String(entry.value, TagLib::String::UTF8));
-        if (!entry.property.empty()) {
-            mpack_write_cstr(writer, "property");
-            write_mpack_string(
-                writer,
-                TagLib::String(entry.property, TagLib::String::UTF8));
-        }
         mpack_finish_map(writer);
     }
     mpack_finish_map(writer);

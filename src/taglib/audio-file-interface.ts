@@ -18,6 +18,7 @@ import type {
   MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import type { FormatPropertyKey } from "../types/format-property-keys.ts";
+import type { PropertyKey, PropertyValue } from "../constants.ts";
 import type {
   EventTimingCodes,
   SynchronizedLyrics,
@@ -64,13 +65,12 @@ export interface AudioFile {
   /**
    * Get a property's values by key (typed version).
    *
-   * Returns ALL values for the key — tag reads are arrays (taglib-sip2); the
-   * scalar convenience lives in the typed accessors (`tag().title`). `undefined`
-   * means the key is absent. Use `?.[0]` for the first value.
+   * Returns ALL values as raw strings — tag reads are arrays (taglib-sip2);
+   * the scalar convenience lives in the typed accessors (`tag().title`).
+   * Boolean/numeric interpretation belongs to `ExtendedTag`/`readExtendedTag`.
+   * `undefined` means the key is absent. Use `?.[0]` for the first value.
    */
-  getProperty<K extends import("../constants.ts").PropertyKey>(
-    key: K,
-  ): import("../constants.ts").PropertyValue<K>[] | undefined;
+  getProperty<K extends PropertyKey>(key: K): string[] | undefined;
 
   /**
    * Get a property's values by key (string version).
@@ -87,10 +87,7 @@ export interface AudioFile {
    * Boolean values are converted to the canonical `"1"`/`"0"` wire strings
    * before dispatch on both backends.
    */
-  setProperty<K extends import("../constants.ts").PropertyKey>(
-    key: K,
-    value: import("../constants.ts").PropertyValue<K>,
-  ): void;
+  setProperty<K extends PropertyKey>(key: K, value: PropertyValue<K>): void;
 
   /** Set a single property value (string version). The read-modify-write form. */
   setProperty(key: string, value: string): void;
@@ -413,13 +410,11 @@ export interface TypedAudioFile<F extends FileType> extends Omit<
 
   audioProperties(): TypedAudioProperties<F> | undefined;
 
-  getProperty<K extends FormatPropertyKey<F>>(
-    key: K,
-  ): import("../constants.ts").PropertyValue<K>[] | undefined;
+  getProperty<K extends FormatPropertyKey<F>>(key: K): string[] | undefined;
 
   setProperty<K extends FormatPropertyKey<F>>(
     key: K,
-    value: import("../constants.ts").PropertyValue<K>,
+    value: PropertyValue<K>,
   ): void;
 
   removeProperty<K extends FormatPropertyKey<F>>(key: K): void;

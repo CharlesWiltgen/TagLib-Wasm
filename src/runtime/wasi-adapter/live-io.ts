@@ -6,7 +6,7 @@
  * parsed TagLib file the handle owns.
  */
 
-import { encodeTagData } from "../../msgpack/encoder.ts";
+import { encodePropertyMap, encodeTagData } from "../../msgpack/encoder.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
@@ -177,7 +177,7 @@ export function setLiveProperties(
   handle: number,
   map: Record<string, string[]>,
 ): boolean {
-  const bytes = encodeTagData(map);
+  const bytes = encodePropertyMap(map);
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   if (wasi.tl_live_set_properties(handle, payload.ptr, payload.size) !== 0) {

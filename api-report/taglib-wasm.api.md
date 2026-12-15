@@ -97,7 +97,7 @@ export interface AudioFile {
     getMP4FreeformItems(): MP4FreeformItem[];
     getMP4Item(key: string): string | undefined;
     getPictures(): Picture[];
-    getProperty<K extends PropertyKey_2>(key: K): PropertyValue<K>[] | undefined;
+    getProperty<K extends PropertyKey_2>(key: K): string[] | undefined;
     getProperty(key: string): string[] | undefined;
     getRating(): NormalizedRating | undefined;
     getRatings(): Rating[];
@@ -779,11 +779,11 @@ export interface MpegAudioProperties {
 
 // @public
 export interface MutableTag {
-    readonly album: string | undefined;
-    readonly artist: string | undefined;
-    readonly comment: string | undefined;
+    readonly album: string;
+    readonly artist: string;
+    readonly comment: string;
     readonly date: string | undefined;
-    readonly genre: string | undefined;
+    readonly genre: string;
     setAlbum(value: string): MutableTag;
     setArtist(value: string): MutableTag;
     setComment(value: string): MutableTag;
@@ -792,9 +792,9 @@ export interface MutableTag {
     setTitle(value: string): MutableTag;
     setTrack(value: number, total?: number): MutableTag;
     setYear(value: number): MutableTag;
-    readonly title: string | undefined;
-    readonly track: number | undefined;
-    readonly year: number | undefined;
+    readonly title: string;
+    readonly track: number;
+    readonly year: number;
 }
 
 // @public
@@ -1167,7 +1167,7 @@ export interface TypedAudioFile<F extends FileType> extends Omit<AudioFile, "get
     // (undocumented)
     getFormat(): F;
     // (undocumented)
-    getProperty<K extends FormatPropertyKey<F>>(key: K): PropertyValue<K>[] | undefined;
+    getProperty<K extends FormatPropertyKey<F>>(key: K): string[] | undefined;
     // (undocumented)
     removeProperty<K extends FormatPropertyKey<F>>(key: K): void;
     // (undocumented)

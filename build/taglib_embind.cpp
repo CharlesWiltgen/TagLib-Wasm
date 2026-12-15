@@ -596,47 +596,6 @@ static std::string mp4_freeform_val_to_bytes(const val& value) {
                        bytes.size());
 }
 
-// Test-only (ADR-010 decision 7): expose TagLib's full atom -> property map so
-// the TypeScript ownership table can be validated against TagLib in both
-// directions. Emits a JSON object; an atom name is four byte codes, so a
-// non-ASCII byte is emitted as \u00XX (Latin-1 semantics) and JSON.parse gives
-// back the same character.
-class MP4PropertyMapProbe : public TagLib::MP4::ItemFactory {
-public:
-    std::string propertyMapJson() const {
-        std::string json = "{";
-        bool first = true;
-        for (const auto& [name, property] : namePropertyMap()) {
-            if (!first) json += ',';
-            first = false;
-            json += jsonString(std::string(name.data(), name.size()));
-            json += ':';
-            json += jsonString(property.to8Bit(true));
-        }
-        json += '}';
-        return json;
-    }
-
-private:
-    static std::string jsonString(const std::string& bytes) {
-        std::string out = "\"";
-        for (const unsigned char c : bytes) {
-            if (c == '"' || c == '\\') {
-                out += '\\';
-                out += static_cast<char>(c);
-            } else if (c < 0x20 || c >= 0x7f) {
-                char escaped[7];
-                std::snprintf(escaped, sizeof escaped, "\\u%04x", c);
-                out += escaped;
-            } else {
-                out += static_cast<char>(c);
-            }
-        }
-        out += '"';
-        return out;
-    }
-};
-
 // Helper class to manage stream lifetime
 class FileHandle {
 private:
@@ -946,6 +905,7 @@ public:
         const int length = keys["length"].as<int>();
         for (int i = 0; i < length; i++) {
             std::string key = keys[i].as<std::string>();
+            if (key.find('\0') != std::string::npos) return false;
             val values = properties[key];
             if (!values.isArray()) continue;
             taglib_wasm::PropertyEdit edit;
@@ -983,6 +943,7 @@ public:
 
     bool setProperty(const std::string& key, const std::string& value) {
         requireValid();
+        if (key.find('\0') != std::string::npos) return false;
         std::vector<taglib_wasm::PropertyEdit> edits;
         taglib_wasm::PropertyEdit edit;
         edit.key = key;
@@ -1009,55 +970,14 @@ public:
         TagLib::String tagKey(key, TagLib::String::UTF8);
         
         if (tag->contains(tagKey)) {
-            TagLib::MP4::Item item = tag->item(tagKey);
+            const TagLib::MP4::Item item = tag->item(tagKey);
             if (item.isValid()) {
-                // A 4CC TagLib maps to a property renders through the
-                // factory: UInt, LongLong, IntPair and Bool take the property
-                // form ("3", "1"/"0", "n/t"), which the raw type switch below
-                // cannot express. Freeform keys keep their own read path.
-                auto const* factory = TagLib::MP4::ItemFactory::instance();
-                const TagLib::ByteVector rawName =
-                    tagKey.data(TagLib::String::Latin1);
-                if (key.compare(0, 5, "----:") != 0 &&
-                    !factory->propertyKeyForName(rawName).isEmpty()) {
-                    const auto parsed =
-                        factory->itemToProperty(rawName, item);
-                    return parsed.second.isEmpty()
-                               ? std::string()
-                               : parsed.second.front().to8Bit(true);
-                }
-                if (item.type() == TagLib::MP4::Item::Type::Int) {
-                    return std::to_string(item.toInt());
-                } else if (item.type() == TagLib::MP4::Item::Type::StringList && !item.toStringList().isEmpty()) {
-                    return item.toStringList().front().to8Bit(true);
-                } else if (item.type() == TagLib::MP4::Item::Type::Bool) {
-                    return item.toBool() ? "true" : "false";
-                } else if (item.type() == TagLib::MP4::Item::Type::Byte) {
-                    return std::to_string(item.toByte());
-                } else if (item.type() == TagLib::MP4::Item::Type::UInt) {
-                    return std::to_string(item.toUInt());
-                } else if (item.type() == TagLib::MP4::Item::Type::LongLong) {
-                    return std::to_string(item.toLongLong());
-                }
+                return taglib_wasm::mp4_item_string(
+                    TagLib::MP4::ItemFactory::instance(), tagKey, item);
             }
         }
         
         return "";
-    }
-    
-    // TagLib's own atom -> property key mapping (empty when unmapped).
-    std::string getMP4ItemProperty(const std::string& key) const {
-        requireValid();
-        auto const* mp4File =
-            dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return "";
-        TagLib::String tagKey(key, TagLib::String::UTF8);
-        auto const* factory = TagLib::MP4::ItemFactory::instance();
-        const TagLib::String property =
-            factory ? factory->propertyKeyForName(
-                          tagKey.data(TagLib::String::Latin1))
-                    : TagLib::String();
-        return property.to8Bit(true);
     }
 
     bool setMP4Item(const std::string& key, const std::string& value) {
@@ -1091,17 +1011,6 @@ public:
         return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
     }
 
-    // Exact atom existence, for a standard `getMP4Item` that must not answer
-    // from a freeform twin feeding the same property slot.
-    bool hasMP4Item(const std::string& key) const {
-        requireValid();
-        auto const* mp4File =
-            dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        return mp4File && mp4File->tag() &&
-               mp4File->tag()->contains(
-                   TagLib::String(key, TagLib::String::UTF8));
-    }
-
     // A vector of exact atom edits applied atomically: every edit is validated
     // before any is applied (ADR-010 decision 4). A rejected vector leaves the
     // item map unchanged.
@@ -1129,34 +1038,6 @@ public:
             list.push_back(std::move(edit));
         }
         return taglib_wasm::replay_mp4_atom_edits(fileRef->file(), list);
-    }
-
-    // One exact atom edit from JS; the values are raw bytes and the wrapper
-    // checks the boolean (ADR-010 decision 3).
-    bool applyMP4AtomEdit(const std::string& key, int type, const val& values) {
-        requireValid();
-        auto* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return false;
-
-        taglib_wasm::MP4AtomEdit edit;
-        edit.key = key;
-        edit.type = type;
-        // A malformed payload is an error, never an empty-value removal.
-        if (!values.isArray()) return false;
-        const int count = values["length"].as<int>();
-        for (int i = 0; i < count; i++) {
-            const std::string bytes = mp4_freeform_val_to_bytes(values[i]);
-            edit.values.emplace_back(
-                bytes.data(), static_cast<unsigned int>(bytes.size()));
-        }
-        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
-    }
-
-    // Test-only: TagLib's full atom -> property map as JSON, validated against
-    // the native-atom read mapping in tests/mp4-atom-property-map.test.ts.
-    std::string getMP4AtomPropertyMap() const {
-        requireValid();
-        return MP4PropertyMapProbe().propertyMapJson();
     }
 
     // Typed freeform atoms (taglib-gja): values are raw bytes on the boundary;
@@ -1787,8 +1668,9 @@ public:
     }
 
     // Raw ID3v2 frames (taglib-b67, MP3 only). data = frame BODY bytes.
-    // idFilter "" = all frames. Writes construct UnknownFrame (byte-identity;
-    // deliberately NOT FrameFactory — see the taglib-b67 design spec).
+    // idFilter "" = all frames. Writes build frames through TagLib's
+    // FrameFactory via create_id3v2_frame: modeled IDs become typed frames,
+    // unmodeled IDs stay unknown frames.
     val getId3v2Frames(const std::string& idFilter) const {
         requireValid();
         val frames = val::array();
@@ -1807,19 +1689,12 @@ public:
                  std::memcmp(id.data(), idFilter.data(), 4) != 0)) {
                 continue;
             }
-            TagLib::ByteVector rendered = frame->render();
-            TagLib::ByteVector body = rendered.mid(frame->headerSize());
-
-            unsigned int flags = 0;
-            if (rendered.size() >= 10) {
-                flags = (static_cast<unsigned char>(rendered[8]) << 8) |
-                        static_cast<unsigned char>(rendered[9]);
-            }
+            const RenderedId3v2Frame rendered = render_id3v2_frame(*frame);
 
             val obj = val::object();
             obj.set("id", std::string(id.data(), id.size()));
-            obj.set("data", byteVectorToUint8Array(body));
-            obj.set("flags", flags);
+            obj.set("data", byteVectorToUint8Array(rendered.body));
+            obj.set("flags", static_cast<unsigned int>(rendered.flags));
             frames.call<void>("push", obj);
         }
         return frames;
@@ -1980,13 +1855,9 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("writeComment", &FileHandle::writeComment)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)
-        .function("getMP4ItemProperty", &FileHandle::getMP4ItemProperty)
         .function("setMP4Item", &FileHandle::setMP4Item)
         .function("removeMP4Item", &FileHandle::removeMP4Item)
-        .function("hasMP4Item", &FileHandle::hasMP4Item)
-        .function("applyMP4AtomEdit", &FileHandle::applyMP4AtomEdit)
         .function("applyMP4AtomEdits", &FileHandle::applyMP4AtomEdits)
-        .function("getMP4AtomPropertyMap", &FileHandle::getMP4AtomPropertyMap)
         .function("getMP4FreeformItems", &FileHandle::getMP4FreeformItems)
         .function("getTag", &FileHandle::getTag)
         .function("getAudioProperties", &FileHandle::getAudioProperties)

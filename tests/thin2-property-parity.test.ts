@@ -7,7 +7,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
+import { MetadataError } from "../src/errors.ts";
 import { readExtendedTag } from "../src/utils/tag-mapping.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
 
@@ -103,17 +105,23 @@ describe("property transport parity fixes", () => {
       ).toStrictEqual({ strasseSharp: undefined, strasse: ["zwei"] });
     });
 
-    it(`[${backend}] an embedded NUL in a property key cannot erase the prefix field`, async () => {
+    it(`[${backend}] reserved-looking property names are ordinary FLAC properties`, async () => {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const file = await taglib.open(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
       );
       let saved: Uint8Array;
       try {
-        expect(file.getProperty("title")).toStrictEqual(["Kiss"]);
-        file.removeProperty("TITLE\0OTHER");
-        file.setProperty("TITLE\0OTHER", "x");
-        expect(file.getProperty("title")).toStrictEqual(["Kiss"]);
+        file.setProperty("length", "123");
+        expect(file.getProperty("length")).toStrictEqual(["123"]);
+        file.setProperties({
+          codec: ["codec-value"],
+          pictures: ["pictures-value"],
+          sampleRate: ["48000"],
+        });
+        expect(file.getProperty("codec")).toStrictEqual(["codec-value"]);
+        expect(file.getProperty("pictures")).toStrictEqual(["pictures-value"]);
+        expect(file.getProperty("sampleRate")).toStrictEqual(["48000"]);
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -121,7 +129,78 @@ describe("property transport parity fixes", () => {
       }
       const reopened = await taglib.open(saved);
       try {
-        expect(reopened.getProperty("title")).toStrictEqual(["Kiss"]);
+        expect(reopened.getProperty("length")).toStrictEqual(["123"]);
+        expect(reopened.getProperty("codec")).toStrictEqual(["codec-value"]);
+        expect(reopened.getProperty("pictures")).toStrictEqual([
+          "pictures-value",
+        ]);
+        expect(reopened.getProperty("sampleRate")).toStrictEqual(["48000"]);
+        reopened.removeProperty("length");
+        reopened.setProperties({ codec: [], pictures: [] });
+        expect(reopened.getProperty("length")).toBeUndefined();
+        expect(reopened.getProperty("codec")).toBeUndefined();
+        expect(reopened.getProperty("pictures")).toBeUndefined();
+        expect(reopened.save()).toStrictEqual(true);
+        saved = reopened.getFileBuffer();
+      } finally {
+        reopened.dispose();
+      }
+      const final = await taglib.open(saved);
+      try {
+        expect(final.getProperty("length")).toBeUndefined();
+        expect(final.getProperty("codec")).toBeUndefined();
+        expect(final.getProperty("pictures")).toBeUndefined();
+        expect(final.getProperty("sampleRate")).toStrictEqual(["48000"]);
+      } finally {
+        final.dispose();
+      }
+    });
+
+    it(`[${backend}] embedded NUL property keys are rejected before any mutation`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      let saved: Uint8Array;
+      let before: number[][];
+      let beforeTitle: string[] | undefined;
+      try {
+        const titleFrames = file.getId3v2Frames("TIT2");
+        expect(titleFrames.length).toBeGreaterThan(0);
+        before = titleFrames.map((frame) => [...frame.data]);
+        const beforeProps = file.properties();
+        beforeTitle = file.getProperty("title");
+
+        const rejected = [
+          () => file.setProperty("TITLE\0OTHER", "x"),
+          () => file.removeProperty("TITLE\0OTHER"),
+          () => file.setProperties({ "TITLE\0OTHER": ["x"] }),
+          () =>
+            file.setProperties({
+              title: ["Should Not Apply"],
+              "TITLE\0OTHER": ["x"],
+            }),
+        ];
+        for (const operation of rejected) {
+          expectThrows(operation, MetadataError, "embedded NUL");
+        }
+
+        expect(file.getProperty("title")).toStrictEqual(beforeTitle);
+        expect(file.properties()).toStrictEqual(beforeProps);
+        expect(
+          file.getId3v2Frames("TIT2").map((frame) => [...frame.data]),
+        ).toStrictEqual(before);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        expect(reopened.getProperty("title")).toStrictEqual(beforeTitle);
+        expect(
+          reopened.getId3v2Frames("TIT2").map((frame) => [...frame.data]),
+        ).toStrictEqual(before);
       } finally {
         reopened.dispose();
       }
@@ -137,7 +216,9 @@ describe("property transport parity fixes", () => {
         try {
           writer.setProperty("compilation", true);
           expect(readExtendedTag(writer).compilation).toStrictEqual(true);
-          expect(writer.getProperty("compilation")).toStrictEqual(["1"]);
+          const rawTrue: string[] | undefined =
+            writer.getProperty("compilation");
+          expect(rawTrue).toStrictEqual(["1"]);
           expect(writer.save()).toStrictEqual(true);
           trueBytes = writer.getFileBuffer();
         } finally {
@@ -156,7 +237,9 @@ describe("property transport parity fixes", () => {
         try {
           falseWriter.setProperty("compilation", false);
           expect(readExtendedTag(falseWriter).compilation).toStrictEqual(false);
-          expect(falseWriter.getProperty("compilation")).toStrictEqual(["0"]);
+          const rawFalse: string[] | undefined =
+            falseWriter.getProperty("compilation");
+          expect(rawFalse).toStrictEqual(["0"]);
           expect(falseWriter.save()).toStrictEqual(true);
           falseBytes = falseWriter.getFileBuffer();
         } finally {
@@ -171,6 +254,35 @@ describe("property transport parity fixes", () => {
         }
       });
     }
+
+    it(`[${backend}] high-cardinality MP3 properties save and read consistently`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const many = Array.from({ length: 100_001 }, (_, i) => `v${i}`);
+      const file = await taglib.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ artist: many });
+        expect(file.save()).toStrictEqual(true);
+        const afterSave = file.getProperty("artist");
+        expect(afterSave?.length).toStrictEqual(many.length);
+        expect(afterSave?.[0]).toStrictEqual(many[0]);
+        expect(afterSave?.[100_000]).toStrictEqual(many[100_000]);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        const read = reopened.getProperty("artist");
+        expect(read?.length).toStrictEqual(many.length);
+        expect(read?.[0]).toStrictEqual(many[0]);
+        expect(read?.[100_000]).toStrictEqual(many[100_000]);
+      } finally {
+        reopened.dispose();
+      }
+    });
 
     it(`[${backend}] high-cardinality FLAC properties survive save and reopen`, async () => {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
@@ -202,4 +314,38 @@ describe("property transport parity fixes", () => {
       }
     });
   }
+});
+
+describe("embedded NUL property keys fail identically on both backends", () => {
+  it("rejects single, bulk and removal keys with the same error", async () => {
+    const errors: Record<string, string[]> = {};
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      try {
+        const messages: string[] = [];
+        for (const operation of [
+          () => file.setProperty("TITLE\0OTHER", "x"),
+          () => file.removeProperty("TITLE\0OTHER"),
+          () => file.setProperties({ "TITLE\0OTHER": ["x"] }),
+        ]) {
+          let caught: unknown;
+          try {
+            operation();
+          } catch (error) {
+            caught = error;
+          }
+          expect(caught).toBeInstanceOf(MetadataError);
+          messages.push((caught as MetadataError).message);
+        }
+        errors[backend] = messages;
+      } finally {
+        file.dispose();
+      }
+    }
+    expect(errors.wasi).toStrictEqual(errors.emscripten);
+    expect(new Set(errors.wasi).size).toStrictEqual(1);
+  });
 });

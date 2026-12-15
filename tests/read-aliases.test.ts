@@ -170,6 +170,47 @@ describe("legacy-name FLAC read on both backends (taglib-7ru2)", () => {
       file.dispose();
     });
 
+    it(`[${backend}] competing aliases resolve identically for properties() and getProperty()`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const cases: Array<{
+        seed: Array<[string, string]>;
+        expected: string[];
+      }> = [
+        {
+          seed: [
+            ["EAN", "222"],
+            ["UPC", "111"],
+          ],
+          expected: ["111"],
+        },
+        {
+          seed: [
+            ["EAN", "222"],
+            ["UPC", "111"],
+            ["BARCODE", "333"],
+          ],
+          expected: ["333"],
+        },
+      ];
+      for (const { seed, expected } of cases) {
+        const file = await tl.open(
+          patchFlacComments(
+            new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+            seed,
+            [],
+          ),
+        );
+        try {
+          expect(file.getProperty("barcode")).toStrictEqual(expected);
+          expect(
+            (file.properties() as Record<string, string[]>).barcode,
+          ).toStrictEqual(expected);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
     it(`[${backend}] YEAR fallback works on a real DATE-less file`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(await yearOnlyFlac());

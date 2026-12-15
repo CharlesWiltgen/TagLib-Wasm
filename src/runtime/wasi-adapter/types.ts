@@ -65,13 +65,6 @@ export interface WasiModule {
   ): number;
   tl_live_get_state(handle: number, outSizePtr: number): number;
   tl_live_apply_write(handle: number, dataPtr: number, len: number): number;
-  tl_live_set_property(
-    handle: number,
-    keyPtr: number,
-    keyLen: number,
-    valuePtr: number,
-    valueLen: number,
-  ): number;
   tl_live_set_properties(handle: number, dataPtr: number, len: number): number;
   tl_live_get_id3v2_frames(
     handle: number,

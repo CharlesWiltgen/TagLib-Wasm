@@ -162,6 +162,7 @@ static tl_error_code decode_property_entry(
     if (klen > 0) mpack_read_bytes(&reader, key.data(), klen);
     mpack_done_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (key.find('\0') != std::string::npos) return TL_ERROR_INVALID_INPUT;
 
     if (key.empty() || should_skip(key)) {
         taglib_wasm::discard_value(&reader);
@@ -230,6 +231,68 @@ static tl_error_code decode_msgpack_to_edits(
         if (mpack_reader_error(&reader) != mpack_ok) break;
     }
 
+    mpack_done_map(&reader);
+    mpack_error_t error = mpack_reader_destroy(&reader);
+    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+}
+
+/*!
+ * Decode one entry of a plain PropertyMap patch: `{key: [string, ...]}` only.
+ * This transport has no channel filtering, camelCase remapping, or structured
+ * operation interpretation; empty arrays remove the key.
+ */
+static tl_error_code decode_property_map_entry(
+    mpack_reader_t& reader, std::vector<taglib_wasm::PropertyEdit>& edits) {
+    const uint32_t klen = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (!taglib_wasm::msgpack_has_remaining(&reader, klen)) {
+        taglib_wasm::msgpack_flag_malformed(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+    std::string key(klen, '\0');
+    if (klen > 0) mpack_read_bytes(&reader, key.data(), klen);
+    mpack_done_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (key.find('\0') != std::string::npos) return TL_ERROR_INVALID_INPUT;
+    if (key.empty()) {
+        taglib_wasm::discard_value(&reader);
+        return TL_SUCCESS;
+    }
+
+    const mpack_tag_t tag = mpack_peek_tag(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
+
+    TagLib::StringList list;
+    if (const tl_error_code rc = read_string_list(reader, list);
+        rc != TL_SUCCESS) {
+        return rc;
+    }
+    taglib_wasm::PropertyEdit edit;
+    edit.key = std::move(key);
+    edit.values = std::move(list);
+    edits.push_back(std::move(edit));
+    return TL_SUCCESS;
+}
+
+static tl_error_code decode_property_map_to_edits(
+    const uint8_t* data, size_t len,
+    std::vector<taglib_wasm::PropertyEdit>& edits) {
+    mpack_reader_t reader;
+    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    const uint32_t count = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) {
+        mpack_reader_destroy(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (const tl_error_code rc = decode_property_map_entry(reader, edits);
+            rc != TL_SUCCESS) {
+            mpack_reader_destroy(&reader);
+            return rc;
+        }
+        if (mpack_reader_error(&reader) != mpack_ok) break;
+    }
     mpack_done_map(&reader);
     mpack_error_t error = mpack_reader_destroy(&reader);
     return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
@@ -418,7 +481,7 @@ tl_error_code apply_live_property_map(
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     std::vector<taglib_wasm::PropertyEdit> edits;
     if (const tl_error_code rc =
-            decode_msgpack_to_edits(data.data(), data.size(), edits);
+            decode_property_map_to_edits(data.data(), data.size(), edits);
         rc != TL_SUCCESS) {
         return rc;
     }

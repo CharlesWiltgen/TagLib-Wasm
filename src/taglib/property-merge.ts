@@ -12,8 +12,20 @@ import {
   asciiUpper,
   fromTagLibKey,
   propertyKeyAliases,
+  propertySpellingRank,
   toTagLibKey,
 } from "../constants/properties.ts";
+import { MetadataError } from "../errors.ts";
+
+/** Reject a property key the native stores cannot represent safely. */
+export function assertValidPropertyKey(key: string): void {
+  if (key.includes("\0")) {
+    throw new MetadataError(
+      "write",
+      `Property keys cannot contain embedded NUL bytes. Key: ${JSON.stringify(key)}`,
+    );
+  }
+}
 
 /** Canonical wire spelling for a public, alias, or wire property key. */
 export function canonicalPropertyKey(key: string): string {
@@ -38,6 +50,7 @@ export function toNativePropertyPatch(
   const patch: Record<string, string[]> = {};
   for (const [key, values] of Object.entries(update)) {
     if (values === undefined) continue;
+    assertValidPropertyKey(key);
     const target = canonicalPropertyKey(key);
     const identity = asciiUpper(target);
     patch[target] = [...values];
@@ -50,19 +63,25 @@ export function toNativePropertyPatch(
 }
 
 /**
- * Read one field from the native property map by the same identity the write
- * path uses. The canonical native spelling wins over an alias when both exist.
+ * Read one field from the native property map by the same identity and
+ * precedence the whole-map projection uses: the canonical spelling wins over
+ * aliases, then declared READ_ALIASES order, then map order for unknown keys.
  */
 export function propertyValuesFor(
   native: Readonly<Record<string, readonly string[]>>,
   key: string,
 ): string[] | undefined {
-  const canonical = asciiUpper(canonicalPropertyKey(key));
-  let alias: string[] | undefined;
+  const canonical = canonicalPropertyKey(key);
+  const identity = asciiUpper(canonical);
+  let bestRank = Number.POSITIVE_INFINITY;
+  let bestValues: readonly string[] | undefined;
   for (const [existing, values] of Object.entries(native)) {
-    if (fieldIdentity(existing) !== canonical) continue;
-    if (asciiUpper(existing) === canonical) return [...values];
-    alias ??= [...values];
+    if (fieldIdentity(existing) !== identity) continue;
+    const rank = propertySpellingRank(canonical, existing);
+    if (rank < bestRank) {
+      bestRank = rank;
+      bestValues = values;
+    }
   }
-  return alias;
+  return bestValues === undefined ? undefined : [...bestValues];
 }

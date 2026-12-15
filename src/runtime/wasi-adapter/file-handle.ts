@@ -212,11 +212,6 @@ export class WasiFileHandle implements FileHandle {
     return mp4.getMP4Item(this.data, key);
   }
 
-  getMP4ItemProperty(key: string): string | undefined {
-    this.checkNotDestroyed();
-    return mp4.itemProperty(this.data, key);
-  }
-
   setMP4Item(key: string, value: string): boolean {
     this.checkNotDestroyed();
     return this.applyAtomEdit(
@@ -224,11 +219,6 @@ export class WasiFileHandle implements FileHandle {
       1,
       value === "" ? [] : [encoder.encode(value)],
     );
-  }
-
-  hasMP4Item(key: string): boolean {
-    this.checkNotDestroyed();
-    return mp4.hasMP4Item(this.data, key);
   }
 
   removeMP4Item(key: string): boolean {

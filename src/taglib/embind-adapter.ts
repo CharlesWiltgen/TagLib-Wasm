@@ -100,17 +100,9 @@ export interface EmbindFileHandle {
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4Item(key: string): string;
-  /** TagLib's property key for a standard atom, or "" when unmapped. */
-  getMP4ItemProperty?(key: string): string;
   /** False when the atom has no string item form; the wrapper throws. */
   setMP4Item(key: string, value: string): boolean;
   removeMP4Item(key: string): boolean;
-  /** One exact-atom edit; false when C++ cannot represent it as a string item. */
-  applyMP4AtomEdit(
-    key: string,
-    type: number,
-    values: readonly Uint8Array[],
-  ): boolean;
   /** Apply a complete atom-edit vector atomically (validate all, then apply). */
   applyMP4AtomEdits(
     edits: readonly (readonly [string, number, readonly Uint8Array[]])[],

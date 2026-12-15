@@ -233,7 +233,9 @@ export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
     return { status: "failed", error };
   }
   if (result.status === "saved") {
-    refresh(state);
+    // Native settlement is complete; decode the projection lazily on the next
+    // read so a presentation-only decode cannot fail a successful save.
+    invalidate(state);
     return result;
   }
   settleFailedSave(state);

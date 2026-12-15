@@ -129,6 +129,33 @@ describe("raw ID3v2 frames on non-v4 source tags", () => {
       }
     });
 
+    it(`[${backend}] a v2.2 source title body reads intact and survives a raw copy`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const body = new Uint8Array([0x00, ...enc.encode("Old Title")]);
+      const source = cat(v22Tag([["TT2", body]]), await mp3Audio());
+      const file = await taglib.open(source);
+      let saved: Uint8Array;
+      try {
+        const frames = file.getId3v2Frames("TIT2");
+        expect(frames.length).toStrictEqual(1);
+        expect([...frames[0].data]).toStrictEqual([...body]);
+        file.setId3v2Frames("TIT2", [frames[0].data]);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        expect(reopened.tag().title).toStrictEqual("Old Title");
+        expect(
+          reopened.getId3v2Frames("TIT2").map((frame) => [...frame.data]),
+        ).toStrictEqual([[...body]]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`[${backend}] an unsynchronized v2.4 source preserves a raw unmodeled body verbatim`, async () => {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const source = cat(

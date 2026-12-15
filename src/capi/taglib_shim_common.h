@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include <tfile.h>
 #include <tiostream.h>
@@ -33,7 +34,7 @@ extern const std::array<FieldMapping, FIELD_MAP_COUNT> FIELD_MAP;
 inline constexpr size_t FIELD_MAP_SIZE = FIELD_MAP_COUNT;
 
 /** Binary-search the sorted FIELD_MAP; nullptr when the key is not a modeled property. */
-const FieldMapping* find_by_prop(const char* key);
+const FieldMapping* find_by_prop(std::string_view key);
 
 /** Construct the TagLib file class for a detected format over a stream. */
 TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream);

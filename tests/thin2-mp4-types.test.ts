@@ -42,6 +42,78 @@ describe("unmapped MP4 integer atoms", () => {
       }
     });
 
+    it(`[${backend}] Int atoms enforce their signed-short serialized range`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      let saved: Uint8Array;
+      try {
+        file.setMP4Item("hdvd", "32767");
+        expect(file.getMP4Item("hdvd")).toStrictEqual("32767");
+        expectThrows(() => file.setMP4Item("hdvd", "32768"), MetadataError);
+        expect(file.getMP4Item("hdvd")).toStrictEqual("32767");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      let lowered: Uint8Array;
+      try {
+        expect(reopened.getMP4Item("hdvd")).toStrictEqual("32767");
+        reopened.setMP4Item("hdvd", "-32768");
+        expect(reopened.getMP4Item("hdvd")).toStrictEqual("-32768");
+        expectThrows(
+          () => reopened.setMP4Item("hdvd", "-32769"),
+          MetadataError,
+        );
+        expect(reopened.getMP4Item("hdvd")).toStrictEqual("-32768");
+        expect(reopened.save()).toStrictEqual(true);
+        lowered = reopened.getFileBuffer();
+      } finally {
+        reopened.dispose();
+      }
+      const final = await taglib.open(lowered);
+      try {
+        expect(final.getMP4Item("hdvd")).toStrictEqual("-32768");
+      } finally {
+        final.dispose();
+      }
+    });
+
+    it(`[${backend}] mapped UInt atoms keep their full uint32 value`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      let saved: Uint8Array;
+      try {
+        file.setMP4Item("tvsn", "4000000000");
+        file.setMP4Item("tves", "4294967295");
+        expect(file.getMP4Item("tvsn")).toStrictEqual("4000000000");
+        expect(file.getMP4Item("tves")).toStrictEqual("4294967295");
+        expectThrows(
+          () => file.setMP4Item("tvsn", "4294967296"),
+          MetadataError,
+        );
+        expectThrows(() => file.setMP4Item("tves", "-1"), MetadataError);
+        expect(file.getMP4Item("tvsn")).toStrictEqual("4000000000");
+        expect(file.getMP4Item("tves")).toStrictEqual("4294967295");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglib.open(saved);
+      try {
+        expect(reopened.getMP4Item("tvsn")).toStrictEqual("4000000000");
+        expect(reopened.getMP4Item("tves")).toStrictEqual("4294967295");
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`[${backend}] out-of-range numeric atom values are rejected without changing the atom`, async () => {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const file = await taglib.open(

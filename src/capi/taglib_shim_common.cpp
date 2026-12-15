@@ -74,14 +74,14 @@ const std::array<FieldMapping, FIELD_MAP_COUNT> FIELD_MAP = {{
     {"TRACKTOTAL",           "totalTracks"},
 }};
 
-const FieldMapping* find_by_prop(const char* key) {
+const FieldMapping* find_by_prop(std::string_view key) {
     int left = 0;
     int right = static_cast<int>(FIELD_MAP.size()) - 1;
     while (left <= right) {
-        int mid = std::midpoint(left, right);
-        int cmp = strcmp(key, FIELD_MAP[mid].prop);
-        if (cmp == 0) return &FIELD_MAP[mid];
-        if (cmp < 0) right = mid - 1;
+        const int mid = std::midpoint(left, right);
+        const std::string_view candidate(FIELD_MAP[mid].prop);
+        if (key == candidate) return &FIELD_MAP[mid];
+        if (key < candidate) right = mid - 1;
         else left = mid + 1;
     }
     return nullptr;
