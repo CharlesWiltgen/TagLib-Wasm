@@ -116,13 +116,22 @@ simulate an npm consumer in a scratch directory.
 
 ### Architecture Guidelines
 
-- **Defer to TagLib; never mirror it.** TagLib owns format detection, metadata
-  parsing/writing, and save behavior. When a TagLib capability exists, call it
-  on the live object — do not re-implement it, copy its probe/translation
-  tables, or layer a wrapper policy that second-guesses it (custom format
-  detectors, preservation heuristics, alias/dedup rules). If upstream behavior
-  is undesirable, document it as TagLib's behavior; only wrap what the ABI
-  genuinely lacks.
+- **Build on TagLib; don't re-implement it.** TagLib owns format detection,
+  metadata parsing and writing, and saving. Call its capabilities on the live
+  object (its own file selection, by giving `FileRef` a named stream; its save
+  options, such as `DoNotDuplicate`; its per-tag and per-item APIs, such as
+  `ID3v2Tag()`, `MP4::ItemFactory` and `ASF::Tag::setAttribute()`) rather than
+  copying its probe tables, key translations or internal algorithms.
+- **No foot-guns: TagLib-Wasm just works.** Where a TagLib default silently
+  loses or corrupts data, TagLib-Wasm prevents it. Examples: a comment write
+  that overwrites iTunes Sound Check (`iTunNORM`), WMA multi-values whose order
+  rotates on every save, and an unrelated edit that truncates a 30-byte ID3v1.0
+  comment. Use a TagLib option or API when one suffices; otherwise add a
+  targeted guard at the layer that owns the behavior. Each fix needs a
+  regression test observed failing without it, and an entry in
+  `docs/concepts/taglib-foot-guns.md` stating TagLib's behavior and what
+  TagLib-Wasm does instead. Calling a data-losing default "TagLib's behavior"
+  is not a fix.
 - **Avoid patch-on-patch solutions.** Owner standing directive: _"Avoid
   patch-on-patch solutions — you own the entire codebase."_ When a defect
   exposes a wrong boundary or model, fix that layer and migrate every caller.
