@@ -16,6 +16,7 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_tag_scalar.h"
 #include "taglib_audio_props.h"
+#include "taglib_file_type.h"
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
 #include "core/taglib_core.h"
@@ -212,6 +213,7 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
 
     PayloadData payload = collect_payload(file, props, audio);
     if (file->tag() != nullptr) payload.count++;
+    payload.count++;
 
     mpack_writer_t writer;
     char* data = nullptr;
@@ -221,6 +223,8 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
 
     write_properties(&writer, props);
     write_tag_scalars(&writer, file);
+    mpack_write_cstr(&writer, "fileFormat");
+    mpack_write_cstr(&writer, taglib_wasm::native_file_type(file));
     write_mp4_items(&writer, payload.item_values);
     write_freeform(&writer, payload.freeform_entries);
     if (audio) write_audio(&writer, payload.ext_info);

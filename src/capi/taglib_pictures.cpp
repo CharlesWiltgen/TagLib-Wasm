@@ -9,6 +9,7 @@
 #include <tlist.h>
 #include <tmap.h>
 #include <mp4file.h>
+#include <tpicturetype.h>
 #include <mpack/mpack.h>
 
 #include <array>
@@ -16,50 +17,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-
-struct PictureTypeEntry {
-    const char* name;
-    uint32_t value;
-};
-
-static const std::array<PictureTypeEntry, 21> PICTURE_TYPES = {{
-    {"Artist",             8},
-    {"Back Cover",         4},
-    {"Band",               10},
-    {"Band Logo",          19},
-    {"Coloured Fish",      17},
-    {"Composer",           11},
-    {"Conductor",          9},
-    {"During Performance", 15},
-    {"During Recording",   14},
-    {"File Icon",          1},
-    {"Front Cover",        3},
-    {"Illustration",       18},
-    {"Lead Artist",        7},
-    {"Leaflet Page",       5},
-    {"Lyricist",           12},
-    {"Media",              6},
-    {"Movie Screen Capture", 16},
-    {"Other",              0},
-    {"Other File Icon",    2},
-    {"Publisher Logo",     20},
-    {"Recording Location", 13},
-}};
-
-static uint32_t picture_type_to_int(const TagLib::String& name) {
-    std::string utf8 = name.to8Bit(true);
-    for (const auto& entry : PICTURE_TYPES) {
-        if (utf8 == entry.name) return entry.value;
-    }
-    return 0;
-}
-
-static const char* picture_type_to_string(uint32_t value) {
-    for (const auto& entry : PICTURE_TYPES) {
-        if (entry.value == value) return entry.name;
-    }
-    return "Other";
-}
 
 uint32_t count_pictures(const TagLib::File* file) {
     auto pictures = file->complexProperties("PICTURE");
@@ -99,8 +56,10 @@ void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
         // type
         mpack_write_cstr(writer, "type");
         if (auto typeIt = pic.find("pictureType"); typeIt != pic.end()) {
-            mpack_write_uint(writer, picture_type_to_int(
-                typeIt->second.toString()));
+            mpack_write_uint(
+                writer,
+                static_cast<uint32_t>(TagLib::Utils::pictureTypeFromString(
+                    typeIt->second.toString())));
         } else if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
             // taglib-cvr: an MP4 covr atom has no per-atom picture type, so
             // TagLib's MP4::Tag::complexProperties("PICTURE") emits no
@@ -108,7 +67,10 @@ void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
             // as Front Cover to match the Emscripten backend's getPictures()
             // (type 3, "FrontCover" for MP4) and every other format's
             // convention (ID3v2/FLAC/Xiph/ASF/APE all emit a real type).
-            mpack_write_uint(writer, picture_type_to_int("Front Cover"));
+            mpack_write_uint(
+                writer,
+                static_cast<uint32_t>(
+                    TagLib::Utils::pictureTypeFromString("Front Cover")));
         } else {
             mpack_write_uint(writer, 0);
         }
@@ -225,8 +187,10 @@ static TagLib::VariantMap picture_variant(const ParsedPicture& parsed) {
     picture["data"] = parsed.data;
     picture["mimeType"] =
         taglib_wasm::normalize_picture_mime(parsed.mimeType);
-    picture["pictureType"] = TagLib::String(
-        picture_type_to_string(parsed.type), TagLib::String::UTF8);
+    TagLib::String typeName = TagLib::Utils::pictureTypeToString(
+        static_cast<int>(parsed.type));
+    picture["pictureType"] = typeName.isEmpty() ? TagLib::String("Other")
+                                                : typeName;
     picture["description"] = parsed.description;
     return picture;
 }

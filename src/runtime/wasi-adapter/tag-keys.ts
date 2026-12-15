@@ -16,6 +16,7 @@ export const AUDIO_KEYS = new Set([
   "codec",
   "codecId",
   "containerFormat",
+  "fileFormat",
   "formatVersion",
   "isEncrypted",
   "isLossless",

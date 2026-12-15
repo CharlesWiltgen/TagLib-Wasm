@@ -227,59 +227,23 @@ describe("WasiFileHandle", () => {
     ).toThrow();
   });
 
-  it("should detect MP3 format from magic bytes", () => {
-    const mock = createMockWasiModule();
-    seedLiveSnapshot(mock);
-
-    const adapter = new WasiToTagLibAdapter(mock);
-    const fh = adapter.createFileHandle();
-    // MP3 magic: FF FB
-    const mp3Data = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0, 0, 0]);
-    fh.loadFromBuffer(mp3Data);
-    expect(fh.getFormat()).toStrictEqual("MP3");
-  });
-
-  it("should detect FLAC format from magic bytes", () => {
-    const mock = createMockWasiModule();
-    seedLiveSnapshot(mock);
-
-    const adapter = new WasiToTagLibAdapter(mock);
-    const fh = adapter.createFileHandle();
-    // FLAC magic: 66 4C 61 43
-    const flacData = new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 0, 0, 0]);
-    fh.loadFromBuffer(flacData);
-    expect(fh.getFormat()).toStrictEqual("FLAC");
-  });
-
-  it("should detect OGG format from magic bytes", () => {
-    const mock = createMockWasiModule();
-    seedLiveSnapshot(mock);
-
-    const adapter = new WasiToTagLibAdapter(mock);
-    const fh = adapter.createFileHandle();
-    // OGG magic: 4F 67 67 53
-    const oggData = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0, 0, 0, 0, 0, 0]);
-    fh.loadFromBuffer(oggData);
-    expect(fh.getFormat()).toStrictEqual("OGG");
-  });
-
-  // The magic-byte path (buffer mode with no container snapshot) tells the Ogg
-  // flavours apart from the first page's payload signature; the stub above
-  // returns an empty snapshot, so getFormat() here never sees a codec.
-  for (const [codec, sig] of [
-    ["OGG", [0x01, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73, 0x00]], // \x01vorbis
-    ["OggFLAC", [0x7f, 0x46, 0x4c, 0x41, 0x43, 0x01, 0x00, 0x00]], // \x7fFLAC
-    ["SPEEX", [0x53, 0x70, 0x65, 0x65, 0x78, 0x20, 0x20, 0x20]], // "Speex   "
-    ["OPUS", [0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64]], // "OpusHead"
-  ] as const) {
-    it(`should detect ${codec} from the first Ogg page's payload`, () => {
+  const FORMAT_FIXTURES = [
+    { format: "MP3", bytes: [0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0, 0, 0] },
+    { format: "FLAC", bytes: [0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 0, 0, 0] },
+    { format: "OGG", bytes: [0x4f, 0x67, 0x67, 0x53, 0, 0, 0, 0, 0, 0] },
+    { format: "OggFLAC", bytes: [0x4f, 0x67, 0x67, 0x53, 0, 0, 0, 0, 0, 0] },
+    { format: "SPEEX", bytes: [0x4f, 0x67, 0x67, 0x53, 0, 0, 0, 0, 0, 0] },
+    { format: "OPUS", bytes: [0x4f, 0x67, 0x67, 0x53, 0, 0, 0, 0, 0, 0] },
+  ] as const;
+  for (const { format, bytes } of FORMAT_FIXTURES) {
+    it(`reports ${format} from the native snapshot fileFormat`, () => {
       const mock = createMockWasiModule();
-      seedLiveSnapshot(mock);
+      seedLiveSnapshot(mock, { fileFormat: format });
 
       const adapter = new WasiToTagLibAdapter(mock);
       const fh = adapter.createFileHandle();
-      fh.loadFromBuffer(oggPageWithSignature(sig));
-      expect(fh.getFormat()).toStrictEqual(codec);
+      fh.loadFromBuffer(new Uint8Array(bytes));
+      expect(fh.getFormat()).toStrictEqual(format);
     });
   }
 
@@ -662,25 +626,34 @@ describe("WasiFileHandle.removeMP4Item()", () => {
 });
 
 describe("WasiFileHandle.getFormat() extended", () => {
-  it("should detect WAV format from RIFF magic bytes", () => {
+  it("uses the native canonical fileFormat instead of sniffing bytes", () => {
     const mock = createMockWasiModule();
-    seedLiveSnapshot(mock);
+    seedLiveSnapshot(mock, { fileFormat: "AAC" });
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
-    // RIFF magic: 0x52 0x49 0x46 0x46
+    // ADTS magic would sniff as MP3 if the adapter looked at the bytes.
+    fh.loadFromBuffer(new Uint8Array([0xff, 0xf1, 0x50, 0x80, 0, 0, 0, 0]));
+    expect(fh.getFormat()).toStrictEqual("AAC");
+  });
+
+  it("reports WAV from the native snapshot fileFormat", () => {
+    const mock = createMockWasiModule();
+    seedLiveSnapshot(mock, { fileFormat: "WAV" });
+
+    const adapter = new WasiToTagLibAdapter(mock);
+    const fh = adapter.createFileHandle();
     const wavData = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0, 0]);
     fh.loadFromBuffer(wavData);
     expect(fh.getFormat()).toStrictEqual("WAV");
   });
 
-  it("should detect M4A format from ftyp magic bytes", () => {
+  it("reports MP4 from the native snapshot fileFormat", () => {
     const mock = createMockWasiModule();
-    seedLiveSnapshot(mock);
+    seedLiveSnapshot(mock, { fileFormat: "MP4" });
 
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
-    // ftyp at offset 4: 0x66 0x74 0x79 0x70
     const m4aData = new Uint8Array([
       0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, 0, 0,
     ]);
@@ -877,19 +850,6 @@ function stageSnapshotProperties(
     }
   }
   return next;
-}
-
-/**
- * A minimal first Ogg page (BOS flag, one segment) whose payload starts with
- * `sig`, padded one byte past the 37-byte floor `detectOggCodec` requires.
- */
-function oggPageWithSignature(sig: readonly number[]): Uint8Array {
-  const page = new Uint8Array(28 + sig.length + 1);
-  page.set([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02], 0); // "OggS", version 0, BOS
-  page[26] = 1; // one segment
-  page[27] = sig.length + 1; // its length
-  page.set(sig, 28);
-  return page;
 }
 
 interface FakeLiveHandle {

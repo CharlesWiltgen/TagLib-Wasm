@@ -42,20 +42,26 @@ public:
         return delegate_->readBlock(length);
     }
 
+    // Only the private in-memory delegate is writable. Until detach swaps in
+    // a VectorStream, the path-backed delegate is reference-only and every
+    // mutating stream verb is refused locally (FileStream::removeBlock and
+    // truncate do not check readOnly themselves).
     void writeBlock(const TagLib::ByteVector& data) override {
-        delegate_->writeBlock(data);
+        if (memory() != nullptr) delegate_->writeBlock(data);
     }
 
     void insert(const TagLib::ByteVector& data, TagLib::offset_t start = 0,
                 size_t replace = 0) override {
-        delegate_->insert(data, start, replace);
+        if (memory() != nullptr) delegate_->insert(data, start, replace);
     }
 
     void removeBlock(TagLib::offset_t start = 0, size_t length = 0) override {
-        delegate_->removeBlock(start, length);
+        if (memory() != nullptr) delegate_->removeBlock(start, length);
     }
 
-    bool readOnly() const override { return delegate_->readOnly(); }
+    bool readOnly() const override {
+        return memory() == nullptr || delegate_->readOnly();
+    }
     bool isOpen() const override { return delegate_->isOpen(); }
 
     void seek(TagLib::offset_t offset, Position p = Beginning) override {
@@ -67,7 +73,7 @@ public:
     TagLib::offset_t length() override { return delegate_->length(); }
 
     void truncate(TagLib::offset_t length) override {
-        delegate_->truncate(length);
+        if (memory() != nullptr) delegate_->truncate(length);
     }
 
     /** Adopt `bytes` as the delegate, keeping the stream cursor. */
@@ -81,6 +87,10 @@ public:
 
     VectorStream* memory() {
         return dynamic_cast<VectorStream*>(delegate_.get());
+    }
+
+    const VectorStream* memory() const {
+        return dynamic_cast<const VectorStream*>(delegate_.get());
     }
 
 private:

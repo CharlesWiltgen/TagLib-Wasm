@@ -216,6 +216,7 @@ export function createWasiImports(
     ) => {
       const realPath = resolvePath(dirFd, pathPtr, pathLen);
       if (!realPath) return WASI_ENOTCAPABLE;
+      let file: WasiFileHandle | undefined;
       try {
         const wantWrite =
           (_rightsBase & RIGHTS_FD_WRITE) !== 0n ||
@@ -226,10 +227,12 @@ export function createWasiImports(
           create: (oflags & OFLAGS_CREAT) !== 0,
           truncate: (oflags & OFLAGS_TRUNC) !== 0,
         };
-        const file = config.fs.openSync(realPath, options);
-        const identity = file.identity();
+        const opened = config.fs.openSync(realPath, options);
+        file = opened;
+        const identity = opened.identity();
         const fd = nextFd++;
-        fds.set(fd, { type: "file", file, path: realPath });
+        fds.set(fd, { type: "file", file: opened, path: realPath });
+        file = undefined;
         openedFiles.push({
           path: realPath,
           ...(identity !== undefined ? { identity } : {}),
@@ -238,6 +241,13 @@ export function createWasiImports(
         dv.setUint32(openedFdPtr, fd, true);
         return WASI_ESUCCESS;
       } catch (e) {
+        if (file !== undefined) {
+          try {
+            file.close();
+          } catch {
+            // The descriptor was already closed or never usable.
+          }
+        }
         if (config.fs.isNotFoundError(e)) return WASI_ENOENT;
         return WASI_EINVAL;
       }

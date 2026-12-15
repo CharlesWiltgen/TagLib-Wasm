@@ -4,6 +4,7 @@
 
 import type { BasicTagData, RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
+import type { FileIdentity } from "./utils/file-identity.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -235,15 +236,15 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
   loadAudioPath?(
     wasiPath: string,
     displayPath: string,
-    expectedIdentity?: {
-      readonly dev: number;
-      readonly ino: number;
-      readonly nlink: number;
-      readonly size: number;
-      readonly mtimeMs: number;
-    },
-  ): Promise<WasmFileHandle>;
+    expectedIdentity?: FileIdentity,
+  ): Promise<AudioPathOpenResult>;
 }
+
+/** The opened handle and the descriptor generation it actually bound to. */
+export type AudioPathOpenResult = {
+  readonly handle: WasmFileHandle;
+  readonly identity?: FileIdentity;
+};
 
 export interface WasmModule extends EmscriptenModule {
   // Alias for compatibility

@@ -1,7 +1,6 @@
 import {
-  getFileSize,
-  readFileData,
-  readPartialFileData,
+  readFileAcquisition,
+  readPartialFileAcquisition,
 } from "../utils/file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
 import {
@@ -21,11 +20,20 @@ export type LoadedWindow = {
 /**
  * A load either holds the complete file (a buffer) or only its editable
  * windows. The windows are exposed to native code with the real file length
- * and offsets, never as a spliced image pretending to be the file.
+ * and offsets, never as a spliced image pretending to be the file. For a path
+ * load, `identity` is the generation of the descriptor the bytes came from.
  */
 export type LoadResult =
-  | { kind: "full"; data: Uint8Array }
-  | { kind: "window"; window: LoadedWindow };
+  | {
+      kind: "full";
+      data: Uint8Array;
+      identity: FileIdentity | undefined;
+    }
+  | {
+      kind: "window";
+      window: LoadedWindow;
+      identity: FileIdentity | undefined;
+    };
 
 type LoadOptions = {
   partial: boolean;
@@ -37,7 +45,12 @@ async function loadFull(
   input: string | ArrayBuffer | Uint8Array | File,
   expectedIdentity?: FileIdentity,
 ): Promise<LoadResult> {
-  return { kind: "full", data: await readFileData(input, expectedIdentity) };
+  const acquired = await readFileAcquisition(input, expectedIdentity);
+  return {
+    kind: "full",
+    data: acquired.data,
+    identity: acquired.identity,
+  };
 }
 
 /** Partial load for a browser-style File: header + footer windows. */
@@ -74,6 +87,7 @@ async function loadPartialFile(
       tail,
       totalSize: input.size,
     },
+    identity: undefined,
   };
 }
 
@@ -83,38 +97,47 @@ async function loadPartialPath(
   opts: LoadOptions,
   expectedIdentity?: FileIdentity,
 ): Promise<LoadResult> {
-  const fileSize = await getFileSize(input);
+  const acquired = await readPartialFileAcquisition(
+    input,
+    opts.maxHeaderSize,
+    opts.maxFooterSize,
+    expectedIdentity,
+  );
+  const fileSize = acquired.fileSize;
   const headerSize = Math.min(opts.maxHeaderSize, fileSize);
   const footerSize = Math.min(opts.maxFooterSize, fileSize);
-  if (fileSize > headerSize + footerSize) {
-    const data = await readPartialFileData(
-      input,
-      headerSize,
-      footerSize,
-      expectedIdentity,
-    );
-    const head = data.subarray(0, headerSize);
-    const tail = data.subarray(headerSize);
-    // A file whose metadata overruns the window or whose windows do not
-    // establish its geometry/trailers costs one wasted partial read and is then
-    // loaded in full — the alternative is a window stream that silently
-    // misreads it (taglib-f5hp).
-    if (
-      metadataFitsInHeader(head, headerSize) &&
-      partialGeometryAvailable(head, tail, footerSize, fileSize) &&
-      trailerFitsInFooter(tail, footerSize)
-    ) {
+  if (fileSize <= headerSize + footerSize) {
+    if (acquired.data.length >= fileSize) {
       return {
-        kind: "window",
-        window: {
-          head,
-          tail,
-          totalSize: fileSize,
-        },
+        kind: "full",
+        data: acquired.data.subarray(0, fileSize),
+        identity: acquired.identity,
       };
     }
+    return loadFull(input, acquired.identity ?? expectedIdentity);
   }
-  return loadFull(input, expectedIdentity);
+  const head = acquired.data.subarray(0, headerSize);
+  const tail = acquired.data.subarray(headerSize);
+  // A file whose metadata overruns the window or whose windows do not
+  // establish its geometry/trailers costs one wasted partial read and is then
+  // loaded in full — the alternative is a window stream that silently
+  // misreads it (taglib-f5hp).
+  if (
+    metadataFitsInHeader(head, headerSize) &&
+    partialGeometryAvailable(head, tail, footerSize, fileSize) &&
+    trailerFitsInFooter(tail, footerSize)
+  ) {
+    return {
+      kind: "window",
+      window: {
+        head,
+        tail,
+        totalSize: fileSize,
+      },
+      identity: acquired.identity,
+    };
+  }
+  return loadFull(input, acquired.identity ?? expectedIdentity);
 }
 
 /**

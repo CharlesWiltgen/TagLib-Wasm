@@ -123,7 +123,7 @@ async function fileBytes(
       throw identityUnavailableError(source.path);
     }
     try {
-      return await getIO().readFile(source.path, source.identity);
+      return (await getIO().readFile(source.path, source.identity)).data;
     } catch (error) {
       if (error instanceof FileIdentityChangedError) {
         throw sourceChangedError(source.path, error);
@@ -208,12 +208,14 @@ async function streamInfoWindow(
         throw identityUnavailableError(source.path);
       }
       try {
-        return await io.readPartial(
-          source.path,
-          STREAMINFO_WINDOW,
-          0,
-          source.identity,
-        );
+        return (
+          await io.readPartial(
+            source.path,
+            STREAMINFO_WINDOW,
+            0,
+            source.identity,
+          )
+        ).data;
       } catch (error) {
         if (error instanceof FileIdentityChangedError) {
           throw sourceChangedError(source.path, error);

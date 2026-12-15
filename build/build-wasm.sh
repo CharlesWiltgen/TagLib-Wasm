@@ -112,6 +112,7 @@ done
 emcc "$BUILD_DIR/taglib_wasm.cpp" \
   "$PROJECT_ROOT/src/capi/formats/taglib_lame.cpp" \
   "$PROJECT_ROOT/src/capi/taglib_audio_props.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_file_type.cpp" \
   "$PROJECT_ROOT/src/capi/taglib_shim_common.cpp" \
   "$PROJECT_ROOT/src/capi/taglib_select.cpp" \
   "$MPACK_EMBUILD/mpack-common.o" \

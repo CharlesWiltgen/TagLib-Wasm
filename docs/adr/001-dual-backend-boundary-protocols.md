@@ -21,8 +21,10 @@
 > **Superseded notice:** The declarative WASI snapshot exchange described
 > below (staged JS `tagData`, `tl_read_tags` / `tl_write_tags` snapshots,
 > `_`-prefixed write directives) is retired. The live-handle model replaced it
-> without changing the public API; this document is kept as the historical
-> record of the decision that shaped the wrappers, not as current guidance.
+> with public API changes too: typed property reads were added, the staged
+> `ExtendedTag.id3v2Frames` field was removed, and absent scalar values/types
+> changed; this document is kept as the historical record of the decision that
+> shaped the wrappers, not as current guidance.
 
 ## Context
 

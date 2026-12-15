@@ -58,16 +58,18 @@ bool parseUnsignedField(const std::string& text, unsigned int& out) {
 }
 
 bool adoptSelected(TagLib::IOStream* stream, const char* filenameHint,
-                   bool* mp4, std::unique_ptr<TagLib::FileRef>* ref) {
+                   bool* mp4, tl_format* format,
+                   std::unique_ptr<TagLib::FileRef>* ref) {
     if (stream == nullptr) return false;
-    std::unique_ptr<TagLib::FileRef> selected =
+    taglib_wasm::SelectedFile selected =
         taglib_wasm::select_file(stream, filenameHint);
-    if (selected == nullptr || selected->isNull() ||
-        selected->file() == nullptr || !selected->file()->isValid()) {
+    if (selected.ref == nullptr || selected.ref->isNull() ||
+        selected.ref->file() == nullptr || !selected.ref->file()->isValid()) {
         return false;
     }
-    *mp4 = dynamic_cast<TagLib::MP4::File*>(selected->file()) != nullptr;
-    *ref = std::move(selected);
+    *mp4 = dynamic_cast<TagLib::MP4::File*>(selected.ref->file()) != nullptr;
+    *format = selected.format;
+    *ref = std::move(selected.ref);
     return true;
 }
 
@@ -87,6 +89,7 @@ void LiveFile::invalidate() {
     window_.reset();
     detached_ = false;
     mp4_ = false;
+    format_ = TL_FORMAT_AUTO;
 }
 
 std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes,
@@ -94,10 +97,13 @@ std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes,
     if (bytes.empty()) return nullptr;
     auto stream = std::make_unique<taglib_wasm::VectorStream>(bytes);
     bool mp4 = false;
+    tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(stream.get(), filenameHint, &mp4, &ref)) return nullptr;
+    if (!adoptSelected(stream.get(), filenameHint, &mp4, &format, &ref))
+        return nullptr;
     std::unique_ptr<LiveFile> live(new LiveFile());
     live->mp4_ = mp4;
+    live->format_ = format;
     live->ref_ = std::move(ref);
     live->stream_ = std::move(stream);
     live->pathHint_ = filenameHint == nullptr ? "" : filenameHint;
@@ -116,10 +122,13 @@ std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
     auto window = std::make_unique<taglib_wasm::WindowStream>(
         head, tail, static_cast<TagLib::offset_t>(totalSize));
     bool mp4 = false;
+    tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(window.get(), filenameHint, &mp4, &ref)) return nullptr;
+    if (!adoptSelected(window.get(), filenameHint, &mp4, &format, &ref))
+        return nullptr;
     std::unique_ptr<LiveFile> live(new LiveFile());
     live->mp4_ = mp4;
+    live->format_ = format;
     live->ref_ = std::move(ref);
     live->window_ = std::move(window);
     live->pathHint_ = filenameHint == nullptr ? "" : filenameHint;
@@ -132,14 +141,16 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
     // The stream is caller-owned; SwitchableStream keeps the parsed object
     // stable while a save detaches the delegate into private bytes.
     live->pathStream_ = std::make_unique<taglib_wasm::SwitchableStream>(
-        std::make_unique<TagLib::FileStream>(TagLib::FileName(path)));
+        std::make_unique<TagLib::FileStream>(TagLib::FileName(path), true));
     if (!live->pathStream_->isOpen()) return nullptr;
     bool mp4 = false;
+    tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(live->pathStream_.get(), path, &mp4, &ref)) {
+    if (!adoptSelected(live->pathStream_.get(), path, &mp4, &format, &ref)) {
         return nullptr;
     }
     live->mp4_ = mp4;
+    live->format_ = format;
     live->ref_ = std::move(ref);
     live->pathHint_ = path;
     return live;
@@ -191,14 +202,13 @@ bool LiveFile::reparseBuffer() {
     std::vector<char> resident = stream_->takeBuffer();
     auto fresh =
         std::make_unique<taglib_wasm::VectorStream>(std::move(resident));
-    bool mp4 = false;
-    std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(fresh.get(),
-                       pathHint_.empty() ? nullptr : pathHint_.c_str(), &mp4,
-                       &ref)) {
+    std::unique_ptr<TagLib::FileRef> ref =
+        taglib_wasm::reselect_file(fresh.get(), format_);
+    if (ref == nullptr || ref->isNull() || ref->file() == nullptr ||
+        !ref->file()->isValid()) {
         return false;
     }
-    mp4_ = mp4;
+    mp4_ = dynamic_cast<TagLib::MP4::File*>(ref->file()) != nullptr;
     ref_ = std::move(ref);
     stream_ = std::move(fresh);
     return true;
@@ -209,14 +219,13 @@ bool LiveFile::reparseDetached() {
     if (memory == nullptr) return false;
     // The detached delegate already holds the rendered bytes: reparse through
     // the same stream in place, no copy and no replacement VectorStream.
-    bool mp4 = false;
-    std::unique_ptr<TagLib::FileRef> ref;
-    if (!adoptSelected(pathStream_.get(),
-                       pathHint_.empty() ? nullptr : pathHint_.c_str(), &mp4,
-                       &ref)) {
+    std::unique_ptr<TagLib::FileRef> ref =
+        taglib_wasm::reselect_file(pathStream_.get(), format_);
+    if (ref == nullptr || ref->isNull() || ref->file() == nullptr ||
+        !ref->file()->isValid()) {
         return false;
     }
-    mp4_ = mp4;
+    mp4_ = dynamic_cast<TagLib::MP4::File*>(ref->file()) != nullptr;
     ref_ = std::move(ref);
     return true;
 }
@@ -297,6 +306,14 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
 
 LiveSaveOutcome LiveFile::save(const SaveOptions& options) {
     if (!isValid()) return {};
+    // Native render writes only into private resident bytes. A path-backed
+    // handle must detach first; the publisher is the sole filesystem write
+    // authority, so a direct native save refuses before rendering.
+    const bool privateResident =
+        detached_ ? (pathStream_ != nullptr &&
+                     pathStream_->memory() != nullptr)
+                  : (stream_ != nullptr && window_ == nullptr);
+    if (!privateResident) return {};
     auto outcome = save_live_file(
         ref_, options,
         [this] { return detached_ ? reparseDetached() : reparseBuffer(); });

@@ -4,6 +4,7 @@
  */
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
+import { requireFileIdentity } from "../src/utils/file.ts";
 import { createPartialBacking } from "../src/taglib/persistence.ts";
 import { savePartial } from "../src/taglib/partial-save.ts";
 import type { RenderOutcome, WasmFileHandle } from "../src/wasm.ts";
@@ -39,6 +40,7 @@ async function runPartialRender(outcome: RenderOutcome) {
     { totalSize: original.length },
     4096,
     1024,
+    requireFileIdentity(source),
   );
   try {
     await expectRejects(

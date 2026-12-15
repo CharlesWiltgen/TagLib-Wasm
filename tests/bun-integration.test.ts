@@ -432,9 +432,9 @@ describe("readMetadata", () => {
 // ---------------------------------------------------------------------------
 
 describe("path-mode partial reads", () => {
-  // tags-only.mp3 (148 B) takes the head-probe path: readPartialFileData with a
-  // zero footer. Bun used to reject it with our own EnvironmentError because
-  // createBunIO had no readPartial.
+  // tags-only.mp3 (148 B) takes the head-probe path: a partial descriptor read
+  // with a zero footer. Bun used to reject it with our own EnvironmentError
+  // because createBunIO had no readPartial.
   it("reads a tags-only file by path", async () => {
     const path = resolve(TEST_FILES_DIR, "mp3/tags-only.mp3");
     const tags = await readTags(path);
@@ -466,9 +466,12 @@ describe("Bun provider readPartial", () => {
 
     const spliced = await io.readPartial!(path, 4096, 128);
 
-    expect(spliced.byteLength).toBe(4096 + 128);
-    expect(spliced.subarray(0, 4096)).toEqual(full.subarray(0, 4096));
-    expect(spliced.subarray(4096)).toEqual(full.subarray(full.length - 128));
+    expect(spliced.fileSize).toBe(full.length);
+    expect(spliced.data.byteLength).toBe(4096 + 128);
+    expect(spliced.data.subarray(0, 4096)).toEqual(full.subarray(0, 4096));
+    expect(spliced.data.subarray(4096)).toEqual(
+      full.subarray(full.length - 128),
+    );
   });
 
   it("returns the whole file when the two windows overlap", async () => {
@@ -482,6 +485,7 @@ describe("Bun provider readPartial", () => {
     // the case cannot fail (review finding).
     const whole = await io.readPartial!(path, 100, 100);
 
-    expect(whole).toEqual(full);
+    expect(whole.fileSize).toBe(full.length);
+    expect(whole.data).toEqual(full);
   });
 });

@@ -29,6 +29,7 @@ import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/adapter.ts";
 import { createNodeFsProvider } from "../src/runtime/wasi-fs-node.ts";
 import type { FileSystemProvider } from "../src/runtime/wasi-fs-provider.ts";
 import { openWasiPath } from "../src/taglib/open-audio-file.ts";
+import { getPreopens } from "../src/runtime/unified-loader/module-loading.ts";
 
 const FLAC = "tests/test-files/flac/kiss-snippet.flac";
 const SMALL_WINDOWS = {
@@ -54,7 +55,7 @@ function mutateFlacSameLength(source: Uint8Array): Uint8Array {
   return out;
 }
 
-type AsyncRead = (path: string, ...rest: unknown[]) => Promise<Uint8Array>;
+type AsyncRead = (path: string, ...rest: unknown[]) => Promise<unknown>;
 
 /**
  * Wrap an IO whose read calls retarget `alias` to `targetB`, perform the
@@ -78,7 +79,7 @@ function temporaryRetargetIO(
     original: AsyncRead,
     path: string,
     rest: unknown[],
-  ): Promise<Uint8Array> => {
+  ): Promise<unknown> => {
     if (path !== readPath) {
       return await original(path, ...rest);
     }
@@ -92,12 +93,12 @@ function temporaryRetargetIO(
   };
   const wrapped: PlatformIO = {
     ...real,
-    readFile(path: string, ...rest: unknown[]): Promise<Uint8Array> {
+    readFile(path: string, ...rest: unknown[]) {
       return run(
         (real.readFile as unknown as AsyncRead).bind(real),
         path,
         rest,
-      );
+      ) as ReturnType<PlatformIO["readFile"]>;
     },
   };
   if (real.readPartial) {
@@ -109,7 +110,12 @@ function temporaryRetargetIO(
       headerSize: number,
       footerSize: number,
       ...rest: unknown[]
-    ) => run(originalPartial, path, [headerSize, footerSize, ...rest]);
+    ) =>
+      run(originalPartial, path, [
+        headerSize,
+        footerSize,
+        ...rest,
+      ]) as ReturnType<NonNullable<PlatformIO["readPartial"]>>;
   }
   return wrapped;
 }
@@ -240,7 +246,7 @@ describe("descriptor-bound source reads", () => {
     };
     using wasi = await loadWasiHost({
       wasmPath: "build/taglib-wasi.wasm",
-      preopens: { "/": "/" },
+      preopens: getPreopens(),
       fs: noIdentityFs,
     });
     const adapter = new WasiToTagLibAdapter(wasi);
@@ -284,7 +290,10 @@ describe("descriptor-bound source reads", () => {
     const retargetFs: FileSystemProvider = {
       ...baseFs,
       openSync(path, options) {
-        if (path !== alias) return baseFs.openSync(path, options);
+        const normalized = (p: string) => p.replaceAll("\\", "/");
+        if (normalized(path) !== normalized(alias)) {
+          return baseFs.openSync(path, options);
+        }
         retargeted = true;
         rmSync(alias, { force: true });
         symlinkSync(targetB, alias);
@@ -298,7 +307,7 @@ describe("descriptor-bound source reads", () => {
     };
     using wasi = await loadWasiHost({
       wasmPath: "build/taglib-wasi.wasm",
-      preopens: { "/": "/" },
+      preopens: getPreopens(),
       fs: retargetFs,
     });
     const adapter = new WasiToTagLibAdapter(wasi);
@@ -332,6 +341,36 @@ describe("descriptor-bound source reads", () => {
       const info = originalStat(p);
       return p === source ? { ...info, ino: 0 } : info;
     };
+    const real = getPlatformIO();
+    const originalPartial = real.readPartial?.bind(real);
+    _setPlatformIOForTesting({
+      ...real,
+      async readFile(path, expected) {
+        const result = await real.readFile(path, expected);
+        if (path !== source) return result;
+        return {
+          ...(result as unknown as Record<string, unknown>),
+          identity: undefined,
+        } as unknown as typeof result;
+      },
+      ...(originalPartial
+        ? {
+            async readPartial(path, headerSize, footerSize, expected) {
+              const result = await originalPartial(
+                path,
+                headerSize,
+                footerSize,
+                expected,
+              );
+              if (path !== source) return result;
+              return {
+                ...(result as unknown as Record<string, unknown>),
+                identity: undefined,
+              } as unknown as typeof result;
+            },
+          }
+        : {}),
+    });
     const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
     try {
       const file = await tl.open(source, SMALL_WINDOWS);

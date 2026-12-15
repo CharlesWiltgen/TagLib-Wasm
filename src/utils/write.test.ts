@@ -9,7 +9,7 @@ import { writeFileData } from "./write.ts";
 
 function ioWithWrite(writeFile: PlatformIO["writeFile"]): PlatformIO {
   return {
-    readFile: async () => new Uint8Array(),
+    readFile: async () => ({ data: new Uint8Array(), identity: undefined }),
     writeFile,
     stat: async () => ({ size: 0 }),
     async *readDir() {},

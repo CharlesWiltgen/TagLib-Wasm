@@ -25,14 +25,27 @@ class IOStream;
 
 namespace taglib_wasm {
 
+/** A parsed selection and the native class that owns it. */
+struct SelectedFile {
+    std::unique_ptr<TagLib::FileRef> ref;
+    tl_format format = TL_FORMAT_AUTO;
+};
+
 /**
  * Select and parse the native TagLib file class for \a stream. \a filename_hint
- * is optional and used only when content detection is inconclusive. Returns
- * null when no valid file can be constructed; the caller keeps ownership of
- * \a stream.
+ * is optional and used only when content detection is inconclusive. Returns an
+ * empty result when no valid file can be constructed; the caller keeps
+ * ownership of \a stream.
  */
-std::unique_ptr<TagLib::FileRef> select_file(TagLib::IOStream* stream,
-                                             const char* filename_hint);
+SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint);
+
+/**
+ * Reparse \a stream with the established native class \a format. A metadata
+ * edit must keep the parser that owns the writer: selection is not re-run over
+ * the rendered bytes.
+ */
+std::unique_ptr<TagLib::FileRef> reselect_file(TagLib::IOStream* stream,
+                                               tl_format format);
 
 }  // namespace taglib_wasm
 

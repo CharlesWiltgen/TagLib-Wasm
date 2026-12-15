@@ -230,6 +230,7 @@ echo "Linking C API with TagLib and MessagePack..."
 CAPI_SOURCES=(
     "$SRC_DIR/taglib_boundary.c"           # Pure C boundary (no exceptions) - WASI exports
     "$SRC_DIR/taglib_shim_common.cpp"     # Shared WASI file factory
+    "$SRC_DIR/taglib_file_type.cpp"       # Shared canonical native file-type projection
     "$SRC_DIR/taglib_select.cpp"           # Shared content-first file-class selection
     "$SRC_DIR/taglib_read.cpp"            # Read half: live state projection
     "$SRC_DIR/taglib_write.cpp"           # Structured write dispatch + property patch
@@ -261,6 +262,7 @@ for src in "${CAPI_SOURCES[@]}"; do
             -I"$SRC_DIR" -I"$MPACK_DIR/src" \
             -O3 -fwasm-exceptions -c -o "$BUILD_DIR/$obj_name"
     elif [[ "$(basename "$src")" == "taglib_shim_common.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_file_type.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_select.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_read.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_write.cpp" ]] || \
@@ -342,7 +344,6 @@ done
     -Wl,--export=tl_clear_error \
     -Wl,--export=tl_api_version \
     -Wl,--export=tl_has_capability \
-    -Wl,--export=tl_format_name \
     -Wl,--export=malloc \
     -Wl,--export=free \
     -Wl,--export=__heap_base \
@@ -440,7 +441,6 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_clear_error",
     "tl_api_version",
     "tl_has_capability",
-    "tl_format_name",
     "malloc",
     "free",
     "__heap_base",

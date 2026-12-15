@@ -85,7 +85,10 @@ describe("WASI pathname BOM preservation", () => {
         ["/music/song.mp3", "Plain Song", plainBytes],
         [`/${BOM}music/song.mp3`, "BOM Song", bomBytes],
       ] as const) {
-        const handle = await adapter.loadAudioPath(virtualPath, virtualPath);
+        const { handle } = await adapter.loadAudioPath(
+          virtualPath,
+          virtualPath,
+        );
         try {
           expect(handle.getTagData().title).toStrictEqual(title);
           expect(handle.detachBacking?.()).toStrictEqual(true);

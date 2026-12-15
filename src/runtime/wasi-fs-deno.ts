@@ -29,8 +29,17 @@ export function createDenoFsProvider(): FileSystemProvider {
   return {
     openSync(path: string, options: WasiOpenOptions): WasiFileHandle {
       const file = Deno.openSync(path, options);
-      const identity = identityFromStat(file.statSync());
-      return wrapDenoFile(file, identity);
+      try {
+        const identity = identityFromStat(file.statSync());
+        return wrapDenoFile(file, identity);
+      } catch (error) {
+        try {
+          void file.close();
+        } catch {
+          // The descriptor was already closed or never usable.
+        }
+        throw error;
+      }
     },
     readFile(path: string): Promise<Uint8Array> {
       return Deno.readFile(path);

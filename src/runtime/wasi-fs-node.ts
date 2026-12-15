@@ -76,7 +76,16 @@ export async function createNodeFsProvider(): Promise<FileSystemProvider> {
     openSync(path: string, options: WasiOpenOptions): WasiFileHandle {
       const flags = mapOpenFlags(options);
       const fd = fs.openSync(path, flags);
-      return createNodeFileHandle(fs, fd);
+      try {
+        return createNodeFileHandle(fs, fd);
+      } catch (error) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // The descriptor could not be closed here.
+        }
+        throw error;
+      }
     },
     async readFile(path: string): Promise<Uint8Array> {
       return new Uint8Array(await fsp.readFile(path));

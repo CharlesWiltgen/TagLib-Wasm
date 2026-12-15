@@ -5,7 +5,11 @@
  * providing Emscripten-compatible memory access and string operations.
  */
 
-import type { FileHandle, TagLibModule, WasmFileHandle } from "../../wasm.ts";
+import type {
+  AudioPathOpenResult,
+  FileHandle,
+  TagLibModule,
+} from "../../wasm.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
 import { MemoryError } from "../../errors/classes.ts";
@@ -127,7 +131,7 @@ export class WasiToTagLibAdapter implements TagLibModule {
     wasiPath: string,
     displayPath: string,
     expectedIdentity?: FileIdentity,
-  ): Promise<WasmFileHandle> {
+  ): Promise<AudioPathOpenResult> {
     return openAudioPath(this, wasiPath, displayPath, expectedIdentity);
   }
 

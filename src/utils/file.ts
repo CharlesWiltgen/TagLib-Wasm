@@ -128,18 +128,30 @@ export function bindPathSafely<T>(input: T): PathBinding<T> {
   }
 }
 
+/** Bytes acquired from a path descriptor together with its generation. */
+export type FileDataAcquisition = {
+  readonly data: Uint8Array;
+  readonly identity: FileIdentity | undefined;
+};
+
 /**
- * Read a file's data from various sources.
- * Supports file paths (Node.js/Deno/Bun), buffers, and File objects (browser).
+ * Acquire bytes and their descriptor identity as one result. For path inputs
+ * the open descriptor's verified fstat supplies the identity; non-path
+ * inputs have no filesystem identity.
  */
-export async function readFileData(
+export async function readFileAcquisition(
   file: string | Uint8Array | ArrayBuffer | File,
   expectedIdentity?: FileIdentity,
-): Promise<Uint8Array> {
-  if (file instanceof Uint8Array) return file;
-  if (file instanceof ArrayBuffer) return new Uint8Array(file);
+): Promise<FileDataAcquisition> {
+  if (file instanceof Uint8Array) return { data: file, identity: undefined };
+  if (file instanceof ArrayBuffer) {
+    return { data: new Uint8Array(file), identity: undefined };
+  }
   if (typeof File !== "undefined" && file instanceof File) {
-    return new Uint8Array(await file.arrayBuffer());
+    return {
+      data: new Uint8Array(await file.arrayBuffer()),
+      identity: undefined,
+    };
   }
   if (typeof file === "string") {
     try {
@@ -156,6 +168,17 @@ export async function readFileData(
     "read",
     `Invalid file input type: ${inputType}. Expected string path, Uint8Array, ArrayBuffer, or File object.`,
   );
+}
+
+/**
+ * Read a file's data from various sources.
+ * Supports file paths (Node.js/Deno/Bun), buffers, and File objects (browser).
+ */
+export async function readFileData(
+  file: string | Uint8Array | ArrayBuffer | File,
+  expectedIdentity?: FileIdentity,
+): Promise<Uint8Array> {
+  return (await readFileAcquisition(file, expectedIdentity)).data;
 }
 
 /** Get the size of a file without reading its contents. */
@@ -391,6 +414,15 @@ export function resolveTargetRelation(
   sourceIdentity: FileIdentity | undefined,
   targetPath: string,
 ): TargetRelation {
+  // A path source with no captured generation cannot be proven to be the
+  // destination — or proven distinct from it. Refuse rather than adopt the
+  // current pathname's identity.
+  if (sourcePath !== undefined && sourceIdentity === undefined) {
+    return {
+      relation: "indeterminate",
+      reason: `cannot establish the file identity for ${sourcePath}`,
+    };
+  }
   let probe: PathProbe;
   try {
     probe = probePath(targetPath);
@@ -441,13 +473,20 @@ export function changedSinceOpenedError(path: string): FileOperationError {
   );
 }
 
-/** Read partial file data (header and footer sections). */
-export async function readPartialFileData(
+/** Header/footer bytes and total size from the same verified descriptor. */
+export type PartialFileAcquisition = {
+  readonly data: Uint8Array;
+  readonly fileSize: number;
+  readonly identity: FileIdentity | undefined;
+};
+
+/** Acquire partial windows, total length and identity from one descriptor. */
+export async function readPartialFileAcquisition(
   path: string,
   headerSize: number,
   footerSize: number,
   expectedIdentity?: FileIdentity,
-): Promise<Uint8Array> {
+): Promise<PartialFileAcquisition> {
   const io = getPlatformIO();
   if (!io.readPartial) {
     throw new EnvironmentError(

@@ -1154,13 +1154,9 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
     FileHandle: new () => FileHandle;
     getVersion?(): string;
     isWasi?: boolean;
-    loadAudioPath?(wasiPath: string, displayPath: string, expectedIdentity?: {
-        readonly dev: number;
-        readonly ino: number;
-        readonly nlink: number;
-        readonly size: number;
-        readonly mtimeMs: number;
-    }): Promise<WasmFileHandle>;
+    // Warning: (ae-forgotten-export) The symbol "FileIdentity" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "AudioPathOpenResult" needs to be exported by the entry point index.d.ts
+    loadAudioPath?(wasiPath: string, displayPath: string, expectedIdentity?: FileIdentity): Promise<AudioPathOpenResult>;
     version?(): string;
 }
 

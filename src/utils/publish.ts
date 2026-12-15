@@ -570,16 +570,30 @@ function writeAtomicSync(
 ): FileIdentity {
   const temp = tempPath(resolved);
   let fd: number | undefined;
+  let ownedIdentity: FileIdentity | undefined;
   let created = false;
   try {
     fd = fs.openExclusive(temp, mode);
     created = true;
+    ownedIdentity = identityFromStat(fs.fstat(fd));
+    if (ownedIdentity === undefined) throw committedIdentityError(target);
     fs.write(fd, bytes);
     fs.fsync(fd);
+    const writtenIdentity = identityFromStat(fs.fstat(fd));
+    if (writtenIdentity === undefined) throw committedIdentityError(target);
+    ownedIdentity = writtenIdentity;
     fs.close(fd);
     fd = undefined;
-    const tempIdentity = identityFromStat(statExistingSync(fs, temp));
-    if (tempIdentity === undefined) throw committedIdentityError(target);
+    // Verify the temp pathname still names the descriptor we wrote before it
+    // can become the destination; return the descriptor-derived identity.
+    const tempPathIdentity = identityFromStat(statExistingSync(fs, temp));
+    if (tempPathIdentity === undefined) throw committedIdentityError(target);
+    if (!sameFileVersion(writtenIdentity, tempPathIdentity)) {
+      // The pathname no longer names our file: do not delete another owner's
+      // replacement during cleanup.
+      created = false;
+      throw destinationChanged(target);
+    }
     // Revalidate the requested path and destination identity in the same
     // synchronous step immediately before the rename.
     ensureResolvedTargetSync(fs, target, resolved, expectation);
@@ -608,7 +622,7 @@ function writeAtomicSync(
       fs.rename(temp, resolved);
     }
     // The temp inode becomes the destination inode; never re-stat the path.
-    return tempIdentity;
+    return writtenIdentity;
   } catch (error) {
     if (fd !== undefined) {
       try {
@@ -619,9 +633,16 @@ function writeAtomicSync(
     }
     if (created) {
       try {
-        fs.unlink(temp);
+        const current = identityFromStat(statExistingSync(fs, temp));
+        if (
+          current === undefined ||
+          ownedIdentity === undefined ||
+          sameFileIdentity(ownedIdentity, current)
+        ) {
+          fs.unlink(temp);
+        }
       } catch {
-        // The temp file is already gone or cannot be removed here.
+        // The temp file is already gone, replaced, or cannot be removed here.
       }
     }
     throw error;

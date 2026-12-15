@@ -64,13 +64,11 @@ function fullBacking(
   pathBacked: boolean,
   identity?: FileIdentity,
 ): Extract<Backing, { kind: "full" }> {
-  const captured =
-    identity ?? (originPath ? resolveFileIdentity(originPath) : undefined);
   return {
     kind: "full",
     pathBacked,
     ...(originPath !== undefined ? { originPath } : {}),
-    ...(captured !== undefined ? { identity: captured } : {}),
+    ...(identity !== undefined ? { identity } : {}),
   };
 }
 
@@ -114,8 +112,6 @@ export function createPartialBacking(
   maxFooterSize: number,
   identity?: FileIdentity,
 ): Extract<Backing, { kind: "partial" }> {
-  const captured =
-    identity ?? (originPath ? resolveFileIdentity(originPath) : undefined);
   return {
     kind: "partial",
     source,
@@ -124,7 +120,7 @@ export function createPartialBacking(
     maxFooterSize,
     edits: [],
     ...(originPath !== undefined ? { originPath } : {}),
-    ...(captured !== undefined ? { identity: captured } : {}),
+    ...(identity !== undefined ? { identity } : {}),
   };
 }
 

@@ -8,12 +8,7 @@ import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
-import {
-  FileIdentityChangedError,
-  openedPathIdentity,
-  sameFileVersion,
-  type FileIdentity,
-} from "../utils/file-identity.ts";
+import { FileIdentityChangedError } from "../utils/file-identity.ts";
 import { isWindowsPlatform, type PathPlatform } from "../utils/path.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
@@ -38,22 +33,6 @@ function windowSourceOf(
   if (typeof input === "string") return sourcePath ?? input;
   if (typeof File !== "undefined" && input instanceof File) return input;
   return undefined;
-}
-
-/** Reject a source that changed between identity capture and the read/parse. */
-function verifyCapturedIdentity(
-  path: string,
-  identity: FileIdentity | undefined,
-): void {
-  if (identity === undefined) return;
-  const now = resolveFileIdentity(path);
-  if (now === undefined || !sameFileVersion(identity, now)) {
-    throw new FileOperationError(
-      "read",
-      `${path} changed while it was being read`,
-      path,
-    );
-  }
 }
 
 export function toWasiPath(osPath: string, platform?: PathPlatform): string {
@@ -126,23 +105,14 @@ export async function openWasiPath(
   if (!module.isWasi || !module.loadAudioPath) return undefined;
   const bound = resolveAbsolutePath(absolute);
   if (needsHostPathResolution(bound)) return undefined;
-  const identity = resolveFileIdentity(bound);
-  const fileHandle = await module.loadAudioPath(
+  const expectedIdentity = resolveFileIdentity(bound);
+  const opened = await module.loadAudioPath(
     toWasiPath(bound),
     input,
-    identity,
+    expectedIdentity,
   );
-  try {
-    verifyCapturedIdentity(bound, identity);
-  } catch (error) {
-    fileHandle.destroy?.();
-    throw error;
-  }
-  const backing = createWasiPathBacking(
-    bound,
-    openedPathIdentity(fileHandle) ?? identity,
-  );
-  return new AudioFileImpl(module, fileHandle, bound, input, backing);
+  const backing = createWasiPathBacking(bound, opened.identity);
+  return new AudioFileImpl(module, opened.handle, bound, input, backing);
 }
 
 /** Load a buffer/File/path input into a handle and return the AudioFile. */
@@ -189,6 +159,10 @@ export async function openFromBuffer(
     }
     throw error;
   }
+  // The backing carries the descriptor acquisition's identity, never a later
+  // pathname lookup: an unavailable identity stays unavailable and operations
+  // that depend on it refuse.
+  const captureIdentity = loaded.identity;
   const rawHandle = createFileHandle();
   const fileHandle: WasmFileHandle = module.isWasi
     ? (rawHandle as WasmFileHandle) // WASI raw == library-owned (taglib-0te)
@@ -208,7 +182,7 @@ export async function openFromBuffer(
         { totalSize },
         opts.maxHeaderSize,
         opts.maxFooterSize,
-        identity,
+        captureIdentity,
       );
       return new AudioFileImpl(
         module,
@@ -226,7 +200,7 @@ export async function openFromBuffer(
         uint8Array.byteLength,
       );
     }
-    const backing = createFullBacking(boundSource, identity);
+    const backing = createFullBacking(boundSource, captureIdentity);
     return new AudioFileImpl(module, fileHandle, boundSource, input, backing);
   } catch (error) {
     if (typeof fileHandle.destroy === "function") {

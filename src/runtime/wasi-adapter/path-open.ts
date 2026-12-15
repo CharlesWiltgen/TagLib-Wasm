@@ -10,7 +10,11 @@
  * the host actually opened for the guest.
  */
 
-import type { FileHandle, WasmFileHandle } from "../../wasm.ts";
+import type {
+  AudioPathOpenResult,
+  FileHandle,
+  WasmFileHandle,
+} from "../../wasm.ts";
 import type { OpenedFileIdentity } from "../wasi-fs-provider.ts";
 import type { WasiModule } from "./types.ts";
 import {
@@ -19,7 +23,6 @@ import {
 } from "../../errors/classes.ts";
 import { getFileSize } from "../../utils/file.ts";
 import {
-  rememberOpenedPathIdentity,
   sameFileVersion,
   type FileIdentity,
 } from "../../utils/file-identity.ts";
@@ -43,7 +46,7 @@ export async function openAudioPath(
   wasiPath: string,
   displayPath: string,
   expectedIdentity?: FileIdentity,
-): Promise<WasmFileHandle> {
+): Promise<AudioPathOpenResult> {
   const wasi = backend.hostModule;
   const hostPath = wasi.hostPathFor(wasiPath);
   if (hostPath === undefined) {
@@ -73,10 +76,12 @@ export async function openAudioPath(
       opened,
       expectedIdentity,
     );
-    if (descriptorIdentity !== undefined) {
-      rememberOpenedPathIdentity(handle, descriptorIdentity);
-    }
-    return handle;
+    return {
+      handle,
+      ...(descriptorIdentity !== undefined
+        ? { identity: descriptorIdentity }
+        : {}),
+    };
   } catch (error) {
     handle.destroy();
     throw error;

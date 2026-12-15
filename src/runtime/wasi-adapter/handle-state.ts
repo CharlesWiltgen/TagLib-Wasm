@@ -226,8 +226,14 @@ export function invalidateHandle(state: HandleState): void {
 }
 
 export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
-  // A partial handle holds only its windows, not the file.
-  if (state.live === 0 || state.partial) {
+  // A partial handle holds only its windows, not the file. A path-backed
+  // handle must detach into private resident bytes first; the publisher is the
+  // sole filesystem write authority, so a direct native save refuses here.
+  if (
+    state.live === 0 ||
+    state.partial ||
+    (state.filePath !== null && !state.detached)
+  ) {
     return { status: "failed", error: undefined };
   }
   let result: RenderOutcome;

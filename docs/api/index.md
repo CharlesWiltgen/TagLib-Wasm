@@ -2285,17 +2285,22 @@ no-replace hard link: if a file appears at that path before the link commits,
 the save aborts without overwriting it. A hard-linked destination is rewritten
 in place through its shared inode via a descriptor whose identity is verified
 first (non-atomic by design: a failure partway through can leave partial bytes
-visible through every link). The commit is one synchronous step: the destination
-is canonicalized with filesystem-faithful realpath, its parent directory is
-captured at validation and revalidated, and its identity, exact link count and
-current mode are revalidated immediately before the rename (or the
-verified-descriptor write-through); the current mode is applied to the temp
-sibling. A retargeted symlink, replaced destination or changed hard-link count
-aborts without writing, and no await separates the checks from the commit (an
-external process racing the final OS syscall remains an OS-level race). A WASI
-path-backed save-as re-checks the source generation after detaching it.
-Publication returns the committed identity the handle settles to; a failure
-after rendering invalidates the handle so later saves reject until reopened.
+visible through every link). The commit is one synchronous step: the temp
+sibling is created exclusively and written through its descriptor, whose
+post-write fstat identity is checked against the temp pathname before the
+temp can become the destination; the destination is canonicalized with
+filesystem-faithful realpath, its parent directory is captured at validation
+and revalidated, and its identity, exact link count and current mode are
+revalidated immediately before the rename (or the verified-descriptor
+write-through); the current mode is applied to the temp sibling. A replaced
+temp pathname, retargeted symlink, replaced destination or changed hard-link
+count aborts without writing, and cleanup removes a temp only when the pathname
+still names the file this publication owns. No await separates the checks from
+the commit (an external process racing the final OS syscall remains an OS-level
+race). A WASI path-backed save-as re-checks the source generation after
+detaching it. Publication returns the descriptor-derived identity the handle
+settles to; a failure after rendering invalidates the handle so later saves
+reject until reopened.
 Failures before rendering leave it at its pre-save state, except a
 source-generation mismatch detected after a path-backed handle detaches, which
 invalidates the handle because the detached stream can no longer be trusted.

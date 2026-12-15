@@ -110,6 +110,8 @@ private:
     std::span<const char> residentBytes() const;
 
     bool mp4_ = false;
+    /** The native class selected at open; reparse keeps this parser. */
+    tl_format format_ = TL_FORMAT_AUTO;
     /**
      * Backings: full buffer bytes (`stream_`), a path-backed stream
      * (`pathStream_`), or a partial window (`window_`). A handle holds at most

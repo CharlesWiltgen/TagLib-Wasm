@@ -475,16 +475,26 @@ describe.skipIf(process.platform === "win32")(
       const real = getPlatformIO();
       try {
         let moved = false;
+        const originalPartial = real.readPartial?.bind(real);
         _setPlatformIOForTesting({
           ...real,
-          async stat(path) {
-            const info = await real.stat(path);
-            if (!moved) {
-              moved = true;
-              process.chdir(newDeep);
-            }
-            return info;
-          },
+          ...(originalPartial
+            ? {
+                async readPartial(path, headerSize, footerSize, expected) {
+                  const result = await originalPartial(
+                    path,
+                    headerSize,
+                    footerSize,
+                    expected,
+                  );
+                  if (!moved) {
+                    moved = true;
+                    process.chdir(newDeep);
+                  }
+                  return result;
+                },
+              }
+            : {}),
         });
         process.chdir(oldDeep);
         await applyTagsToFile("../song.mp3", { title: "Simple Bound" });

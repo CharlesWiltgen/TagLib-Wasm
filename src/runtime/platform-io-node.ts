@@ -16,7 +16,12 @@ import {
   type FileIdentity,
   type FileStatSnapshot,
 } from "../utils/file-identity.ts";
-import { type PlatformIO, toPlatformStat } from "./platform-io.ts";
+import {
+  type FileReadResult,
+  type PartialReadResult,
+  type PlatformIO,
+  toPlatformStat,
+} from "./platform-io.ts";
 
 type NodeFs = typeof NodeFsPromises;
 
@@ -49,14 +54,18 @@ async function withVerifiedDescriptor<T>(
   fs: NodeFs,
   path: string,
   expected: FileIdentity | undefined,
-  run: (file: NodeFileHandle, stat: FileStatSnapshot) => Promise<T>,
+  run: (
+    file: NodeFileHandle,
+    stat: FileStatSnapshot,
+    identity: FileIdentity | undefined,
+  ) => Promise<T>,
 ): Promise<T> {
   const file = await fs.open(path, "r");
   try {
     const stat = (await file.stat()) as FileStatSnapshot;
     const before = identityFromStat(stat);
     verifyDescriptorBefore(path, expected, before);
-    const result = await run(file, stat);
+    const result = await run(file, stat, before);
     const after = identityFromStat(await file.stat());
     verifyDescriptorAfter(path, expected, before, after);
     return result;
@@ -69,8 +78,16 @@ export async function readFileVerifiedNode(
   fs: NodeFs,
   path: string,
   expected?: FileIdentity,
-): Promise<Uint8Array> {
-  return withVerifiedDescriptor(fs, path, expected, (file) => readWhole(file));
+): Promise<FileReadResult> {
+  return withVerifiedDescriptor(
+    fs,
+    path,
+    expected,
+    async (file, _stat, identity) => ({
+      data: await readWhole(file),
+      identity,
+    }),
+  );
 }
 
 export async function readPartialVerifiedNode(
@@ -79,23 +96,28 @@ export async function readPartialVerifiedNode(
   headerSize: number,
   footerSize: number,
   expected?: FileIdentity,
-): Promise<Uint8Array> {
-  return withVerifiedDescriptor(fs, path, expected, async (file, stat) => {
-    const fileSize = Number(stat.size ?? 0);
-    const actualHeader = Math.min(headerSize, fileSize);
-    const actualFooter = Math.min(footerSize, fileSize);
-    const footerStart = Math.max(0, fileSize - actualFooter);
-    if (footerStart <= actualHeader) {
-      const all = await readWhole(file);
-      return all.slice(0, fileSize);
-    }
-    const header = await readExact(file, 0, actualHeader);
-    const footer = await readExact(file, footerStart, actualFooter);
-    const combined = new Uint8Array(actualHeader + actualFooter);
-    combined.set(header, 0);
-    combined.set(footer, actualHeader);
-    return combined;
-  });
+): Promise<PartialReadResult> {
+  return withVerifiedDescriptor(
+    fs,
+    path,
+    expected,
+    async (file, stat, identity) => {
+      const fileSize = Number(stat.size ?? 0);
+      const actualHeader = Math.min(headerSize, fileSize);
+      const actualFooter = Math.min(footerSize, fileSize);
+      const footerStart = Math.max(0, fileSize - actualFooter);
+      if (footerStart <= actualHeader) {
+        const all = await readWhole(file);
+        return { data: all.slice(0, fileSize), fileSize, identity };
+      }
+      const header = await readExact(file, 0, actualHeader);
+      const footer = await readExact(file, footerStart, actualFooter);
+      const combined = new Uint8Array(actualHeader + actualFooter);
+      combined.set(header, 0);
+      combined.set(footer, actualHeader);
+      return { data: combined, fileSize, identity };
+    },
+  );
 }
 
 export function createNodeIO(): PlatformIO {

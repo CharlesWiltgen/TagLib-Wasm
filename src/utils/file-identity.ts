@@ -24,21 +24,6 @@ export type FileStatSnapshot = {
   mtime?: Date | number | null;
 };
 
-const openedPathIdentities = new WeakMap<object, FileIdentity>();
-
-/** Associate the generation a path open actually bound to its live handle. */
-export function rememberOpenedPathIdentity(
-  handle: object,
-  identity: FileIdentity,
-): void {
-  openedPathIdentities.set(handle, identity);
-}
-
-/** The generation a path open verified for a handle, when one was captured. */
-export function openedPathIdentity(handle: object): FileIdentity | undefined {
-  return openedPathIdentities.get(handle);
-}
-
 /** A descriptor read that could not establish or preserve its identity. */
 export class FileIdentityChangedError extends Error {
   constructor(

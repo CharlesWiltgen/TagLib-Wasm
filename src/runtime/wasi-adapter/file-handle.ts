@@ -164,12 +164,7 @@ export class WasiFileHandle implements FileHandle {
 
   getFormat(): string {
     this.checkNotDestroyed();
-    const parsed = audio.getFormat(this.data, null);
-    if (parsed !== "unknown") return parsed;
-    // Container-derived detection failed; the head bytes are the fallback.
-    // Path-backed handles hold no bytes (getBuffer's empty sentinel), and a
-    // failed buffer extraction throws rather than masquerading as empty.
-    return audio.getFormat(this.data, getBuffer(this.state));
+    return audio.getFormat(this.data);
   }
 
   isMP4(): boolean {

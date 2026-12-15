@@ -75,6 +75,7 @@
 #include "../src/capi/taglib_tag_scalar.h"
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
+#include "../src/capi/taglib_file_type.h"
 #include "../src/capi/taglib_select.h"
 #include "../src/capi/core/vector_stream.h"
 #include <memory>
@@ -289,6 +290,8 @@ private:
     // Filename hint consulted only when content detection is inconclusive;
     // retained across the post-save reparse.
     std::string nameHint;
+    // The native class established at open; a save reparses with this parser.
+    tl_format format = TL_FORMAT_AUTO;
 
     friend class TagWrapper;
 
@@ -314,8 +317,10 @@ private:
      * finally the speculative ID3 prefix).
      */
     bool attach(TagLib::IOStream* s) {
-        fileRef = taglib_wasm::select_file(
+        taglib_wasm::SelectedFile selected = taglib_wasm::select_file(
             s, nameHint.empty() ? nullptr : nameHint.c_str());
+        format = selected.format;
+        fileRef = std::move(selected.ref);
         return isValid();
     }
 
@@ -396,10 +401,11 @@ public:
     // the same per-save settlement the WASI backend performs.
     bool reloadAfterSave() {
         if (!stream) return false;
-        // Reparse the rendered bytes through the same stream in place: no
-        // whole-recording copy and no replacement VectorStream.
+        // Reparse the rendered bytes through the same stream in place with the
+        // established native class: an edit cannot change the owning parser.
         stream->seek(0, TagLib::IOStream::Beginning);
-        return attach(stream.get());
+        fileRef = taglib_wasm::reselect_file(stream.get(), format);
+        return isValid();
     }
 
     /**
@@ -415,6 +421,7 @@ public:
         window.reset();
         partial = false;
         nameHint.clear();
+        format = TL_FORMAT_AUTO;
     }
 
     bool save() { return save_with_id3_options(4, 0, false); }
@@ -463,47 +470,7 @@ public:
     
     std::string getFormat() const {
         requireValid();
-        
-        TagLib::File* f = fileRef->file();
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            // ADTS (raw .aac) shares MPEG::File; report the stream identity,
-            // matching the WASI adapter's container-derived format (taglib-v4n).
-            if (TagLib::MPEG::Properties* mpegProps =
-                    dynamic_cast<TagLib::MPEG::Properties*>(mpegFile->audioProperties())) {
-                if (mpegProps->isADTS()) return "AAC";
-            }
-            return "MP3";
-        }
-        if (dynamic_cast<TagLib::MP4::File*>(f)) return "MP4";
-        if (dynamic_cast<TagLib::FLAC::File*>(f)) return "FLAC";
-        if (dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) return "OGG";
-        if (dynamic_cast<TagLib::Ogg::Opus::File*>(f)) return "OPUS";
-        // FLAC-in-Ogg and Speex carry their own declared FileType members
-        // (taglib-f6a3); Ogg Vorbis alone stays "OGG". Twin of the WASI
-        // adapter's codec-derived mapping (audio-properties.ts).
-        if (dynamic_cast<TagLib::Ogg::FLAC::File*>(f)) return "OggFLAC";
-        if (dynamic_cast<TagLib::Ogg::Speex::File*>(f)) return "SPEEX";
-        if (dynamic_cast<TagLib::RIFF::WAV::File*>(f)) return "WAV";
-        if (dynamic_cast<TagLib::RIFF::AIFF::File*>(f)) return "AIFF";
-        if (dynamic_cast<TagLib::WavPack::File*>(f)) return "WV";
-        if (dynamic_cast<TagLib::TrueAudio::File*>(f)) return "TTA";
-        if (dynamic_cast<TagLib::ASF::File*>(f)) return "ASF";
-        // Twin of the WASI adapter's CONTAINER_TO_FORMAT table
-        // (src/runtime/wasi-adapter/audio-properties.ts) — every container the
-        // snapshot can name resolves to the same declared FileType on either
-        // backend, "Shorten" -> "SHN" included (taglib-uat8).
-        if (dynamic_cast<TagLib::APE::File*>(f)) return "APE";
-        if (dynamic_cast<TagLib::DSF::File*>(f)) return "DSF";
-        if (dynamic_cast<TagLib::DSDIFF::File*>(f)) return "DSDIFF";
-        if (dynamic_cast<TagLib::MPC::File*>(f)) return "MPC";
-        if (dynamic_cast<TagLib::Shorten::File*>(f)) return "SHN";
-        if (dynamic_cast<TagLib::Mod::File*>(f)) return "MOD";
-        if (dynamic_cast<TagLib::S3M::File*>(f)) return "S3M";
-        if (dynamic_cast<TagLib::IT::File*>(f)) return "IT";
-        if (dynamic_cast<TagLib::XM::File*>(f)) return "XM";
-        if (dynamic_cast<TagLib::Matroska::File*>(f)) return "MATROSKA";
-
-        return "unknown";
+        return taglib_wasm::native_file_type(fileRef->file());
     }
     
     val getProperties() const {

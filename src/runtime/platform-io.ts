@@ -36,14 +36,32 @@ export function toPlatformStat(info: {
   return stat;
 }
 
+/** Bytes read from a verified descriptor and that descriptor's generation. */
+export type FileReadResult = {
+  readonly data: Uint8Array;
+  readonly identity: FileIdentity | undefined;
+};
+
+/**
+ * Partial descriptor read: the requested header/footer bytes and the total
+ * file size from the SAME descriptor fstat that verified the bytes.
+ */
+export type PartialReadResult = FileReadResult & {
+  readonly fileSize: number;
+};
+
 export type PlatformIO = {
   /**
    * Read a file through an opened descriptor. When `expectedIdentity` is
    * provided, the descriptor's fstat before and after the read must match it
    * (a mismatch throws FileIdentityChangedError). Without one, the read is
    * still descriptor-bound and refuses a mutation observed across the read.
+   * The returned identity is the descriptor's generation.
    */
-  readFile(path: string, expectedIdentity?: FileIdentity): Promise<Uint8Array>;
+  readFile(
+    path: string,
+    expectedIdentity?: FileIdentity,
+  ): Promise<FileReadResult>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
   stat(path: string): Promise<PlatformStat>;
   readDir(
@@ -55,7 +73,7 @@ export type PlatformIO = {
     headerSize: number,
     footerSize: number,
     expectedIdentity?: FileIdentity,
-  ) => Promise<Uint8Array>;
+  ) => Promise<PartialReadResult>;
   /** Replace `to` with `from` (atomic when the platform provides it). */
   rename(from: string, to: string): Promise<void>;
   unlink(path: string): Promise<void>;
