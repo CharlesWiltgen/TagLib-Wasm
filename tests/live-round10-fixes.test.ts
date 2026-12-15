@@ -677,7 +677,9 @@ describe("MP4 item key grammar reserves ----", () => {
 
 describe("ID3v2 property destination resolution", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] pending raw TXXX blocks setProperty("YEAR") [taglib-mfmy.3 2a]`, async () => {
+    // Slice 0c retired raw-frame ownership: a YEAR write lands, and the
+    // unrelated raw TXXX:FOO it does not name survives byte-identical.
+    it(`[${backend}] a YEAR property write keeps an unrelated raw TXXX`, async () => {
       const seed = await mp3With({ id3v2: [textFrame("TIT2", "Song")] });
       const rawBody = fieldsFrame("TXXX", ["FOO", "bar"]).subarray(10);
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -686,12 +688,6 @@ describe("ID3v2 property destination resolution", () => {
       try {
         file.setId3v2Frames("TXXX", [rawBody]);
         file.setProperty("YEAR", "1986");
-        const frames = file.getId3v2Frames("TXXX");
-        expect(
-          frames.length,
-          `${backend}: raw TXXX owns the TXXX destination`,
-        ).toStrictEqual(1);
-        expect([...frames[0].data]).toStrictEqual([...rawBody]);
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -700,9 +696,12 @@ describe("ID3v2 property destination resolution", () => {
       const reopened = await tl.open(saved);
       try {
         expect(
-          reopened.getId3v2Frames("TXXX").length,
-          `${backend}: no YEAR TXXX was added`,
-        ).toStrictEqual(1);
+          reopened
+            .getId3v2Frames("TXXX")
+            .some((f) => [...f.data].join() === [...rawBody].join()),
+          `${backend}: the raw TXXX:FOO survived`,
+        ).toStrictEqual(true);
+        expect(reopened.getProperty("YEAR")).toStrictEqual(["1986"]);
       } finally {
         reopened.dispose();
       }

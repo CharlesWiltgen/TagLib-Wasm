@@ -447,7 +447,8 @@ describe("explicit raw ID3v2 frame ownership", () => {
       }
     });
 
-    it.fails(`[${backend}] raw TCOM wins over setProperties({ COMPOSER }) [taglib-mfmy.3 2a]`, async () => {
+    // Slice 0c retired raw-frame ownership: a later write to the same ID wins.
+    it(`[${backend}] a later setProperties({ COMPOSER }) replaces a raw TCOM`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
@@ -470,11 +471,11 @@ describe("explicit raw ID3v2 frame ownership", () => {
       const reopened = await tl.open(out);
       try {
         const frames = reopened.getId3v2Frames("TCOM");
-        expect(frames.length, `${backend}: single raw TCOM`).toStrictEqual(1);
+        expect(frames.length, `${backend}: single TCOM`).toStrictEqual(1);
         expect(
           frameText(reopened, "TCOM"),
-          `${backend}: raw composer value`,
-        ).toStrictEqual("Raw Composer");
+          `${backend}: the later property write`,
+        ).toStrictEqual("different");
       } finally {
         reopened.dispose();
       }
