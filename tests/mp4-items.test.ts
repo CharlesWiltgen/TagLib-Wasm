@@ -3029,6 +3029,18 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
+    // taglib-6ubi.6: a boolean atom maps "true" to 1; storing it as text made
+    // TagLib render 0, silently inverting the flag.
+    it.fails(`[${backend}] exact-atom contract: a pending boolean item edit maps "true" to 1 [taglib-mfmy.5 2d]`, async () => {
+      const file = await openFixture(backend);
+      try {
+        file.setMP4Item("cpil", "true");
+        expect(file.getMP4Item("cpil"), "bool normalized").toStrictEqual("1");
+      } finally {
+        file.dispose();
+      }
+    });
+
     it(`[${backend}] exact-atom contract: pending item edits read normalized before save`, async () => {
       const file = await openFixture(backend);
       try {
@@ -3038,8 +3050,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         expect(file.getMP4Item("disk"), "zero total dropped").toStrictEqual(
           "5",
         );
-        file.setMP4Item("cpil", "true");
-        expect(file.getMP4Item("cpil"), "bool normalized").toStrictEqual("0");
         file.setMP4Item("©nam", "Pending Title");
         expect(file.tag().title, "the typed title").toStrictEqual(
           "Pending Title",
