@@ -236,13 +236,11 @@ describe("applyTags with extended fields", () => {
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 
-// Formats whose multi-value genre must round-trip in EXACT order. wma is
-// covered by a write-side rotation compensation for TagLib's ASF render
-// (taglib-ilrg): the render splits a multi-value attribute across the
-// Extended Content Description and Metadata Library objects, which parse
-// back as a left rotation; the shim applies the inverse on write. If a
-// TagLib bump ever fixes the render, the wma instances here go red and the
-// compensation must be removed.
+// Formats whose multi-value genre must round-trip in EXACT order. TagLib's ASF
+// render splits a multi-value attribute across the Extended Content
+// Description and Metadata Library objects, which parse back rotated
+// (taglib-ilrg); the wma instances need the layout-aware guard of slice 4
+// (taglib-mfmy.13).
 const ORDER_PRESERVING_FORMATS = [
   "mp3",
   "m4a",
@@ -285,7 +283,7 @@ describe("multi-genre round-trip per format (parity)", () => {
   }
 });
 
-describe("ASF multi-value rotation compensation (taglib-ilrg)", () => {
+describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
   for (const backend of BACKENDS) {
     it.fails(`[${backend}] wma 3-value genre round-trips in exact order [taglib-mfmy.13 4]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -302,9 +300,8 @@ describe("ASF multi-value rotation compensation (taglib-ilrg)", () => {
       const reopened = await tlR.open(buf);
       const props = reopened.properties() as Record<string, string[]>;
       reopened.dispose();
-      // TagLib's ASF render+parse left-rotates multi-value attributes by one
-      // ([A,B,C] -> [B,C,A]); the write-side compensation must restore the
-      // exact order. A naive reversal would give [A,C,B] here.
+      // TagLib's ASF render+parse rotates multi-value attributes; the exact
+      // order must survive. A naive reversal would give [A,C,B] here.
       expect(props.genre).toStrictEqual(["Pop", "Rock", "Jazz"]);
     });
 

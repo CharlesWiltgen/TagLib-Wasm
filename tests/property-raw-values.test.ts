@@ -588,10 +588,10 @@ describe("setTrack(value, total) writes an explicit pair (taglib-ix1s)", () => {
         ).toStrictEqual("5/11");
       });
 
-      it(`writes the bare number when total is omitted [${format}][${backend}]`, async () => {
+      it.fails(`keeps the stated pair when total is omitted [${format}][${backend}] [taglib-mfmy.7 2f]`, async () => {
         expect(
           await rawAfterSetTrack(backend, format, "3/12", [7]),
-        ).toStrictEqual("7");
+        ).toStrictEqual("7/12");
       });
 
       it(`writes the bare number for a non-positive total [${format}][${backend}]`, async () => {
@@ -1910,7 +1910,7 @@ describe("removeProperty (taglib-qyw2)", () => {
       final.dispose();
     });
 
-    it(`[${backend}] removeProperty clears an MP4 freeform-backed property from the raw file`, async () => {
+    it.fails(`[${backend}] removeProperty clears an MP4 freeform-backed property from the raw file [taglib-mfmy.5 2d]`, async () => {
       // The read surface masks an empty-valued freeform atom ("" reads as
       // absent), so only the raw-bytes assertion can fail on the residue
       // defect: before the fix, [""] wrote an empty iTunNORM atom that
@@ -1924,7 +1924,7 @@ describe("removeProperty (taglib-qyw2)", () => {
       const seeded = seed.getFileBuffer();
       seed.dispose();
       expect(
-        new TextDecoder().decode(seeded).includes("ITUNNORM"),
+        new TextDecoder().decode(seeded).includes("iTunNORM"),
         `${backend}: seed did not write the freeform atom`,
       ).toStrictEqual(true);
 
@@ -1934,7 +1934,7 @@ describe("removeProperty (taglib-qyw2)", () => {
       const removed = file.getFileBuffer();
       file.dispose();
       expect(
-        new TextDecoder().decode(removed).includes("ITUNNORM"),
+        new TextDecoder().decode(removed).includes("iTunNORM"),
         `${backend}: empty freeform atom survives removeProperty`,
       ).toStrictEqual(false);
     });

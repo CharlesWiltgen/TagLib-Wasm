@@ -2,9 +2,11 @@
  * Xiph comment read/write determinism across full and partial handles.
  *
  * TagLib's Ogg::XiphComment::comment() getter mutates which field
- * (DESCRIPTION vs COMMENT) the next setComment() writes. The live wrapper
- * must make the read/write choice independent of read history so replaying
- * the same edits on a fresh handle produces the same saved bytes.
+ * (DESCRIPTION vs COMMENT) the next setComment() writes. The typed comment
+ * reads and writes COMMENT only (main's contract, property-raw-values "a FLAC
+ * save keeps DESCRIPTION beside COMMENT"), so read history cannot decide the
+ * target, DESCRIPTION is never overwritten, and replaying the same edits on a
+ * fresh handle produces the same saved bytes.
  */
 
 import { describe, expect, it } from "vite-plus/test";
@@ -22,13 +24,13 @@ function runSequence(file: AudioFile): void {
   file.tag().setComment("first");
   file.setProperties({ DESCRIPTION: ["intermediate"] });
   // Reading the scalar surface must not decide the next write's target.
-  expect(file.tag().comment).toStrictEqual("intermediate");
+  expect(file.tag().comment).toStrictEqual("first");
   file.tag().setComment("last");
 }
 
 describe("Xiph comment read/write is deterministic", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] full and partial handles save the same comment`, async () => {
+    it.fails(`[${backend}] full and partial handles save the same comment [taglib-mfmy.4 2c]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seed = new Uint8Array(await readFile(FIXTURE_PATH.flac));
 
@@ -85,8 +87,8 @@ describe("Xiph comment read/write is deterministic", () => {
       expect(partialState).toStrictEqual(fullState);
       expect(partialState).toStrictEqual({
         comment: "last",
-        description: ["last"],
-        rawComment: ["first"],
+        description: ["intermediate"],
+        rawComment: ["last"],
       });
     });
   }

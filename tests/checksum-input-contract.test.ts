@@ -492,6 +492,33 @@ const PATH_ACCEPTS_WHILE_BUFFER_REFUSES: string[] = [
   "lib/taglib/tests/data/sv5_header.mpc",
 ];
 
+/**
+ * Every row whose path or buffer verdict differs from the expectation, so one
+ * run reports the whole regression set instead of stopping at the first.
+ */
+async function corpusMismatches(
+  backend: "wasi" | "emscripten",
+  rows: ReadonlyArray<[string, string, string]>,
+): Promise<string[]> {
+  const mismatches: string[] = [];
+  for (const [path, expectedPath, expectedBuffer] of rows) {
+    const byPath = await openVerdict(backend, path);
+    if (byPath !== expectedPath) {
+      mismatches.push(`path: ${path}: ${byPath}, expected ${expectedPath}`);
+    }
+    const byBuffer = await openVerdict(
+      backend,
+      new Uint8Array(readFileSync(path)),
+    );
+    if (byBuffer !== expectedBuffer) {
+      mismatches.push(
+        `buffer: ${path}: ${byBuffer}, expected ${expectedBuffer}`,
+      );
+    }
+  }
+  return mismatches;
+}
+
 describe("corpus: a path and a buffer reach the verdict their bytes earn", () => {
   const CORPORA: Array<[string, Array<[string, string, string]>]> = [
     ["tests/test-files", OWN_CORPUS],
@@ -500,15 +527,7 @@ describe("corpus: a path and a buffer reach the verdict their bytes earn", () =>
 
   for (const [corpus, rows] of CORPORA) {
     it.fails(`[wasi] ${corpus}, ${rows.length} fixtures, both forms [taglib-mfmy.2 1a]`, async () => {
-      for (const [path, expectedPath, expectedBuffer] of rows) {
-        expect(await openVerdict("wasi", path), `path: ${path}`).toStrictEqual(
-          expectedPath,
-        );
-        expect(
-          await openVerdict("wasi", new Uint8Array(readFileSync(path))),
-          `buffer: ${path}`,
-        ).toStrictEqual(expectedBuffer);
-      }
+      expect(await corpusMismatches("wasi", rows)).toStrictEqual([]);
     });
   }
 
@@ -527,16 +546,9 @@ describe("corpus: a path and a buffer reach the verdict their bytes earn", () =>
   });
 
   it.fails("[emscripten] tests/test-files, both forms [taglib-mfmy.2 1a]", async () => {
-    for (const [path, expectedPath, expectedBuffer] of OWN_CORPUS_EMSCRIPTEN) {
-      expect(
-        await openVerdict("emscripten", path),
-        `path: ${path}`,
-      ).toStrictEqual(expectedPath);
-      expect(
-        await openVerdict("emscripten", new Uint8Array(readFileSync(path))),
-        `buffer: ${path}`,
-      ).toStrictEqual(expectedBuffer);
-    }
+    expect(
+      await corpusMismatches("emscripten", OWN_CORPUS_EMSCRIPTEN),
+    ).toStrictEqual([]);
   });
 });
 

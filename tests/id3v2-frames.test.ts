@@ -443,6 +443,33 @@ for (const backend of BACKENDS) {
     }
   });
 
+  // Main pinned "raw wins": TagLib's setTextFrame() wrote into the raw
+  // UnknownFrame and the typed write was silently lost. The live handle
+  // applies writes in order, so the later typed write lands.
+  it(`[${backend}] a typed write after a raw write to the same ID wins`, async () => {
+    const { taglib, file } = await openMp3(backend);
+    const body = new Uint8Array([
+      0x03,
+      ...new TextEncoder().encode("Raw First"),
+    ]);
+    let out: Uint8Array;
+    try {
+      file.setId3v2Frames("TIT2", [body]);
+      file.tag().setTitle("Typed Last");
+      file.save();
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(out);
+    try {
+      expect(reopened.tag().title).toStrictEqual("Typed Last");
+      expect(reopened.getId3v2Frames("TIT2").length).toStrictEqual(1);
+    } finally {
+      reopened.dispose();
+    }
+  });
+
   it(`[${backend}] raw COMM write survives save when the typed comment is empty (C1)`, async () => {
     const { taglib, file } = await openMp3(backend);
     // kiss-snippet.mp3 ships with comment == "" (no COMM frame), the exact

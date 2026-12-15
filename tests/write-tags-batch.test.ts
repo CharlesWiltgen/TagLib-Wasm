@@ -271,7 +271,9 @@ function runScenarios(): void {
     expect(props.compilation).toStrictEqual(undefined);
   });
 
-  it("duplicate paths are independent saves; a later entry reports the changed destination", async () => {
+  // Owner decision (2026-12-15): entries for the same file apply in input
+  // order and all report ok.
+  it.fails("duplicate paths apply in input order and all report ok [taglib-mfmy.18 6b]", async () => {
     const { mp3, flac } = await makeTempFiles();
     const progress: Array<[number, number, string]> = [];
     const result = await writeTagsBatch(
@@ -289,14 +291,14 @@ function runScenarios(): void {
     expect(result.items.map((item) => item.status)).toStrictEqual([
       "ok",
       "ok",
-      "error",
+      "ok",
     ]);
     expect(result.items.map((item) => item.path)).toStrictEqual([
       mp3,
       flac,
       mp3,
     ]);
-    expect((await readTags(mp3)).title).toStrictEqual(["First"]);
+    expect((await readTags(mp3)).title).toStrictEqual(["Last"]);
     expect((await readTags(mp3)).artist).toStrictEqual(["Kept"]);
     expect((await readTags(flac)).title).toStrictEqual(["Other"]);
     expect(progress.map(([, total]) => total)).toStrictEqual([3, 3, 3]);
@@ -307,21 +309,17 @@ function runScenarios(): void {
     expect(progress.filter(([, , file]) => file === flac)).toHaveLength(1);
   });
 
-  it("duplicate paths reject with continueOnError=false when the destination changed", async () => {
+  it.fails("duplicate paths do not reject with continueOnError=false [taglib-mfmy.18 6b]", async () => {
     const { mp3 } = await makeTempFiles();
-    await expectRejects(
-      () =>
-        writeTagsBatch(
-          [
-            { path: mp3, tags: { title: "First" } },
-            { path: mp3, tags: { title: "Second" } },
-          ],
-          { concurrency: 1, continueOnError: false },
-        ),
-      FileOperationError,
-      "changed while it was being read",
+    const result = await writeTagsBatch(
+      [
+        { path: mp3, tags: { title: "First" } },
+        { path: mp3, tags: { title: "Second" } },
+      ],
+      { concurrency: 1, continueOnError: false },
     );
-    expect((await readTags(mp3)).title).toStrictEqual(["First"]);
+    expect(result.items.map((item) => item.status)).toStrictEqual(["ok", "ok"]);
+    expect((await readTags(mp3)).title).toStrictEqual(["Second"]);
   });
 
   it("writeTagsBatch properties take precedence over tags for the same key", async () => {

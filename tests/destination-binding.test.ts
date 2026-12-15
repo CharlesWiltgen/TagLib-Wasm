@@ -3,8 +3,9 @@
  *  - public in-place writers capture the destination generation (or absence)
  *    at invocation, before their first await, and carry it through open and
  *    publication (applyTagsToFile, batch writers, TagLib.edit)
- *  - batch entries and queued saves bind their own destination independently;
- *    a later entry or queued save whose captured destination changes rejects
+ *  - batch entries for one file, however spelled, apply in input order
+ *  - queued saves bind their own destination independently; a queued save
+ *    whose captured destination changes rejects
  */
 import { link, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -103,8 +104,10 @@ describe("public in-place writers bind the destination before their first await"
   }
 });
 
-describe("batch entries bind destinations independently", () => {
-  it("duplicate spellings of one target do not coalesce; the later entry rejects the changed destination", async () => {
+describe("batch entries for one file apply in input order", () => {
+  // Owner decision (2026-12-15): entries for the same file, however spelled,
+  // apply in input order and all report ok.
+  it.fails("duplicate spellings of one target apply in input order [taglib-mfmy.18 6b]", async () => {
     const original = new Uint8Array(await readFile(MP3));
     await withTempDir(async (dir) => {
       const target = join(dir, "song.mp3");
@@ -113,7 +116,7 @@ describe("batch entries bind destinations independently", () => {
       let progress = 0;
       const result = await writeTagsBatch(
         [
-          { path: target, tags: { artist: "Ignored" } },
+          { path: target, tags: { artist: "First" } },
           { path: dotted, tags: { title: "Last" } },
         ],
         {
@@ -125,7 +128,7 @@ describe("batch entries bind destinations independently", () => {
       );
       expect(result.items.map((item) => item.status)).toStrictEqual([
         "ok",
-        "error",
+        "ok",
       ]);
       expect(progress).toStrictEqual(2);
       const tl = await TagLib.initialize({ forceWasmType: "wasi" });
@@ -133,8 +136,8 @@ describe("batch entries bind destinations independently", () => {
         partial: false,
       });
       try {
-        expect(reopened.tag().artist).toStrictEqual("Ignored");
-        expect(reopened.tag().title).toStrictEqual("Kiss");
+        expect(reopened.tag().artist).toStrictEqual("First");
+        expect(reopened.tag().title).toStrictEqual("Last");
       } finally {
         reopened.dispose();
       }

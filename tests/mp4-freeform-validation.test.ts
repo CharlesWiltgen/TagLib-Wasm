@@ -191,7 +191,7 @@ describe("MP4 freeform UTF-8 BOM", () => {
 
 describe("MP4 mixed-case property writes", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] documents the stale mixed-case twin and the exact-item route`, async () => {
+    it.fails(`[${backend}] property edits land on the existing mixed-case atom, as exact-item edits do [taglib-mfmy.5 2d]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seeded = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -218,10 +218,13 @@ describe("MP4 mixed-case property writes", () => {
       try {
         expect(
           propertyReader.getProperty("appleSoundCheck"),
-          `${backend}: the existing mixed-case atom did not win`,
-        ).toStrictEqual(["OLD"]);
+          `${backend}: the property write did not replace the mixed-case atom`,
+        ).toStrictEqual(["NEW-PROPERTY"]);
         expect(bytesContain(propertyWritten, "iTunNORM")).toStrictEqual(true);
-        expect(bytesContain(propertyWritten, "ITUNNORM")).toStrictEqual(true);
+        expect(
+          bytesContain(propertyWritten, "ITUNNORM"),
+          `${backend}: the property write added an upper-cased twin`,
+        ).toStrictEqual(false);
       } finally {
         propertyReader.dispose();
       }
@@ -239,8 +242,8 @@ describe("MP4 mixed-case property writes", () => {
       try {
         expect(
           removedReader.getProperty("appleSoundCheck"),
-          `${backend}: removeProperty must not remove the mixed-case atom`,
-        ).toStrictEqual(["OLD"]);
+          `${backend}: removeProperty left the mixed-case atom behind`,
+        ).toBeUndefined();
       } finally {
         removedReader.dispose();
       }
@@ -360,7 +363,7 @@ describe("MP4 mixed-width integer freeform values", () => {
   }
 });
 
-describe("MP4 property writes erase mapped binary freeform atoms", () => {
+describe("MP4 edits keep mapped binary freeform atoms", () => {
   async function seedBinaryBarcode(tl: TagLib): Promise<Uint8Array> {
     const seeded = await tl.open(
       new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -405,7 +408,7 @@ describe("MP4 property writes erase mapped binary freeform atoms", () => {
   }
 
   for (const backend of BACKENDS) {
-    it(`[${backend}] setProperties loses it while scalar and exact-item edits preserve it`, async () => {
+    it.fails(`[${backend}] setProperties, scalar and exact-item edits all preserve it [taglib-mfmy.5 2d]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seed = await seedBinaryBarcode(tl);
 
@@ -423,8 +426,8 @@ describe("MP4 property writes erase mapped binary freeform atoms", () => {
         expect(propertyReader.getMP4Item("©nam")).toStrictEqual("New");
         expect(
           hasBinaryBarcode(propertyReader),
-          `${backend}: TagLib MP4 setProperties erased the unedited mapped atom`,
-        ).toStrictEqual(false);
+          `${backend}: setProperties erased the unedited mapped atom`,
+        ).toStrictEqual(true);
       } finally {
         propertyReader.dispose();
       }

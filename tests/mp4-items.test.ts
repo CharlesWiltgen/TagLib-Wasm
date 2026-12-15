@@ -300,7 +300,7 @@ const CANONICAL_ATOMS: Array<[name: string, value: string]> = [
 ];
 
 for (const backend of BACKENDS) {
-  it(`[${backend}] setProperties(appleSoundCheck) writes TagLib's freeform atom`, async () => {
+  it.fails(`[${backend}] setProperties(appleSoundCheck) writes Apple's iTunNORM casing (taglib-bnhl) [taglib-mfmy.5 2d]`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const file = await tl.open(
       new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -312,8 +312,8 @@ for (const backend of BACKENDS) {
 
     expect(
       countAtomNames(buf, ["iTunNORM", "ITUNNORM"]),
-      `${backend}: TagLib wrote the upper-cased freeform atom`,
-    ).toStrictEqual({ iTunNORM: 0, ITUNNORM: 1 });
+      `${backend}: wrong atom-name casing written to the file`,
+    ).toStrictEqual({ iTunNORM: 1, ITUNNORM: 0 });
 
     // The value must still be readable, i.e. the correct casing is not bought
     // by breaking the round-trip.
@@ -453,7 +453,7 @@ const TYPED_FREEFORM: Array<[property: string, atom: string]> = [
 
 for (const backend of BACKENDS) {
   for (const [property, atom] of TYPED_FREEFORM) {
-    it(`[${backend}] ${property} writes and reads back through TagLib's property map`, async () => {
+    it.fails(`[${backend}] ${property} writes the atom "${atom}" (taglib-bnhl) [taglib-mfmy.5 2d]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -463,7 +463,12 @@ for (const backend of BACKENDS) {
       const buf = file.getFileBuffer();
       file.dispose();
 
-      // TagLib's property map writes its canonical key; the value round-trips.
+      expect(
+        countAtomNames(buf, [atom, atom.toUpperCase()]),
+        `${backend}: ${property} wrote the wrong atom name`,
+      ).toStrictEqual({ [atom]: 1, [atom.toUpperCase()]: 0 });
+
+      // Correct casing must not cost the round-trip.
       const reopened = await tl.open(buf);
       expect(reopened.getProperty(property)?.[0]).toStrictEqual("probe-value");
       reopened.dispose();
