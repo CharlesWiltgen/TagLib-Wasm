@@ -677,16 +677,6 @@ layer and migrate every caller. Do not layer guards, equality checks, or
 special cases over a broken design; only leave a limitation when the root
 cause is explicitly out of scope and documented.
 
-### Defer to TagLib; never mirror it
-
-**Owner standing directive:** TagLib owns format detection, metadata
-parsing/writing, and save behavior. When a TagLib capability exists, call it on
-the live object — do not re-implement it, copy its probe/translation tables, or
-layer a wrapper policy that second-guesses it (custom format detectors,
-preservation heuristics, alias/dedup rules). If upstream behavior is
-undesirable, document it as TagLib's behavior; only wrap what the ABI genuinely
-lacks.
-
 ### Setup
 
 ```bash
