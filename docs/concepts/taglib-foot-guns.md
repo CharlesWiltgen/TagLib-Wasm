@@ -126,6 +126,29 @@ multilingual COMM frames intact"), `tests/live-property-delta.test.ts`,
 `tests/ape-physical-delta.test.ts`, `tests/live-ownership-round9.test.ts` and
 the native fan-out drift test `tests/capi_property_fanout.test.cpp`.
 
+## Property reads: a value held only in a secondary tag is invisible
+
+**TagLib.** A file with several tags (an MP3's ID3v2, APEv2 and ID3v1; a FLAC
+file's Xiph comment, ID3v2 and ID3v1; a WAV file's ID3v2 and RIFF INFO)
+reports the property map of only the first tag that has a title, artist,
+album, comment, genre, year or track. A value held only in another tag, such
+as a RIFF INFO copyright beside an ID3v2 title, or an APEv2 album once the MP3
+has an ID3v2 tag, is not in the map, although TagLib's own `tag()` accessors
+fall back to it field by field.
+
+**TagLib-Wasm.** `properties()` reports, for each key, the value of the first
+tag in TagLib's read order that holds one, so every stored value is visible
+and `clearTags()` can name it. One value is not filled from a lower tag: an
+ID3v2 genre stored as a number outside the ID3v1 genre list (such as `200`)
+reads as an empty genre, and the ID3v1 genre is not reported in its place.
+Writing back an empty value a read reported (for example `genre: [""]` from
+`readTags()`) changes nothing.
+
+**Tests.** `tests/secondary-tag-reads.test.ts`,
+`tests/property-raw-values.test.ts` ("properties() keeps a hidden numeric
+TCON's genre"), `tests/live-round10-fixes.test.ts` and the native check in
+`tests/capi_property_fanout.test.cpp`.
+
 ## ID3v2: a save turns encrypted or grouped frames into ordinary text
 
 **TagLib.** TagLib cannot decrypt a frame, and it keeps a compressed frame it

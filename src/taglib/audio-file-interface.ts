@@ -47,9 +47,11 @@ export interface AudioFile {
   audioProperties(): AudioProperties | undefined;
 
   /**
-   * Get all metadata properties from TagLib's `File::properties()`. The map is
-   * the format owner's property projection, with no merged secondary-tag
-   * fallbacks.
+   * Get all metadata properties. For a file with several tags (MP3's ID3v2,
+   * APEv2 and ID3v1; FLAC's Xiph comment, ID3v2 and ID3v1; WAV's ID3v2 and
+   * RIFF INFO; DSDIFF's ID3v2 and DIIN) each key takes the first tag in
+   * TagLib's read order that holds a value, so a value held only in a
+   * secondary tag is reported too.
    */
   properties(): PropertyMap;
 

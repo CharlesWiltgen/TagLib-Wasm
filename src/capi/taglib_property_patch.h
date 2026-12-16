@@ -38,6 +38,7 @@
 
 #include "taglib_id3v1_render.h"
 #include "taglib_id3v2_property_delta.h"
+#include "taglib_property_read.h"
 
 #include <apefile.h>
 #include <apeitem.h>
@@ -344,6 +345,22 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta) 
     }
 }
 
+/**
+ * Whether \a values is an empty value ([""], ...) that the read already
+ * reports for the key: a round-trip echo, not an edit (ADR-006 R1). Writing it
+ * would clear what the projection narrows to empty: a TCON of "200" reads as
+ * GENRE [""], and ID3v1 would take "" as "no genre".
+ */
+inline bool is_empty_echo(const TagLib::PropertyMap& current,
+                          const TagLib::String& key,
+                          const TagLib::StringList& values) {
+    if (values.isEmpty()) return false;
+    for (const auto& value : values) {
+        if (!value.isEmpty()) return false;
+    }
+    return current.contains(key) && current[key] == values;
+}
+
 }  // namespace property_patch_detail
 
 /**
@@ -357,10 +374,13 @@ inline void apply_property_patch(TagLib::File* file,
                                  const std::vector<PropertyEdit>& edits) {
     using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return;
+    const TagLib::PropertyMap current = read_properties(file);
     TagLib::PropertyMap delta;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
-        delta[TagLib::String(edit.key, TagLib::String::UTF8)] = edit.values;
+        const TagLib::String key(edit.key, TagLib::String::UTF8);
+        if (is_empty_echo(current, key, edit.values)) continue;
+        delta[key] = edit.values;
     }
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);

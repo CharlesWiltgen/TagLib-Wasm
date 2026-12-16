@@ -227,7 +227,7 @@ describe("secondary-tag reads", () => {
     }
   });
 
-  it.fails("reads an INFO-only title and keeps it through a read-back save on both backends (properties() projection) [taglib-mfmy.3 2b]", async () => {
+  it("reads an INFO-only title and keeps it through a read-back save on both backends (properties() projection)", async () => {
     const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
       "remove",
@@ -292,7 +292,7 @@ describe("secondary-tag reads", () => {
     }
   });
 
-  it.fails("falls back when the ID3v2 title frame is present but empty (properties() projection) [taglib-mfmy.3 2b]", async () => {
+  it("falls back when the ID3v2 title frame is present but empty (properties() projection)", async () => {
     const wav = wavWithTitleFrame(
       new Uint8Array(await readFile(FIXTURE_PATH.wav)),
       "empty",
@@ -389,7 +389,7 @@ describe("secondary-tag reads", () => {
     }
   });
 
-  it.fails("reads an ID3v1-only artist from a TrueAudio tag union (properties() projection) [taglib-mfmy.3 2b]", async () => {
+  it("reads an ID3v1-only artist from a TrueAudio tag union (properties() projection)", async () => {
     const tta = withId3v1Artist(
       new Uint8Array(await readFile(FIXTURE_PATH.tta)),
     );
@@ -478,7 +478,7 @@ const cat2 = (a: Uint8Array, b: Uint8Array) => {
 // A write that creates the primary tag (APEv2, ID3v2, Xiph) used to copy the
 // secondary tag's values into it, through the whole-map round trip. Since 2a
 // the write names only its own keys, so properties() must fall back to the
-// secondary tag for the rest (2b's projection). Saved bytes keep the value.
+// secondary tag for the rest. Saved bytes keep the value.
 describe("secondary-only values after a write creates the primary tag", () => {
   const SHAPES = [
     {
@@ -513,7 +513,7 @@ describe("secondary-only values after a write creates the primary tag", () => {
     },
   ];
   for (const shape of SHAPES) {
-    it.fails(`${shape.name}: a COMPOSER write keeps the secondary title in properties() [taglib-mfmy.3 2b]`, async () => {
+    it(`${shape.name}: a COMPOSER write keeps the secondary title in properties()`, async () => {
       const seed = await shape.seed();
       const title = shape.title ?? "Kept";
       for (const backend of BACKENDS) {
@@ -536,7 +536,7 @@ describe("secondary-only values after a write creates the primary tag", () => {
     });
   }
 
-  it.fails("clearTags removes RIFF INFO's non-basic fields beside ID3v2 [taglib-mfmy.3 2b]", async () => {
+  it("clearTags removes RIFF INFO's non-basic fields beside ID3v2", async () => {
     const wav = new Uint8Array(await readFile(FIXTURE_PATH.wav));
     expect(riffInfoValue(wav, "INAM"), "fixture carries INFO").not.toBe("");
     const taglib = await TagLib.initialize();

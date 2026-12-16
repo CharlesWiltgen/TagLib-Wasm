@@ -472,10 +472,9 @@ it("an ID3v1-only MP3 routes a COMPOSER write to a tag that can hold it", async 
 
 // The projection is APEv2 (the only populated tag, and APEv2 outranks the
 // empty ID3v2 object). A combined title+composer write must create ID3v2 for
-// both keys and leave APEv2's own album where it was. Known-red from 2a: the
-// write no longer copies APEv2's album into ID3v2, so the read must fall back
-// to APEv2 itself (2b's projection).
-it.fails("an APEv2-only MP3 keeps its album when ID3v2 is created by the same write [taglib-mfmy.3 2b]", async () => {
+// both keys and leave APEv2's own album where it was. The write does not copy
+// APEv2's album into ID3v2, so the read falls back to APEv2 itself.
+it("an APEv2-only MP3 keeps its album when ID3v2 is created by the same write", async () => {
   const seed = await mp3With({ ape: [apeText("ALBUM", "ApeAlbum")] });
   for (const backend of BACKENDS) {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
@@ -626,6 +625,43 @@ it("a FLAC set updates the prepended ID3v2 copy on both backends", async () => {
         frameTexts(reopened, "TPE1"),
         `${backend}: the ID3v2 copy holds the new artist`,
       ).toContain("NewArtist");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// A non-basic field held only in APEv2 is reported, and removing it reaches
+// APEv2 although MPEG's File::setProperties never writes that tag
+// (taglib-addh, taglib-7v4u).
+it("an APEv2-only composer is reported and removable on both backends", async () => {
+  const seed = await mp3With({
+    id3v2: [textFrame("TIT2", "V2Title")],
+    ape: [apeText("COMPOSER", "ApeComposer")],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      expect(file.properties().composer, `${backend}: reported`).toStrictEqual([
+        "ApeComposer",
+      ]);
+      file.setProperties({ COMPOSER: [] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, apeText("COMPOSER", "ApeComposer")),
+      `${backend}: APEv2's composer is gone`,
+    ).toBe(false);
+    const reopened = await taglib.open(saved);
+    try {
+      expect(reopened.properties().composer, `${backend}: none left`).toBe(
+        undefined,
+      );
     } finally {
       reopened.dispose();
     }

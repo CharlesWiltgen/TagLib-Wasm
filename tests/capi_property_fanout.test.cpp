@@ -7,8 +7,11 @@
 //
 // It also checks the rule property_targets() serves: apply_property_patch()
 // updates every tag holding the field (owner decision, 2026-12-16), and a
-// removal leaves none.
+// removal leaves none. And read_properties() (taglib_property_read.h) must
+// agree with TagUnion's own per-field fallback: after a write that creates
+// the primary tag, its TITLE is what tag()->title() reports.
 #include "taglib_property_patch.h"
+#include "taglib_property_read.h"
 
 #include <apefile.h>
 #include <dsdifffile.h>
@@ -115,6 +118,17 @@ bool title_everywhere(const Case& c, TagLib::File* file,
 
 bool check_patch(const Case& c, TagLib::File* file) {
     c.seed(file);
+    taglib_wasm::apply_property_patch(file, {{"ARTIST", TagLib::StringList("A")}});
+    const TagLib::PropertyMap read = taglib_wasm::read_properties(file);
+    const TagLib::String unionTitle = file->tag()->title();
+    const TagLib::String readTitle =
+        read.contains("TITLE") && !read["TITLE"].isEmpty() ? read["TITLE"].front()
+                                                           : TagLib::String();
+    if (readTitle != unionTitle) {
+        std::cout << "FAIL " << c.name << ": read TITLE '" << readTitle.to8Bit(true)
+                  << "' but TagUnion reports '" << unionTitle.to8Bit(true) << "'\n";
+        return false;
+    }
     taglib_wasm::apply_property_patch(file, {{"TITLE", TagLib::StringList("NEW")}});
     if (!title_everywhere(c, file, "NEW")) {
         std::cout << "FAIL " << c.name << ": a tag kept a stale title\n";

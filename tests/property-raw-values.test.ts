@@ -1191,7 +1191,7 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`reports an ID3v1-only value from properties() [${backend}] [taglib-mfmy.3 2b]`, async () => {
+    it(`reports an ID3v1-only value from properties() [${backend}]`, async () => {
       const path = await id3v1Only("title", "GhostTitle");
       try {
         expect(
@@ -2326,6 +2326,41 @@ describe("comment writes leave described COMM frames alone", () => {
       }
     });
 
+    // The read projection fills a key from a lower tag only when no earlier
+    // tag holds it. A TCON of "200" holds a genre that projects as "", so
+    // ID3v1's genre must not be reported in its place: echoing it back would
+    // replace the frame.
+    it(`properties() keeps a hidden numeric TCON's genre instead of ID3v1's [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        expect(
+          file.properties().genre,
+          `${backend}: GENRE is the TCON's own projection`,
+        ).toStrictEqual([""]);
+        file.setProperties({ GENRE: file.properties().genre ?? [] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(v1GenreOf(saved), `${backend}: ID3v1 genre after an echo`).toBe(
+          17,
+        );
+        const reopened = await taglibs[backend].open(saved);
+        const tcon = reopened
+          .getId3v2Frames("TCON")
+          .map((f) =>
+            new TextDecoder().decode(f.data.subarray(1)).replace(/\0+$/, ""),
+          );
+        reopened.dispose();
+        expect(tcon, `${backend}: TCON after an echo`).toStrictEqual(["200"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
     // The untended save: WASI replays the whole snapshot on EVERY save, so the
     // hidden TCON's empty GENRE projection reached ID3v1 with no edit at all.
     // Emscripten is a baseline for this row — its no-op save never wiped it.
@@ -2430,7 +2465,7 @@ describe("comment writes leave described COMM frames alone", () => {
     // write EVERY tag. A fallback taken from a lower-priority tag would
     // therefore overwrite a higher one: here APEv2's multi-value artist must
     // survive a save untouched (taglib-fs46 review, critical).
-    it.fails(`a save keeps a multi-value APEv2 artist it did not write [${backend}] [taglib-mfmy.3 2b]`, async () => {
+    it(`a save keeps a multi-value APEv2 artist it did not write [${backend}]`, async () => {
       const seed = await mp3With(null, {
         // One APEv2 item carries multi-values as null-separated text; keys are
         // unique per tag.

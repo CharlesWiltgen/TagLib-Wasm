@@ -782,7 +782,7 @@ describe("MPEG duplicate policy", () => {
     // TagUnion::properties() returns the first non-empty tag's whole map. The
     // no-op save copies ID3v1's album into a new ID3v2 tag, so properties()
     // switches from APEv2's map to ID3v2's; the 2b projection must keep it.
-    it.fails(`[${backend}] a no-op save leaves properties() unchanged over APEv2 + ID3v1 [taglib-mfmy.3 2b]`, async () => {
+    it(`[${backend}] a no-op save leaves properties() unchanged over APEv2 + ID3v1`, async () => {
       const seed = await mp3With({
         ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
         id3v1: { album: "V1Album" },
@@ -834,7 +834,7 @@ describe("MPEG duplicate policy", () => {
       }
     });
 
-    it.fails(`[${backend}] APEv2 artist outranks ID3v1 after an unrelated save [taglib-mfmy.3 2b]`, async () => {
+    it(`[${backend}] APEv2 artist outranks ID3v1 after an unrelated save`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TIT2", "V2Title")],
         ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],

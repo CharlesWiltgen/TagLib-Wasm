@@ -380,8 +380,10 @@ describe("APEv2 scalar track ownership", () => {
             ? [apeItem("TRACKNUMBER", "6")]
             : [apeItem("TRACK", "5", true), apeItem("TRACKNUMBER", "6")];
 
+        // Known-red: tag().track asks APE::Tag::track(), which reads only a
+        // TRACK item; 2c reads scalars from the property projection.
         const redRead =
-          seedKind === "alias-only" ? "taglib-mfmy.3 2b" : undefined;
+          seedKind === "alias-only" ? "taglib-mfmy.4 2c" : undefined;
         (redRead ? it.fails : it)(
           `[${backend}] ${format.name}: scalar getter agrees (${seedKind})${redRead ? ` [${redRead}]` : ""}`,
           async () => {

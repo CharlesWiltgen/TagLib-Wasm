@@ -71,6 +71,7 @@
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_id3v2_frames.h"
 #include "../src/capi/taglib_property_patch.h"
+#include "../src/capi/taglib_property_read.h"
 #include "../src/capi/taglib_audio_props.h"
 #include "../src/capi/taglib_tag_scalar.h"
 #include "../src/capi/taglib_mp4_genre.h"
@@ -547,7 +548,7 @@ public:
         
         if (fileRef && fileRef->file()) {
             const TagLib::PropertyMap properties =
-                fileRef->file()->properties();
+                taglib_wasm::read_properties(fileRef->file());
             for (const auto& prop : properties) {
                 val array = val::array();
                 for (const auto& value : prop.second) {
@@ -586,7 +587,7 @@ public:
     std::string getProperty(const std::string& key) const {
         requireValid();
         const TagLib::PropertyMap properties =
-            fileRef->file()->properties();
+            taglib_wasm::read_properties(fileRef->file());
         TagLib::String tagKey(key, TagLib::String::UTF8);
         if (properties.contains(tagKey) && !properties[tagKey].isEmpty()) {
             return properties[tagKey].front().to8Bit(true);

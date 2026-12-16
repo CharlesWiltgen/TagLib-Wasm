@@ -17,6 +17,7 @@
 #include "taglib_tag_scalar.h"
 #include "taglib_audio_props.h"
 #include "taglib_file_type.h"
+#include "taglib_property_read.h"
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
 #include "core/taglib_core.h"
@@ -208,7 +209,7 @@ void write_audio(mpack_writer_t* writer, const AudioPropertiesData& info) {
 
 static tl_error_code encode_file_to_msgpack(TagLib::File* file,
                                             uint8_t** out_buf, size_t* out_size) {
-    TagLib::PropertyMap props = file->properties();
+    TagLib::PropertyMap props = taglib_wasm::read_properties(file);
     TagLib::AudioProperties* audio = file->audioProperties();
 
     PayloadData payload = collect_payload(file, props, audio);

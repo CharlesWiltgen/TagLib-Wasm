@@ -1,0 +1,89 @@
+/**
+ * @fileoverview The property map a read reports, shared by both backends.
+ *
+ * THE TAGLIB BEHAVIOR. A file with several tags (MPEG: ID3v2, APEv2, ID3v1;
+ * FLAC: Xiph, ID3v2, ID3v1; WAV: ID3v2, RIFF INFO; DSDIFF: ID3v2, DIIN; ...)
+ * keeps them in a TagUnion, and File::properties() reports only the FIRST
+ * non-empty one's map (tagunion.cpp:108-114), where "non-empty" asks only the
+ * seven basic fields. A value held only in another tag is invisible: an
+ * INFO-only title beside an ID3v2 composer, an ID3v1-only artist, an APEv2
+ * album once a write gives the MP3 an ID3v2 tag. Yet TagUnion's own scalar
+ * accessors fall back field by field, and other software reads those tags.
+ *
+ * TagLib-Wasm reports, for every key, the value of the first tag in the
+ * union's own order (TagUnion::tag(index), TagLib's read precedence) that
+ * holds a non-empty value; a key only present empty keeps that projection.
+ * Formats without a union report File::properties() unchanged.
+ *
+ * GENRE is the one narrowing: an ID3v2 TCON holding a number outside the
+ * ID3v1 list (taglib-nvn5) projects as GENRE [""] although the frame holds a
+ * value. It is never filled from a lower tag, or a read-back write would
+ * replace the frame with another tag's genre.
+ */
+#pragma once
+
+#include "taglib_id3_duplicate.h"
+
+#include <id3v2tag.h>
+#include <tagunion.h>
+#include <tfile.h>
+#include <tpropertymap.h>
+
+namespace taglib_wasm {
+
+namespace property_read_detail {
+
+/** TagUnion's slot count (tagunion.cpp: std::array<Tag*, 3>). */
+inline constexpr int kUnionSlots = 3;
+
+/** True when \a props carries a non-empty value for \a key. */
+inline bool has_value(const TagLib::PropertyMap& props,
+                      const TagLib::String& key) {
+    const auto it = props.find(key);
+    if (it == props.end()) return false;
+    for (const auto& value : it->second) {
+        if (!value.isEmpty()) return true;
+    }
+    return false;
+}
+
+/** Whether \a tag holds a TCON whose projection narrows to an empty GENRE. */
+inline bool hides_genre(const TagLib::Tag* tag,
+                        const TagLib::PropertyMap& props) {
+    const auto* v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag);
+    return v2 != nullptr && id3v2_frames_carry_text(v2, "TCON") &&
+           !has_value(props, "GENRE");
+}
+
+/** Fill \a out with \a source's keys that no earlier tag gave a value. */
+inline void merge_lower(TagLib::PropertyMap& out,
+                        const TagLib::PropertyMap& source, bool genrePinned) {
+    for (const auto& [key, values] : source) {
+        if (has_value(out, key)) continue;
+        if (genrePinned && key == "GENRE") continue;
+        if (has_value(source, key) || !out.contains(key)) out[key] = values;
+    }
+}
+
+}  // namespace property_read_detail
+
+/** The property map a read of \a file reports; see the file comment. */
+inline TagLib::PropertyMap read_properties(TagLib::File* file) {
+    using namespace property_read_detail;
+    TagLib::PropertyMap native = file->properties();
+    const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
+    if (tagUnion == nullptr) return native;
+    TagLib::PropertyMap merged;
+    bool genrePinned = false;
+    for (int index = 0; index < kUnionSlots; ++index) {
+        const TagLib::Tag* tag = tagUnion->tag(index);
+        if (tag == nullptr) continue;
+        const TagLib::PropertyMap props = tag->properties();
+        merge_lower(merged, props, genrePinned);
+        genrePinned = genrePinned || hides_genre(tag, props);
+    }
+    for (const auto& id : native.unsupportedData()) merged.addUnsupportedData(id);
+    return merged;
+}
+
+}  // namespace taglib_wasm
