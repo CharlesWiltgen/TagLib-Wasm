@@ -964,11 +964,12 @@ function createMockWasiModule(): WasiModule {
     tl_live_set_properties: (handle: number, dataPtr: number, len: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return -1;
-      // A value is the values array, or {values, mp4Atom} naming the atom.
-      const data = decode(
+      // A patch is {edits, spellings}; an edit value is the values array,
+      // or {values, mp4Atom} naming the atom.
+      const { edits } = decode(
         new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
-      ) as Record<string, string[] | { values: string[] }>;
-      for (const [key, value] of Object.entries(data)) {
+      ) as { edits: Record<string, string[] | { values: string[] }> };
+      for (const [key, value] of Object.entries(edits)) {
         const values = Array.isArray(value) ? value : value.values;
         if (values.length === 0) {
           const wireKey = asciiUpper(key);

@@ -5,6 +5,7 @@
  * open failure closes the descriptor it acquired.
  */
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
+import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import {
   existsSync,
   readFileSync,
@@ -55,7 +56,9 @@ describe("WASI native save boundary", () => {
       expect(handle).not.toStrictEqual(0);
       try {
         const patch = arena.allocBuffer(
-          encodePropertyMap({ TITLE: ["Native Direct"] }),
+          encodePropertyMap(
+            toNativePropertyPatch({ TITLE: ["Native Direct"] }),
+          ),
         );
         expect(
           wasi.tl_live_set_properties(handle, patch.ptr, patch.size),

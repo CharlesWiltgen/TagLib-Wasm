@@ -99,7 +99,8 @@ Object.values(PROPERTIES).forEach((prop) => {
   `"5/12"`), `"n/t"` states both, a `totalTracks`/`totalDiscs` write
   replaces the denominator, and removing the total drops it. ID3v2 and MP4
   store the total inside `TRCK`/`TPOS` and `trkn`/`disk` (a total with no
-  number is `"0/t"`); Vorbis comments and APEv2 keep a separate
+  number is `"0/t"`, and an alias spelling such as `TOTALTRACKS` is folded
+  too); Vorbis comments and APEv2 keep a separate
   `TRACKTOTAL`/`DISCTOTAL` and update any slash-form number to match; a pair
   written as `"n/t"` there replaces a separate total. When one edit states a
   pair and a different total (as a `readTags()` result with one field changed

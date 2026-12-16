@@ -212,6 +212,9 @@ the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
 - ID3v2 and MP4 fold the total into the number field (`"0/12"` when there is
   no number) and drop any separate total spelling. Vorbis comments and APEv2
   keep a separate total and update every slash-form number to match.
+- A total stored under another spelling (`TOTALTRACKS`, a `TXXX:TOTALDISCS`)
+  is the same field: it is folded or replaced with the rest, never left
+  behind to win the next read.
 - ID3v1, which stores only a number, is left alone by a total-only write.
 
 The same rule holds for `setProperty`, `setProperties`, `tag().setTrack` and

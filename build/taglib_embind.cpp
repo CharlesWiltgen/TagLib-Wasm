@@ -509,8 +509,29 @@ public:
         return obj;
     }
     
-    bool setProperties(const val& properties) {
+    /** A patch: {edits: {key: values, ...}, spellings: {field: [...], ...}}. */
+    bool setProperties(const val& patch) {
         requireValid();
+        const val properties = patch["edits"];
+        const val fields = patch["spellings"];
+        if (properties.typeOf().as<std::string>() != "object" ||
+            fields.typeOf().as<std::string>() != "object") {
+            return false;
+        }
+        taglib_wasm::PropertySpellings spellings;
+        const val fieldNames = val::global("Object").call<val>("keys", fields);
+        const int fieldCount = fieldNames["length"].as<int>();
+        for (int i = 0; i < fieldCount; i++) {
+            const val names = fields[fieldNames[i].as<std::string>()];
+            if (!names.isArray()) return false;
+            TagLib::StringList field;
+            const int nameCount = names["length"].as<int>();
+            for (int j = 0; j < nameCount; j++) {
+                field.append(TagLib::String(names[j].as<std::string>(),
+                                            TagLib::String::UTF8));
+            }
+            spellings.push_back(field);
+        }
         std::vector<taglib_wasm::PropertyEdit> edits;
         val keys = val::global("Object").call<val>("keys", properties);
         const int length = keys["length"].as<int>();
@@ -536,7 +557,7 @@ public:
             }
             edits.push_back(std::move(edit));
         }
-        taglib_wasm::apply_property_patch(fileRef->file(), edits);
+        taglib_wasm::apply_property_patch(fileRef->file(), edits, spellings);
         return true;
     }
 

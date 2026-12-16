@@ -18,7 +18,9 @@
  * and ID3v1, DSDIFF's DIIN): when a property is updated, every representation
  * of it is (owner decision, 2026-12-16). A removal reaches every tag.
  * Track and disc number/total pairs are first rewritten for each tag
- * (taglib_pair_totals.h). Each tag takes the edit through its own TagLib API:
+ * (taglib_pair_totals.h), then every field the tag's edit touches loses its
+ * other spellings (taglib_property_spellings.h). Each tag takes the edit
+ * through its own TagLib API:
  *   ID3v2     frame by frame (taglib_id3v2_property_delta.h)
  *   ID3v1     the field setters, for the named basic keys only
  *   APEv2     item by item; TagLib's own APE::Tag decides which items a key
@@ -43,6 +45,7 @@
 #include "taglib_mp4_properties.h"
 #include "taglib_pair_totals.h"
 #include "taglib_property_read.h"
+#include "taglib_property_spellings.h"
 
 #include <apefile.h>
 #include <apeitem.h>
@@ -382,10 +385,13 @@ inline bool is_empty_echo(const TagLib::PropertyMap& current,
  * in every other tag holding it, a removed key leaves every tag, and nothing
  * else changes.
  * TagLib::PropertyMap upper-cases each key (String::upper), so the caller's
- * canonical wire spellings and alias removals arrive as one map.
+ * canonical wire spellings arrive as one map; \a spellings (the caller's
+ * PROPERTY_SPELLINGS) names each field's other spellings, which every tag the
+ * edit reaches loses.
  */
 inline void apply_property_patch(TagLib::File* file,
-                                 const std::vector<PropertyEdit>& edits) {
+                                 const std::vector<PropertyEdit>& edits,
+                                 const PropertySpellings& spellings) {
     using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return;
     const TagLib::PropertyMap current = read_properties(file);
@@ -400,14 +406,16 @@ inline void apply_property_patch(TagLib::File* file,
     }
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
+    const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
+        return with_spellings_removed(
+            reconcile_pair_totals(tag, delta, current, fanOut, spellings),
+            spellings);
+    };
     for (TagLib::Tag* tag : targets.fanOut) {
-        apply_tag_delta(tag, reconcile_pair_totals(tag, delta, current, true),
-                        mp4Atoms);
+        apply_tag_delta(tag, tag_delta(tag, true), mp4Atoms);
     }
     for (TagLib::Tag* tag : targets.others) {
-        apply_tag_delta(
-            tag, delta_for_holder(
-                     tag, reconcile_pair_totals(tag, delta, current, false)));
+        apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false)));
     }
 }
 

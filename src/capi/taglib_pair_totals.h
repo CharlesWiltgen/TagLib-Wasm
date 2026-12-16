@@ -27,6 +27,8 @@
  */
 #pragma once
 
+#include "taglib_property_spellings.h"
+
 #include <id3v1tag.h>
 #include <id3v2tag.h>
 #include <mp4item.h>
@@ -254,15 +256,25 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
  * \a delta with its track and disc pair keys rewritten for \a tag;
  * \a projected is the file's read projection, whose number a combined total
  * pairs with when the tag holds none (an ID3v1-only track). \a fanOut is
- * whether the tag is in TagLib's own setProperties() fan-out.
+ * whether the tag is in TagLib's own setProperties() fan-out. A total the tag
+ * stores under another spelling (TOTALTRACKS) counts as its total; the
+ * caller removes that spelling with the rest (with_spellings_removed).
  */
 inline TagLib::PropertyMap reconcile_pair_totals(
     TagLib::Tag* tag, const TagLib::PropertyMap& delta,
-    const TagLib::PropertyMap& projected, bool fanOut) {
+    const TagLib::PropertyMap& projected, bool fanOut,
+    const PropertySpellings& spellings) {
     using namespace pair_totals_detail;
     if (dynamic_cast<TagLib::ID3v1::Tag*>(tag) != nullptr) return delta;
     TagLib::PropertyMap out = delta;
-    const TagLib::PropertyMap held = tag->properties();
+    TagLib::PropertyMap held = tag->properties();
+    for (const auto& pair : kPairs) {
+        const TagLib::String totalKey(pair.totalKey);
+        if (const TagLib::StringList total = held_field(held, totalKey, spellings);
+            !total.isEmpty()) {
+            held[totalKey] = total;
+        }
+    }
     for (const auto& pair : kPairs) {
         reconcile_pair(tag, held, projected, pair, fanOut, out);
     }

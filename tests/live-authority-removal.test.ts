@@ -16,7 +16,11 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
 import { readTags } from "../src/simple/tag-operations.ts";
-import { createTempFile, cleanupTempFiles } from "./test-utils.ts";
+import {
+  createTempFile,
+  cleanupTempFiles,
+  patchFlacComments,
+} from "./test-utils.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const enc = new TextEncoder();
@@ -465,6 +469,108 @@ describe("pair/total ownership at the storage owner", () => {
           reopened.getMP4Item("----:com.apple.iTunes:TRACKNUMBER") || "",
           `${backend}: the twin is folded into trkn`,
         ).toStrictEqual("");
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // TOTALTRACKS/TOTALDISCS are alias spellings of TRACKTOTAL/DISCTOTAL
+  // (src/constants/properties.ts READ_ALIASES). A total the pair owner
+  // replaces or folds must be found, and removed, under either spelling, or
+  // the stale one wins the next read (taglib-mfmy.26).
+  it("FLAC: a stated pair replaces a TOTALTRACKS/TOTALDISCS alias total", async () => {
+    const seed = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [
+        ["TRACKNUMBER", "3"],
+        ["TOTALTRACKS", "12"],
+        ["DISCNUMBER", "1"],
+        ["TOTALDISCS", "2"],
+      ],
+      ["TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"],
+    );
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const [label, edit] of [
+        [
+          "setProperties",
+          (f: Awaited<ReturnType<typeof tl.open>>) =>
+            f.setProperties({ trackNumber: ["5/20"], discNumber: ["2/3"] }),
+        ],
+        [
+          "tag().setTrack",
+          (f: Awaited<ReturnType<typeof tl.open>>) => {
+            f.tag().setTrack(5, 20);
+            f.setProperties({ discNumber: ["2/3"] });
+          },
+        ],
+      ] as const) {
+        const file = await tl.open(seed.slice());
+        let saved: Uint8Array;
+        try {
+          edit(file);
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          const props = reopened.properties() as Record<string, string[]>;
+          expect(
+            {
+              trackNumber: props.trackNumber,
+              totalTracks: props.totalTracks,
+              TOTALTRACKS: reopened.getProperty("TOTALTRACKS"),
+              discNumber: props.discNumber,
+              totalDiscs: props.totalDiscs,
+              TOTALDISCS: reopened.getProperty("TOTALDISCS"),
+            },
+            `${backend} ${label}: the alias total survived the stated pair`,
+          ).toStrictEqual({
+            trackNumber: ["5/20"],
+            totalTracks: undefined,
+            TOTALTRACKS: undefined,
+            discNumber: ["2/3"],
+            totalDiscs: undefined,
+            TOTALDISCS: undefined,
+          });
+        } finally {
+          reopened.dispose();
+        }
+      }
+    }
+  });
+
+  it("MPEG: a bare number folds a TXXX:TOTALTRACKS alias total into TRCK", async () => {
+    const seed = await mp3With({
+      id3v2: [
+        textFrame("TRCK", "3"),
+        fieldsFrame("TXXX", ["TOTALTRACKS", "12"]),
+        textFrame("TIT2", "Song"),
+      ],
+    });
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.setProperties({ trackNumber: ["5"] });
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          {
+            TRCK: frameTexts(reopened.getId3v2Frames("TRCK")),
+            TXXX: frameTexts(reopened.getId3v2Frames("TXXX")),
+          },
+          `${backend}: the alias total was not folded`,
+        ).toStrictEqual({ TRCK: ["5/12"], TXXX: [] });
       } finally {
         reopened.dispose();
       }

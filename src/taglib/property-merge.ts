@@ -10,7 +10,7 @@
 import {
   canonicalPropertyKey,
   mp4FreeformAtomFor,
-  propertyKeyAliases,
+  PROPERTY_SPELLINGS,
   propertyKeyIdentity,
   propertySpellingRank,
 } from "../constants/properties.ts";
@@ -49,11 +49,19 @@ export type NativePropertyValue =
   | string[]
   | { values: string[]; mp4Atom: string };
 
-/** A native property patch: wire key to values (an empty list removes). */
-export type NativePropertyPatch = Record<string, NativePropertyValue>;
+/**
+ * A native property patch: the edits (canonical wire key to values; an empty
+ * list removes) and every field's spellings (PROPERTY_SPELLINGS), with which
+ * the native layer removes a field's other spellings from each tag it edits
+ * (src/capi/taglib_property_spellings.h).
+ */
+export type NativePropertyPatch = {
+  edits: Record<string, NativePropertyValue>;
+  spellings: Readonly<Record<string, readonly string[]>>;
+};
 
 function setOwnValue(
-  map: NativePropertyPatch,
+  map: Record<string, NativePropertyValue>,
   key: string,
   values: NativePropertyValue,
 ): void {
@@ -67,15 +75,15 @@ function setOwnValue(
 
 /**
  * Convert a caller's partial property update into the native patch payload:
- * canonical wire keys (an empty list removes) plus empty-list removals for
- * every other safe alias spelling of an edited field. Native C++ applies only
- * these keys, tag by tag (src/capi/taglib_property_patch.h), so untouched
- * native fields (even valid `----:` keys) are never rewritten.
+ * canonical wire keys (an empty list removes) and the spellings table. Native
+ * C++ applies only these keys, tag by tag, and removes each edited field's
+ * other spellings (src/capi/taglib_property_patch.h), so untouched native
+ * fields (even valid `----:` keys) are never rewritten.
  */
 export function toNativePropertyPatch(
   update: Readonly<Record<string, readonly string[] | undefined>>,
 ): NativePropertyPatch {
-  const patch: NativePropertyPatch = {};
+  const edits: Record<string, NativePropertyValue> = {};
   for (const [key, values] of Object.entries(update)) {
     if (values === undefined) continue;
     assertValidPropertyKey(key);
@@ -83,16 +91,12 @@ export function toNativePropertyPatch(
     const target = canonicalPropertyKey(key);
     const mp4Atom = values.length > 0 ? mp4FreeformAtomFor(target) : undefined;
     setOwnValue(
-      patch,
+      edits,
       target,
       mp4Atom === undefined ? [...values] : { values: [...values], mp4Atom },
     );
-    for (const alias of propertyKeyAliases(target)) {
-      if (alias === target) continue;
-      setOwnValue(patch, alias, []);
-    }
   }
-  return patch;
+  return { edits, spellings: PROPERTY_SPELLINGS };
 }
 
 /**

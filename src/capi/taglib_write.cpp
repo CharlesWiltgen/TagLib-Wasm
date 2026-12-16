@@ -139,27 +139,76 @@ static tl_error_code decode_property_map_entry(
     return TL_SUCCESS;
 }
 
-static tl_error_code decode_property_map_to_edits(
-    const uint8_t* data, size_t len,
-    std::vector<taglib_wasm::PropertyEdit>& edits) {
-    mpack_reader_t reader;
-    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+/*! Read the `edits` map: one entry per edited key. */
+static tl_error_code read_patch_edits(
+    mpack_reader_t& reader, std::vector<taglib_wasm::PropertyEdit>& edits) {
     const uint32_t count = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) {
-        mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
-    }
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     for (uint32_t i = 0; i < count; i++) {
         if (const tl_error_code rc = decode_property_map_entry(reader, edits);
             rc != TL_SUCCESS) {
-            mpack_reader_destroy(&reader);
             return rc;
         }
-        if (mpack_reader_error(&reader) != mpack_ok) break;
+        if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     }
     mpack_done_map(&reader);
-    mpack_error_t error = mpack_reader_destroy(&reader);
-    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+    return mpack_reader_error(&reader) == mpack_ok ? TL_SUCCESS
+                                                   : TL_ERROR_PARSE_FAILED;
+}
+
+/*! Read the `spellings` map: field identity to its spellings. */
+static tl_error_code read_patch_spellings(
+    mpack_reader_t& reader, taglib_wasm::PropertySpellings& spellings) {
+    const uint32_t count = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    for (uint32_t i = 0; i < count; i++) {
+        std::string identity;
+        if (const tl_error_code rc = read_plain_string(reader, identity);
+            rc != TL_SUCCESS) {
+            return rc;
+        }
+        TagLib::StringList field;
+        if (const tl_error_code rc = read_string_list(reader, field);
+            rc != TL_SUCCESS) {
+            return rc;
+        }
+        spellings.push_back(std::move(field));
+    }
+    mpack_done_map(&reader);
+    return mpack_reader_error(&reader) == mpack_ok ? TL_SUCCESS
+                                                   : TL_ERROR_PARSE_FAILED;
+}
+
+/*!
+ * Decode a property patch, `{edits: {key: values, ...}, spellings: {field:
+ * [spelling, ...], ...}}` (src/taglib/property-merge.ts NativePropertyPatch).
+ */
+static tl_error_code decode_property_patch(
+    const uint8_t* data, size_t len,
+    std::vector<taglib_wasm::PropertyEdit>& edits,
+    taglib_wasm::PropertySpellings& spellings) {
+    mpack_reader_t reader;
+    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    const uint32_t count = mpack_expect_map(&reader);
+    tl_error_code rc = mpack_reader_error(&reader) == mpack_ok
+                           ? TL_SUCCESS
+                           : TL_ERROR_PARSE_FAILED;
+    for (uint32_t i = 0; rc == TL_SUCCESS && i < count; i++) {
+        std::string field;
+        rc = read_plain_string(reader, field);
+        if (rc != TL_SUCCESS) break;
+        if (field == "edits") {
+            rc = read_patch_edits(reader, edits);
+        } else if (field == "spellings") {
+            rc = read_patch_spellings(reader, spellings);
+        } else {
+            rc = TL_ERROR_INVALID_INPUT;
+        }
+    }
+    if (rc == TL_SUCCESS) mpack_done_map(&reader);
+    const mpack_error_t error = mpack_reader_destroy(&reader);
+    if (rc != TL_SUCCESS) return rc;
+    return error == mpack_ok ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
 }
 
 /*! Read the `key` field of an edit. */
@@ -344,12 +393,13 @@ tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     std::vector<taglib_wasm::PropertyEdit> edits;
-    if (const tl_error_code rc =
-            decode_property_map_to_edits(data.data(), data.size(), edits);
+    taglib_wasm::PropertySpellings spellings;
+    if (const tl_error_code rc = decode_property_patch(
+            data.data(), data.size(), edits, spellings);
         rc != TL_SUCCESS) {
         return rc;
     }
-    taglib_wasm::apply_property_patch(file, edits);
+    taglib_wasm::apply_property_patch(file, edits, spellings);
     return TL_SUCCESS;
 }
 
