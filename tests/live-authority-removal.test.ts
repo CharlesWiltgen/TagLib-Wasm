@@ -726,6 +726,50 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
+  // A pair whose total is zero ("3/0") states no total, like a separate "0":
+  // writing the read back beside a separate total of 12 keeps the 12.
+  it('writing back a "3/0" pair beside a separate total keeps the total, on MP3 and FLAC', async () => {
+    const mp3 = await mp3With({
+      id3v2: [
+        textFrame("TRCK", "3/0"),
+        fieldsFrame("TXXX", ["TRACKTOTAL", "12"]),
+        textFrame("TIT2", "Song"),
+      ],
+    });
+    const flac = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [
+        ["TRACKNUMBER", "3/0"],
+        ["TRACKTOTAL", "12"],
+      ],
+      ["TRACKNUMBER", "TRACKTOTAL"],
+    );
+    for (const backend of BACKENDS) {
+      for (const [format, seed] of [
+        ["mp3", mp3],
+        ["flac", flac],
+      ] as const) {
+        const reopened = await savedAfter(backend, seed, (f) =>
+          f.setProperties({
+            ...(f.properties() as Record<string, string[]>),
+            title: ["Edited"],
+          }),
+        );
+        try {
+          expect(
+            {
+              trackNumber: reopened.properties().trackNumber,
+              totalTracks: reopened.properties().totalTracks,
+            },
+            `${backend}/${format}: the echo dropped the separate total`,
+          ).toStrictEqual({ trackNumber: ["3/0"], totalTracks: ["12"] });
+        } finally {
+          reopened.dispose();
+        }
+      }
+    }
+  });
+
   // In a file that already contradicts itself, a changed number is still a
   // change: the pair wins, and only an unchanged pair is an echo.
   it("a changed pair in a self-contradicting file is written, on MP3 and FLAC", async () => {

@@ -525,6 +525,23 @@ describe("native property patch decoding agrees on both bindings", () => {
     ["no edits", { spellings: good.spellings }, false],
     ["an unknown field", { ...good, extra: {} }, false],
     ["a non-list value", { ...good, edits: { TITLE: "T" } }, false],
+    [
+      "a non-string mp4Atom",
+      { ...good, edits: { TITLE: { values: ["T"], mp4Atom: 5 } } },
+      false,
+    ],
+    [
+      "an unknown field in a value",
+      { ...good, edits: { TITLE: { values: ["T"], extra: 1 } } },
+      false,
+    ],
+    // MessagePack drops an undefined entry, so it is absent on both.
+    [
+      "an undefined edit beside a real one",
+      { ...good, edits: { TITLE: undefined, ARTIST: ["A"] } },
+      true,
+    ],
+    ["an undefined top-level field", { ...good, extra: undefined }, true],
   ];
   const expected = shapes.map(([label, , accepted]) => [label, accepted]);
 
@@ -570,6 +587,69 @@ describe("native property patch decoding agrees on both bindings", () => {
     });
     expect(results).toStrictEqual(expected);
   });
+});
+
+// An invalidated handle refuses a property write the same way on both
+// bindings, and says why: it is not a malformed patch.
+it("a property write on an invalidated handle reports the handle on both backends", async () => {
+  const seed = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+  const messages: Record<string, string> = {};
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    try {
+      // The handle is protected on AudioFile; invalidate it as a failed save
+      // would.
+      (
+        file as unknown as { handle: { invalidate(): void } }
+      ).handle.invalidate();
+      try {
+        file.setProperty("TITLE", "After");
+        messages[backend] = "no error";
+      } catch (error) {
+        messages[backend] = (error as Error).message;
+      }
+    } finally {
+      file.dispose();
+    }
+  }
+  expect(messages).toStrictEqual({
+    wasi: "The live file handle is no longer valid",
+    emscripten: "The live file handle is no longer valid",
+  });
+});
+
+// A tag outside TagLib's fan-out holding only a separate total (an MP3's
+// APEv2 with TRACKTOTAL and no TRACK) takes a new pair's total.
+it("an MP3's APEv2 holding only TRACKTOTAL takes a new pair's total on both backends", async () => {
+  const seed = await mp3With({
+    id3v2: [textFrame("TRCK", "3")],
+    ape: [apeText("TRACKTOTAL", "12")],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      file.tag().setTrack(5, 15);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        {
+          TRCK: frameTexts(reopened, "TRCK").slice(1),
+          totalTracks: reopened.properties().totalTracks,
+        },
+        `${backend}: the APEv2 total`,
+      ).toStrictEqual({ TRCK: "5/15", totalTracks: ["15"] });
+    } finally {
+      reopened.dispose();
+    }
+  }
 });
 
 // FrameFactory names a new frame after its key: a LYRICS write makes a USLT

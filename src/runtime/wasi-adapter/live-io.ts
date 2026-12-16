@@ -241,6 +241,11 @@ export function setLiveProperties(
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   if (wasi.tl_live_set_properties(handle, payload.ptr, payload.size) !== 0) {
+    // The same error the Emscripten binding raises for a dead handle
+    // (build/taglib_embind.cpp throw_invalid_live_handle).
+    if (wasi.tl_live_is_valid(handle) !== 1) {
+      throw new Error("The live file handle is no longer valid");
+    }
     throw new MetadataError(
       "write",
       `Property write rejected: ${lastErrorMessage(wasi)} (WASI live handle)`,

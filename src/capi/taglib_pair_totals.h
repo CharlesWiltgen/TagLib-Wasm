@@ -198,7 +198,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
             // the pair, which now carries it. A holder that keeps a separate
             // total because it has no number to fold into takes the pair's.
             const TagLib::String carried = stated_total(numbers);
-            const bool keepsSeparate = is_combined(tag) && !combined;
+            const bool keepsSeparate = !fanOut && current.isEmpty();
             delta[totalKey] = keepsSeparate && !carried.isEmpty()
                                   ? TagLib::StringList(carried)
                                   : TagLib::StringList();
@@ -233,19 +233,25 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
 
 /**
  * Whether \a total ("" for none) is one the file states, in the pair or on
- * its own: a separate total of "0" states none, so an echoed "0" is the
- * file's own value.
+ * its own. "" is the file's when the file states no total anywhere, or when
+ * either representation states none explicitly: a separate "0", or a pair
+ * written "3/0" or "3/".
  */
 inline bool file_states(const TagLib::PropertyMap& projected, const PairKeys& pair,
                         const PropertySpellings& spellings,
                         const TagLib::String& total) {
-    const TagLib::String inPair =
-        stated(stated_total(projected.value(pair.numberKey)));
+    const TagLib::StringList numbers = projected.value(pair.numberKey);
+    bool pairHasSlash = false;
+    for (const auto& value : numbers) pairHasSlash = pairHasSlash || has_slash(value);
+    const TagLib::String inPair = stated(stated_total(numbers));
     const TagLib::String rawSeparate =
         first_non_empty(held_field(projected, pair.totalKey, spellings));
     const TagLib::String separate = stated(rawSeparate);
     if (total.isEmpty()) {
-        return separate.isEmpty() && (inPair.isEmpty() || !rawSeparate.isEmpty());
+        const bool pairStatesNone = pairHasSlash && inPair.isEmpty();
+        const bool separateStatesNone = !rawSeparate.isEmpty() && separate.isEmpty();
+        return pairStatesNone || separateStatesNone ||
+               (inPair.isEmpty() && separate.isEmpty());
     }
     return total == inPair || total == separate;
 }

@@ -510,67 +510,86 @@ public:
     }
     
     /**
+     * The keys of \a object whose value is not undefined: the keys a
+     * MessagePack encoding of it carries, so both bindings see one shape.
+     */
+    static std::vector<std::string> definedKeys(const val& object) {
+        std::vector<std::string> keys;
+        const val all = val::global("Object").call<val>("keys", object);
+        const int count = all["length"].as<int>();
+        for (int i = 0; i < count; i++) {
+            std::string key = all[i].as<std::string>();
+            if (!object[key].isUndefined()) keys.push_back(std::move(key));
+        }
+        return keys;
+    }
+
+    /** Whether \a value is a plain object (not null, not an array). */
+    static bool isPlainObject(const val& value) {
+        return value.typeOf().as<std::string>() == "object" && !value.isNull() &&
+               !value.isArray();
+    }
+
+    /** Read [string, ...] into \a out; false for anything else. */
+    static bool readStrings(const val& list, TagLib::StringList& out) {
+        if (!list.isArray()) return false;
+        const int count = list["length"].as<int>();
+        for (int i = 0; i < count; i++) {
+            if (!list[i].isString()) return false;
+            out.append(TagLib::String(list[i].as<std::string>(),
+                                      TagLib::String::UTF8));
+        }
+        return true;
+    }
+
+    /** Read one edit value: [string, ...] or {values: [...], mp4Atom?: string}. */
+    static bool readEdit(const val& entry, taglib_wasm::PropertyEdit& edit) {
+        if (entry.isArray()) return readStrings(entry, edit.values);
+        if (!isPlainObject(entry)) return false;
+        bool sawValues = false;
+        for (const std::string& field : definedKeys(entry)) {
+            if (field == "values") {
+                if (!readStrings(entry["values"], edit.values)) return false;
+                sawValues = true;
+            } else if (field == "mp4Atom" && entry["mp4Atom"].isString()) {
+                edit.mp4Atom = entry["mp4Atom"].as<std::string>();
+            } else {
+                return false;
+            }
+        }
+        return sawValues;
+    }
+
+    /**
      * A patch: {edits: {key: values, ...}, spellings: {field: [...], ...}},
-     * exactly, as the WASI decoder requires (src/capi/taglib_write.cpp
-     * decode_property_patch). A malformed patch is rejected whole: false,
-     * and nothing is applied.
+     * exactly, by the WASI decoder's rule (src/capi/taglib_write.cpp
+     * decode_property_patch); an undefined entry is absent, as MessagePack
+     * drops it. A malformed patch is rejected whole: false, nothing applied.
      */
     bool setProperties(const val& patch) {
         requireValid();
-        if (patch.typeOf().as<std::string>() != "object" || patch.isNull()) {
-            return false;
-        }
-        const val topKeys = val::global("Object").call<val>("keys", patch);
-        if (topKeys["length"].as<int>() != 2) return false;
+        if (!isPlainObject(patch)) return false;
+        const std::vector<std::string> top = definedKeys(patch);
+        const bool shaped =
+            top.size() == 2 &&
+            ((top[0] == "edits" && top[1] == "spellings") ||
+             (top[0] == "spellings" && top[1] == "edits"));
+        if (!shaped) return false;
         const val properties = patch["edits"];
         const val fields = patch["spellings"];
-        if (properties.typeOf().as<std::string>() != "object" ||
-            fields.typeOf().as<std::string>() != "object" ||
-            properties.isNull() || fields.isNull() || properties.isArray() ||
-            fields.isArray()) {
-            return false;
-        }
+        if (!isPlainObject(properties) || !isPlainObject(fields)) return false;
         taglib_wasm::PropertySpellings spellings;
-        const val fieldNames = val::global("Object").call<val>("keys", fields);
-        const int fieldCount = fieldNames["length"].as<int>();
-        for (int i = 0; i < fieldCount; i++) {
-            const val names = fields[fieldNames[i].as<std::string>()];
-            if (!names.isArray()) return false;
+        for (const std::string& name : definedKeys(fields)) {
             TagLib::StringList field;
-            const int nameCount = names["length"].as<int>();
-            for (int j = 0; j < nameCount; j++) {
-                if (!names[j].isString()) return false;
-                field.append(TagLib::String(names[j].as<std::string>(),
-                                            TagLib::String::UTF8));
-            }
+            if (!readStrings(fields[name], field)) return false;
             spellings.push_back(field);
         }
         std::vector<taglib_wasm::PropertyEdit> edits;
-        val keys = val::global("Object").call<val>("keys", properties);
-        const int length = keys["length"].as<int>();
-        for (int i = 0; i < length; i++) {
-            std::string key = keys[i].as<std::string>();
+        for (std::string& key : definedKeys(properties)) {
             if (key.find('\0') != std::string::npos) return false;
-            // A value is [string, ...] or {values: [...], mp4Atom: string}.
-            val entry = properties[key];
             taglib_wasm::PropertyEdit edit;
-            val values = entry;
-            if (!entry.isArray()) {
-                if (entry.typeOf().as<std::string>() != "object" || entry.isNull()) {
-                    return false;
-                }
-                values = entry["values"];
-                if (!values.isArray()) return false;
-                val atom = entry["mp4Atom"];
-                if (atom.isString()) edit.mp4Atom = atom.as<std::string>();
-            }
+            if (!readEdit(properties[key], edit)) return false;
             edit.key = std::move(key);
-            const int valueCount = values["length"].as<int>();
-            for (int j = 0; j < valueCount; j++) {
-                if (!values[j].isString()) return false;
-                edit.values.append(TagLib::String(
-                    values[j].as<std::string>(), TagLib::String::UTF8));
-            }
             edits.push_back(std::move(edit));
         }
         taglib_wasm::apply_property_patch(fileRef->file(), edits, spellings);
