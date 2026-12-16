@@ -3,10 +3,13 @@
  *
  * A save calls TagLib's own File::save() (or, for MPEG, the TagLib save mask
  * selected by SaveOptions) and reparses the rendered bytes so the handle
- * reflects what a reopen would read. No preservation passes or refusals are
- * layered on top: TagLib's save semantics are the library's save semantics.
+ * reflects what a reopen would read. MPEG's ID3v1 <-> ID3v2 duplicate pass is
+ * the one exception: TagLib's deletes values it cannot read, so the lossless
+ * pass in taglib_id3_duplicate.h runs instead.
  */
 #pragma once
+
+#include "taglib_id3_duplicate.h"
 
 #include <fileref.h>
 #include <mpegfile.h>
@@ -32,33 +35,31 @@ struct LiveSaveOutcome {
     LiveSaveStatus status = LiveSaveStatus::Failed;
 };
 
+/**
+ * Save an MPEG file: SaveOptions choose TagLib's save mask, and the duplicate
+ * pass is the lossless one (taglib_id3_duplicate.h) followed by a
+ * DoNotDuplicate save, for every option combination.
+ */
+inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options) {
+    const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
+                                                   : TagLib::ID3v2::v4;
+    if (options.id3v1Mode == 2) mpeg.strip(TagLib::MPEG::File::ID3v1);
+    const bool writeId3v1 = options.id3v1Mode == 0;
+    const int tags = writeId3v1 ? TagLib::MPEG::File::AllTags
+                                : TagLib::MPEG::File::ID3v2;
+    const auto strip = writeId3v1 ? TagLib::File::StripOthers
+                                  : TagLib::File::StripNone;
+    taglib_wasm::duplicate_id3_tags_losslessly(&mpeg, tags, strip);
+    return mpeg.save(tags, strip, version, TagLib::File::DoNotDuplicate);
+}
+
 /** Save through TagLib, mapping SaveOptions onto MPEG::File::save(). */
 inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options) {
     TagLib::File* file = ref.file();
     if (file == nullptr) return false;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpeg == nullptr) return ref.save();
-
-    const bool defaults = options.id3v2Version == 4 &&
-                          options.id3v1Mode == 0;
-    if (defaults) return ref.save();
-
-    const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
-                                                   : TagLib::ID3v2::v4;
-    if (options.id3v1Mode == 2) {
-        mpeg->strip(TagLib::MPEG::File::ID3v1);
-        return mpeg->save(TagLib::MPEG::File::ID3v2,
-                          TagLib::File::StripNone, version,
-                          TagLib::File::Duplicate);
-    }
-    if (options.id3v1Mode == 1) {
-        return mpeg->save(TagLib::MPEG::File::ID3v2,
-                          TagLib::File::StripNone, version,
-                          TagLib::File::Duplicate);
-    }
-    return mpeg->save(TagLib::MPEG::File::AllTags,
-                      TagLib::File::StripOthers, version,
-                      TagLib::File::Duplicate);
+    return save_mpeg(*mpeg, options);
 }
 
 /**

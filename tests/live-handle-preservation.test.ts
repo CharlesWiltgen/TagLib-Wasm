@@ -440,7 +440,7 @@ for (const backend of BACKENDS) {
       ).toStrictEqual(before);
     });
 
-    it.fails("MPEG: a no-op save keeps the ID3v1 genre beside a hidden numeric TCON [taglib-mfmy.1 3a]", async () => {
+    it("MPEG: a no-op save keeps the ID3v1 genre beside a hidden numeric TCON", async () => {
       taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
       const seed = await mp3With({
         id3v2: [

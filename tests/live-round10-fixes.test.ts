@@ -22,6 +22,7 @@ import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FileOperationError, MetadataError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import type { SaveOptions } from "../src/types/save-options.ts";
 
 const enc = new TextEncoder();
 const decLatin1 = new TextDecoder("latin1");
@@ -468,7 +469,67 @@ describe("rating transport and shared collection", () => {
 // --- 3. single MPEG duplicate policy ---------------------------------------
 
 describe("MPEG duplicate policy", () => {
+  // Every SaveOptions branch runs the lossless pass. "remove" is a baseline:
+  // ID3v1 is stripped first, so no duplicate pass runs at all.
+  const SAVE_OPTIONS: SaveOptions[] = [
+    { id3v1: "keep" },
+    { id3v1: "remove" },
+    { id3v2Version: 3 },
+  ];
   for (const backend of BACKENDS) {
+    for (const options of SAVE_OPTIONS) {
+      it(`[${backend}] a ${JSON.stringify(options)} save keeps TRCK "A1"`, async () => {
+        const seed = await mp3With({
+          id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "A1")],
+          id3v1: { title: "Song" },
+        });
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed);
+        let saved: Uint8Array;
+        try {
+          expect(file.save(options), `${backend}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          expect(
+            frameText(reopened, "TRCK"),
+            `${backend}: TRCK after a ${JSON.stringify(options)} save`,
+          ).toStrictEqual("A1");
+        } finally {
+          reopened.dispose();
+        }
+      });
+    }
+
+    it(`[${backend}] a no-op save copies no ID3v1 value over a field APEv2 carries`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "Song")],
+        ape: [apeText("ARTIST", "ApeArtist")],
+        id3v1: { title: "Song", artist: "V1Artist" },
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect({
+          tpe1: reopened.getId3v2Frames("TPE1").length,
+          artist: reopened.tag().artist,
+        }).toStrictEqual({ tpe1: 0, artist: "ApeArtist" });
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it.fails(`[${backend}] APEv2 artist outranks ID3v1 after an unrelated save [taglib-mfmy.3 2b]`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TIT2", "V2Title")],
@@ -519,7 +580,7 @@ describe("MPEG duplicate policy", () => {
       ).toStrictEqual(true);
     });
 
-    it.fails(`[${backend}] a physically present ID3v1 genre byte 250 survives an untouched save [taglib-mfmy.1 3a]`, async () => {
+    it(`[${backend}] a physically present ID3v1 genre byte 250 survives an untouched save`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TIT2", "Song")],
         id3v1: { title: "Song", genre: 250 },
