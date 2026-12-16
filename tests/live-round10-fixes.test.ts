@@ -583,35 +583,43 @@ describe("MPEG duplicate policy", () => {
 
     // The typed getters read only the first frame; the setter that "fills"
     // a missing value removes every frame with that ID.
-    it(`[${backend}] a no-op save keeps a TRCK "A1" behind an empty TRCK frame`, async () => {
-      const seed = await mp3With({
-        id3v2: [
-          textFrame("TIT2", "Song"),
-          textFrame("TRCK", ""),
-          textFrame("TRCK", "A1"),
-        ],
+    const EMPTY_FIRST: Array<[frameId: string, key: string, value: string]> = [
+      ["TRCK", "TRACKNUMBER", "A1"],
+      ["TIT2", "TITLE", "RealTitle"],
+      ["TPE1", "ARTIST", "RealArtist"],
+      ["TALB", "ALBUM", "RealAlbum"],
+    ];
+    for (const [frameId, key, value] of EMPTY_FIRST) {
+      it(`[${backend}] a no-op save keeps a ${frameId} behind an empty ${frameId} frame`, async () => {
+        const seed = await mp3With({
+          id3v2: [
+            ...(frameId === "TIT2" ? [] : [textFrame("TIT2", "Song")]),
+            textFrame(frameId, ""),
+            textFrame(frameId, value),
+          ],
+        });
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed);
+        let before: string[] | undefined;
+        let saved: Uint8Array;
+        try {
+          before = file.getProperty(key);
+          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          expect({
+            before,
+            after: reopened.getProperty(key),
+          }).toStrictEqual({ before: [value], after: [value] });
+        } finally {
+          reopened.dispose();
+        }
       });
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(seed);
-      let before: string[] | undefined;
-      let saved: Uint8Array;
-      try {
-        before = file.getProperty("TRACKNUMBER");
-        expect(file.save(), `${backend}: save`).toStrictEqual(true);
-        saved = file.getFileBuffer();
-      } finally {
-        file.dispose();
-      }
-      const reopened = await tl.open(saved);
-      try {
-        expect({
-          before,
-          after: reopened.getProperty("TRACKNUMBER"),
-        }).toStrictEqual({ before: ["A1"], after: ["A1"] });
-      } finally {
-        reopened.dispose();
-      }
-    });
+    }
 
     // "remove" copies nothing, whether or not ID3v1 was on disk. TagLib's
     // strip() keeps the in-memory ID3v1 when there is none on disk, so its

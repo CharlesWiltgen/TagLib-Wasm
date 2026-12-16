@@ -107,11 +107,20 @@ inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg) {
     auto apeHas = [&ape](const char* key) {
         return property_has_value(ape, key);
     };
-    if (v2->title().isEmpty() && !apeHas("TITLE")) v2->setTitle(v1->title());
-    if (v2->artist().isEmpty() && !apeHas("ARTIST")) {
+    // Every fill also requires that no frame of the ID carries text: the
+    // getters read the first frame only, and the setters replace them all.
+    if (v2->title().isEmpty() && !id3v2_frames_carry_text(v2, "TIT2") &&
+        !apeHas("TITLE")) {
+        v2->setTitle(v1->title());
+    }
+    if (v2->artist().isEmpty() && !id3v2_frames_carry_text(v2, "TPE1") &&
+        !apeHas("ARTIST")) {
         v2->setArtist(v1->artist());
     }
-    if (v2->album().isEmpty() && !apeHas("ALBUM")) v2->setAlbum(v1->album());
+    if (v2->album().isEmpty() && !id3v2_frames_carry_text(v2, "TALB") &&
+        !apeHas("ALBUM")) {
+        v2->setAlbum(v1->album());
+    }
     // Copying an EMPTY comment would be setComment(""), which deletes every
     // COMM frame, described ones included.
     if (v2->comment().isEmpty() && !v1->comment().isEmpty() &&
