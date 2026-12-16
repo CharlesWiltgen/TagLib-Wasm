@@ -301,31 +301,44 @@ inline bool removes_any(const TagLib::PropertyMap& delta,
     return false;
 }
 
-/** A comment or lyrics frame's language, or an empty vector for other frames. */
-inline TagLib::ByteVector frame_language(const TagLib::ID3v2::Frame* frame) {
+/** The language and description a comment or lyrics frame is found by. */
+struct FrameIdentity {
+    TagLib::ByteVector language;
+    TagLib::String description;
+};
+
+/** \a frame's identity, or false for a frame that is neither COMM nor USLT. */
+inline bool frame_identity(const TagLib::ID3v2::Frame* frame,
+                           FrameIdentity* identity) {
     using namespace TagLib::ID3v2;
     if (const auto* comm = dynamic_cast<const CommentsFrame*>(frame)) {
-        return comm->language();
+        *identity = {comm->language(), comm->description()};
+        return true;
     }
     if (const auto* uslt = dynamic_cast<const UnsynchronizedLyricsFrame*>(frame)) {
-        return uslt->language();
+        *identity = {uslt->language(), uslt->description()};
+        return true;
     }
-    return {};
+    return false;
 }
 
 /**
- * Give a new comment or lyrics frame the language of the frame it replaces:
- * FrameFactory creates one in "XXX" (unknown), so replacing COMM[eng] would
- * otherwise drop the language a reader matches on.
+ * Give a new comment or lyrics frame the language and description of the
+ * frame it replaces. FrameFactory creates one in "XXX" (unknown) and names it
+ * after its key: a LYRICS write is described "LYRICS" and a COMMENT:ITUNNORM
+ * write "ITUNNORM", where the replaced frame was undescribed or "iTunNORM",
+ * the spellings readers match on. Both project to the same key, so the edit
+ * still reads back.
  */
-inline void inherit_language(TagLib::ID3v2::Frame* created,
-                             const TagLib::ByteVector& language) {
+inline void inherit_identity(TagLib::ID3v2::Frame* created,
+                             const FrameIdentity& identity) {
     using namespace TagLib::ID3v2;
-    if (language.isEmpty()) return;
     if (auto* comm = dynamic_cast<CommentsFrame*>(created)) {
-        comm->setLanguage(language);
+        if (!identity.language.isEmpty()) comm->setLanguage(identity.language);
+        comm->setDescription(identity.description);
     } else if (auto* uslt = dynamic_cast<UnsynchronizedLyricsFrame*>(created)) {
-        uslt->setLanguage(language);
+        if (!identity.language.isEmpty()) uslt->setLanguage(identity.language);
+        uslt->setDescription(identity.description);
     }
 }
 
@@ -387,8 +400,8 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     for (auto* frame : txxxToRemove) tag->removeFrame(frame);
 
     PropertyMap remaining = single;
-    // The language of the first comment/lyrics frame each key replaces.
-    std::map<String, ByteVector> replacedLanguage;
+    // The identity of the first comment/lyrics frame each key replaces.
+    std::map<String, FrameIdentity> replacedIdentity;
     for (auto* frame : frames) {
         if (skip.count(frame) != 0) continue;
         const PropertyMap frameProps = id3v2_frame_properties(frame);
@@ -409,10 +422,9 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             remaining.erase(frameProps);
             continue;
         }
-        if (const ByteVector language = frame_language(frame);
-            !language.isEmpty()) {
+        if (FrameIdentity identity; frame_identity(frame, &identity)) {
             for (const auto& [key, _] : frameProps) {
-                replacedLanguage.emplace(key, language);
+                replacedIdentity.emplace(key, identity);
             }
         }
         tag->removeFrame(frame);
@@ -423,9 +435,9 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         Frame* created =
             FrameFactory::instance()->createFrameForProperty(key, values);
         if (created == nullptr) continue;
-        if (const auto it = replacedLanguage.find(key);
-            it != replacedLanguage.end()) {
-            inherit_language(created, it->second);
+        if (const auto it = replacedIdentity.find(key);
+            it != replacedIdentity.end()) {
+            inherit_identity(created, it->second);
         }
         tag->addFrame(created);
     }

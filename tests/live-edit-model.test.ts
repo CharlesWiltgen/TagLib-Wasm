@@ -463,6 +463,69 @@ function lyricsFrame(text: string): Uint8Array {
   );
 }
 
+// FrameFactory names a new frame after its key: a LYRICS write makes a USLT
+// described "LYRICS", a COMMENT:ITUNNORM write a COMM described "ITUNNORM".
+// The frame an edit replaces keeps its language and its description.
+it("editing a lyrics or described comment frame keeps its language and description on both backends", async () => {
+  const described = (id: string, code: string, desc: string, text: string) =>
+    frame(
+      id,
+      cat(
+        new Uint8Array([3]),
+        enc.encode(code),
+        enc.encode(desc),
+        new Uint8Array([0]),
+        enc.encode(text),
+      ),
+    );
+  const seed = await mp3With({
+    id3v2: [
+      textFrame("TIT2", "Song"),
+      described("USLT", "jpn", "", "Old words"),
+      described("COMM", "eng", "iTunNORM", " 00000001"),
+    ],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      file.setProperties({
+        LYRICS: ["New words"],
+        "COMMENT:ITUNNORM": [" 00000002"],
+      });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      // Frame bodies: encoding byte, language, description, NUL, text.
+      const uslt = frameTexts(reopened, "USLT");
+      const comm = frameTexts(reopened, "COMM");
+      expect(
+        {
+          usltLanguage: uslt.slice(1, 4),
+          usltUndescribed: uslt.slice(4).startsWith("\0"),
+          lyrics: reopened.getLyrics().map(({ text }) => text),
+          commLanguage: comm.slice(1, 4),
+          commDescribed: comm.includes("iTunNORM\0 00000002"),
+        },
+        `${backend}: the replaced frame's identity`,
+      ).toStrictEqual({
+        usltLanguage: "jpn",
+        usltUndescribed: true,
+        lyrics: ["New words"],
+        commLanguage: "eng",
+        commDescribed: true,
+      });
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 // Read precedence is not write ownership. A tagless MP3 has an empty ID3v2
 // tag object, so the typed title materializes ID3v2; the COMPOSER write must
 // land in that same tag instead of replacing it from a projection captured

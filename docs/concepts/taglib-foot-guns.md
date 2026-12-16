@@ -275,18 +275,22 @@ the comment frame they write:
 - On a Vorbis comment, `comment` reads `DESCRIPTION` when it exists and then
   writes there, so `setComment()` overwrote `DESCRIPTION` with the comment.
 - Replacing a comment or lyrics frame through the property map creates the new
-  frame in the unknown language `XXX`, so `COMM[eng]` became `COMM[XXX]`.
+  frame in the unknown language `XXX`, so `COMM[eng]` became `COMM[XXX]`, and
+  names it after its key: an undescribed `USLT` came back described `LYRICS`,
+  and Apple's `iTunNORM` comment as `ITUNNORM`.
 
 **TagLib-Wasm.** `tag().comment` is the plain comment: on ID3v2 the comment
 frame without a description, on Vorbis the `COMMENT` field. `setComment()`
 writes and clears only that, leaving described comment frames and
 `DESCRIPTION` alone, and the same holds for every other `tag()` setter: each
 is a property edit of one field. A replaced comment or lyrics frame keeps the
-language of the frame it replaces.
+language and description of the frame it replaces.
 
 **Tests.** `tests/property-raw-values.test.ts` ("tag().setComment(\"\")
 clears only the bare frame", "echoing tag().comment back writes no Sound Check
-text", "a FLAC save keeps DESCRIPTION beside COMMENT") and
+text", "a FLAC save keeps DESCRIPTION beside COMMENT"),
+`tests/live-edit-model.test.ts` ("editing a lyrics or described comment frame
+keeps its language and description") and
 `tests/xiph-comment-determinism.test.ts`.
 
 ## ID3v2: a save turns encrypted or grouped frames into ordinary text
