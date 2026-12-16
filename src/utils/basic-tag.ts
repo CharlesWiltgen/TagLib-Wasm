@@ -11,7 +11,7 @@
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
 import { GENERAL_EXTENDED_PROPERTIES } from "../constants/general-extended-properties.ts";
 import type { BasicTagData } from "../types/tags.ts";
-import { parseLeadingInt } from "./mirror-fields.ts";
+import { parseLeadingInt, parseYear } from "./mirror-fields.ts";
 
 export const BASIC_TAG_FIELDS = [
   "title",
@@ -34,11 +34,6 @@ const SCALAR_KEYS = {
   track: BASIC_PROPERTIES.trackNumber.key,
 } as const satisfies Record<keyof BasicTagData, string>;
 
-/** The scalar property key of \`field\`. */
-export function scalarPropertyKey(field: keyof BasicTagData): string {
-  return SCALAR_KEYS[field];
-}
-
 /**
  * The legacy spellings of the year and track, which TagLib's
  * XiphComment::year()/track() fall back to (xiphcomment.cpp). They are copies
@@ -60,9 +55,10 @@ const JOIN = " / ";
 
 type PropertyValues = Readonly<Record<string, readonly string[] | undefined>>;
 
-/** A year or track number: the value's leading integer, 0 when none or negative. */
-function leadingNumber(text: string): number {
-  return Math.max(0, parseLeadingInt(text) ?? 0);
+/** A year or track number from its raw value: 0 when none or negative. */
+function scalarNumber(field: "year" | "track", text: string): number {
+  const parsed = field === "year" ? parseYear(text) : parseLeadingInt(text);
+  return Math.max(0, parsed ?? 0);
 }
 
 /** The first non-empty value of \`key\`, or "". */
@@ -75,7 +71,8 @@ export function basicTagFromProperties(props: PropertyValues): BasicTagData {
   const text = (field: BasicTagField) =>
     (props[SCALAR_KEYS[field]] ?? []).join(JOIN);
   const numeric = (field: "year" | "track") =>
-    leadingNumber(
+    scalarNumber(
+      field,
       firstValue(props, SCALAR_KEYS[field]) ||
         firstValue(props, LEGACY_SCALAR_KEYS[field]),
     );
@@ -90,18 +87,67 @@ export function basicTagFromProperties(props: PropertyValues): BasicTagData {
   };
 }
 
+/** The full release date `tag().date` reads: DATE, else the legacy YEAR. */
+export function basicTagDate(props: PropertyValues): string | undefined {
+  return (
+    firstValue(props, SCALAR_KEYS.year) ||
+    firstValue(props, LEGACY_SCALAR_KEYS.year) ||
+    undefined
+  );
+}
+
 /**
- * The property edit a scalar setter makes: an empty string or a 0 year or
- * track clears the field, as TagLib's own setters do.
+ * Whether writing \`written\` to \`key\` would change a value the read had to
+ * join or narrow: the read is \`read\`, but \`key\` stores something else.
+ */
+function rewritesRead(
+  current: PropertyValues,
+  key: string,
+  written: readonly string[],
+  isRead: boolean,
+): boolean {
+  if (!isRead) return false;
+  const stored = current[key] ?? [];
+  return (
+    stored.length !== written.length ||
+    stored.some((value, index) => value !== written[index])
+  );
+}
+
+/**
+ * The property edit a scalar setter makes over the file's \`current\`
+ * properties: an empty string or a 0 year or track clears the field, as
+ * TagLib's own setters do. Writing back what the field reads never changes
+ * what is stored: when the read joined values (" / ") or narrowed a number
+ * ("1986-03-25" reads 1986, "A1" reads 0, a legacy YEAR stands in for DATE),
+ * there is no edit; when the read is the stored value, it is written again,
+ * which copies a value read from one tag (ID3v1) into the others.
  */
 export function basicTagEdit<F extends keyof BasicTagData>(
   field: F,
   value: BasicTagData[F],
+  current: PropertyValues,
 ): Record<string, string[]> {
+  const cleared = value === "" || value === 0;
+  const written = cleared ? [] : [String(value)];
+  const isRead = basicTagFromProperties(current)[field] === value;
+  if (rewritesRead(current, SCALAR_KEYS[field], written, isRead)) return {};
   if (field === "year" || field === "track") {
-    return basicTagRawEdit(field, value === 0 ? "" : String(value));
+    return basicTagRawEdit(field, cleared ? "" : String(value));
   }
-  return { [SCALAR_KEYS[field]]: value === "" ? [] : [String(value)] };
+  return { [SCALAR_KEYS[field]]: written };
+}
+
+/** The edit `setDate(raw)` makes, with basicTagEdit's write-back rule. */
+export function basicTagDateEdit(
+  raw: string,
+  current: PropertyValues,
+): Record<string, string[]> {
+  const isRead = raw === (basicTagDate(current) ?? "");
+  const written = raw === "" ? [] : [raw];
+  return rewritesRead(current, SCALAR_KEYS.year, written, isRead)
+    ? {}
+    : basicTagRawEdit("year", raw);
 }
 
 /**
@@ -124,10 +170,13 @@ export function basicTagRawEdit(
  * only an explicit non-positive total clears it; 0 clears the track.
  */
 export function basicTagTrackEdit(
+  current: PropertyValues,
   track: number,
   total?: number,
 ): Record<string, string[]> {
-  if (track === 0 || total === undefined) return basicTagEdit("track", track);
+  if (track === 0 || total === undefined) {
+    return basicTagEdit("track", track, current);
+  }
   if (total > 0) return basicTagRawEdit("track", `${track}/${total}`);
   return {
     ...basicTagRawEdit("track", String(track)),

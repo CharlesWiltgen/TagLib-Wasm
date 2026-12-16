@@ -10,7 +10,9 @@
  * separator is only part of this string: values are never stored joined, and
  * `properties()` / `getProperty()` return them as an array. Each setter is a
  * one-field `setProperties()` edit, so it updates every copy of the field the
- * file holds. This is the interface returned by `AudioFile.tag()`. Setters are
+ * file holds. Writing back what a field reads changes nothing: a read that
+ * joined values or narrowed a date or track is not written over the stored
+ * value. This is the interface returned by `AudioFile.tag()`. Setters are
  * chainable.
  *
  * The Simple API's `Tag` type is different: it wraps values in `string[]` arrays
@@ -41,9 +43,9 @@ export interface MutableTag {
   readonly comment: string;
   /** Genre (empty string when absent) */
   readonly genre: string;
-  /** Year (0 when absent) */
+  /** Year: the date's leading digits, at most four ("19751031" is 1975); 0 when absent */
   readonly year: number;
-  /** Full release date, e.g. "1975-10-31" or "1975" (`undefined` when absent). Lossless companion to {@link year}. */
+  /** Full release date, e.g. "1975-10-31" or "1975", falling back to a legacy `YEAR` (`undefined` when absent). Lossless companion to {@link year}. */
   readonly date: string | undefined;
   /** Track number (0 when absent) */
   readonly track: number;
@@ -71,7 +73,8 @@ export interface MutableTag {
   setDate(value: string): MutableTag;
   /**
    * Set the track number as the TRACKNUMBER property: `"n/total"` with a
-   * positive `total`, else the bare number. A `value` of 0 clears it. It also
+   * positive `total`; without one the file's total is kept, and a `total` of
+   * 0 removes it. A `value` of 0 clears the track. It also
    * removes a legacy `TRACKNUM` copy of the track (a Vorbis `TRACKNUM` field,
    * an ID3v2 `TXXX:TRACKNUM`, ...).
    */

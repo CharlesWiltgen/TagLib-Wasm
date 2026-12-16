@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  basicTagDate,
+  basicTagDateEdit,
   basicTagEdit,
   basicTagFromProperties,
   basicTagRawEdit,
+  basicTagTrackEdit,
 } from "./basic-tag.ts";
 
 describe("basicTagFromProperties", () => {
@@ -55,8 +58,15 @@ describe("basicTagFromProperties", () => {
     ]).toStrictEqual([7, 9]);
   });
 
-  it("reads the whole leading number of a year (setYear(12345) round-trips)", () => {
-    expect(basicTagFromProperties({ DATE: ["12345"] }).year).toBe(12345);
+  // A year is at most four digits, as TagLib's ID3v2, INFO and ID3v1 years
+  // are: the compact date "20250501" is 2025, not a year twenty million.
+  it("reads a year as its leading digits, at most four", () => {
+    expect([
+      basicTagFromProperties({ DATE: ["1986-03-25"] }).year,
+      basicTagFromProperties({ DATE: ["20250501"] }).year,
+      basicTagFromProperties({ DATE: ["123456789012"] }).year,
+      basicTagFromProperties({ DATE: ["986"] }).year,
+    ]).toStrictEqual([1986, 2025, 1234, 986]);
   });
 
   it("falls back to the legacy YEAR only without a DATE", () => {
@@ -87,7 +97,78 @@ describe("basicTagEdit", () => {
     ["track", 7, { TRACKNUMBER: ["7"], TRACKNUM: [] }],
     ["track", 0, { TRACKNUMBER: [], TRACKNUM: [] }],
   ] as const)("edits %s = %j as %j", (field, value, expected) => {
-    expect(basicTagEdit(field, value)).toStrictEqual(expected);
+    const current = {
+      TITLE: ["old"],
+      COMMENT: ["old"],
+      GENRE: ["old"],
+      DATE: ["1999"],
+      TRACKNUMBER: ["9"],
+    };
+    expect(basicTagEdit(field, value, current)).toStrictEqual(expected);
+  });
+
+  // The read joins and narrows, so writing it back would merge values or
+  // narrow the stored date or track: such an echo is no edit.
+  it.each([
+    ["title", "T1 / T2", { TITLE: ["T1", "T2"] }],
+    ["year", 1986, { DATE: ["1986-03-25"] }],
+    ["year", 1986, { YEAR: ["1986"] }],
+    ["track", 0, { TRACKNUMBER: ["A1"] }],
+    ["track", 3, { TRACKNUMBER: ["3/12"] }],
+    ["track", 3, { TRACKNUMBER: ["03"] }],
+  ] as const)(
+    "writing back %s = %j over %j is no edit",
+    (field, value, current) => {
+      expect(basicTagEdit(field, value, current)).toStrictEqual({});
+    },
+  );
+
+  // An exact echo stores what is stored, so it is written again: that copies
+  // an ID3v1-only value into ID3v2 (main's "writing back an ID3v1-only title").
+  it("writes back a value the read did not change", () => {
+    expect([
+      basicTagEdit("title", "Song", { TITLE: ["Song"] }),
+      basicTagEdit("year", 1986, { DATE: ["1986"] }),
+      basicTagEdit("genre", "", {}),
+    ]).toStrictEqual([
+      { TITLE: ["Song"] },
+      { DATE: ["1986"], YEAR: [] },
+      { GENRE: [] },
+    ]);
+  });
+});
+
+describe("basicTagTrackEdit", () => {
+  it.each([
+    [{}, 7, undefined, { TRACKNUMBER: ["7"], TRACKNUM: [] }],
+    [{}, 5, 11, { TRACKNUMBER: ["5/11"], TRACKNUM: [] }],
+    [{}, 5, 0, { TRACKNUMBER: ["5"], TRACKNUM: [], TRACKTOTAL: [] }],
+    [{ TRACKNUMBER: ["9"] }, 0, 11, { TRACKNUMBER: [], TRACKNUM: [] }],
+    [{ TRACKNUMBER: ["A1"] }, 0, undefined, {}],
+    [{ TRACKNUMBER: ["3/12"] }, 3, 12, { TRACKNUMBER: ["3/12"], TRACKNUM: [] }],
+  ] as const)(
+    "over %j, setTrack(%j, %j) edits %j",
+    (current, track, total, expected) => {
+      expect(basicTagTrackEdit(current, track, total)).toStrictEqual(expected);
+    },
+  );
+});
+
+describe("basicTagDate", () => {
+  it("reads DATE, else the legacy YEAR", () => {
+    expect([
+      basicTagDate({ DATE: ["1986-03-25"], YEAR: ["1999"] }),
+      basicTagDate({ YEAR: ["1999"] }),
+      basicTagDate({}),
+    ]).toStrictEqual(["1986-03-25", "1999", undefined]);
+  });
+
+  it("makes no edit when setDate writes back the read date", () => {
+    expect([
+      basicTagDateEdit("1999", { YEAR: ["1999"] }),
+      basicTagDateEdit("1986-03-25", { DATE: ["1986-03-25", "1987"] }),
+      basicTagDateEdit("2001", { YEAR: ["1999"] }),
+    ]).toStrictEqual([{}, {}, { DATE: ["2001"], YEAR: [] }]);
   });
 });
 

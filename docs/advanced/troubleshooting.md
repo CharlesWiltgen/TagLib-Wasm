@@ -398,12 +398,13 @@ using file = await taglib.open(flacBuffer);
 // Standard fields work automatically
 file.tag().setTitle("Title");
 
-// For multiple values (FLAC supports this)
-// taglib-wasm currently uses the first value
+// Several values: tag() joins them ("Alice / Bob"); the property map keeps
+// them apart
+file.setProperties({ ARTIST: ["Alice", "Bob"] });
+file.properties().artist; // ["Alice", "Bob"]
 
-// Preserve existing comments
+// Writing back what tag() reads changes nothing, so this keeps both artists
 const tag = file.tag();
-tag.setTitle(newTitle || tag.title);
 tag.setArtist(newArtist || tag.artist);
 ```
 

@@ -11,6 +11,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
+import type { MutableTag } from "../src/taglib/mutable-tag.ts";
 import { mergeTagUpdates } from "../src/utils/tag-mapping.ts";
 import { readTags } from "../src/simple/index.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -195,25 +196,37 @@ for (const { kind, available } of BACKENDS) {
         });
       }
 
-      it("tag().setYear after setDate truncates date on roundtrip (mp3)", async () => {
+      // Main truncated here (last setter wins). The year already reads 1975,
+      // so setYear(1975) is a write-back and keeps the full date (owner,
+      // 2026-12-16): an editor that rewrites every field must not drop the
+      // month and day. A different year, or setDate("1975"), still replaces it.
+      it("tag().setYear of the year the date reads keeps the full date; another year replaces it (mp3)", async () => {
         const src = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-        const f1 = await open(new Uint8Array(src));
-        const t = f1.tag();
-        t.setDate(FULL_DATE);
-        t.setYear(EXPECTED_YEAR); // last-setter-wins: truncate to the year
-        f1.save();
-        const out = new Uint8Array(f1.getFileBuffer());
-        f1.dispose();
-
-        const f2 = await open(out);
-        try {
-          expect(f2.tag().year).toStrictEqual(EXPECTED_YEAR);
-          expect(f2.tag().date, "date should truncate to year").toStrictEqual(
-            String(EXPECTED_YEAR),
-          );
-        } finally {
-          f2.dispose();
+        const dates: Array<string | undefined> = [];
+        for (const edit of [
+          (t: MutableTag) => t.setYear(EXPECTED_YEAR),
+          (t: MutableTag) => t.setYear(EXPECTED_YEAR + 1),
+          (t: MutableTag) => t.setDate(String(EXPECTED_YEAR)),
+        ]) {
+          const f1 = await open(new Uint8Array(src));
+          const t = f1.tag();
+          t.setDate(FULL_DATE);
+          edit(t);
+          f1.save();
+          const out = new Uint8Array(f1.getFileBuffer());
+          f1.dispose();
+          const f2 = await open(out);
+          try {
+            dates.push(f2.tag().date);
+          } finally {
+            f2.dispose();
+          }
         }
+        expect(dates).toStrictEqual([
+          FULL_DATE,
+          String(EXPECTED_YEAR + 1),
+          String(EXPECTED_YEAR),
+        ]);
       });
 
       it("tag().date agrees with Simple API readTags().date (mp3)", async () => {

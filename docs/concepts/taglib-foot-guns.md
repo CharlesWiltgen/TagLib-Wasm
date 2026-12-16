@@ -217,6 +217,28 @@ the standard on-disk field"), `tests/live-authority-removal.test.ts`
 ("pair/total ownership at the storage owner"),
 `tests/ape-physical-delta.test.ts` and `tests/mp4-items.test.ts`.
 
+## Tag fields: writing back a read value merges or narrows it
+
+**TagLib.** `Tag::title()` and the other getters join a field's values into
+one string (`"T1 / T2"`), and `year()`/`track()` narrow the stored text to a
+number. Writing the read back through the matching setter stores that result:
+
+- `setTitle(title())` on a field with two values stored one joined value, and
+  on ID3v2 replaced a `TXXX:TITLE` twin and every comment language with one
+  frame;
+- `setYear(year())` narrowed a `DATE` of `"1986-03-25"` to `"1986"`;
+- `setTrack(track())` cleared a `TRACKNUMBER` of `"A1"`, which reads as 0.
+
+**TagLib-Wasm.** Writing back what `tag()` reads changes nothing that is
+stored. When the read joined values or narrowed a date or track, the write is
+skipped; when the read is the stored value, it is written again (so a value
+read from ID3v1 alone reaches ID3v2). A year reads as the date's leading
+digits, at most four, so a compact `"19751031"` is 1975.
+
+**Tests.** `tests/property-raw-values.test.ts` ("comment and basic-field
+write-backs leave the file intact"), `tests/live-edit-model.test.ts`
+("echoing tag() text ...") and `tests/audio-file-parity-gaps.test.ts`.
+
 ## WMA: a property write drops attribute details and custom attributes
 
 **TagLib.** `ASF::Tag::setProperties()` replaces the whole map, erasing and

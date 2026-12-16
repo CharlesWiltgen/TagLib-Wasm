@@ -365,6 +365,80 @@ it("a property write leaves multilingual COMM frames intact on both backends", a
   }
 });
 
+// A tag() read joins a field's values (" / "), so writing the read back must
+// change nothing, or it merges every copy into one (taglib-mfmy.7).
+it("echoing tag() text leaves multilingual COMM frames and a TXXX twin intact on both backends", async () => {
+  const lang = (id: string, code: string, text: string) =>
+    frame(
+      id,
+      cat(
+        new Uint8Array([3]),
+        enc.encode(code),
+        new Uint8Array([0]),
+        enc.encode(text),
+      ),
+    );
+  const txxx = (description: string, text: string) =>
+    frame(
+      "TXXX",
+      cat(
+        new Uint8Array([3]),
+        enc.encode(description),
+        new Uint8Array([0]),
+        enc.encode(text),
+      ),
+    );
+  const seed = await mp3With({
+    id3v2: [
+      textFrame("TIT2", "Kiss"),
+      txxx("TITLE", "TwinTitle"),
+      lang("COMM", "eng", "Hello"),
+      lang("COMM", "fra", "Bonjour"),
+    ],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      const tag = file.tag();
+      expect(
+        { title: tag.title, comment: tag.comment },
+        `${backend}: the joined reads`,
+      ).toStrictEqual({
+        title: "Kiss / TwinTitle",
+        comment: "Hello / Bonjour",
+      });
+      tag.setTitle(tag.title).setComment(tag.comment);
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        {
+          TIT2: frameTexts(reopened, "TIT2").slice(1),
+          TXXX: frameTexts(reopened, "TXXX").slice(1),
+          COMM: reopened.getId3v2Frames("COMM").length,
+          title: reopened.properties().title,
+          comment: reopened.properties().comment,
+        },
+        `${backend}: the echo rewrote a field`,
+      ).toStrictEqual({
+        TIT2: "Kiss",
+        TXXX: "TITLE\0TwinTitle",
+        COMM: 2,
+        title: ["Kiss", "TwinTitle"],
+        comment: ["Hello", "Bonjour"],
+      });
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 /** The concatenated text bodies of every frame `id` on a reopened file. */
 function frameTexts(
   file: { getId3v2Frames(id: string): { data: Uint8Array }[] },

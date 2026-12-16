@@ -303,7 +303,7 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
     }
   });
 
-  it.fails("writing back the joined scalar keeps every value on both backends [taglib-mfmy.7 2f]", async () => {
+  it("writing back the joined scalar keeps every value on both backends", async () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await multiTitle(taglib);

@@ -2706,13 +2706,86 @@ describe("comment and basic-field write-backs leave the file intact", () => {
         ],
         ["DATE", "YEAR"],
       );
+      // 2002, not the 2001 the DATE reads: writing the read year back is an
+      // echo and changes nothing.
       const after = await propertiesAfter(backend, seed, (f) =>
-        f.tag().setYear(2001),
+        f.tag().setYear(2002),
       );
       expect({ date: after.date, YEAR: after.YEAR }).toStrictEqual({
-        date: ["2001"],
+        date: ["2002"],
         YEAR: undefined,
       });
+    });
+
+    // A scalar read narrows: a year is the DATE's leading number, a track the
+    // TRACKNUMBER's, and an unparseable one reads 0. Writing the read back
+    // must still change nothing (taglib-mfmy.7): setYear(1986) would narrow
+    // "1986-03-25", and setTrack(0) would clear "A1".
+    it(`writing back tag() year, track and date changes nothing [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "1986-03-25"],
+          ["TRACKNUMBER", "A1"],
+        ],
+        ["DATE", "YEAR", "TRACKNUMBER", "TRACKNUM"],
+      );
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        tag
+          .setYear(tag.year)
+          .setTrack(tag.track)
+          .setDate(tag.date ?? "");
+      });
+      expect({
+        date: after.date,
+        trackNumber: after.trackNumber,
+      }).toStrictEqual({ date: ["1986-03-25"], trackNumber: ["A1"] });
+    });
+
+    it(`a legacy YEAR reads as tag().date, and writing it back keeps it [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["YEAR", "1986"]],
+        ["DATE", "YEAR"],
+      );
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        expect(
+          { year: tag.year, date: tag.date },
+          `${backend}: legacy reads`,
+        ).toStrictEqual({ year: 1986, date: "1986" });
+        tag.setDate(tag.date ?? "");
+      });
+      expect({ date: after.date, YEAR: after.YEAR }).toStrictEqual({
+        date: undefined,
+        YEAR: ["1986"],
+      });
+    });
+
+    // TagLib's ID3v2 and INFO year() read a date's first four characters; a
+    // compact "20250501" is the year 2025 on every typed read, and a long run
+    // of digits no longer reads as a year outside setYear's range.
+    it(`a compact DATE reads its leading four digits as the year [${backend}]`, async () => {
+      for (const [raw, year] of [
+        ["20250501", 2025],
+        ["123456789012", 1234],
+      ] as const) {
+        const seed = patchFlacComments(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+          [["DATE", raw]],
+          ["DATE", "YEAR"],
+        );
+        const after = await propertiesAfter(backend, seed, (f) => {
+          expect(f.tag().year, `${backend}: tag().year of ${raw}`).toBe(year);
+          f.tag().setYear(f.tag().year);
+        });
+        expect(after.date, `${backend}: echo of ${raw}`).toStrictEqual([raw]);
+        expect(
+          (await readTags(seed)).year,
+          `${backend}: readTags year of ${raw}`,
+        ).toBe(year);
+      }
     });
 
     // A tag() object held across other writes must not skip a real change.
@@ -2726,7 +2799,7 @@ describe("comment and basic-field write-backs leave the file intact", () => {
       expect(after.title).toStrictEqual(["A"]);
     });
 
-    it.fails(`writing back tag() values keeps multi-value fields [${backend}] [taglib-mfmy.7 2f]`, async () => {
+    it(`writing back tag() values keeps multi-value fields [${backend}]`, async () => {
       const seed = await flacWith([
         ["TITLE", "T1"],
         ["TITLE", "T2"],

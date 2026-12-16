@@ -11,11 +11,11 @@ import type { MutableTag } from "./mutable-tag.ts";
 import { MetadataError } from "../errors.ts";
 import {
   type BasicTagField,
+  basicTagDate,
+  basicTagDateEdit,
   basicTagEdit,
   basicTagFromProperties,
-  basicTagRawEdit,
   basicTagTrackEdit,
-  scalarPropertyKey,
 } from "../utils/basic-tag.ts";
 
 const UINT32_MAX = 0xffffffff;
@@ -82,7 +82,7 @@ function buildGetters(handle: FileHandle): MutableTag {
   Object.defineProperty(tag, "date", {
     enumerable: true,
     configurable: true,
-    get: () => handle.getProperty(scalarPropertyKey("year")) || undefined,
+    get: () => basicTagDate(handle.getProperties()),
   });
   return tag;
 }
@@ -99,9 +99,19 @@ export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
   const tag = buildGetters(handle);
   Object.defineProperty(tag, OWNER, { value: owner });
 
-  const setText = (field: BasicTagField) => (value: string) => {
-    handle.setProperties(basicTagEdit(field, requireString(value, field)));
+  /** Apply the edit \`build\` makes over the current properties, if any. */
+  const edit = (
+    build: (
+      current: ReturnType<FileHandle["getProperties"]>,
+    ) => Record<string, string[]>,
+  ) => {
+    const changes = build(handle.getProperties());
+    if (Object.keys(changes).length > 0) handle.setProperties(changes);
     return tag;
+  };
+  const setText = (field: BasicTagField) => (value: string) => {
+    const text = requireString(value, field);
+    return edit((current) => basicTagEdit(field, text, current));
   };
   tag.setTitle = setText("title");
   tag.setArtist = setText("artist");
@@ -109,25 +119,20 @@ export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
   tag.setComment = setText("comment");
   tag.setGenre = setText("genre");
   tag.setYear = (value) => {
-    handle.setProperties(
-      basicTagEdit("year", normalizeUnsignedInt(value, "year")),
-    );
-    return tag;
+    const year = normalizeUnsignedInt(value, "year");
+    return edit((current) => basicTagEdit("year", year, current));
   };
   tag.setDate = (value) => {
-    handle.setProperties(basicTagRawEdit("year", requireString(value, "date")));
-    return tag;
+    const date = requireString(value, "date");
+    return edit((current) => basicTagDateEdit(date, current));
   };
   tag.setTrack = (value, total) => {
-    handle.setProperties(
-      basicTagTrackEdit(
-        normalizeUnsignedInt(value, "track"),
-        total === undefined
-          ? undefined
-          : normalizeUnsignedInt(total, "track total"),
-      ),
-    );
-    return tag;
+    const track = normalizeUnsignedInt(value, "track");
+    const stated =
+      total === undefined
+        ? undefined
+        : normalizeUnsignedInt(total, "track total");
+    return edit((current) => basicTagTrackEdit(current, track, stated));
   };
   return tag;
 }

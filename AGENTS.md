@@ -203,7 +203,8 @@ tag.genre;
 
 // Write tags (setter methods, not property assignment; they chain)
 tag.setTitle("New").setArtist("New").setAlbum("New");
-tag.setYear(2024);
+tag.setYear(2024); // DATE "2024". Writing back what a field reads changes nothing:
+// setYear(tag.year) keeps "1975-10-31", setTitle(tag.title) keeps every value.
 tag.setDate("1975-10-31"); // `year` resyncs to the leading year. `setDate("")` clears both date and year.
 tag.setTrack(5); // Keeps the file's track total: "3/12" becomes "5/12".
 tag.setTrack(5, 11); // Explicit "5/11" pair; setTrack(5, 0) drops the total.

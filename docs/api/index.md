@@ -1437,8 +1437,12 @@ The year and track setters also remove the field's legacy copy (`YEAR`,
 `TRACKNUM`), and a read falls back to it when the main key is absent.
 `comment` is the plain comment: on ID3v2 the comment frame without a
 description (never iTunes' Sound Check data), on Xiph the `COMMENT` field
-(`DESCRIPTION` is a separate property). An empty string or a `0` year or
-track clears the field. The text setters take strings only and throw a
+(`DESCRIPTION` is a separate property). Reading a field and writing it back
+changes nothing: when the read joined several values or narrowed a date or
+track (`"1986-03-25"` reads as `1986`, `"A1"` as `0`), the write leaves the
+stored value alone. A `year` is the date's leading digits, at most four, and
+`date` falls back to a legacy `YEAR` as `year` does. An empty string or a `0`
+year or track clears the field. The text setters take strings only and throw a
 `MetadataError` for anything else.
 Use `properties()`, `getProperty()`, and `setProperties()` for the array view.
 
