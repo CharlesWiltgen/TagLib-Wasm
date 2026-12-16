@@ -32,7 +32,8 @@ struct SelectedFile {
 
 /**
  * Select and parse the native TagLib file class for \a stream. \a filename_hint
- * is optional and used only when content detection is inconclusive. Returns an
+ * is optional: its extension breaks a tie among anchored content evidence,
+ * outranks weaker evidence, and is the fallback when content has none. Returns an
  * empty result when no valid file can be constructed; the caller keeps
  * ownership of \a stream.
  */

@@ -503,20 +503,22 @@ zero-length input or junk bytes throw `InvalidFormatError`, a path that is not
 there throws `FileOperationError`, and none of them reports a `source`.
 
 **A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
-buffer has none.** Both bindings use the same native selector, and content
-decides first by weighing evidence. Anchored evidence wins: container magic at
-the header position (after any ID3v2 tag), a TrueAudio header whose checksum
-holds, or an IT, S3M or XM parse that validates. Next comes a MOD whose
-signature at offset 1080 names a tracker and whose patterns fit in the file;
-then TagLib's own unanchored probes. So an MP4 that merely contains `fLaC`, a
-WAV whose INFO text contains `MAC `, and a module titled `ID3` or `TTA1` all
-open as what they are, named or not. When two formats are equally supported,
-the filename's extension breaks the tie; an anonymous buffer that is a valid
-file of two formats throws `InvalidFormatError` ("Ambiguous audio content…")
-and names the remedy, opening it as `{ name, data }`. Only when content carries
-no evidence does the hint matter: a named tracker without a signature
-(NoiseTracker) opens by its extension, MPEG is the catch-all, and other
-extension-selected parses are admitted only when they carry audio evidence. A
+buffer has none.** Both bindings use the same native selector, which weighs the
+evidence. Anchored content wins outright: container magic at the header
+position (after any ID3v2 tag), a TrueAudio header whose checksum holds, or an
+IT, S3M or XM parse that validates. So an MP4 that merely contains `fLaC`, a WAV
+whose INFO text contains `MAC `, a WAV named `.mp3`, and a module titled `ID3`
+or `TTA1` all open as what they are. Below that, the filename's format wins when
+TagLib's own probe for it agrees (a `.mod` name takes the bytes only when a
+tracker signature is recognized or no MPEG stream is detected, so an MP3 named
+`.mod` stays MP3). Then comes a MOD whose signature at offset 1080 names a
+tracker, whose patterns fit in the file, and whose bytes TagLib does not detect
+as MPEG; then TagLib's own unanchored probes; then MPEG; then extension
+admission, which requires audio evidence. When anchored evidence is tied, the
+extension breaks the tie; an anonymous buffer that is a valid file of two
+formats throws `InvalidFormatError` ("Ambiguous audio content…") and names the
+remedy, opening it as `{ name, data }`. A partial save and the handle it
+settles keep the class chosen at open. A
 named input whose bytes the selector reads _something_ out of can still answer
 a digest where the identical anonymous bytes throw: upstream's corrupt
 `garbage.mp3` answers `source: "audio-payload"` by path and throws as a buffer,

@@ -310,8 +310,12 @@ std::vector<SelectedFile> anchored_candidates(TagLib::IOStream* stream) {
  * TagLib's own unanchored probes.
  */
 SelectedFile weaker_candidate(TagLib::IOStream* stream) {
-    SelectedFile mod = try_format_selected(stream, TL_FORMAT_MOD);
-    if (mod_recognized(stream, mod)) return mod;
+    // A MOD signature counts only when TagLib's MPEG probe does not claim the
+    // stream: "M.K." at offset 1080 can sit in an ID3v2 tag or MPEG audio.
+    if (!TagLib::MPEG::File::isSupported(stream)) {
+        SelectedFile mod = try_format_selected(stream, TL_FORMAT_MOD);
+        if (mod_recognized(stream, mod)) return mod;
+    }
     for (const tl_format format : kContentOrder) {
         if (!unanchored_probe(format, stream)) continue;
         SelectedFile parsed = try_format_selected(stream, format);
@@ -327,6 +331,17 @@ SelectedFile weaker_candidate(TagLib::IOStream* stream) {
  */
 SelectedFile named_candidate(TagLib::IOStream* stream, tl_format by_ext) {
     if (by_ext == TL_FORMAT_AUTO) return {};
+    // A MOD parse succeeds for any 1084 bytes, so a .mod name takes the stream
+    // only when its signature is recognized or TagLib's MPEG probe does not
+    // claim it: an MP3 named .mod stays MP3.
+    if (by_ext == TL_FORMAT_MOD) {
+        SelectedFile mod = try_format_selected(stream, TL_FORMAT_MOD);
+        if (mod_recognized(stream, mod) ||
+            !TagLib::MPEG::File::isSupported(stream)) {
+            return mod;
+        }
+        return {};
+    }
     const bool probed = is_tracker_format(by_ext) ||
                         (by_ext == TL_FORMAT_MP3
                              ? TagLib::MPEG::File::isSupported(stream)
@@ -381,8 +396,8 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
             g_last_ambiguity += native_file_type(candidates[i].ref->file());
         }
         g_last_ambiguity +=
-            " file. Open it as { name, data } so the file name's extension "
-            "decides";
+            " file, and no file name extension chooses between them. Open "
+            "it as { name, data } with a name whose extension is one of them";
         return {};
     }
 

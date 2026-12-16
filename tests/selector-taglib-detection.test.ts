@@ -329,7 +329,7 @@ describe("a genuine content tie (D1)", () => {
       await expectRejects(
         async () => tl.open(await xmS3mPolyglot()),
         InvalidFormatError,
-        "Ambiguous audio content: the bytes are a valid S3M and XM file. Open it as { name, data }",
+        "Ambiguous audio content: the bytes are a valid S3M and XM file, and no file name extension chooses between them. Open it as { name, data }",
       );
     });
 
@@ -364,6 +364,40 @@ describe("a filename outranks a MOD signature inside audio", () => {
   }
 
   for (const backend of BACKENDS) {
+    // Slice 1 review: TagLib's MPEG probe claims the stream, so a MOD
+    // signature alone is not evidence for a nameless buffer.
+    it(`[${backend}] a nameless MPEG stream with "M.K." at offset 1080 stays MP3`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(await mp3WithModSignature());
+      try {
+        expect(file.getFormat()).toStrictEqual("MP3");
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] an MP3 named .mod stays MP3 and keeps its ID3v2 tag through a save`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open({
+        name: "song.mod",
+        data: new Uint8Array(
+          await readFile("tests/test-files/mp3/kiss-snippet.mp3"),
+        ),
+      });
+      let saved: Uint8Array;
+      try {
+        expect(file.getFormat()).toStrictEqual("MP3");
+        file.tag().setTitle("Hello");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        new TextDecoder("latin1").decode(saved.subarray(0, 3)),
+      ).toStrictEqual("ID3");
+    });
+
     it(`[${backend}] a named .mp3 with "M.K." at offset 1080 stays MP3`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open({

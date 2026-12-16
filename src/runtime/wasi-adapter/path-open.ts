@@ -4,8 +4,8 @@
  *
  * The shared native selector (`src/capi/taglib_select.cpp`, called by
  * `LiveFile::openPath`) is the sole admission authority for both path and
- * buffer opens: content-first, with the filename consulted only when content
- * is inconclusive. Host-side code only reports what the guest cannot: a path
+ * buffer opens: it weighs content evidence and the filename (owner decision
+ * D1, taglib_select.h). Host-side code only reports what the guest cannot: a path
  * outside every preopen, a zero-byte file, and the identity of the descriptor
  * the host actually opened for the guest.
  */
