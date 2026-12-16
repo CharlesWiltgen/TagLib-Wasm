@@ -9,6 +9,7 @@ import { fromTagLibKey } from "../constants/properties.ts";
 // One definition of the narrowing convention, shared with the WASI handle so
 // the handle and readTags() cannot disagree about what "3/12" narrows to.
 import { parseLeadingInt as parseNumeric } from "./mirror-fields.ts";
+import { LEGACY_SCALAR_KEYS } from "./basic-tag.ts";
 import { BASIC_PROPERTY_KEYS, NUMERIC_FIELDS } from "./tag-mapping-shared.ts";
 
 /** Attach the structured fields that ride their own accessors. */
@@ -139,23 +140,32 @@ function applyDerivedPairTotals(
 }
 
 /**
- * Legacy YEAR-only files: DATE is canonical, YEAR is the fallback — the same
- * DATE-then-YEAR rule TagLib's typed year() getter applies (taglib-7ru2). The
- * property surface keeps the raw YEAR key (byte-stable round-trips); only the
- * typed surface resolves the fallback, so a readTags() -> applyTags()
- * round-trip canonicalizes YEAR to DATE.
+ * Legacy copies (YEAR, TRACKNUM; basic-tag.ts LEGACY_SCALAR_KEYS): DATE and
+ * TRACKNUMBER are canonical, the legacy key is the fallback, the same rule
+ * TagLib's typed year()/track() getters apply (taglib-7ru2). The property
+ * surface keeps the raw legacy key; only the typed surface resolves it, so a
+ * readTags() -> applyTags() round-trip canonicalizes it.
  */
-function applyYearFallback(
+function applyLegacyFallbacks(
   props: PropertyMap,
   tag: Record<string, unknown>,
 ): void {
-  if (tag.date !== undefined) return;
-  const yearValues = props["YEAR"];
-  if (yearValues === undefined || yearValues.length === 0) return;
-  const y = parseNumeric(yearValues[0]);
-  if (y !== undefined) tag.year = y;
-  tag.date = yearValues.length === 1 ? yearValues[0] : yearValues;
+  for (const [numeric, raw] of [
+    ["year", "date"],
+    ["track", "trackNumber"],
+  ] as const) {
+    if (tag[raw] !== undefined) continue;
+    const values = props[LEGACY_SCALAR_KEYS[numeric]];
+    if (values === undefined || values.length === 0) continue;
+    const n = parseNumeric(values[0]);
+    if (n !== undefined) tag[numeric] = n;
+    tag[raw] = values.length === 1 ? values[0] : values;
+  }
 }
+
+const LEGACY_KEYS: ReadonlySet<string> = new Set(
+  Object.values(LEGACY_SCALAR_KEYS),
+);
 
 function setTagField(
   tag: Record<string, unknown>,
@@ -212,7 +222,7 @@ function applyExtendedProperties(
 ): void {
   for (const [key, values] of Object.entries(props)) {
     if (Object.hasOwn(BASIC_PROPERTY_KEYS, key)) continue;
-    if (key === "YEAR") continue; // consumed by the DATE-then-YEAR fallback
+    if (LEGACY_KEYS.has(key)) continue; // consumed by applyLegacyFallbacks
     if (!values || values.length === 0) continue;
     // camelCase PropertyKeys pass through; ALL_CAPS pass-through keys get mapped
     applyExtendedProperty(fromTagLibKey(key), values, tag);
@@ -223,7 +233,7 @@ export function mapPropertiesToExtendedTag(props: PropertyMap): ExtendedTag {
   const tag: Record<string, unknown> = {};
   applyBasicProperties(props, tag);
   applyDerivedPairTotals(props, tag);
-  applyYearFallback(props, tag);
+  applyLegacyFallbacks(props, tag);
   applyExtendedProperties(props, tag);
   return tag;
 }

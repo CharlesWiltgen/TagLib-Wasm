@@ -133,7 +133,7 @@ describe("Extended Metadata", () => {
     file2.dispose();
   });
 
-  it.fails("Total tracks and discs roundtrip (MP3) [taglib-mfmy.7 2f]", async () => {
+  it("Total tracks and discs roundtrip (MP3)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const mp3Buffer = await readFileData(TEST_FILES.mp3);
     const file = await taglib.open(mp3Buffer);

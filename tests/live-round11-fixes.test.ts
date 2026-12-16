@@ -426,7 +426,7 @@ describe("typed date edits canonicalize the legacy YEAR fallback", () => {
       }
     });
 
-    it.fails(`[${backend}] mergeTagUpdates({ date }) removes standalone TXXX:YEAR on MP3 [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] mergeTagUpdates({ date }) removes standalone TXXX:YEAR on MP3`, async () => {
       const seed = await mp3With({
         id3v2: [
           textFrame("TIT2", "Song"),
@@ -503,8 +503,7 @@ describe("typed date edits canonicalize the legacy YEAR fallback", () => {
       }
     });
 
-    // Known-red: mergeTagUpdates({ date }) still leaves YEAR (2f).
-    it.fails(`[${backend}] mergeTagUpdates({ date }) removes Xiph YEAR on FLAC [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] mergeTagUpdates({ date }) removes Xiph YEAR on FLAC`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       for (const apply of [
         (file: AudioFile) => mergeTagUpdates(file, { date: "2025" }),

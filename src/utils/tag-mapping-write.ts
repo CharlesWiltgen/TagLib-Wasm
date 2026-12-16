@@ -6,6 +6,7 @@
 
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, TagInput } from "../types.ts";
+import { legacyKeyRemoval } from "./basic-tag.ts";
 import {
   BASIC_FIELDS,
   isWritableTagInputField,
@@ -37,7 +38,10 @@ function applyBasicInput(
   }
 }
 
-/** Year/date and the numeric/raw track pair, with raw values winning. */
+/**
+ * Year/date and the numeric/raw track pair, with raw values winning. Either
+ * edit also removes the field's legacy copy (basic-tag.ts LEGACY_SCALAR_KEYS).
+ */
 function applyDateAndTrack(
   input: Partial<TagInput>,
   props: Record<string, string[]>,
@@ -48,6 +52,7 @@ function applyDateAndTrack(
   if (input.date !== undefined) {
     props.date = Array.isArray(input.date) ? input.date : [input.date];
   }
+  if (props.date !== undefined) Object.assign(props, legacyKeyRemoval("year"));
   if (input.track !== undefined) {
     props.trackNumber = [String(input.track)];
   }
@@ -55,6 +60,9 @@ function applyDateAndTrack(
     props.trackNumber = Array.isArray(input.trackNumber)
       ? input.trackNumber
       : [input.trackNumber];
+  }
+  if (props.trackNumber !== undefined) {
+    Object.assign(props, legacyKeyRemoval("track"));
   }
 }
 

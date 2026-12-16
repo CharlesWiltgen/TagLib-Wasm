@@ -155,8 +155,6 @@ const APE_FIXTURE = "lib/taglib/tests/data/mac-399.ape";
  * the test red and must be deleted here.
  */
 const KNOWN_ID3V2_GAPS = [
-  // TagLib writes TXXX:DISCTOTAL; slice 2f folds totals into TPOS.
-  "DISCTOTAL -> TPOS",
   // TagLib writes TXXX:ITUNNORM / TXXX:ITUNSMPB (taglib-rcl9).
   "ITUNNORM -> TXXX:iTunNORM",
   "ITUNSMPB -> TXXX:iTunSMPB",

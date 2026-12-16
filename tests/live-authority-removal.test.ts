@@ -287,7 +287,7 @@ describe("shared native save policy", () => {
 // --- 3. pair/total ownership -------------------------------------------------
 
 describe("pair/total ownership at the storage owner", () => {
-  it.fails("MPEG: TRACKTOTAL-only updates TRCK and leaves ID3v1's track byte alone [taglib-mfmy.7 2f]", async () => {
+  it("MPEG: TRACKTOTAL-only updates TRCK and leaves ID3v1's track byte alone", async () => {
     const seed = await mp3With({
       id3v2: [textFrame("TRCK", "3/10"), textFrame("TIT2", "Song")],
       id3v1: id3v1Tag({ title: "Song", track: 7, genre: 17 }),
@@ -322,7 +322,7 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
-  it.fails("MPEG: TRACKTOTAL folds into TRCK and removes a stale TXXX:TRACKTOTAL [taglib-mfmy.7 2f]", async () => {
+  it("MPEG: TRACKTOTAL folds into TRCK and removes a stale TXXX:TRACKTOTAL", async () => {
     const seed = await mp3With({
       id3v2: [
         textFrame("TRCK", "3/10"),
@@ -370,7 +370,7 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
-  it.fails("FLAC: a total update reconciles an existing slash-form number and stays separate [taglib-mfmy.7 2f]", async () => {
+  it("FLAC: a total update reconciles an existing slash-form number and stays separate", async () => {
     const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seedFile = await tlSeed.open(
       new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -415,7 +415,11 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
-  it("MP4: a total-only write reads the live trkn item, not a freeform TRACKNUMBER twin", async () => {
+  // The freeform TRACKNUMBER twin is a copy of the track number (ADR-010 as
+  // amended 2026-12-16), so a total pairs with it, as it pairs with an
+  // ID3v1-only track. Pairing with 0 instead also removed the twin, and with
+  // it the only copy of the number.
+  it("MP4: a total-only write over a freeform TRACKNUMBER twin keeps the number", async () => {
     const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seedFile = await tlSeed.open(
       new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -455,15 +459,19 @@ describe("pair/total ownership at the storage owner", () => {
       try {
         expect(
           reopened.getMP4Item("trkn"),
-          `${backend}: absent trkn pairs as 0/12`,
-        ).toStrictEqual("0/12");
+          `${backend}: the twin's number pairs with the total`,
+        ).toStrictEqual("7/12");
+        expect(
+          reopened.getMP4Item("----:com.apple.iTunes:TRACKNUMBER") || "",
+          `${backend}: the twin is folded into trkn`,
+        ).toStrictEqual("");
       } finally {
         reopened.dispose();
       }
     }
   });
 
-  it.fails("TrueAudio/WAV: ID3v2 TRCK/TPOS pair updates fold totals [taglib-mfmy.7 2f]", async () => {
+  it("TrueAudio/WAV: ID3v2 TRCK/TPOS pair updates fold totals", async () => {
     for (const format of ["tta", "wav"] as const) {
       const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
       const seedFile = await tlSeed.open(
@@ -656,7 +664,7 @@ describe("round-8 physical owner precedence", () => {
     }
   });
 
-  it.fails("FLAC: total reconciliation preserves every slash-bearing track value [taglib-mfmy.7 2f]", async () => {
+  it("FLAC: total reconciliation preserves every slash-bearing track value", async () => {
     const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seedFile = await tlSeed.open(
       new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -695,7 +703,7 @@ describe("round-8 physical owner precedence", () => {
     }
   });
 
-  it.fails("MPEG: a total-only write keeps the ID3v1-only track number as the numerator [taglib-mfmy.7 2f]", async () => {
+  it("MPEG: a total-only write keeps the ID3v1-only track number as the numerator", async () => {
     const seed = await mp3With({
       id3v2: [textFrame("TIT2", "Song")],
       id3v1: id3v1Tag({ title: "Song", track: 7, genre: 17 }),
@@ -732,7 +740,7 @@ describe("round-8 physical owner precedence", () => {
     }
   });
 
-  it.fails("MPEG: an explicit TRCK 0/10 owns the scalar even beside an ID3v1 track [taglib-mfmy.7 2f]", async () => {
+  it("MPEG: an explicit TRCK 0/10 owns the scalar even beside an ID3v1 track", async () => {
     const seed = await mp3With({
       id3v2: [textFrame("TRCK", "0/10"), textFrame("TIT2", "Song")],
       id3v1: id3v1Tag({ title: "Song", track: 7, genre: 17 }),

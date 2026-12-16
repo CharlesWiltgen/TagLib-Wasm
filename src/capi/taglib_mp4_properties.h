@@ -22,7 +22,8 @@
  *     2026-12-16, amending ADR-010's field-level typed setters). A typed or
  *     binary freeform atom is never removed by a property write or clear: the
  *     exact atom APIs edit those;
- *   - TRACKTOTAL/DISCTOTAL fold into the trkn/disk pair;
+ *   - TRACKTOTAL/DISCTOTAL arrive already folded into the trkn/disk pair
+ *     (taglib_pair_totals.h);
  *   - ITUNESADVISORY is the native rtng byte, and drops Apple's text
  *     ITUNESADVISORY atom (a foreign-mean one is another field);
  *   - a GENRE write also removes the numeric gnre atom.
@@ -205,36 +206,6 @@ inline TagLib::String first_value(const TagLib::StringList& values) {
     return {};
 }
 
-/**
- * Fold a TRACKTOTAL/DISCTOTAL write into its number key, so it reaches the
- * trkn/disk pair: the number comes from the same edit, else the live pair
- * (never a freeform twin), else 0. An empty total leaves the number alone.
- */
-inline void fold_pair_total(const TagLib::MP4::Tag* tag,
-                            TagLib::PropertyMap& props, const char* numberKey,
-                            const char* totalKey, const char* atom) {
-    const auto totalIt = props.find(totalKey);
-    if (totalIt == props.end()) return;
-    const TagLib::String total = first_value(totalIt->second);
-    props.erase(totalKey);
-    if (total.isEmpty()) return;
-    TagLib::String number;
-    if (const auto numIt = props.find(numberKey); numIt != props.end()) {
-        const TagLib::String value = first_value(numIt->second);
-        if (value.find("/") != -1) return;
-        number = value.isEmpty() ? TagLib::String("0") : value;
-    } else {
-        const auto& items = tag->itemMap();
-        const auto it = items.find(atom);
-        const int current =
-            it != items.end() && it->second.type() == TagLib::MP4::Item::Type::IntPair
-                ? it->second.toIntPair().first
-                : 0;
-        number = TagLib::String::number(current);
-    }
-    props[numberKey] = TagLib::StringList(number + "/" + total);
-}
-
 /** Write or clear the native rtng advisory byte. */
 inline void write_advisory(TagLib::MP4::Tag* tag,
                            const TagLib::StringList& values) {
@@ -260,14 +231,6 @@ inline void apply_mp4_delta(TagLib::MP4::Tag* tag,
     using namespace mp4_properties_detail;
     const auto* factory = TagLib::MP4::ItemFactory::instance();
     TagLib::PropertyMap props = delta;
-    // A total's own field still loses its stale text spellings.
-    std::vector<std::string> foldedTotals;
-    for (const char* total : {"TRACKTOTAL", "DISCTOTAL"}) {
-        if (props.contains(total)) foldedTotals.emplace_back(total);
-    }
-    fold_pair_total(tag, props, "TRACKNUMBER", "TRACKTOTAL", "trkn");
-    fold_pair_total(tag, props, "DISCNUMBER", "DISCTOTAL", "disk");
-    for (const auto& field : foldedTotals) remove_text_spellings(tag, factory, field);
     if (const auto it = props.find("ITUNESADVISORY"); it != props.end()) {
         write_advisory(tag, it->second);
         props.erase("ITUNESADVISORY");

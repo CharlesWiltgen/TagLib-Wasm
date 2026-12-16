@@ -14,6 +14,7 @@ import {
   basicTagEdit,
   basicTagFromProperties,
   basicTagRawEdit,
+  basicTagTrackEdit,
   scalarPropertyKey,
 } from "../utils/basic-tag.ts";
 
@@ -118,18 +119,14 @@ export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
     return tag;
   };
   tag.setTrack = (value, total) => {
-    const track = normalizeUnsignedInt(value, "track");
-    if (track === 0 || total === undefined) {
-      handle.setProperties(basicTagEdit("track", track));
-    } else {
-      const normalizedTotal = normalizeUnsignedInt(total, "track total");
-      handle.setProperties(
-        basicTagRawEdit(
-          "track",
-          normalizedTotal > 0 ? `${track}/${normalizedTotal}` : String(track),
-        ),
-      );
-    }
+    handle.setProperties(
+      basicTagTrackEdit(
+        normalizeUnsignedInt(value, "track"),
+        total === undefined
+          ? undefined
+          : normalizeUnsignedInt(total, "track total"),
+      ),
+    );
     return tag;
   };
   return tag;

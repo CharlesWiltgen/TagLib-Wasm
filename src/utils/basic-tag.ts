@@ -9,6 +9,7 @@
  * same map `properties()` reports.
  */
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
+import { GENERAL_EXTENDED_PROPERTIES } from "../constants/general-extended-properties.ts";
 import type { BasicTagData } from "../types/tags.ts";
 import { parseLeadingInt } from "./mirror-fields.ts";
 
@@ -39,12 +40,20 @@ export function scalarPropertyKey(field: keyof BasicTagData): string {
 }
 
 /**
- * Xiph's legacy spellings of the year and track, which TagLib's
+ * The legacy spellings of the year and track, which TagLib's
  * XiphComment::year()/track() fall back to (xiphcomment.cpp). They are copies
- * of the same field: a read falls back to them, and a year or track edit
+ * of the same field on every format (a TXXX:YEAR included): every typed read
+ * (tag(), readTags()) falls back to them, and every year or track edit
  * removes them.
  */
-const LEGACY_KEYS = { year: "YEAR", track: "TRACKNUM" } as const;
+export const LEGACY_SCALAR_KEYS = { year: "YEAR", track: "TRACKNUM" } as const;
+
+/** The removal of \`field\`'s legacy copy that every year or track edit carries. */
+export function legacyKeyRemoval(
+  field: "year" | "track",
+): Record<string, string[]> {
+  return { [LEGACY_SCALAR_KEYS[field]]: [] };
+}
 
 /** TagLib's join for a multi-value field read as one string (Tag::joinTagValues). */
 const JOIN = " / ";
@@ -68,7 +77,7 @@ export function basicTagFromProperties(props: PropertyValues): BasicTagData {
   const numeric = (field: "year" | "track") =>
     leadingNumber(
       firstValue(props, SCALAR_KEYS[field]) ||
-        firstValue(props, LEGACY_KEYS[field]),
+        firstValue(props, LEGACY_SCALAR_KEYS[field]),
     );
   return {
     title: text("title"),
@@ -105,6 +114,23 @@ export function basicTagRawEdit(
 ): Record<string, string[]> {
   return {
     [SCALAR_KEYS[field]]: raw === "" ? [] : [raw],
-    [LEGACY_KEYS[field]]: [],
+    ...legacyKeyRemoval(field),
+  };
+}
+
+/**
+ * The property edit `setTrack(track, total)` makes. A bare number keeps the
+ * file's total (the native pair owner, src/capi/taglib_pair_totals.h), so
+ * only an explicit non-positive total clears it; 0 clears the track.
+ */
+export function basicTagTrackEdit(
+  track: number,
+  total?: number,
+): Record<string, string[]> {
+  if (track === 0 || total === undefined) return basicTagEdit("track", track);
+  if (total > 0) return basicTagRawEdit("track", `${track}/${total}`);
+  return {
+    ...basicTagRawEdit("track", String(track)),
+    [GENERAL_EXTENDED_PROPERTIES.totalTracks.key]: [],
   };
 }

@@ -93,9 +93,17 @@ Object.values(PROPERTIES).forEach((prop) => {
   `properties()` reports the pair and does **not** synthesise a separate
   `totalTracks`. The typed surfaces do the narrowing instead — `readTags()`
   answers `trackNumber: "3/12"`, `track: 3` and `totalTracks: 12`, and
-  `tag().track` answers `3`. Explicit write fields such as `totalTracks: 15`
-  are passed through unchanged alongside `trackNumber: "3/12"`. Both backends
-  behave identically here.
+  `tag().track` answers `3`. Both backends behave identically here.
+- **A track or disc number and its total are one pair on every write
+  surface.** A bare number keeps the file's total (`"5"` over `"3/12"` is
+  `"5/12"`), `"n/t"` states both, a `totalTracks`/`totalDiscs` write
+  replaces the denominator, and removing the total drops it. ID3v2 and MP4
+  store the total inside `TRCK`/`TPOS` and `trkn`/`disk` (a total with no
+  number is `"0/t"`); Vorbis comments and APEv2 keep a separate
+  `TRACKTOTAL`/`DISCTOTAL` and update any slash-form number to match. A pair
+  written as `"n/t"` there replaces a separate total, unless the same edit
+  states a different one. See
+  [TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
 - **MP4 freeform atom casing is exact-atom specific.** PropertyMap writes use
   TagLib's canonical upper-cased freeform mapping (for example
   `appleSoundCheck` writes `----:com.apple.iTunes:ITUNNORM`). Because TagLib

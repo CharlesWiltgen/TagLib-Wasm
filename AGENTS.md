@@ -205,11 +205,11 @@ tag.genre;
 tag.setTitle("New").setArtist("New").setAlbum("New");
 tag.setYear(2024);
 tag.setDate("1975-10-31"); // `year` resyncs to the leading year. `setDate("")` clears both date and year.
-tag.setTrack(5);
-tag.setTrack(5, 11); // Explicit "5/11" pair; omit the total to write the bare number (clears any stated total).
-// Direct Tag setters (title/artist/album/comment/genre/year, setTrack(n) without
-// a total) use TagLib::Tag; setDate and setTrack(n, total) use the PropertyMap,
-// which on MP4 erases mapped binary freeform atoms like setProperties().
+tag.setTrack(5); // Keeps the file's track total: "3/12" becomes "5/12".
+tag.setTrack(5, 11); // Explicit "5/11" pair; setTrack(5, 0) drops the total.
+// Every setter is a property edit of its field (TITLE, ARTIST, ALBUM, COMMENT,
+// GENRE, DATE, TRACKNUMBER), so it changes every copy of the field and nothing
+// else. Year and track edits also remove the legacy YEAR / TRACKNUM copy.
 
 // Audio properties (can be undefined — guard before dereferencing)
 const props = audioFile.audioProperties();

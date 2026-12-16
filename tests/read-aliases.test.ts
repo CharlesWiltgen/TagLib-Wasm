@@ -1011,7 +1011,7 @@ describe("typed write replaces a pre-existing RELEASETYPE value", () => {
 });
 
 describe("typed round-trip with legacy names (taglib-7ru2)", () => {
-  it.fails("readTags -> applyTags preserves resolved values and canonicalizes YEAR [taglib-mfmy.7 2f]", async () => {
+  it("readTags -> applyTags preserves resolved values and canonicalizes YEAR", async () => {
     const src = await yearOnlyFlac();
     const tags = await readTags(src);
     expect(tags.year).toStrictEqual(1986);
@@ -1024,5 +1024,28 @@ describe("typed round-trip with legacy names (taglib-7ru2)", () => {
     expect(!text.includes("YEAR=1986")).toBeTruthy();
     const reread = await readTags(back);
     expect(reread.year).toStrictEqual(1986);
+  });
+
+  it("readTags reads a legacy TRACKNUM as the track, and a typed track write removes it", async () => {
+    // TRACKNUM is the track's legacy copy (basic-tag.ts LEGACY_SCALAR_KEYS),
+    // as YEAR is the year's: tag().track already fell back to it.
+    const src = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [["TRACKNUM", "7"]],
+      ["TRACKNUMBER", "TRACKNUM"],
+    );
+    const tags = (await readTags(src)) as Record<string, unknown>;
+    const legacyKeys = Object.keys(tags).filter((k) => /^tracknum$/i.test(k));
+    expect({
+      track: tags.track,
+      trackNumber: tags.trackNumber,
+      legacyKeys,
+    }).toStrictEqual({ track: 7, trackNumber: "7", legacyKeys: [] });
+
+    const text = new TextDecoder().decode(await applyTags(src, { track: 9 }));
+    expect({
+      number: text.includes("TRACKNUMBER=9"),
+      legacy: text.includes("TRACKNUM=7"),
+    }).toStrictEqual({ number: true, legacy: false });
   });
 });

@@ -446,7 +446,7 @@ describe("setTrack() preserves an existing track total (taglib-eq3)", () => {
   // check is identical on both backends despite their different PropertyMap
   // presentation of an int pair.
   for (const backend of BACKENDS) {
-    it.fails(`keeps the total when setting only the number [${backend}] [taglib-mfmy.7 2f]`, async () => {
+    it(`keeps the total when setting only the number [${backend}]`, async () => {
       const path = await tempCopy("mp3");
       try {
         await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
@@ -588,7 +588,7 @@ describe("setTrack(value, total) writes an explicit pair (taglib-ix1s)", () => {
         ).toStrictEqual("5/11");
       });
 
-      it.fails(`keeps the stated pair when total is omitted [${format}][${backend}] [taglib-mfmy.7 2f]`, async () => {
+      it(`keeps the stated pair when total is omitted [${format}][${backend}]`, async () => {
         expect(
           await rawAfterSetTrack(backend, format, "3/12", [7]),
         ).toStrictEqual("7/12");
@@ -1443,287 +1443,227 @@ describe("track and disc totals land in the standard on-disk field", () => {
   // separate track + totalTracks must still end up with the combined form there,
   // or ordinary players show no total.
   for (const format of ["mp3", "m4a"] as const) {
-    (format === "m4a" ? it : it.fails)(
-      `stores a separate track/disc total in the combined field [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
-          const path = await tempCopy(format);
+    it(`stores a separate track/disc total in the combined field [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const path = await tempCopy(format);
+        try {
+          const file = await taglibs[writer].open(path);
           try {
-            const file = await taglibs[writer].open(path);
-            try {
-              mergeTagUpdates(file, {
-                track: 3,
-                totalTracks: 12,
-                discNumber: 1,
-                totalDiscs: 2,
-              });
-              file.save();
-              await writeFile(path, file.getFileBuffer());
-            } finally {
-              file.dispose();
-            }
-
-            for (const reader of BACKENDS) {
-              const reopened = await taglibs[reader].open(path);
-              try {
-                const props = reopened.properties() as Record<string, string[]>;
-                expect(
-                  props.trackNumber,
-                  `${reader} reading a file written by ${writer}: the track total is not in the combined field`,
-                ).toStrictEqual(["3/12"]);
-                expect(
-                  props.discNumber,
-                  `${reader} reading a file written by ${writer}: the disc total is not in the combined field`,
-                ).toStrictEqual(["1/2"]);
-                // And not ALSO stashed in a separate tag.
-                expect(props.totalTracks).toStrictEqual(undefined);
-                expect(props.totalDiscs).toStrictEqual(undefined);
-              } finally {
-                reopened.dispose();
-              }
-            }
+            mergeTagUpdates(file, {
+              track: 3,
+              totalTracks: 12,
+              discNumber: 1,
+              totalDiscs: 2,
+            });
+            file.save();
+            await writeFile(path, file.getFileBuffer());
           } finally {
-            await rm(path).catch(() => {});
+            file.dispose();
           }
-        }
-      },
-    );
 
-    (format === "m4a" ? it : it.fails)(
-      `folds a separate setProperty total write [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
-          const path = await tempCopy(format);
-          try {
-            const file = await taglibs[writer].open(path);
+          for (const reader of BACKENDS) {
+            const reopened = await taglibs[reader].open(path);
             try {
-              file.setProperty("TRACKNUMBER", "3");
-              file.setProperty("TRACKTOTAL", "12");
-              file.setProperty("DISCNUMBER", "1");
-              file.setProperty("DISCTOTAL", "2");
-              file.save();
-              await writeFile(path, file.getFileBuffer());
-            } finally {
-              file.dispose();
-            }
-
-            for (const reader of BACKENDS) {
+              const props = reopened.properties() as Record<string, string[]>;
               expect(
-                await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}`,
+                props.trackNumber,
+                `${reader} reading a file written by ${writer}: the track total is not in the combined field`,
               ).toStrictEqual(["3/12"]);
               expect(
-                await readProperty(reader, path, "discNumber"),
-                `${reader} reading a file written by ${writer}`,
+                props.discNumber,
+                `${reader} reading a file written by ${writer}: the disc total is not in the combined field`,
               ).toStrictEqual(["1/2"]);
-              expect(
-                await readProperty(reader, path, "totalTracks"),
-              ).toStrictEqual(undefined);
-              expect(
-                await readProperty(reader, path, "totalDiscs"),
-              ).toStrictEqual(undefined);
+              // And not ALSO stashed in a separate tag.
+              expect(props.totalTracks).toStrictEqual(undefined);
+              expect(props.totalDiscs).toStrictEqual(undefined);
+            } finally {
+              reopened.dispose();
             }
-          } finally {
-            await rm(path).catch(() => {});
           }
+        } finally {
+          await rm(path).catch(() => {});
         }
-      },
-    );
+      }
+    });
 
-    (format === "m4a" ? it : it.fails)(
-      `a typed total replaces a denominator the file already states [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
+    it(`folds a separate setProperty total write [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const path = await tempCopy(format);
+        try {
+          const file = await taglibs[writer].open(path);
+          try {
+            file.setProperty("TRACKNUMBER", "3");
+            file.setProperty("TRACKTOTAL", "12");
+            file.setProperty("DISCNUMBER", "1");
+            file.setProperty("DISCTOTAL", "2");
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+
+          for (const reader of BACKENDS) {
+            expect(
+              await readProperty(reader, path, "trackNumber"),
+              `${reader} reading a file written by ${writer}`,
+            ).toStrictEqual(["3/12"]);
+            expect(
+              await readProperty(reader, path, "discNumber"),
+              `${reader} reading a file written by ${writer}`,
+            ).toStrictEqual(["1/2"]);
+            expect(
+              await readProperty(reader, path, "totalTracks"),
+            ).toStrictEqual(undefined);
+            expect(
+              await readProperty(reader, path, "totalDiscs"),
+            ).toStrictEqual(undefined);
+          }
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+    });
+
+    it(`a typed total replaces a denominator the file already states [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, {
+            trackNumber: ["3/12"],
+            discNumber: ["1/2"],
+          });
+
+          const file = await taglibs[writer].open(path);
+          try {
+            mergeTagUpdates(file, { totalTracks: 11, totalDiscs: 3 });
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+
+          for (const reader of BACKENDS) {
+            expect(
+              await readProperty(reader, path, "trackNumber"),
+              `${reader} reading a file written by ${writer}: the typed track total did not replace the stated denominator`,
+            ).toStrictEqual(["3/11"]);
+            expect(
+              await readProperty(reader, path, "discNumber"),
+              `${reader} reading a file written by ${writer}: the typed disc total did not replace the stated denominator`,
+            ).toStrictEqual(["1/3"]);
+          }
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+    });
+
+    it(`a typed total with a bare number replaces the denominator [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
+
+          const file = await taglibs[writer].open(path);
+          try {
+            mergeTagUpdates(file, { track: 5, totalTracks: 11 });
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+
+          for (const reader of BACKENDS) {
+            expect(
+              await readProperty(reader, path, "trackNumber"),
+              `${reader} reading a file written by ${writer}: the bare number + typed total did not replace the denominator`,
+            ).toStrictEqual(["5/11"]);
+          }
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+    });
+
+    it(`a setProperty total replaces the denominator [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, {
+            trackNumber: ["3/12"],
+            discNumber: ["1/2"],
+          });
+
+          const file = await taglibs[writer].open(path);
+          try {
+            file.setProperty("TOTALTRACKS", "11");
+            file.setProperty("DISCTOTAL", "3");
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+
+          for (const reader of BACKENDS) {
+            expect(
+              await readProperty(reader, path, "trackNumber"),
+              `${reader} reading a file written by ${writer}: the total write did not replace the stated denominator`,
+            ).toStrictEqual(["3/11"]);
+            expect(
+              await readProperty(reader, path, "discNumber"),
+              `${reader} reading a file written by ${writer}: the disc total write did not replace the stated denominator`,
+            ).toStrictEqual(["1/3"]);
+          }
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+    });
+
+    it(`a total-only setProperties pairs with the existing number [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, {
+            trackNumber: ["3/12"],
+            discNumber: ["1/2"],
+          });
+
+          const file = await taglibs[writer].open(path);
+          try {
+            file.setProperties({ TRACKTOTAL: ["11"], DISCTOTAL: ["3"] });
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+
+          for (const reader of BACKENDS) {
+            expect(
+              await readProperty(reader, path, "trackNumber"),
+              `${reader} reading a file written by ${writer}: the total-only write did not pair with the number`,
+            ).toStrictEqual(["3/11"]);
+            expect(
+              await readProperty(reader, path, "discNumber"),
+              `${reader} reading a file written by ${writer}: the disc total-only write did not pair with the number`,
+            ).toStrictEqual(["1/3"]);
+          }
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+    });
+
+    it(`encodes a total with no number as 0/<total> [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        for (const surface of ["setProperty", "setProperties"] as const) {
           const path = await tempCopy(format);
           try {
-            await seedProperties("emscripten", path, {
-              trackNumber: ["3/12"],
-              discNumber: ["1/2"],
-            });
-
-            const file = await taglibs[writer].open(path);
-            try {
-              mergeTagUpdates(file, { totalTracks: 11, totalDiscs: 3 });
-              file.save();
-              await writeFile(path, file.getFileBuffer());
-            } finally {
-              file.dispose();
-            }
-
-            for (const reader of BACKENDS) {
-              expect(
-                await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}: the typed track total did not replace the stated denominator`,
-              ).toStrictEqual(["3/11"]);
-              expect(
-                await readProperty(reader, path, "discNumber"),
-                `${reader} reading a file written by ${writer}: the typed disc total did not replace the stated denominator`,
-              ).toStrictEqual(["1/3"]);
-            }
-          } finally {
-            await rm(path).catch(() => {});
-          }
-        }
-      },
-    );
-
-    (format === "m4a" ? it : it.fails)(
-      `a typed total with a bare number replaces the denominator [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
-          const path = await tempCopy(format);
-          try {
-            await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
-
-            const file = await taglibs[writer].open(path);
-            try {
-              mergeTagUpdates(file, { track: 5, totalTracks: 11 });
-              file.save();
-              await writeFile(path, file.getFileBuffer());
-            } finally {
-              file.dispose();
-            }
-
-            for (const reader of BACKENDS) {
-              expect(
-                await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}: the bare number + typed total did not replace the denominator`,
-              ).toStrictEqual(["5/11"]);
-            }
-          } finally {
-            await rm(path).catch(() => {});
-          }
-        }
-      },
-    );
-
-    (format === "m4a" ? it : it.fails)(
-      `a setProperty total replaces the denominator [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
-          const path = await tempCopy(format);
-          try {
-            await seedProperties("emscripten", path, {
-              trackNumber: ["3/12"],
-              discNumber: ["1/2"],
-            });
-
-            const file = await taglibs[writer].open(path);
-            try {
-              file.setProperty("TOTALTRACKS", "11");
-              file.setProperty("DISCTOTAL", "3");
-              file.save();
-              await writeFile(path, file.getFileBuffer());
-            } finally {
-              file.dispose();
-            }
-
-            for (const reader of BACKENDS) {
-              expect(
-                await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}: the total write did not replace the stated denominator`,
-              ).toStrictEqual(["3/11"]);
-              expect(
-                await readProperty(reader, path, "discNumber"),
-                `${reader} reading a file written by ${writer}: the disc total write did not replace the stated denominator`,
-              ).toStrictEqual(["1/3"]);
-            }
-          } finally {
-            await rm(path).catch(() => {});
-          }
-        }
-      },
-    );
-
-    (format === "m4a" ? it : it.fails)(
-      `a total-only setProperties pairs with the existing number [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
-          const path = await tempCopy(format);
-          try {
-            await seedProperties("emscripten", path, {
-              trackNumber: ["3/12"],
-              discNumber: ["1/2"],
-            });
-
-            const file = await taglibs[writer].open(path);
-            try {
-              file.setProperties({ TRACKTOTAL: ["11"], DISCTOTAL: ["3"] });
-              file.save();
-              await writeFile(path, file.getFileBuffer());
-            } finally {
-              file.dispose();
-            }
-
-            for (const reader of BACKENDS) {
-              expect(
-                await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}: the total-only write did not pair with the number`,
-              ).toStrictEqual(["3/11"]);
-              expect(
-                await readProperty(reader, path, "discNumber"),
-                `${reader} reading a file written by ${writer}: the disc total-only write did not pair with the number`,
-              ).toStrictEqual(["1/3"]);
-            }
-          } finally {
-            await rm(path).catch(() => {});
-          }
-        }
-      },
-    );
-
-    (format === "m4a" ? it : it.fails)(
-      `encodes a total with no number as 0/<total> [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
-          for (const surface of ["setProperty", "setProperties"] as const) {
-            const path = await tempCopy(format);
-            try {
-              // Seed the no-number state the edge is about.
-              const seed = await taglibs[writer].open(path);
-              try {
-                seed.removeProperty("TRACKNUMBER");
-                seed.removeProperty("TRACKTOTAL");
-                seed.save();
-                await writeFile(path, seed.getFileBuffer());
-              } finally {
-                seed.dispose();
-              }
-
-              const file = await taglibs[writer].open(path);
-              try {
-                if (surface === "setProperty")
-                  file.setProperty("TRACKTOTAL", "12");
-                else file.setProperties({ TRACKTOTAL: ["12"] });
-                file.save();
-                await writeFile(path, file.getFileBuffer());
-              } finally {
-                file.dispose();
-              }
-
-              for (const reader of BACKENDS) {
-                expect(
-                  await readProperty(reader, path, "trackNumber"),
-                  `${reader} reading a ${surface} file written by ${writer}: a total with no number encodes the pair as 0/<total>`,
-                ).toStrictEqual(["0/12"]);
-              }
-            } finally {
-              await rm(path).catch(() => {});
-            }
-          }
-        }
-      },
-    );
-
-    (format === "m4a" ? it : it.fails)(
-      `treats an empty total write as a clear [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        for (const writer of BACKENDS) {
-          const path = await tempCopy(format);
-          try {
+            // Seed the no-number state the edge is about.
             const seed = await taglibs[writer].open(path);
             try {
-              seed.setProperty("TRACKNUMBER", "3");
+              seed.removeProperty("TRACKNUMBER");
+              seed.removeProperty("TRACKTOTAL");
               seed.save();
               await writeFile(path, seed.getFileBuffer());
             } finally {
@@ -1732,49 +1672,85 @@ describe("track and disc totals land in the standard on-disk field", () => {
 
             const file = await taglibs[writer].open(path);
             try {
-              file.removeProperty("TRACKTOTAL");
+              if (surface === "setProperty")
+                file.setProperty("TRACKTOTAL", "12");
+              else file.setProperties({ TRACKTOTAL: ["12"] });
               file.save();
               await writeFile(path, file.getFileBuffer());
             } finally {
               file.dispose();
             }
-            for (const reader of BACKENDS) {
-              expect(
-                await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}: empty total must not become "3/"`,
-              ).toStrictEqual(["3"]);
-              expect(
-                await readProperty(reader, path, "totalTracks"),
-              ).toStrictEqual(undefined);
-            }
 
-            // The same clear expressed as an empty string list.
-            const file2 = await taglibs[writer].open(path);
-            try {
-              file2.setProperties({ TRACKNUMBER: ["4"], TRACKTOTAL: [""] });
-              file2.save();
-              await writeFile(path, file2.getFileBuffer());
-            } finally {
-              file2.dispose();
-            }
             for (const reader of BACKENDS) {
               expect(
                 await readProperty(reader, path, "trackNumber"),
-                `${reader} reading a file written by ${writer}: empty total list`,
-              ).toStrictEqual(["4"]);
-              expect(
-                await readProperty(reader, path, "totalTracks"),
-                `${reader} reading a file written by ${writer}: empty total list must clear the total`,
-              ).toStrictEqual(undefined);
+                `${reader} reading a ${surface} file written by ${writer}: a total with no number encodes the pair as 0/<total>`,
+              ).toStrictEqual(["0/12"]);
             }
           } finally {
             await rm(path).catch(() => {});
           }
         }
-      },
-    );
+      }
+    });
 
-    it.fails(`keeps an existing total when only the number is set [${format}] [taglib-mfmy.7 2f]`, async () => {
+    it(`treats an empty total write as a clear [${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const path = await tempCopy(format);
+        try {
+          const seed = await taglibs[writer].open(path);
+          try {
+            seed.setProperty("TRACKNUMBER", "3");
+            seed.save();
+            await writeFile(path, seed.getFileBuffer());
+          } finally {
+            seed.dispose();
+          }
+
+          const file = await taglibs[writer].open(path);
+          try {
+            file.removeProperty("TRACKTOTAL");
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+          for (const reader of BACKENDS) {
+            expect(
+              await readProperty(reader, path, "trackNumber"),
+              `${reader} reading a file written by ${writer}: empty total must not become "3/"`,
+            ).toStrictEqual(["3"]);
+            expect(
+              await readProperty(reader, path, "totalTracks"),
+            ).toStrictEqual(undefined);
+          }
+
+          // The same clear expressed as an empty string list.
+          const file2 = await taglibs[writer].open(path);
+          try {
+            file2.setProperties({ TRACKNUMBER: ["4"], TRACKTOTAL: [""] });
+            file2.save();
+            await writeFile(path, file2.getFileBuffer());
+          } finally {
+            file2.dispose();
+          }
+          for (const reader of BACKENDS) {
+            expect(
+              await readProperty(reader, path, "trackNumber"),
+              `${reader} reading a file written by ${writer}: empty total list`,
+            ).toStrictEqual(["4"]);
+            expect(
+              await readProperty(reader, path, "totalTracks"),
+              `${reader} reading a file written by ${writer}: empty total list must clear the total`,
+            ).toStrictEqual(undefined);
+          }
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+    });
+
+    it(`keeps an existing total when only the number is set [${format}]`, async () => {
       for (const writer of BACKENDS) {
         const path = await tempCopy(format);
         try {
@@ -1841,48 +1817,45 @@ describe("track and disc totals land in the standard on-disk field", () => {
       }
     });
 
-    (format === "m4a" ? it : it.fails)(
-      `the later of a raw pair and a separate total wins [${format}]${format === "m4a" ? "" : " [taglib-mfmy.7 2f]"}`,
-      async () => {
-        // Last-write-wins on one handle: a total written after a pair replaces
-        // the pair's denominator (the reported bug), and a pair written after a
-        // total supersedes the total. The read-modify-write rule (a pair in the
-        // same update clears a stale separate total) lives in reconcilePairFields.
-        for (const writer of BACKENDS) {
-          for (const [first, second, expected] of [
-            ["pair", "total", "3/20"],
-            ["total", "pair", "3/12"],
-          ] as const) {
-            const path = await tempCopy(format);
+    it(`the later of a raw pair and a separate total wins [${format}]`, async () => {
+      // Last-write-wins on one handle: a total written after a pair replaces
+      // the pair's denominator (the reported bug), and a pair written after a
+      // total supersedes the total. The read-modify-write rule (a pair in the
+      // same update clears a stale separate total) lives in reconcilePairFields.
+      for (const writer of BACKENDS) {
+        for (const [first, second, expected] of [
+          ["pair", "total", "3/20"],
+          ["total", "pair", "3/12"],
+        ] as const) {
+          const path = await tempCopy(format);
+          try {
+            const file = await taglibs[writer].open(path);
             try {
-              const file = await taglibs[writer].open(path);
-              try {
-                if (first === "pair") file.setProperty("TRACKNUMBER", "3/12");
-                else file.setProperty("TRACKTOTAL", "20");
-                if (second === "pair") file.setProperty("TRACKNUMBER", "3/12");
-                else file.setProperty("TRACKTOTAL", "20");
-                file.save();
-                await writeFile(path, file.getFileBuffer());
-              } finally {
-                file.dispose();
-              }
-              for (const reader of BACKENDS) {
-                expect(
-                  await readProperty(reader, path, "trackNumber"),
-                  `${reader} reading a file written by ${writer}: ${first} then ${second}`,
-                ).toStrictEqual([expected]);
-                expect(
-                  await readProperty(reader, path, "totalTracks"),
-                  `${reader} reading a file written by ${writer}: a separate total survived`,
-                ).toStrictEqual(undefined);
-              }
+              if (first === "pair") file.setProperty("TRACKNUMBER", "3/12");
+              else file.setProperty("TRACKTOTAL", "20");
+              if (second === "pair") file.setProperty("TRACKNUMBER", "3/12");
+              else file.setProperty("TRACKTOTAL", "20");
+              file.save();
+              await writeFile(path, file.getFileBuffer());
             } finally {
-              await rm(path).catch(() => {});
+              file.dispose();
             }
+            for (const reader of BACKENDS) {
+              expect(
+                await readProperty(reader, path, "trackNumber"),
+                `${reader} reading a file written by ${writer}: ${first} then ${second}`,
+              ).toStrictEqual([expected]);
+              expect(
+                await readProperty(reader, path, "totalTracks"),
+                `${reader} reading a file written by ${writer}: a separate total survived`,
+              ).toStrictEqual(undefined);
+            }
+          } finally {
+            await rm(path).catch(() => {});
           }
         }
-      },
-    );
+      }
+    });
   }
 
   it("does not fold totals where the number and total are separate fields [flac]", async () => {
@@ -1927,7 +1900,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
     }
   });
 
-  it.fails("applyTags({track}) preserves an existing total, like tag().setTrack() [mp3] [taglib-mfmy.7 2f]", async () => {
+  it("applyTags({track}) preserves an existing total, like tag().setTrack() [mp3]", async () => {
     // The two write surfaces expressed the same intent and produced different
     // files: setTrack(5) kept "5/12" while applyTags({track:5}) wrote "5".
     const path = await tempCopy("mp3");
@@ -1943,7 +1916,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
     }
   });
 
-  it.fails("a new raw pair does not leave a contradicting stale total [flac] [taglib-mfmy.7 2f]", async () => {
+  it("a new raw pair does not leave a contradicting stale total [flac]", async () => {
     // mergeTagUpdates spreads the file's current properties first, so a total
     // that the incoming pair supersedes could survive and disagree with it.
     const path = await tempCopy("flac");

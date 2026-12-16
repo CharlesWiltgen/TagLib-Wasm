@@ -573,7 +573,7 @@ describe("APEv2-family ID3v1 footer read as empty", () => {
 describe("APEv2 slash-form track total reconciliation", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMATS) {
-      it.fails(`[${backend}] ${format.name}: a total write reconciles physical TRACK and preserves flags [taglib-mfmy.7 2f]`, async () => {
+      it(`[${backend}] ${format.name}: a total write reconciles physical TRACK and preserves flags`, async () => {
         const src = await seedItems(format.path, [
           apeItem("TRACK", "3/12", true),
           apeItem("COMPOSER", "Old", true),

@@ -179,12 +179,43 @@ TagLib's own item factory, and leaves every other atom as it is:
   binary atom is removed only through the exact atom methods
   (`removeMP4Item`).
 - `ITUNESADVISORY` reads and writes the native `rtng` byte.
-- `TRACKTOTAL` and `DISCTOTAL` fold into the `trkn`/`disk` pair.
+- `TRACKTOTAL` and `DISCTOTAL` fold into the `trkn`/`disk` pair (see
+  [Track and disc totals](#track-and-disc-totals-a-number-edit-drops-the-total)).
 - A boolean atom maps `"true"` to 1.
 
 **Tests.** `tests/mp4-items.test.ts` (the exact-atom contract),
 `tests/mp4-freeform-validation.test.ts`, `tests/advisory.test.ts` and
 `tests/read-aliases.test.ts`.
+
+## Track and disc totals: a number edit drops the total
+
+**TagLib.** Each key is written as named. ID3v2 and MP4 keep the total inside
+the number field (`TRCK` `"3/12"`, the `trkn` pair), so:
+
+- a bare `TRACKNUMBER` write of `"5"` over `"3/12"` deleted the 12, and
+  `tag().setTrack(5)` did the same;
+- a `TRACKTOTAL` write to an MP3 became a `TXXX:TRACKTOTAL` frame that players
+  ignore, leaving the old total in `TRCK`;
+- on Vorbis comments and APEv2, a new `TRACKTOTAL` left a slash-form
+  `TRACKNUMBER` of `"3/12"` contradicting it.
+
+**TagLib-Wasm.** A number and its total are one pair, and every tag holding
+the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
+
+- A bare number keeps the tag's total; `"n/t"` states both.
+- A total replaces the denominator; removing it drops the denominator.
+- ID3v2 and MP4 fold the total into the number field (`"0/12"` when there is
+  no number) and drop any separate total spelling. Vorbis comments and APEv2
+  keep a separate total and update every slash-form number to match.
+- ID3v1, which stores only a number, is left alone by a total-only write.
+
+The same rule holds for `setProperty`, `setProperties`, `tag().setTrack` and
+the typed `applyTags`/`mergeTagUpdates` fields.
+
+**Tests.** `tests/property-raw-values.test.ts` ("track and disc totals land in
+the standard on-disk field"), `tests/live-authority-removal.test.ts`
+("pair/total ownership at the storage owner"),
+`tests/ape-physical-delta.test.ts` and `tests/mp4-items.test.ts`.
 
 ## WMA: a property write drops attribute details and custom attributes
 

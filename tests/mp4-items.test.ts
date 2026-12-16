@@ -2681,11 +2681,13 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©nam": null, [freeformLineKey("TITLE")]: null },
     },
     {
+      // A bare number keeps the file's total on every write surface (owner,
+      // 2026-12-16; src/capi/taglib_pair_totals.h).
       name: "a trackNumber property write replaces the TRACKNUMBER twin",
       freeform: [["TRACKNUMBER", "tw"]],
       standards: { trkn: "1/10" },
       edit: (file) => file.setProperties({ trackNumber: ["7"] }),
-      delta: { trkn: "7/0", [freeformLineKey("TRACKNUMBER")]: null },
+      delta: { trkn: "7/10", [freeformLineKey("TRACKNUMBER")]: null },
     },
     {
       name: "an artist property write replaces the ARTIST twin",
@@ -2716,12 +2718,23 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { trkn: "0/12" },
     },
     {
-      name: "a pair then a number-only property write drops the total",
+      // Main dropped the total here, because its setProperties replaced the
+      // whole map; on a live handle every property write is an edit, and one
+      // rule holds for all of them (owner, 2026-12-16).
+      name: "a pair then a number-only property write keeps the total",
       edit: (file) => {
         file.setMP4Item("trkn", "5/10");
         file.setProperties({ trackNumber: ["7"] });
       },
-      delta: { trkn: "7/0" },
+      delta: { trkn: "7/10" },
+    },
+    {
+      name: "a pair then a total clear drops the total",
+      edit: (file) => {
+        file.setMP4Item("trkn", "5/10");
+        file.setProperties({ totalTracks: [] });
+      },
+      delta: { trkn: "5/0" },
     },
     {
       name: "an integer UPC atom survives its field's property write",
@@ -2940,7 +2953,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: tag().setTrack preserves the pair denominator [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] exact-atom contract: tag().setTrack preserves the pair denominator`, async () => {
       const file = await openFixture(backend);
       try {
         file.setMP4Item("trkn", "5/10");
@@ -2960,17 +2973,18 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
 
       const other = await openFixture(backend);
       try {
+        // The property surface keeps the total too (owner, 2026-12-16).
         other.setMP4Item("trkn", "5/10");
         other.setProperties({ trackNumber: ["7"] });
         expect(
           other.getMP4Item("trkn"),
-          `${backend}: a raw pair with a zero total renders bare`,
-        ).toStrictEqual("7");
+          `${backend}: a number-only property write lost the total`,
+        ).toStrictEqual("7/10");
         other.save();
         expect(
           freeformAtomsOnDisk(other.getFileBuffer()),
           `${backend}: a number-only property write keeps the total`,
-        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { trkn: "7/0" }));
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { trkn: "7/10" }));
       } finally {
         other.dispose();
       }
@@ -3213,9 +3227,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    // Known-red: setTrack(7) after an item edit of 5/10 keeps the total
-    // (7/10) in slice 2f; today it writes 7/0.
-    it.fails(`[${backend}] exact-atom contract: a tag() track setter applies after an item edit and keeps the total [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] exact-atom contract: a tag() track setter applies after an item edit and keeps the total`, async () => {
       const file = await openFixture(backend);
       try {
         file.setMP4Item("trkn", "5/10");
@@ -4626,13 +4638,15 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { trkn: "0/12" },
     },
     {
+      // A total clear removes the denominator (owner, 2026-12-16); main left
+      // the combined pair alone, so a total could not be removed at all.
       name: "a pair item write then a total clear",
       seed: () => seededAlac([], { trkn: "1/9" }),
       edit: (file) => {
         file.setMP4Item("trkn", "5/10");
         file.setProperties({ totalTracks: [] });
       },
-      delta: { trkn: "5/10" },
+      delta: { trkn: "5/0" },
     },
     {
       name: "a disc removal then a total write",
@@ -4650,7 +4664,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         file.setMP4Item("disk", "4/5");
         file.setProperties({ totalDiscs: [] });
       },
-      delta: { disk: "4/5" },
+      delta: { disk: "4/0" },
     },
     {
       name: "an item removal",
@@ -4814,10 +4828,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   ];
 
   /** Rebuild cases the live branch still fails, by the slice that fixes each. */
-  const KNOWN_RED_REBUILDS: Readonly<Record<string, string>> = {
-    "a typed track setter keeps the total from the item edit":
-      "taglib-mfmy.7 2f",
-  };
+  const KNOWN_RED_REBUILDS: Readonly<Record<string, string>> = {};
 
   for (const rebuildCase of REBUILD_CASES) {
     let seededOnce: Promise<{ bytes: Uint8Array; atoms: string[] }> | undefined;
@@ -4861,7 +4872,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       file.setMP4Item(atom("UPC"), "111");
     };
     const expected = withDelta(seed.atoms, {
-      trkn: "7/0",
+      trkn: "7/9",
       [freeformLineKey("UPC")]: "111",
     });
     const result = await rebuildEdit("emscripten", "partial", seed.bytes, edit);

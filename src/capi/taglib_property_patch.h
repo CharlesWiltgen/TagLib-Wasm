@@ -17,7 +17,8 @@
  * every other tag that holds a copy of the field (MPEG's APEv2, FLAC's ID3v2
  * and ID3v1, DSDIFF's DIIN): when a property is updated, every representation
  * of it is (owner decision, 2026-12-16). A removal reaches every tag.
- * Each tag takes the edit through its own TagLib API:
+ * Track and disc number/total pairs are first rewritten for each tag
+ * (taglib_pair_totals.h). Each tag takes the edit through its own TagLib API:
  *   ID3v2     frame by frame (taglib_id3v2_property_delta.h)
  *   ID3v1     the field setters, for the named basic keys only
  *   APEv2     item by item; TagLib's own APE::Tag decides which items a key
@@ -40,6 +41,7 @@
 #include "taglib_id3v1_render.h"
 #include "taglib_id3v2_property_delta.h"
 #include "taglib_mp4_properties.h"
+#include "taglib_pair_totals.h"
 #include "taglib_property_read.h"
 
 #include <apefile.h>
@@ -398,9 +400,12 @@ inline void apply_property_patch(TagLib::File* file,
     }
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
-    for (TagLib::Tag* tag : targets.fanOut) apply_tag_delta(tag, delta, mp4Atoms);
+    for (TagLib::Tag* tag : targets.fanOut) {
+        apply_tag_delta(tag, reconcile_pair_totals(tag, delta, current), mp4Atoms);
+    }
     for (TagLib::Tag* tag : targets.others) {
-        apply_tag_delta(tag, delta_for_holder(tag, delta));
+        apply_tag_delta(
+            tag, delta_for_holder(tag, reconcile_pair_totals(tag, delta, current)));
     }
 }
 

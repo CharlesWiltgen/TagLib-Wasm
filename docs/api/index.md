@@ -1418,7 +1418,7 @@ interface MutableTag {
   setGenre(value: string): MutableTag;
   setYear(value: number): MutableTag; // DATE; 0 clears. Removes any legacy YEAR copy.
   setDate(value: string): MutableTag; // The full release date (DATE); `year` reads its leading number. "" clears. Removes any legacy YEAR copy.
-  setTrack(value: number, total?: number): MutableTag; // TRACKNUMBER: "n/total" with a positive total, else "n"; 0 clears. Removes any legacy TRACKNUM copy.
+  setTrack(value: number, total?: number): MutableTag; // TRACKNUMBER: "n/total" with a positive total; without one the file's total is kept, and a 0 total drops it. A 0 track clears. Removes any legacy TRACKNUM copy.
 }
 ```
 

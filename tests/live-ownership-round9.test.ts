@@ -312,7 +312,7 @@ describe("partial-save settlement resets per-generation mutation state", () => {
 
 describe("ID3v2 total-only writes preserve the existing TXXX pair numerator", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] TRACKTOTAL resolves TXXX:TRACKNUMBER [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] TRACKTOTAL resolves TXXX:TRACKNUMBER`, async () => {
       const seed = await mp3With({
         id3v2: [
           fieldsFrame("TXXX", ["TRACKNUMBER", "7"]),
@@ -344,7 +344,7 @@ describe("ID3v2 total-only writes preserve the existing TXXX pair numerator", ()
       }
     });
 
-    it.fails(`[${backend}] DISCTOTAL resolves TXXX:DISCNUMBER [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] DISCTOTAL resolves TXXX:DISCNUMBER`, async () => {
       const seed = await mp3With({
         id3v2: [
           fieldsFrame("TXXX", ["DISCNUMBER", "2"]),
@@ -376,7 +376,7 @@ describe("ID3v2 total-only writes preserve the existing TXXX pair numerator", ()
       }
     });
 
-    it.fails(`[${backend}] an explicit TXXX zero wins over an ID3v1 track fallback [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] an explicit TXXX zero wins over an ID3v1 track fallback`, async () => {
       const seed = await mp3With({
         id3v2: [
           fieldsFrame("TXXX", ["TRACKNUMBER", "0"]),
@@ -565,7 +565,7 @@ describe("ID3v1 owner applies only the named fields", () => {
 
 describe("typed disc-number edits keep the existing denominator", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] MP4 disk 2/5 + { discNumber: 3 } yields 3/5 [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] MP4 disk 2/5 + { discNumber: 3 } yields 3/5`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seeder = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -599,7 +599,7 @@ describe("typed disc-number edits keep the existing denominator", () => {
       }
     });
 
-    it.fails(`[${backend}] MP3 TPOS 2/5 + { discNumber: 3 } yields 3/5 [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] MP3 TPOS 2/5 + { discNumber: 3 } yields 3/5`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seeder = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
