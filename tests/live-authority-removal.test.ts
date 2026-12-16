@@ -697,6 +697,120 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
+  // An echo of a separate total that states none ("0") is the file's own
+  // value, not a change: writing the read back keeps the pair's total.
+  it("FLAC: writing back a pair beside a zero TRACKTOTAL keeps the pair", async () => {
+    const seed = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [
+        ["TRACKNUMBER", "3/12"],
+        ["TRACKTOTAL", "0"],
+      ],
+      ["TRACKNUMBER", "TRACKTOTAL"],
+    );
+    for (const backend of BACKENDS) {
+      const reopened = await savedAfter(backend, seed, (f) =>
+        f.setProperties({
+          ...(f.properties() as Record<string, string[]>),
+          title: ["Edited"],
+        }),
+      );
+      try {
+        expect(
+          reopened.properties().trackNumber,
+          `${backend}: the echoed zero total dropped the pair's total`,
+        ).toStrictEqual(["3/12"]);
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // In a file that already contradicts itself, a changed number is still a
+  // change: the pair wins, and only an unchanged pair is an echo.
+  it("a changed pair in a self-contradicting file is written, on MP3 and FLAC", async () => {
+    const mp3 = await mp3With({
+      id3v2: [
+        textFrame("TRCK", "3/12"),
+        fieldsFrame("TXXX", ["TRACKTOTAL", "10"]),
+        textFrame("TIT2", "Song"),
+      ],
+    });
+    const flac = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [
+        ["DISCNUMBER", "1/2"],
+        ["DISCTOTAL", "3"],
+      ],
+      ["DISCNUMBER", "DISCTOTAL"],
+    );
+    for (const backend of BACKENDS) {
+      const mp3After = await savedAfter(backend, mp3, (f) =>
+        f.setProperties({ trackNumber: ["5/12"], totalTracks: ["10"] }),
+      );
+      const flacAfter = await savedAfter(backend, flac, (f) =>
+        f.setProperties({ discNumber: ["2/2"], totalDiscs: ["3"] }),
+      );
+      try {
+        expect(
+          {
+            TRCK: frameTexts(mp3After.getId3v2Frames("TRCK")),
+            track: mp3After.tag().track,
+            discNumber: flacAfter.properties().discNumber,
+          },
+          `${backend}: the changed pair was discarded`,
+        ).toStrictEqual({ TRCK: ["5/12"], track: 5, discNumber: ["2/2"] });
+      } finally {
+        mp3After.dispose();
+        flacAfter.dispose();
+      }
+    }
+  });
+
+  // A tag that holds a field under an alias spelling holds the field: it is
+  // updated (in the canonical spelling), never just deleted.
+  it("FLAC: an ID3v2 holding a field under an alias spelling is updated", async () => {
+    const totalSeed = await flacWithId3v2(
+      [
+        ["TRACKNUMBER", "3"],
+        ["TRACKTOTAL", "12"],
+      ],
+      [fieldsFrame("TXXX", ["TOTALTRACKS", "12"])],
+    );
+    const artistSeed = await flacWithId3v2(
+      [["ALBUMARTIST", "Old"]],
+      [fieldsFrame("TXXX", ["ALBUM ARTIST", "Old"])],
+    );
+    for (const backend of BACKENDS) {
+      const totalAfter = await savedAfter(backend, totalSeed, (f) =>
+        f.tag().setTrack(3, 15),
+      );
+      const artistAfter = await savedAfter(backend, artistSeed, (f) =>
+        f.setProperties({ albumArtist: ["New"] }),
+      );
+      try {
+        expect(
+          {
+            totalTXXX: frameTexts(totalAfter.getId3v2Frames("TXXX")),
+            totalTracks: totalAfter.properties().totalTracks,
+            artistFrames: [
+              ...frameTexts(artistAfter.getId3v2Frames("TPE2")),
+              ...frameTexts(artistAfter.getId3v2Frames("TXXX")),
+            ],
+          },
+          `${backend}: the alias-spelled copy was deleted, not updated`,
+        ).toStrictEqual({
+          totalTXXX: ["TRACKTOTAL\u000015"],
+          totalTracks: ["15"],
+          artistFrames: ["New"],
+        });
+      } finally {
+        totalAfter.dispose();
+        artistAfter.dispose();
+      }
+    }
+  });
+
   it("TrueAudio/WAV: ID3v2 TRCK/TPOS pair updates fold totals", async () => {
     for (const format of ["tta", "wav"] as const) {
       const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });

@@ -509,13 +509,25 @@ public:
         return obj;
     }
     
-    /** A patch: {edits: {key: values, ...}, spellings: {field: [...], ...}}. */
+    /**
+     * A patch: {edits: {key: values, ...}, spellings: {field: [...], ...}},
+     * exactly, as the WASI decoder requires (src/capi/taglib_write.cpp
+     * decode_property_patch). A malformed patch is rejected whole: false,
+     * and nothing is applied.
+     */
     bool setProperties(const val& patch) {
         requireValid();
+        if (patch.typeOf().as<std::string>() != "object" || patch.isNull()) {
+            return false;
+        }
+        const val topKeys = val::global("Object").call<val>("keys", patch);
+        if (topKeys["length"].as<int>() != 2) return false;
         const val properties = patch["edits"];
         const val fields = patch["spellings"];
         if (properties.typeOf().as<std::string>() != "object" ||
-            fields.typeOf().as<std::string>() != "object") {
+            fields.typeOf().as<std::string>() != "object" ||
+            properties.isNull() || fields.isNull() || properties.isArray() ||
+            fields.isArray()) {
             return false;
         }
         taglib_wasm::PropertySpellings spellings;
@@ -527,6 +539,7 @@ public:
             TagLib::StringList field;
             const int nameCount = names["length"].as<int>();
             for (int j = 0; j < nameCount; j++) {
+                if (!names[j].isString()) return false;
                 field.append(TagLib::String(names[j].as<std::string>(),
                                             TagLib::String::UTF8));
             }
@@ -543,15 +556,18 @@ public:
             taglib_wasm::PropertyEdit edit;
             val values = entry;
             if (!entry.isArray()) {
-                if (entry.typeOf().as<std::string>() != "object") continue;
+                if (entry.typeOf().as<std::string>() != "object" || entry.isNull()) {
+                    return false;
+                }
                 values = entry["values"];
-                if (!values.isArray()) continue;
+                if (!values.isArray()) return false;
                 val atom = entry["mp4Atom"];
                 if (atom.isString()) edit.mp4Atom = atom.as<std::string>();
             }
             edit.key = std::move(key);
             const int valueCount = values["length"].as<int>();
             for (int j = 0; j < valueCount; j++) {
+                if (!values[j].isString()) return false;
                 edit.values.append(TagLib::String(
                     values[j].as<std::string>(), TagLib::String::UTF8));
             }

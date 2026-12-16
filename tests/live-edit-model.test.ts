@@ -15,6 +15,11 @@ import { TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { encodePropertyMap } from "../src/msgpack/encoder.ts";
+import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
+import { WasmArena } from "../src/runtime/wasi-memory.ts";
+import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
+import type { TagLibModule } from "../src/wasm.ts";
 
 const enc = new TextEncoder();
 const decLatin1 = new TextDecoder("latin1");
@@ -506,6 +511,65 @@ it("a FLAC's ID3v2 holding only TXXX:TRACKTOTAL takes a new total on both backen
       reopened.dispose();
     }
   }
+});
+
+// The two bindings decode a native property patch by one rule: a patch is
+// exactly {edits, spellings}, and anything else is rejected, never applied
+// in part (src/capi/taglib_write.cpp, build/taglib_embind.cpp).
+describe("native property patch decoding agrees on both bindings", () => {
+  const good = toNativePropertyPatch({ TITLE: ["T"] });
+  const shapes: Array<[string, unknown, boolean]> = [
+    ["a well-formed patch", good, true],
+    ["a flat map", { TITLE: ["T"] }, false],
+    ["no spellings", { edits: good.edits }, false],
+    ["no edits", { spellings: good.spellings }, false],
+    ["an unknown field", { ...good, extra: {} }, false],
+    ["a non-list value", { ...good, edits: { TITLE: "T" } }, false],
+  ];
+  const expected = shapes.map(([label, , accepted]) => [label, accepted]);
+
+  it("[wasi] rejects every malformed shape", async () => {
+    using wasi = await loadWasiHost({ wasmPath: "build/taglib-wasi.wasm" });
+    const seed = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    const results = shapes.map(([label, patch]) => {
+      using arena = new WasmArena(wasi);
+      const input = arena.allocBuffer(seed);
+      const handle = wasi.tl_live_open_buffer(input.ptr, input.size, 0);
+      expect(handle, `${label}: open`).not.toBe(0);
+      try {
+        const bytes = arena.allocBuffer(
+          encodePropertyMap(patch as Parameters<typeof encodePropertyMap>[0]),
+        );
+        return [
+          label,
+          wasi.tl_live_set_properties(handle, bytes.ptr, bytes.size) === 0,
+        ];
+      } finally {
+        wasi.tl_live_dispose(handle);
+      }
+    });
+    expect(results).toStrictEqual(expected);
+  });
+
+  it("[emscripten] rejects every malformed shape", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const module = (taglib as unknown as { module: TagLibModule }).module;
+    const seed = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    const results = shapes.map(([label, patch]) => {
+      const raw = module.createFileHandle() as unknown as {
+        loadFromBuffer(buffer: Uint8Array): boolean;
+        setProperties(patch: unknown): boolean;
+        destroy(): void;
+      };
+      try {
+        expect(raw.loadFromBuffer(seed), `${label}: open`).toBe(true);
+        return [label, raw.setProperties(patch)];
+      } finally {
+        raw.destroy();
+      }
+    });
+    expect(results).toStrictEqual(expected);
+  });
 });
 
 // FrameFactory names a new frame after its key: a LYRICS write makes a USLT

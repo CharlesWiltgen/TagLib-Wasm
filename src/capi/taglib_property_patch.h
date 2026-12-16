@@ -158,13 +158,14 @@ inline bool id3v1_holds(const TagLib::ID3v1::Tag* v1, const TagLib::String& key)
     return false;
 }
 
-/** Whether \a tag holds a copy of \a key. */
+/** Whether \a tag holds a copy of \a key, under any of its spellings. */
 inline bool tag_holds(TagLib::Tag* tag, const TagLib::PropertyMap& held,
-                      const TagLib::String& key) {
+                      const TagLib::String& key,
+                      const PropertySpellings& spellings) {
     if (const auto* v1 = dynamic_cast<const TagLib::ID3v1::Tag*>(tag)) {
         return id3v1_holds(v1, key);
     }
-    return held.contains(key);
+    return !held_field(held, key, spellings).isEmpty() || held.contains(key);
 }
 
 /**
@@ -172,15 +173,19 @@ inline bool tag_holds(TagLib::Tag* tag, const TagLib::PropertyMap& held,
  * a field it already holds. All copies of a field change together (owner
  * decision, 2026-12-16): a stale copy is read back by other software, and by
  * TagLib's own tag union when the primary's value narrows (a TRCK of "A1"
- * reads 0 and falls through to APEv2's TRACK). A tag that never held the
- * field does not gain one.
+ * reads 0 and falls through to APEv2's TRACK). A field held under another
+ * spelling (TXXX:ALBUM ARTIST) is held, and takes the edit in the canonical
+ * spelling. A tag that never held the field does not gain one.
  */
 inline TagLib::PropertyMap delta_for_holder(TagLib::Tag* tag,
-                                            const TagLib::PropertyMap& delta) {
+                                            const TagLib::PropertyMap& delta,
+                                            const PropertySpellings& spellings) {
     const TagLib::PropertyMap held = tag->properties();
     TagLib::PropertyMap result;
     for (const auto& [key, values] : delta) {
-        if (values.isEmpty() || tag_holds(tag, held, key)) result[key] = values;
+        if (values.isEmpty() || tag_holds(tag, held, key, spellings)) {
+            result[key] = values;
+        }
     }
     return result;
 }
@@ -416,7 +421,7 @@ inline void apply_property_patch(TagLib::File* file,
         apply_tag_delta(tag, tag_delta(tag, true), mp4Atoms);
     }
     for (TagLib::Tag* tag : targets.others) {
-        apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false)));
+        apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false), spellings));
     }
 }
 

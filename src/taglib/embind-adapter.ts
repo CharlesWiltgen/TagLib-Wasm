@@ -132,11 +132,19 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
   // Raw setProperties applies the patch natively, tag by tag
-  // (src/capi/taglib_property_patch.h); the payload adds alias-spelling
-  // removals so edits replace every native spelling.
+  // (src/capi/taglib_property_patch.h), with the spellings table the patch
+  // carries; it returns false, applying nothing, for a malformed patch.
   const applyPropertyPatch = (
     update: Record<string, string[]> | Readonly<Record<string, string[]>>,
-  ): boolean => rawProperties.setProperties(toNativePropertyPatch(update));
+  ): boolean => {
+    if (!rawProperties.setProperties(toNativePropertyPatch(update))) {
+      throw new MetadataError(
+        "write",
+        "Property write rejected: malformed property patch (Emscripten binding)",
+      );
+    }
+    return true;
+  };
   const setSingle = (key: string, value: string): boolean =>
     applyPropertyPatch({ [key]: value === "" ? [] : [value] });
 

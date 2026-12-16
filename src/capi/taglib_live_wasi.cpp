@@ -274,7 +274,7 @@ int tl_live_set_properties(int handle, const uint8_t* data, size_t len) {
         const tl_error_code rc = file->setPropertiesMap(
             std::span<const uint8_t>(data, len));
         if (rc != TL_SUCCESS)
-            return fail(rc, "live properties: apply failed");
+            return fail(rc, "live properties: malformed property patch");
         return 0;
     } catch (const std::exception&) {
         return fail(TL_ERROR_PARSE_FAILED, "live properties: apply threw");

@@ -182,6 +182,8 @@ static tl_error_code read_patch_spellings(
 /*!
  * Decode a property patch, `{edits: {key: values, ...}, spellings: {field:
  * [spelling, ...], ...}}` (src/taglib/property-merge.ts NativePropertyPatch).
+ * Both fields are required and nothing else is accepted; the Embind binding
+ * (build/taglib_embind.cpp FileHandle::setProperties) applies the same rule.
  */
 static tl_error_code decode_property_patch(
     const uint8_t* data, size_t len,
@@ -193,18 +195,23 @@ static tl_error_code decode_property_patch(
     tl_error_code rc = mpack_reader_error(&reader) == mpack_ok
                            ? TL_SUCCESS
                            : TL_ERROR_PARSE_FAILED;
+    bool sawEdits = false;
+    bool sawSpellings = false;
     for (uint32_t i = 0; rc == TL_SUCCESS && i < count; i++) {
         std::string field;
         rc = read_plain_string(reader, field);
         if (rc != TL_SUCCESS) break;
-        if (field == "edits") {
+        if (field == "edits" && !sawEdits) {
             rc = read_patch_edits(reader, edits);
-        } else if (field == "spellings") {
+            sawEdits = true;
+        } else if (field == "spellings" && !sawSpellings) {
             rc = read_patch_spellings(reader, spellings);
+            sawSpellings = true;
         } else {
             rc = TL_ERROR_INVALID_INPUT;
         }
     }
+    if (rc == TL_SUCCESS && !(sawEdits && sawSpellings)) rc = TL_ERROR_INVALID_INPUT;
     if (rc == TL_SUCCESS) mpack_done_map(&reader);
     const mpack_error_t error = mpack_reader_destroy(&reader);
     if (rc != TL_SUCCESS) return rc;

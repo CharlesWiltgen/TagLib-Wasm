@@ -19,6 +19,7 @@ import type { RenderOutcome } from "../../wasm.ts";
 import {
   FileOperationError,
   InvalidFormatError,
+  MetadataError,
   UnsupportedFormatError,
 } from "../../errors/classes.ts";
 import { WasmArena } from "../wasi-memory.ts";
@@ -240,10 +241,9 @@ export function setLiveProperties(
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   if (wasi.tl_live_set_properties(handle, payload.ptr, payload.size) !== 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "write tags",
-      " (live handle)",
+    throw new MetadataError(
+      "write",
+      `Property write rejected: ${lastErrorMessage(wasi)} (WASI live handle)`,
     );
   }
   return true;
