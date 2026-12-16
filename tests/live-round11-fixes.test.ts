@@ -31,7 +31,7 @@ import {
   createTempFile,
   patchFlacComments,
 } from "./test-utils.ts";
-import { writeTagsBatch } from "../src/simple/index.ts";
+import { clearTags, writeTagsBatch } from "../src/simple/index.ts";
 import { mergeTagUpdates, readExtendedTag } from "../src/utils/tag-mapping.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -643,6 +643,20 @@ describe("MP4 rating representations are shared and invalid text is skipped", ()
 // --- 6. physical ID3v1 presence through save --------------------------------
 
 describe("physical ID3v1 presence survives save", () => {
+  // clearTags names its keys from properties(), which cannot name a genre
+  // byte of 250 or a year of "????". It removes such a footer today only
+  // through other whole-map writes; pin it before 2a makes writes per key.
+  // Simple API, default backend.
+  for (const id3v1 of [{ genre: 250 }, { year: "????" }]) {
+    it(`clearTags removes a footer whose only field is ${JSON.stringify(id3v1)}`, async () => {
+      const seed = await mp3With({
+        id3v2: [fieldsFrame("TCOM", ["Comp"])],
+        id3v1,
+      });
+      expect(id3v1AtEnd(await clearTags(seed))).toBeUndefined();
+    });
+  }
+
   for (const backend of BACKENDS) {
     it.fails(`[${backend}] a footer whose only field is genre 250 survives an unrelated save [taglib-mfmy.3 2a]`, async () => {
       const seed = await mp3With({
