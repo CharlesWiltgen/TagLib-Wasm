@@ -30,11 +30,14 @@ export interface SaveOptions {
    *
    * - `"write"`: TagLib fills missing fields in both directions without
    *   overwriting existing non-empty values (so conflicting values can remain
-   *   different). A value TagLib reads as missing but that is present, such
-   *   as a TRCK of "A1", is kept rather than overwritten (see
-   *   docs/concepts/taglib-foot-guns.md)
-   * - `"keep"`: do not write ID3v1; the on-disk block stays untouched
-   * - `"remove"`: delete the ID3v1 block
+   *   different)
+   * - `"keep"`: do not write ID3v1; the on-disk block stays untouched, and
+   *   only ID3v1's values fill missing ID3v2 fields
+   * - `"remove"`: delete the ID3v1 block; nothing is copied
+   *
+   * A value TagLib reads as missing but that is present, such as a TRCK of
+   * "A1", is never overwritten or removed by this filling (see
+   * docs/concepts/taglib-foot-guns.md).
    */
   readonly id3v1?: Id3v1SaveMode;
 }

@@ -504,6 +504,180 @@ describe("MPEG duplicate policy", () => {
       });
     }
 
+    // ID3v1's typed getters hide two stored values: genre() reads "" for a
+    // byte outside the list, and year() reads "????" as 0. TagLib's fill then
+    // rewrote them, whether or not ID3v2 had a value of its own to offer.
+    const HIDDEN_ID3V1: Array<{
+      name: string;
+      id3v2: Uint8Array[];
+      id3v1: { year?: string; genre?: number };
+    }> = [
+      { name: 'year "????", no TDRC', id3v2: [], id3v1: { year: "????" } },
+      {
+        name: 'year "????" beside TDRC 1986',
+        id3v2: [textFrame("TDRC", "1986")],
+        id3v1: { year: "????" },
+      },
+      {
+        name: 'genre 250 beside TCON "Synthwave"',
+        id3v2: [textFrame("TCON", "Synthwave")],
+        id3v1: { genre: 250 },
+      },
+      {
+        name: 'genre 250 beside TCON "Rock"',
+        id3v2: [textFrame("TCON", "Rock")],
+        id3v1: { genre: 250 },
+      },
+    ];
+    for (const hidden of HIDDEN_ID3V1) {
+      it(`[${backend}] a no-op save keeps an ID3v1 ${hidden.name}`, async () => {
+        const seed = await mp3With({
+          id3v2: [textFrame("TIT2", "Song"), ...hidden.id3v2],
+          id3v1: { title: "Song", ...hidden.id3v1 },
+        });
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed);
+        let saved: Uint8Array;
+        try {
+          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const block = id3v1AtEnd(saved);
+        expect({
+          year: id3v1Field(block, 93, 4),
+          genre: block?.[127],
+        }).toStrictEqual({
+          year: hidden.id3v1.year ?? "",
+          genre: hidden.id3v1.genre ?? 255,
+        });
+      });
+    }
+
+    // TagLib's fill overwrote a TRCK it could not read with ID3v1's track.
+    it(`[${backend}] a no-op save keeps TRCK "A1" beside ID3v1 track 3`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "A1")],
+        id3v1: { title: "Song", track: 3 },
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect({
+          trck: frameText(reopened, "TRCK"),
+          id3v1Track: id3v1AtEnd(saved)?.[126],
+        }).toStrictEqual({ trck: "A1", id3v1Track: 3 });
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // The typed getters read only the first frame; the setter that "fills"
+    // a missing value removes every frame with that ID.
+    it(`[${backend}] a no-op save keeps a TRCK "A1" behind an empty TRCK frame`, async () => {
+      const seed = await mp3With({
+        id3v2: [
+          textFrame("TIT2", "Song"),
+          textFrame("TRCK", ""),
+          textFrame("TRCK", "A1"),
+        ],
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let before: string[] | undefined;
+      let saved: Uint8Array;
+      try {
+        before = file.getProperty("TRACKNUMBER");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect({
+          before,
+          after: reopened.getProperty("TRACKNUMBER"),
+        }).toStrictEqual({ before: ["A1"], after: ["A1"] });
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    // "remove" copies nothing, whether or not ID3v1 was on disk. TagLib's
+    // strip() keeps the in-memory ID3v1 when there is none on disk, so its
+    // values used to fill a just-removed ID3v2 frame back in. The on-disk
+    // instance is a baseline: TagLib frees the tag there, so it never failed.
+    for (const onDisk of [false, true]) {
+      it(`[${backend}] an { id3v1: "remove" } save keeps a removed TRCK removed (ID3v1 on disk: ${onDisk})`, async () => {
+        const seed = await mp3With({
+          id3v2: [textFrame("TIT2", "Song")],
+          ...(onDisk ? { id3v1: { title: "Song" } } : {}),
+        });
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed);
+        let saved: Uint8Array;
+        try {
+          file.tag().setTrack(7);
+          file.removeId3v2Frames("TRCK");
+          expect(
+            file.save({ id3v1: "remove" }),
+            `${backend}: save`,
+          ).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          expect({
+            trck: reopened.getId3v2Frames("TRCK").length,
+            id3v1: id3v1AtEnd(saved) !== undefined,
+          }).toStrictEqual({ trck: 0, id3v1: false });
+        } finally {
+          reopened.dispose();
+        }
+      });
+    }
+
+    // TagUnion::properties() returns the first non-empty tag's whole map. The
+    // no-op save copies ID3v1's album into a new ID3v2 tag, so properties()
+    // switches from APEv2's map to ID3v2's; the 2b projection must keep it.
+    it.fails(`[${backend}] a no-op save leaves properties() unchanged over APEv2 + ID3v1 [taglib-mfmy.3 2b]`, async () => {
+      const seed = await mp3With({
+        ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
+        id3v1: { album: "V1Album" },
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let before: ReturnType<AudioFile["properties"]>;
+      let saved: Uint8Array;
+      try {
+        before = file.properties();
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(reopened.properties(), `${backend}: properties()`).toStrictEqual(
+          before,
+        );
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`[${backend}] a no-op save copies no ID3v1 value over a field APEv2 carries`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TIT2", "Song")],

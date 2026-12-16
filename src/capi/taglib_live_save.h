@@ -43,7 +43,15 @@ struct LiveSaveOutcome {
 inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options) {
     const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
                                                    : TagLib::ID3v2::v4;
-    if (options.id3v1Mode == 2) mpeg.strip(TagLib::MPEG::File::ID3v1);
+    if (options.id3v1Mode == 2) {
+        // Nothing is copied when ID3v1 is removed. TagLib's own pass is skipped
+        // too, but only when an ID3v1 tag is on disk: strip() keeps the
+        // in-memory tag otherwise (mpegfile.cpp:361-367), whose values would
+        // fill ID3v2 back in, a removed frame included.
+        mpeg.strip(TagLib::MPEG::File::ID3v1);
+        return mpeg.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripNone,
+                         version, TagLib::File::DoNotDuplicate);
+    }
     const bool writeId3v1 = options.id3v1Mode == 0;
     const int tags = writeId3v1 ? TagLib::MPEG::File::AllTags
                                 : TagLib::MPEG::File::ID3v2;
