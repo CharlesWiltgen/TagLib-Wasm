@@ -6,11 +6,7 @@
  * parsed TagLib file the handle owns.
  */
 
-import type { NativePropertyPatch } from "../../taglib/property-merge.ts";
-import {
-  encodePropertyMap,
-  encodeStructuredWrite,
-} from "../../msgpack/encoder.ts";
+import { encodeStructuredWrite } from "../../msgpack/encoder.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
@@ -232,12 +228,12 @@ export function applyLiveStructuredWrite(
  * the field, empty lists remove it, and the native side applies only these
  * keys, tag by tag (src/capi/taglib_property_patch.h).
  */
+/** Apply encoded property-patch bytes (encodeNativePropertyPatch). */
 export function setLiveProperties(
   wasi: WasiModule,
   handle: number,
-  map: NativePropertyPatch,
+  bytes: Uint8Array,
 ): boolean {
-  const bytes = encodePropertyMap(map);
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   if (wasi.tl_live_set_properties(handle, payload.ptr, payload.size) !== 0) {

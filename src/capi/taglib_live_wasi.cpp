@@ -268,8 +268,6 @@ int tl_live_set_properties(int handle, const uint8_t* data, size_t len) {
     auto* file = liveHandle(handle);
     if (file == nullptr)
         return fail(TL_ERROR_INVALID_INPUT, "live properties: bad handle");
-    if (data == nullptr || len == 0)
-        return fail(TL_ERROR_INVALID_INPUT, "live properties: empty payload");
     try {
         const tl_error_code rc = file->setPropertiesMap(
             std::span<const uint8_t>(data, len));

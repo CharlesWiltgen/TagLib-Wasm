@@ -5,11 +5,10 @@
 import { statSync, writeFileSync } from "node:fs";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
-import { encodePropertyMap } from "../src/msgpack/encoder.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { throwForErrorCode } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import type { ExtendedTag } from "../src/types.ts";
-import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
+import { encodeNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import { normalizeTagInput } from "../src/utils/tag-mapping.ts";
 
 export const FORMAT_FILES: Record<string, { virtual: string; real: string }> = {
@@ -181,8 +180,7 @@ export function writeTagsWasi(
     throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
   }
   try {
-    const patch = toNativePropertyPatch(normalizeTagInput(tags));
-    const tagBytes = encodePropertyMap(patch);
+    const tagBytes = encodeNativePropertyPatch(normalizeTagInput(tags));
     const tagBuf = arena.allocBuffer(tagBytes);
     if (wasi.tl_live_set_properties(handle, tagBuf.ptr, tagBuf.size) !== 0) {
       const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());

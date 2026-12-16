@@ -550,7 +550,28 @@ describe("native property patch decoding agrees on both bindings", () => {
     ["edits as bytes", { ...good, edits: new Uint8Array(0) }, false],
     ["spellings as bytes", { ...good, spellings: new Uint8Array(0) }, false],
   ];
+  /** A patch whose one key is not UTF-8 (FF FF FF FF on the wire). */
+  const nonUtf8Key = (() => {
+    const bytes = encodePropertyMap(
+      toNativePropertyPatch({ "\u0001\u0002\u0003\u0004": ["Bad"] }),
+    );
+    const at = bytes.findIndex(
+      (b, i) => b === 1 && bytes[i + 1] === 2 && bytes[i + 2] === 3,
+    );
+    bytes.fill(0xff, at, at + 4);
+    return bytes;
+  })();
+  // Raw bytes, sent as they are (no encoding).
+  shapes.push(
+    ["empty bytes", new Uint8Array(0), false],
+    ["a key that is not UTF-8", nonUtf8Key, false],
+  );
   const expected = shapes.map(([label, , accepted]) => [label, accepted]);
+  /** The bytes a shape sends: raw bytes as they are, anything else encoded. */
+  const wire = (patch: unknown): Uint8Array =>
+    patch instanceof Uint8Array && !("edits" in patch)
+      ? patch
+      : encodePropertyMap(patch as Parameters<typeof encodePropertyMap>[0]);
 
   it("[wasi] rejects every malformed shape", async () => {
     using wasi = await loadWasiHost({ wasmPath: "build/taglib-wasi.wasm" });
@@ -561,9 +582,7 @@ describe("native property patch decoding agrees on both bindings", () => {
       const handle = wasi.tl_live_open_buffer(input.ptr, input.size, 0);
       expect(handle, `${label}: open`).not.toBe(0);
       try {
-        const bytes = arena.allocBuffer(
-          encodePropertyMap(patch as Parameters<typeof encodePropertyMap>[0]),
-        );
+        const bytes = arena.allocBuffer(wire(patch));
         return [
           label,
           wasi.tl_live_set_properties(handle, bytes.ptr, bytes.size) === 0,
@@ -587,12 +606,7 @@ describe("native property patch decoding agrees on both bindings", () => {
       };
       try {
         expect(raw.loadFromBuffer(seed), `${label}: open`).toBe(true);
-        return [
-          label,
-          raw.setProperties(
-            encodePropertyMap(patch as Parameters<typeof encodePropertyMap>[0]),
-          ),
-        ];
+        return [label, raw.setProperties(wire(patch))];
       } finally {
         raw.destroy();
       }

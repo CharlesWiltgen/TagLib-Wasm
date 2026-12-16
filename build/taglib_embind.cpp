@@ -526,7 +526,13 @@ public:
                 edits, spellings) != TL_SUCCESS) {
             return false;
         }
-        taglib_wasm::apply_property_patch(fileRef->file(), edits, spellings);
+        // As tl_live_set_properties does: an exception while applying is a
+        // rejected write, reported by the adapter, never a raw C++ throw.
+        try {
+            taglib_wasm::apply_property_patch(fileRef->file(), edits, spellings);
+        } catch (const std::exception&) {
+            return false;
+        }
         return true;
     }
 

@@ -15,6 +15,7 @@ import {
   propertySpellingRank,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
+import { encodePropertyMap } from "../msgpack/encoder.ts";
 import { assertWellFormedString } from "./string-input.ts";
 
 /** Reject a property key the native stores cannot represent safely. */
@@ -97,6 +98,17 @@ export function toNativePropertyPatch(
     );
   }
   return { edits, spellings: PROPERTY_SPELLINGS };
+}
+
+/**
+ * The bytes both bindings take for a property update: the native patch
+ * (toNativePropertyPatch), MessagePack-encoded. Decoded by one C++ decoder
+ * (src/capi/taglib_property_patch_decode.h) on either backend.
+ */
+export function encodeNativePropertyPatch(
+  update: Readonly<Record<string, readonly string[] | undefined>>,
+): Uint8Array {
+  return encodePropertyMap(toNativePropertyPatch(update));
 }
 
 /**

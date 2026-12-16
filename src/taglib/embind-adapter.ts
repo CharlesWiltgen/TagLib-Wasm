@@ -16,8 +16,7 @@ import type {
 } from "../wasm.ts";
 import type { RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import { encodePropertyMap } from "../msgpack/encoder.ts";
-import { toNativePropertyPatch } from "./property-merge.ts";
+import { encodeNativePropertyPatch } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -136,8 +135,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const applyPropertyPatch = (
     update: Record<string, string[]> | Readonly<Record<string, string[]>>,
   ): boolean => {
-    const patch = encodePropertyMap(toNativePropertyPatch(update));
-    if (!rawProperties.setProperties(patch)) {
+    if (!rawProperties.setProperties(encodeNativePropertyPatch(update))) {
       throw new MetadataError(
         "write",
         "Property write rejected: malformed property patch (Emscripten binding)",

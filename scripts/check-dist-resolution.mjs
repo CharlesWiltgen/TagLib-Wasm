@@ -14,7 +14,8 @@
  * `import("…")` and `new URL("…", import.meta.url)`), skips bare and `node:`
  * specifiers, and requires each one to resolve as `spec`, `spec + ".js"` or
  * `spec + "/index.js"`. A surviving `.ts` specifier is reported too: nothing may
- * import TypeScript from the published tree.
+ * import TypeScript from the published tree. The single-file browser bundles
+ * may not import any bare specifier at all: they are served as they are.
  *
  * Usage: node scripts/check-dist-resolution.mjs [dir]   (default: dist)
  */
@@ -87,6 +88,9 @@ const DYN_RE = /\bimport\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
 const URL_RE =
   /new\s+URL\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/g;
 
+/** The single-file browser bundles (vite.config.ts browser-* configs). */
+const SELF_CONTAINED = /^(index|simple|web)\.browser\.js$/;
+
 const files = [];
 (function walk(dir) {
   for (const entry of readdirSync(dir)) {
@@ -138,6 +142,19 @@ for (const file of files) {
     let match;
     while ((match = re.exec(source)) !== null) {
       const spec = match[1];
+      // The single-file browser bundles are served as they are (a CDN URL,
+      // examples/browser/smoke.html), with no bundler to resolve a package
+      // name, so they must carry every dependency inline.
+      if (
+        SELF_CONTAINED.test(rel) &&
+        !spec.startsWith(".") &&
+        !spec.startsWith("/")
+      ) {
+        problems.push(
+          `${rel}: bare ${kind} "${spec}" in a self-contained browser bundle (bundle it in vite.config.ts)`,
+        );
+        continue;
+      }
       if (!spec.startsWith(".")) continue;
       references++;
       if (exempt(rel, spec)) {

@@ -28,6 +28,16 @@ namespace taglib_wasm {
 
 namespace property_patch_decode {
 
+/**
+ * Whether \a text is well-formed UTF-8, as TagLib reads it: TagLib::String
+ * turns a malformed sequence into something else (an invalid key into ""),
+ * so the round trip is the test. TypeScript rejects ill-formed strings before
+ * encoding (assertWellFormedString); this holds the line for raw bytes.
+ */
+inline bool is_utf8(const std::string& text) {
+    return TagLib::String(text, TagLib::String::UTF8).to8Bit(true) == text;
+}
+
 /*! Read a msgpack string array into \a list, losslessly (no length cap). */
 inline tl_error_code read_string_list(mpack_reader_t& reader,
                                       TagLib::StringList& list) {
@@ -45,6 +55,7 @@ inline tl_error_code read_string_list(mpack_reader_t& reader,
         if (slen > 0) mpack_read_bytes(&reader, text.data(), slen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+        if (!is_utf8(text)) return TL_ERROR_INVALID_INPUT;
         list.append(TagLib::String(text, TagLib::String::UTF8));
     }
 
@@ -112,7 +123,9 @@ inline tl_error_code decode_property_map_entry(
     if (klen > 0) mpack_read_bytes(&reader, key.data(), klen);
     mpack_done_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (key.find('\0') != std::string::npos) return TL_ERROR_INVALID_INPUT;
+    if (key.find('\0') != std::string::npos || !is_utf8(key)) {
+        return TL_ERROR_INVALID_INPUT;
+    }
 
     const mpack_tag_t tag = mpack_peek_tag(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
@@ -181,6 +194,7 @@ inline tl_error_code decode_property_patch(
     std::vector<taglib_wasm::PropertyEdit>& edits,
     taglib_wasm::PropertySpellings& spellings) {
     mpack_reader_t reader;
+    if (data == nullptr || len == 0) return TL_ERROR_INVALID_INPUT;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
     const uint32_t count = mpack_expect_map(&reader);
     tl_error_code rc = mpack_reader_error(&reader) == mpack_ok

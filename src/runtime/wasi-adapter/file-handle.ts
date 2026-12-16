@@ -44,7 +44,7 @@ import {
   setLiveProperties,
   stripLiveId3Tags,
 } from "./live-io.ts";
-import { toNativePropertyPatch } from "../../taglib/property-merge.ts";
+import { encodeNativePropertyPatch } from "../../taglib/property-merge.ts";
 
 const encoder = new TextEncoder();
 
@@ -185,8 +185,11 @@ export class WasiFileHandle implements FileHandle {
 
   setProperties(properties: Record<string, string[]>): boolean {
     this.checkNotDestroyed();
-    const patch = toNativePropertyPatch(properties);
-    const accepted = setLiveProperties(this.state.wasi, this.live, patch);
+    const accepted = setLiveProperties(
+      this.state.wasi,
+      this.live,
+      encodeNativePropertyPatch(properties),
+    );
     invalidate(this.state);
     return accepted;
   }

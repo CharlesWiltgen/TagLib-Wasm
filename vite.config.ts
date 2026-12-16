@@ -40,6 +40,15 @@ const BROWSER_COMMENTS = {
   jsdoc: false,
 } as const;
 
+/**
+ * Runtime dependencies the single-file browser bundles carry inline. They are
+ * served as they are (a CDN URL, examples/browser/smoke.html), with no
+ * bundler to resolve a package name; scripts/check-dist-resolution.mjs fails
+ * on any bare specifier left in them. @msgpack/msgpack encodes property
+ * patches for the Emscripten binding (src/taglib/embind-adapter.ts).
+ */
+const BROWSER_BUNDLED_DEPS = ["@msgpack/msgpack"];
+
 /** The rolldown equivalent of the retired esbuild browser-redirect plugin: same redirects, same stubs. */
 function browserRedirect(): TsdownPlugin {
   return {
@@ -417,6 +426,7 @@ export default defineConfig({
       clean: false,
       minify: { compress: false, mangle: false },
       outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
+      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
       plugins: [browserRedirect()],
     },
     {
@@ -431,6 +441,7 @@ export default defineConfig({
       clean: false,
       minify: { compress: false, mangle: false },
       outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
+      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
       plugins: [browserRedirect()],
     },
     {
@@ -445,6 +456,7 @@ export default defineConfig({
       clean: false,
       minify: { compress: false, mangle: false },
       outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
+      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
       plugins: [browserRedirect()],
     },
   ],
