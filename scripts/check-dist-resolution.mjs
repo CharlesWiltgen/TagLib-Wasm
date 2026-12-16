@@ -143,17 +143,20 @@ for (const file of files) {
     while ((match = re.exec(source)) !== null) {
       const spec = match[1];
       // A computed specifier (a minifier may interpolate a template literal,
-      // as in import(`./x/${name}.js`)), or a template string the patterns
-      // only look like an import in, names no package and no file statically.
+      // as in import(`./x/${name}.js`)) cannot be resolved statically.
       const computed = spec.includes("${");
+      // Its fixed start says whether it is a path: in a self-contained
+      // bundle, only a computed path may pass; a computed package name
+      // (`pkg/${x}`) or a bare interpolation (`${base}/x.js`) fails closed.
+      const fixedStart = computed ? spec.slice(0, spec.indexOf("${")) : spec;
       // The single-file browser bundles are served as they are (a CDN URL,
       // examples/browser/smoke.html), with no bundler to resolve a package
       // name, so they must carry every dependency inline.
       if (
         SELF_CONTAINED.test(rel) &&
-        !computed &&
-        !spec.startsWith(".") &&
-        !spec.startsWith("/")
+        !fixedStart.startsWith("./") &&
+        !fixedStart.startsWith("../") &&
+        !fixedStart.startsWith("/")
       ) {
         problems.push(
           `${rel}: bare ${kind} "${spec}" in a self-contained browser bundle (bundle it in vite.config.ts)`,

@@ -12,6 +12,7 @@ import {
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
 import { readTagsFromWasm } from "./wasi-test-helpers.ts";
 import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
+import { MetadataError } from "../src/errors.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import {
   asciiUpper,
@@ -253,6 +254,8 @@ describe("WasiFileHandle", () => {
     seedLiveSnapshot(mock);
     const apply = mock.tl_live_set_properties.bind(mock);
     let failNext = false;
+    // The rejection path reads the native last-error message.
+    mock.tl_get_last_error = () => 0;
     mock.tl_live_set_properties = (handle, dataPtr, len) => {
       const applied = apply(handle, dataPtr, len);
       return failNext ? -1 : applied;
@@ -265,7 +268,9 @@ describe("WasiFileHandle", () => {
     expect(fh.getProperty("myKey")).toStrictEqual("before");
 
     failNext = true;
-    expect(() => fh.setProperty("myKey", "partly applied")).toThrow();
+    expect(() => fh.setProperty("myKey", "partly applied")).toThrow(
+      MetadataError,
+    );
     expect(fh.getProperty("myKey")).toStrictEqual("partly applied");
   });
 
