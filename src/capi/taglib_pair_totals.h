@@ -197,7 +197,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
             // resolve_pair_conflicts made any total in the edit agree with
             // the pair, which now carries it. A holder that keeps a separate
             // total because it has no number to fold into takes the pair's.
-            const TagLib::String carried = stated_total(numbers);
+            const TagLib::String carried = stated(stated_total(numbers));
             const bool keepsSeparate = !fanOut && current.isEmpty();
             delta[totalKey] = keepsSeparate && !carried.isEmpty()
                                   ? TagLib::StringList(carried)

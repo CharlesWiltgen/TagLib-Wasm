@@ -542,6 +542,13 @@ describe("native property patch decoding agrees on both bindings", () => {
       true,
     ],
     ["an undefined top-level field", { ...good, extra: undefined }, true],
+    [
+      "a malformed value under an empty key",
+      { ...good, edits: { "": 5, TITLE: ["T"] } },
+      false,
+    ],
+    ["edits as bytes", { ...good, edits: new Uint8Array(0) }, false],
+    ["spellings as bytes", { ...good, spellings: new Uint8Array(0) }, false],
   ];
   const expected = shapes.map(([label, , accepted]) => [label, accepted]);
 
@@ -646,6 +653,36 @@ it("an MP3's APEv2 holding only TRACKTOTAL takes a new pair's total on both back
         },
         `${backend}: the APEv2 total`,
       ).toStrictEqual({ TRCK: "5/15", totalTracks: ["15"] });
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// A zero total states none: "5/0" with a total clear leaves no total in any
+// tag, including a holder that keeps a separate one.
+it('a "5/0" pair with a total clear leaves an APEv2 holder no total on both backends', async () => {
+  const seed = await mp3With({
+    id3v2: [textFrame("TRCK", "3")],
+    ape: [apeText("TRACKTOTAL", "12")],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ trackNumber: ["5/0"], totalTracks: [] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        reopened.properties().totalTracks,
+        `${backend}: a "0" total was written`,
+      ).toBeUndefined();
     } finally {
       reopened.dispose();
     }

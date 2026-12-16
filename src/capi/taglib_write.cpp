@@ -119,11 +119,9 @@ static tl_error_code decode_property_map_entry(
     mpack_done_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     if (key.find('\0') != std::string::npos) return TL_ERROR_INVALID_INPUT;
-    if (key.empty()) {
-        taglib_wasm::discard_value(&reader);
-        return TL_SUCCESS;
-    }
 
+    // An empty key edits nothing, but its value is still checked, so a
+    // malformed patch is rejected whole on both bindings.
     const mpack_tag_t tag = mpack_peek_tag(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
     taglib_wasm::PropertyEdit edit;
@@ -134,6 +132,7 @@ static tl_error_code decode_property_map_entry(
         rc = read_named_values(reader, edit);
     }
     if (rc != TL_SUCCESS) return rc;
+    if (key.empty()) return TL_SUCCESS;
     edit.key = std::move(key);
     edits.push_back(std::move(edit));
     return TL_SUCCESS;

@@ -524,10 +524,17 @@ public:
         return keys;
     }
 
-    /** Whether \a value is a plain object (not null, not an array). */
+    /**
+     * Whether \a value is a plain object: its prototype is Object.prototype
+     * or null, as for a MessagePack map (a typed array is binary there).
+     */
     static bool isPlainObject(const val& value) {
-        return value.typeOf().as<std::string>() == "object" && !value.isNull() &&
-               !value.isArray();
+        if (value.typeOf().as<std::string>() != "object" || value.isNull()) {
+            return false;
+        }
+        const val object = val::global("Object");
+        const val proto = object.call<val>("getPrototypeOf", value);
+        return proto.isNull() || proto.strictlyEquals(object["prototype"]);
     }
 
     /** Read [string, ...] into \a out; false for anything else. */
