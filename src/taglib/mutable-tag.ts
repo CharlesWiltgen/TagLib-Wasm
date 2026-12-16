@@ -57,18 +57,23 @@ export interface MutableTag {
   setComment(value: string): MutableTag;
   /** Set the genre */
   setGenre(value: string): MutableTag;
-  /** Set the release year */
+  /**
+   * Set the release year as the DATE property; 0 clears it. Like `setDate`,
+   * it also removes a legacy `YEAR` copy of the date (a Vorbis `YEAR` field,
+   * an ID3v2 `TXXX:YEAR`, an MP4 freeform or WMA `YEAR` attribute).
+   */
   setYear(value: number): MutableTag;
   /**
    * Set the full release date at ISO precision (e.g. "1975-10-31") as the
    * DATE property. `setDate("")` clears it. Like `setYear`, it also removes a
-   * legacy Xiph `YEAR` field, another copy of the same date.
+   * legacy `YEAR` copy of the date.
    */
   setDate(value: string): MutableTag;
   /**
    * Set the track number as the TRACKNUMBER property: `"n/total"` with a
-   * positive `total`, else the bare number. A `value` of 0 clears it. Like
-   * every track write, it also removes a legacy Xiph `TRACKNUM` field.
+   * positive `total`, else the bare number. A `value` of 0 clears it. It also
+   * removes a legacy `TRACKNUM` copy of the track (a Vorbis `TRACKNUM` field,
+   * an ID3v2 `TXXX:TRACKNUM`, ...).
    */
   setTrack(value: number, total?: number): MutableTag;
 }

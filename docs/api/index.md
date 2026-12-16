@@ -1416,9 +1416,9 @@ interface MutableTag {
   setAlbum(value: string): MutableTag;
   setComment(value: string): MutableTag;
   setGenre(value: string): MutableTag;
-  setYear(value: number): MutableTag;
-  setDate(value: string): MutableTag; // Set the full release date (DATE); `year` reads its leading number. `setDate("")` clears it, and any legacy Xiph YEAR too.
-  setTrack(value: number, total?: number): MutableTag; // TRACKNUMBER: "n/total" with a positive total, else "n"; 0 clears. Removes any legacy Xiph TRACKNUM.
+  setYear(value: number): MutableTag; // DATE; 0 clears. Removes any legacy YEAR copy.
+  setDate(value: string): MutableTag; // The full release date (DATE); `year` reads its leading number. "" clears. Removes any legacy YEAR copy.
+  setTrack(value: number, total?: number): MutableTag; // TRACKNUMBER: "n/total" with a positive total, else "n"; 0 clears. Removes any legacy TRACKNUM copy.
 }
 ```
 
@@ -1431,8 +1431,10 @@ tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 ```
 
 The scalar accessors are a view of `properties()`. Each getter reads the same
-projection, and each setter is a property edit of one key: `TITLE`, `ARTIST`, `ALBUM`,
+projection, and each setter is a property edit of its field: `TITLE`, `ARTIST`, `ALBUM`,
 `COMMENT`, `GENRE`, `DATE` (for `setYear` and `setDate`) or `TRACKNUMBER`.
+The year and track setters also remove the field's legacy copy (`YEAR`,
+`TRACKNUM`), and a read falls back to it when the main key is absent.
 `comment` is the plain comment: on ID3v2 the comment frame without a
 description (never iTunes' Sound Check data), on Xiph the `COMMENT` field
 (`DESCRIPTION` is a separate property). An empty string or a `0` year or
