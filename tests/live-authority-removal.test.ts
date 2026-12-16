@@ -256,7 +256,7 @@ describe("shared native save policy", () => {
     }
   });
 
-  it.fails("APE: save({id3v1:'remove'}) is ignored and keeps the v1.0 block byte-identical [taglib-mfmy.16 3b]", async () => {
+  it("APE: save({id3v1:'remove'}) is ignored and keeps the v1.0 block byte-identical", async () => {
     const base = new Uint8Array(
       await readFile("lib/taglib/tests/data/mac-399.ape"),
     );
@@ -556,7 +556,45 @@ describe("APE-family scalar union reads", () => {
 });
 
 describe("round-8 physical owner precedence", () => {
-  it.fails("FLAC: Xiph TRACKNUMBER/COMMENT edits keep the 30-byte ID3v1.0 block byte-identical [taglib-mfmy.16 3b]", async () => {
+  // ID3v1::Tag::render always writes the v1.1 layout, truncating a 30-byte
+  // v1.0 comment, in every format that carries ID3v1. Save options are
+  // MPEG-only, so "keep" must not change the outcome elsewhere
+  // (taglib-kabx.21).
+  const RENDERING_FORMATS = [
+    { name: "FLAC", path: FIXTURE_PATH.flac },
+    { name: "TrueAudio", path: "lib/taglib/tests/data/empty.tta" },
+  ];
+  for (const format of RENDERING_FORMATS) {
+    for (const options of [undefined, { id3v1: "keep" as const }]) {
+      it(`${format.name}: a title edit keeps the 30-byte ID3v1.0 comment (save options ${JSON.stringify(options)})`, async () => {
+        const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+        const seed = cat(
+          new Uint8Array(await readFile(format.path)),
+          id3v1Tag({ title: "V1Title", comment30, genre: 17 }),
+        );
+        for (const backend of BACKENDS) {
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(seed.slice());
+          let saved: Uint8Array;
+          try {
+            file.tag().setTitle("Edited");
+            expect(file.save(options), `${backend}: save`).toStrictEqual(true);
+            saved = file.getFileBuffer();
+          } finally {
+            file.dispose();
+          }
+          expect(
+            new TextDecoder("latin1").decode(
+              id3v1AtEnd(saved)?.subarray(97, 127),
+            ),
+            `${backend}/${format.name}: the v1.0 comment keeps all 30 bytes`,
+          ).toStrictEqual(comment30);
+        }
+      });
+    }
+  }
+
+  it("FLAC: Xiph TRACKNUMBER/COMMENT edits keep the 30-byte ID3v1.0 block byte-identical", async () => {
     const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
     const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const block = id3v1Tag({

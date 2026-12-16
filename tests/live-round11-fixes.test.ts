@@ -644,7 +644,7 @@ describe("MP4 rating representations are shared and invalid text is skipped", ()
 
 describe("physical ID3v1 presence survives save", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] a footer whose only field is genre 250 survives an unrelated save [taglib-mfmy.16 3b]`, async () => {
+    it.fails(`[${backend}] a footer whose only field is genre 250 survives an unrelated save [taglib-mfmy.3 2a]`, async () => {
       const seed = await mp3With({
         id3v2: [fieldsFrame("TCOM", ["Comp"])],
         id3v1: { genre: 250 },
@@ -664,7 +664,7 @@ describe("physical ID3v1 presence survives save", () => {
       expect(block![127], `${backend}: genre byte survives`).toStrictEqual(250);
     });
 
-    it.fails(`[${backend}] a footer whose only field is a nonnumeric year survives an unrelated save [taglib-mfmy.16 3b]`, async () => {
+    it.fails(`[${backend}] a footer whose only field is a nonnumeric year survives an unrelated save [taglib-mfmy.3 2a]`, async () => {
       const seed = await mp3With({
         id3v2: [fieldsFrame("TCOM", ["Comp"])],
         id3v1: { year: "19??" },
@@ -686,6 +686,30 @@ describe("physical ID3v1 presence survives save", () => {
         `${backend}: year bytes survive`,
       ).toStrictEqual("19??");
     });
+
+    // The save-time half: TagLib drops a tag isEmpty() reports empty, and
+    // its getters read genre 250 and year "????" as nothing.
+    for (const id3v1 of [{ genre: 250 }, { year: "????" }]) {
+      it(`[${backend}] a no-op save keeps a footer whose only field is ${JSON.stringify(id3v1)}`, async () => {
+        const seed = await mp3With({
+          id3v2: [fieldsFrame("TCOM", ["Comp"])],
+          id3v1,
+        });
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed);
+        let saved: Uint8Array;
+        try {
+          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        expect(
+          id3v1AtEnd(saved),
+          `${backend}: the ID3v1 footer is byte-identical`,
+        ).toStrictEqual(seed.subarray(seed.length - 128));
+      });
+    }
 
     it(`[${backend}] an explicit genre clear still strips the footer`, async () => {
       const seed = await mp3With({

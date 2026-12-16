@@ -555,6 +555,29 @@ describe("MPEG duplicate policy", () => {
       });
     }
 
+    // In ID3v1.0 a 29- or 30-byte comment holds the track byte's place, so
+    // filling ID3v1's track from TRCK cut the comment to 28 bytes.
+    it(`[${backend}] a no-op save fills no track over a 30-byte ID3v1.0 comment`, async () => {
+      const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "5")],
+        id3v1: { title: "Song", comment30 },
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        id3v1AtEnd(saved),
+        `${backend}: the ID3v1.0 block is byte-identical`,
+      ).toStrictEqual(seed.subarray(seed.length - 128));
+    });
+
     // TagLib's fill overwrote a TRCK it could not read with ID3v1's track.
     it(`[${backend}] a no-op save keeps TRCK "A1" beside ID3v1 track 3`, async () => {
       const seed = await mp3With({

@@ -3,13 +3,16 @@
  *
  * A save calls TagLib's own File::save() (or, for MPEG, the TagLib save mask
  * selected by SaveOptions) and reparses the rendered bytes so the handle
- * reflects what a reopen would read. MPEG's ID3v1 <-> ID3v2 duplicate pass is
- * the one exception: TagLib's deletes values it cannot read, so the lossless
- * pass in taglib_id3_duplicate.h runs instead.
+ * reflects what a reopen would read. Two TagLib behaviors that lose data are
+ * corrected: MPEG's ID3v1 <-> ID3v2 duplicate pass deletes values it cannot
+ * read, so the lossless pass in taglib_id3_duplicate.h runs instead; and the
+ * ID3v1 rendering of every format drops a v1.0 comment's last two bytes and
+ * a footer TagLib reads as empty, which taglib_id3v1_render.h settles.
  */
 #pragma once
 
 #include "taglib_id3_duplicate.h"
+#include "taglib_id3v1_render.h"
 
 #include <fileref.h>
 #include <mpegfile.h>
@@ -82,7 +85,10 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     TagLib::File* established = ref->file();
     if (established == nullptr) return outcome;
     const std::type_info& establishedClass = typeid(*established);
+    const taglib_wasm::Id3v1Capture id3v1 =
+        taglib_wasm::capture_id3v1(established);
     if (!save_with_options(*ref, options)) return outcome;
+    taglib_wasm::settle_id3v1(established, id3v1);
     if (!reparse()) return outcome;
     if (ref == nullptr) return outcome;
     TagLib::File* reparsed = ref->file();

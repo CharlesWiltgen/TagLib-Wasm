@@ -154,7 +154,8 @@ inline bool id3v1_year_is_empty(const TagLib::ID3v1::Tag* v1) {
  * is empty" rule, field by field, with "empty" read so that no stored ID3v1
  * value counts as missing. The typed getters hide two: a genre byte outside
  * the list (250) reads "", and a year such as "????" reads 0. A described COMM
- * (iTunNORM) is not the comment, although comment() falls back to it.
+ * (iTunNORM) is not the comment, although comment() falls back to it. And a
+ * v1.0 comment that uses bytes 29 and 30 holds the track byte's place.
  */
 inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg) {
     const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
@@ -169,7 +170,11 @@ inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg) {
     }
     if (v1->genreNumber() == 255) v1->setGenre(v2->genre());
     if (id3v1_year_is_empty(v1)) v1->setYear(v2->year());
-    if (v1->track() == 0) v1->setTrack(v2->track());
+    // A v1.0 comment longer than 28 bytes occupies the track byte: filling
+    // the track would cut the comment to 28 (taglib_id3v1_render.h).
+    if (v1->track() == 0 && v1->comment().size() <= 28) {
+        v1->setTrack(v2->track());
+    }
 }
 
 /**

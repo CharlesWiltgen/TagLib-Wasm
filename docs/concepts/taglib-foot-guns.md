@@ -52,3 +52,33 @@ empty.
 **Tests.** `tests/property-raw-values.test.ts` ("an MPEG save keeps a
 TRCK/TDRC that narrows to 0"), `tests/live-round10-fixes.test.ts` ("MPEG
 duplicate policy") and `tests/live-handle-preservation.test.ts`.
+
+## ID3v1: a save truncates a 30-byte comment and deletes footers TagLib reads as empty
+
+This applies to every format that can carry an ID3v1 footer: MP3, APE,
+Musepack, WavPack, TrueAudio and FLAC.
+
+**TagLib.** Two things happen whenever a save renders the ID3v1 tag, even for
+an edit to an unrelated field such as the title:
+
+- TagLib always writes the ID3v1.1 layout: a 28-byte comment followed by a
+  track byte. An ID3v1.0 tag's comment can use all 30 bytes, and its last two
+  bytes were cut off.
+- TagLib writes the footer only when the tag reads as non-empty, and deletes
+  it otherwise. A footer whose only value is one TagLib reads as missing, such
+  as genre byte `250` or the year `????`, was deleted.
+
+**TagLib-Wasm.** After TagLib saves, TagLib-Wasm checks the footer:
+
+- A 30-byte comment is written back in full when neither the comment nor the
+  track number was changed. Setting either one writes TagLib's ID3v1.1 layout,
+  as before. On MP3, ID3v1's track is not filled in from ID3v2 when the
+  comment uses the track byte's place.
+- A footer TagLib deleted is written again, rendered by TagLib, when the tag
+  still holds stored values. A footer you clear or remove (`clearTags()`, or
+  `save({ id3v1: "remove" })` on MP3) stays removed.
+
+**Tests.** `tests/live-handle-preservation.test.ts`,
+`tests/live-authority-removal.test.ts`, `tests/ape-physical-delta.test.ts`,
+`tests/live-round11-fixes.test.ts` ("physical ID3v1 presence survives save")
+and `tests/wasi-path-io.test.ts`.

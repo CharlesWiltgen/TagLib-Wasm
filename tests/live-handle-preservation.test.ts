@@ -416,7 +416,7 @@ for (const backend of BACKENDS) {
       ).toBe(true);
     });
 
-    it.fails("MPEG: a 30-byte ID3v1.0 comment is not truncated by a title edit [taglib-mfmy.16 3b]", async () => {
+    it("MPEG: a 30-byte ID3v1.0 comment is not truncated by a title edit", async () => {
       taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
       const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
       const seed = await mp3With({
@@ -573,7 +573,7 @@ for (const backend of BACKENDS) {
 }
 
 describe("cross-backend ID3v1 preservation parity", () => {
-  it.fails("a total-only TRACKTOTAL write preserves the 30-byte ID3v1.0 comment identically on both backends [taglib-mfmy.16 3b]", async () => {
+  it.fails("a total-only TRACKTOTAL write preserves the 30-byte ID3v1.0 comment identically on both backends [taglib-mfmy.3 2a]", async () => {
     const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const seed = await mp3With({
       id3v2: [textFrame("TIT2", "OldTitle")],
@@ -617,7 +617,7 @@ describe("cross-backend ID3v1 preservation parity", () => {
     }
   });
 
-  it.fails("a TRACKTOTAL write over TRCK 0/10 keeps the numerator and v1.0 comment [taglib-mfmy.16 3b]", async () => {
+  it.fails("a TRACKTOTAL write over TRCK 0/10 keeps the numerator and v1.0 comment [taglib-mfmy.7 2f]", async () => {
     const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const seed = await mp3With({
       id3v2: [textFrame("TRCK", "0/10"), textFrame("TIT2", "OldTitle")],

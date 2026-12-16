@@ -260,7 +260,7 @@ describe("partial-save settlement resets per-generation mutation state", () => {
   for (const backend of BACKENDS) {
     // Emscripten was the defect (same native handle reloaded through
     // loadFromBuffer); WASI opens a fresh handle on load and is the baseline.
-    it.fails(`[${backend}] a stale comment edit does not disable v1.0 comment restore on the next save [taglib-mfmy.16 3b]`, async () => {
+    it(`[${backend}] a stale comment edit does not disable v1.0 comment restore on the next save`, async () => {
       const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
       const seed = await xingMp3With({
         id3v2: [textFrame("TIT2", "Old Title")],
@@ -526,7 +526,7 @@ describe("explicit raw ID3v2 frame ownership", () => {
 
 describe("ID3v1 owner applies only the named fields", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] an APE title write keeps ID3v1 year 19?? and genre 250 bytes [taglib-mfmy.16 3b]`, async () => {
+    it.fails(`[${backend}] an APE title write keeps ID3v1 year 19?? and genre 250 bytes [taglib-mfmy.3 2a]`, async () => {
       const base = new Uint8Array(
         await readFile("lib/taglib/tests/data/mac-399.ape"),
       );

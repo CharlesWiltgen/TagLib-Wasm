@@ -444,7 +444,7 @@ describe("APEv2 ID3v1 v1.0 comment preservation", () => {
 
   for (const backend of BACKENDS) {
     for (const format of ALL_APE_FORMATS) {
-      it.fails(`[${backend}] ${format.name}: unrelated property edit keeps the 30-byte comment [taglib-mfmy.16 3b]`, async () => {
+      it.fails(`[${backend}] ${format.name}: unrelated property edit keeps the 30-byte comment [taglib-mfmy.3 2a]`, async () => {
         const base = new Uint8Array(await readFile(format.path));
         const seedBytes = cat(
           base,
@@ -471,6 +471,47 @@ describe("APEv2 ID3v1 v1.0 comment preservation", () => {
           `${backend}/${format.name}: the property edit actually landed`,
         ).toStrictEqual({ key: "COMPOSER", value: "New", flags: 0 });
       });
+    }
+  }
+});
+
+// TagLib's save drops an ID3v1 tag that isEmpty() reports empty, and its
+// getters read a genre byte outside the list (250) and a year such as "????"
+// as nothing, so a footer holding only such a value was deleted.
+describe("APEv2-family ID3v1 footer read as empty", () => {
+  function storedOnly(field: "genre" | "year"): Uint8Array {
+    const block = new Uint8Array(128);
+    block.set(enc.encode("TAG"), 0);
+    block[127] = field === "genre" ? 250 : 255;
+    if (field === "year") block.set(enc.encode("????"), 93);
+    return block;
+  }
+
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      for (const field of ["genre", "year"] as const) {
+        it(`[${backend}] ${format.name}: a no-op save keeps a footer whose only value is a ${field} TagLib cannot read`, async () => {
+          const block = storedOnly(field);
+          const seedBytes = cat(
+            new Uint8Array(await readFile(format.path)),
+            apev2Tag([apeItem("COMPOSER", "Old")]),
+            block,
+          );
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(seedBytes);
+          let saved: Uint8Array;
+          try {
+            expect(file.save()).toStrictEqual(true);
+            saved = file.getFileBuffer();
+          } finally {
+            file.dispose();
+          }
+          expect(
+            saved.subarray(saved.length - 128),
+            `${backend}/${format.name}: the ID3v1 footer is byte-identical`,
+          ).toStrictEqual(block);
+        });
+      }
     }
   }
 });
