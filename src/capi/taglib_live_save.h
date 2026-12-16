@@ -12,7 +12,6 @@
 #pragma once
 
 #include "taglib_id3_duplicate.h"
-#include "taglib_id3v1_render.h"
 
 #include <fileref.h>
 #include <mpegfile.h>
@@ -43,7 +42,8 @@ struct LiveSaveOutcome {
  * pass is the lossless one (taglib_id3_duplicate.h) followed by a
  * DoNotDuplicate save, for every option combination.
  */
-inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options) {
+inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
+                      bool keepComment30) {
     const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
                                                    : TagLib::ID3v2::v4;
     if (options.id3v1Mode == 2) {
@@ -60,17 +60,22 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options) {
                                 : TagLib::MPEG::File::ID3v2;
     const auto strip = writeId3v1 ? TagLib::File::StripOthers
                                   : TagLib::File::StripNone;
-    taglib_wasm::duplicate_id3_tags_losslessly(&mpeg, tags, strip);
+    taglib_wasm::duplicate_id3_tags_losslessly(&mpeg, tags, strip,
+                                               keepComment30);
     return mpeg.save(tags, strip, version, TagLib::File::DoNotDuplicate);
 }
 
-/** Save through TagLib, mapping SaveOptions onto MPEG::File::save(). */
-inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options) {
+/**
+ * Save through TagLib, mapping SaveOptions onto MPEG::File::save().
+ * \a keepComment30 is capture_id3v1's verdict for this save.
+ */
+inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options,
+                              bool keepComment30) {
     TagLib::File* file = ref.file();
     if (file == nullptr) return false;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpeg == nullptr) return ref.save();
-    return save_mpeg(*mpeg, options);
+    return save_mpeg(*mpeg, options, keepComment30);
 }
 
 /**
@@ -87,7 +92,9 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     const std::type_info& establishedClass = typeid(*established);
     const taglib_wasm::Id3v1Capture id3v1 =
         taglib_wasm::capture_id3v1(established);
-    if (!save_with_options(*ref, options)) return outcome;
+    if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty())) {
+        return outcome;
+    }
     taglib_wasm::settle_id3v1(established, id3v1);
     if (!reparse()) return outcome;
     if (ref == nullptr) return outcome;

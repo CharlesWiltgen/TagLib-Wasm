@@ -36,6 +36,8 @@
 #ifndef TAGLIB_ID3_DUPLICATE_H
 #define TAGLIB_ID3_DUPLICATE_H
 
+#include "taglib_id3v1_render.h"
+
 #include <apetag.h>
 #include <commentsframe.h>
 #include <id3v1tag.h>
@@ -142,22 +144,16 @@ inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg) {
 }
 
 /**
- * True when ID3v1 stores no year. year() narrows a stored "????" to 0, so the
- * tag's own rendering is asked instead: an empty year renders as four NULs.
- */
-inline bool id3v1_year_is_empty(const TagLib::ID3v1::Tag* v1) {
-    return v1->render().mid(93, 4) == TagLib::ByteVector(4, '\0');
-}
-
-/**
  * ID3v2 -> ID3v1 (mpegfile.cpp:224-225): Tag::duplicate's "only if the target
  * is empty" rule, field by field, with "empty" read so that no stored ID3v1
  * value counts as missing. The typed getters hide two: a genre byte outside
  * the list (250) reads "", and a year such as "????" reads 0. A described COMM
- * (iTunNORM) is not the comment, although comment() falls back to it. And a
- * v1.0 comment that uses bytes 29 and 30 holds the track byte's place.
+ * (iTunNORM) is not the comment, although comment() falls back to it. And
+ * when \a keepComment30 (an unchanged v1.0 comment holds the track byte's
+ * place, capture_id3v1), the track is not filled.
  */
-inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg) {
+inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg,
+                                       bool keepComment30) {
     const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
     if (v2 == nullptr) return;
     TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag(true);
@@ -170,11 +166,7 @@ inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg) {
     }
     if (v1->genreNumber() == 255) v1->setGenre(v2->genre());
     if (id3v1_year_is_empty(v1)) v1->setYear(v2->year());
-    // A v1.0 comment longer than 28 bytes occupies the track byte: filling
-    // the track would cut the comment to 28 (taglib_id3v1_render.h).
-    if (v1->track() == 0 && v1->comment().size() <= 28) {
-        v1->setTrack(v2->track());
-    }
+    if (v1->track() == 0 && !keepComment30) v1->setTrack(v2->track());
 }
 
 /**
@@ -183,14 +175,15 @@ inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg) {
  * the same conditions as mpegfile.cpp:221-225.
  */
 inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg, int tags,
-                                          TagLib::File::StripTags strip) {
+                                          TagLib::File::StripTags strip,
+                                          bool keepComment30) {
     using TagLib::MPEG::File;
     const bool othersKept = strip != TagLib::File::StripOthers;
     if ((tags & File::ID3v2) && (othersKept || (tags & File::ID3v1))) {
         duplicate_id3v1_into_id3v2(mpeg);
     }
     if ((tags & File::ID3v1) && (othersKept || (tags & File::ID3v2))) {
-        duplicate_id3v2_into_id3v1(mpeg);
+        duplicate_id3v2_into_id3v1(mpeg, keepComment30);
     }
 }
 

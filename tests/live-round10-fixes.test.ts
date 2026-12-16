@@ -578,6 +578,84 @@ describe("MPEG duplicate policy", () => {
       ).toStrictEqual(seed.subarray(seed.length - 128));
     });
 
+    // The v1.0 verdict comes from the on-disk block, never from the comment's
+    // length: a new ID3v1 whose comment came from a long COMM still gets the
+    // track, and comment bytes 29-30 that are only padding hold nothing.
+    const commFrame = (text: string) =>
+      frame(
+        "COMM",
+        cat(
+          new Uint8Array([3]),
+          enc.encode("eng"),
+          new Uint8Array([0]),
+          enc.encode(text),
+        ),
+      );
+    const TRACK_FILLS: Array<{
+      name: string;
+      seed: Parameters<typeof mp3With>[0];
+    }> = [
+      {
+        name: "a new ID3v1 whose comment came from a 30-character COMM",
+        seed: {
+          id3v2: [
+            textFrame("TIT2", "Song"),
+            textFrame("TRCK", "5"),
+            commFrame("Amazon.com Song ID: 2345678901"),
+          ],
+        },
+      },
+      {
+        name: "a v1.0 comment padded with spaces to 30 bytes",
+        seed: {
+          id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "5")],
+          id3v1: { title: "Song", comment30: "Hello".padEnd(30, " ") },
+        },
+      },
+    ];
+    for (const fill of TRACK_FILLS) {
+      it(`[${backend}] a no-op save fills ID3v1's track beside ${fill.name}`, async () => {
+        const seed = await mp3With(fill.seed);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed);
+        let saved: Uint8Array;
+        try {
+          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const block = id3v1AtEnd(saved);
+        expect(
+          [block?.[125], block?.[126]],
+          `${backend}: ID3v1.1 track`,
+        ).toStrictEqual([0, 5]);
+      });
+    }
+
+    // A comment edit is the caller's: one that keeps the first 28 bytes must
+    // not get the old 29th and 30th back.
+    it(`[${backend}] a 28-character comment edit over a v1.0 comment is not reverted`, async () => {
+      const seed = await mp3With({
+        id3v2: [textFrame("TIT2", "Song")],
+        id3v1: { title: "Song", comment30: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123" },
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        file.tag().setComment("ABCDEFGHIJKLMNOPQRSTUVWXYZ01");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      expect(
+        id3v1Field(id3v1AtEnd(saved), 97, 30),
+        `${backend}: ID3v1 holds the edited comment`,
+      ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ01");
+    });
+
     // TagLib's fill overwrote a TRCK it could not read with ID3v1's track.
     it(`[${backend}] a no-op save keeps TRCK "A1" beside ID3v1 track 3`, async () => {
       const seed = await mp3With({

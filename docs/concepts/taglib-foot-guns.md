@@ -72,8 +72,9 @@ an edit to an unrelated field such as the title:
 
 - A 30-byte comment is written back in full when neither the comment nor the
   track number was changed. Setting either one writes TagLib's ID3v1.1 layout,
-  as before. On MP3, ID3v1's track is not filled in from ID3v2 when the
-  comment uses the track byte's place.
+  as before, and comment bytes 29 and 30 that are only spaces count as
+  padding. While such a comment is kept, ID3v1's track is not filled in from
+  ID3v2 on MP3, since the comment uses the track byte's place.
 - A footer TagLib deleted is written again, rendered by TagLib, when the tag
   still holds stored values. A footer you clear or remove (`clearTags()`, or
   `save({ id3v1: "remove" })` on MP3) stays removed.

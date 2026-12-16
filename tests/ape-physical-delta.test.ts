@@ -475,6 +475,35 @@ describe("APEv2 ID3v1 v1.0 comment preservation", () => {
   }
 });
 
+describe("APEv2-family ID3v1 v1.0 comment edits", () => {
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      it(`[${backend}] ${format.name}: a 28-character comment edit over a v1.0 comment is not reverted`, async () => {
+        const seedBytes = cat(
+          new Uint8Array(await readFile(format.path)),
+          id3v1Block("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"),
+        );
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seedBytes);
+        let saved: Uint8Array;
+        try {
+          file.tag().setComment("ABCDEFGHIJKLMNOPQRSTUVWXYZ01");
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        expect(
+          new TextDecoder("latin1").decode(
+            saved.subarray(saved.length - 31, saved.length - 1),
+          ),
+          `${backend}/${format.name}: ID3v1 holds the edited comment`,
+        ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ01\0\0");
+      });
+    }
+  }
+});
+
 // TagLib's save drops an ID3v1 tag that isEmpty() reports empty, and its
 // getters read a genre byte outside the list (250) and a year such as "????"
 // as nothing, so a footer holding only such a value was deleted.

@@ -20,12 +20,14 @@
  * - A footer that was on disk, that TagLib dropped although the live tag still
  *   renders stored values, is appended again, rendered by TagLib. An explicit
  *   removal frees the tag object, so it is never undone.
- * - The v1.0 comment's last two bytes are written back when the saved
- *   comment's first 28 bytes equal the captured ones and the saved track byte
- *   is 0: the caller changed neither the comment nor the track.
+ * - The v1.0 comment's last two bytes are written back when the caller
+ *   changed neither the comment nor the track (the live tag still reads the
+ *   on-disk comment, and its track is 0), and the bytes are not padding. On
+ *   MPEG the duplicate pass then fills no track into their place.
  *
  * Both steps act only on TagLib's lossy output, so they go inert, not wrong,
- * if TagLib changes; taglib-mfmy.22 adds the native drift test.
+ * if TagLib changes. No TypeScript test can observe TagLib's raw rendering, so
+ * the "delete this guard" test is native: taglib-mfmy.22.
  */
 #ifndef TAGLIB_ID3V1_RENDER_H
 #define TAGLIB_ID3V1_RENDER_H
@@ -77,6 +79,8 @@ inline Id3v1Presence id3v1_presence(TagLib::File* file) {
 }
 
 inline constexpr TagLib::offset_t kId3v1BlockSize = 128;
+inline constexpr unsigned int kId3v1YearOffset = 93;
+inline constexpr unsigned int kId3v1YearSize = 4;
 inline constexpr unsigned int kId3v1CommentOffset = 97;
 inline constexpr unsigned int kId3v1CommentPrefix = 28;
 inline constexpr unsigned int kId3v1CommentSize = 30;
@@ -91,23 +95,58 @@ inline TagLib::ByteVector trailing_id3v1_block(TagLib::File* file) {
     return block;
 }
 
+/**
+ * True when ID3v1 stores no year. year() narrows a stored "????" to 0, so the
+ * tag's own rendering is asked instead: an empty year renders as four NULs.
+ */
+inline bool id3v1_year_is_empty(const TagLib::ID3v1::Tag* v1) {
+    return v1->render().mid(kId3v1YearOffset, kId3v1YearSize) ==
+           TagLib::ByteVector(kId3v1YearSize, '\0');
+}
+
 /** What the save may lose, read before it. */
 struct Id3v1Capture {
     bool onDisk = false;
-    /** The 30-byte v1.0 comment; empty unless its last two bytes matter. */
+    /**
+     * The on-disk v1.0 comment when the save must keep all 30 bytes, else
+     * empty. This is the one verdict on "an unchanged v1.0 comment holds the
+     * track byte's place": the MPEG duplicate pass then fills no track, and
+     * settle_id3v1 restores the last two bytes.
+     */
     TagLib::ByteVector comment30;
 };
 
+/** True when \a bytes hold only padding (spaces or NULs). */
+inline bool id3v1_is_padding(const TagLib::ByteVector& bytes) {
+    for (const char byte : bytes) {
+        if (byte != ' ' && byte != '\0') return false;
+    }
+    return true;
+}
+
 inline Id3v1Capture capture_id3v1(TagLib::File* file) {
     Id3v1Capture capture;
-    if (!id3v1_presence(file).onDisk) return capture;
+    const Id3v1Presence presence = id3v1_presence(file);
+    if (!presence.onDisk) return capture;
     const TagLib::ByteVector block = trailing_id3v1_block(file);
     if (block.isEmpty()) return capture;
     capture.onDisk = true;
-    // v1.1 (a NUL at byte 125) and a short v1.0 comment both render intact.
-    if (block[kId3v1CommentOffset + kId3v1CommentPrefix] != 0) {
-        capture.comment30 = block.mid(kId3v1CommentOffset, kId3v1CommentSize);
+    // v1.1 (a NUL at byte 125) and a short v1.0 comment both render intact,
+    // and comment bytes 29-30 that are only padding hold nothing.
+    const unsigned int marker = kId3v1CommentOffset + kId3v1CommentPrefix;
+    if (block[marker] == 0 || id3v1_is_padding(block.mid(marker, 2))) {
+        return capture;
     }
+    // Keep it only while the caller has changed neither the track nor the
+    // comment: the live comment still equals TagLib's own v1.0 read of these
+    // bytes (id3v1tag.cpp:254).
+    const TagLib::ByteVector comment =
+        block.mid(kId3v1CommentOffset, kId3v1CommentSize);
+    if (presence.tag == nullptr || presence.tag->track() != 0 ||
+        presence.tag->comment() != TagLib::String(comment)) {
+        return capture;
+    }
+    capture.comment30 = comment;
     return capture;
 }
 
