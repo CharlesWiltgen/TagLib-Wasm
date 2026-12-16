@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import { expectThrows } from "../../tests/_assert-helpers.ts";
-import { assertFrameId, assertMp3, toPublicFrame } from "./id3v2-frames.ts";
+import {
+  assertFrameId,
+  assertId3v2Format,
+  assertMp3,
+  toPublicFrame,
+} from "./id3v2-frames.ts";
 import { MetadataError, UnsupportedFormatError } from "../errors/classes.ts";
 
 describe("assertFrameId", () => {
@@ -22,6 +27,26 @@ describe("assertMp3", () => {
     assertMp3("MP3");
     expectThrows(() => assertMp3("FLAC"), UnsupportedFormatError);
     expectThrows(() => assertMp3("WAV"), UnsupportedFormatError);
+  });
+});
+
+describe("assertId3v2Format", () => {
+  it("passes for every format with an ID3v2 tag and throws otherwise", () => {
+    for (const format of [
+      "MP3",
+      "AAC",
+      "FLAC",
+      "WAV",
+      "AIFF",
+      "DSF",
+      "DSDIFF",
+      "TTA",
+    ]) {
+      assertId3v2Format(format);
+    }
+    for (const format of ["OGG", "MP4", "APE", "WMA", "MKA"]) {
+      expectThrows(() => assertId3v2Format(format), UnsupportedFormatError);
+    }
   });
 });
 

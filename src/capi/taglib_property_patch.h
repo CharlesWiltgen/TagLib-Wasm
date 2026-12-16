@@ -24,8 +24,9 @@
  *   Matroska  SimpleTag by SimpleTag, asked of a scratch Matroska::Tag the
  *             same way, so language, default flag and spelling survive
  *   others    the tag's own properties(), patched, through that tag's
- *             setProperties() (lossless for Xiph, RIFF INFO, MP4 and ASF
- *             until slices 2d/2e give MP4 and ASF item-level writes)
+ *             setProperties(): lossless for Xiph and RIFF INFO; MP4 and ASF
+ *             keep TagLib's replace-style loss until slices 2d/2e give them
+ *             item-level writes
  *
  * The probes ask TagLib rather than copying its key tables, so they cannot
  * drift. The fan-out list is copied from TagLib: the native drift test

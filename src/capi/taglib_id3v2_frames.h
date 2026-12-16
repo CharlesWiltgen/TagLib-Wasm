@@ -6,17 +6,61 @@
 
 #ifdef __cplusplus
 
+#include <dsdiff/dsdifffile.h>
+#include <flac/flacfile.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
 #include <mpeg/id3v2/id3v2frame.h>
 #include <mpeg/id3v2/id3v2framefactory.h>
 #include <mpeg/id3v2/id3v2header.h>
 #include <mpeg/id3v2/id3v2synchdata.h>
+#include <mpeg/id3v2/id3v2tag.h>
+#include <mpeg/mpegfile.h>
+#include <riff/wav/wavfile.h>
 #include <tbytevector.h>
+#include <tfile.h>
+#include <trueaudio/trueaudiofile.h>
 
 #include <cstdint>
 #include <string>
 
-namespace TagLib { class File; }
+namespace taglib_wasm {
+
+/** Whether \a file's TagLib class carries an ID3v2 tag. */
+inline bool file_carries_id3v2(TagLib::File* file) {
+    return dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::FLAC::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::RIFF::WAV::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::DSDIFF::File*>(file) != nullptr ||
+           dynamic_cast<TagLib::ID3v2::Tag*>(file->tag()) != nullptr;
+}
+
+/**
+ * The live ID3v2 tag of \a file (MPEG, FLAC, WAV, TrueAudio, DSDIFF, and AIFF
+ * and DSF, whose only tag is ID3v2), created when \a create and the format
+ * allows it; nullptr when there is none. The live tag, not hasID3v2Tag():
+ * a pending write lives on the in-memory tag before it is on disk.
+ */
+inline TagLib::ID3v2::Tag* file_id3v2_tag(TagLib::File* file, bool create) {
+    if (auto* f = dynamic_cast<TagLib::MPEG::File*>(file)) {
+        return f->ID3v2Tag(create);
+    }
+    if (auto* f = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        return f->ID3v2Tag(create);
+    }
+    if (auto* f = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        return f->ID3v2Tag();
+    }
+    if (auto* f = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+        return f->ID3v2Tag(create);
+    }
+    if (auto* f = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        return f->ID3v2Tag(create);
+    }
+    return dynamic_cast<TagLib::ID3v2::Tag*>(file->tag());
+}
+
+}  // namespace taglib_wasm
 
 /**
  * Build a frame from a raw body for \a id using TagLib's frame factory, so a
@@ -76,7 +120,8 @@ inline RenderedId3v2Frame render_id3v2_frame(
 
 // Serialize raw ID3v2 frames to msgpack array [{id, data, flags}].
 // id_filter: NULL or "" = all frames; else exact 4-char frame ID match.
-// MP3 only: returns TL_ERROR_UNSUPPORTED_FORMAT for other formats.
+// Every format that carries ID3v2 (file_carries_id3v2); returns
+// TL_ERROR_UNSUPPORTED_FORMAT for the others.
 tl_error_code read_id3v2_frames_to_msgpack(
     TagLib::File* file, const char* id_filter,
     uint8_t** out_buf, size_t* out_size);

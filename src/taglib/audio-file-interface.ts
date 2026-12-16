@@ -54,11 +54,12 @@ export interface AudioFile {
   properties(): PropertyMap;
 
   /**
-   * Merge a partial PropertyMap into the file's live TagLib property map:
-   * named keys are replaced, keys the map omits keep their existing native
-   * spelling, and an empty array removes a key. Editing a field replaces or
-   * removes every native spelling of it (read aliases resolve to the canonical
-   * key). The merged map is written through TagLib's `File::setProperties()`.
+   * Apply a partial PropertyMap: named keys are replaced, an empty array
+   * removes a key, and every key the map omits is left as it is, byte for
+   * byte. Editing a field replaces or removes every native spelling of it
+   * (read aliases resolve to the canonical key). Each tag TagLib's own
+   * `File::setProperties()` would write takes only the named keys, through
+   * that tag's API; a removal also reaches the file's other tags.
    */
   setProperties(properties: PropertyMap): void;
 
@@ -82,8 +83,8 @@ export interface AudioFile {
   getProperty(key: string): string[] | undefined;
 
   /**
-   * Set a single property value (typed version): reads `File::properties()`,
-   * replaces the key, and writes the map back through `File::setProperties()`.
+   * Set a single property value (typed version): a one-key
+   * {@link setProperties} edit.
    * Boolean values are converted to the canonical `"1"`/`"0"` wire strings
    * before dispatch on both backends.
    */
@@ -344,7 +345,8 @@ export interface AudioFile {
   setRating(rating: number, email?: string): void;
 
   /**
-   * Raw ID3v2 frame bodies by frame ID (MP3/ADTS AAC only) — the escape
+   * Raw ID3v2 frame bodies by frame ID (every format with an ID3v2 tag:
+   * MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio) — the escape
    * hatch for vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Raw
    * reads report the live tag, including typed edits made before save. Frames
    * are built with TagLib's frame factory: a modeled ID (TIT2, COMM, APIC, …)
@@ -353,7 +355,8 @@ export interface AudioFile {
    * stays an unknown frame and its bytes round-trip verbatim. Raw and typed
    * writes operate on the same live tag, so for the same frame ID the later
    * write wins. Frames with compression/encryption flags are not supported for
-   * write.
+   * write. A save refuses a file holding an encrypted or grouped frame;
+   * remove or replace it first.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 
@@ -361,7 +364,7 @@ export interface AudioFile {
    * Replace ALL frames carrying `id` with the given bodies (per-ID list
    * replace; empty array removes them all). Modeled IDs are constructed with
    * TagLib's frame factory; bytes round-trip verbatim for IDs TagLib does not
-   * model. MP3/ADTS AAC only.
+   * model. Formats as for getId3v2Frames.
    */
   setId3v2Frames(id: string, data: Uint8Array[]): void;
 

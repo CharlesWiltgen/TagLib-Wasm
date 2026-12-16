@@ -32,8 +32,9 @@ tl_error_code read_id3v2_frames_to_msgpack(
     TagLib::File* file, const char* id_filter,
     uint8_t** out_buf, size_t* out_size)
 {
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return TL_ERROR_UNSUPPORTED_FORMAT;
+    if (file == nullptr || !taglib_wasm::file_carries_id3v2(file)) {
+        return TL_ERROR_UNSUPPORTED_FORMAT;
+    }
 
     size_t filter_len = 0;
     if (id_filter) {
@@ -41,12 +42,8 @@ tl_error_code read_id3v2_frames_to_msgpack(
     }
     const bool has_filter = filter_len > 0;
 
-    // The live tag, not hasID3v2Tag(): that tests the on-disk location
-    // (mpegfile.cpp:462-465), while read() ends with ID3v2Tag(true)
-    // (mpegfile.cpp:510-512). On a tagless file the live tag is where a
-    // pending raw write lives, and where a pending removal must apply.
     std::vector<TagLib::ID3v2::Frame*> matched;
-    TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag();
+    TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, false);
     if (tag && (!has_filter || filter_len == 4)) {
         for (const auto& frame : tag->frameList()) {
             if (frame_matches_filter(frame, id_filter, has_filter, filter_len))
@@ -86,14 +83,14 @@ tl_error_code read_id3v2_frames_to_msgpack(
 }
 
 static tl_error_code apply_frame_set(
-    TagLib::MPEG::File* mpeg, const char id[4],
+    TagLib::File* file, const char id[4],
     const std::vector<TagLib::ByteVector>& bodies)
 {
     TagLib::ByteVector idBv(id, 4);
     if (bodies.empty()) {
         // Same live-tag rule as the reader above: a removal must reach a frame
         // that only exists on the in-memory tag.
-        if (TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag()) {
+        if (TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, false)) {
             tag->removeFrames(idBv);
         }
         return TL_SUCCESS;
@@ -110,19 +107,23 @@ static tl_error_code apply_frame_set(
         }
         frames.push_back(frame);
     }
-    TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
+    TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, true);
+    if (tag == nullptr) {
+        for (TagLib::ID3v2::Frame* built : frames) delete built;
+        return TL_ERROR_UNSUPPORTED_FORMAT;
+    }
     tag->removeFrames(idBv);
     for (TagLib::ID3v2::Frame* frame : frames) tag->addFrame(frame);
     return TL_SUCCESS;
 }
 
-// Reads one `{frameId: [bin, ...]}` map entry and applies it (MP3 only; for
-// non-MP3 files the entry is still fully parsed so the reader stays in sync,
-// but application is skipped, matching the silent-skip idiom of other
-// modules). Returns TL_ERROR_PARSE_FAILED on malformed input; the caller is
+// Reads one `{frameId: [bin, ...]}` map entry and applies it (formats that
+// carry ID3v2; for the others the entry is still fully parsed so the reader
+// stays in sync, but application is skipped, matching the silent-skip idiom
+// of other modules). Returns TL_ERROR_PARSE_FAILED on malformed input; the caller is
 // responsible for destroying the reader and propagating the failure.
 static tl_error_code parse_one_frame_entry(
-    mpack_reader_t* reader, TagLib::MPEG::File* mpeg)
+    mpack_reader_t* reader, TagLib::File* id3v2File)
 {
     uint32_t idlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_SUCCESS;
@@ -154,19 +155,20 @@ static tl_error_code parse_one_frame_entry(
     }
     mpack_done_array(reader);
 
-    if (mpeg) return apply_frame_set(mpeg, frame_id.data(), bodies);
+    if (id3v2File) return apply_frame_set(id3v2File, frame_id.data(), bodies);
     return TL_SUCCESS;
 }
 
 // Parses the id3v2Frames value (a `{frameId: [bin, ...]}` map) and applies
-// each per-ID frame set to file. Non-MP3 files: still parses every entry
+// each per-ID frame set to file. Formats without ID3v2: still parses every entry
 // below to keep the reader in sync, but skips application, matching the
 // silent-skip idiom of other modules. Returns TL_ERROR_PARSE_FAILED on
 // malformed input; the caller is responsible for destroying the reader.
 static tl_error_code apply_id3v2_frames_map(
     mpack_reader_t* reader, TagLib::File* file)
 {
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+    TagLib::File* id3v2File =
+        taglib_wasm::file_carries_id3v2(file) ? file : nullptr;
     if (mpack_tag_t tag = mpack_peek_tag(reader); tag.type != mpack_type_map) {
         taglib_wasm::discard_value(reader);
         return TL_SUCCESS;
@@ -174,7 +176,7 @@ static tl_error_code apply_id3v2_frames_map(
 
     uint32_t id_count = mpack_expect_map(reader);
     for (uint32_t j = 0; j < id_count; j++) {
-        if (const tl_error_code rc = parse_one_frame_entry(reader, mpeg);
+        if (const tl_error_code rc = parse_one_frame_entry(reader, id3v2File);
             rc != TL_SUCCESS) {
             return rc;
         }

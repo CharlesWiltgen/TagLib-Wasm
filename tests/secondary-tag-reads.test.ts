@@ -423,3 +423,143 @@ describe("secondary-tag reads", () => {
     }
   });
 });
+
+/** A 128-byte ID3v1 block holding only \a title. */
+function id3v1TitleBlock(title: string): Uint8Array {
+  const block = new Uint8Array(128);
+  block.set(text.encode("TAG"), 0);
+  block.set(text.encode(title), 3);
+  block[127] = 255;
+  return block;
+}
+
+/** A v2.4 ID3v2 tag holding one UTF-8 TIT2 frame. */
+function id3v2Title(title: string): Uint8Array {
+  const body = new Uint8Array([3, ...text.encode(title)]);
+  const tag = new Uint8Array(10 + 10 + body.length);
+  tag.set(text.encode("ID3"), 0);
+  tag[3] = 4;
+  putSynchsafe(tag, 6, 10 + body.length);
+  tag.set(text.encode("TIT2"), 10);
+  putSynchsafe(tag, 14, body.length);
+  tag.set(body, 20);
+  return tag;
+}
+
+/** The WAV fixture with its `id3 ` chunk dropped, so RIFF INFO is its only tag. */
+function infoOnlyWav(wav: Uint8Array): Uint8Array {
+  const kept: Uint8Array[] = [wav.subarray(0, 12)];
+  for (let o = 12; o + 8 <= wav.length;) {
+    const size = u32le(wav, o + 4);
+    const end = Math.min(wav.length, o + 8 + size + (size % 2));
+    if (ascii(wav, o, 4) !== "id3 " && ascii(wav, o, 4) !== "ID3 ") {
+      kept.push(wav.subarray(o, end));
+    }
+    o = end;
+  }
+  const out = new Uint8Array(kept.reduce((n, part) => n + part.length, 0));
+  let o = 0;
+  for (const part of kept) {
+    out.set(part, o);
+    o += part.length;
+  }
+  putU32le(out, 4, out.length - 8);
+  return out;
+}
+
+const DATA = "lib/taglib/tests/data";
+const cat2 = (a: Uint8Array, b: Uint8Array) => {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+};
+
+// A write that creates the primary tag (APEv2, ID3v2, Xiph) used to copy the
+// secondary tag's values into it, through the whole-map round trip. Since 2a
+// the write names only its own keys, so properties() must fall back to the
+// secondary tag for the rest (2b's projection). Saved bytes keep the value.
+describe("secondary-only values after a write creates the primary tag", () => {
+  const SHAPES = [
+    {
+      name: "APE with ID3v1 only",
+      seed: async () =>
+        cat2(
+          new Uint8Array(await readFile(`${DATA}/mac-399.ape`)),
+          id3v1TitleBlock("Kept"),
+        ),
+    },
+    {
+      name: "TrueAudio with ID3v1 only",
+      seed: async () =>
+        cat2(
+          new Uint8Array(await readFile(`${DATA}/empty.tta`)),
+          id3v1TitleBlock("Kept"),
+        ),
+    },
+    {
+      name: "FLAC with ID3v2 only",
+      seed: async () =>
+        cat2(
+          id3v2Title("Kept"),
+          new Uint8Array(await readFile(`${DATA}/no-tags.flac`)),
+        ),
+    },
+    {
+      name: "WAV with RIFF INFO only",
+      seed: async () =>
+        infoOnlyWav(new Uint8Array(await readFile(FIXTURE_PATH.wav))),
+      title: "Kiss",
+    },
+  ];
+  for (const shape of SHAPES) {
+    it.fails(`${shape.name}: a COMPOSER write keeps the secondary title in properties() [taglib-mfmy.3 2b]`, async () => {
+      const seed = await shape.seed();
+      const title = shape.title ?? "Kept";
+      for (const backend of BACKENDS) {
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        const file = await taglib.open(seed.slice());
+        try {
+          expect(
+            file.properties().title,
+            `${backend}: seeded title`,
+          ).toStrictEqual([title]);
+          file.setProperties({ COMPOSER: ["C"] });
+          expect(
+            file.properties().title,
+            `${backend}: the secondary title after the write`,
+          ).toStrictEqual([title]);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+  }
+
+  it.fails("clearTags removes RIFF INFO's non-basic fields beside ID3v2 [taglib-mfmy.3 2b]", async () => {
+    const wav = new Uint8Array(await readFile(FIXTURE_PATH.wav));
+    expect(riffInfoValue(wav, "INAM"), "fixture carries INFO").not.toBe("");
+    const taglib = await TagLib.initialize();
+    const seeded = await taglib.open(wav.slice());
+    let withInfo: Uint8Array;
+    try {
+      // A non-basic field only INFO holds: the write reaches INFO and ID3v2,
+      // then ID3v2's copy is removed.
+      seeded.setProperties({ COPYRIGHT: ["(c) Info"] });
+      seeded.removeId3v2Frames("TCOP");
+      expect(seeded.save()).toStrictEqual(true);
+      withInfo = seeded.getFileBuffer();
+    } finally {
+      seeded.dispose();
+    }
+    expect(riffInfoValue(withInfo, "ICOP"), "seeded ICOP").toStrictEqual(
+      "(c) Info",
+    );
+    const { clearTags } = await import("../src/simple/index.ts");
+    const cleared = await clearTags(withInfo);
+    expect(
+      riffInfoValue(cleared, "ICOP"),
+      "ICOP after clearTags",
+    ).toStrictEqual("");
+  });
+});

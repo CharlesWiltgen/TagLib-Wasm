@@ -3,9 +3,8 @@
  *
  * A public property key can arrive camelCase, canonical wire form, or a read
  * alias ("ALBUM ARTIST"). Every spelling of one field resolves to the same
- * canonical wire key here, so reads, single-property writes and the
- * read-modify-write merge used by replace-style TagLib::File::setProperties
- * all agree on which native keys one field owns.
+ * canonical wire key here, so reads, single-property writes and multi-key
+ * edits all agree on which native keys one field owns.
  */
 
 import {
@@ -57,9 +56,9 @@ function setOwnValue(
 /**
  * Convert a caller's partial property update into the native patch payload:
  * canonical wire keys (an empty list removes) plus empty-list removals for
- * every other safe alias spelling of an edited field. Native C++ applies this
- * against the live File::properties() map, so untouched native fields (even
- * valid `----:` keys) survive the format's replace-style setProperties().
+ * every other safe alias spelling of an edited field. Native C++ applies only
+ * these keys, tag by tag (src/capi/taglib_property_patch.h), so untouched
+ * native fields (even valid `----:` keys) are never rewritten.
  */
 export function toNativePropertyPatch(
   update: Readonly<Record<string, readonly string[] | undefined>>,

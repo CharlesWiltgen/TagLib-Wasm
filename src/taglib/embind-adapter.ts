@@ -150,9 +150,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
-  // Raw setProperties applies a native patch merge in C++ against the live
-  // File::properties() map (not a JS reconstruction); the patch payload adds
-  // alias-spelling removals so edits replace every native spelling.
+  // Raw setProperties applies the patch natively, tag by tag
+  // (src/capi/taglib_property_patch.h); the payload adds alias-spelling
+  // removals so edits replace every native spelling.
   const applyPropertyPatch = (
     update: Record<string, string[]> | Readonly<Record<string, string[]>>,
   ): boolean => rawProperties.setProperties(toNativePropertyPatch(update));

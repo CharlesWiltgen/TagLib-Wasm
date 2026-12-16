@@ -16,6 +16,29 @@ export function assertMp3(format: string, operation = "id3v2Frames"): void {
   }
 }
 
+/**
+ * The formats whose TagLib class carries an ID3v2 tag: the raw frame API
+ * works on each (native file_carries_id3v2, taglib_id3v2_frames.h).
+ */
+const ID3V2_FORMATS = [
+  "MP3",
+  "AAC",
+  "FLAC",
+  "WAV",
+  "AIFF",
+  "DSF",
+  "DSDIFF",
+  "TTA",
+] as const;
+
+export function assertId3v2Format(format: string): void {
+  if (!(ID3V2_FORMATS as readonly string[]).includes(format)) {
+    throw new UnsupportedFormatError(format, [...ID3V2_FORMATS], {
+      operation: "id3v2Frames",
+    });
+  }
+}
+
 export function assertFrameId(id: string, operation: "read" | "write"): void {
   if (!FRAME_ID_PATTERN.test(id)) {
     throw new MetadataError(

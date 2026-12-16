@@ -1,8 +1,9 @@
 // Drift test for src/capi/taglib_property_patch.h: property_targets() copies
 // each format's File::setProperties() fan-out. For every format, TagLib's own
 // whole-map write must reach exactly the tags property_targets() lists as its
-// fan-out, and none of the file's other tags. A failure means TagLib changed
-// its fan-out: update property_targets() to match.
+// fan-out, and property_targets() must list every tag the class carries
+// (listed here independently). A failure means TagLib changed its fan-out or
+// a tag is missing: update property_targets() to match.
 #include "taglib_property_patch.h"
 
 #include <apefile.h>
@@ -27,6 +28,7 @@
 namespace {
 
 using Seed = void (*)(TagLib::File*);
+using Tags = std::vector<TagLib::Tag*> (*)(TagLib::File*);
 
 struct Case {
     const char* name;
@@ -34,6 +36,8 @@ struct Case {
     // Gives the file every secondary tag its class can carry, so each one is
     // either in the fan-out or provably outside it.
     Seed seed;
+    // Every tag the class carries, from its own accessors.
+    Tags all;
 };
 
 template <typename F>
@@ -58,6 +62,35 @@ void seed_dsdiff(TagLib::File* file) {
 }
 
 void seed_none(TagLib::File*) {}
+
+std::vector<TagLib::Tag*> mpeg_tags(TagLib::File* file) {
+    auto* f = dynamic_cast<TagLib::MPEG::File*>(file);
+    return {f->ID3v2Tag(), f->ID3v1Tag(), f->APETag()};
+}
+std::vector<TagLib::Tag*> flac_tags(TagLib::File* file) {
+    auto* f = dynamic_cast<TagLib::FLAC::File*>(file);
+    return {f->xiphComment(), f->ID3v2Tag(), f->ID3v1Tag()};
+}
+std::vector<TagLib::Tag*> wav_tags(TagLib::File* file) {
+    auto* f = dynamic_cast<TagLib::RIFF::WAV::File*>(file);
+    return {f->ID3v2Tag(), f->InfoTag()};
+}
+template <typename F>
+std::vector<TagLib::Tag*> ape_family_tags(TagLib::File* file) {
+    auto* f = dynamic_cast<F*>(file);
+    return {f->APETag(), f->ID3v1Tag()};
+}
+std::vector<TagLib::Tag*> tta_tags(TagLib::File* file) {
+    auto* f = dynamic_cast<TagLib::TrueAudio::File*>(file);
+    return {f->ID3v2Tag(), f->ID3v1Tag()};
+}
+std::vector<TagLib::Tag*> dsdiff_tags(TagLib::File* file) {
+    auto* f = dynamic_cast<TagLib::DSDIFF::File*>(file);
+    return {f->ID3v2Tag(), f->DIINTag()};
+}
+std::vector<TagLib::Tag*> single_tag(TagLib::File* file) {
+    return {file->tag()};
+}
 
 bool holds_probe(TagLib::Tag* tag) {
     const TagLib::PropertyMap props = tag->properties();
@@ -86,7 +119,16 @@ bool run(const Case& c, const std::string& root) {
     file->setProperties(map);
 
     const std::set<TagLib::Tag*> fanOut(targets.fanOut.begin(), targets.fanOut.end());
+    std::set<TagLib::Tag*> listed = fanOut;
+    listed.insert(targets.others.begin(), targets.others.end());
     bool ok = true;
+    for (TagLib::Tag* tag : c.all(file)) {
+        if (tag != nullptr && listed.count(tag) == 0) {
+            std::cout << "FAIL " << c.name
+                      << ": property_targets() omits one of the file's tags\n";
+            ok = false;
+        }
+    }
     for (TagLib::Tag* tag : targets.fanOut) {
         if (!holds_probe(tag)) {
             std::cout << "FAIL " << c.name
@@ -113,16 +155,19 @@ bool run(const Case& c, const std::string& root) {
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "lib/taglib/tests/data";
     const Case cases[] = {
-        {"MPEG", "xing.mp3", seed_mpeg},
-        {"FLAC", "silence-44-s.flac", seed_flac},
-        {"WAV", "empty.wav", seed_none},
-        {"APE", "mac-399.ape", seed_id3v1<TagLib::APE::File>},
-        {"MPC", "click.mpc", seed_id3v1<TagLib::MPC::File>},
-        {"WavPack", "click.wv", seed_id3v1<TagLib::WavPack::File>},
-        {"TrueAudio", "empty.tta", seed_id3v1<TagLib::TrueAudio::File>},
-        {"DSDIFF", "empty10ms.dff", seed_dsdiff},
-        {"AIFF", "empty.aiff", seed_none},
-        {"DSF", "empty10ms.dsf", seed_none},
+        {"MPEG", "xing.mp3", seed_mpeg, mpeg_tags},
+        {"FLAC", "silence-44-s.flac", seed_flac, flac_tags},
+        {"WAV", "empty.wav", seed_none, wav_tags},
+        {"APE", "mac-399.ape", seed_id3v1<TagLib::APE::File>,
+         ape_family_tags<TagLib::APE::File>},
+        {"MPC", "click.mpc", seed_id3v1<TagLib::MPC::File>,
+         ape_family_tags<TagLib::MPC::File>},
+        {"WavPack", "click.wv", seed_id3v1<TagLib::WavPack::File>,
+         ape_family_tags<TagLib::WavPack::File>},
+        {"TrueAudio", "empty.tta", seed_id3v1<TagLib::TrueAudio::File>, tta_tags},
+        {"DSDIFF", "empty10ms.dff", seed_dsdiff, dsdiff_tags},
+        {"AIFF", "empty.aiff", seed_none, single_tag},
+        {"DSF", "empty10ms.dsf", seed_none, single_tag},
     };
     int failures = 0;
     for (const Case& c : cases) {

@@ -432,7 +432,7 @@ import { TagLib } from "taglib-wasm";
 const taglib = await TagLib.initialize();
 using file = await taglib.open("song.mp3");
 
-// Escape hatch: read/write raw ID3v2 frame bytes by ID (MP3/ADTS AAC)
+// Escape hatch: read/write raw ID3v2 frame bytes by ID (any format with ID3v2)
 const frames = file.getId3v2Frames("TXXX"); // [{ id, data, flags? }]
 const rgadBody = new Uint8Array([/* raw frame body bytes */]);
 file.setId3v2Frames("RGAD", [rgadBody]); // replaces ALL RGAD frames

@@ -24,6 +24,7 @@ import type { Id3v2Frame } from "../src/index.ts";
 
 const MP3_FIXTURE = "tests/test-files/mp3/kiss-snippet.mp3";
 const FLAC_FIXTURE = "tests/test-files/flac/kiss-snippet.flac";
+const OGG_FIXTURE = "tests/test-files/ogg/kiss-snippet.ogg";
 
 // Both backends: the parity matrix for the raw ID3v2 frame API.
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -381,11 +382,11 @@ for (const backend of BACKENDS) {
     }
   });
 
-  it(`[${backend}] non-MP3 files throw UnsupportedFormatError`, async () => {
+  // The raw frame API covers every format with an ID3v2 tag (FLAC included);
+  // a format without one throws.
+  it(`[${backend}] a format without ID3v2 throws UnsupportedFormatError`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
-    const file = await taglib.open(
-      new Uint8Array(await readFile(FLAC_FIXTURE)),
-    );
+    const file = await taglib.open(new Uint8Array(await readFile(OGG_FIXTURE)));
     try {
       expectThrows(() => file.getId3v2Frames(), UnsupportedFormatError);
       expectThrows(

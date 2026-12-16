@@ -143,6 +143,28 @@ async function mp3With(seed: {
   );
 }
 
+/** The WAV fixture with its `id3 ` chunk replaced by one holding \a frames. */
+async function wavWithId3v2(frames: Uint8Array[]): Promise<Uint8Array> {
+  const fixture = new Uint8Array(await readFile(FIXTURE_PATH.wav));
+  const view = new DataView(fixture.buffer, fixture.byteOffset);
+  const chunks: Uint8Array[] = [fixture.subarray(0, 12)];
+  for (let o = 12; o + 8 <= fixture.length;) {
+    const size = view.getUint32(o + 4, true);
+    const end = Math.min(fixture.length, o + 8 + size + (size % 2));
+    const id = decLatin1.decode(fixture.subarray(o, o + 4));
+    if (id !== "id3 " && id !== "ID3 ") chunks.push(fixture.subarray(o, end));
+    o = end;
+  }
+  const wav = cat(...chunks);
+  const tag = id3v2Tag(frames);
+  const pad = tag.length % 2 === 0 ? new Uint8Array(0) : new Uint8Array(1);
+  const size = new Uint8Array(4);
+  new DataView(size.buffer).setUint32(0, tag.length, true);
+  const out = cat(wav, enc.encode("id3 "), size, tag, pad);
+  new DataView(out.buffer).setUint32(4, out.length - 8, true);
+  return out;
+}
+
 function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
   for (let i = 0; i + needle.length <= haystack.length; i++) {
     let hit = true;
@@ -490,6 +512,67 @@ describe("typed date edits canonicalize the legacy YEAR fallback", () => {
 
 describe("opaque ID3v2 frames are never silently degraded", () => {
   for (const backend of BACKENDS) {
+    it(`[${backend}] a grouped frame refuses the save`, async () => {
+      // v2.4 grouping flag; the group byte (0x07) precedes the text, and
+      // TagLib reads it as content, so a render would make it part of TIT2.
+      const grouped = cat(new Uint8Array([0x07, 0x03]), enc.encode("Grouped"));
+      const seed = await mp3With({
+        id3v2: [frame("TIT2", grouped, [0x00, 0x40])],
+      });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      try {
+        expectThrows(
+          () => file.save(),
+          FileOperationError,
+          "cannot be preserved",
+        );
+        expect(
+          containsBytes(file.getFileBuffer(), grouped),
+          `${backend}: refused save wrote nothing`,
+        ).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] WAV: an encrypted frame refuses the save until it is removed`, async () => {
+      const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
+      const seed = await wavWithId3v2([
+        frame("TIT2", encryptedBody, [0x00, 0x04]),
+        fieldsFrame("TCOM", ["Comp"]),
+      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(seed);
+      let saved: Uint8Array;
+      try {
+        expectThrows(
+          () => file.save(),
+          FileOperationError,
+          "cannot be preserved",
+        );
+        file.removeId3v2Frames("TIT2");
+        expect(file.save(), `${backend}: save after removal`).toStrictEqual(
+          true,
+        );
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open(saved);
+      try {
+        expect(
+          {
+            tit2: reopened.getId3v2Frames("TIT2"),
+            composer: reopened.getProperty("COMPOSER"),
+          },
+          `${backend}: the encrypted frame is gone, the rest kept`,
+        ).toStrictEqual({ tit2: [], composer: ["Comp"] });
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`[${backend}] an unrelated save with an encrypted frame is refused`, async () => {
       const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
       const seed = await mp3With({

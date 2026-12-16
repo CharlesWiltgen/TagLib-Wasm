@@ -1912,11 +1912,14 @@ file.setIxml("<BWFXML>…</BWFXML>");
 file.save();
 ```
 
-#### Raw ID3v2 Frame Methods (MP3 / ADTS AAC)
+#### Raw ID3v2 Frame Methods
 
 Escape hatch for reading/writing raw ID3v2 frame bodies by frame ID — for vendor
 or unmodeled frames (`RGAD`, `NCON`, `SYTC`, custom `TXXX`, …) that have no
-dedicated `AudioFile` method.
+dedicated `AudioFile` method. Available on every format with an ID3v2 tag:
+MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UnsupportedFormatError`. A save
+refuses a file that holds an encrypted or grouped frame (TagLib would write it
+back as plain text); remove it with `removeId3v2Frames()` or replace it first.
 
 ##### getId3v2Frames()
 

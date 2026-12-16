@@ -509,6 +509,30 @@ it.fails("an APEv2-only MP3 keeps its album when ID3v2 is created by the same wr
   }
 });
 
+// A removal deletes a frame whose own projection is an empty list (a TPE1
+// with no text): "the frame already holds the value" must not keep it.
+it("removing a field deletes its empty-text frame on both backends", async () => {
+  const seed = await mp3With({
+    id3v2: [frame("TPE1", new Uint8Array([3, 0])), textFrame("TIT2", "Song")],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    try {
+      file.setProperties({ ARTIST: [] });
+      expect(
+        {
+          tpe1: file.getId3v2Frames("TPE1").length,
+          tit2: file.getId3v2Frames("TIT2").length,
+        },
+        `${backend}: only TPE1 removed`,
+      ).toStrictEqual({ tpe1: 0, tit2: 1 });
+    } finally {
+      file.dispose();
+    }
+  }
+});
+
 // A removal reaches tags outside TagLib's fan-out: MPEG's File::setProperties
 // never writes APEv2, whose stale title the union would then read back.
 it("a property removal also clears APEv2's copy on both backends", async () => {
@@ -540,6 +564,28 @@ it("a property removal also clears APEv2's copy on both backends", async () => {
     } finally {
       reopened.dispose();
     }
+  }
+});
+
+// FLAC's File::setProperties writes only the Xiph comment; a removal must
+// also clear a prepended ID3v2 tag's copy, or a reader falls back to it.
+it("a FLAC property removal also clears the ID3v2 copy on both backends", async () => {
+  const seed = await flacWithPrependedId3([textFrame("TIT2", "V2Title")]);
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ TITLE: [] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, enc.encode("V2Title")),
+      `${backend}: the ID3v2 title is gone from disk`,
+    ).toBe(false);
   }
 });
 

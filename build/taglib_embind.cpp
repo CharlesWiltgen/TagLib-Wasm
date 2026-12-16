@@ -1246,19 +1246,17 @@ public:
         return true;
     }
 
-    // Raw ID3v2 frames (taglib-b67, MP3 only). data = frame BODY bytes.
+    // Raw ID3v2 frames (taglib-b67), every format that carries ID3v2
+    // (file_carries_id3v2). data = frame BODY bytes.
     // idFilter "" = all frames. Writes build frames through TagLib's
     // FrameFactory via create_id3v2_frame: modeled IDs become typed frames,
     // unmodeled IDs stay unknown frames.
     val getId3v2Frames(const std::string& idFilter) const {
         requireValid();
         val frames = val::array();
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpegFile) return frames;
         if (!idFilter.empty() && idFilter.size() != 4) return frames;
-        // Live tag, not hasID3v2Tag(): a tagless file's pending raw writes
-        // live on the in-memory tag (mpegfile.cpp:510-512).
-        TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
+        TagLib::ID3v2::Tag* tag =
+            taglib_wasm::file_id3v2_tag(fileRef->file(), false);
         if (!tag) return frames;
 
         for (const auto& frame : tag->frameList()) {
@@ -1282,14 +1280,15 @@ public:
     bool setId3v2Frames(const std::string& id, const val& bodies) {
         requireValid();
         if (id.size() != 4) return false;
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpegFile) return false;
+        TagLib::File* file = fileRef->file();
+        if (!taglib_wasm::file_carries_id3v2(file)) return false;
 
         TagLib::ByteVector idBv(id.data(), 4);
         int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
 
         if (length == 0) {
-            if (TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag()) {
+            if (TagLib::ID3v2::Tag* tag =
+                    taglib_wasm::file_id3v2_tag(file, false)) {
                 tag->removeFrames(idBv);
             }
             return true;
@@ -1308,7 +1307,11 @@ public:
             }
             frames.push_back(frame);
         }
-        TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
+        TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, true);
+        if (tag == nullptr) {
+            for (TagLib::ID3v2::Frame* built : frames) delete built;
+            return false;
+        }
         tag->removeFrames(idBv);
         for (TagLib::ID3v2::Frame* frame : frames) tag->addFrame(frame);
         return true;

@@ -29,6 +29,7 @@ import type {
 import {
   assertFrameBodies,
   assertFrameId,
+  assertId3v2Format,
   assertMp3,
   toPublicFrame,
 } from "./id3v2-frames.ts";
@@ -414,20 +415,20 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   getId3v2Frames(id?: string): Id3v2Frame[] {
-    assertMp3(this.getFormat());
+    assertId3v2Format(this.getFormat());
     if (id !== undefined) assertFrameId(id, "read");
     return this.handle.getId3v2Frames(id ?? "").map(toPublicFrame);
   }
 
   setId3v2Frames(id: string, data: Uint8Array[]): void {
-    assertMp3(this.getFormat());
+    assertId3v2Format(this.getFormat());
     assertFrameId(id, "write");
     assertFrameBodies(id, data);
     this.handle.setId3v2Frames(id, data);
   }
 
   removeId3v2Frames(id: string): void {
-    assertMp3(this.getFormat());
+    assertId3v2Format(this.getFormat());
     assertFrameId(id, "write");
     this.handle.removeId3v2Frames(id);
   }

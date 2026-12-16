@@ -309,6 +309,16 @@ inline void drop_superseded_unreadable(TagLib::ID3v2::Tag* tag,
     }
 }
 
+/** True when \a delta removes any key \a frameProps projects. */
+inline bool removes_any(const TagLib::PropertyMap& delta,
+                        const TagLib::PropertyMap& frameProps) {
+    for (const auto& [key, _] : frameProps) {
+        const auto it = delta.find(key);
+        if (it != delta.end() && it->second.isEmpty()) return true;
+    }
+    return false;
+}
+
 }  // namespace id3v2_delta_detail
 
 /**
@@ -380,8 +390,10 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         if (!touched) continue;
         // A frame that already holds exactly the edited value stays; TagLib
         // consumes a map entry on the first such frame, so a second frame
-        // projecting the same key is removed.
-        if (remaining.contains(frameProps)) {
+        // projecting the same key is removed. A removal keeps nothing, even a
+        // frame whose own projection is an empty list (PCST, an empty TPE1).
+        if (!removes_any(single, frameProps) &&
+            remaining.contains(frameProps)) {
             remaining.erase(frameProps);
             continue;
         }
