@@ -20,9 +20,10 @@
  *   - Separate-form tags store the total as its own key; a pair written as
  *     "n/t" carries its own total, so a separate one is removed. A tag
  *     outside TagLib's fan-out that holds a separate total and no number
- *     keeps that spelling.
+ *     keeps that spelling, and takes the new total.
  *   - A pair and a different total in one edit: the one that differs from
- *     the file wins, the total when both do (reconcile_stated_pair).
+ *     the file's read wins, the total when both do; decided once per edit
+ *     (resolve_pair_conflicts), so every tag agrees.
  * ID3v1 has no total, and takes the number edit as given.
  */
 #pragma once
@@ -74,7 +75,8 @@ inline TagLib::String denominator_of(const TagLib::String& value) {
     return slash == -1 ? TagLib::String() : value.substr(slash + 1);
 }
 
-inline bool is_zero(const TagLib::String& value) {
+inline bool is_zero(const TagLib::String& text) {
+    const TagLib::String value = text.stripWhiteSpace();
     if (value.isEmpty()) return false;
     for (const auto c : value) {
         if (c != L'0') return false;
@@ -101,15 +103,21 @@ inline TagLib::String with_total(const TagLib::String& value,
     return number + "/" + total;
 }
 
-/** \a values with \a total applied (to slash-form values only if \a slashOnly). */
+/**
+ * \a values with \a total applied (to slash-form values only if
+ * \a slashOnly). An empty entry is not a number and stays empty.
+ */
 inline TagLib::StringList map_with_total(const TagLib::StringList& values,
                                          const TagLib::String& total,
                                          bool slashOnly) {
     TagLib::StringList out;
     for (const auto& value : values) {
-        const TagLib::String next =
-            slashOnly && !has_slash(value) ? value : with_total(value, total);
-        if (!next.isEmpty() || value.isEmpty()) out.append(next);
+        if (value.isEmpty() || (slashOnly && !has_slash(value))) {
+            out.append(value);
+        } else if (const TagLib::String next = with_total(value, total);
+                   !next.isEmpty()) {
+            out.append(next);
+        }
     }
     return out;
 }
@@ -149,38 +157,6 @@ inline bool is_combined(TagLib::Tag* tag) {
            dynamic_cast<TagLib::MP4::Tag*>(tag) != nullptr;
 }
 
-/** The total the tag states now, in either spelling, preferring its own form. */
-inline TagLib::String file_total(bool combined, const TagLib::StringList& current,
-                                 const TagLib::PropertyMap& held,
-                                 const TagLib::String& totalKey) {
-    const TagLib::String inPair = stated_total(current);
-    const TagLib::String separate = first_non_empty(held.value(totalKey));
-    if (combined) return inPair.isEmpty() ? separate : inPair;
-    return separate.isEmpty() ? inPair : separate;
-}
-
-/**
- * A pair "n/t" written with a separate total in the same edit. When they
- * disagree, the one that differs from the file wins (the other is a read
- * echoed back, as readTags() -> applyTags() sends both), and the total when
- * both do (owner, 2026-12-16). Otherwise the pair carries the total and any
- * separate one is removed.
- */
-inline void reconcile_stated_pair(bool combined, const TagLib::StringList& current,
-                                  const TagLib::PropertyMap& held,
-                                  const TagLib::String& numberKey,
-                                  const TagLib::String& totalKey,
-                                  const TagLib::String& total,
-                                  TagLib::PropertyMap& delta) {
-    const TagLib::StringList numbers = delta[numberKey];
-    const bool disagree = !total.isEmpty() && total != stated_total(numbers);
-    if (disagree && total != file_total(combined, current, held, totalKey)) {
-        delta[numberKey] = map_with_total(numbers, total, false);
-        if (combined) delta[totalKey] = TagLib::StringList();
-        return;
-    }
-    delta[totalKey] = TagLib::StringList();
-}
 
 /**
  * Rewrite one pair of \a delta for \a tag; see the file comment. \a fanOut
@@ -202,7 +178,6 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
     const TagLib::String total =
         hasTotal ? stated(first_non_empty(delta[totalKey])) : TagLib::String();
     if (hasTotal && total.isEmpty()) delta[totalKey] = TagLib::StringList();
-    if (!fanOut && current.isEmpty() && hasNumber && is_combined(tag)) return;
 
     if (hasNumber) {
         const TagLib::StringList numbers = delta[numberKey];
@@ -219,8 +194,14 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         bool statesPair = false;
         for (const auto& value : numbers) statesPair = statesPair || has_slash(value);
         if (statesPair) {
-            reconcile_stated_pair(combined, current, held, numberKey, totalKey,
-                                  total, delta);
+            // resolve_pair_conflicts made any total in the edit agree with
+            // the pair, which now carries it. A holder that keeps a separate
+            // total because it has no number to fold into takes the pair's.
+            const TagLib::String carried = stated_total(numbers);
+            const bool keepsSeparate = is_combined(tag) && !combined;
+            delta[totalKey] = keepsSeparate && !carried.isEmpty()
+                                  ? TagLib::StringList(carried)
+                                  : TagLib::StringList();
             return;
         }
         if (combined) {
@@ -250,7 +231,69 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
     if (rewritten != current) delta[numberKey] = rewritten;
 }
 
+/** Whether \a total is one the file states, in the pair or on its own. */
+inline bool file_states(const TagLib::PropertyMap& projected, const PairKeys& pair,
+                        const PropertySpellings& spellings,
+                        const TagLib::String& total) {
+    const TagLib::String inPair =
+        stated(stated_total(projected.value(pair.numberKey)));
+    const TagLib::String separate = stated(
+        first_non_empty(held_field(projected, pair.totalKey, spellings)));
+    if (inPair.isEmpty() && separate.isEmpty()) return total.isEmpty();
+    return !total.isEmpty() && (total == inPair || total == separate);
+}
+
+/**
+ * One edit stating a pair "n/t" and a different separate total, as
+ * readTags() -> applyTags() does when one of them changed. The one that
+ * differs from the file's read wins, the total when both do (owner,
+ * 2026-12-16), and the edit is rewritten so the two agree; when neither
+ * differs, the edit echoes a file that already disagrees with itself and
+ * changes neither. Decided once, so every tag takes the same answer.
+ */
+inline void resolve_pair_conflict(const TagLib::PropertyMap& projected,
+                                  const PairKeys& pair,
+                                  const PropertySpellings& spellings,
+                                  TagLib::PropertyMap& delta) {
+    const TagLib::String numberKey(pair.numberKey);
+    const TagLib::String totalKey(pair.totalKey);
+    if (!delta.contains(numberKey) || !delta.contains(totalKey)) return;
+    const TagLib::StringList numbers = delta[numberKey];
+    bool statesPair = false;
+    for (const auto& value : numbers) statesPair = statesPair || has_slash(value);
+    if (!statesPair) return;
+    const TagLib::String total = stated(first_non_empty(delta[totalKey]));
+    const TagLib::String pairTotal = stated(stated_total(numbers));
+    if (total == pairTotal) return;
+    if (!file_states(projected, pair, spellings, total)) {
+        delta[numberKey] = map_with_total(numbers, total, false);
+        delta[totalKey] = total.isEmpty() ? TagLib::StringList()
+                                          : TagLib::StringList(total);
+    } else if (!file_states(projected, pair, spellings, pairTotal)) {
+        delta[totalKey] = TagLib::StringList(pairTotal);
+    } else {
+        delta.erase(numberKey);
+        delta.erase(totalKey);
+    }
+}
+
 }  // namespace pair_totals_detail
+
+/**
+ * \a delta with every pair conflict resolved against the file's read
+ * (\a projected); see resolve_pair_conflict. Run once per edit, before each
+ * tag reconciles its own copy (reconcile_pair_totals).
+ */
+inline TagLib::PropertyMap resolve_pair_conflicts(
+    const TagLib::PropertyMap& delta, const TagLib::PropertyMap& projected,
+    const PropertySpellings& spellings) {
+    using namespace pair_totals_detail;
+    TagLib::PropertyMap out = delta;
+    for (const auto& pair : kPairs) {
+        resolve_pair_conflict(projected, pair, spellings, out);
+    }
+    return out;
+}
 
 /**
  * \a delta with its track and disc pair keys rewritten for \a tag;

@@ -404,6 +404,7 @@ inline void apply_property_patch(TagLib::File* file,
         delta[key] = edit.values;
         if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
     }
+    delta = resolve_pair_conflicts(delta, current, spellings);
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {

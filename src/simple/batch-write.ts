@@ -23,11 +23,9 @@ export interface WriteTagUpdate {
   /**
    * Partial typed tag fields to merge with the file's existing metadata. An
    * empty object performs a save with no tag changes (a no-op rewrite).
-   * Like the Simple API writers, this reaches TagLib through `setProperties`:
-   * on MP4, a mapped freeform atom whose projection is empty (for example an
-   * Apple-mean binary `BARCODE` item read as `barcode: []`) is erased by the
-   * property-map write even when not named; use the Full API's exact-item or
-   * scalar writers when it must survive.
+   * Like the Simple API writers, this is a property edit (`setProperties`):
+   * only the named fields change. On MP4 a typed or binary freeform atom (an
+   * Apple-mean integer `BARCODE`) survives it.
    */
   tags?: Partial<TagInput>;
   /**
@@ -176,12 +174,9 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
  * publish atomically except a hard-linked destination, which is rewritten in
  * place through its verified inode and can expose partial bytes on failure.
  *
- * On MP4, the property-map fold erases any mapped freeform atom whose
- * projection is empty (for example an Apple-mean binary `BARCODE` item read as
- * `barcode: []`) even when the update does not name it; use the Full API's
- * exact-item or scalar writers when it must survive. `setDate()`, positive
- * `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
- * that erasure.
+ * Each update is a property edit: only the fields it names change, and on MP4
+ * a typed or binary freeform atom (an Apple-mean integer `BARCODE`) survives
+ * it.
  *
  * @param updates - Per-file tag updates. Each entry binds its own destination
  *   and is saved independently; a path listed more than once is processed once

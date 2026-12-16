@@ -64,7 +64,10 @@ describe("typed write totals", () => {
   for (const backend of BACKENDS) {
     // A pair and a different total in one edit: the one that differs from
     // the file wins, the total when both do (owner, 2026-12-16). Both differ
-    // from this clean file, so the total wins and no contradiction is stored.
+    // from this clean file, so the total wins and no contradiction is stored;
+    // the pair then carries it, so no separate TRACKTOTAL is left, as for any
+    // stated pair ("a new raw pair does not leave a contradicting stale
+    // total"). readTags() still reports totalTracks 15.
     it(`[${backend}] an explicit totalTracks beside a different combined trackNumber wins on FLAC`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const source = new Uint8Array(await readFile(FIXTURE_PATH.flac));
@@ -92,7 +95,7 @@ describe("typed write totals", () => {
       try {
         const props = reopened.properties() as Record<string, string[]>;
         expect(props.trackNumber).toStrictEqual(["3/15"]);
-        expect(props.totalTracks).toStrictEqual(["15"]);
+        expect(props.totalTracks).toStrictEqual(undefined);
       } finally {
         reopened.dispose();
       }

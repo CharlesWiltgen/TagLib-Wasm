@@ -577,6 +577,126 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
+  /** A FLAC with the given Vorbis fields and a prepended ID3v2 tag. */
+  async function flacWithId3v2(
+    fields: Array<[string, string]>,
+    frames: Uint8Array[],
+  ): Promise<Uint8Array> {
+    const flac = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      fields,
+      ["TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"],
+    );
+    return cat(id3v2Tag(frames), flac);
+  }
+
+  async function savedAfter(
+    backend: (typeof BACKENDS)[number],
+    seed: Uint8Array,
+    edit: (file: Awaited<ReturnType<TagLib["open"]>>) => void,
+  ): Promise<Awaited<ReturnType<TagLib["open"]>>> {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const file = await tl.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      edit(file);
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    return tl.open(saved);
+  }
+
+  // A stated pair carries its total into every tag holding the field: a
+  // FLAC file's ID3v2 with only TXXX:TRACKTOTAL takes the pair's total
+  // rather than keeping an old one that the read then reports.
+  it("FLAC: a stated pair updates an ID3v2 TXXX:TRACKTOTAL that holds no number", async () => {
+    const seed = await flacWithId3v2(
+      [
+        ["TRACKNUMBER", "3"],
+        ["TRACKTOTAL", "12"],
+      ],
+      [fieldsFrame("TXXX", ["TRACKTOTAL", "12"])],
+    );
+    for (const backend of BACKENDS) {
+      const reopened = await savedAfter(backend, seed, (f) =>
+        f.tag().setTrack(3, 15),
+      );
+      try {
+        const props = reopened.properties() as Record<string, string[]>;
+        expect(
+          {
+            trackNumber: props.trackNumber,
+            totalTracks: props.totalTracks,
+            TXXX: frameTexts(reopened.getId3v2Frames("TXXX")),
+          },
+          `${backend}: a stale ID3v2 total survived`,
+        ).toStrictEqual({
+          trackNumber: ["3/15"],
+          totalTracks: ["15"],
+          TXXX: ["TRACKTOTAL\u000015"],
+        });
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // The pair-or-total winner is decided once, against the file's read, so
+  // every tag takes the same answer (owner, 2026-12-16: "the file").
+  it("FLAC: a pair changed beside an echoed total reaches every tag the same", async () => {
+    const seed = await flacWithId3v2(
+      [["TRACKNUMBER", "3/12"]],
+      [textFrame("TRCK", "3/10")],
+    );
+    for (const backend of BACKENDS) {
+      const reopened = await savedAfter(backend, seed, (f) =>
+        f.setProperties({ trackNumber: ["3/15"], totalTracks: ["12"] }),
+      );
+      try {
+        expect(
+          {
+            trackNumber: reopened.properties().trackNumber,
+            TRCK: frameTexts(reopened.getId3v2Frames("TRCK")),
+          },
+          `${backend}: the tags disagree`,
+        ).toStrictEqual({ trackNumber: ["3/15"], TRCK: ["3/15"] });
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
+  // A file that already contradicts itself (TRCK 3/12 beside a
+  // TXXX:TRACKTOTAL of 10) read and written back unchanged stays as it is:
+  // each value matches one of the file's spellings, so it is an echo.
+  it("MPEG: an unchanged write-back of a self-contradicting pair changes nothing", async () => {
+    const seed = await mp3With({
+      id3v2: [
+        textFrame("TRCK", "3/12"),
+        fieldsFrame("TXXX", ["TRACKTOTAL", "10"]),
+        textFrame("TIT2", "Song"),
+      ],
+    });
+    for (const backend of BACKENDS) {
+      const reopened = await savedAfter(backend, seed, (f) =>
+        f.setProperties({ trackNumber: ["3/12"], totalTracks: ["10"] }),
+      );
+      try {
+        expect(
+          {
+            TRCK: frameTexts(reopened.getId3v2Frames("TRCK")),
+            TXXX: frameTexts(reopened.getId3v2Frames("TXXX")),
+          },
+          `${backend}: an echo rewrote the pair`,
+        ).toStrictEqual({ TRCK: ["3/12"], TXXX: ["TRACKTOTAL\u000010"] });
+      } finally {
+        reopened.dispose();
+      }
+    }
+  });
+
   it("TrueAudio/WAV: ID3v2 TRCK/TPOS pair updates fold totals", async () => {
     for (const format of ["tta", "wav"] as const) {
       const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });

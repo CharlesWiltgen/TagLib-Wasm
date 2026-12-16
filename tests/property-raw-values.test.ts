@@ -1927,6 +1927,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
       for (const [label, update] of [
         ["total changed", { trackNumber: "3/12", totalTracks: 15 }],
         ["pair changed", { trackNumber: "3/20", totalTracks: 12 }],
+        ["total cleared", { trackNumber: "3/12", totalTracks: 0 }],
       ] as const) {
         const path = await tempCopy(format);
         try {
@@ -1943,9 +1944,39 @@ describe("track and disc totals land in the standard on-disk field", () => {
       expect(results).toStrictEqual({
         "total changed": { trackNumber: ["3/15"], totalTracks: 15 },
         "pair changed": { trackNumber: ["3/20"], totalTracks: 20 },
+        "total cleared": { trackNumber: ["3"], totalTracks: undefined },
       });
     });
   }
+
+  // An empty entry in a number list is not a number: it gains no "0/t".
+  it("an empty entry in a number list stays empty beside a kept total [flac]", async () => {
+    const path = await tempCopy("flac");
+    try {
+      await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
+      const results: Record<string, unknown> = {};
+      for (const backend of BACKENDS) {
+        const file = await taglibs[backend].open(path);
+        try {
+          file.setProperties({ trackNumber: ["", "4"] });
+          results[backend] = {
+            trackNumber: file.properties().trackNumber,
+            track: file.tag().track,
+          };
+        } finally {
+          file.dispose();
+        }
+      }
+      // TagLib's Vorbis comment drops the empty entry itself; before the fix
+      // it became "0/12" and the track read 0.
+      expect(results).toStrictEqual({
+        wasi: { trackNumber: ["4/12"], track: 4 },
+        emscripten: { trackNumber: ["4/12"], track: 4 },
+      });
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
 
   // "0/12" states only a total: removing it leaves no number to keep, and a
   // total of "0" states none, as setTrack(n, 0) does.
@@ -1955,6 +1986,8 @@ describe("track and disc totals land in the standard on-disk field", () => {
       const cases: Array<[string, Record<string, string[]>]> = [
         ["0/12", { TRACKTOTAL: [] }],
         ["3/12", { TRACKTOTAL: ["0"] }],
+        ["3/12", { TRACKTOTAL: [" 0"] }],
+        ["3/12", { TRACKNUMBER: ["3/12"], TRACKTOTAL: [] }],
       ];
       for (const [seed, edit] of cases) {
         const path = await tempCopy(format);
@@ -1973,7 +2006,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
           await rm(path).catch(() => {});
         }
       }
-      expect(results).toStrictEqual([undefined, ["3"]]);
+      expect(results).toStrictEqual([undefined, ["3"], ["3"], ["3"]]);
     });
   }
 
