@@ -278,8 +278,10 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all
 // return string[] (undefined = absent). Scalars exist only in the typed
-// accessors (tag().title) and the write side (setProperty takes a single
-// value; use setProperties for multi). First-value idiom: getProperty(k)?.[0].
+// accessors (tag().title, several values joined with " / ", TagLib's own
+// Tag::joinTagValues convention, for every format) and the write side
+// (setProperty takes a single value; use setProperties for multi).
+// First-value idiom: getProperty(k)?.[0].
 
 // Ratings (normalized 0.0-1.0)
 audioFile.getRating(); // number | undefined

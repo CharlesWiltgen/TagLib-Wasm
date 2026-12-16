@@ -1,16 +1,16 @@
 /**
- * Mutable tag interface for the Full API's direct C++ binding.
+ * Mutable tag interface for the Full API: TagLib's `Tag` fields (title,
+ * artist, album, comment, genre, year, track) as single values.
  *
- * Reads and writes forward to TagLib's `Tag` accessors on the live file
- * object. A multi-value field reads through TagLib's scalar getter, which joins
- * values with TagLib's format separator (`" / "` for generic/Xiph accessors,
- * `", "` for MP4); the property map (`properties()` / `getProperty()`) is the
- * array view and the way to write a multi-value list. Direct Tag setters
- * (`setTitle`, `setArtist`, `setAlbum`, `setComment`, `setGenre`, `setYear`,
- * and `setTrack(number)` without a total) call TagLib's native `Tag` setters;
- * `setDate` and a positive `setTrack(value, total)` write through the
- * PropertyMap (a non-positive track takes the scalar route). This
- * is the interface returned by `AudioFile.tag()` in the Full API. Setters are
+ * It is a view of the property map. Each getter reads `properties()`; a field
+ * holding several values reads as one string joined with `" / "`, the
+ * separator TagLib's own `Tag::joinTagValues()` uses (TagLib's MP4 getters
+ * alone use `", "`; TagLib-Wasm keeps TagLib's general convention for every
+ * format, so the same values read the same way in any container). The
+ * separator is only part of this string: values are never stored joined, and
+ * `properties()` / `getProperty()` return them as an array. Each setter is a
+ * one-field `setProperties()` edit, so it updates every copy of the field the
+ * file holds. This is the interface returned by `AudioFile.tag()`. Setters are
  * chainable.
  *
  * The Simple API's `Tag` type is different: it wraps values in `string[]` arrays

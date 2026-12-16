@@ -1431,14 +1431,21 @@ tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 ```
 
 The scalar accessors are a view of `properties()`. Each getter reads the same
-projection, with several values joined by `" / "` as TagLib's own getters do,
-and each setter is a property edit of one key: `TITLE`, `ARTIST`, `ALBUM`,
+projection, and each setter is a property edit of one key: `TITLE`, `ARTIST`, `ALBUM`,
 `COMMENT`, `GENRE`, `DATE` (for `setYear` and `setDate`) or `TRACKNUMBER`.
 `comment` is the plain comment: on ID3v2 the comment frame without a
 description (never iTunes' Sound Check data), on Xiph the `COMMENT` field
 (`DESCRIPTION` is a separate property). Reading a field and writing it back
 changes nothing, and an empty string or a `0` year or track clears the field.
 Use `properties()`, `getProperty()`, and `setProperties()` for the array view.
+
+A field holding several values reads as one string joined with `" / "`
+(`"Alice / Bob"`). That is TagLib's own convention: its `Tag::joinTagValues()`
+joins values this way for ID3v2, Vorbis, APE and WMA. TagLib's MP4 getters
+alone use `", "`; TagLib-Wasm keeps TagLib's general convention for every
+format, so the same values read the same way in any container. The separator
+exists only in this string: values are never stored joined, and
+`properties()` and `getProperty()` return them as an array.
 
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
