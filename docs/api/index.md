@@ -505,7 +505,7 @@ there throws `FileOperationError`, and none of them reports a `source`.
 **A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
 buffer has none.** Both bindings use the same native selector, which weighs the
 evidence. Anchored content wins outright: container magic at the header
-position (after any ID3v2 tag), a TrueAudio header whose checksum holds, or an
+position (after any ID3v2 tag; Ogg's probe is not yet anchored, taglib-mfmy.19), a TrueAudio header whose checksum holds, or an
 IT, S3M or XM parse that validates. So an MP4 that merely contains `fLaC`, a WAV
 whose INFO text contains `MAC `, a WAV named `.mp3`, and a module titled `ID3`
 or `TTA1` all open as what they are. Below that, the filename's format wins when
