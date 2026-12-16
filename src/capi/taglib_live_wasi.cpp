@@ -332,6 +332,9 @@ int tl_live_save(int handle, int version, int id3v1Mode) {
         const taglib_live::LiveSaveOutcome outcome =
             file->save(saveOptions(version, id3v1Mode));
         if (outcome.status == taglib_live::LiveSaveStatus::Saved) return 0;
+        if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
+            return fail(TL_ERROR_SAVE_REFUSED, outcome.message.c_str());
+        }
         return fail(TL_ERROR_IO_WRITE, "live save: save failed");
     } catch (const std::exception&) {
         return fail(TL_ERROR_PARSE_FAILED, "live save: threw");

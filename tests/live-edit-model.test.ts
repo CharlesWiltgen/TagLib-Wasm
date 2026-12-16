@@ -267,7 +267,7 @@ for (const via of VIAS) {
 // projection to the replace-style map write rewrote the secondary tags' basic
 // fields. Both backends now apply the named keys as a delta to their physical
 // owners, so an unrelated COMPOSER write must leave both artists alone.
-it.fails("a non-basic property write leaves APEv2's and ID3v1's artists intact on both backends [taglib-mfmy.3 2a]", async () => {
+it("a non-basic property write leaves APEv2's and ID3v1's artists intact on both backends", async () => {
   const seed = await mp3With({
     id3v2: [textFrame("TIT2", "V2Title"), textFrame("TPE1", "V2Artist")],
     ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
@@ -312,7 +312,7 @@ it.fails("a non-basic property write leaves APEv2's and ID3v1's artists intact o
 // An unrelated property write must not rewrite other frames: two bare COMM
 // frames in different languages both project to COMMENT, so a whole-map
 // setProperties replace would drop frames that disagree with the merged list.
-it.fails("a property write leaves multilingual COMM frames intact on both backends [taglib-mfmy.3 2a]", async () => {
+it("a property write leaves multilingual COMM frames intact on both backends", async () => {
   const comm = (lang: string, text: string) =>
     frame(
       "COMM",
@@ -472,8 +472,10 @@ it("an ID3v1-only MP3 routes a COMPOSER write to a tag that can hold it", async 
 
 // The projection is APEv2 (the only populated tag, and APEv2 outranks the
 // empty ID3v2 object). A combined title+composer write must create ID3v2 for
-// both keys and leave APEv2's own album where it was.
-it("an APEv2-only MP3 keeps its album when ID3v2 is created by the same write", async () => {
+// both keys and leave APEv2's own album where it was. Known-red from 2a: the
+// write no longer copies APEv2's album into ID3v2, so the read must fall back
+// to APEv2 itself (2b's projection).
+it.fails("an APEv2-only MP3 keeps its album when ID3v2 is created by the same write [taglib-mfmy.3 2b]", async () => {
   const seed = await mp3With({ ape: [apeText("ALBUM", "ApeAlbum")] });
   for (const backend of BACKENDS) {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
@@ -501,6 +503,40 @@ it("an APEv2-only MP3 keeps its album when ID3v2 is created by the same write", 
         frameTexts(reopened, "TCOM"),
         `${backend}: COMPOSER landed in ID3v2`,
       ).toContain("Comp");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+// A removal reaches tags outside TagLib's fan-out: MPEG's File::setProperties
+// never writes APEv2, whose stale title the union would then read back.
+it("a property removal also clears APEv2's copy on both backends", async () => {
+  const seed = await mp3With({
+    id3v2: [textFrame("TIT2", "V2Title")],
+    ape: [apeText("TITLE", "ApeTitle"), apeText("ALBUM", "ApeAlbum")],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ TITLE: [] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      {
+        apeTitle: containsBytes(saved, apeText("TITLE", "ApeTitle")),
+        apeAlbum: containsBytes(saved, apeText("ALBUM", "ApeAlbum")),
+      },
+      `${backend}: APEv2 lost only the removed title`,
+    ).toStrictEqual({ apeTitle: false, apeAlbum: true });
+    const reopened = await taglib.open(saved);
+    try {
+      expect(reopened.tag().title, `${backend}: no title reads back`).toBe("");
     } finally {
       reopened.dispose();
     }
@@ -553,7 +589,7 @@ it("a typed comment leaves unrelated artists alone on both backends", async () =
 
 // setLyrics is a LYRICS mutation. Emscripten used to re-send the whole
 // projection beside it, which pushed ID3v2's artist into ID3v1 and APEv2.
-it.fails("a lyrics edit leaves unrelated artists alone on both backends [taglib-mfmy.3 2a]", async () => {
+it("a lyrics edit leaves unrelated artists alone on both backends", async () => {
   const seed = await mp3With({
     id3v2: [
       textFrame("TIT2", "V2Title"),

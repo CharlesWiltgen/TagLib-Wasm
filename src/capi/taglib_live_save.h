@@ -8,16 +8,29 @@
  * read, so the lossless pass in taglib_id3_duplicate.h runs instead; and the
  * ID3v1 rendering of every format drops a v1.0 comment's last two bytes and
  * a footer TagLib reads as empty, which taglib_id3v1_render.h settles.
+ *
+ * A save is refused, before any byte is written, when an ID3v2 frame carries
+ * a header flag TagLib's renderer cannot reproduce: Frame::Header::render()
+ * writes every flag as zero, so an encrypted frame, a compressed frame TagLib
+ * left undecoded, or a frame with a grouping byte TagLib reads as content
+ * would come back as ordinary text with a different meaning.
  */
 #pragma once
 
 #include "taglib_id3_duplicate.h"
 
+#include <dsdifffile.h>
 #include <fileref.h>
+#include <flacfile.h>
+#include <id3v2tag.h>
+#include <mpeg/id3v2/frames/unknownframe.h>
 #include <mpegfile.h>
 #include <tfile.h>
+#include <trueaudiofile.h>
+#include <wavfile.h>
 
 #include <memory>
+#include <string>
 #include <typeinfo>
 
 namespace taglib_live {
@@ -31,11 +44,46 @@ struct SaveOptions {
 enum class LiveSaveStatus {
     Saved,
     Failed,
+    /** Nothing was written; the handle stays valid. */
+    Refused,
 };
 
 struct LiveSaveOutcome {
     LiveSaveStatus status = LiveSaveStatus::Failed;
+    /** Why a Refused save wrote nothing. */
+    std::string message;
 };
+
+/** The ID3v2 tag a save of \a file renders, if any. */
+inline const TagLib::ID3v2::Tag* rendered_id3v2_tag(TagLib::File* file) {
+    if (auto* f = dynamic_cast<TagLib::MPEG::File*>(file)) return f->ID3v2Tag();
+    if (auto* f = dynamic_cast<TagLib::FLAC::File*>(file)) return f->ID3v2Tag();
+    if (auto* f = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        return f->ID3v2Tag();
+    }
+    if (auto* f = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+        return f->ID3v2Tag();
+    }
+    if (auto* f = dynamic_cast<TagLib::DSDIFF::File*>(file)) return f->ID3v2Tag();
+    return dynamic_cast<const TagLib::ID3v2::Tag*>(file->tag());
+}
+
+/** The ID of the first frame whose meaning a render would change, or "". */
+inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
+    if (tag == nullptr) return {};
+    for (const auto* frame : tag->frameList()) {
+        const auto* header = frame != nullptr ? frame->header() : nullptr;
+        if (header == nullptr) continue;
+        const bool undecoded =
+            dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame) != nullptr;
+        if (header->encryption() || header->groupingIdentity() ||
+            (header->compression() && undecoded)) {
+            const TagLib::ByteVector id = frame->frameID();
+            return std::string(id.data(), id.size());
+        }
+    }
+    return {};
+}
 
 /**
  * Save an MPEG file: SaveOptions choose TagLib's save mask, and the duplicate
@@ -90,6 +138,16 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     TagLib::File* established = ref->file();
     if (established == nullptr) return outcome;
     const std::type_info& establishedClass = typeid(*established);
+    if (const std::string opaque =
+            unpreservable_id3v2_frame(rendered_id3v2_tag(established));
+        !opaque.empty()) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "Cannot save: ID3v2 frame " + opaque +
+            " has flags that cannot be preserved (encrypted, compressed or "
+            "grouped). Remove or replace the frame before saving";
+        return outcome;
+    }
     const taglib_wasm::Id3v1Capture id3v1 =
         taglib_wasm::capture_id3v1(established);
     if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty())) {

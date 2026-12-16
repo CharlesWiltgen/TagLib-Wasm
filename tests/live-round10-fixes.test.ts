@@ -253,7 +253,7 @@ describe("encrypted ID3v2 frames", () => {
     const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
     const encrypted = frame("TIT2", encryptedBody, [0x00, 0x04]);
 
-    it.fails(`[${backend}] an unrelated COMPOSER edit cannot preserve an encrypted TIT2 and refuses the save [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] an unrelated COMPOSER edit cannot preserve an encrypted TIT2 and refuses the save`, async () => {
       const seed = await mp3With({ id3v2: [encrypted] });
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);

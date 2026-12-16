@@ -152,6 +152,10 @@ function renderReplay(
       );
     }
     const outcome = runRender(fresh, options);
+    if (outcome.status === "refused") {
+      // A refusal wrote nothing: the live handle stays valid and unchanged.
+      throw renderFailure(outcome, target);
+    }
     if (outcome.status === "failed") {
       // Rendering started and failed: the live handle may be out of sync with
       // the source, so it settles invalid like any failed render.

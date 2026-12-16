@@ -141,7 +141,7 @@ function frameBodies(file: AudioFile, id: string): Uint8Array[] {
 // --- ID3v2 TIPL/TMCL --------------------------------------------------------
 
 describe("ID3v2 TIPL/TMCL pair edits", () => {
-  it.fails("leaves an unprojectable TIPL frame untouched and writes a new valid frame [taglib-mfmy.3 2a]", async () => {
+  it("leaves an unprojectable TIPL frame untouched and writes a new valid frame", async () => {
     const seed = await mp3With([
       textFrame("TIT2", "Song"),
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "UNKNOWN_ROLE", "Mystery"]),
@@ -186,7 +186,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("creates a separate valid TIPL frame when the existing one has an odd field count [taglib-mfmy.3 2a]", async () => {
+  it("creates a separate valid TIPL frame when the existing one has an odd field count", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER"]),
     ]);
@@ -226,7 +226,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("replaces a role in an unprojectable TIPL frame with a new readable frame [taglib-mfmy.3 2a]", async () => {
+  it("replaces a role in an unprojectable TIPL frame with a new readable frame", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "UNKNOWN_ROLE", "Mystery"]),
     ]);
@@ -267,7 +267,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("replaces a role in an odd-length TIPL frame with a new readable frame [taglib-mfmy.3 2a]", async () => {
+  it("replaces a role in an odd-length TIPL frame with a new readable frame", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER"]),
     ]);
@@ -304,7 +304,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("updates the projectable copy instead of an unreadable TIPL namesake [taglib-mfmy.3 2a]", async () => {
+  it("updates the projectable copy instead of an unreadable TIPL namesake", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice"]),
       fieldsFrame("TIPL", ["PRODUCER", "Bob", "UNKNOWN_ROLE", "Mystery"]),
@@ -346,7 +346,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("replaces an instrument in an unprojectable TMCL frame with a new readable frame [taglib-mfmy.3 2a]", async () => {
+  it("replaces an instrument in an unprojectable TMCL frame with a new readable frame", async () => {
     // TagLib drops empty chunks when parsing fields, so a frame with an empty
     // instrument parses as the three-field odd frame below and is unreadable.
     const seed = await mp3With([
@@ -385,7 +385,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("keeps duplicate roles in two TIPL frames instead of overwriting each other [taglib-mfmy.3 2a]", async () => {
+  it("keeps duplicate roles in two TIPL frames instead of overwriting each other", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice"]),
       fieldsFrame("TIPL", ["PRODUCER", "Bob"]),
@@ -419,7 +419,10 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("a raw TIPL UnknownFrame wins over a TIPL key edit [taglib-mfmy.3 2a]", async () => {
+  // Slice 0c retired raw-frame ownership: a raw-written frame is edited like
+  // the same frame read from disk. Its unknown role makes it unprojectable,
+  // so a TIPL key edit keeps it byte for byte and writes a new readable frame.
+  it("a raw TIPL with an unknown role is kept beside a later TIPL key edit", async () => {
     const raw = cat(
       new Uint8Array([3]),
       enc.encode("RAW"),
@@ -434,15 +437,6 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
       try {
         file.setId3v2Frames("TIPL", [raw]);
         file.setProperties({ ARRANGER: ["Carol"] });
-        const live = frameBodies(file, "TIPL");
-        expect(
-          live,
-          `${backend}: typed TIPL edit added a second frame`,
-        ).toHaveLength(1);
-        expect(
-          sameBytes(live[0], raw),
-          `${backend}: raw UnknownFrame body`,
-        ).toBe(true);
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -451,15 +445,14 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
       const reopened = await taglib.open(saved);
       try {
         const frames = frameBodies(reopened, "TIPL");
-        expect(frames, `${backend}: single raw TIPL saved`).toHaveLength(1);
         expect(
-          sameBytes(frames[0], raw),
-          `${backend}: raw UnknownFrame bytes survived`,
-        ).toBe(true);
+          frames.map((body) => sameBytes(body, raw)),
+          `${backend}: the raw frame survives beside one new frame`,
+        ).toStrictEqual([true, false]);
         expect(
-          frames.some((body) => frameFields(body).includes("Carol")),
-          `${backend}: typed ARRANGER was ignored while raw owned`,
-        ).toBe(false);
+          reopened.getProperty("ARRANGER"),
+          `${backend}: the later ARRANGER edit is readable`,
+        ).toStrictEqual(["Carol"]);
       } finally {
         reopened.dispose();
       }
@@ -509,7 +502,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("treats an all-empty grouped-credit value as a clear, keeping siblings [taglib-mfmy.3 2a]", async () => {
+  it("treats an all-empty grouped-credit value as a clear, keeping siblings", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER", "Dave"]),
     ]);
@@ -546,7 +539,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("does not serialize a malformed pair for an empty new grouped credit [taglib-mfmy.3 2a]", async () => {
+  it("does not serialize a malformed pair for an empty new grouped credit", async () => {
     const seed = await mp3With([fieldsFrame("TIPL", ["PRODUCER", "Alice"])]);
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
@@ -581,7 +574,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("updates and clears a non-ASCII TMCL instrument by UTF-8 key on both backends [taglib-mfmy.3 2a]", async () => {
+  it("updates and clears a non-ASCII TMCL instrument by UTF-8 key on both backends", async () => {
     const key = "PERFORMER:VIOLÃO";
     const seed = await mp3With([fieldsFrame("TMCL", ["VIOLÃO", "Alice"])]);
     for (const backend of BACKENDS) {
@@ -630,7 +623,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("clears the only TIPL pair and edits TMCL in the same delta without stale frames [taglib-mfmy.3 2a]", async () => {
+  it("clears the only TIPL pair and edits TMCL in the same delta without stale frames", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice"]),
       fieldsFrame("TMCL", ["Guitar", "Bob"]),
@@ -666,7 +659,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it.fails("edits one TMCL instrument and clears one instrument without touching siblings [taglib-mfmy.3 2a]", async () => {
+  it("edits one TMCL instrument and clears one instrument without touching siblings", async () => {
     const seed = await mp3With([
       fieldsFrame("TMCL", ["Guitar", "Alice", "Drums", "Bob"]),
     ]);
@@ -1005,7 +998,7 @@ describe("Matroska physical SimpleTag edits", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] unrelated COMPOSER write preserves TITLE language, default flag, target and value [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] unrelated COMPOSER write preserves TITLE language, default flag, target and value`, async () => {
       const seed = await matroskaSeed();
       const { saved, properties } = await openAndSave(backend, seed, (file) =>
         file.setProperties({ COMPOSER: ["Carol"] }),
@@ -1041,7 +1034,7 @@ describe("Matroska physical SimpleTag edits", () => {
       expect(properties.composer).toStrictEqual(["Carol"]);
     });
 
-    it.fails(`[${backend}] clearing COMPOSER removes only that SimpleTag [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] clearing COMPOSER removes only that SimpleTag`, async () => {
       const seed = await matroskaSeed();
       const { saved, properties } = await openAndSave(backend, seed, (file) =>
         file.setProperties({ COMPOSER: [] }),
@@ -1072,7 +1065,9 @@ describe("Matroska physical SimpleTag edits", () => {
       ],
     ];
 
-    it.fails(`[${backend}] every TITLE write surface updates the global tag and keeps the UID-scoped TITLE [taglib-mfmy.3 2a]`, async () => {
+    // Known-red after 2a: the property surfaces pass; tag().setTitle still
+    // takes the scalar path, which 2c turns into a property edit.
+    it.fails(`[${backend}] every TITLE write surface updates the global tag and keeps the UID-scoped TITLE [taglib-mfmy.4 2c]`, async () => {
       const seed = await matroskaUidTitleSeed();
       const uidBefore = parseSimpleTags(seed).find(
         (tag) => tag.name === "TITLE" && tag.trackUid !== 0,
@@ -1144,7 +1139,7 @@ describe("Matroska physical SimpleTag edits", () => {
       }
     });
 
-    it.fails(`[${backend}] mixed-case physical SimpleTag names update and clear through canonical keys [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] mixed-case physical SimpleTag names update and clear through canonical keys`, async () => {
       const seed = await matroskaMixedCaseSeed();
       const updated = await openAndSave(backend, seed, (file) =>
         file.setProperties({ COMPOSER: ["Carol"] }),

@@ -1,0 +1,401 @@
+/**
+ * @fileoverview A property edit applied to one ID3v2 tag, frame by frame.
+ *
+ * THE TAGLIB BEHAVIOR. ID3v2::Tag::setProperties() compares every frame with
+ * the map it is given and deletes each frame whose own projection is not an
+ * exact subset of it (id3v2tag.cpp:427-470), then recreates the keys from the
+ * map. A tag's own properties() merges frames, so a read-modify-write of an
+ * unrelated key is not lossless: COMM[eng] + COMM[deu] project to one
+ * two-value COMMENT and come back as a single COMM[XXX] plus a TXXX:COMMENT,
+ * USLT[eng] + USLT[deu] become TXXX:LYRICS, TXXX:Mood + TXXX:MOOD become a TMOO,
+ * and a TIPL frame holding an unknown role is replaced.
+ *
+ * TagLib-Wasm instead touches only the frames whose own projection carries an
+ * edited key, and creates replacements through TagLib's FrameFactory, the
+ * factory setProperties() itself uses. Frames for other keys keep their bytes.
+ * TIPL/TMCL credits are edited pair by pair (Frame::splitProperties' rule,
+ * using TextIdentificationFrame::involvedPeopleMap()).
+ *
+ * DELETE THIS when tests/live-edit-model.test.ts "a property write leaves
+ * multilingual COMM frames intact" passes with a plain
+ * ID3v2::Tag::setProperties() read-modify-write.
+ */
+#ifndef TAGLIB_ID3V2_PROPERTY_DELTA_H
+#define TAGLIB_ID3V2_PROPERTY_DELTA_H
+
+#include <id3v2framefactory.h>
+#include <id3v2tag.h>
+#include <mpeg/id3v2/frames/chapterframe.h>
+#include <mpeg/id3v2/frames/commentsframe.h>
+#include <mpeg/id3v2/frames/podcastframe.h>
+#include <mpeg/id3v2/frames/tableofcontentsframe.h>
+#include <mpeg/id3v2/frames/textidentificationframe.h>
+#include <mpeg/id3v2/frames/uniquefileidentifierframe.h>
+#include <mpeg/id3v2/frames/unknownframe.h>
+#include <mpeg/id3v2/frames/unsynchronizedlyricsframe.h>
+#include <mpeg/id3v2/frames/urllinkframe.h>
+#include <tpropertymap.h>
+#include <tstring.h>
+
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace taglib_wasm {
+
+/** A frame's own property projection, via its public concrete override. */
+inline TagLib::PropertyMap id3v2_frame_properties(TagLib::ID3v2::Frame* frame) {
+    using namespace TagLib::ID3v2;
+    if (auto* f = dynamic_cast<PodcastFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<ChapterFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<TableOfContentsFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<CommentsFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<UserTextIdentificationFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<TextIdentificationFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<UserUrlLinkFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<UrlLinkFrame*>(frame)) return f->asProperties();
+    if (auto* f = dynamic_cast<UnsynchronizedLyricsFrame*>(frame))
+        return f->asProperties();
+    if (auto* f = dynamic_cast<UniqueFileIdentifierFrame*>(frame))
+        return f->asProperties();
+    return {};
+}
+
+/**
+ * The frame ID a property write creates, asked of TagLib's own factory so the
+ * destination cannot drift (DATE -> TDRC, YEAR -> TXXX).
+ */
+inline std::string id3v2_property_frame_id(const TagLib::String& key,
+                                           const TagLib::StringList& values) {
+    using namespace TagLib::ID3v2;
+    // A clear resolves the same frame; the factory's value-count branches
+    // only need one probe value.
+    TagLib::StringList probe = values;
+    if (probe.isEmpty()) probe.append(TagLib::String("x"));
+    Frame* frame = FrameFactory::instance()->createFrameForProperty(key, probe);
+    if (frame == nullptr) return "";
+    const TagLib::ByteVector id = frame->frameID();
+    std::string result(id.data(), id.size());
+    delete frame;
+    return result;
+}
+
+/**
+ * Whether an unreadable COMM frame proves its description is \a target. Only
+ * a plaintext UnknownFrame carries a parseable description; an encrypted or
+ * compressed COMM cannot say which property it belongs to, so it never
+ * matches and a targeted write never deletes it.
+ */
+inline bool unreadable_comm_matches_description(
+    const TagLib::ID3v2::Frame* frame, const TagLib::String& target) {
+    if (frame == nullptr) return false;
+    if (const auto* header = frame->header();
+        header != nullptr &&
+        (header->encryption() || header->compression())) {
+        return false;
+    }
+    const auto* unknown =
+        dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame);
+    if (unknown == nullptr) return false;
+    const TagLib::ByteVector data = unknown->data();
+    if (data.size() < 5) return false;
+    const auto encoding = static_cast<unsigned char>(data[0]);
+    // Only the single-byte-delimited encodings can be identified reliably.
+    if (encoding != 0 && encoding != 3) return false;
+    const int terminator = data.find(static_cast<char>(0), 4);
+    if (terminator < 0) return false;
+    const TagLib::ByteVector raw = data.mid(4, terminator - 4);
+    const TagLib::String description(
+        std::string(raw.data(), raw.size()),
+        encoding == 0 ? TagLib::String::Latin1 : TagLib::String::UTF8);
+    return description == target;
+}
+
+/**
+ * Drop frames under \a frameId that TagLib could not model (an encrypted or
+ * compressed UnknownFrame under TIT2, TCOM, COMM, ...), so an explicit write
+ * or clear supersedes them instead of leaving them beside the new frame. TXXX
+ * is skipped: its description cannot be resolved per write. A COMM is dropped
+ * only when its description is provably \a commDescription.
+ */
+inline void drop_unreadable_id3v2_frames(
+    TagLib::ID3v2::Tag* tag, std::string_view frameId,
+    const TagLib::String* commDescription = nullptr) {
+    if (tag == nullptr || frameId.empty() || frameId == "TXXX") return;
+    const bool textField = frameId[0] == 'T';
+    const bool comment = frameId == "COMM";
+    if (!textField && !comment) return;
+    if (comment && commDescription == nullptr) return;
+    const TagLib::ByteVector id(frameId.data(),
+                                static_cast<unsigned int>(frameId.size()));
+    std::vector<TagLib::ID3v2::Frame*> dead;
+    for (TagLib::ID3v2::Frame* frame : tag->frameList(id)) {
+        if (textField &&
+            dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(frame) !=
+                nullptr) {
+            continue;
+        }
+        if (comment &&
+            (dynamic_cast<TagLib::ID3v2::CommentsFrame*>(frame) != nullptr ||
+             !unreadable_comm_matches_description(frame, *commDescription))) {
+            continue;
+        }
+        dead.push_back(frame);
+    }
+    for (TagLib::ID3v2::Frame* frame : dead) tag->removeFrame(frame);
+}
+
+namespace id3v2_delta_detail {
+
+/** One TIPL or TMCL frame and its pending field list. */
+struct GroupFrame {
+    TagLib::ID3v2::TextIdentificationFrame* frame;
+    TagLib::StringList fields;
+    bool changed = false;
+    bool projectable = false;
+};
+
+inline bool is_known_tipl_role(const TagLib::String& role) {
+    for (const auto& [_, physical] :
+         TagLib::ID3v2::TextIdentificationFrame::involvedPeopleMap()) {
+        if (role.upper() == physical.upper()) return true;
+    }
+    return false;
+}
+
+/**
+ * Whether TagLib's property read can see this frame's pairs: an even field
+ * list of known TIPL roles, or of non-empty TMCL instruments.
+ */
+inline bool group_is_projectable(const TagLib::StringList& fields, bool isTipl) {
+    if (fields.size() % 2 != 0) return false;
+    for (unsigned int i = 0; i < fields.size(); i += 2) {
+        if (isTipl ? !is_known_tipl_role(fields[i]) : fields[i].isEmpty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Replace or remove \a role's pair in \a entry; false when it holds none. */
+inline bool edit_group_pair(GroupFrame& entry, const TagLib::String& role,
+                            const TagLib::String& folded, bool clearing,
+                            bool& matched) {
+    const TagLib::StringList& fields = entry.fields;
+    TagLib::StringList next;
+    bool touched = false;
+    for (unsigned int i = 0; i + 1 < fields.size(); i += 2) {
+        if (fields[i].upper() != role.upper()) {
+            next.append(fields[i]);
+            next.append(fields[i + 1]);
+            continue;
+        }
+        touched = true;
+        if (clearing || matched) continue;
+        // Keep the stored role spelling; replace the first matching value.
+        next.append(fields[i]);
+        next.append(folded);
+        matched = true;
+    }
+    if (fields.size() % 2 != 0) next.append(fields.back());
+    if (touched) {
+        entry.fields = next;
+        entry.changed = true;
+    }
+    return touched;
+}
+
+/** The pair role a TIPL/TMCL property key names. */
+inline TagLib::String group_role(const TagLib::String& key, bool isTipl) {
+    using TagLib::ID3v2::Frame;
+    using TagLib::ID3v2::TextIdentificationFrame;
+    return isTipl ? TextIdentificationFrame::involvedPeopleMap().value(key)
+                  : key.substr(Frame::instrumentPrefix.size());
+}
+
+/**
+ * Apply grouped-credit \a changes to the \a frameId frames. Only a projectable
+ * frame's pairs are matched and edited; an unprojectable or odd frame is left
+ * as it is, and a role no projectable frame holds goes to a new valid frame.
+ */
+inline void apply_group(TagLib::ID3v2::Tag* tag,
+                        const std::vector<TagLib::ID3v2::Frame*>& frames,
+                        std::set<TagLib::ID3v2::Frame*>& removed,
+                        const TagLib::PropertyMap& changes,
+                        const char* frameId, bool isTipl) {
+    using namespace TagLib;
+    using namespace TagLib::ID3v2;
+    if (changes.isEmpty()) return;
+    std::vector<GroupFrame> group;
+    for (auto* frame : frames) {
+        if (removed.count(frame) != 0 || frame->frameID() != frameId) continue;
+        if (auto* text = dynamic_cast<TextIdentificationFrame*>(frame)) {
+            const StringList fields = text->fieldList();
+            group.push_back(
+                {text, fields, false, group_is_projectable(fields, isTipl)});
+        }
+    }
+
+    PropertyMap additions;
+    for (const auto& [key, values] : changes) {
+        StringList effective;
+        for (const String& value : values) {
+            if (!value.isEmpty()) effective.append(value);
+        }
+        const bool clearing = effective.isEmpty();
+        const String role = group_role(key, isTipl);
+        if (role.isEmpty()) continue;
+        const String folded = effective.toString(",");
+        bool matched = false;
+        for (auto& entry : group) {
+            if (entry.projectable) {
+                edit_group_pair(entry, role, folded, clearing, matched);
+            }
+        }
+        if (clearing || matched) continue;
+        GroupFrame* target = nullptr;
+        for (auto& entry : group) {
+            if (entry.projectable) {
+                target = &entry;
+                break;
+            }
+        }
+        if (target == nullptr) {
+            additions[key] = effective;
+            continue;
+        }
+        target->fields.append(role);
+        target->fields.append(folded);
+        target->changed = true;
+    }
+
+    for (auto& entry : group) {
+        if (!entry.changed) continue;
+        if (entry.fields.isEmpty()) {
+            tag->removeFrame(entry.frame);
+            removed.insert(entry.frame);
+        } else {
+            entry.frame->setText(entry.fields);
+        }
+    }
+    if (additions.isEmpty()) return;
+    Frame* created =
+        isTipl ? TextIdentificationFrame::createTIPLFrame(additions)
+               : TextIdentificationFrame::createTMCLFrame(additions);
+    if (created != nullptr) tag->addFrame(created);
+}
+
+/** Drop unreadable frames each single-frame edit supersedes. */
+inline void drop_superseded_unreadable(TagLib::ID3v2::Tag* tag,
+                                       const TagLib::PropertyMap& single) {
+    using TagLib::ID3v2::Frame;
+    for (const auto& [key, values] : single) {
+        const std::string frameId = id3v2_property_frame_id(key, values);
+        if (frameId != "COMM") {
+            drop_unreadable_id3v2_frames(tag, frameId);
+        } else if (key == "COMMENT") {
+            const TagLib::String description;
+            drop_unreadable_id3v2_frames(tag, frameId, &description);
+        } else if (key.startsWith(Frame::commentPrefix)) {
+            const TagLib::String description =
+                key.substr(Frame::commentPrefix.size());
+            drop_unreadable_id3v2_frames(tag, frameId, &description);
+        }
+    }
+}
+
+}  // namespace id3v2_delta_detail
+
+/**
+ * Apply \a delta (an empty list removes the key) to \a tag, touching only the
+ * frames whose own projection carries an edited key.
+ */
+inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
+                              const TagLib::PropertyMap& delta) {
+    using namespace TagLib;
+    using namespace TagLib::ID3v2;
+    using namespace id3v2_delta_detail;
+    if (tag == nullptr || delta.isEmpty()) return;
+
+    // Frame::splitProperties' rule, from public data only.
+    PropertyMap single;
+    PropertyMap tipl;
+    PropertyMap tmcl;
+    for (const auto& [key, values] : delta) {
+        if (TextIdentificationFrame::involvedPeopleMap().contains(key)) {
+            tipl[key] = values;
+        } else if (key.startsWith(Frame::instrumentPrefix)) {
+            tmcl[key] = values;
+        } else {
+            single[key] = values;
+        }
+    }
+    drop_superseded_unreadable(tag, single);
+
+    // Never copy tag->frameList(): its List deletes the frames it holds.
+    std::vector<Frame*> frames;
+    for (auto* frame : tag->frameList()) frames.push_back(frame);
+
+    // TIPL/TMCL frames are edited by pair below, never by the single-key
+    // loop; a TXXX spelling of a grouped key ("PRODUCER") is removed for a
+    // set and a clear alike, as TagLib's own write does.
+    std::set<Frame*> skip;
+    std::vector<Frame*> txxxToRemove;
+    for (auto* frame : frames) {
+        if (frame->frameID() == "TIPL" || frame->frameID() == "TMCL") {
+            skip.insert(frame);
+            continue;
+        }
+        auto* user = dynamic_cast<UserTextIdentificationFrame*>(frame);
+        if (user == nullptr) continue;
+        const String key =
+            UserTextIdentificationFrame::txxxToKey(user->description());
+        if (tipl.contains(key) || tmcl.contains(key)) {
+            skip.insert(frame);
+            txxxToRemove.push_back(frame);
+        }
+    }
+
+    std::set<Frame*> removed;
+    apply_group(tag, frames, removed, tipl, "TIPL", true);
+    apply_group(tag, frames, removed, tmcl, "TMCL", false);
+    for (auto* frame : txxxToRemove) tag->removeFrame(frame);
+
+    PropertyMap remaining = single;
+    for (auto* frame : frames) {
+        if (skip.count(frame) != 0) continue;
+        const PropertyMap frameProps = id3v2_frame_properties(frame);
+        bool touched = false;
+        for (const auto& [key, _] : frameProps) {
+            if (single.contains(key)) {
+                touched = true;
+                break;
+            }
+        }
+        if (!touched) continue;
+        // A frame that already holds exactly the edited value stays; TagLib
+        // consumes a map entry on the first such frame, so a second frame
+        // projecting the same key is removed.
+        if (remaining.contains(frameProps)) {
+            remaining.erase(frameProps);
+            continue;
+        }
+        tag->removeFrame(frame);
+    }
+
+    for (const auto& [key, values] : remaining) {
+        if (values.isEmpty()) continue;
+        Frame* created =
+            FrameFactory::instance()->createFrameForProperty(key, values);
+        if (created != nullptr) tag->addFrame(created);
+    }
+}
+
+}  // namespace taglib_wasm
+
+#endif  // TAGLIB_ID3V2_PROPERTY_DELTA_H

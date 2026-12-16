@@ -286,6 +286,8 @@ private:
     std::unique_ptr<TagLib::FileRef> fileRef;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
+    // A pre-write save refusal, read by JS after save() returns false.
+    std::string lastSaveError_;
     // Filename hint for selection (taglib_select.h); a reparse or settle keeps
     // the established class instead of selecting again.
     std::string nameHint;
@@ -329,6 +331,9 @@ public:
 
     /** The last load's selection tie message (owner decision D1), or "". */
     std::string getOpenFailure() const { return openFailure; }
+
+    /** Why the last save was refused before writing, or "". */
+    std::string lastSaveError() const { return lastSaveError_; }
     
     bool loadFromBufferNamed(const val& jsBuffer,
                              const std::string& pathHint) {
@@ -493,6 +498,7 @@ public:
     bool save_with_id3_options(int version, int id3v1Mode) {
         // A partial handle holds only its windows: the JS layer cannot save it
         // natively and replays recorded edits on a fresh full handle instead.
+        lastSaveError_.clear();
         if (!fileRef || partial || !stream) return false;
         taglib_live::SaveOptions options;
         options.id3v2Version = version == 3 ? 3 : 4;
@@ -504,6 +510,10 @@ public:
                 [this]() { return reloadAfterSave(); });
         if (outcome.status == taglib_live::LiveSaveStatus::Saved) {
             return true;
+        }
+        if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
+            lastSaveError_ = outcome.message;
+            return false;
         }
         invalidate();
         return false;
@@ -1418,6 +1428,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("loadPartial", &FileHandle::loadPartial)
         .function("loadPartialNamed", &FileHandle::loadPartialNamed)
         .function("getOpenFailure", &FileHandle::getOpenFailure)
+        .function("lastSaveError", &FileHandle::lastSaveError)
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)

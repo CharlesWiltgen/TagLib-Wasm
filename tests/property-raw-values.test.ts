@@ -1229,7 +1229,7 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
 
     // The read above goes through properties(), so a save that zeroes the
     // ID3v1 track byte would stay hidden until 2b; this asserts the byte.
-    it.fails(`an unrelated edit keeps the ID3v1-only track byte on disk [${backend}] [taglib-mfmy.3 2a]`, async () => {
+    it(`an unrelated edit keeps the ID3v1-only track byte on disk [${backend}]`, async () => {
       const path = await id3v1Only("track", "5");
       try {
         const file = await taglibs[backend].open(path);
@@ -1254,7 +1254,7 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
       }
     });
 
-    it.fails(`carries an ID3v1-only track through an unrelated edit [${backend}] [taglib-mfmy.3 2b]`, async () => {
+    it(`carries an ID3v1-only track through an unrelated edit [${backend}]`, async () => {
       // And the original defect: an ordinary save must not lose it.
       const path = await id3v1Only("track", "5");
       try {
@@ -1367,7 +1367,7 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
       }
     });
 
-    it.fails(`keeps one COMM across an unrelated property write [${backend}] [taglib-mfmy.3 2a]`, async () => {
+    it(`keeps one COMM across an unrelated property write [${backend}]`, async () => {
       // The reopened half of taglib-o3sl. A bare Emscripten save never calls
       // setProperties, so the no-op case above cannot fail there; it is
       // setProperty/setProperties round-tripping the merged map through
@@ -2301,7 +2301,7 @@ describe("comment writes leave described COMM frames alone", () => {
     // the frame holds a value: ID3v1's genre must not be filled over it. The
     // empty projection used to be written BACK into ID3v1 on every
     // property-map write, clearing genre 17 to 255 (taglib-nvn5).
-    it.fails(`a hidden numeric TCON survives a save beside an ID3v1 genre [${backend}] [taglib-mfmy.3 2a]`, async () => {
+    it(`a hidden numeric TCON survives a save beside an ID3v1 genre [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
         v1Comment: "V1C",

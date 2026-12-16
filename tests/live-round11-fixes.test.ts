@@ -490,7 +490,7 @@ describe("typed date edits canonicalize the legacy YEAR fallback", () => {
 
 describe("opaque ID3v2 frames are never silently degraded", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] an unrelated save with an encrypted frame is refused [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] an unrelated save with an encrypted frame is refused`, async () => {
       const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
       const seed = await mp3With({
         id3v2: [frame("TIT2", encryptedBody, [0x00, 0x04])],
@@ -644,9 +644,9 @@ describe("MP4 rating representations are shared and invalid text is skipped", ()
 
 describe("physical ID3v1 presence survives save", () => {
   // clearTags names its keys from properties(), which cannot name a genre
-  // byte of 250 or a year of "????". It removes such a footer today only
-  // through other whole-map writes; pin it before 2a makes writes per key.
-  // Simple API, default backend.
+  // byte of 250 or a year of "????"; it must remove such a footer anyway,
+  // now that property writes touch only the keys they name. Simple API,
+  // default backend.
   for (const id3v1 of [{ genre: 250 }, { year: "????" }]) {
     it(`clearTags removes a footer whose only field is ${JSON.stringify(id3v1)}`, async () => {
       const seed = await mp3With({
@@ -658,7 +658,7 @@ describe("physical ID3v1 presence survives save", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] a footer whose only field is genre 250 survives an unrelated save [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] a footer whose only field is genre 250 survives an unrelated save`, async () => {
       const seed = await mp3With({
         id3v2: [fieldsFrame("TCOM", ["Comp"])],
         id3v1: { genre: 250 },
@@ -678,7 +678,7 @@ describe("physical ID3v1 presence survives save", () => {
       expect(block![127], `${backend}: genre byte survives`).toStrictEqual(250);
     });
 
-    it.fails(`[${backend}] a footer whose only field is a nonnumeric year survives an unrelated save [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] a footer whose only field is a nonnumeric year survives an unrelated save`, async () => {
       const seed = await mp3With({
         id3v2: [fieldsFrame("TCOM", ["Comp"])],
         id3v1: { year: "19??" },

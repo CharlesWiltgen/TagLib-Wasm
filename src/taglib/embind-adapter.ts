@@ -112,6 +112,7 @@ export interface EmbindFileHandle {
   ): boolean;
   save(): boolean;
   saveWithId3Options?(version: number, mode: number): boolean;
+  lastSaveError?(): string;
   getBufferSize(): number;
   getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
@@ -260,6 +261,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         return { status: "failed", error };
       }
       if (ok) return { status: "saved" };
+      const message = raw.lastSaveError?.() ?? "";
+      if (message !== "") return { status: "refused", message };
       return { status: "failed", error: undefined };
     },
     getTagData(): BasicTagData {

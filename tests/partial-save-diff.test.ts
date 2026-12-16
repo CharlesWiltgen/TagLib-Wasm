@@ -236,7 +236,7 @@ describe("partial save in place", () => {
     }
   });
 
-  it.fails("[emscripten] leaves an untouched owner's items intact [taglib-mfmy.3 2a]", async () => {
+  it("[emscripten] leaves an untouched owner's items intact", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seed = await mp3WithApeAndId3v1();
     const path = await createTempFile(".mp3");

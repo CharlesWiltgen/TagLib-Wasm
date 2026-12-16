@@ -188,7 +188,7 @@ describe("APEv2 typed DATE/YEAR writes", () => {
 describe("APEv2 physical text delta", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMATS) {
-      it.fails(`[${backend}] ${format.name}: total-only write keeps TRACK/TRACKNUMBER and persists the total [taglib-mfmy.7 2f]`, async () => {
+      it(`[${backend}] ${format.name}: total-only write keeps TRACK/TRACKNUMBER and persists the total`, async () => {
         for (const via of ["setProperties", "typed"] as const) {
           const src = await seed(format.path);
           const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -228,7 +228,7 @@ describe("APEv2 physical text delta", () => {
           }
         }
       });
-      it.fails(`[${backend}] ${format.name}: unrelated COMPOSER write keeps TRACK + TRACKNUMBER and item flags [taglib-mfmy.3 2a]`, async () => {
+      it(`[${backend}] ${format.name}: unrelated COMPOSER write keeps TRACK + TRACKNUMBER and item flags`, async () => {
         const src = await seed(format.path);
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const file = await tl.open(src);
@@ -254,7 +254,7 @@ describe("APEv2 physical text delta", () => {
         ).toStrictEqual({ key: "COMPOSER", value: "Carol", flags: 1 });
       });
 
-      it.fails(`[${backend}] ${format.name}: clearing COMPOSER removes only COMPOSER [taglib-mfmy.3 2a]`, async () => {
+      it(`[${backend}] ${format.name}: clearing COMPOSER removes only COMPOSER`, async () => {
         const src = await seed(format.path);
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const file = await tl.open(src);
@@ -444,7 +444,7 @@ describe("APEv2 ID3v1 v1.0 comment preservation", () => {
 
   for (const backend of BACKENDS) {
     for (const format of ALL_APE_FORMATS) {
-      it.fails(`[${backend}] ${format.name}: unrelated property edit keeps the 30-byte comment [taglib-mfmy.3 2a]`, async () => {
+      it(`[${backend}] ${format.name}: unrelated property edit keeps the 30-byte comment`, async () => {
         const base = new Uint8Array(await readFile(format.path));
         const seedBytes = cat(
           base,
@@ -470,6 +470,42 @@ describe("APEv2 ID3v1 v1.0 comment preservation", () => {
           itemOf(saved, "COMPOSER"),
           `${backend}/${format.name}: the property edit actually landed`,
         ).toStrictEqual({ key: "COMPOSER", value: "New", flags: 0 });
+      });
+    }
+  }
+});
+
+describe("APEv2-family ID3v1 numbers from property writes", () => {
+  // TagLib's Tag::setProperties() sets the ID3v1 year and track to 0 unless
+  // the whole value is one integer (tag.cpp:114-136), so a full date or a
+  // "3/12" pair cleared them; the field takes the number the typed getters read.
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      it(`[${backend}] ${format.name}: DATE and TRACKNUMBER writes keep the ID3v1 year and track`, async () => {
+        const base = new Uint8Array(await readFile(format.path));
+        const seedBytes = cat(
+          base,
+          apev2Tag([apeItem("COMPOSER", "Old")]),
+          id3v1Block("Short", 1),
+        );
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seedBytes);
+        let saved: Uint8Array;
+        try {
+          file.setProperties({ DATE: ["2025-05-01"], TRACKNUMBER: ["3/12"] });
+          expect(file.save()).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const tail = saved.subarray(saved.length - 128);
+        expect(
+          {
+            year: new TextDecoder("latin1").decode(tail.subarray(93, 97)),
+            track: tail[126],
+          },
+          `${backend}/${format.name}: ID3v1 year and track`,
+        ).toStrictEqual({ year: "2025", track: 3 });
       });
     }
   }

@@ -83,3 +83,54 @@ an edit to an unrelated field such as the title:
 `tests/live-authority-removal.test.ts`, `tests/ape-physical-delta.test.ts`,
 `tests/live-round11-fixes.test.ts` ("physical ID3v1 presence survives save")
 and `tests/wasi-path-io.test.ts`.
+
+## Property writes: an edit to one field rewrites every tag
+
+**TagLib.** `File::setProperties()` replaces the whole property map, and each
+format writes that map into each of its tags: MP3 and TrueAudio into ID3v2 and
+ID3v1, APE, Musepack and WavPack into APEv2 and ID3v1, WAV into RIFF INFO and
+ID3v2. Changing one field means reading the merged map, editing it and writing
+it back, and that round trip is lossy:
+
+- ID3v2 deletes every frame that does not match the map exactly. Comments or
+  lyrics in two languages (`COMM[eng]` and `COMM[deu]`) came back as one
+  `COMM[XXX]` plus a `TXXX:COMMENT`, `TXXX:Mood` and `TXXX:MOOD` merged into
+  `TMOO`, and a credits (`TIPL`/`TMCL`) frame holding a role TagLib does not
+  know was replaced.
+- Every tag took the other tags' values: a composer edit copied ID3v2's
+  artist over ID3v1's.
+- ID3v1 fields were rebuilt from values read as numbers: a year of `19??`
+  became `19`, genre byte `250` became "no genre", and a date such as
+  `2025-05-01` or a track such as `3/12` cleared the year or track.
+- APEv2 items lost their read-only flag, and `TRACK` and `TRACKNUMBER` items
+  merged into one.
+- Matroska tags lost their language (reset to `und`) and default flag.
+
+**TagLib-Wasm.** A property write changes only the fields it names. It reaches
+the tags TagLib's own `setProperties()` writes, and each tag takes it through
+its own TagLib API: ID3v2 frame by frame, ID3v1 field by field, APEv2 item by
+item, Matroska tag by tag. Frames and items for other fields keep their bytes.
+ID3v1's year and track take the number at the start of the value (`2025`,
+`3`). Removing a field also removes it from tags TagLib does not write, such
+as an MP3's APEv2 tag or a FLAC file's ID3v1 footer, so the old value cannot
+be read back.
+
+**Tests.** `tests/live-edit-model.test.ts` ("a property write leaves
+multilingual COMM frames intact"), `tests/live-property-delta.test.ts`,
+`tests/ape-physical-delta.test.ts`, `tests/live-ownership-round9.test.ts` and
+the native fan-out drift test `tests/capi_property_fanout.test.cpp`.
+
+## ID3v2: a save turns encrypted or grouped frames into ordinary text
+
+**TagLib.** TagLib cannot decrypt a frame, and it keeps a compressed frame it
+cannot decompress as raw bytes. When it saves, it writes every frame with its
+flags cleared, so the encrypted or compressed bytes, or a frame's grouping
+byte, come back as the frame's text, and their meaning changes.
+
+**TagLib-Wasm.** A save of a file carrying such a frame is refused with a
+`FileOperationError` before anything is written, and the file stays open.
+Replace the frame (for example by writing that field) or remove it with
+`removeId3v2Frames()`, then save.
+
+**Tests.** `tests/live-round10-fixes.test.ts` and
+`tests/live-round11-fixes.test.ts` ("encrypted ID3v2 frames").

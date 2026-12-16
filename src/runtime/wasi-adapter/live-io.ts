@@ -27,6 +27,7 @@ import { throwForErrorCode } from "./wasm-io.ts";
 // The C boundary's enum, mirrored (src/capi/core/taglib_core.h:19-28).
 const TL_ERROR_UNSUPPORTED_FORMAT = -2;
 const TL_ERROR_AMBIGUOUS_FORMAT = -8;
+const TL_ERROR_SAVE_REFUSED = -9;
 
 /** The native last-error message (a NUL-terminated string in Wasm memory). */
 function lastErrorMessage(wasi: WasiModule): string {
@@ -326,6 +327,11 @@ export function saveLiveFile(
 ): RenderOutcome {
   const result = wasi.tl_live_save(handle, ...saveArgs(options));
   if (result === 0) return { status: "saved" };
+  // A pre-write refusal leaves the native handle valid, on buffer and path
+  // saves alike, and carries its reason.
+  if (result === TL_ERROR_SAVE_REFUSED) {
+    return { status: "refused", message: lastErrorMessage(wasi) };
+  }
   if (pathMode) {
     throwForErrorCode(
       wasi.tl_get_last_error_code(),

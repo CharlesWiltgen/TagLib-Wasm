@@ -242,7 +242,8 @@ export function asSaveError(
 /**
  * Call the handle's native save and normalize its discriminated outcome: a
  * thrown native error is a failed render; a failed render invalidates the
- * handle (it may have written part of the file).
+ * handle (it may have written part of the file). A refusal wrote nothing and
+ * leaves the handle valid.
  */
 export function runRender(
   handle: WasmFileHandle,
@@ -266,6 +267,9 @@ export function renderFailure(
   outcome: Exclude<RenderOutcome, { status: "saved" }>,
   target: string | undefined,
 ): FileOperationError {
+  if (outcome.status === "refused") {
+    return new FileOperationError("save", outcome.message, target);
+  }
   if (outcome.error !== undefined) return asSaveError(outcome.error, target);
   return new FileOperationError("save", "Failed to save changes", target);
 }

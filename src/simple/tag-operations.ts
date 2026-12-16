@@ -6,6 +6,7 @@ import type {
   PropertyMap,
   TagInput,
 } from "../types.ts";
+import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
 import { FileOperationError, MetadataError } from "../errors.ts";
 
 import { mergeTagUpdates, readExtendedTag } from "../utils/tag-mapping.ts";
@@ -189,8 +190,11 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     // Clear every writable text property. An empty value list removes the key on
     // both backends, whose setProperties merges (taglib-nc5). properties()
     // already excludes audio/derived props, structured fields, and lyrics, so
-    // only user-set text metadata is touched.
+    // only user-set text metadata is touched. The basic fields are removed
+    // even when unnamed: properties() cannot name a value a typed getter
+    // narrows away (an ID3v1 genre byte of 250, a year of "????").
     const cleared: PropertyMap = {};
+    for (const { key } of Object.values(BASIC_PROPERTIES)) cleared[key] = [];
     for (const key of Object.keys(audioFile.properties())) cleared[key] = [];
     audioFile.setProperties(cleared);
 

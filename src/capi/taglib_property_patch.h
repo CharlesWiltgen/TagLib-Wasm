@@ -1,19 +1,63 @@
 /**
- * @fileoverview Native property patch merge shared by both backends.
+ * @fileoverview A property edit applied tag by tag, shared by both backends.
  *
- * Caller property edits are applied to the live TagLib::File::properties()
- * map, never to a JavaScript reconstruction of it, so fields the edit does not
- * name (including valid `----:` keys) survive the replace-style
- * File::setProperties() that each format implements. Unknown keys pass through
- * without length truncation; embedded-NUL keys are rejected at the public JS
- * boundary before either backend mutates.
+ * THE TAGLIB BEHAVIOR. File::setProperties() is replace-style, and each format
+ * fans the whole map out to its tags: MPEG writes it into ID3v1 as well as
+ * ID3v2 (mpegfile.cpp:187-195), WAV into RIFF INFO and ID3v2
+ * (wavfile.cpp:159-163). A read-modify-write through the file's merged
+ * projection therefore rewrites every tag from the others' values: an
+ * unrelated COMPOSER write copied ID3v2's artist over ID3v1's, cleared an
+ * ID3v1 year "19??" to "19" and genre byte 250 to 255, merged APEv2's TRACK
+ * and TRACKNUMBER items and dropped their read-only flags, reset a Matroska
+ * title's language to "und", and ID3v2::Tag::setProperties() itself destroys
+ * frames (taglib_id3v2_property_delta.h).
+ *
+ * TagLib-Wasm applies only the named keys, to each tag in TagLib's own fan-out
+ * (the per-format File::setProperties, cited in property_targets). A removal
+ * also reaches the file's other tags (MPEG's APEv2, FLAC's ID3v2 and ID3v1,
+ * DSDIFF's DIIN): a stale value there would be read back as the fallback.
+ * Each tag takes the edit through its own TagLib API:
+ *   ID3v2     frame by frame (taglib_id3v2_property_delta.h)
+ *   ID3v1     the field setters, for the named basic keys only
+ *   APEv2     item by item; TagLib's own APE::Tag decides which items a key
+ *             names and which item a write creates
+ *   Matroska  SimpleTag by SimpleTag, asked of a scratch Matroska::Tag the
+ *             same way, so language, default flag and spelling survive
+ *   others    the tag's own properties(), patched, through that tag's
+ *             setProperties() (lossless for Xiph, RIFF INFO, MP4 and ASF
+ *             until slices 2d/2e give MP4 and ASF item-level writes)
+ *
+ * The probes ask TagLib rather than copying its key tables, so they cannot
+ * drift. The fan-out list is copied from TagLib: the native drift test
+ * tests/capi_property_fanout.test.cpp (tests/run-capi-tests.sh) fails when
+ * TagLib's File::setProperties reaches a different set of tags.
  */
 #pragma once
 
+#include "taglib_id3v2_property_delta.h"
+
+#include <apefile.h>
+#include <apeitem.h>
+#include <apetag.h>
+#include <dsdifffile.h>
+#include <dsdiffdiintag.h>
+#include <flacfile.h>
+#include <id3v1tag.h>
+#include <id3v2tag.h>
+#include <infotag.h>
+#include <matroskatag.h>
+#include <mpcfile.h>
+#include <mpegfile.h>
+#include <tag.h>
 #include <tfile.h>
 #include <tpropertymap.h>
+#include <trueaudiofile.h>
 #include <tstring.h>
+#include <wavfile.h>
+#include <wavpackfile.h>
+#include <xiphcomment.h>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,32 +70,270 @@ struct PropertyEdit {
     TagLib::StringList values;
 };
 
+namespace property_patch_detail {
+
+/** The tags an edit reaches: TagLib's fan-out, then other tags. */
+struct PropertyTargets {
+    std::vector<TagLib::Tag*> fanOut;
+    std::vector<TagLib::Tag*> others;
+};
+
+inline void add_tag(std::vector<TagLib::Tag*>& tags, TagLib::Tag* tag) {
+    if (tag != nullptr) tags.push_back(tag);
+}
+
 /**
- * Apply \a edits to \a file's actual property map and write the full map back
- * through TagLib::File::setProperties(). Each edit removes its key or replaces
- * its values; TagLib::PropertyMap normalizes ASCII-uppercase keys itself
- * (String::upper + ordered map), so one length-preserving TagLib::String per
- * edit is the only identity operation. The caller supplies canonical wire
- * spellings plus any alias removals.
+ * TagLib's per-format File::setProperties() fan-out (a tag it creates is
+ * created here too), and the file's other tags.
+ */
+inline PropertyTargets property_targets(TagLib::File* file) {
+    PropertyTargets t;
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
+        // mpegfile.cpp:187-195; APEv2 is never written.
+        add_tag(t.fanOut, mpeg->ID3v2Tag(true));
+        add_tag(t.fanOut, mpeg->ID3v1Tag());
+        add_tag(t.others, mpeg->APETag());
+    } else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        // flacfile.cpp:158-161.
+        add_tag(t.fanOut, flac->xiphComment(true));
+        add_tag(t.others, flac->ID3v2Tag());
+        add_tag(t.others, flac->ID3v1Tag());
+    } else if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        // wavfile.cpp:159-163.
+        add_tag(t.fanOut, wav->InfoTag());
+        add_tag(t.fanOut, wav->ID3v2Tag());
+    } else if (auto* ape = dynamic_cast<TagLib::APE::File*>(file)) {
+        // apefile.cpp:118-124, and the same in mpcfile and wavpackfile.
+        add_tag(t.fanOut, ape->APETag(true));
+        add_tag(t.fanOut, ape->ID3v1Tag());
+    } else if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file)) {
+        add_tag(t.fanOut, mpc->APETag(true));
+        add_tag(t.fanOut, mpc->ID3v1Tag());
+    } else if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) {
+        add_tag(t.fanOut, wv->APETag(true));
+        add_tag(t.fanOut, wv->ID3v1Tag());
+    } else if (auto* tta = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+        // trueaudiofile.cpp:138-144.
+        add_tag(t.fanOut, tta->ID3v2Tag(true));
+        add_tag(t.fanOut, tta->ID3v1Tag());
+    } else if (auto* dsd = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+        // dsdifffile.cpp:203-206; DIIN is never written.
+        add_tag(t.fanOut, dsd->ID3v2Tag(true));
+        add_tag(t.others, dsd->DIINTag());
+    } else {
+        add_tag(t.fanOut, file->tag());
+    }
+    return t;
+}
+
+/**
+ * The edits a tag outside the fan-out takes: removals only. A set stays in
+ * TagLib's fan-out (the primary tag outranks the others on read, and an
+ * untouched secondary block keeps its bytes); a removal must reach every
+ * holder, or the read falls back to the stale value.
+ */
+inline TagLib::PropertyMap removals_of(const TagLib::PropertyMap& delta) {
+    TagLib::PropertyMap result;
+    for (const auto& [key, values] : delta) {
+        if (values.isEmpty()) result[key] = values;
+    }
+    return result;
+}
+
+/** The first non-empty value, as TagLib's Tag::setProperties() reads it. */
+inline TagLib::String first_value(const TagLib::StringList& values) {
+    for (const auto& value : values) {
+        if (!value.isEmpty()) return value;
+    }
+    return {};
+}
+
+/**
+ * Apply the named basic keys to ID3v1 through its field setters. A whole-map
+ * Tag::setProperties() would rewrite every field from typed getters that
+ * narrow what is stored ("19??" -> 19, genre byte 250 -> 255). Year and track
+ * are read the way the typed getters read them (leading digits), so "2025-05-01"
+ * and "3/12" keep 2025 and 3 rather than clearing the field.
+ */
+inline void apply_id3v1_delta(TagLib::ID3v1::Tag* tag,
+                              const TagLib::PropertyMap& delta) {
+    for (const auto& [key, values] : delta) {
+        const TagLib::String value = first_value(values);
+        if (key == "TITLE") tag->setTitle(value);
+        else if (key == "ARTIST") tag->setArtist(value);
+        else if (key == "ALBUM") tag->setAlbum(value);
+        else if (key == "COMMENT") tag->setComment(value);
+        else if (key == "GENRE") tag->setGenre(value);
+        else if (key == "DATE") {
+            tag->setYear(static_cast<unsigned int>(
+                std::max(0, value.substr(0, 4).toInt())));
+        } else if (key == "TRACKNUMBER") {
+            tag->setTrack(static_cast<unsigned int>(std::max(0, value.toInt())));
+        }
+    }
+}
+
+/** The property key TagLib's APE::Tag projects one item under, or "". */
+inline TagLib::String ape_item_key(const TagLib::APE::Item& item) {
+    TagLib::APE::Tag scratch;
+    scratch.setItem(item.key(), item);
+    const TagLib::PropertyMap props = scratch.properties();
+    return props.isEmpty() ? TagLib::String() : props.begin()->first;
+}
+
+/**
+ * Apply \a delta to APEv2 item by item. APE::Tag::setProperties() rebuilds
+ * every item, losing read-only flags and collapsing TRACK and TRACKNUMBER into
+ * one; here only the items projecting an edited key change. The replacement
+ * is the item TagLib's own setProperties() creates, flagged like the item it
+ * replaces.
+ */
+inline void apply_ape_delta(TagLib::APE::Tag* tag,
+                            const TagLib::PropertyMap& delta) {
+    using namespace TagLib;
+    std::vector<std::pair<String, String>> projected;
+    for (const auto& [mapKey, item] : tag->itemListMap()) {
+        projected.emplace_back(mapKey, ape_item_key(item));
+    }
+    for (const auto& [key, values] : delta) {
+        bool readOnly = false;
+        bool flagged = false;
+        StringList removeKeys;
+        for (const auto& [mapKey, itemKey] : projected) {
+            if (itemKey != key) continue;
+            removeKeys.append(mapKey);
+            if (!flagged) {
+                readOnly = tag->itemListMap().value(mapKey).isReadOnly();
+                flagged = true;
+            }
+        }
+        APE::Tag created;
+        PropertyMap one;
+        one[key] = values;
+        one.removeEmpty();
+        if (!one.isEmpty() && !created.setProperties(one).isEmpty()) continue;
+        for (const String& mapKey : removeKeys) tag->removeItem(mapKey);
+        for (const auto& [_, item] : created.itemListMap()) {
+            APE::Item copy = item;
+            copy.setReadOnly(readOnly);
+            tag->setItem(copy.key(), copy);
+        }
+    }
+}
+
+/** Whether TagLib's Matroska::Tag projects \a simple under \a key. */
+inline bool matroska_projects(const TagLib::Matroska::SimpleTag& simple,
+                              const TagLib::String& key) {
+    TagLib::Matroska::Tag scratch;
+    scratch.addSimpleTag(simple);
+    return scratch.properties().contains(key);
+}
+
+/** The SimpleTags TagLib's Matroska::Tag::setProperties() creates. */
+inline TagLib::Matroska::SimpleTagsList matroska_created(
+    const TagLib::String& key, const TagLib::StringList& values) {
+    TagLib::Matroska::Tag scratch;
+    TagLib::PropertyMap one;
+    one[key] = values;
+    scratch.setProperties(one);
+    return scratch.simpleTagsList();
+}
+
+/** \a simple with only its value replaced (language, flags, UIDs kept). */
+inline TagLib::Matroska::SimpleTag matroska_with_value(
+    const TagLib::Matroska::SimpleTag& simple, const TagLib::String& value) {
+    return TagLib::Matroska::SimpleTag(
+        simple.name(), value, simple.targetTypeValue(), simple.language(),
+        simple.defaultLanguageFlag(), simple.trackUid(), simple.editionUid(),
+        simple.chapterUid(), simple.attachmentUid());
+}
+
+/**
+ * Apply \a delta to Matroska SimpleTag by SimpleTag. Matroska::Tag::
+ * setProperties() recreates every projected SimpleTag with language "und" and
+ * the default flag set (matroskatag.cpp:519-549); here a matching SimpleTag
+ * keeps its metadata and spelling and takes the new value in place.
+ */
+inline void apply_matroska_delta(TagLib::Matroska::Tag* tag,
+                                 const TagLib::PropertyMap& delta) {
+    for (const auto& [key, values] : delta) {
+        std::vector<unsigned int> matches;
+        const TagLib::Matroska::SimpleTagsList& existing = tag->simpleTagsList();
+        for (unsigned int i = 0; i < existing.size(); ++i) {
+            if (matroska_projects(existing[i], key)) matches.push_back(i);
+        }
+        const auto reuse = static_cast<unsigned int>(
+            std::min<size_t>(matches.size(), values.size()));
+        for (unsigned int j = 0; j < reuse; ++j) {
+            const TagLib::Matroska::SimpleTag old =
+                tag->simpleTagsList()[matches[j]];
+            tag->removeSimpleTag(matches[j]);
+            tag->insertSimpleTag(matches[j], matroska_with_value(old, values[j]));
+        }
+        for (auto j = static_cast<unsigned int>(matches.size()); j > reuse; --j) {
+            tag->removeSimpleTag(matches[j - 1]);
+        }
+        if (values.size() <= reuse) continue;
+        TagLib::StringList extra;
+        for (unsigned int j = reuse; j < values.size(); ++j) {
+            extra.append(values[j]);
+        }
+        for (const auto& simple : matroska_created(key, extra)) {
+            tag->addSimpleTag(simple);
+        }
+    }
+}
+
+/** Patch the tag's own projection and write it back only when it changed. */
+inline void apply_tag_map_delta(TagLib::Tag* tag,
+                                const TagLib::PropertyMap& delta) {
+    const TagLib::PropertyMap before = tag->properties();
+    TagLib::PropertyMap merged = before;
+    for (const auto& [key, values] : delta) {
+        if (values.isEmpty()) merged.erase(key);
+        else merged[key] = values;
+    }
+    if (merged != before) tag->setProperties(merged);
+}
+
+/** Apply \a delta to one tag through that tag's own API. */
+inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta) {
+    if (delta.isEmpty()) return;
+    if (auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
+        apply_id3v2_delta(v2, delta);
+    } else if (auto* v1 = dynamic_cast<TagLib::ID3v1::Tag*>(tag)) {
+        apply_id3v1_delta(v1, delta);
+    } else if (auto* ape = dynamic_cast<TagLib::APE::Tag*>(tag)) {
+        apply_ape_delta(ape, delta);
+    } else if (auto* mkv = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
+        apply_matroska_delta(mkv, delta);
+    } else {
+        apply_tag_map_delta(tag, delta);
+    }
+}
+
+}  // namespace property_patch_detail
+
+/**
+ * Apply \a edits to \a file: each named key changes in TagLib's fan-out, a
+ * removed key leaves every tag, and nothing else changes.
+ * TagLib::PropertyMap upper-cases each key (String::upper), so the caller's
+ * canonical wire spellings and alias removals arrive as one map.
  */
 inline void apply_property_patch(TagLib::File* file,
                                  const std::vector<PropertyEdit>& edits) {
+    using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return;
-    TagLib::PropertyMap native = file->properties();
+    TagLib::PropertyMap delta;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
-        const TagLib::String key(edit.key, TagLib::String::UTF8);
-        if (edit.values.isEmpty()) {
-            native.erase(key);
-        } else {
-            native[key] = edit.values;
-        }
+        delta[TagLib::String(edit.key, TagLib::String::UTF8)] = edit.values;
     }
-    // Always write the patched map when the caller supplied an edit, even if
-    // the TagUnion projection did not name the key: MPEG::File::setProperties
-    // also commits the map to its secondary tags (an explicit COMMENT clear
-    // clears the ID3v1 comment this way).
-    file->setProperties(native);
+    if (delta.isEmpty()) return;
+    const PropertyTargets targets = property_targets(file);
+    for (TagLib::Tag* tag : targets.fanOut) apply_tag_delta(tag, delta);
+    const TagLib::PropertyMap removals = removals_of(delta);
+    for (TagLib::Tag* tag : targets.others) apply_tag_delta(tag, removals);
 }
 
 }  // namespace taglib_wasm

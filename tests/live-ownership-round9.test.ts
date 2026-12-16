@@ -411,7 +411,9 @@ describe("ID3v2 total-only writes preserve the existing TXXX pair numerator", ()
 
 describe("explicit raw ID3v2 frame ownership", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] raw POPM survives setRatings([]) [taglib-mfmy.3 2a]`, async () => {
+    // Slice 0c retired raw-frame ownership: a later ratings clear wins over a
+    // raw POPM, as a later property write wins over a raw text frame.
+    it(`[${backend}] a later setRatings([]) removes a raw POPM`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
@@ -425,9 +427,9 @@ describe("explicit raw ID3v2 frame ownership", () => {
         file.setId3v2Frames("POPM", [popm]);
         file.setRatings([]);
         expect(
-          file.getId3v2Frames("POPM").length,
-          `${backend}: live raw POPM removed by ratings clear`,
-        ).toStrictEqual(1);
+          file.getId3v2Frames("POPM"),
+          `${backend}: the ratings clear removed the live raw POPM`,
+        ).toStrictEqual([]);
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         out = file.getFileBuffer();
       } finally {
@@ -435,13 +437,10 @@ describe("explicit raw ID3v2 frame ownership", () => {
       }
       const reopened = await tl.open(out);
       try {
-        const frames = reopened.getId3v2Frames("POPM");
-        expect(frames.length, `${backend}: saved raw POPM frame`).toStrictEqual(
-          1,
-        );
-        expect([...frames[0].data], `${backend}: raw POPM bytes`).toStrictEqual(
-          [...popm],
-        );
+        expect(
+          reopened.getId3v2Frames("POPM"),
+          `${backend}: no POPM saved`,
+        ).toStrictEqual([]);
       } finally {
         reopened.dispose();
       }
@@ -526,7 +525,7 @@ describe("explicit raw ID3v2 frame ownership", () => {
 
 describe("ID3v1 owner applies only the named fields", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] an APE title write keeps ID3v1 year 19?? and genre 250 bytes [taglib-mfmy.3 2a]`, async () => {
+    it(`[${backend}] an APE title write keeps ID3v1 year 19?? and genre 250 bytes`, async () => {
       const base = new Uint8Array(
         await readFile("lib/taglib/tests/data/mac-399.ape"),
       );

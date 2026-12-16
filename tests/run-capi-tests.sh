@@ -62,11 +62,41 @@ echo ""
 
 if "$TEST_BUILD_DIR/capi_lame_parser_test"; then
     echo -e "${GREEN}✅ LAME parser tests passed${NC}"
-    echo ""
-    echo -e "${GREEN}✅ All C++ unit tests passed!${NC}"
-    exit 0
 else
     echo ""
     echo -e "${RED}❌ LAME parser tests failed!${NC}"
     exit 1
 fi
+
+# TagLib drift tests need a native TagLib build (build/taglib-native/install)
+# and lib/taglib's test data. Without them they are skipped, not passed;
+# taglib-mfmy.22 makes CI provide both.
+NATIVE_DIR="$PROJECT_ROOT/build/taglib-native"
+TAGLIB_DATA="$PROJECT_ROOT/lib/taglib/tests/data"
+echo ""
+if [ -f "$NATIVE_DIR/install/lib/libtag.a" ] && [ -d "$TAGLIB_DATA" ]; then
+    echo "Compiling property fan-out drift test..."
+    $COMPILER \
+        "$SCRIPT_DIR/capi_property_fanout.test.cpp" \
+        -I"$SRC_DIR" \
+        -I"$NATIVE_DIR/install/include/taglib" \
+        -I"$PROJECT_ROOT/lib/taglib/taglib" \
+        -I"$NATIVE_DIR/taglib" \
+        "$NATIVE_DIR/install/lib/libtag.a" \
+        -lz \
+        -std=c++20 \
+        -O1 \
+        -o "$TEST_BUILD_DIR/capi_property_fanout_test"
+    if "$TEST_BUILD_DIR/capi_property_fanout_test" "$TAGLIB_DATA"; then
+        echo -e "${GREEN}✅ Property fan-out drift test passed${NC}"
+    else
+        echo -e "${RED}❌ Property fan-out drift test failed: TagLib's File::setProperties fan-out changed${NC}"
+        exit 1
+    fi
+else
+    echo -e "${YELLOW}⚠️  Skipped TagLib drift tests: no native TagLib at $NATIVE_DIR/install${NC}"
+fi
+
+echo ""
+echo -e "${GREEN}✅ All C++ unit tests passed!${NC}"
+exit 0
