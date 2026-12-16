@@ -4,6 +4,10 @@
 // fan-out, and property_targets() must list every tag the class carries
 // (listed here independently). A failure means TagLib changed its fan-out or
 // a tag is missing: update property_targets() to match.
+//
+// It also checks the rule property_targets() serves: apply_property_patch()
+// updates every tag holding the field (owner decision, 2026-12-16), and a
+// removal leaves none.
 #include "taglib_property_patch.h"
 
 #include <apefile.h>
@@ -97,6 +101,33 @@ bool holds_probe(TagLib::Tag* tag) {
     return props.contains("TITLE") && props["TITLE"].contains("PROBE");
 }
 
+bool title_everywhere(const Case& c, TagLib::File* file,
+                      const char* value) {
+    const TagLib::String expected(value);
+    for (TagLib::Tag* tag : c.all(file)) {
+        if (tag == nullptr) continue;
+        const bool holds = expected.isEmpty() ? !tag->title().isEmpty()
+                                              : tag->title() != expected;
+        if (holds) return false;
+    }
+    return true;
+}
+
+bool check_patch(const Case& c, TagLib::File* file) {
+    c.seed(file);
+    taglib_wasm::apply_property_patch(file, {{"TITLE", TagLib::StringList("NEW")}});
+    if (!title_everywhere(c, file, "NEW")) {
+        std::cout << "FAIL " << c.name << ": a tag kept a stale title\n";
+        return false;
+    }
+    taglib_wasm::apply_property_patch(file, {{"TITLE", TagLib::StringList()}});
+    if (!title_everywhere(c, file, "")) {
+        std::cout << "FAIL " << c.name << ": a tag kept a removed title\n";
+        return false;
+    }
+    return true;
+}
+
 bool run(const Case& c, const std::string& root) {
     std::ifstream in(root + "/" + c.path, std::ios::binary);
     const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
@@ -143,6 +174,10 @@ bool run(const Case& c, const std::string& root) {
             ok = false;
         }
     }
+    TagLib::ByteVectorStream fresh(
+        TagLib::ByteVector(bytes.data(), static_cast<unsigned int>(bytes.size())));
+    TagLib::FileRef patched(&fresh);
+    if (patched.file() == nullptr || !check_patch(c, patched.file())) ok = false;
     if (ok) {
         std::cout << "PASS " << c.name << " (" << fanOut.size() << " fan-out, "
                   << targets.others.size() << " other)\n";

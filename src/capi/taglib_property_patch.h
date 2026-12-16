@@ -13,9 +13,10 @@
  * frames (taglib_id3v2_property_delta.h).
  *
  * TagLib-Wasm applies only the named keys, to each tag in TagLib's own fan-out
- * (the per-format File::setProperties, cited in property_targets). A removal
- * also reaches the file's other tags (MPEG's APEv2, FLAC's ID3v2 and ID3v1,
- * DSDIFF's DIIN): a stale value there would be read back as the fallback.
+ * (the per-format File::setProperties, cited in property_targets), and to
+ * every other tag that holds a copy of the field (MPEG's APEv2, FLAC's ID3v2
+ * and ID3v1, DSDIFF's DIIN): when a property is updated, every representation
+ * of it is (owner decision, 2026-12-16). A removal reaches every tag.
  * Each tag takes the edit through its own TagLib API:
  *   ID3v2     frame by frame (taglib_id3v2_property_delta.h)
  *   ID3v1     the field setters, for the named basic keys only
@@ -35,6 +36,7 @@
  */
 #pragma once
 
+#include "taglib_id3v1_render.h"
 #include "taglib_id3v2_property_delta.h"
 
 #include <apefile.h>
@@ -128,15 +130,44 @@ inline PropertyTargets property_targets(TagLib::File* file) {
 }
 
 /**
- * The edits a tag outside the fan-out takes: removals only. A set stays in
- * TagLib's fan-out (the primary tag outranks the others on read, and an
- * untouched secondary block keeps its bytes); a removal must reach every
- * holder, or the read falls back to the stale value.
+ * Whether ID3v1 physically stores \a key. Its properties() reads the typed
+ * getters, which narrow some stored values away (a genre byte of 250, a year
+ * of "????"); those are still copies of the field.
  */
-inline TagLib::PropertyMap removals_of(const TagLib::PropertyMap& delta) {
+inline bool id3v1_holds(const TagLib::ID3v1::Tag* v1, const TagLib::String& key) {
+    if (key == "TITLE") return !v1->title().isEmpty();
+    if (key == "ARTIST") return !v1->artist().isEmpty();
+    if (key == "ALBUM") return !v1->album().isEmpty();
+    if (key == "COMMENT") return !v1->comment().isEmpty();
+    if (key == "GENRE") return v1->genreNumber() != 255;
+    if (key == "DATE") return !id3v1_year_is_empty(v1);
+    if (key == "TRACKNUMBER") return v1->track() != 0;
+    return false;
+}
+
+/** Whether \a tag holds a copy of \a key. */
+inline bool tag_holds(TagLib::Tag* tag, const TagLib::PropertyMap& held,
+                      const TagLib::String& key) {
+    if (const auto* v1 = dynamic_cast<const TagLib::ID3v1::Tag*>(tag)) {
+        return id3v1_holds(v1, key);
+    }
+    return held.contains(key);
+}
+
+/**
+ * The edits a tag outside the fan-out takes: every removal, and every set of
+ * a field it already holds. All copies of a field change together (owner
+ * decision, 2026-12-16): a stale copy is read back by other software, and by
+ * TagLib's own tag union when the primary's value narrows (a TRCK of "A1"
+ * reads 0 and falls through to APEv2's TRACK). A tag that never held the
+ * field does not gain one.
+ */
+inline TagLib::PropertyMap delta_for_holder(TagLib::Tag* tag,
+                                            const TagLib::PropertyMap& delta) {
+    const TagLib::PropertyMap held = tag->properties();
     TagLib::PropertyMap result;
     for (const auto& [key, values] : delta) {
-        if (values.isEmpty()) result[key] = values;
+        if (values.isEmpty() || tag_holds(tag, held, key)) result[key] = values;
     }
     return result;
 }
@@ -316,8 +347,9 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta) 
 }  // namespace property_patch_detail
 
 /**
- * Apply \a edits to \a file: each named key changes in TagLib's fan-out, a
- * removed key leaves every tag, and nothing else changes.
+ * Apply \a edits to \a file: each named key changes in TagLib's fan-out and
+ * in every other tag holding it, a removed key leaves every tag, and nothing
+ * else changes.
  * TagLib::PropertyMap upper-cases each key (String::upper), so the caller's
  * canonical wire spellings and alias removals arrive as one map.
  */
@@ -333,8 +365,9 @@ inline void apply_property_patch(TagLib::File* file,
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
     for (TagLib::Tag* tag : targets.fanOut) apply_tag_delta(tag, delta);
-    const TagLib::PropertyMap removals = removals_of(delta);
-    for (TagLib::Tag* tag : targets.others) apply_tag_delta(tag, removals);
+    for (TagLib::Tag* tag : targets.others) {
+        apply_tag_delta(tag, delta_for_holder(tag, delta));
+    }
 }
 
 }  // namespace taglib_wasm

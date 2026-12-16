@@ -111,9 +111,15 @@ the tags TagLib's own `setProperties()` writes, and each tag takes it through
 its own TagLib API: ID3v2 frame by frame, ID3v1 field by field, APEv2 item by
 item, Matroska tag by tag. Frames and items for other fields keep their bytes.
 ID3v1's year and track take the number at the start of the value (`2025`,
-`3`). Removing a field also removes it from tags TagLib does not write, such
-as an MP3's APEv2 tag or a FLAC file's ID3v1 footer, so the old value cannot
-be read back.
+`3`).
+
+When you update a property, every copy of it in the file is updated, including
+tags TagLib's `setProperties()` never writes: an MP3's APEv2 tag, a FLAC
+file's ID3v2 tag or ID3v1 footer, a DSDIFF file's DIIN chunk. A stale copy is
+read back by other software, and even by TagLib: after a track write of `A1`
+(which TagLib reads as 0), an APEv2 `TRACK` of `5` was reported as the track.
+A tag that never held the field does not gain one, and removing a field removes
+it from every tag.
 
 **Tests.** `tests/live-edit-model.test.ts` ("a property write leaves
 multilingual COMM frames intact"), `tests/live-property-delta.test.ts`,

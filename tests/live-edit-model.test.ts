@@ -567,6 +567,71 @@ it("a property removal also clears APEv2's copy on both backends", async () => {
   }
 });
 
+// When a property is updated, every copy of it is (owner decision,
+// 2026-12-16). A stale APEv2 TRACK is not only read by other software: ID3v2's
+// "A1" narrows to track 0 and TagLib's tag union falls through to APEv2's 5.
+it("a set updates APEv2's copy of the field on both backends", async () => {
+  const seed = await mp3With({
+    id3v2: [textFrame("TRCK", "5")],
+    ape: [apeText("TRACK", "5"), apeText("ALBUM", "ApeAlbum")],
+  });
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ TRACKNUMBER: ["A1"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      {
+        oldTrack: containsBytes(saved, apeText("TRACK", "5")),
+        newTrack: containsBytes(saved, apeText("TRACK", "A1")),
+        album: containsBytes(saved, apeText("ALBUM", "ApeAlbum")),
+      },
+      `${backend}: APEv2's TRACK followed the edit, its album untouched`,
+    ).toStrictEqual({ oldTrack: false, newTrack: true, album: true });
+    const reopened = await taglib.open(saved);
+    try {
+      expect(reopened.tag().track, `${backend}: no stale track`).toBe(0);
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
+it("a FLAC set updates the prepended ID3v2 copy on both backends", async () => {
+  const seed = await flacWithPrependedId3([textFrame("TPE1", "OldArtist")]);
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed);
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ ARTIST: ["NewArtist"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(
+      containsBytes(saved, enc.encode("OldArtist")),
+      `${backend}: no stale ID3v2 artist on disk`,
+    ).toBe(false);
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        frameTexts(reopened, "TPE1"),
+        `${backend}: the ID3v2 copy holds the new artist`,
+      ).toContain("NewArtist");
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 // FLAC's File::setProperties writes only the Xiph comment; a removal must
 // also clear a prepended ID3v2 tag's copy, or a reader falls back to it.
 it("a FLAC property removal also clears the ID3v2 copy on both backends", async () => {

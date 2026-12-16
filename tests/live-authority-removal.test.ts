@@ -594,7 +594,11 @@ describe("round-8 physical owner precedence", () => {
     }
   }
 
-  it("FLAC: Xiph TRACKNUMBER/COMMENT edits keep the 30-byte ID3v1.0 block byte-identical", async () => {
+  // Owner decision 2026-12-16: every copy of an updated field is updated. The
+  // FLAC ID3v1 footer holds a comment, so it follows the Xiph COMMENT edit; it
+  // holds no track (byte 0), so TRACKNUMBER does not give it one. Its title
+  // and genre are untouched.
+  it("FLAC: a Xiph COMMENT edit updates the ID3v1 comment and leaves its other fields", async () => {
     const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
     const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const block = id3v1Tag({
@@ -617,10 +621,25 @@ describe("round-8 physical owner precedence", () => {
       } finally {
         file.dispose();
       }
+      const v1 = id3v1AtEnd(saved);
+      expect(v1, `${backend}: ID3v1 footer kept`).toBeDefined();
+      const latin1 = new TextDecoder("latin1");
+      const field = (offset: number, size: number) =>
+        latin1.decode(v1!.subarray(offset, offset + size)).replace(/\0+$/, "");
       expect(
-        id3v1AtEnd(saved),
-        `${backend}: untouched ID3v1 block stays byte-identical`,
-      ).toStrictEqual(block);
+        {
+          title: field(3, 30),
+          comment: field(97, 28),
+          track: v1![126],
+          genre: v1![127],
+        },
+        `${backend}: ID3v1 after the edit`,
+      ).toStrictEqual({
+        title: "V1Title",
+        comment: "Xiph comment",
+        track: 0,
+        genre: 17,
+      });
       const reopened = await tl.open(saved);
       try {
         expect(
