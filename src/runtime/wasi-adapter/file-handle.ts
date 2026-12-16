@@ -185,13 +185,17 @@ export class WasiFileHandle implements FileHandle {
 
   setProperties(properties: Record<string, string[]>): boolean {
     this.checkNotDestroyed();
-    const accepted = setLiveProperties(
-      this.state.wasi,
-      this.live,
-      encodeNativePropertyPatch(properties),
-    );
-    invalidate(this.state);
-    return accepted;
+    // A failed apply can leave part of the edit applied, so the cached
+    // projection is dropped whether or not the write is accepted.
+    try {
+      return setLiveProperties(
+        this.state.wasi,
+        this.live,
+        encodeNativePropertyPatch(properties),
+      );
+    } finally {
+      invalidate(this.state);
+    }
   }
 
   getProperty(key: string): string {

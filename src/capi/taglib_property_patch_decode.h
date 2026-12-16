@@ -29,13 +29,14 @@ namespace taglib_wasm {
 namespace property_patch_decode {
 
 /**
- * Whether \a text is well-formed UTF-8, as TagLib reads it: TagLib::String
- * turns a malformed sequence into something else (an invalid key into ""),
- * so the round trip is the test. TypeScript rejects ill-formed strings before
- * encoding (assertWellFormedString); this holds the line for raw bytes.
+ * Whether \a converted, TagLib's reading of \a text as UTF-8, is \a text:
+ * TagLib::String turns a malformed sequence into something else (an invalid
+ * key into ""), so the round trip is the test, and TagLib decides what is
+ * well-formed. TypeScript rejects ill-formed strings before encoding
+ * (assertWellFormedString); this holds the line for raw bytes.
  */
-inline bool is_utf8(const std::string& text) {
-    return TagLib::String(text, TagLib::String::UTF8).to8Bit(true) == text;
+inline bool reads_as(const TagLib::String& converted, const std::string& text) {
+    return converted.to8Bit(true) == text;
 }
 
 /*! Read a msgpack string array into \a list, losslessly (no length cap). */
@@ -55,8 +56,9 @@ inline tl_error_code read_string_list(mpack_reader_t& reader,
         if (slen > 0) mpack_read_bytes(&reader, text.data(), slen);
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-        if (!is_utf8(text)) return TL_ERROR_INVALID_INPUT;
-        list.append(TagLib::String(text, TagLib::String::UTF8));
+        TagLib::String value(text, TagLib::String::UTF8);
+        if (!reads_as(value, text)) return TL_ERROR_INVALID_INPUT;
+        list.append(value);
     }
 
     mpack_done_array(&reader);
@@ -123,7 +125,8 @@ inline tl_error_code decode_property_map_entry(
     if (klen > 0) mpack_read_bytes(&reader, key.data(), klen);
     mpack_done_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (key.find('\0') != std::string::npos || !is_utf8(key)) {
+    if (key.find('\0') != std::string::npos ||
+        !reads_as(TagLib::String(key, TagLib::String::UTF8), key)) {
         return TL_ERROR_INVALID_INPUT;
     }
 

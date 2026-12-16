@@ -245,6 +245,30 @@ describe("WasiFileHandle", () => {
     expect(fh.getProperty("myKey")).toStrictEqual("myValue");
   });
 
+  // A native apply can fail part way (an exception after some tags took the
+  // edit), so a rejected write must not leave the cached projection
+  // describing the file as it was before it.
+  it("refreshes the read projection after a rejected property write", () => {
+    const mock = createMockWasiModule();
+    seedLiveSnapshot(mock);
+    const apply = mock.tl_live_set_properties.bind(mock);
+    let failNext = false;
+    mock.tl_live_set_properties = (handle, dataPtr, len) => {
+      const applied = apply(handle, dataPtr, len);
+      return failNext ? -1 : applied;
+    };
+
+    const adapter = new WasiToTagLibAdapter(mock);
+    const fh = adapter.createFileHandle();
+    fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
+    fh.setProperty("myKey", "before");
+    expect(fh.getProperty("myKey")).toStrictEqual("before");
+
+    failNext = true;
+    expect(() => fh.setProperty("myKey", "partly applied")).toThrow();
+    expect(fh.getProperty("myKey")).toStrictEqual("partly applied");
+  });
+
   it("should convert numeric fields in setProperty()", () => {
     const mock = createMockWasiModule();
     seedLiveSnapshot(mock);

@@ -142,11 +142,16 @@ for (const file of files) {
     let match;
     while ((match = re.exec(source)) !== null) {
       const spec = match[1];
+      // A computed specifier (a minifier may interpolate a template literal,
+      // as in import(`./x/${name}.js`)), or a template string the patterns
+      // only look like an import in, names no package and no file statically.
+      const computed = spec.includes("${");
       // The single-file browser bundles are served as they are (a CDN URL,
       // examples/browser/smoke.html), with no bundler to resolve a package
       // name, so they must carry every dependency inline.
       if (
         SELF_CONTAINED.test(rel) &&
+        !computed &&
         !spec.startsWith(".") &&
         !spec.startsWith("/")
       ) {
@@ -177,10 +182,9 @@ for (const file of files) {
         );
         continue;
       }
-      // A computed specifier (a minifier may interpolate a template literal,
-      // as in import(`./x/${name}.js`)) cannot be resolved statically; skip
-      // only the on-disk check — the build/ and .ts rules above still applied.
-      if (spec.includes("${")) continue;
+      // A computed specifier cannot be resolved statically; skip only the
+      // on-disk check — the build/ and .ts rules above still applied.
+      if (computed) continue;
       if (!resolveTarget(file, spec)) {
         problems.push(`${rel}: ${kind} "${spec}" does not resolve`);
       }

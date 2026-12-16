@@ -224,11 +224,11 @@ export function applyLiveStructuredWrite(
 }
 
 /**
- * Apply a property patch to the live file: canonical keys with values replace
- * the field, empty lists remove it, and the native side applies only these
- * keys, tag by tag (src/capi/taglib_property_patch.h).
+ * Apply a property patch to the live file: the bytes encodeNativePropertyPatch
+ * builds. Canonical keys with values replace the field, empty lists remove
+ * it, and the native side applies only these keys, tag by tag
+ * (src/capi/taglib_property_patch.h).
  */
-/** Apply encoded property-patch bytes (encodeNativePropertyPatch). */
 export function setLiveProperties(
   wasi: WasiModule,
   handle: number,

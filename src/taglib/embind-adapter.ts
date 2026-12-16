@@ -130,15 +130,16 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const rawProperties = raw as unknown as RawPropertyMapHandle;
   // Raw setProperties takes the same MessagePack bytes as WASI and decodes
   // them with the same C++ (src/capi/taglib_property_patch_decode.h), then
-  // applies the patch tag by tag (src/capi/taglib_property_patch.h); it
-  // returns false, applying nothing, for a malformed patch.
+  // applies the patch tag by tag (src/capi/taglib_property_patch.h). False
+  // means the patch was malformed (nothing applied) or the apply failed part
+  // way; reads then report whatever the live file holds.
   const applyPropertyPatch = (
     update: Record<string, string[]> | Readonly<Record<string, string[]>>,
   ): boolean => {
     if (!rawProperties.setProperties(encodeNativePropertyPatch(update))) {
       throw new MetadataError(
         "write",
-        "Property write rejected: malformed property patch (Emscripten binding)",
+        "Property write failed: the patch was malformed or could not be applied (Emscripten binding)",
       );
     }
     return true;

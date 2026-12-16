@@ -513,22 +513,21 @@ public:
     /**
      * Apply a property patch: the MessagePack bytes src/msgpack/encoder.ts
      * produces, decoded by the one decoder both bindings share
-     * (src/capi/taglib_property_patch_decode.h). A malformed patch is
-     * rejected whole: false, nothing applied.
+     * (src/capi/taglib_property_patch_decode.h). False when the patch is
+     * malformed (nothing applied) or an exception stops the apply (part of
+     * the edit may be applied), as tl_live_set_properties reports both.
      */
     bool setProperties(const val& patchBytes) {
         requireValid();
-        const std::vector<char> bytes = copyJsBytes(patchBytes);
-        std::vector<taglib_wasm::PropertyEdit> edits;
-        taglib_wasm::PropertySpellings spellings;
-        if (taglib_wasm::decode_property_patch(
-                reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
-                edits, spellings) != TL_SUCCESS) {
-            return false;
-        }
-        // As tl_live_set_properties does: an exception while applying is a
-        // rejected write, reported by the adapter, never a raw C++ throw.
         try {
+            const std::vector<char> bytes = copyJsBytes(patchBytes);
+            std::vector<taglib_wasm::PropertyEdit> edits;
+            taglib_wasm::PropertySpellings spellings;
+            if (taglib_wasm::decode_property_patch(
+                    reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                    edits, spellings) != TL_SUCCESS) {
+                return false;
+            }
             taglib_wasm::apply_property_patch(fileRef->file(), edits, spellings);
         } catch (const std::exception&) {
             return false;
