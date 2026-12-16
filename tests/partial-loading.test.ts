@@ -1024,26 +1024,33 @@ describe("partial geometry matches a full load or falls back", () => {
   }
 });
 
-// Slice 1b: a partial save replays the edits on the full file with the class
-// chosen at open. The window hides offset 1080, so it selects MPEG; the full
-// bytes carry a MOD signature there, and a nameless reselection would pick
-// MOD and render the MP3 through the MOD writer.
+// Slice 1b: a partial save replays the edits on the full file, and then
+// settles the live handle on the rendered bytes, with the class chosen at
+// open. The 512-byte head window hides the "MAC " at offset 600, so the
+// window selects MPEG; a nameless reselection of the full bytes would pick
+// APE (TagLib's probe finds "MAC " anywhere in the first KB) and render the
+// MP3 through the APE writer.
 describe("a partial save keeps the class chosen at open", () => {
+  async function mp3WithHiddenApeMagic(): Promise<Uint8Array> {
+    const bytes = new Uint8Array(
+      await readFile(join(TEST_FILES_DIR, "mp3/bitrate-mode/cbr-lame.mp3")),
+    );
+    bytes.set(new TextEncoder().encode("MAC "), 600);
+    return bytes;
+  }
+
+  const WINDOWS = { partial: true, maxHeaderSize: 512, maxFooterSize: 512 };
+
   for (const backend of ["wasi", "emscripten"] as const) {
-    it(`[${backend}] a hidden MOD signature does not change the replay's class`, async () => {
-      const bytes = new Uint8Array(
-        await readFile(join(TEST_FILES_DIR, "mp3/bitrate-mode/cbr-lame.mp3")),
-      );
-      bytes.fill(0, 952, 1080);
-      bytes.set(new TextEncoder().encode("M.K."), 1080);
-      const out = await createTempFile(".mp3");
+    it(`[${backend}] two saves through one partial handle keep the MPEG writer`, async () => {
+      const out1 = await createTempFile(".mp3");
+      const out2 = await createTempFile(".mp3");
       try {
         const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file = await tl.open(new File([bytes.slice()], "audio.bin"), {
-          partial: true,
-          maxHeaderSize: 1024,
-          maxFooterSize: 1024,
-        });
+        const file = await tl.open(
+          new File([(await mp3WithHiddenApeMagic()).slice()], "audio.bin"),
+          WINDOWS,
+        );
         try {
           expectThrows(
             () => file.getFileBuffer(),
@@ -1051,23 +1058,32 @@ describe("a partial save keeps the class chosen at open", () => {
             "partially loaded",
           );
           expect(file.getFormat()).toStrictEqual("MP3");
-          file.tag().setTitle("Replayed");
-          await file.saveToFile(out);
+          file.tag().setTitle("First");
+          await file.saveToFile(out1);
+          expect(file.getFormat(), "the settled class").toStrictEqual("MP3");
+          file.tag().setTitle("Second");
+          await file.saveToFile(out2);
         } finally {
           file.dispose();
         }
-        const reopened = await tl.open({
-          name: "out.mp3",
-          data: new Uint8Array(await readFile(out)),
-        });
-        try {
-          expect(reopened.getFormat()).toStrictEqual("MP3");
-          expect(reopened.tag().title).toStrictEqual("Replayed");
-        } finally {
-          reopened.dispose();
+        for (const [out, title] of [
+          [out1, "First"],
+          [out2, "Second"],
+        ] as const) {
+          const reopened = await tl.open({
+            name: "out.mp3",
+            data: new Uint8Array(await readFile(out)),
+          });
+          try {
+            expect(reopened.getFormat()).toStrictEqual("MP3");
+            expect(reopened.tag().title, out).toStrictEqual(title);
+          } finally {
+            reopened.dispose();
+          }
         }
       } finally {
-        await rm(out).catch(() => {});
+        await rm(out1).catch(() => {});
+        await rm(out2).catch(() => {});
       }
     });
   }

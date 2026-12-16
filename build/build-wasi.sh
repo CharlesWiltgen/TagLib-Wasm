@@ -321,6 +321,7 @@ done
     -Wl,--export=tl_live_open_buffer \
     -Wl,--export=tl_live_open_buffer_like \
     -Wl,--export=tl_live_open_window \
+    -Wl,--export=tl_live_open_window_like \
     -Wl,--export=tl_live_open_path \
     -Wl,--export=tl_live_detach \
     -Wl,--export=tl_live_is_valid \
@@ -419,6 +420,7 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_live_open_buffer",
     "tl_live_open_buffer_like",
     "tl_live_open_window",
+    "tl_live_open_window_like",
     "tl_live_open_path",
     "tl_live_detach",
     "tl_live_is_valid",

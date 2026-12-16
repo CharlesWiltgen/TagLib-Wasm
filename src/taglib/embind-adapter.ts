@@ -98,6 +98,12 @@ export interface EmbindFileHandle {
    */
   getOpenFailure?(): string;
   loadFromBufferLike?(buffer: Uint8Array, like: EmbindFileHandle): boolean;
+  loadPartialLike?(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    like: EmbindFileHandle,
+  ): boolean;
   loadPartialNamed?(
     head: Uint8Array,
     tail: Uint8Array,
@@ -167,6 +173,21 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return (
         raw.loadFromBufferLike?.(buffer, nativeClass as EmbindFileHandle) ??
         false
+      );
+    },
+    loadPartialLike(
+      head: Uint8Array,
+      tail: Uint8Array,
+      totalSize: number,
+      nativeClass: unknown,
+    ): boolean {
+      return (
+        raw.loadPartialLike?.(
+          head,
+          tail,
+          totalSize,
+          nativeClass as EmbindFileHandle,
+        ) ?? false
       );
     },
     loadPartial(

@@ -117,6 +117,35 @@ int tl_live_open_buffer_like(const uint8_t* buf, size_t len, int like) {
     }
 }
 
+int tl_live_open_window_like(const uint8_t* head, size_t headLen,
+                             const uint8_t* tail, size_t tailLen,
+                             double totalSize, int like) {
+    taglib_wasm::reset_selection_ambiguity();
+    const auto* established = liveHandle(like);
+    if (established == nullptr)
+        return failOpen(TL_ERROR_INVALID_INPUT, "live open window like: bad handle");
+    if (head == nullptr || headLen == 0 ||
+        (tail == nullptr && tailLen > 0) || !std::isfinite(totalSize) ||
+        totalSize <= static_cast<double>(headLen + tailLen)) {
+        return failOpen(TL_ERROR_INVALID_INPUT,
+                        "live open window like: invalid window");
+    }
+    try {
+        auto file = taglib_live::LiveFile::openWindowAs(
+            std::span<const char>(reinterpret_cast<const char*>(head), headLen),
+            std::span<const char>(reinterpret_cast<const char*>(tail), tailLen),
+            static_cast<std::int64_t>(totalSize), established->format());
+        if (file == nullptr)
+            return failOpen(TL_ERROR_PARSE_FAILED,
+                            "live open window like: the window does not parse "
+                            "as the established class");
+        return storeHandle(std::move(file));
+    } catch (const std::exception&) {
+        return failOpen(TL_ERROR_PARSE_FAILED,
+                        "live open window like: parse threw");
+    }
+}
+
 int tl_live_open_window(const uint8_t* head, size_t headLen,
                         const uint8_t* tail, size_t tailLen,
                         double totalSize, const char* filename) {

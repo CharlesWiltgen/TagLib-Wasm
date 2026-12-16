@@ -50,7 +50,8 @@ function throwForOpenFailure(
 ): never {
   const code = wasi.tl_get_last_error_code();
   if (code === TL_ERROR_AMBIGUOUS_FORMAT) {
-    throw new InvalidFormatError(`${lastErrorMessage(wasi)}${where}`, size);
+    // InvalidFormatError appends the size itself.
+    throw new InvalidFormatError(lastErrorMessage(wasi), size);
   }
   throwForErrorCode(code, "open audio file", where, size);
 }
@@ -105,6 +106,31 @@ export function openLiveBufferLike(
       `. Buffer size: ${buffer.length} bytes`,
       buffer.length,
     );
+  }
+  return handle;
+}
+
+/** openLiveWindow with the class of the established live handle `like`. */
+export function openLiveWindowLike(
+  wasi: WasiModule,
+  head: Uint8Array,
+  tail: Uint8Array,
+  totalSize: number,
+  like: number,
+): number {
+  using arena = new WasmArena(wasi);
+  const headAlloc = arena.allocBuffer(head);
+  const tailAlloc = arena.allocBuffer(tail);
+  const handle = wasi.tl_live_open_window_like(
+    headAlloc.ptr,
+    headAlloc.size,
+    tailAlloc.ptr,
+    tailAlloc.size,
+    totalSize,
+    like,
+  );
+  if (handle === 0) {
+    throwForOpenFailure(wasi, `. File size: ${totalSize} bytes`, totalSize);
   }
   return handle;
 }

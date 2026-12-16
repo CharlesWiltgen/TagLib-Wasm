@@ -54,6 +54,7 @@ export type RecordedEdit = {
 type NonEditHandleMethod =
   | "loadFromBuffer"
   | "loadFromBufferLike"
+  | "loadPartialLike"
   | "nativeClass"
   | "loadFromPath"
   | "detachBacking"

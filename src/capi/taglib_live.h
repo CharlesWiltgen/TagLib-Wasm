@@ -41,7 +41,7 @@ namespace taglib_live {
 
 class LiveFile {
 public:
-    /** Parse the bytes into a live file object (content-first selection). */
+    /** Parse the bytes into a live file object (taglib_select.h selection). */
     static std::unique_ptr<LiveFile> openBuffer(
         std::span<const char> bytes, const char* filenameHint = nullptr);
     /**
@@ -59,6 +59,11 @@ public:
      * window chose, whatever the full bytes would select (slice 1b).
      */
     static std::unique_ptr<LiveFile> openBufferAs(std::span<const char> bytes,
+                                                  tl_format format);
+    /** openWindow with an established native class (a settle, slice 1b). */
+    static std::unique_ptr<LiveFile> openWindowAs(std::span<const char> head,
+                                                  std::span<const char> tail,
+                                                  std::int64_t totalSize,
                                                   tl_format format);
     ~LiveFile();
 

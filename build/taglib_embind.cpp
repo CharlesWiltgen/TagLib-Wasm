@@ -286,8 +286,8 @@ private:
     std::unique_ptr<TagLib::FileRef> fileRef;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
-    // Filename hint consulted only when content detection is inconclusive;
-    // retained across the post-save reparse.
+    // Filename hint for selection (taglib_select.h); a reparse or settle keeps
+    // the established class instead of selecting again.
     std::string nameHint;
     std::string openFailure;
     // The native class established at open; a save reparses with this parser.
@@ -363,17 +363,19 @@ public:
     bool loadFromBufferLike(const val& jsBuffer, const FileHandle& like) {
         partial = false;
         openFailure.clear();
-        if (like.format == TL_FORMAT_AUTO) return false;
+        // `like` may be this handle (a settle): read its class first.
+        const tl_format established = like.format;
+        if (established == TL_FORMAT_AUTO) return false;
         try {
             std::vector<char> buf = copyJsBytes(jsBuffer);
             if (buf.empty()) return false;
+            if (&like != this) nameHint = like.nameHint;
             fileRef.reset();
             stream.reset();
             window.reset();
-            nameHint = like.nameHint;
             stream = std::make_unique<VectorStream>(std::move(buf));
-            fileRef = taglib_wasm::reselect_file(stream.get(), like.format);
-            format = like.format;
+            fileRef = taglib_wasm::reselect_file(stream.get(), established);
+            format = established;
             return isValid();
         } catch (...) {
             return false;
@@ -416,6 +418,36 @@ public:
         }
     }
     
+    /** loadPartial with `like`'s established native class (a settle). */
+    bool loadPartialLike(const val& jsHead, const val& jsTail,
+                         double totalSize, const FileHandle& like) {
+        partial = false;
+        openFailure.clear();
+        const tl_format established = like.format;
+        if (established == TL_FORMAT_AUTO) return false;
+        try {
+            std::vector<char> head = copyJsBytes(jsHead);
+            std::vector<char> tail = copyJsBytes(jsTail);
+            if (head.empty() || !(totalSize > 0) ||
+                totalSize < static_cast<double>(head.size() + tail.size())) {
+                return false;
+            }
+            auto windowStream = std::make_unique<WindowStream>(
+                std::move(head), std::move(tail),
+                static_cast<TagLib::offset_t>(totalSize));
+            fileRef.reset();
+            stream.reset();
+            window.reset();
+            window = std::move(windowStream);
+            fileRef = taglib_wasm::reselect_file(window.get(), established);
+            format = established;
+            partial = isValid();
+            return partial;
+        } catch (...) {
+            return false;
+        }
+    }
+
     bool isValid() const {
         return fileRef && !fileRef->isNull() && fileRef->file() &&
                fileRef->file()->isValid();
@@ -1382,6 +1414,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
         .function("loadFromBufferNamed", &FileHandle::loadFromBufferNamed)
         .function("loadFromBufferLike", &FileHandle::loadFromBufferLike)
+        .function("loadPartialLike", &FileHandle::loadPartialLike)
         .function("loadPartial", &FileHandle::loadPartial)
         .function("loadPartialNamed", &FileHandle::loadPartialNamed)
         .function("getOpenFailure", &FileHandle::getOpenFailure)

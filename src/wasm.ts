@@ -127,6 +127,13 @@ export interface FileHandle {
    * replay keeps the class its window chose.
    */
   loadFromBufferLike?(data: Uint8Array, nativeClass: unknown): boolean;
+  /** loadPartial with the native class `nativeClass` (a settle after save). */
+  loadPartialLike?(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    nativeClass: unknown,
+  ): boolean;
   loadFromPath?(path: string): boolean;
   /**
    * WASI path-backed handles only: copy the open path stream's bytes into a

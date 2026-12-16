@@ -37,6 +37,14 @@ export interface WasiModule {
   // live object; writes apply immediately; save calls File::save().
   tl_live_open_buffer(bufPtr: number, len: number, filenamePtr: number): number;
   tl_live_open_buffer_like(bufPtr: number, len: number, like: number): number;
+  tl_live_open_window_like(
+    headPtr: number,
+    headLen: number,
+    tailPtr: number,
+    tailLen: number,
+    totalSize: number,
+    like: number,
+  ): number;
   tl_live_open_window(
     headPtr: number,
     headLen: number,

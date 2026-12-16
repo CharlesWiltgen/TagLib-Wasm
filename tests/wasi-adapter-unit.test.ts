@@ -996,6 +996,17 @@ function createMockWasiModule(): WasiModule {
     },
     tl_live_open_buffer_like: (bufPtr: number, len: number, like: number) =>
       handles.has(like) ? mock.tl_live_open_buffer(bufPtr, len) : 0,
+    tl_live_open_window_like: (
+      headPtr: number,
+      headLen: number,
+      tailPtr: number,
+      tailLen: number,
+      _totalSize: number,
+      like: number,
+    ) =>
+      handles.has(like)
+        ? mock.tl_live_open_window(headPtr, headLen, tailPtr, tailLen)
+        : 0,
     tl_live_open_window: (
       headPtr: number,
       headLen: number,

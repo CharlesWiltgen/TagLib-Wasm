@@ -89,6 +89,18 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
+  loadPartialLike(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    nativeClass: unknown,
+  ): boolean {
+    this.checkNotDestroyed();
+    if (typeof nativeClass !== "number" || nativeClass === 0) return false;
+    loadPartialState(this.state, head, tail, totalSize, undefined, nativeClass);
+    return true;
+  }
+
   loadFromPath(path: string): boolean {
     this.checkNotDestroyed();
     loadPath(this.state, path);

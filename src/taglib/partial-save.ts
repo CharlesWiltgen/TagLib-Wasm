@@ -234,10 +234,18 @@ function settleAfterPublish(
       target,
     );
   }
+  // The settled handle keeps the class it was opened with (slice 1b):
+  // reselecting over the rendered bytes could pick another writer.
+  const nativeClass = raw.nativeClass?.();
   const loaded =
     windows !== undefined
-      ? raw.loadPartial?.(windows.head, windows.tail, windows.layout.totalSize)
-      : raw.loadFromBuffer(rendered);
+      ? raw.loadPartialLike?.(
+          windows.head,
+          windows.tail,
+          windows.layout.totalSize,
+          nativeClass,
+        )
+      : raw.loadFromBufferLike?.(rendered, nativeClass);
   if (loaded !== true) {
     throw new FileOperationError(
       "save",

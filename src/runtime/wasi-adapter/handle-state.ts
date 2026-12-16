@@ -22,6 +22,7 @@ import {
   detachLiveBacking,
   openLiveBuffer,
   openLiveBufferLike,
+  openLiveWindowLike,
   openLivePath,
   openLiveWindow,
   readLiveBuffer,
@@ -148,15 +149,22 @@ export function loadBuffer(
   filenameHint?: string,
   likeLive?: number,
 ): void {
-  closeLive(state);
+  // The class source may be this handle's own live object (a settle), so
+  // open before closing the previous one.
+  let next: number;
+  try {
+    next =
+      likeLive === undefined
+        ? openLiveBuffer(state.wasi, buffer, filenameHint)
+        : openLiveBufferLike(state.wasi, buffer, likeLive);
+  } finally {
+    closeLive(state);
+  }
   state.filePath = null;
   state.partial = false;
   state.detached = false;
   state.sourceBytes = buffer.length;
-  state.live =
-    likeLive === undefined
-      ? openLiveBuffer(state.wasi, buffer, filenameHint)
-      : openLiveBufferLike(state.wasi, buffer, likeLive);
+  state.live = next;
   state.stale = true;
   refreshOrRelease(state);
 }
@@ -168,13 +176,23 @@ export function loadPartial(
   tail: Uint8Array,
   totalSize: number,
   filenameHint?: string,
+  likeLive?: number,
 ): void {
-  closeLive(state);
+  // As in loadBuffer: the class source may be this handle's own live object.
+  let next: number;
+  try {
+    next =
+      likeLive === undefined
+        ? openLiveWindow(state.wasi, head, tail, totalSize, filenameHint)
+        : openLiveWindowLike(state.wasi, head, tail, totalSize, likeLive);
+  } finally {
+    closeLive(state);
+  }
   state.filePath = null;
   state.partial = true;
   state.detached = false;
   state.sourceBytes = head.length + tail.length;
-  state.live = openLiveWindow(state.wasi, head, tail, totalSize, filenameHint);
+  state.live = next;
   state.stale = true;
   refreshOrRelease(state);
 }

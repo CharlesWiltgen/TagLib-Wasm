@@ -180,6 +180,7 @@ type LiveOps = Pick<
   WasiModule,
   | "tl_live_open_buffer"
   | "tl_live_open_buffer_like"
+  | "tl_live_open_window_like"
   | "tl_live_open_window"
   | "tl_live_open_path"
   | "tl_live_detach"
@@ -224,6 +225,31 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
         exports,
         "tl_live_open_buffer_like",
       )(bufPtr, len, like),
+    tl_live_open_window_like: (
+      headPtr,
+      headLen,
+      tailPtr,
+      tailLen,
+      total,
+      like,
+    ) =>
+      liveExport<
+        (
+          h: number,
+          hl: number,
+          t: number,
+          tl: number,
+          s: number,
+          l: number,
+        ) => number
+      >(exports, "tl_live_open_window_like")(
+        headPtr,
+        headLen,
+        tailPtr,
+        tailLen,
+        total,
+        like,
+      ),
     tl_live_open_window: (
       headPtr,
       headLen,
