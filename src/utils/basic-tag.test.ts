@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { basicTagEdit, basicTagFromProperties } from "./basic-tag.ts";
+import {
+  basicTagEdit,
+  basicTagFromProperties,
+  basicTagRawEdit,
+} from "./basic-tag.ts";
 
 describe("basicTagFromProperties", () => {
   it("reads each scalar from its property key", () => {
@@ -44,6 +48,17 @@ describe("basicTagFromProperties", () => {
     ).toBe("");
   });
 
+  it("falls back to the legacy TRACKNUM only without a TRACKNUMBER", () => {
+    expect([
+      basicTagFromProperties({ TRACKNUM: ["7"] }).track,
+      basicTagFromProperties({ TRACKNUMBER: ["9"], TRACKNUM: ["7"] }).track,
+    ]).toStrictEqual([7, 9]);
+  });
+
+  it("reads the whole leading number of a year (setYear(12345) round-trips)", () => {
+    expect(basicTagFromProperties({ DATE: ["12345"] }).year).toBe(12345);
+  });
+
   it("falls back to the legacy YEAR only without a DATE", () => {
     expect([
       basicTagFromProperties({ YEAR: ["1999"] }).year,
@@ -61,15 +76,27 @@ describe("basicTagFromProperties", () => {
 });
 
 describe("basicTagEdit", () => {
+  // Year and track edits also remove the field's legacy Xiph copy (YEAR,
+  // TRACKNUM): every representation of an updated field is updated.
   it.each([
     ["title", "T", { TITLE: ["T"] }],
     ["comment", "C", { COMMENT: ["C"] }],
     ["genre", "", { GENRE: [] }],
-    ["year", 2025, { DATE: ["2025"] }],
-    ["year", 0, { DATE: [] }],
-    ["track", 7, { TRACKNUMBER: ["7"] }],
-    ["track", 0, { TRACKNUMBER: [] }],
+    ["year", 2025, { DATE: ["2025"], YEAR: [] }],
+    ["year", 0, { DATE: [], YEAR: [] }],
+    ["track", 7, { TRACKNUMBER: ["7"], TRACKNUM: [] }],
+    ["track", 0, { TRACKNUMBER: [], TRACKNUM: [] }],
   ] as const)("edits %s = %j as %j", (field, value, expected) => {
     expect(basicTagEdit(field, value)).toStrictEqual(expected);
+  });
+});
+
+describe("basicTagRawEdit", () => {
+  it.each([
+    ["year", "1975-10-31", { DATE: ["1975-10-31"], YEAR: [] }],
+    ["year", "", { DATE: [], YEAR: [] }],
+    ["track", "3/12", { TRACKNUMBER: ["3/12"], TRACKNUM: [] }],
+  ] as const)("edits %s = %j as %j", (field, raw, expected) => {
+    expect(basicTagRawEdit(field, raw)).toStrictEqual(expected);
   });
 });

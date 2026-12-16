@@ -60,20 +60,15 @@ export interface MutableTag {
   /** Set the release year */
   setYear(value: number): MutableTag;
   /**
-   * Set the full release date at ISO precision (e.g. "1975-10-31") through the
-   * DATE property. `setDate("")` clears the DATE property (and the year it
-   * implies).
+   * Set the full release date at ISO precision (e.g. "1975-10-31") as the
+   * DATE property. `setDate("")` clears it. Like `setYear`, it also removes a
+   * legacy Xiph `YEAR` field, another copy of the same date.
    */
   setDate(value: string): MutableTag;
   /**
-   * Set the track number. Pass `total` with a positive `value` to write
-   * through the TRACKNUMBER property: a positive total writes `"n/total"`, a
-   * non-positive total writes the bare number; property writes retain a legacy
-   * Xiph `TRACKNUM` field. Omit `total` to call TagLib's `Tag::setTrack`,
-   * which writes the bare number and clears any stated denominator (on Xiph it
-   * also removes legacy `TRACKNUM`). A non-positive `value` always takes the
-   * scalar `Tag::setTrack` route (even when `total` is supplied), clearing the
-   * field and any legacy Xiph `TRACKNUM`.
+   * Set the track number as the TRACKNUMBER property: `"n/total"` with a
+   * positive `total`, else the bare number. A `value` of 0 clears it. Like
+   * every track write, it also removes a legacy Xiph `TRACKNUM` field.
    */
   setTrack(value: number, total?: number): MutableTag;
 }

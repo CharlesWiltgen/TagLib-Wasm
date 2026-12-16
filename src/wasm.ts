@@ -2,7 +2,7 @@
  * @fileoverview WebAssembly module interface types for Emscripten
  */
 
-import type { BasicTagData, RawMP4FreeformItem } from "./types/tags.ts";
+import type { RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
 import type { FileIdentity } from "./utils/file-identity.ts";
 

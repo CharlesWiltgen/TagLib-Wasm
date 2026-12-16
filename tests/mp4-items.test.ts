@@ -3198,25 +3198,33 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    // Known-red after 2c: the title lands last; setTrack(7) keeping the
-    // existing total (7/10) is 2f's.
-    it.fails(`[${backend}] exact-atom contract: tag() setters apply after item edits [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] exact-atom contract: a tag() title setter applies after an item edit`, async () => {
       const file = await openFixture(backend);
       try {
         file.setMP4Item("©nam", "Item Title");
         file.tag().setTitle("Tag Title");
+        file.save();
+        expect(
+          freeformAtomsOnDisk(file.getFileBuffer()),
+          `${backend}: the typed title did not land last`,
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { "©nam": "Tag Title" }));
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // Known-red: setTrack(7) after an item edit of 5/10 keeps the total
+    // (7/10) in slice 2f; today it writes 7/0.
+    it.fails(`[${backend}] exact-atom contract: a tag() track setter applies after an item edit and keeps the total [taglib-mfmy.7 2f]`, async () => {
+      const file = await openFixture(backend);
+      try {
         file.setMP4Item("trkn", "5/10");
         file.tag().setTrack(7);
         file.save();
         expect(
           freeformAtomsOnDisk(file.getFileBuffer()),
-          `${backend}: the typed setters did not land last`,
-        ).toStrictEqual(
-          withDelta(FIXTURE_ATOMS, {
-            "©nam": "Tag Title",
-            trkn: "7/10",
-          }),
-        );
+          `${backend}: the typed track did not land last`,
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { trkn: "7/10" }));
       } finally {
         file.dispose();
       }

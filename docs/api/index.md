@@ -1417,8 +1417,8 @@ interface MutableTag {
   setComment(value: string): MutableTag;
   setGenre(value: string): MutableTag;
   setYear(value: number): MutableTag;
-  setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears DATE (a legacy Xiph YEAR field can still remain).
-  setTrack(value: number, total?: number): MutableTag; // Supplying total writes through the TRACKNUMBER property: "n/total" when total > 0, bare "n" otherwise (retaining a legacy Xiph TRACKNUM). Omitting total calls Tag::setTrack (bare number, clearing any stated total and Xiph TRACKNUM). A non-positive value takes the scalar Tag::setTrack route even when total is supplied, clearing the field and any legacy Xiph TRACKNUM.
+  setDate(value: string): MutableTag; // Set the full release date (DATE); `year` reads its leading number. `setDate("")` clears it, and any legacy Xiph YEAR too.
+  setTrack(value: number, total?: number): MutableTag; // TRACKNUMBER: "n/total" with a positive total, else "n"; 0 clears. Removes any legacy Xiph TRACKNUM.
 }
 ```
 
@@ -1435,8 +1435,9 @@ projection, and each setter is a property edit of one key: `TITLE`, `ARTIST`, `A
 `COMMENT`, `GENRE`, `DATE` (for `setYear` and `setDate`) or `TRACKNUMBER`.
 `comment` is the plain comment: on ID3v2 the comment frame without a
 description (never iTunes' Sound Check data), on Xiph the `COMMENT` field
-(`DESCRIPTION` is a separate property). Reading a field and writing it back
-changes nothing, and an empty string or a `0` year or track clears the field.
+(`DESCRIPTION` is a separate property). An empty string or a `0` year or
+track clears the field. The text setters take strings only and throw a
+`MetadataError` for anything else.
 Use `properties()`, `getProperty()`, and `setProperties()` for the array view.
 
 A field holding several values reads as one string joined with `" / "`

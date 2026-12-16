@@ -14,7 +14,7 @@ import type {
   RenderOutcome,
   WasmFileHandle,
 } from "../wasm.ts";
-import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
+import type { RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import {
   type NativePropertyPatch,

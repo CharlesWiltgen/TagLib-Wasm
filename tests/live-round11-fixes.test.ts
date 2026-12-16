@@ -393,7 +393,7 @@ describe("raw DATE writes preserve an omitted YEAR", () => {
 
 describe("typed date edits canonicalize the legacy YEAR fallback", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] tag().setDate removes standalone TXXX:YEAR on MP3 [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] tag().setDate removes standalone TXXX:YEAR on MP3`, async () => {
       const seed = await mp3With({
         id3v2: [
           textFrame("TIT2", "Song"),
@@ -452,7 +452,7 @@ describe("typed date edits canonicalize the legacy YEAR fallback", () => {
       }
     });
 
-    it.fails(`[${backend}] tag().setYear removes standalone TXXX:YEAR on MP3 [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] tag().setYear removes standalone TXXX:YEAR on MP3`, async () => {
       const seed = await mp3With({
         id3v2: [
           textFrame("TIT2", "Song"),

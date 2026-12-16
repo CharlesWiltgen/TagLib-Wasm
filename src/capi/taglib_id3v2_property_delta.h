@@ -27,10 +27,12 @@
 #include <id3v2tag.h>
 #include <mpeg/id3v2/frames/commentsframe.h>
 #include <mpeg/id3v2/frames/textidentificationframe.h>
+#include <mpeg/id3v2/frames/unsynchronizedlyricsframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
 #include <tpropertymap.h>
 #include <tstring.h>
 
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -299,6 +301,34 @@ inline bool removes_any(const TagLib::PropertyMap& delta,
     return false;
 }
 
+/** A comment or lyrics frame's language, or an empty vector for other frames. */
+inline TagLib::ByteVector frame_language(const TagLib::ID3v2::Frame* frame) {
+    using namespace TagLib::ID3v2;
+    if (const auto* comm = dynamic_cast<const CommentsFrame*>(frame)) {
+        return comm->language();
+    }
+    if (const auto* uslt = dynamic_cast<const UnsynchronizedLyricsFrame*>(frame)) {
+        return uslt->language();
+    }
+    return {};
+}
+
+/**
+ * Give a new comment or lyrics frame the language of the frame it replaces:
+ * FrameFactory creates one in "XXX" (unknown), so replacing COMM[eng] would
+ * otherwise drop the language a reader matches on.
+ */
+inline void inherit_language(TagLib::ID3v2::Frame* created,
+                             const TagLib::ByteVector& language) {
+    using namespace TagLib::ID3v2;
+    if (language.isEmpty()) return;
+    if (auto* comm = dynamic_cast<CommentsFrame*>(created)) {
+        comm->setLanguage(language);
+    } else if (auto* uslt = dynamic_cast<UnsynchronizedLyricsFrame*>(created)) {
+        uslt->setLanguage(language);
+    }
+}
+
 }  // namespace id3v2_delta_detail
 
 /**
@@ -357,6 +387,8 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     for (auto* frame : txxxToRemove) tag->removeFrame(frame);
 
     PropertyMap remaining = single;
+    // The language of the first comment/lyrics frame each key replaces.
+    std::map<String, ByteVector> replacedLanguage;
     for (auto* frame : frames) {
         if (skip.count(frame) != 0) continue;
         const PropertyMap frameProps = id3v2_frame_properties(frame);
@@ -377,6 +409,12 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             remaining.erase(frameProps);
             continue;
         }
+        if (const ByteVector language = frame_language(frame);
+            !language.isEmpty()) {
+            for (const auto& [key, _] : frameProps) {
+                replacedLanguage.emplace(key, language);
+            }
+        }
         tag->removeFrame(frame);
     }
 
@@ -384,7 +422,12 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         if (values.isEmpty()) continue;
         Frame* created =
             FrameFactory::instance()->createFrameForProperty(key, values);
-        if (created != nullptr) tag->addFrame(created);
+        if (created == nullptr) continue;
+        if (const auto it = replacedLanguage.find(key);
+            it != replacedLanguage.end()) {
+            inherit_language(created, it->second);
+        }
+        tag->addFrame(created);
     }
 }
 

@@ -10,8 +10,10 @@ import type { FileHandle } from "../wasm.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import { MetadataError } from "../errors.ts";
 import {
+  type BasicTagField,
   basicTagEdit,
   basicTagFromProperties,
+  basicTagRawEdit,
   scalarPropertyKey,
 } from "../utils/basic-tag.ts";
 
@@ -39,6 +41,21 @@ function normalizeUnsignedInt(value: number, field: string): number {
     );
   }
   return truncated;
+}
+
+/**
+ * A text setter's argument, which TypeScript types as a string but plain
+ * JavaScript can pass as anything: a non-string would be written as its
+ * String() form ("undefined", "null", "a,b"), so it is rejected.
+ */
+function requireString(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new MetadataError(
+      "write",
+      `${field} must be a string: got ${value === null ? "null" : typeof value}`,
+    );
+  }
+  return value;
 }
 
 const OWNER = Symbol("tagOwner");
@@ -81,26 +98,15 @@ export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
   const tag = buildGetters(handle);
   Object.defineProperty(tag, OWNER, { value: owner });
 
-  tag.setTitle = (value) => {
-    handle.setProperties(basicTagEdit("title", value));
+  const setText = (field: BasicTagField) => (value: string) => {
+    handle.setProperties(basicTagEdit(field, requireString(value, field)));
     return tag;
   };
-  tag.setArtist = (value) => {
-    handle.setProperties(basicTagEdit("artist", value));
-    return tag;
-  };
-  tag.setAlbum = (value) => {
-    handle.setProperties(basicTagEdit("album", value));
-    return tag;
-  };
-  tag.setComment = (value) => {
-    handle.setProperties(basicTagEdit("comment", value));
-    return tag;
-  };
-  tag.setGenre = (value) => {
-    handle.setProperties(basicTagEdit("genre", value));
-    return tag;
-  };
+  tag.setTitle = setText("title");
+  tag.setArtist = setText("artist");
+  tag.setAlbum = setText("album");
+  tag.setComment = setText("comment");
+  tag.setGenre = setText("genre");
   tag.setYear = (value) => {
     handle.setProperties(
       basicTagEdit("year", normalizeUnsignedInt(value, "year")),
@@ -108,7 +114,7 @@ export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
     return tag;
   };
   tag.setDate = (value) => {
-    handle.setProperty(scalarPropertyKey("year"), value);
+    handle.setProperties(basicTagRawEdit("year", requireString(value, "date")));
     return tag;
   };
   tag.setTrack = (value, total) => {
@@ -117,9 +123,11 @@ export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
       handle.setProperties(basicTagEdit("track", track));
     } else {
       const normalizedTotal = normalizeUnsignedInt(total, "track total");
-      handle.setProperty(
-        scalarPropertyKey("track"),
-        normalizedTotal > 0 ? `${track}/${normalizedTotal}` : String(track),
+      handle.setProperties(
+        basicTagRawEdit(
+          "track",
+          normalizedTotal > 0 ? `${track}/${normalizedTotal}` : String(track),
+        ),
       );
     }
     return tag;

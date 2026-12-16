@@ -2237,6 +2237,33 @@ describe("comment writes leave described COMM frames alone", () => {
       ).toStrictEqual({ bare: 0, norm: 1, smpb: 1, added: 0 });
     });
 
+    // FrameFactory creates a replacement COMM in "XXX"; the edit keeps the
+    // language of the frame it replaces.
+    it(`tag().setComment keeps the replaced comment's language [${backend}]`, async () => {
+      const seed = await mp3With("BARE-MARKER");
+      const file = await taglibs[backend].open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.tag().setComment("NEW");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        const bare = reopened
+          .getId3v2Frames("COMM")
+          .map((f) => new TextDecoder("latin1").decode(f.data.subarray(1, 5)))
+          .filter((head) => head.endsWith("\0"));
+        expect(bare, `${backend}: the bare COMM language`).toStrictEqual([
+          "eng\0",
+        ]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`setProperty("comment", "") clears only the bare frame [${backend}]`, async () => {
       const seed = await mp3With("BARE-MARKER");
       expect(
@@ -2672,6 +2699,47 @@ describe("comment and basic-field write-backs leave the file intact", () => {
         viaMap: [viaMap.comment, viaMap.DESCRIPTION],
         viaTag: [viaTag.comment, viaTag.DESCRIPTION],
       }).toStrictEqual({ viaMap: [["A"], ["D"]], viaTag: [["B"], ["D"]] });
+    });
+
+    // TRACKNUM and YEAR are Xiph's legacy copies of the track and year: a
+    // read falls back to them, and a track or year write replaces them.
+    it(`a FLAC TRACKNUM reads as the track and a track write replaces it [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["TRACKNUM", "7"]],
+        ["TRACKNUMBER", "TRACKNUM"],
+      );
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        expect(file.tag().track, `${backend}: legacy track read`).toBe(7);
+      } finally {
+        file.dispose();
+      }
+      const after = await propertiesAfter(backend, seed, (f) =>
+        f.tag().setTrack(9),
+      );
+      expect({
+        trackNumber: after.trackNumber,
+        TRACKNUM: after.TRACKNUM,
+      }).toStrictEqual({ trackNumber: ["9"], TRACKNUM: undefined });
+    });
+
+    it(`a FLAC setYear replaces the legacy YEAR [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "2001-02-03"],
+          ["YEAR", "1999"],
+        ],
+        ["DATE", "YEAR"],
+      );
+      const after = await propertiesAfter(backend, seed, (f) =>
+        f.tag().setYear(2001),
+      );
+      expect({ date: after.date, YEAR: after.YEAR }).toStrictEqual({
+        date: ["2001"],
+        YEAR: undefined,
+      });
     });
 
     // A tag() object held across other writes must not skip a real change.

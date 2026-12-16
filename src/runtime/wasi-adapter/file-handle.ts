@@ -10,7 +10,7 @@ import type {
   RawSynchronizedLyrics,
   RenderOutcome,
 } from "../../wasm.ts";
-import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
+import type { RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";

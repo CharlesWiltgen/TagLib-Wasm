@@ -10,6 +10,7 @@
  */
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
 import type { BasicTagData } from "../types/tags.ts";
+import { parseLeadingInt } from "./mirror-fields.ts";
 
 export const BASIC_TAG_FIELDS = [
   "title",
@@ -37,22 +38,22 @@ export function scalarPropertyKey(field: keyof BasicTagData): string {
   return SCALAR_KEYS[field];
 }
 
-/** Xiph's legacy year field; TagLib's XiphComment::year() falls back to it. */
-const LEGACY_YEAR_KEY = "YEAR";
+/**
+ * Xiph's legacy spellings of the year and track, which TagLib's
+ * XiphComment::year()/track() fall back to (xiphcomment.cpp). They are copies
+ * of the same field: a read falls back to them, and a year or track edit
+ * removes them.
+ */
+const LEGACY_KEYS = { year: "YEAR", track: "TRACKNUM" } as const;
 
 /** TagLib's join for a multi-value field read as one string (Tag::joinTagValues). */
 const JOIN = " / ";
 
 type PropertyValues = Readonly<Record<string, readonly string[] | undefined>>;
 
-/**
- * The leading decimal number of \`text\`, as TagLib's String::toInt reads a
- * year or track ("2025-05-01" is 2025, "5/12" is 5); 0 when it has none or is
- * negative.
- */
+/** A year or track number: the value's leading integer, 0 when none or negative. */
 function leadingNumber(text: string): number {
-  const match = /^\s*\+?(\d+)/.exec(text);
-  return match === null ? 0 : Number(match[1]);
+  return Math.max(0, parseLeadingInt(text) ?? 0);
 }
 
 /** The first non-empty value of \`key\`, or "". */
@@ -64,17 +65,19 @@ function firstValue(props: PropertyValues, key: string): string {
 export function basicTagFromProperties(props: PropertyValues): BasicTagData {
   const text = (field: BasicTagField) =>
     (props[SCALAR_KEYS[field]] ?? []).join(JOIN);
-  const date =
-    firstValue(props, SCALAR_KEYS.year) || firstValue(props, LEGACY_YEAR_KEY);
+  const numeric = (field: "year" | "track") =>
+    leadingNumber(
+      firstValue(props, SCALAR_KEYS[field]) ||
+        firstValue(props, LEGACY_KEYS[field]),
+    );
   return {
     title: text("title"),
     artist: text("artist"),
     album: text("album"),
     comment: text("comment"),
     genre: text("genre"),
-    // ID3v2::Tag::year() reads the first four characters (id3v2tag.cpp).
-    year: leadingNumber(date.slice(0, 4)),
-    track: leadingNumber(firstValue(props, SCALAR_KEYS.track)),
+    year: numeric("year"),
+    track: numeric("track"),
   };
 }
 
@@ -86,6 +89,22 @@ export function basicTagEdit<F extends keyof BasicTagData>(
   field: F,
   value: BasicTagData[F],
 ): Record<string, string[]> {
-  const cleared = value === "" || value === 0;
-  return { [SCALAR_KEYS[field]]: cleared ? [] : [String(value)] };
+  if (field === "year" || field === "track") {
+    return basicTagRawEdit(field, value === 0 ? "" : String(value));
+  }
+  return { [SCALAR_KEYS[field]]: value === "" ? [] : [String(value)] };
+}
+
+/**
+ * The property edit for a raw year or track value (`setDate("1975-10-31")`,
+ * `setTrack(3, 12)` as "3/12"): "" clears. The legacy Xiph copy is removed.
+ */
+export function basicTagRawEdit(
+  field: "year" | "track",
+  raw: string,
+): Record<string, string[]> {
+  return {
+    [SCALAR_KEYS[field]]: raw === "" ? [] : [raw],
+    [LEGACY_KEYS[field]]: [],
+  };
 }

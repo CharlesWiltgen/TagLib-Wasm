@@ -9,8 +9,8 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import type { PropertyMap } from "../src/types.ts";
-import { FileOperationError } from "../src/errors.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { FileOperationError, MetadataError } from "../src/errors.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 
@@ -226,6 +226,31 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
 // reads the FIRST value on both backends (taglib-6ubi.14): Emscripten used
 // Tag::title(), whose upstream join made [T1, T2] read as "T1 / T2", so the
 // scalar read and every write-back built on it diverged from WASI.
+// The text setters are typed as strings, but plain JavaScript can pass
+// anything: String(undefined) would store the title "undefined".
+describe("AudioFile parity: tag() text setters take strings only", () => {
+  it("rejects a non-string value without writing on both backends", async () => {
+    const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(fixture.slice());
+      try {
+        const before = file.tag().title;
+        for (const value of [undefined, null, 123, ["a", "b"]]) {
+          expectThrows(
+            () => file.tag().setTitle(value as unknown as string),
+            MetadataError,
+            "must be a string",
+          );
+        }
+        expect(file.tag().title, `${backend}: title unchanged`).toBe(before);
+      } finally {
+        file.dispose();
+      }
+    }
+  });
+});
+
 describe("AudioFile parity: tag() on multi-value fields", () => {
   const multiTitle = async (taglib: TagLib): Promise<Uint8Array> => {
     const source = new Uint8Array(await readFile(FIXTURE_PATH.flac));
