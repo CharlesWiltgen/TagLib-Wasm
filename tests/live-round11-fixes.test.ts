@@ -478,10 +478,35 @@ describe("typed date edits canonicalize the legacy YEAR fallback", () => {
       }
     });
 
-    it.fails(`[${backend}] typed date edits remove Xiph YEAR on FLAC [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] tag().setDate removes Xiph YEAR on FLAC`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const apply of [(file: AudioFile) => file.tag().setDate("2025")]) {
+        const file = await tl.open(await flacWithDateAndYear());
+        let saved: Uint8Array;
+        try {
+          apply(file);
+          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const reopened = await tl.open(saved);
+        try {
+          expect(reopened.getProperty("DATE")).toStrictEqual(["2025"]);
+          expect(
+            reopened.getProperty("YEAR"),
+            `${backend}: typed date edit must canonicalize legacy YEAR`,
+          ).toBeUndefined();
+        } finally {
+          reopened.dispose();
+        }
+      }
+    });
+
+    // Known-red: mergeTagUpdates({ date }) still leaves YEAR (2f).
+    it.fails(`[${backend}] mergeTagUpdates({ date }) removes Xiph YEAR on FLAC [taglib-mfmy.7 2f]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       for (const apply of [
-        (file: AudioFile) => file.tag().setDate("2025"),
         (file: AudioFile) => mergeTagUpdates(file, { date: "2025" }),
       ]) {
         const file = await tl.open(await flacWithDateAndYear());
