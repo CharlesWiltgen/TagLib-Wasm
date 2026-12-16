@@ -606,6 +606,27 @@ describe("MPEG duplicate policy", () => {
         },
       },
       {
+        name: "a v1.0 comment whose NUL ends it before byte 29",
+        seed: {
+          id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "5")],
+          id3v1: {
+            title: "Song",
+            comment30: "Hi\0DEFGHIJKLMNOPQRSTUVWXYZ0123",
+          },
+        },
+      },
+      {
+        name: "stale comment bytes 29-30 after an all-NUL comment",
+        seed: {
+          id3v2: [
+            textFrame("TIT2", "Song"),
+            textFrame("TRCK", "5"),
+            commFrame("hello"),
+          ],
+          id3v1: { title: "Song", comment30: "\0".repeat(28) + "23" },
+        },
+      },
+      {
         name: "a v1.0 comment padded with spaces to 30 bytes",
         seed: {
           id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "5")],

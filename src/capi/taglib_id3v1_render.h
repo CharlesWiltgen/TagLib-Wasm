@@ -137,13 +137,14 @@ inline Id3v1Capture capture_id3v1(TagLib::File* file) {
     if (block[marker] == 0 || id3v1_is_padding(block.mid(marker, 2))) {
         return capture;
     }
-    // Keep it only while the caller has changed neither the track nor the
-    // comment: the live comment still equals TagLib's own v1.0 read of these
-    // bytes (id3v1tag.cpp:254).
+    // Keep it only while TagLib's own v1.0 read of these bytes reaches past
+    // byte 28 (a NUL earlier ends the comment there, id3v1tag.cpp:254) and the
+    // caller has changed neither the track nor the comment.
     const TagLib::ByteVector comment =
         block.mid(kId3v1CommentOffset, kId3v1CommentSize);
-    if (presence.tag == nullptr || presence.tag->track() != 0 ||
-        presence.tag->comment() != TagLib::String(comment)) {
+    const TagLib::String read(comment);
+    if (read.size() <= kId3v1CommentPrefix || presence.tag == nullptr ||
+        presence.tag->track() != 0 || presence.tag->comment() != read) {
         return capture;
     }
     capture.comment30 = comment;
