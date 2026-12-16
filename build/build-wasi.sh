@@ -329,7 +329,6 @@ done
     -Wl,--export=tl_live_is_mp4 \
     -Wl,--export=tl_live_dispose \
     -Wl,--export=tl_live_handle_count \
-    -Wl,--export=tl_live_set_scalar \
     -Wl,--export=tl_live_get_state \
     -Wl,--export=tl_live_apply_write \
     -Wl,--export=tl_live_set_properties \
@@ -428,7 +427,6 @@ cat > "$DIST_DIR/taglib-wasi.json" << EOF
     "tl_live_is_mp4",
     "tl_live_dispose",
     "tl_live_handle_count",
-    "tl_live_set_scalar",
     "tl_live_get_state",
     "tl_live_apply_write",
     "tl_live_set_properties",

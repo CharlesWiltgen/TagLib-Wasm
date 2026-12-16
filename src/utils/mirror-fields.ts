@@ -28,12 +28,3 @@ export function stringifyScalar(v: unknown): string {
     ? String(v)
     : "";
 }
-
-/** First element of an array value, or the scalar itself, as a string. */
-export function firstValueString(v: unknown): string {
-  if (Array.isArray(v)) {
-    const first: unknown = v[0];
-    return stringifyScalar(first);
-  }
-  return v === undefined || v === null ? "" : stringifyScalar(v);
-}

@@ -380,61 +380,48 @@ describe("APEv2 scalar track ownership", () => {
             ? [apeItem("TRACKNUMBER", "6")]
             : [apeItem("TRACK", "5", true), apeItem("TRACKNUMBER", "6")];
 
-        // Known-red: tag().track asks APE::Tag::track(), which reads only a
-        // TRACK item; 2c reads scalars from the property projection.
-        const redRead =
-          seedKind === "alias-only" ? "taglib-mfmy.4 2c" : undefined;
-        (redRead ? it.fails : it)(
-          `[${backend}] ${format.name}: scalar getter agrees (${seedKind})${redRead ? ` [${redRead}]` : ""}`,
-          async () => {
+        it(`[${backend}] ${format.name}: scalar getter agrees (${seedKind})`, async () => {
+          const seedBytes = await seedItems(format.path, seedBody);
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(seedBytes);
+          try {
+            expect(
+              file.tag().track,
+              `${backend} ${seedKind} scalar track`,
+            ).toStrictEqual(seedKind === "alias-only" ? 6 : 5);
+          } finally {
+            file.dispose();
+          }
+        });
+
+        for (const mutation of TRACK_MUTATIONS) {
+          it(`[${backend}] ${format.name}: ${mutation.name} (${seedKind})`, async () => {
             const seedBytes = await seedItems(format.path, seedBody);
             const tl = await TagLib.initialize({ forceWasmType: backend });
             const file = await tl.open(seedBytes);
+            let saved: Uint8Array;
             try {
-              expect(
-                file.tag().track,
-                `${backend} ${seedKind} scalar track`,
-              ).toStrictEqual(seedKind === "alias-only" ? 6 : 5);
+              mutation.apply(file);
+              expect(file.save()).toStrictEqual(true);
+              saved = file.getFileBuffer();
             } finally {
               file.dispose();
             }
-          },
-        );
-
-        for (const mutation of TRACK_MUTATIONS) {
-          const red = mutation.name.startsWith("tag().setTrack")
-            ? "taglib-mfmy.4 2c"
-            : undefined;
-          (red ? it.fails : it)(
-            `[${backend}] ${format.name}: ${mutation.name} (${seedKind})${red ? ` [${red}]` : ""}`,
-            async () => {
-              const seedBytes = await seedItems(format.path, seedBody);
-              const tl = await TagLib.initialize({ forceWasmType: backend });
-              const file = await tl.open(seedBytes);
-              let saved: Uint8Array;
+            if (mutation.expect === "clear") {
+              expect(itemOf(saved, "TRACK")).toBeUndefined();
+              expect(itemOf(saved, "TRACKNUMBER")).toBeUndefined();
+            } else {
+              expect(itemOf(saved, "TRACK")?.key).toStrictEqual("TRACK");
+              expect(itemOf(saved, "TRACK")?.value).toStrictEqual("9");
+              expect(itemOf(saved, "TRACKNUMBER")).toBeUndefined();
+              const reopened = await tl.open(saved);
               try {
-                mutation.apply(file);
-                expect(file.save()).toStrictEqual(true);
-                saved = file.getFileBuffer();
+                expect(reopened.tag().track).toStrictEqual(9);
               } finally {
-                file.dispose();
+                reopened.dispose();
               }
-              if (mutation.expect === "clear") {
-                expect(itemOf(saved, "TRACK")).toBeUndefined();
-                expect(itemOf(saved, "TRACKNUMBER")).toBeUndefined();
-              } else {
-                expect(itemOf(saved, "TRACK")?.key).toStrictEqual("TRACK");
-                expect(itemOf(saved, "TRACK")?.value).toStrictEqual("9");
-                expect(itemOf(saved, "TRACKNUMBER")).toBeUndefined();
-                const reopened = await tl.open(saved);
-                try {
-                  expect(reopened.tag().track).toStrictEqual(9);
-                } finally {
-                  reopened.dispose();
-                }
-              }
-            },
-          );
+            }
+          });
         }
       }
     }

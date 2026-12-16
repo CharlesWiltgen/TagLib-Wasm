@@ -159,15 +159,9 @@ function writeTagsBatch(
   batch is invoked and is saved independently, so the entry that loses a commit
   race against an earlier duplicate rejects as a changed destination, while
   results still cover every update in input order and `onProgress` runs in
-  completion order). On MP4 the property-map save erases
-  mapped freeform atoms whose projection is empty (for example an Apple-mean
-  binary `BARCODE` item read as `barcode: []`) even when not named; use the
-  Full API's exact-item methods (`setMP4Item()` / `setMP4FreeformItems()`) or
-  the direct native Tag setters (`tag().setTitle()`, `setArtist()`,
-  `setAlbum()`, `setComment()`, `setGenre()`, `setYear()`, `setTrack(number)`
-  without a total) when it must survive; `setDate()`, positive
-  `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
-  the erasure
+  completion order). Each write changes only the fields it
+  names; every other field keeps its bytes, MP4 typed or binary freeform atoms
+  included
 - `options` - `BatchOptions`: `concurrency`, `continueOnError` (default:
   `true`), `onProgress(processed, total, file)` (completion order), `signal`
 

@@ -1,14 +1,19 @@
 /**
  * @fileoverview The mutable `tag()` facade over a FileHandle.
  *
- * Getters follow the live handle on every read. Scalar setters call TagLib's
- * Tag setters through the handle; `date` and explicit track totals use the
- * PropertyMap surface through setProperty.
+ * Every getter reads the live property projection and every setter is a
+ * property edit (src/utils/basic-tag.ts owns the mapping), so a scalar write
+ * changes every copy of the field exactly as setProperties does.
  */
 
 import type { FileHandle } from "../wasm.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import { MetadataError } from "../errors.ts";
+import {
+  basicTagEdit,
+  basicTagFromProperties,
+  scalarPropertyKey,
+} from "../utils/basic-tag.ts";
 
 const UINT32_MAX = 0xffffffff;
 
@@ -53,13 +58,13 @@ function buildGetters(handle: FileHandle): MutableTag {
     Object.defineProperty(tag, field, {
       enumerable: true,
       configurable: true,
-      get: () => handle.getTagData()[field],
+      get: () => basicTagFromProperties(handle.getProperties())[field],
     });
   }
   Object.defineProperty(tag, "date", {
     enumerable: true,
     configurable: true,
-    get: () => handle.getProperty("DATE") || undefined,
+    get: () => handle.getProperty(scalarPropertyKey("year")) || undefined,
   });
   return tag;
 }
@@ -72,50 +77,50 @@ function buildGetters(handle: FileHandle): MutableTag {
 export function buildMutableTag(handle: FileHandle, owner: object): MutableTag {
   // Validate eagerly (an invalidated handle rejects tag()) and build a facade
   // whose getters read through to the handle after saves and writes.
-  handle.getTagData();
+  handle.getProperties();
   const tag = buildGetters(handle);
   Object.defineProperty(tag, OWNER, { value: owner });
 
   tag.setTitle = (value) => {
-    handle.setTagData({ title: value });
+    handle.setProperties(basicTagEdit("title", value));
     return tag;
   };
   tag.setArtist = (value) => {
-    handle.setTagData({ artist: value });
+    handle.setProperties(basicTagEdit("artist", value));
     return tag;
   };
   tag.setAlbum = (value) => {
-    handle.setTagData({ album: value });
+    handle.setProperties(basicTagEdit("album", value));
     return tag;
   };
   tag.setComment = (value) => {
-    handle.setTagData({ comment: value });
+    handle.setProperties(basicTagEdit("comment", value));
     return tag;
   };
   tag.setGenre = (value) => {
-    handle.setTagData({ genre: value });
+    handle.setProperties(basicTagEdit("genre", value));
     return tag;
   };
   tag.setYear = (value) => {
-    handle.setTagData({ year: normalizeUnsignedInt(value, "year") });
+    handle.setProperties(
+      basicTagEdit("year", normalizeUnsignedInt(value, "year")),
+    );
     return tag;
   };
   tag.setDate = (value) => {
-    handle.setProperty("DATE", value);
+    handle.setProperty(scalarPropertyKey("year"), value);
     return tag;
   };
   tag.setTrack = (value, total) => {
     const track = normalizeUnsignedInt(value, "track");
-    if (track === 0) {
-      handle.setTagData({ track: 0 });
-    } else if (total !== undefined) {
+    if (track === 0 || total === undefined) {
+      handle.setProperties(basicTagEdit("track", track));
+    } else {
       const normalizedTotal = normalizeUnsignedInt(total, "track total");
       handle.setProperty(
-        "TRACKNUMBER",
+        scalarPropertyKey("track"),
         normalizedTotal > 0 ? `${track}/${normalizedTotal}` : String(track),
       );
-    } else {
-      handle.setTagData({ track });
     }
     return tag;
   };

@@ -7,7 +7,6 @@
  * once, before either binding sees a mutation.
  */
 
-import type { BasicTagData } from "../types/tags.ts";
 import { MetadataError } from "../errors.ts";
 
 /** True when `value` contains an unpaired UTF-16 surrogate code unit. */
@@ -32,23 +31,5 @@ export function assertWellFormedString(value: string, label: string): void {
       "write",
       `Invalid ${label}: contains an unpaired UTF-16 surrogate`,
     );
-  }
-}
-
-/** Validate every basic-tag scalar before any of them is written. */
-export function assertWellFormedBasicTagStrings(
-  data: Partial<BasicTagData>,
-): void {
-  for (const field of [
-    "title",
-    "artist",
-    "album",
-    "comment",
-    "genre",
-  ] as const) {
-    const value = data[field];
-    if (typeof value === "string") {
-      assertWellFormedString(value, `tag ${field}`);
-    }
   }
 }

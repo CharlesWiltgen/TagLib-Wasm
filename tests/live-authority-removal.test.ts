@@ -186,7 +186,7 @@ function frameTexts(frames: { data: Uint8Array }[]): string[] {
 // --- 1. explicit COMMENT delta survives described COMM ----------------------
 
 describe("explicit COMMENT deltas beside described COMM frames", () => {
-  it.fails("MPEG: setComment creates the bare frame and save({id3v1:'remove'}) keeps it [taglib-mfmy.4 2c]", async () => {
+  it("MPEG: setComment creates the bare frame and save({id3v1:'remove'}) keeps it", async () => {
     const described = "00000200 00000200";
     const seed = await mp3With({
       id3v2: [textFrame("TIT2", "Song"), commentFrame("iTunNORM", described)],

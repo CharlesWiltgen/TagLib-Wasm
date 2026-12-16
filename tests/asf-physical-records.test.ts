@@ -494,7 +494,7 @@ describe("ASF legacy WM/Track ownership", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] canonical plus legacy track clear removes both on both backends [taglib-mfmy.4 2c]`, async () => {
+    it(`[${backend}] canonical plus legacy track clear removes both on both backends`, async () => {
       const seed = await wmaWithTrack([
         ecdoAttribute("WM/TrackNumber", "5"),
         ecdoAttribute("WM/Track", dword(3), DWORD),

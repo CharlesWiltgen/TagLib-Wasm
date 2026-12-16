@@ -2667,10 +2667,12 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       },
     },
     {
-      name: "a non-empty title property write keeps the freeform TITLE twin",
+      // Every copy of an updated field is updated (owner rule, 2026-12-16):
+      // the freeform TITLE text twin goes, ©nam holds the value.
+      name: "a non-empty title property write replaces the freeform TITLE twin",
       freeform: [["TITLE", "FFTITLE"]],
       edit: (file) => file.setProperties({ title: ["T"] }),
-      delta: { "©nam": "T" },
+      delta: { "©nam": "T", [freeformLineKey("TITLE")]: null },
     },
     {
       name: "a title property clear deletes the freeform TITLE twin",
@@ -2679,17 +2681,17 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©nam": null, [freeformLineKey("TITLE")]: null },
     },
     {
-      name: "a trackNumber property write keeps the TRACKNUMBER twin",
+      name: "a trackNumber property write replaces the TRACKNUMBER twin",
       freeform: [["TRACKNUMBER", "tw"]],
       standards: { trkn: "1/10" },
       edit: (file) => file.setProperties({ trackNumber: ["7"] }),
-      delta: { trkn: "7/0" },
+      delta: { trkn: "7/0", [freeformLineKey("TRACKNUMBER")]: null },
     },
     {
-      name: "an artist property write keeps the ARTIST twin",
+      name: "an artist property write replaces the ARTIST twin",
       freeform: [["ARTIST", "tw"]],
       edit: (file) => file.setProperties({ artist: ["A"] }),
-      delta: { "©ART": "A" },
+      delta: { "©ART": "A", [freeformLineKey("ARTIST")]: null },
     },
     {
       name: "a MUSICBRAINZ_TRACKID separator variant is a different atom",
@@ -2778,22 +2780,23 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©nam": "PT", [freeformLineKey("TITLE")]: "#8" },
     },
     {
-      name: "a typed title clear keeps the freeform TITLE twin",
+      // A tag() setter is a property edit: its clear removes every copy.
+      name: "a typed title clear removes the freeform TITLE twin",
       freeform: [["TITLE", "tw"]],
       edit: (file) => file.tag().setTitle(""),
-      delta: { "©nam": null },
+      delta: { "©nam": null, [freeformLineKey("TITLE")]: null },
     },
     {
-      name: "a typed track clear keeps the TRACKNUMBER twin",
+      name: "a typed track clear removes the TRACKNUMBER twin",
       freeform: [["TRACKNUMBER", "tw"]],
       edit: (file) => file.tag().setTrack(0),
-      delta: { trkn: null },
+      delta: { trkn: null, [freeformLineKey("TRACKNUMBER")]: null },
     },
     {
-      name: "a typed year clear keeps the DATE twin",
+      name: "a typed year clear removes the DATE twin",
       freeform: [["DATE", "tw"]],
       edit: (file) => file.tag().setYear(0),
-      delta: { "©day": null },
+      delta: { "©day": null, [freeformLineKey("DATE")]: null },
     },
     {
       name: "a typed comment clear uses the full-map clear",
@@ -2855,9 +2858,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   };
 
   /** Restored main cases the live branch still fails, by the slice that fixes each. */
-  const KNOWN_RED_CASES: Readonly<Record<string, string>> = {
-    "a typed comment clear uses the full-map clear": "taglib-mfmy.4 2c",
-  };
+  const KNOWN_RED_CASES: Readonly<Record<string, string>> = {};
 
   for (const backend of BACKENDS) {
     for (const contractCase of CASES) {
@@ -3197,7 +3198,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: tag() setters apply after item edits [taglib-mfmy.4 2c]`, async () => {
+    // Known-red after 2c: the title lands last; setTrack(7) keeping the
+    // existing total (7/10) is 2f's.
+    it.fails(`[${backend}] exact-atom contract: tag() setters apply after item edits [taglib-mfmy.7 2f]`, async () => {
       const file = await openFixture(backend);
       try {
         file.setMP4Item("©nam", "Item Title");
@@ -4409,7 +4412,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it(`[${backend}] exact-atom contract: setTrack ignores a freeform TRACKNUMBER denominator`, async () => {
+    it(`[${backend}] exact-atom contract: setTrack replaces a freeform TRACKNUMBER twin without taking its denominator`, async () => {
       const seed = await seeded([["TRACKNUMBER", "7/15"]], {}, ["trkn"]);
       for (const via of ["tag().setTrack", "setProperty"] as const) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -4421,7 +4424,12 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
           expect(
             freeformAtomsOnDisk(file.getFileBuffer()),
             `${backend}/${via}: a freeform twin supplied the denominator`,
-          ).toStrictEqual(withDelta(seed.atoms, { trkn: "4/0" }));
+          ).toStrictEqual(
+            withDelta(seed.atoms, {
+              trkn: "4/0",
+              [freeformLineKey("TRACKNUMBER")]: null,
+            }),
+          );
         } finally {
           file.dispose();
         }
@@ -4703,10 +4711,10 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©lyr": null },
     },
     {
-      name: "a typed title clear beside lyrics keeps its twin",
+      name: "a typed title clear beside lyrics removes its twin",
       seed: () => seededAlac([["TITLE", "x"]], { "©lyr": "L", "©nam": "T" }),
       edit: (file) => file.tag().setTitle(""),
-      delta: { "©nam": null },
+      delta: { "©nam": null, [freeformLineKey("TITLE")]: null },
     },
     {
       name: "a ----:LYRICS item edit writes no standard ©lyr",
@@ -4757,7 +4765,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         file.setProperties({ artist: ["A"] });
         file.tag().setTitle("");
       },
-      delta: { "©ART": "A", "©nam": null },
+      delta: { "©ART": "A", "©nam": null, [freeformLineKey("TITLE")]: null },
     },
     {
       name: "a comment write then a typed title clear",
@@ -4766,7 +4774,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         file.tag().setComment("D");
         file.tag().setTitle("");
       },
-      delta: { "©cmt": "D", "©nam": null },
+      delta: { "©cmt": "D", "©nam": null, [freeformLineKey("TITLE")]: null },
     },
     {
       name: "an item RATING edit after a rating write keeps the exact value",
@@ -4878,8 +4886,13 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         ).toStrictEqual(plain);
         expect(
           rebuilt.atoms,
-          `${backend}: the typed title clear must keep the freeform twin`,
-        ).toStrictEqual(withDelta(base.atoms, { "©nam": null }));
+          `${backend}: the typed title clear must remove the freeform twin`,
+        ).toStrictEqual(
+          withDelta(base.atoms, {
+            "©nam": null,
+            [freeformLineKey("TITLE")]: null,
+          }),
+        );
       });
     }
   }

@@ -77,16 +77,10 @@ Object.values(PROPERTIES).forEach((prop) => {
   `"3/12"` round-trip where the container stores text, while MP4 `trkn` is a
   binary int pair and normalizes `"03"` to `"3"`. A save re-renders tag
   containers through TagLib, so untouched fields are not promised byte-identical;
-  `setProperties()` preserves fields it does not name at the property-map level,
-  **except on MP4**: TagLib's MP4 `setProperties()` erases any mapped atom whose
-  PropertyMap list is empty even when not named. A binary Apple-mean `BARCODE`
-  freeform item projects as `barcode: []`, so an unrelated
-  `setProperties({ title: [...] })` edit erases it; use `setMP4Item()` /
-  `setMP4FreeformItems()` or the direct native Tag setters (`tag().setTitle()`,
-  `setArtist()`, `setAlbum()`, `setComment()`, `setGenre()`, `setYear()`, and
-  `setTrack(number)` without a total) to preserve it. `setDate()`,
-  `setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
-  the erasure. Native entries cross losslessly, including an empty value list:
+  `setProperties()` changes only the fields it names, on every format: every
+  other field keeps its bytes, including MP4 typed or binary freeform atoms
+  such as an integer `BARCODE`. Native entries cross losslessly, including an
+  empty value list:
   the canonical spelling wins over a read alias even when its list is empty, so
   `properties().barcode` can be `[]` while `getProperty("barcode")` is
   `undefined`.

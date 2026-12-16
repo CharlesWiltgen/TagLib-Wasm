@@ -13,7 +13,6 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_live_bridge.h"
 #include "taglib_select.h"
-#include "taglib_tag_scalar.h"
 
 #include <apetag.h>
 #include <fileref.h>
@@ -36,26 +35,6 @@
 namespace taglib_live {
 
 namespace {
-
-/**
- * Decode the canonical non-negative decimal integer the shared JS setter sends
- * for year/track. Rejects any other spelling instead of coercing (the public
- * setter owns normalization so both bindings receive the same value).
- */
-bool parseUnsignedField(const std::string& text, unsigned int& out) {
-    if (text.empty()) return false;
-    const unsigned long long max =
-        std::numeric_limits<unsigned int>::max();
-    unsigned long long value = 0;
-    for (char c : text) {
-        if (c < '0' || c > '9') return false;
-        const unsigned digit = static_cast<unsigned>(c - '0');
-        if (value > (max - digit) / 10) return false;
-        value = value * 10 + digit;
-    }
-    out = static_cast<unsigned int>(value);
-    return true;
-}
 
 bool adoptSelected(TagLib::IOStream* stream, const char* filenameHint,
                    tl_format* format,
@@ -260,48 +239,6 @@ bool LiveFile::reparseDetached() {
     }
     ref_ = std::move(ref);
     return true;
-}
-
-bool LiveFile::setScalar(const char* field, std::string_view value) {
-    if (field == nullptr || !isValid()) return false;
-    TagLib::Tag* tag = ref_->tag();
-    if (tag == nullptr) return false;
-
-    const std::string text(value);
-    const TagLib::String stringValue(text, TagLib::String::UTF8);
-    if (std::strcmp(field, "title") == 0) {
-        tag->setTitle(stringValue);
-        return true;
-    }
-    if (std::strcmp(field, "artist") == 0) {
-        tag->setArtist(stringValue);
-        return true;
-    }
-    if (std::strcmp(field, "album") == 0) {
-        tag->setAlbum(stringValue);
-        return true;
-    }
-    if (std::strcmp(field, "comment") == 0) {
-        taglib_wasm::write_file_comment(ref_->file(), stringValue);
-        return true;
-    }
-    if (std::strcmp(field, "genre") == 0) {
-        tag->setGenre(stringValue);
-        return true;
-    }
-    if (std::strcmp(field, "year") == 0) {
-        unsigned int year = 0;
-        if (!parseUnsignedField(text, year)) return false;
-        tag->setYear(year);
-        return true;
-    }
-    if (std::strcmp(field, "track") == 0) {
-        unsigned int track = 0;
-        if (!parseUnsignedField(text, track)) return false;
-        tag->setTrack(track);
-        return true;
-    }
-    return false;
 }
 
 tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {

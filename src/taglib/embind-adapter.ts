@@ -20,7 +20,6 @@ import {
   type NativePropertyPatch,
   toNativePropertyPatch,
 } from "./property-merge.ts";
-import { assertWellFormedBasicTagStrings } from "./string-input.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -40,26 +39,6 @@ function assertAtomEdit(edited: boolean, key: string): void {
       `MP4 atom "${key}" cannot be represented as a string item`,
     );
   }
-}
-
-/** @internal Embind-generated TagWrapper — methods on C++ prototype. */
-interface EmbindTagWrapper {
-  /** Embind class instances own a native copy; release it when done. */
-  delete(): void;
-  title(): string;
-  artist(): string;
-  album(): string;
-  comment(): string;
-  genre(): string;
-  year(): number;
-  track(): number;
-  setTitle(v: string): boolean;
-  setArtist(v: string): boolean;
-  setAlbum(v: string): boolean;
-  setComment(v: string): boolean;
-  setGenre(v: string): boolean;
-  setYear(v: number): boolean;
-  setTrack(v: number): boolean;
 }
 
 /** @internal Embind-generated AudioPropertiesWrapper — methods on C++ prototype. */
@@ -117,7 +96,6 @@ export interface EmbindFileHandle {
   saveWithId3Options?(version: number, mode: number): boolean;
   lastSaveError?(): string;
   getBufferSize(): number;
-  getTag(): EmbindTagWrapper;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4Item(key: string): string;
   /** False when the atom has no string item form; the wrapper throws. */
@@ -267,38 +245,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       const message = raw.lastSaveError?.() ?? "";
       if (message !== "") return { status: "refused", message };
       return { status: "failed", error: undefined };
-    },
-    getTagData(): BasicTagData {
-      const tw = raw.getTag();
-      try {
-        return {
-          title: tw.title(),
-          artist: tw.artist(),
-          album: tw.album(),
-          comment: tw.comment(),
-          genre: tw.genre(),
-          year: tw.year(),
-          track: tw.track(),
-        };
-      } finally {
-        tw.delete();
-      }
-    },
-    setTagData(data: Partial<BasicTagData>): boolean {
-      assertWellFormedBasicTagStrings(data);
-      const tw = raw.getTag();
-      try {
-        if (data.title !== undefined) tw.setTitle(data.title);
-        if (data.artist !== undefined) tw.setArtist(data.artist);
-        if (data.album !== undefined) tw.setAlbum(data.album);
-        if (data.comment !== undefined) tw.setComment(data.comment);
-        if (data.genre !== undefined) tw.setGenre(data.genre);
-        if (data.year !== undefined) tw.setYear(data.year);
-        if (data.track !== undefined) tw.setTrack(data.track);
-        return true;
-      } finally {
-        tw.delete();
-      }
     },
     getBextData(): Uint8Array | undefined {
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();

@@ -91,18 +91,6 @@ describe("UnifiedLoaderComponents", () => {
         throw new Error("WASI validation not implemented");
       },
 
-      getTagData: () => ({
-        title: "",
-        artist: "",
-        album: "",
-        comment: "",
-        genre: "",
-        year: 0,
-        track: 0,
-      }),
-
-      setTagData: () => {},
-
       getFormat: () => {
         throw new Error("WASI format detection not implemented");
       },

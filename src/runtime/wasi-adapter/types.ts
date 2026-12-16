@@ -60,12 +60,6 @@ export interface WasiModule {
   tl_live_is_mp4(handle: number): number;
   tl_live_dispose(handle: number): void;
   tl_live_handle_count(): number;
-  tl_live_set_scalar(
-    handle: number,
-    fieldPtr: number,
-    valuePtr: number,
-    valueLen: number,
-  ): number;
   tl_live_get_state(handle: number, outSizePtr: number): number;
   tl_live_apply_write(handle: number, dataPtr: number, len: number): number;
   tl_live_set_properties(handle: number, dataPtr: number, len: number): number;

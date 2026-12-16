@@ -599,7 +599,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       }
     });
 
-    it.fails(`[${backend}] tag().setTitle("") also clears a raw lowercase title attribute [taglib-mfmy.4 2c]`, async () => {
+    it(`[${backend}] tag().setTitle("") also clears a raw lowercase title attribute`, async () => {
       const seed = await wmaWithLibraryAttributes([
         asfAttribute("title", "Raw Stale", 0, 0),
       ]);
@@ -636,7 +636,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       }
     });
 
-    it.fails(`[${backend}] tag().setGenre replaces a differently-cased raw attribute [taglib-mfmy.4 2c]`, async () => {
+    it(`[${backend}] tag().setGenre replaces a differently-cased raw attribute`, async () => {
       const seed = await wmaWithLibraryAttributes([
         asfAttribute("wm/genre", "Raw Rock", 0, 0),
       ]);

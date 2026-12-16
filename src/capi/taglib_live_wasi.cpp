@@ -226,24 +226,6 @@ int tl_live_handle_count() {
     return count;
 }
 
-/*!
- * Values are length-delimited, never NUL-terminated: a tag value may legitimately
- * contain an embedded NUL (a single-string multi-value like "Pop\0Rock"), and a
- * C string would silently truncate it.
- */
-int tl_live_set_scalar(int handle, const char* field, const char* value,
-                       size_t valueLen) {
-    auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live set: bad handle");
-    return file->setScalar(
-               field, std::string_view(value == nullptr ? "" : value,
-                                       value == nullptr ? 0 : valueLen))
-               ? 0
-               : fail(TL_ERROR_INVALID_INPUT,
-                      "live set: unknown field or invalid value");
-}
-
 uint8_t* tl_live_get_state(int handle, size_t* outSize) {
     const auto* file = liveHandle(handle);
     if (file == nullptr || outSize == nullptr) {

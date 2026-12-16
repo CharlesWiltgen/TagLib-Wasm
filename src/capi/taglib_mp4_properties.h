@@ -15,11 +15,13 @@
  *   - the destination keeps an existing text atom's spelling (one match in
  *     the same mean, name compared without case), else the spelling the
  *     caller's edit names (PropertyEdit::mp4Atom), else the factory's;
- *   - a set removes the other case spellings of that atom (Mood beside
- *     MOOD); a clear removes every text atom TagLib reads as the field, its
- *     twins included (a freeform TITLE beside ©nam); a typed or binary
- *     freeform atom is never removed by either (ADR-010: the exact atom APIs
- *     edit those);
+ *   - every other text copy of the field goes, on a set as on a clear: the
+ *     other case spellings of the atom (Mood beside MOOD) and the text atoms
+ *     TagLib reads as the same field (a freeform TITLE beside ©nam). When a
+ *     property is updated, every representation of it is (owner decision,
+ *     2026-12-16, amending ADR-010's field-level typed setters). A typed or
+ *     binary freeform atom is never removed by a property write or clear: the
+ *     exact atom APIs edit those;
  *   - TRACKTOTAL/DISCTOTAL fold into the trkn/disk pair;
  *   - ITUNESADVISORY is the native rtng byte, and drops Apple's text
  *     ITUNESADVISORY atom (a foreign-mean one is another field);
@@ -287,6 +289,7 @@ inline void apply_mp4_delta(TagLib::MP4::Tag* tag,
             namedIt == named.end() ? std::string() : namedIt->second;
         const TagLib::String destination = destination_atom(tag, base, spelling);
         if (!item.isValid()) continue;
+        remove_text_spellings(tag, factory, field);
         remove_case_variants(tag, base, spelling, destination);
         tag->setItem(destination, item);
     }

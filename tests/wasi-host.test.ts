@@ -5,6 +5,7 @@
  * (real filesystem syscalls) instead of loading entire files into buffers.
  */
 
+import { basicTagFromProperties } from "../src/utils/basic-tag.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -386,7 +387,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
     handle.loadFromBuffer(fileData);
 
-    handle.setTagData({ title: "Buffer Write Test" });
+    handle.setProperties({ TITLE: ["Buffer Write Test"] });
     const saved = handle.save();
     expect(
       saved.status,
@@ -396,7 +397,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     // Re-read the modified buffer
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
-    expect(handle2.getTagData().title).toStrictEqual("Buffer Write Test");
+    expect(basicTagFromProperties(handle2.getProperties()).title).toStrictEqual(
+      "Buffer Write Test",
+    );
 
     handle2.destroy();
     handle.destroy();
@@ -547,7 +550,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
     handle.loadFromBuffer(fileData);
 
-    handle.setTagData({ title: "Completely New Title For Byte Diff" });
+    handle.setProperties({ TITLE: ["Completely New Title For Byte Diff"] });
     const saved = handle.save();
     expect(saved.status, "save() should succeed").toStrictEqual("saved");
 
@@ -587,8 +590,12 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
-    expect(handle2.getTagData().title).toStrictEqual("Properties Title");
-    expect(handle2.getTagData().artist).toStrictEqual("Properties Artist");
+    expect(basicTagFromProperties(handle2.getProperties()).title).toStrictEqual(
+      "Properties Title",
+    );
+    expect(
+      basicTagFromProperties(handle2.getProperties()).artist,
+    ).toStrictEqual("Properties Artist");
     expect(handle2.getProperty("ALBUMARTIST")).toStrictEqual("VA");
     const props = handle2.getProperties();
     expect(props["TITLE"]).toStrictEqual(["Properties Title"]);

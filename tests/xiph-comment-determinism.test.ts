@@ -30,7 +30,7 @@ function runSequence(file: AudioFile): void {
 
 describe("Xiph comment read/write is deterministic", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] full and partial handles save the same comment [taglib-mfmy.4 2c]`, async () => {
+    it(`[${backend}] full and partial handles save the same comment`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seed = new Uint8Array(await readFile(FIXTURE_PATH.flac));
 

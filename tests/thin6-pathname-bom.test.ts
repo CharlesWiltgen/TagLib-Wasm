@@ -4,6 +4,7 @@
  * pathname decode must preserve U+FEFF instead of stripping it as a BOM.
  */
 
+import { basicTagFromProperties } from "../src/utils/basic-tag.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -90,7 +91,9 @@ describe("WASI pathname BOM preservation", () => {
           virtualPath,
         );
         try {
-          expect(handle.getTagData().title).toStrictEqual(title);
+          expect(
+            basicTagFromProperties(handle.getProperties()).title,
+          ).toStrictEqual(title);
           expect(handle.detachBacking?.()).toStrictEqual(true);
           expect(handle.getBuffer()).toStrictEqual(bytes);
         } finally {

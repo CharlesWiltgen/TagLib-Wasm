@@ -14,7 +14,6 @@
 #include "taglib_bwf.h"
 #include "taglib_id3_strip.h"
 #include "taglib_id3v2_frames.h"
-#include "taglib_tag_scalar.h"
 #include "taglib_audio_props.h"
 #include "taglib_file_type.h"
 #include "taglib_property_read.h"
@@ -171,28 +170,6 @@ void write_freeform(
     mpack_finish_array(writer);
 }
 
-void write_tag_scalars(mpack_writer_t* writer, TagLib::File* file) {
-    TagLib::Tag* tag = file->tag();
-    if (tag == nullptr) return;
-    mpack_write_cstr(writer, "_tag");
-    mpack_start_map(writer, 7);
-    mpack_write_cstr(writer, "title");
-    write_mpack_string(writer, tag->title());
-    mpack_write_cstr(writer, "artist");
-    write_mpack_string(writer, tag->artist());
-    mpack_write_cstr(writer, "album");
-    write_mpack_string(writer, tag->album());
-    mpack_write_cstr(writer, "comment");
-    write_mpack_string(writer, taglib_wasm::read_file_comment(file));
-    mpack_write_cstr(writer, "genre");
-    write_mpack_string(writer, tag->genre());
-    mpack_write_cstr(writer, "year");
-    mpack_write_uint(writer, tag->year());
-    mpack_write_cstr(writer, "track");
-    mpack_write_uint(writer, tag->track());
-    mpack_finish_map(writer);
-}
-
 void write_audio(mpack_writer_t* writer, const AudioPropertiesData& info) {
     mpack_write_cstr(writer, "bitrate");
     mpack_write_uint(writer, static_cast<uint32_t>(info.bitrate));
@@ -213,7 +190,6 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     TagLib::AudioProperties* audio = file->audioProperties();
 
     PayloadData payload = collect_payload(file, props, audio);
-    if (file->tag() != nullptr) payload.count++;
     payload.count++;
 
     mpack_writer_t writer;
@@ -223,7 +199,6 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_start_map(&writer, payload.count);
 
     write_properties(&writer, props);
-    write_tag_scalars(&writer, file);
     mpack_write_cstr(&writer, "fileFormat");
     mpack_write_cstr(&writer, taglib_wasm::native_file_type(file));
     write_mp4_items(&writer, payload.item_values);

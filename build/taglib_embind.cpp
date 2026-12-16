@@ -73,7 +73,6 @@
 #include "../src/capi/taglib_property_patch.h"
 #include "../src/capi/taglib_property_read.h"
 #include "../src/capi/taglib_audio_props.h"
-#include "../src/capi/taglib_tag_scalar.h"
 #include "../src/capi/taglib_mp4_genre.h"
 #include "../src/capi/taglib_pictures_support.h"
 #include "../src/capi/taglib_file_type.h"
@@ -91,7 +90,6 @@ using taglib_wasm::WindowStream;
 
 // Forward declarations
 class FileHandle;
-class TagWrapper;
 class AudioPropertiesWrapper;
 
 // An invalidated handle rejects later verbs loudly, matching the WASI
@@ -100,51 +98,7 @@ EM_JS(void, throw_invalid_live_handle, (), {
   throw new Error("The live file handle is no longer valid");
 });
 
-// Wrapper classes for Tag and AudioProperties that ensure proper lifetime management
-class TagWrapper {
-private:
-    TagLib::Tag* tag;
-    // The owning file: the ID3v2 text frames a typed setter writes live on it,
-    // and they must render UTF-8 whichever route carried the value.
-    TagLib::File* file;
-    // The owning handle: an invalidated handle rejects reads/writes instead
-    // of silently no-oping.
-    FileHandle* owner;
-    
-public:
-    TagWrapper() : tag(nullptr), file(nullptr), owner(nullptr) {}
-    TagWrapper(TagLib::Tag* t, TagLib::File* f, FileHandle* o)
-        : tag(t), file(f), owner(o) {}
-    
-    std::string title() const;
-    
-    std::string artist() const;
-    
-    std::string album() const;
-    
-    std::string comment() const;
-    
-    std::string genre() const;
-    
-    unsigned int year() const;
-    
-    unsigned int track() const;
-    
-    bool setTitle(const std::string& value);
-    
-    bool setArtist(const std::string& value);
-    
-    bool setAlbum(const std::string& value);
-    
-    bool setComment(const std::string& value);
-    
-    bool setGenre(const std::string& value);
-    
-    bool setYear(unsigned int value);
-    
-    bool setTrack(unsigned int value);
-};
-
+// Wrapper class for AudioProperties that ensures proper lifetime management
 class AudioPropertiesWrapper {
 private:
     AudioPropertiesData data;
@@ -296,7 +250,6 @@ private:
     // The native class established at open; a save reparses with this parser.
     tl_format format = TL_FORMAT_AUTO;
 
-    friend class TagWrapper;
 
     /** Reject every later verb once a failed save dropped the parsed file. */
     void requireValid() const {
@@ -520,11 +473,6 @@ public:
         return false;
     }
     
-    TagWrapper getTag() {
-        requireValid();
-        TagLib::Tag* t = fileRef ? fileRef->tag() : nullptr;
-        return TagWrapper(t, fileRef ? fileRef->file() : nullptr, this);
-    }
     
     AudioPropertiesWrapper getAudioProperties() {
         requireValid();
@@ -1343,92 +1291,6 @@ public:
     }
 };
 
-// TagWrapper methods forward to the live TagLib tag object.
-std::string TagWrapper::title() const {
-    if (owner != nullptr) owner->requireValid();
-    return tag ? tag->title().to8Bit(true) : "";
-}
-
-std::string TagWrapper::artist() const {
-    if (owner != nullptr) owner->requireValid();
-    return tag ? tag->artist().to8Bit(true) : "";
-}
-
-std::string TagWrapper::album() const {
-    if (owner != nullptr) owner->requireValid();
-    return tag ? tag->album().to8Bit(true) : "";
-}
-
-std::string TagWrapper::comment() const {
-    if (owner != nullptr) owner->requireValid();
-    return taglib_wasm::read_file_comment(file).to8Bit(true);
-}
-
-std::string TagWrapper::genre() const {
-    if (owner != nullptr) owner->requireValid();
-    return tag ? tag->genre().to8Bit(true) : "";
-}
-
-unsigned int TagWrapper::year() const {
-    if (owner != nullptr) owner->requireValid();
-    return tag ? tag->year() : 0;
-}
-
-unsigned int TagWrapper::track() const {
-    if (owner != nullptr) owner->requireValid();
-    return tag ? tag->track() : 0;
-}
-
-bool TagWrapper::setTitle(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return false;
-    tag->setTitle(TagLib::String(value, TagLib::String::UTF8));
-    return true;
-}
-
-bool TagWrapper::setArtist(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return false;
-    tag->setArtist(TagLib::String(value, TagLib::String::UTF8));
-    return true;
-}
-
-bool TagWrapper::setAlbum(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return false;
-    tag->setAlbum(TagLib::String(value, TagLib::String::UTF8));
-    return true;
-}
-
-bool TagWrapper::setComment(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return false;
-    taglib_wasm::write_file_comment(
-        file, TagLib::String(value, TagLib::String::UTF8));
-    return true;
-}
-
-bool TagWrapper::setGenre(const std::string& value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return false;
-    tag->setGenre(TagLib::String(value, TagLib::String::UTF8));
-    return true;
-}
-
-bool TagWrapper::setYear(unsigned int value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return false;
-    tag->setYear(value);
-    return true;
-}
-
-bool TagWrapper::setTrack(unsigned int value) {
-    if (owner != nullptr) owner->requireValid();
-    if (!tag) return false;
-    tag->setTrack(value);
-    return true;
-}
-
 EMSCRIPTEN_BINDINGS(taglib) {
     // FileHandle class - main entry point
     class_<FileHandle>("FileHandle")
@@ -1455,7 +1317,6 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("removeMP4Item", &FileHandle::removeMP4Item)
         .function("applyMP4AtomEdits", &FileHandle::applyMP4AtomEdits)
         .function("getMP4FreeformItems", &FileHandle::getMP4FreeformItems)
-        .function("getTag", &FileHandle::getTag)
         .function("getAudioProperties", &FileHandle::getAudioProperties)
         .function("getBuffer", &FileHandle::getBuffer)
         .function("getBufferSize", &FileHandle::getBufferSize)
@@ -1482,24 +1343,6 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("hasId3Tags", &FileHandle::hasId3Tags)
         .function("stripId3Tags", &FileHandle::stripId3Tags)
         .function("destroy", &FileHandle::destroy);
-    
-    // TagWrapper class
-    class_<TagWrapper>("TagWrapper")
-        .constructor<>()
-        .function("title", &TagWrapper::title)
-        .function("artist", &TagWrapper::artist)
-        .function("album", &TagWrapper::album)
-        .function("comment", &TagWrapper::comment)
-        .function("genre", &TagWrapper::genre)
-        .function("year", &TagWrapper::year)
-        .function("track", &TagWrapper::track)
-        .function("setTitle", &TagWrapper::setTitle)
-        .function("setArtist", &TagWrapper::setArtist)
-        .function("setAlbum", &TagWrapper::setAlbum)
-        .function("setComment", &TagWrapper::setComment)
-        .function("setGenre", &TagWrapper::setGenre)
-        .function("setYear", &TagWrapper::setYear)
-        .function("setTrack", &TagWrapper::setTrack);
     
     // AudioPropertiesWrapper class
     class_<AudioPropertiesWrapper>("AudioPropertiesWrapper")

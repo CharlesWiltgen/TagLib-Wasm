@@ -189,7 +189,6 @@ type LiveOps = Pick<
   | "tl_live_is_mp4"
   | "tl_live_dispose"
   | "tl_live_handle_count"
-  | "tl_live_set_scalar"
   | "tl_live_get_state"
   | "tl_live_apply_write"
   | "tl_live_set_properties"
@@ -289,11 +288,6 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       liveExport<(h: number) => void>(exports, "tl_live_dispose")(handle),
     tl_live_handle_count: () =>
       liveExport<() => number>(exports, "tl_live_handle_count")(),
-    tl_live_set_scalar: (handle, fieldPtr, valuePtr, valueLen) =>
-      liveExport<(h: number, f: number, v: number, l: number) => number>(
-        exports,
-        "tl_live_set_scalar",
-      )(handle, fieldPtr, valuePtr, valueLen),
     tl_live_get_state: (handle, outSizePtr) =>
       liveExport<(h: number, o: number) => number>(
         exports,

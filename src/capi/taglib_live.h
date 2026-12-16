@@ -77,9 +77,6 @@ public:
     /** The native class established at open. */
     tl_format format() const { return format_; }
 
-    /** Write a basic tag field through file->tag()->setX(); empty clears. */
-    bool setScalar(const char* field, std::string_view value);
-
     /**
      * Apply one live write map to the open file: structured channels, raw
      * ID3v2 frames and exact MP4 atom edits. Properties use setPropertiesMap().

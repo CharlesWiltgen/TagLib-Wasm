@@ -202,31 +202,6 @@ export function readLiveState(
   return copyOut(wasi, ptr, outSize.readUint32());
 }
 
-export function writeLiveScalar(
-  wasi: WasiModule,
-  handle: number,
-  field: string,
-  value: string,
-): boolean {
-  using arena = new WasmArena(wasi);
-  const fieldAlloc = arena.allocString(field);
-  const valueAlloc = arena.allocString(value);
-  const result = wasi.tl_live_set_scalar(
-    handle,
-    fieldAlloc.ptr,
-    valueAlloc.ptr,
-    valueAlloc.size - 1,
-  );
-  if (result !== 0) {
-    // Native settlement drops the parsed file after a failed save; a setter
-    // that silently no-ops would edit a handle that cannot reach it.
-    throw new WasiExecutionError(
-      `Cannot write ${field}: the live handle is no longer valid`,
-    );
-  }
-  return true;
-}
-
 /**
  * Apply one structured channel or write-directive map to the live handle.
  * Property writes go through `setLiveProperties` (the plain PropertyMap

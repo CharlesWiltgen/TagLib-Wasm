@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { basicTagFromProperties } from "../src/utils/basic-tag.ts";
 import { decode, encode } from "@msgpack/msgpack";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,50 +19,7 @@ import {
   toTagLibKey,
 } from "../src/constants/properties.ts";
 import { TagLib } from "../src/taglib.ts";
-import { getBasicTagData } from "../src/runtime/wasi-adapter/property-surface.ts";
 import { TEST_PICTURES } from "./test-utils.ts";
-
-describe("Wasi live projection scalars", () => {
-  it("reads basic tag scalars only from the native _tag map", () => {
-    expect(
-      getBasicTagData({
-        title: "property-only",
-        date: ["2020"],
-        trackNumber: ["5"],
-      }),
-    ).toStrictEqual({
-      title: "",
-      artist: "",
-      album: "",
-      comment: "",
-      genre: "",
-      year: 0,
-      track: 0,
-    });
-    expect(
-      getBasicTagData({
-        title: "property-only",
-        _tag: {
-          title: "native-title",
-          artist: "native-artist",
-          album: "native-album",
-          comment: "native-comment",
-          genre: "native-genre",
-          year: 1999,
-          track: 3,
-        },
-      }),
-    ).toStrictEqual({
-      title: "native-title",
-      artist: "native-artist",
-      album: "native-album",
-      comment: "native-comment",
-      genre: "native-genre",
-      year: 1999,
-      track: 3,
-    });
-  });
-});
 
 describe("WasiToTagLibAdapter", () => {
   it("should create adapter from mock WASI module", () => {
@@ -296,10 +254,10 @@ describe("WasiFileHandle", () => {
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
     fh.setProperty("DATE", "2024");
-    expect(fh.getTagData().year).toStrictEqual(2024);
+    expect(basicTagFromProperties(fh.getProperties()).year).toStrictEqual(2024);
 
     fh.setProperty("TRACKNUMBER", "7");
-    expect(fh.getTagData().track).toStrictEqual(7);
+    expect(basicTagFromProperties(fh.getProperties()).track).toStrictEqual(7);
   });
 
   it("should manage MP4 items via property interface", () => {
@@ -391,11 +349,11 @@ describe("WasiFileHandle", () => {
     expect(() => fh.getFormat()).toThrow();
     expect(() => fh.getBuffer()).toThrow();
     expect(() => fh.save()).toThrow();
-    expect(() => fh.getTagData()).toThrow();
-    expect(() => fh.setTagData({ title: "x" })).toThrow();
+    expect(() => fh.getProperties()).toThrow();
+    expect(() => fh.setProperties({ TITLE: ["x"] })).toThrow();
   });
 
-  it("should return tag data with getter/setter methods", () => {
+  it("reads a written title back through the property projection", () => {
     const mock = createMockWasiModule();
     seedLiveSnapshot(mock);
 
@@ -403,12 +361,10 @@ describe("WasiFileHandle", () => {
     const fh = adapter.createFileHandle();
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
-    const tag = fh.getTagData();
-    expectDefined(tag);
-    expect(typeof tag.title).toStrictEqual("string");
-
-    fh.setTagData({ title: "Test Title" });
-    expect(fh.getTagData().title).toStrictEqual("Test Title");
+    fh.setProperties({ TITLE: ["Test Title"] });
+    expect(basicTagFromProperties(fh.getProperties()).title).toStrictEqual(
+      "Test Title",
+    );
   });
 
   it("should return null audio properties when absent from data", () => {
@@ -433,8 +389,8 @@ describe("WasiFileHandle.getProperties()", () => {
     const fh = adapter.createFileHandle();
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
-    fh.setTagData({ title: "Test" });
-    fh.setTagData({ artist: "Artist" });
+    fh.setProperties({ TITLE: ["Test"] });
+    fh.setProperties({ ARTIST: ["Artist"] });
 
     const props = fh.getProperties();
     expectDefined(props["TITLE"]);
@@ -451,7 +407,7 @@ describe("WasiFileHandle.getProperties()", () => {
     const fh = adapter.createFileHandle();
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
-    fh.setTagData({ title: "Test" });
+    fh.setProperties({ TITLE: ["Test"] });
 
     const props = fh.getProperties();
     expect(props["TITLE"]).toStrictEqual(["Test"]);
@@ -512,7 +468,7 @@ describe("WasiFileHandle.getProperties()", () => {
     const fh = adapter.createFileHandle();
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
-    fh.setTagData({ title: "Test" });
+    fh.setProperties({ TITLE: ["Test"] });
     // year and track default to 0 — should be omitted
 
     const props = fh.getProperties();
@@ -532,7 +488,9 @@ describe("WasiFileHandle.setProperties()", () => {
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
     fh.setProperties({ TITLE: ["New Title"] });
-    expect(fh.getTagData().title).toStrictEqual("New Title");
+    expect(basicTagFromProperties(fh.getProperties()).title).toStrictEqual(
+      "New Title",
+    );
   });
 
   it("should roundtrip through getProperties()", () => {
@@ -583,7 +541,7 @@ describe("WasiFileHandle.setProperties()", () => {
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
     fh.setProperties({ DATE: ["2024"] });
-    expect(fh.getTagData().year).toStrictEqual(2024);
+    expect(basicTagFromProperties(fh.getProperties()).year).toStrictEqual(2024);
   });
 
   it("should handle numeric value conversion for TRACKNUMBER", () => {
@@ -595,7 +553,7 @@ describe("WasiFileHandle.setProperties()", () => {
     fh.loadFromBuffer(new Uint8Array([0xff, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0]));
 
     fh.setProperties({ TRACKNUMBER: ["5"] });
-    expect(fh.getTagData().track).toStrictEqual(5);
+    expect(basicTagFromProperties(fh.getProperties()).track).toStrictEqual(5);
   });
 });
 
@@ -686,17 +644,7 @@ describe("readTagsFromWasm", () => {
     const result = readTagsFromWasm(mock, buffer);
     expect(result instanceof Uint8Array).toStrictEqual(true);
     const decoded = decode(result) as Record<string, unknown>;
-    expect(decoded).toStrictEqual({
-      _tag: {
-        title: "",
-        artist: "",
-        album: "",
-        comment: "",
-        genre: "",
-        year: 0,
-        track: 0,
-      },
-    });
+    expect(decoded).toStrictEqual({});
   });
 
   it("should throw WasmMemoryError when the live state read returns 0", () => {
@@ -763,96 +711,39 @@ describe("WasiFileHandle real save round trip", () => {
 
 // --- Test helpers ---
 
-function scalarText(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value.length > 0 ? String(value[0] ?? "") : "";
-  }
-  return typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-    ? String(value)
-    : "";
-}
-
-/** Supply the native `_tag` scalar map the live projection actually emits. */
+/**
+ * The live projection reports year and track only as DATE / TRACKNUMBER
+ * properties: fold a seed's numeric year/track into those.
+ */
 function normalizeLiveSnapshot(
   snapshot: Record<string, unknown>,
 ): Record<string, unknown> {
-  const current = snapshot._tag;
-  const tag =
-    current !== null && typeof current === "object"
-      ? { ...(current as Record<string, unknown>) }
-      : ({} as Record<string, unknown>);
-  for (const field of ["title", "artist", "album", "comment", "genre"]) {
-    if (typeof tag[field] !== "string")
-      tag[field] = scalarText(snapshot[field]);
+  if (typeof snapshot.year === "number" && snapshot.date === undefined) {
+    snapshot.date = [String(snapshot.year)];
   }
-  if (typeof tag.year !== "number") {
-    const parsed = Number.parseInt(scalarText(snapshot.date), 10);
-    tag.year =
-      typeof snapshot.year === "number"
-        ? snapshot.year
-        : Number.isNaN(parsed)
-          ? 0
-          : parsed;
+  if (
+    typeof snapshot.track === "number" &&
+    snapshot.trackNumber === undefined
+  ) {
+    snapshot.trackNumber = [String(snapshot.track)];
   }
-  if (typeof tag.track !== "number") {
-    const parsed = Number.parseInt(scalarText(snapshot.trackNumber), 10);
-    tag.track =
-      typeof snapshot.track === "number"
-        ? snapshot.track
-        : Number.isNaN(parsed)
-          ? 0
-          : parsed;
-  }
-  snapshot._tag = tag;
   delete snapshot.year;
   delete snapshot.track;
   return snapshot;
 }
 
-/**
- * Emulate the C++ PropertyMap merge in the fake live handle: a raw pair's
- * string wins and updates the native `_tag` scalar map; empty removes.
- */
+/** Emulate the native property patch in the fake live handle: empty removes. */
 function stageSnapshotProperties(
   snapshot: Record<string, unknown>,
   props: Record<string, string[]>,
 ): Record<string, unknown> {
   const next = { ...snapshot };
-  const current = next._tag;
-  const tag =
-    current !== null && typeof current === "object"
-      ? { ...(current as Record<string, unknown>) }
-      : ({} as Record<string, unknown>);
-  next._tag = tag;
   for (const [key, values] of Object.entries(props)) {
     const camelKey = fromTagLibKey(key);
-    const numeric =
-      camelKey === "date"
-        ? "year"
-        : camelKey === "trackNumber"
-          ? "track"
-          : undefined;
-    const first = values[0] ?? "";
-    if (numeric !== undefined) {
-      if (values.length === 0 || first === "") {
-        delete next[camelKey];
-        tag[numeric] = 0;
-        continue;
-      }
-      next[camelKey] = values;
-      const parsed = Number.parseInt(first, 10);
-      tag[numeric] = Number.isNaN(parsed) ? 0 : parsed;
-      continue;
-    }
     if (values.length === 0) {
       delete next[camelKey];
     } else {
       next[camelKey] = values;
-    }
-    if (camelKey in tag) {
-      tag[camelKey] = values.length === 0 ? "" : String(values[0] ?? "");
     }
   }
   return next;
@@ -1051,37 +942,6 @@ function createMockWasiModule(): WasiModule {
       handles.delete(handle);
     },
     tl_live_handle_count: () => handles.size,
-    tl_live_set_scalar: (
-      handle: number,
-      fieldPtr: number,
-      valuePtr: number,
-      valueLen: number,
-    ) => {
-      const entry = handles.get(handle);
-      if (entry === undefined) return -1;
-      const field = readCString(memory, fieldPtr);
-      const text = new TextDecoder().decode(
-        new Uint8Array(memory.buffer).slice(valuePtr, valuePtr + valueLen),
-      );
-      const current = entry.snapshot._tag;
-      const tag =
-        current !== null && typeof current === "object"
-          ? { ...(current as Record<string, unknown>) }
-          : ({} as Record<string, unknown>);
-      entry.snapshot._tag = tag;
-      if (field === "year" || field === "track") {
-        tag[field] = Number(text) || 0;
-        if (field === "year") {
-          entry.snapshot.date = text === "" ? undefined : [text];
-        } else {
-          entry.snapshot.trackNumber = text === "" ? undefined : [text];
-        }
-      } else {
-        entry.snapshot[field] = text;
-        tag[field] = text;
-      }
-      return 0;
-    },
     tl_live_get_state: (handle: number, outSizePtr: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return 0;

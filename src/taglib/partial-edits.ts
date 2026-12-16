@@ -24,7 +24,6 @@ export interface HandleMutations {
   setMP4Item: WasmFileHandle["setMP4Item"];
   removeMP4Item: WasmFileHandle["removeMP4Item"];
   setMP4FreeformItems: NonNullable<WasmFileHandle["setMP4FreeformItems"]>;
-  setTagData: WasmFileHandle["setTagData"];
   setPictures: WasmFileHandle["setPictures"];
   addPicture: WasmFileHandle["addPicture"];
   replacePictureByType: WasmFileHandle["replacePictureByType"];
@@ -68,7 +67,6 @@ type NonEditHandleMethod =
   | "isMP4"
   | "getMP4Item"
   | "getMP4FreeformItems"
-  | "getTagData"
   | "getAudioProperties"
   | "getBuffer"
   | "getBufferSize"
@@ -102,7 +100,6 @@ const MUTATORS = {
   setMP4Item: true,
   removeMP4Item: true,
   setMP4FreeformItems: true,
-  setTagData: true,
   setPictures: true,
   addPicture: true,
   replacePictureByType: true,

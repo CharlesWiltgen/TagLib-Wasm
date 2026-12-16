@@ -114,15 +114,9 @@ Apply metadata tags to an audio file and return the modified buffer. The input
 file is not modified — a path is read, not written; use
 [`applyTagsToFile()`](#applytagstofile) to update a file in place.
 
-On MP4, tags are applied through TagLib's `PropertyMap` (`setProperties`).
-TagLib's MP4 setter erases any mapped freeform atom whose projection is empty —
-for example an Apple-mean binary `BARCODE` item, which reads as `barcode: []` —
-even when the update only names an unrelated field such as `title`. Use the
-Full API's `setMP4Item()` / `setMP4FreeformItems()` or the direct native Tag
-setters (`tag().setTitle()`, `setArtist()`, `setAlbum()`, `setComment()`,
-`setGenre()`, `setYear()`, or `setTrack(number)` without a total) when that
-atom must survive. `setDate()`, positive `setTrack(number, total)`, and
-`setLyrics()` are PropertyMap-backed and share this erasure.
+Tags are applied as property edits: only the fields you name change, in every
+tag of the file that holds them, and every other field keeps its bytes. On MP4
+that includes typed or binary freeform atoms, such as an integer `BARCODE`.
 
 ```typescript
 function applyTags(
@@ -1436,31 +1430,24 @@ console.log(tag.title); // Read
 tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 ```
 
-The scalar accessors call TagLib's own tag getters on the live tag. Where
-TagLib's scalar getter joins multiple values, TagLib's format separator is
-used: `" / "` for the generic/Xiph tag accessors and `", "` for MP4's scalar
-getters. On Xiph comments the wrapper reads and writes DESCRIPTION when
-present, else COMMENT, without the side effect of TagLib's native comment
-getter, so reading `comment` never changes where a later `setComment()` lands
-(deterministic across full and partial handles). Use `properties()`,
-`getProperty()`, and `setProperties()` for the array view; scalar writes call
-TagLib's tag setters and write the value you give them.
+The scalar accessors are a view of `properties()`. Each getter reads the same
+projection, with several values joined by `" / "` as TagLib's own getters do,
+and each setter is a property edit of one key: `TITLE`, `ARTIST`, `ALBUM`,
+`COMMENT`, `GENRE`, `DATE` (for `setYear` and `setDate`) or `TRACKNUMBER`.
+`comment` is the plain comment: on ID3v2 the comment frame without a
+description (never iTunes' Sound Check data), on Xiph the `COMMENT` field
+(`DESCRIPTION` is a separate property). Reading a field and writing it back
+changes nothing, and an empty string or a `0` year or track clears the field.
+Use `properties()`, `getProperty()`, and `setProperties()` for the array view.
 
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
-The direct Tag setters — `setTitle`, `setArtist`, `setAlbum`, `setComment`,
-`setGenre`, `setYear`, and `setTrack(value)` without a total — call TagLib's
-native `Tag` setters on the live tag and do not use the PropertyMap.
-`setDate()` and a positive `setTrack(value, total)` write through the
-PropertyMap (`DATE` and `TRACKNUMBER`), as does `setLyrics()` on `AudioFile`;
-on MP4 those PropertyMap-backed conveniences erase mapped binary freeform
-atoms whose projection is empty exactly like `setProperties()`. A non-positive
-`setTrack(value, total)` (including `0`) takes the scalar `Tag::setTrack`
-route instead — clearing the field and on Xiph also removing any legacy
-`TRACKNUM`. On MP4, the direct setters call TagLib's MP4 tag setters; a
-`setProperties({ trackNumber })` write goes through TagLib's PropertyMap and
-replaces the field's property representation.
+Because a setter is a property edit, it updates every copy of the field the
+file holds (an MP3's ID3v2, APEv2 and ID3v1 tags; a freeform MP4 twin of a
+standard atom; a raw WMA attribute named after the field) and leaves every
+other field as it is. `setTrack(value, total)` with a positive total writes
+`value/total`.
 
 #### Property Map Methods
 

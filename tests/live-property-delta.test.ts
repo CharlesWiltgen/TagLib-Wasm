@@ -1067,7 +1067,7 @@ describe("Matroska physical SimpleTag edits", () => {
 
     // Known-red after 2a: the property surfaces pass; tag().setTitle still
     // takes the scalar path, which 2c turns into a property edit.
-    it.fails(`[${backend}] every TITLE write surface updates the global tag and keeps the UID-scoped TITLE [taglib-mfmy.4 2c]`, async () => {
+    it(`[${backend}] every TITLE write surface updates the global tag and keeps the UID-scoped TITLE`, async () => {
       const seed = await matroskaUidTitleSeed();
       const uidBefore = parseSimpleTags(seed).find(
         (tag) => tag.name === "TITLE" && tag.trackUid !== 0,

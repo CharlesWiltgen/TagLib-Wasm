@@ -175,8 +175,6 @@ export interface FileHandle {
   removeMP4Item(key: string): void;
   getMP4FreeformItems?(): RawMP4FreeformItem[];
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
-  getTagData(): BasicTagData;
-  setTagData(data: Partial<BasicTagData>): void;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
   /** Byte length of the extractable buffer; a native size query for save(). */

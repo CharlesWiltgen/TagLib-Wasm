@@ -133,7 +133,8 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
 
   // A WASI path-mode save-as rebuilds the file on a fresh handle that still
   // holds the removed key; the rebuild has to remove it, not merge around it.
-  // Not a basic field: those reach the rebuild through setTagData instead.
+  // Not a basic field; the tag() setters are property edits too, so they reach
+  // the rebuild the same way.
   it("a save-as to another path carries a removal on both backends", async () => {
     const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     for (const backend of BACKENDS) {

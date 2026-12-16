@@ -174,8 +174,10 @@ TagLib's own item factory, and leaves every other atom as it is:
 - A new or all-caps one takes Apple's spelling (`iTunNORM`,
   `replaygain_track_gain`), and the other case spellings of that atom are
   removed.
-- Clearing a field removes its text copies. A typed or binary atom is
-  removed only through the exact atom methods (`removeMP4Item`).
+- Setting or clearing a field also removes its other text copies, such as a
+  freeform `TITLE` atom beside `©nam`, so no stale copy is left. A typed or
+  binary atom is removed only through the exact atom methods
+  (`removeMP4Item`).
 - `ITUNESADVISORY` reads and writes the native `rtng` byte.
 - `TRACKTOTAL` and `DISCTOTAL` fold into the `trkn`/`disk` pair.
 - A boolean atom maps `"true"` to 1.
@@ -205,6 +207,31 @@ the field is updated too: an attribute named after the property (a raw
 
 **Tests.** `tests/asf-unknown-attributes.test.ts` and
 `tests/asf-physical-records.test.ts`.
+
+## Comments: the comment you read is not always the one you write
+
+**TagLib.** The typed comment accessors (`tag().comment`) do not agree with
+the comment frame they write:
+
+- On ID3v2, `comment` falls back to the first comment frame with a
+  description when there is no plain one, which is usually iTunes' Sound Check
+  data (`iTunNORM`). Reading the comment and writing it back copied that data
+  into a new plain comment.
+- `setComment("")` removes every comment frame, iTunes' `iTunNORM` and
+  `iTunSMPB` included.
+- On a Vorbis comment, `comment` reads `DESCRIPTION` when it exists and then
+  writes there, so `setComment()` overwrote `DESCRIPTION` with the comment.
+
+**TagLib-Wasm.** `tag().comment` is the plain comment: on ID3v2 the comment
+frame without a description, on Vorbis the `COMMENT` field. `setComment()`
+writes and clears only that, leaving described comment frames and
+`DESCRIPTION` alone, and the same holds for every other `tag()` setter: each
+is a property edit of one field.
+
+**Tests.** `tests/property-raw-values.test.ts` ("tag().setComment(\"\")
+clears only the bare frame", "echoing tag().comment back writes no Sound Check
+text", "a FLAC save keeps DESCRIPTION beside COMMENT") and
+`tests/xiph-comment-determinism.test.ts`.
 
 ## ID3v2: a save turns encrypted or grouped frames into ordinary text
 

@@ -2230,7 +2230,7 @@ describe("comment writes leave described COMM frames alone", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`tag().setComment("") clears only the bare frame [${backend}] [taglib-mfmy.4 2c]`, async () => {
+    it(`tag().setComment("") clears only the bare frame [${backend}]`, async () => {
       const seed = await mp3With("BARE-MARKER");
       expect(
         await markersAfter(backend, seed, (f) => f.tag().setComment("")),
@@ -2244,7 +2244,7 @@ describe("comment writes leave described COMM frames alone", () => {
       ).toStrictEqual({ bare: 0, norm: 1, smpb: 1, added: 0 });
     });
 
-    it.fails(`tag().setComment(value) with no bare frame adds one [${backend}] [taglib-mfmy.4 2c]`, async () => {
+    it(`tag().setComment(value) with no bare frame adds one [${backend}]`, async () => {
       const seed = await mp3With(null);
       const result = await markersAfter(backend, seed, (f) =>
         f.tag().setComment("NEW-MARKER"),
@@ -2261,7 +2261,7 @@ describe("comment writes leave described COMM frames alone", () => {
     // The guard withdraws a bare frame that only echoes ID3v1's comment; a
     // setComment mirror that ran after it found no bare frame and overwrote
     // iTunNORM instead (id3v2tag.cpp:265).
-    it.fails(`setting the comment ID3v1 already holds keeps iTunNORM [${backend}] [taglib-mfmy.4 2c]`, async () => {
+    it(`setting the comment ID3v1 already holds keeps iTunNORM [${backend}]`, async () => {
       const seed = await mp3With(null, { v1Comment: "V1C" });
       const result = await markersAfter(backend, seed, (f) =>
         f.tag().setComment("V1C"),
@@ -2547,7 +2547,7 @@ describe("comment writes leave described COMM frames alone", () => {
 
     // tag().comment is the bare frame (or ID3v1's comment), never a described
     // payload, so writing it back unchanged must not add a comment frame.
-    it.fails(`echoing tag().comment back writes no Sound Check text [${backend}] [taglib-mfmy.4 2c]`, async () => {
+    it(`echoing tag().comment back writes no Sound Check text [${backend}]`, async () => {
       const seed = await mp3With(null);
       const file = await taglibs[backend].open(seed.slice());
       try {
@@ -2630,7 +2630,7 @@ describe("comment and basic-field write-backs leave the file intact", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`a FLAC save keeps DESCRIPTION beside COMMENT [${backend}] [taglib-mfmy.4 2c]`, async () => {
+    it(`a FLAC save keeps DESCRIPTION beside COMMENT [${backend}]`, async () => {
       const seed = await flacWith([
         ["TITLE", "Song"],
         ["COMMENT", "CMT"],
@@ -2658,7 +2658,7 @@ describe("comment and basic-field write-backs leave the file intact", () => {
 
     // hasXiphComment() reflects the file as read, so a FLAC with no comment
     // block still had its new DESCRIPTION overwritten by the comment mirror.
-    it.fails(`a FLAC with no comment block keeps a DESCRIPTION written beside COMMENT [${backend}] [taglib-mfmy.4 2c]`, async () => {
+    it(`a FLAC with no comment block keeps a DESCRIPTION written beside COMMENT [${backend}]`, async () => {
       const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
       const seed = withoutVorbisCommentBlock(flac);
       const viaMap = await propertiesAfter(backend, seed, (f) =>

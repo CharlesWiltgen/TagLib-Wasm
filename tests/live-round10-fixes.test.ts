@@ -287,7 +287,7 @@ describe("encrypted ID3v2 frames", () => {
       }
     });
 
-    it.fails(`[${backend}] explicit setTitle replaces the encrypted TIT2 [taglib-mfmy.4 2c]`, async () => {
+    it(`[${backend}] explicit setTitle replaces the encrypted TIT2`, async () => {
       const seed = await mp3With({ id3v2: [encrypted] });
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);
@@ -910,7 +910,7 @@ describe("MPEG duplicate policy", () => {
 
 describe("scalar track writes", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] setTrack(8) supersedes TXXX:TRACKNUMBER [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] setTrack(8) supersedes TXXX:TRACKNUMBER`, async () => {
       const seed = await mp3With({
         id3v2: [
           fieldsFrame("TXXX", ["TRACKNUMBER", "7"]),
@@ -943,7 +943,7 @@ describe("scalar track writes", () => {
       }
     });
 
-    it.fails(`[${backend}] setTrack(0) clears TXXX:TRACKNUMBER too [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] setTrack(0) clears TXXX:TRACKNUMBER too`, async () => {
       const seed = await mp3With({
         id3v2: [
           fieldsFrame("TXXX", ["TRACKNUMBER", "7"]),
