@@ -463,6 +463,51 @@ function lyricsFrame(text: string): Uint8Array {
   );
 }
 
+// A tag outside TagLib's fan-out that holds a separate total and no number
+// (a FLAC file's ID3v2 with only TXXX:TRACKTOTAL) keeps that spelling and
+// takes the new total: every representation is updated, none is deleted.
+it("a FLAC's ID3v2 holding only TXXX:TRACKTOTAL takes a new total on both backends", async () => {
+  const txxx = frame(
+    "TXXX",
+    cat(
+      new Uint8Array([3]),
+      enc.encode("TRACKTOTAL"),
+      new Uint8Array([0]),
+      enc.encode("12"),
+    ),
+  );
+  const seed = await flacWithPrependedId3([txxx]);
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      file.setProperties({ totalTracks: ["15"] });
+      expect(file.save()).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const reopened = await taglib.open(saved);
+    try {
+      expect(
+        {
+          TXXX: frameTexts(reopened, "TXXX").slice(1),
+          TRCK: reopened.getId3v2Frames("TRCK").length,
+          totalTracks: reopened.properties().totalTracks,
+        },
+        `${backend}: the ID3v2 copy of the total`,
+      ).toStrictEqual({
+        TXXX: "TRACKTOTAL\u000015",
+        TRCK: 0,
+        totalTracks: ["15"],
+      });
+    } finally {
+      reopened.dispose();
+    }
+  }
+});
+
 // FrameFactory names a new frame after its key: a LYRICS write makes a USLT
 // described "LYRICS", a COMMENT:ITUNNORM write a COMM described "ITUNNORM".
 // The frame an edit replaces keeps its language and its description.

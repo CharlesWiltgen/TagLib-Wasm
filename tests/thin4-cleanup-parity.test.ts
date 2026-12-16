@@ -62,7 +62,10 @@ describe("native PropertyMap transport", () => {
 
 describe("typed write totals", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] explicit totalTracks survives a combined trackNumber on FLAC`, async () => {
+    // A pair and a different total in one edit: the one that differs from
+    // the file wins, the total when both do (owner, 2026-12-16). Both differ
+    // from this clean file, so the total wins and no contradiction is stored.
+    it(`[${backend}] an explicit totalTracks beside a different combined trackNumber wins on FLAC`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const source = new Uint8Array(await readFile(FIXTURE_PATH.flac));
       const clean = await tl.open(new Uint8Array(source));
@@ -88,7 +91,7 @@ describe("typed write totals", () => {
       const reopened = await tl.open(saved);
       try {
         const props = reopened.properties() as Record<string, string[]>;
-        expect(props.trackNumber).toStrictEqual(["3/12"]);
+        expect(props.trackNumber).toStrictEqual(["3/15"]);
         expect(props.totalTracks).toStrictEqual(["15"]);
       } finally {
         reopened.dispose();

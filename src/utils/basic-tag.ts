@@ -121,7 +121,8 @@ function rewritesRead(
  * what is stored: when the read joined values (" / ") or narrowed a number
  * ("1986-03-25" reads 1986, "A1" reads 0, a legacy YEAR stands in for DATE),
  * there is no edit; when the read is the stored value, it is written again,
- * which copies a value read from one tag (ID3v1) into the others.
+ * which copies a value read from one tag (ID3v1) into the others, and a
+ * legacy copy (a YEAR beside the DATE) is left alone.
  */
 export function basicTagEdit<F extends keyof BasicTagData>(
   field: F,
@@ -132,6 +133,7 @@ export function basicTagEdit<F extends keyof BasicTagData>(
   const written = cleared ? [] : [String(value)];
   const isRead = basicTagFromProperties(current)[field] === value;
   if (rewritesRead(current, SCALAR_KEYS[field], written, isRead)) return {};
+  if (isRead) return { [SCALAR_KEYS[field]]: written };
   if (field === "year" || field === "track") {
     return basicTagRawEdit(field, cleared ? "" : String(value));
   }
@@ -145,8 +147,9 @@ export function basicTagDateEdit(
 ): Record<string, string[]> {
   const isRead = raw === (basicTagDate(current) ?? "");
   const written = raw === "" ? [] : [raw];
-  return rewritesRead(current, SCALAR_KEYS.year, written, isRead)
-    ? {}
+  if (rewritesRead(current, SCALAR_KEYS.year, written, isRead)) return {};
+  return isRead
+    ? { [SCALAR_KEYS.year]: written }
     : basicTagRawEdit("year", raw);
 }
 

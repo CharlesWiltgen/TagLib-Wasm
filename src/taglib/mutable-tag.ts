@@ -74,7 +74,9 @@ export interface MutableTag {
   /**
    * Set the track number as the TRACKNUMBER property: `"n/total"` with a
    * positive `total`; without one the file's total is kept, and a `total` of
-   * 0 removes it. A `value` of 0 clears the track. It also
+   * 0 removes it. A `value` of 0 clears the track (unless the track already
+   * reads 0, as an unparseable "A1" does: writing back a read changes
+   * nothing; `removeProperty("TRACKNUMBER")` clears it). It also
    * removes a legacy `TRACKNUM` copy of the track (a Vorbis `TRACKNUM` field,
    * an ID3v2 `TXXX:TRACKNUM`, ...).
    */

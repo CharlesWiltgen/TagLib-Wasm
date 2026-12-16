@@ -203,7 +203,12 @@ the number field (`TRCK` `"3/12"`, the `trkn` pair), so:
 the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
 
 - A bare number keeps the tag's total; `"n/t"` states both.
-- A total replaces the denominator; removing it drops the denominator.
+- A total replaces the denominator; removing it (or writing `0`) drops the
+  denominator, and a `"0/12"` left with no total is removed.
+- When one edit states a pair and a different total, as `applyTags()` of a
+  `readTags()` result with one of them changed does, the one that differs
+  from the file wins (the total if both do), so no contradictory pair and
+  total is stored.
 - ID3v2 and MP4 fold the total into the number field (`"0/12"` when there is
   no number) and drop any separate total spelling. Vorbis comments and APEv2
   keep a separate total and update every slash-form number to match.

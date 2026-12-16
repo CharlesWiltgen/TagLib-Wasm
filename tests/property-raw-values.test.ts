@@ -36,10 +36,11 @@ type Backend = (typeof BACKENDS)[number];
 afterAll(cleanupTempFiles);
 
 /**
- * Formats grouped by how the shim treats their track field. The distinction is
- * NOT "text versus binary on disk" — ID3v2 TRCK is a text frame — but whether
- * `split_intpair_properties` / `merge_intpair_properties` reinterpret an
- * "n/total" value, which is what decides the expected `properties()` shape.
+ * Formats grouped by how their track field is stored. The distinction is NOT
+ * "text versus binary on disk" — ID3v2 TRCK is a text frame — but whether the
+ * format keeps "n/total" in one field (the combined form,
+ * src/capi/taglib_pair_totals.h), which decides the expected `properties()`
+ * shape.
  */
 
 /** Zero-padding survives verbatim, and so does "n/total": no int-pair handling. */
@@ -1821,7 +1822,8 @@ describe("track and disc totals land in the standard on-disk field", () => {
       // Last-write-wins on one handle: a total written after a pair replaces
       // the pair's denominator (the reported bug), and a pair written after a
       // total supersedes the total. The read-modify-write rule (a pair in the
-      // same update clears a stale separate total) lives in reconcilePairFields.
+      // same update clears a stale separate total) lives in
+      // src/capi/taglib_pair_totals.h.
       for (const writer of BACKENDS) {
         for (const [first, second, expected] of [
           ["pair", "total", "3/20"],
@@ -1915,6 +1917,65 @@ describe("track and disc totals land in the standard on-disk field", () => {
       await rm(path).catch(() => {});
     }
   });
+
+  // readTags() returns both trackNumber "3/12" and totalTracks 12, so an
+  // applyTags() after changing one of them sends a pair and a total that
+  // disagree. The one that differs from the file wins (owner, 2026-12-16).
+  for (const format of ["mp3", "flac"] as const) {
+    it(`a pair and a different total in one edit: the changed one wins [${format}]`, async () => {
+      const results: Record<string, unknown> = {};
+      for (const [label, update] of [
+        ["total changed", { trackNumber: "3/12", totalTracks: 15 }],
+        ["pair changed", { trackNumber: "3/20", totalTracks: 12 }],
+      ] as const) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
+          await writeFile(path, await applyTags(path, update));
+          results[label] = {
+            trackNumber: await readProperty("wasi", path, "trackNumber"),
+            totalTracks: (await readTags(path)).totalTracks,
+          };
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+      expect(results).toStrictEqual({
+        "total changed": { trackNumber: ["3/15"], totalTracks: 15 },
+        "pair changed": { trackNumber: ["3/20"], totalTracks: 20 },
+      });
+    });
+  }
+
+  // "0/12" states only a total: removing it leaves no number to keep, and a
+  // total of "0" states none, as setTrack(n, 0) does.
+  for (const format of ["mp3", "m4a"] as const) {
+    it(`removing the total of a total-only pair removes the field [${format}]`, async () => {
+      const results: Array<string[] | undefined> = [];
+      const cases: Array<[string, Record<string, string[]>]> = [
+        ["0/12", { TRACKTOTAL: [] }],
+        ["3/12", { TRACKTOTAL: ["0"] }],
+      ];
+      for (const [seed, edit] of cases) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, { trackNumber: [seed] });
+          const file = await taglibs.wasi.open(path);
+          try {
+            file.setProperties(edit);
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+          results.push(await readProperty("emscripten", path, "trackNumber"));
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+      expect(results).toStrictEqual([undefined, ["3"]]);
+    });
+  }
 
   it("a new raw pair does not leave a contradicting stale total [flac]", async () => {
     // mergeTagUpdates spreads the file's current properties first, so a total
@@ -2741,6 +2802,36 @@ describe("comment and basic-field write-backs leave the file intact", () => {
         date: after.date,
         trackNumber: after.trackNumber,
       }).toStrictEqual({ date: ["1986-03-25"], trackNumber: ["A1"] });
+    });
+
+    // An exact echo is written again, but only to the main key: a legacy
+    // copy that differs is a value the read never showed.
+    it(`writing back tag() year and track keeps a differing legacy copy [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "2001"],
+          ["YEAR", "1986"],
+          ["TRACKNUMBER", "3"],
+          ["TRACKNUM", "9"],
+        ],
+        ["DATE", "YEAR", "TRACKNUMBER", "TRACKNUM"],
+      );
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        tag.setYear(tag.year).setTrack(tag.track);
+      });
+      expect({
+        date: after.date,
+        YEAR: after.YEAR,
+        trackNumber: after.trackNumber,
+        TRACKNUM: after.TRACKNUM,
+      }).toStrictEqual({
+        date: ["2001"],
+        YEAR: ["1986"],
+        trackNumber: ["3"],
+        TRACKNUM: ["9"],
+      });
     });
 
     it(`a legacy YEAR reads as tag().date, and writing it back keeps it [${backend}]`, async () => {

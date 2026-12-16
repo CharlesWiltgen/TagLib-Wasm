@@ -125,15 +125,21 @@ describe("basicTagEdit", () => {
 
   // An exact echo stores what is stored, so it is written again: that copies
   // an ID3v1-only value into ID3v2 (main's "writing back an ID3v1-only title").
+  // It writes the main key only: a differing legacy YEAR or TRACKNUM is a
+  // value the read never showed, and stays.
   it("writes back a value the read did not change", () => {
     expect([
       basicTagEdit("title", "Song", { TITLE: ["Song"] }),
-      basicTagEdit("year", 1986, { DATE: ["1986"] }),
+      basicTagEdit("year", 2001, { DATE: ["2001"], YEAR: ["1986"] }),
+      basicTagEdit("track", 3, { TRACKNUMBER: ["3"], TRACKNUM: ["9"] }),
       basicTagEdit("genre", "", {}),
+      basicTagDateEdit("2001", { DATE: ["2001"], YEAR: ["1986"] }),
     ]).toStrictEqual([
       { TITLE: ["Song"] },
-      { DATE: ["1986"], YEAR: [] },
+      { DATE: ["2001"] },
+      { TRACKNUMBER: ["3"] },
       { GENRE: [] },
+      { DATE: ["2001"] },
     ]);
   });
 });

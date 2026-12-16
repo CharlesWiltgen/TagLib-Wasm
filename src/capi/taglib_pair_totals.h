@@ -13,14 +13,16 @@
  * takes it, so every representation of the pair agrees:
  *   - A bare number keeps the tag's current total; "n/t" states both.
  *   - A total replaces the denominator of every slash-form number the tag
- *     holds; an empty total removes it.
+ *     holds; an empty or "0" total removes it, and a "0/t" losing its total
+ *     is removed, since it states no number.
  *   - Combined-form tags fold the total into the number (a total with no
  *     number is "0/<total>") and lose any separate total spelling.
  *   - Separate-form tags store the total as its own key; a pair written as
- *     "n/t" carries its own total, so a separate one is removed, unless the
- *     same edit states a different total.
- *   - In a combined-form tag, a stated "n/t" wins over a total in the same
- *     edit.
+ *     "n/t" carries its own total, so a separate one is removed. A tag
+ *     outside TagLib's fan-out that holds a separate total and no number
+ *     keeps that spelling.
+ *   - A pair and a different total in one edit: the one that differs from
+ *     the file wins, the total when both do (reconcile_stated_pair).
  * ID3v1 has no total, and takes the number edit as given.
  */
 #pragma once
@@ -70,22 +72,42 @@ inline TagLib::String denominator_of(const TagLib::String& value) {
     return slash == -1 ? TagLib::String() : value.substr(slash + 1);
 }
 
-/** \a value's number with \a total as its denominator; "" total drops it. */
+inline bool is_zero(const TagLib::String& value) {
+    if (value.isEmpty()) return false;
+    for (const auto c : value) {
+        if (c != L'0') return false;
+    }
+    return true;
+}
+
+/** A stated total: "0" states none, as setTrack(n, 0) does. */
+inline TagLib::String stated(const TagLib::String& total) {
+    return is_zero(total) ? TagLib::String() : total;
+}
+
+/**
+ * \a value's number with \a total as its denominator; "" total drops it.
+ * Returns "" when nothing is left: a "0/12" losing its total states no number.
+ */
 inline TagLib::String with_total(const TagLib::String& value,
                                  const TagLib::String& total) {
     TagLib::String number = numerator_of(value);
-    if (total.isEmpty()) return number;
+    if (total.isEmpty()) {
+        return has_slash(value) && is_zero(number) ? TagLib::String() : number;
+    }
     if (number.isEmpty()) number = "0";
     return number + "/" + total;
 }
 
+/** \a values with \a total applied (to slash-form values only if \a slashOnly). */
 inline TagLib::StringList map_with_total(const TagLib::StringList& values,
                                          const TagLib::String& total,
                                          bool slashOnly) {
     TagLib::StringList out;
     for (const auto& value : values) {
-        out.append(slashOnly && !has_slash(value) ? value
-                                                  : with_total(value, total));
+        const TagLib::String next =
+            slashOnly && !has_slash(value) ? value : with_total(value, total);
+        if (!next.isEmpty() || value.isEmpty()) out.append(next);
     }
     return out;
 }
@@ -125,20 +147,60 @@ inline bool is_combined(TagLib::Tag* tag) {
            dynamic_cast<TagLib::MP4::Tag*>(tag) != nullptr;
 }
 
-/** Rewrite one pair of \a delta for \a tag; see the file comment. */
+/** The total the tag states now, in either spelling, preferring its own form. */
+inline TagLib::String file_total(bool combined, const TagLib::StringList& current,
+                                 const TagLib::PropertyMap& held,
+                                 const TagLib::String& totalKey) {
+    const TagLib::String inPair = stated_total(current);
+    const TagLib::String separate = first_non_empty(held.value(totalKey));
+    if (combined) return inPair.isEmpty() ? separate : inPair;
+    return separate.isEmpty() ? inPair : separate;
+}
+
+/**
+ * A pair "n/t" written with a separate total in the same edit. When they
+ * disagree, the one that differs from the file wins (the other is a read
+ * echoed back, as readTags() -> applyTags() sends both), and the total when
+ * both do (owner, 2026-12-16). Otherwise the pair carries the total and any
+ * separate one is removed.
+ */
+inline void reconcile_stated_pair(bool combined, const TagLib::StringList& current,
+                                  const TagLib::PropertyMap& held,
+                                  const TagLib::String& numberKey,
+                                  const TagLib::String& totalKey,
+                                  const TagLib::String& total,
+                                  TagLib::PropertyMap& delta) {
+    const TagLib::StringList numbers = delta[numberKey];
+    const bool disagree = !total.isEmpty() && total != stated_total(numbers);
+    if (disagree && total != file_total(combined, current, held, totalKey)) {
+        delta[numberKey] = map_with_total(numbers, total, false);
+        if (combined) delta[totalKey] = TagLib::StringList();
+        return;
+    }
+    delta[totalKey] = TagLib::StringList();
+}
+
+/**
+ * Rewrite one pair of \a delta for \a tag; see the file comment. \a fanOut
+ * says the tag takes every key of the edit; any other tag takes only what it
+ * holds, so one holding a separate total but no number keeps that spelling.
+ */
 inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
                            const TagLib::PropertyMap& projected,
-                           const PairKeys& pair, TagLib::PropertyMap& delta) {
+                           const PairKeys& pair, bool fanOut,
+                           TagLib::PropertyMap& delta) {
     const TagLib::String numberKey(pair.numberKey);
     const TagLib::String totalKey(pair.totalKey);
     const bool hasNumber = delta.contains(numberKey);
     const bool hasTotal = delta.contains(totalKey);
     if (!hasNumber && !hasTotal) return;
-    const bool combined = is_combined(tag);
     const TagLib::StringList current = current_numbers(tag, held, pair);
+    // A holder with no number to fold into stores the total as its own key.
+    const bool combined = is_combined(tag) && (fanOut || !current.isEmpty());
     const TagLib::String total =
-        hasTotal ? first_non_empty(delta[totalKey]) : TagLib::String();
+        hasTotal ? stated(first_non_empty(delta[totalKey])) : TagLib::String();
     if (hasTotal && total.isEmpty()) delta[totalKey] = TagLib::StringList();
+    if (!fanOut && current.isEmpty() && hasNumber && is_combined(tag)) return;
 
     if (hasNumber) {
         const TagLib::StringList numbers = delta[numberKey];
@@ -155,11 +217,8 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         bool statesPair = false;
         for (const auto& value : numbers) statesPair = statesPair || has_slash(value);
         if (statesPair) {
-            // A separate total stated in the same edit is the caller's, and
-            // stays unless the pair already says it.
-            const bool keepTotal = !combined && !total.isEmpty() &&
-                                   total != stated_total(numbers);
-            if (!keepTotal) delta[totalKey] = TagLib::StringList();
+            reconcile_stated_pair(combined, current, held, numberKey, totalKey,
+                                  total, delta);
             return;
         }
         if (combined) {
@@ -176,7 +235,8 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
     if (combined) {
         delta[totalKey] = TagLib::StringList();
         if (!current.isEmpty()) {
-            delta[numberKey] = map_with_total(current, total, false);
+            const TagLib::StringList rewritten = map_with_total(current, total, false);
+            if (rewritten != current) delta[numberKey] = rewritten;
         } else if (!total.isEmpty()) {
             const TagLib::String fallback =
                 numerator_of(first_non_empty(projected.value(numberKey)));
@@ -193,16 +253,19 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
 /**
  * \a delta with its track and disc pair keys rewritten for \a tag;
  * \a projected is the file's read projection, whose number a combined total
- * pairs with when the tag holds none (an ID3v1-only track).
+ * pairs with when the tag holds none (an ID3v1-only track). \a fanOut is
+ * whether the tag is in TagLib's own setProperties() fan-out.
  */
 inline TagLib::PropertyMap reconcile_pair_totals(
     TagLib::Tag* tag, const TagLib::PropertyMap& delta,
-    const TagLib::PropertyMap& projected) {
+    const TagLib::PropertyMap& projected, bool fanOut) {
     using namespace pair_totals_detail;
     if (dynamic_cast<TagLib::ID3v1::Tag*>(tag) != nullptr) return delta;
     TagLib::PropertyMap out = delta;
     const TagLib::PropertyMap held = tag->properties();
-    for (const auto& pair : kPairs) reconcile_pair(tag, held, projected, pair, out);
+    for (const auto& pair : kPairs) {
+        reconcile_pair(tag, held, projected, pair, fanOut, out);
+    }
     return out;
 }
 

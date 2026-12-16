@@ -401,11 +401,13 @@ inline void apply_property_patch(TagLib::File* file,
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
     for (TagLib::Tag* tag : targets.fanOut) {
-        apply_tag_delta(tag, reconcile_pair_totals(tag, delta, current), mp4Atoms);
+        apply_tag_delta(tag, reconcile_pair_totals(tag, delta, current, true),
+                        mp4Atoms);
     }
     for (TagLib::Tag* tag : targets.others) {
         apply_tag_delta(
-            tag, delta_for_holder(tag, reconcile_pair_totals(tag, delta, current)));
+            tag, delta_for_holder(
+                     tag, reconcile_pair_totals(tag, delta, current, false)));
     }
 }
 

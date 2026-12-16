@@ -666,8 +666,8 @@ for (const backend of BACKENDS) {
 
 it("[wasi] removeMP4Item('trkn') does not resurrect the atom as 0/total", async () => {
   // trkn carries number AND total, so clearing the number while leaving
-  // totalTracks let merge_intpair_properties re-create the atom as "0/12" —
-  // a removal that silently corrupted the value instead.
+  // totalTracks let the old int-pair merge re-create the atom as "0/12" — a
+  // removal that silently corrupted the value instead.
   const tl = await TagLib.initialize({ forceWasmType: "wasi" });
   const seed = await tl.open(new Uint8Array(await readFile(FIXTURE_PATH.m4a)));
   seed.setMP4Item("trkn", "3/12");

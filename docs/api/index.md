@@ -164,14 +164,11 @@ const modifiedBufferFromFile = await applyTags(file, {
 
 Update metadata tags in an audio file and save changes to disk.
 
-On MP4 the same property-map consequence as [`applyTags()`](#applytags)
-applies: a mapped freeform atom whose projection is empty (for example an
-Apple-mean binary `BARCODE` item) is erased by any tag update, even when not
-named. Use the Full API's exact-item methods (`setMP4Item()` /
-`setMP4FreeformItems()`) or the direct native Tag setters listed under
-[`tag()`](#tag) when it must survive; `setDate()`, positive
-`setTrack(number, total)`, and `setLyrics()` are PropertyMap-backed and share
-the erasure.
+On MP4 a tag update changes only the atoms of the fields it names: a typed or
+binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
+every property write and clear, and only the exact-item methods
+(`removeMP4Item()`, `setMP4FreeformItems()`) remove it. See
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
 
 ```typescript
 function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
@@ -836,13 +833,11 @@ independently; a path may appear more than once, and the entry that loses a
 commit race against an earlier duplicate rejects as a changed destination, while
 results still cover every input update in input order and `onProgress` is called
 as each input completes (completion order).
-On MP4, the property-map write erases any mapped freeform atom whose
-projection is empty (for example an Apple-mean binary `BARCODE` item read as
-`barcode: []`) even when the update does not name it; use the Full API's
-exact-item methods (`setMP4Item()` / `setMP4FreeformItems()`) or the direct
-native Tag setters listed under [`tag()`](#tag) when it must survive;
-`setDate()`, positive `setTrack(number, total)`, and `setLyrics()` are
-PropertyMap-backed and share the erasure.
+On MP4 a tag update changes only the atoms of the fields it names: a typed or
+binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
+every property write and clear, and only the exact-item methods
+(`removeMP4Item()`, `setMP4FreeformItems()`) remove it. See
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
 
 #### Example
 
@@ -1442,7 +1437,9 @@ changes nothing: when the read joined several values or narrowed a date or
 track (`"1986-03-25"` reads as `1986`, `"A1"` as `0`), the write leaves the
 stored value alone. A `year` is the date's leading digits, at most four, and
 `date` falls back to a legacy `YEAR` as `year` does. An empty string or a `0`
-year or track clears the field. The text setters take strings only and throw a
+year or track clears the field, unless that is what the field already reads
+(a `TRACKNUMBER` of `"A1"` reads `0`, so `setTrack(0)` leaves it); use
+`removeProperty()` to clear it then. The text setters take strings only and throw a
 `MetadataError` for anything else.
 Use `properties()`, `getProperty()`, and `setProperties()` for the array view.
 
@@ -1489,20 +1486,13 @@ the map are replaced, keys it omits are left unchanged in their existing native
 spelling, and an empty array removes a key. For the projected PropertyMap, an
 edited field also replaces or removes the other ASCII-uppercased alias spellings
 that resolve to the same canonical key (for example `ALBUM ARTIST` for
-`albumArtist`). This replacement is scoped to the PropertyMap: TagLib cannot
-address an MP4 freeform atom with non-canonical casing through a property key,
-so a pre-existing mixed-case atom (for example `iTunNORM` versus the projected
-`ITUNNORM`) may survive a property write or removal and win the next read; use
-`setMP4Item()` / `setMP4FreeformItems()` for exact atom replacement or removal.
-The merged map is written through TagLib's `File::setProperties()`, so TagLib's
-per-format behavior applies. On MP4 that includes TagLib's destructive
-behavior for empty projections: any mapped freeform atom whose PropertyMap
-value is empty — for example an Apple-mean binary `BARCODE` item, which
-projects as `barcode: []` — is erased by the property-map write even when the
-edit does not name it. Use `setMP4Item()` / `setMP4FreeformItems()` or the
-direct native Tag setters listed under [`tag()`](#tag) when a mapped binary
-atom must survive; `setDate()`, positive `setTrack(number, total)`, and
-`setLyrics()` are PropertyMap-backed and do not preserve it. The same applies to
+`albumArtist`). Only the named keys change, in every tag of the file that
+holds them, each through its own TagLib API (see
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#property-writes-an-edit-to-one-field-rewrites-every-tag)).
+On MP4 an existing atom keeps its spelling (`iTunNORM`), its other case
+spellings are removed, and a typed or binary freeform atom (an Apple-mean
+integer `BARCODE`) survives every property write and clear; use
+`removeMP4Item()` / `setMP4FreeformItems()` to remove one. The same applies to
 `setProperty()` and `removeProperty()`.
 
 ```typescript
@@ -2499,10 +2489,14 @@ interface TagInput {
 }
 ```
 
-`totalTracks` and `totalDiscs` write the `TRACKTOTAL` and `DISCTOTAL` properties
-through TagLib's property map; no automatic pairing or reconciliation with the
-number field is performed. For a combined pair, write the property field
-directly (for example `trackNumber: "3/12"`).
+`totalTracks` and `totalDiscs` write the `TRACKTOTAL` and `DISCTOTAL`
+properties, which are paired with the number: on ID3v2 and MP4 the total lands
+in `TRCK`/`TPOS` or `trkn`/`disk`, and on Vorbis and APEv2 a slash-form number
+is updated to match. When one update gives `trackNumber: "3/12"` and a
+different `totalTracks`, the one that differs from the file wins (the total if
+both do), so a `readTags()` result with one field changed writes back as
+intended. See
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
 
 #### PictureType
 

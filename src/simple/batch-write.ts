@@ -37,11 +37,10 @@ export interface WriteTagUpdate {
    * EMPTY ARRAY removes the key (the qyw2/nc5 clearing contract; no
    * empty-string carrier). Applied in the same single save as `tags`;
    * entries here take precedence over `tags` for the same normalized key.
-   * Writes are verbatim: both channels name their keys directly (a typed
-   * `year`/`date` write targets DATE without removing a legacy raw YEAR field),
-   * and neither reconciles related keys — exactly like the Full API's
-   * `setProperties`. On MP4 the same destructive property-map behavior as
-   * `tags` applies to mapped binary freeform atoms.
+   * Both channels are property edits, like the Full API's `setProperties`:
+   * a typed `year`/`date` or track write also removes the legacy YEAR /
+   * TRACKNUM copy, and track/disc totals pair with their number
+   * (src/capi/taglib_pair_totals.h).
    */
   properties?: Record<string, string[]>;
 }
