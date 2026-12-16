@@ -242,7 +242,11 @@ inline std::string mp4_whole_part(const std::string& text) {
     return text.substr(0, dot);
 }
 
-/** A boolean atom's value: "true"/"false" by name, else a nonzero number. */
+/**
+ * A boolean atom's value: "true"/"false" by name, else a nonzero number.
+ * DELETE when tests/capi_taglib_guards.test.cpp reports that TagLib's
+ * itemFromProperty stores "true" as 1.
+ */
 inline bool mp4_bool_value(const std::string& text) {
     std::string lower;
     for (char c : text) {

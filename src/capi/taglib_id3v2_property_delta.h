@@ -25,15 +25,9 @@
 
 #include <id3v2framefactory.h>
 #include <id3v2tag.h>
-#include <mpeg/id3v2/frames/chapterframe.h>
 #include <mpeg/id3v2/frames/commentsframe.h>
-#include <mpeg/id3v2/frames/podcastframe.h>
-#include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpeg/id3v2/frames/textidentificationframe.h>
-#include <mpeg/id3v2/frames/uniquefileidentifierframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
-#include <mpeg/id3v2/frames/unsynchronizedlyricsframe.h>
-#include <mpeg/id3v2/frames/urllinkframe.h>
 #include <tpropertymap.h>
 #include <tstring.h>
 
@@ -44,26 +38,25 @@
 
 namespace taglib_wasm {
 
-/** A frame's own property projection, via its public concrete override. */
+/**
+ * A frame's own property projection, asked of TagLib. Frame::asProperties()
+ * is protected, but ID3v2::Tag::properties() is that call merged over the
+ * tag's frames (id3v2tag.cpp:377-385), so a scratch tag holding only this
+ * frame answers for it. The frame is lent, never owned: removeFrame(frame,
+ * false) returns it before the scratch tag is destroyed.
+ */
 inline TagLib::PropertyMap id3v2_frame_properties(TagLib::ID3v2::Frame* frame) {
-    using namespace TagLib::ID3v2;
-    if (auto* f = dynamic_cast<PodcastFrame*>(frame)) return f->asProperties();
-    if (auto* f = dynamic_cast<ChapterFrame*>(frame)) return f->asProperties();
-    if (auto* f = dynamic_cast<TableOfContentsFrame*>(frame))
-        return f->asProperties();
-    if (auto* f = dynamic_cast<CommentsFrame*>(frame)) return f->asProperties();
-    if (auto* f = dynamic_cast<UserTextIdentificationFrame*>(frame))
-        return f->asProperties();
-    if (auto* f = dynamic_cast<TextIdentificationFrame*>(frame))
-        return f->asProperties();
-    if (auto* f = dynamic_cast<UserUrlLinkFrame*>(frame))
-        return f->asProperties();
-    if (auto* f = dynamic_cast<UrlLinkFrame*>(frame)) return f->asProperties();
-    if (auto* f = dynamic_cast<UnsynchronizedLyricsFrame*>(frame))
-        return f->asProperties();
-    if (auto* f = dynamic_cast<UniqueFileIdentifierFrame*>(frame))
-        return f->asProperties();
-    return {};
+    struct Lend {
+        TagLib::ID3v2::Tag scratch;
+        TagLib::ID3v2::Frame* frame;
+        explicit Lend(TagLib::ID3v2::Frame* f) : frame(f) { scratch.addFrame(f); }
+        ~Lend() { scratch.removeFrame(frame, false); }
+        Lend(const Lend&) = delete;
+        Lend& operator=(const Lend&) = delete;
+    };
+    if (frame == nullptr) return {};
+    const Lend lend(frame);
+    return lend.scratch.properties();
 }
 
 /**
@@ -160,26 +153,14 @@ struct GroupFrame {
     bool projectable = false;
 };
 
-inline bool is_known_tipl_role(const TagLib::String& role) {
-    for (const auto& [_, physical] :
-         TagLib::ID3v2::TextIdentificationFrame::involvedPeopleMap()) {
-        if (role.upper() == physical.upper()) return true;
-    }
-    return false;
-}
-
 /**
- * Whether TagLib's property read can see this frame's pairs: an even field
- * list of known TIPL roles, or of non-empty TMCL instruments.
+ * Whether TagLib's property read can see this TIPL/TMCL frame's pairs: its
+ * projection reports no unsupported data. TagLib marks a whole frame
+ * unsupported for an odd field count, an unknown TIPL role or an empty TMCL
+ * instrument (textidentificationframe.cpp makeTIPLProperties/makeTMCLProperties).
  */
-inline bool group_is_projectable(const TagLib::StringList& fields, bool isTipl) {
-    if (fields.size() % 2 != 0) return false;
-    for (unsigned int i = 0; i < fields.size(); i += 2) {
-        if (isTipl ? !is_known_tipl_role(fields[i]) : fields[i].isEmpty()) {
-            return false;
-        }
-    }
-    return true;
+inline bool group_is_projectable(TagLib::ID3v2::Frame* frame) {
+    return id3v2_frame_properties(frame).unsupportedData().isEmpty();
 }
 
 /** Replace or remove \a role's pair in \a entry; false when it holds none. */
@@ -235,9 +216,8 @@ inline void apply_group(TagLib::ID3v2::Tag* tag,
     for (auto* frame : frames) {
         if (removed.count(frame) != 0 || frame->frameID() != frameId) continue;
         if (auto* text = dynamic_cast<TextIdentificationFrame*>(frame)) {
-            const StringList fields = text->fieldList();
             group.push_back(
-                {text, fields, false, group_is_projectable(fields, isTipl)});
+                {text, text->fieldList(), false, group_is_projectable(frame)});
         }
     }
 

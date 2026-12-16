@@ -93,6 +93,23 @@ if [ -f "$NATIVE_DIR/install/lib/libtag.a" ] && [ -d "$TAGLIB_DATA" ]; then
         echo -e "${RED}❌ Property fan-out drift test failed: TagLib's File::setProperties fan-out changed${NC}"
         exit 1
     fi
+    echo "Compiling TagLib guard drift test..."
+    $COMPILER \
+        "$SCRIPT_DIR/capi_taglib_guards.test.cpp" \
+        -I"$NATIVE_DIR/install/include/taglib" \
+        -I"$PROJECT_ROOT/lib/taglib/taglib" \
+        -I"$NATIVE_DIR/taglib" \
+        "$NATIVE_DIR/install/lib/libtag.a" \
+        -lz \
+        -std=c++20 \
+        -O1 \
+        -o "$TEST_BUILD_DIR/capi_taglib_guards_test"
+    if "$TEST_BUILD_DIR/capi_taglib_guards_test"; then
+        echo -e "${GREEN}✅ TagLib guard drift test passed${NC}"
+    else
+        echo -e "${RED}❌ TagLib guard drift test failed: a guard's TagLib behavior changed; delete that guard${NC}"
+        exit 1
+    fi
 else
     echo -e "${YELLOW}⚠️  Skipped TagLib drift tests: no native TagLib at $NATIVE_DIR/install${NC}"
 fi

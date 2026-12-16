@@ -22,6 +22,10 @@
  * for TRACKNUMBER the legacy WM/Track. Reads add the text attributes TagLib
  * lists only in unsupportedData(), and TRACKNUMBER from TagLib's own track()
  * when only WM/Track holds it.
+ *
+ * DELETE the WM/Track handling or bool_value when
+ * tests/capi_taglib_guards.test.cpp reports that TagLib maps WM/Track into its
+ * property map or stores "TRUE" as true.
  */
 #pragma once
 

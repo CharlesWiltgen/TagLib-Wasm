@@ -24,6 +24,10 @@
  *   - ITUNESADVISORY is the native rtng byte, and drops Apple's text
  *     ITUNESADVISORY atom (a foreign-mean one is another field);
  *   - a GENRE write also removes the numeric gnre atom.
+ *
+ * DELETE the rtng and gnre guards when tests/capi_taglib_guards.test.cpp
+ * reports that TagLib's property map carries rtng, or that TagLib drops gnre
+ * beside a GENRE write itself.
  */
 #pragma once
 

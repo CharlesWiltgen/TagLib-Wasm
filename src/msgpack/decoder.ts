@@ -1,5 +1,6 @@
 /** MessagePack decoder — converts binary MessagePack from the C API to JS objects. */
 
+import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
 import type { DecoderOptions } from "@msgpack/msgpack";
 import { decodeMessagePackBytes as decode } from "./transport-decoder.ts";
 import { errorMessage, MetadataError } from "../errors/classes.ts";
@@ -153,14 +154,16 @@ function coercePictureData(obj: Record<string, unknown>): void {
   }
 }
 
+/** The basic fields whose presence, by name or wire key, marks tag data. */
+const TAG_SIGNAL_FIELDS = [
+  "title",
+  "artist",
+  "album",
+] as const satisfies ReadonlyArray<keyof typeof BASIC_PROPERTIES>;
+
 function isTagLike(obj: Record<string, unknown>): boolean {
-  return (
-    "title" in obj ||
-    "artist" in obj ||
-    "album" in obj ||
-    "TITLE" in obj ||
-    "ARTIST" in obj ||
-    "ALBUM" in obj
+  return TAG_SIGNAL_FIELDS.some(
+    (field) => field in obj || BASIC_PROPERTIES[field].key in obj,
   );
 }
 
