@@ -469,7 +469,7 @@ describe("untouched alias spellings survive a merge", () => {
 
     // Editing a field Picard stored as a mixed-case MP4 atom keeps that atom
     // name; WASI's half is a BASELINE.
-    it.fails(`[${backend}] editing Picard's AcoustID atom keeps its name [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] editing Picard's AcoustID atom keeps its name`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seed = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),

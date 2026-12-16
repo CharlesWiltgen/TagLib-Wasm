@@ -164,6 +164,27 @@ for (const meta of Object.values(PROPERTIES)) {
   }
 }
 
+// The exact MP4 freeform atom each wire key's new value takes. TagLib's
+// ItemFactory spells most of them itself; this table is the owner of the
+// spellings it does not know (Apple's iTunNORM, iTunSMPB), and the native
+// writer uses an existing atom's spelling first.
+const _mp4AtomByWireKey = Object.create(null) as Record<string, string>;
+for (const meta of Object.values(PROPERTIES)) {
+  const { key, mappings } = meta as {
+    key: string;
+    mappings?: { mp4?: unknown };
+  };
+  const atom = mappings?.mp4;
+  if (typeof atom === "string" && atom.startsWith("----:")) {
+    _mp4AtomByWireKey[key] = atom;
+  }
+}
+
+/** The exact `----:mean:name` MP4 atom a new value of \`wireKey\` takes, if declared. */
+export function mp4FreeformAtomFor(wireKey: string): string | undefined {
+  return _mp4AtomByWireKey[wireKey];
+}
+
 /** Translate a TagLib ALL_CAPS wire key to a camelCase property key. Unknown keys pass through. */
 export function fromTagLibKey(key: string): string {
   const exact = _fromTagLib[key];

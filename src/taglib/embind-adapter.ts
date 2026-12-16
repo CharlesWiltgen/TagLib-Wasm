@@ -16,7 +16,10 @@ import type {
 } from "../wasm.ts";
 import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import { toNativePropertyPatch } from "./property-merge.ts";
+import {
+  type NativePropertyPatch,
+  toNativePropertyPatch,
+} from "./property-merge.ts";
 import { assertWellFormedBasicTagStrings } from "./string-input.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
@@ -133,7 +136,7 @@ export interface EmbindFileHandle {
 /** Embind's raw PropertyMap accessors; setProperties sends a delta. */
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
-  setProperties(properties: Record<string, string[]>): boolean;
+  setProperties(properties: NativePropertyPatch): boolean;
   isMP4(): boolean;
 };
 

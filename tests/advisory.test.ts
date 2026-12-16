@@ -178,7 +178,7 @@ async function mp4RoundTrip(
 
 describe("MP4 native rtng atom (taglib-an30)", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] writing ITUNESADVISORY stores rtng, not a freeform atom [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] writing ITUNESADVISORY stores rtng, not a freeform atom`, async () => {
       const { readBack, buffer } = await mp4RoundTrip(backend, "1");
       // The byte-level truth: an rtng item exists with value 1, and no
       // freeform ITUNESADVISORY atom was written.
@@ -193,7 +193,7 @@ describe("MP4 native rtng atom (taglib-an30)", () => {
       ).toStrictEqual("explicit");
     });
 
-    it.fails(`[${backend}] rtng=2 reads as clean [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] rtng=2 reads as clean`, async () => {
       const { readBack, buffer } = await mp4RoundTrip(backend, "2");
       expect(rtngByte(buffer)).toStrictEqual(2);
       expect(
@@ -201,7 +201,7 @@ describe("MP4 native rtng atom (taglib-an30)", () => {
       ).toStrictEqual("clean");
     });
 
-    it.fails(`[${backend}] rtng=0 reads as unspecified (pinned contract) [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] rtng=0 reads as unspecified (pinned contract)`, async () => {
       const { readBack, buffer } = await mp4RoundTrip(backend, "0");
       expect(rtngByte(buffer)).toStrictEqual(0);
       expect(readBack.itunesAdvisory).toStrictEqual(["0"]);

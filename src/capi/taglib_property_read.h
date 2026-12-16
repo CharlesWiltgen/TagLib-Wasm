@@ -23,6 +23,7 @@
 #pragma once
 
 #include "taglib_id3_duplicate.h"
+#include "taglib_mp4_properties.h"
 
 #include <id3v2tag.h>
 #include <tagunion.h>
@@ -71,6 +72,10 @@ inline void merge_lower(TagLib::PropertyMap& out,
 inline TagLib::PropertyMap read_properties(TagLib::File* file) {
     using namespace property_read_detail;
     TagLib::PropertyMap native = file->properties();
+    if (const auto* mp4 = dynamic_cast<const TagLib::MP4::Tag*>(file->tag())) {
+        merge_mp4_advisory(mp4, native);
+        return native;
+    }
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
     if (tagUnion == nullptr) return native;
     TagLib::PropertyMap merged;

@@ -9,6 +9,7 @@
 
 import {
   canonicalPropertyKey,
+  mp4FreeformAtomFor,
   propertyKeyAliases,
   propertyKeyIdentity,
   propertySpellingRank,
@@ -40,10 +41,21 @@ function assertValidPropertyValues(
   }
 }
 
+/**
+ * One native patch value: the values, or the values plus the exact MP4 atom
+ * a new value takes (src/capi/taglib_property_patch.h PropertyEdit::mp4Atom).
+ */
+export type NativePropertyValue =
+  | string[]
+  | { values: string[]; mp4Atom: string };
+
+/** A native property patch: wire key to values (an empty list removes). */
+export type NativePropertyPatch = Record<string, NativePropertyValue>;
+
 function setOwnValue(
-  map: Record<string, string[]>,
+  map: NativePropertyPatch,
   key: string,
-  values: string[],
+  values: NativePropertyValue,
 ): void {
   Object.defineProperty(map, key, {
     value: values,
@@ -62,14 +74,19 @@ function setOwnValue(
  */
 export function toNativePropertyPatch(
   update: Readonly<Record<string, readonly string[] | undefined>>,
-): Record<string, string[]> {
-  const patch: Record<string, string[]> = {};
+): NativePropertyPatch {
+  const patch: NativePropertyPatch = {};
   for (const [key, values] of Object.entries(update)) {
     if (values === undefined) continue;
     assertValidPropertyKey(key);
     assertValidPropertyValues(key, values);
     const target = canonicalPropertyKey(key);
-    setOwnValue(patch, target, [...values]);
+    const mp4Atom = values.length > 0 ? mp4FreeformAtomFor(target) : undefined;
+    setOwnValue(
+      patch,
+      target,
+      mp4Atom === undefined ? [...values] : { values: [...values], mp4Atom },
+    );
     for (const alias of propertyKeyAliases(target)) {
       if (alias === target) continue;
       setOwnValue(patch, alias, []);

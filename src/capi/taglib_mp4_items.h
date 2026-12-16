@@ -227,6 +227,33 @@ inline bool parse_mp4_signed_decimal(const std::string& text, long long min,
 }
 
 /**
+ * \a text with a decimal fraction dropped ("120.5" -> "120"), so an integer
+ * atom stores the whole part (ADR-010's accepted BPM normalization). Text that
+ * is not a plain decimal is returned unchanged and fails the integer parse.
+ */
+inline std::string mp4_whole_part(const std::string& text) {
+    const size_t dot = text.find('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 == text.size()) {
+        return text;
+    }
+    for (size_t i = dot + 1; i < text.size(); ++i) {
+        if (text[i] < '0' || text[i] > '9') return text;
+    }
+    return text.substr(0, dot);
+}
+
+/** A boolean atom's value: "true"/"false" by name, else a nonzero number. */
+inline bool mp4_bool_value(const std::string& text) {
+    std::string lower;
+    for (char c : text) {
+        lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c);
+    }
+    if (lower == "true" || lower == "yes") return true;
+    if (lower == "false" || lower == "no") return false;
+    return TagLib::String(text, TagLib::String::UTF8).toInt() != 0;
+}
+
+/**
  * Construct the native item for an exact-atom edit, validated against the
  * representation the atom's handler actually serializes:
  * - Int/Gnre render via static_cast<short> (ByteVector::fromShort), so only
@@ -253,7 +280,8 @@ inline bool make_exact_mp4_item(const std::string& text, MP4HandlerKind kind,
         case MP4HandlerKind::Int:
         case MP4HandlerKind::Gnre: {
             long long value = 0;
-            if (!parse_mp4_signed_decimal(text, shortMin, shortMax, value))
+            if (!parse_mp4_signed_decimal(mp4_whole_part(text), shortMin,
+                                          shortMax, value))
                 return false;
             out = TagLib::MP4::Item(static_cast<int>(value));
             return true;
@@ -296,9 +324,9 @@ inline bool make_exact_mp4_item(const std::string& text, MP4HandlerKind kind,
             return true;
         }
         case MP4HandlerKind::Bool:
-            // Matches TagLib's itemFromProperty Bool conversion: toInt() != 0.
-            out = TagLib::MP4::Item(
-                TagLib::String(text, TagLib::String::UTF8).toInt() != 0);
+            // TagLib's itemFromProperty reads toInt() != 0, so "true" stored 0
+            // and silently inverted the flag (taglib-6ubi.6).
+            out = TagLib::MP4::Item(mp4_bool_value(text));
             return true;
         case MP4HandlerKind::TextOrInt:
         case MP4HandlerKind::TextImplicit:
@@ -413,6 +441,12 @@ inline bool apply_prepared_mp4_atom_edit(
             return true;
         case MP4EditAction::SetItem:
             tag->setItem(atom, prepared.item);
+            // The native byte is the MP4 advisory; Apple's text spelling of it
+            // would read back as a second, stale advisory.
+            if (edit.key == "rtng") {
+                tag->removeItem(
+                    TagLib::String("----:com.apple.iTunes:ITUNESADVISORY"));
+            }
             return true;
     }
     return false;

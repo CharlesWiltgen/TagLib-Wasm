@@ -191,7 +191,7 @@ describe("MP4 freeform UTF-8 BOM", () => {
 
 describe("MP4 mixed-case property writes", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] property edits land on the existing mixed-case atom, as exact-item edits do [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] property edits land on the existing mixed-case atom, as exact-item edits do`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seeded = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -409,11 +409,7 @@ describe("MP4 edits keep mapped binary freeform atoms", () => {
 
   for (const backend of BACKENDS) {
     const edits: Array<[string, (file: AudioFile) => void, string?]> = [
-      [
-        "setProperties",
-        (file) => file.setProperties({ title: ["New"] }),
-        "taglib-mfmy.5 2d",
-      ],
+      ["setProperties", (file) => file.setProperties({ title: ["New"] })],
       ["a scalar tag write", (file) => file.tag().setTitle("New")],
       ["an exact-item write", (file) => file.setMP4Item("©nam", "New")],
     ];

@@ -1,5 +1,6 @@
 /** MessagePack encoder — converts JS objects to binary MessagePack for the C API. */
 
+import type { NativePropertyPatch } from "../taglib/property-merge.ts";
 import { encode, type EncoderOptions } from "@msgpack/msgpack";
 import { errorMessage, MetadataError } from "../errors/classes.ts";
 import type {
@@ -45,7 +46,9 @@ export function encodeAudioProperties(audioProps: AudioProperties): Uint8Array {
   }
 }
 
-export function encodePropertyMap(propertyMap: PropertyMap): Uint8Array {
+export function encodePropertyMap(
+  propertyMap: PropertyMap | NativePropertyPatch,
+): Uint8Array {
   try {
     return encode(propertyMap, MSGPACK_ENCODE_OPTIONS);
   } catch (error) {

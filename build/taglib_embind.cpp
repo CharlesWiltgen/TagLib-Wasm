@@ -569,9 +569,17 @@ public:
         for (int i = 0; i < length; i++) {
             std::string key = keys[i].as<std::string>();
             if (key.find('\0') != std::string::npos) return false;
-            val values = properties[key];
-            if (!values.isArray()) continue;
+            // A value is [string, ...] or {values: [...], mp4Atom: string}.
+            val entry = properties[key];
             taglib_wasm::PropertyEdit edit;
+            val values = entry;
+            if (!entry.isArray()) {
+                if (entry.typeOf().as<std::string>() != "object") continue;
+                values = entry["values"];
+                if (!values.isArray()) continue;
+                val atom = entry["mp4Atom"];
+                if (atom.isString()) edit.mp4Atom = atom.as<std::string>();
+            }
             edit.key = std::move(key);
             const int valueCount = values["length"].as<int>();
             for (int j = 0; j < valueCount; j++) {

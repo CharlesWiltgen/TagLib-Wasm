@@ -6,6 +6,7 @@
  * parsed TagLib file the handle owns.
  */
 
+import type { NativePropertyPatch } from "../../taglib/property-merge.ts";
 import {
   encodePropertyMap,
   encodeStructuredWrite,
@@ -258,7 +259,7 @@ export function applyLiveStructuredWrite(
 export function setLiveProperties(
   wasi: WasiModule,
   handle: number,
-  map: Record<string, string[]>,
+  map: NativePropertyPatch,
 ): boolean {
   const bytes = encodePropertyMap(map);
   using arena = new WasmArena(wasi);

@@ -1280,7 +1280,7 @@ function thirdPartyAdvisorySeed(): Promise<Uint8Array> {
 
 describe("MP4 advisory atom ownership", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] unrelated title edit keeps the third-party ITUNESADVISORY atom [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] unrelated title edit keeps the third-party ITUNESADVISORY atom`, async () => {
       const seed = await thirdPartyAdvisorySeed();
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const file = await taglib.open(seed.slice());
@@ -1310,7 +1310,7 @@ describe("MP4 advisory atom ownership", () => {
       }
     });
 
-    it.fails(`[${backend}] a real advisory write still updates rtng and drops the freeform atom [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] a real advisory write still updates rtng and drops the freeform atom`, async () => {
       const seed = await thirdPartyAdvisorySeed();
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const file = await taglib.open(seed.slice());

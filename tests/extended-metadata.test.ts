@@ -107,7 +107,7 @@ describe("Extended Metadata", () => {
     file2.dispose();
   });
 
-  it.fails("Total tracks and discs roundtrip (MP4) [taglib-mfmy.5 2d]", async () => {
+  it("Total tracks and discs roundtrip (MP4)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const m4aBuffer = await readFileData(TEST_FILES.m4a);
     const file = await taglib.open(m4aBuffer);

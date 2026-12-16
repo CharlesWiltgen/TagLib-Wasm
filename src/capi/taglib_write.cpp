@@ -60,10 +60,51 @@ static tl_error_code read_string_list(mpack_reader_t& reader,
                : TL_ERROR_PARSE_FAILED;
 }
 
+/*! Read one msgpack string into \a out, losslessly. */
+static tl_error_code read_plain_string(mpack_reader_t& reader, std::string& out) {
+    const uint32_t len = mpack_expect_str(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (!taglib_wasm::msgpack_has_remaining(&reader, len)) {
+        taglib_wasm::msgpack_flag_malformed(&reader);
+        return TL_ERROR_PARSE_FAILED;
+    }
+    out.assign(len, '\0');
+    if (len > 0) mpack_read_bytes(&reader, out.data(), len);
+    mpack_done_str(&reader);
+    return mpack_reader_error(&reader) == mpack_ok ? TL_SUCCESS
+                                                   : TL_ERROR_PARSE_FAILED;
+}
+
+/*! Read the `{values: [...], mp4Atom: "..."}` form of a patch value. */
+static tl_error_code read_named_values(mpack_reader_t& reader,
+                                       taglib_wasm::PropertyEdit& edit) {
+    const uint32_t fields = mpack_expect_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    bool sawValues = false;
+    for (uint32_t i = 0; i < fields; i++) {
+        std::string field;
+        if (const tl_error_code rc = read_plain_string(reader, field);
+            rc != TL_SUCCESS) {
+            return rc;
+        }
+        tl_error_code rc = TL_ERROR_INVALID_INPUT;
+        if (field == "values") {
+            rc = read_string_list(reader, edit.values);
+            sawValues = true;
+        } else if (field == "mp4Atom") {
+            rc = read_plain_string(reader, edit.mp4Atom);
+        }
+        if (rc != TL_SUCCESS) return rc;
+    }
+    mpack_done_map(&reader);
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    return sawValues ? TL_SUCCESS : TL_ERROR_INVALID_INPUT;
+}
+
 /*!
- * Decode one entry of a plain PropertyMap patch: `{key: [string, ...]}` only.
- * This transport has no channel filtering, camelCase remapping, or structured
- * operation interpretation; empty arrays remove the key.
+ * Decode one entry of a PropertyMap patch: `{key: [string, ...]}`, or
+ * `{key: {values: [string, ...], mp4Atom: string}}` when the key names the
+ * exact MP4 atom a new value takes. Empty values remove the key.
  */
 static tl_error_code decode_property_map_entry(
     mpack_reader_t& reader, std::vector<taglib_wasm::PropertyEdit>& edits) {
@@ -85,16 +126,15 @@ static tl_error_code decode_property_map_entry(
 
     const mpack_tag_t tag = mpack_peek_tag(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
-
-    TagLib::StringList list;
-    if (const tl_error_code rc = read_string_list(reader, list);
-        rc != TL_SUCCESS) {
-        return rc;
-    }
     taglib_wasm::PropertyEdit edit;
+    tl_error_code rc = TL_ERROR_INVALID_INPUT;
+    if (tag.type == mpack_type_array) {
+        rc = read_string_list(reader, edit.values);
+    } else if (tag.type == mpack_type_map) {
+        rc = read_named_values(reader, edit);
+    }
+    if (rc != TL_SUCCESS) return rc;
     edit.key = std::move(key);
-    edit.values = std::move(list);
     edits.push_back(std::move(edit));
     return TL_SUCCESS;
 }

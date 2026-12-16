@@ -1104,10 +1104,12 @@ function createMockWasiModule(): WasiModule {
     tl_live_set_properties: (handle: number, dataPtr: number, len: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return -1;
+      // A value is the values array, or {values, mp4Atom} naming the atom.
       const data = decode(
         new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
-      ) as Record<string, string[]>;
-      for (const [key, values] of Object.entries(data)) {
+      ) as Record<string, string[] | { values: string[] }>;
+      for (const [key, value] of Object.entries(data)) {
+        const values = Array.isArray(value) ? value : value.values;
         if (values.length === 0) {
           const wireKey = asciiUpper(key);
           const matched = Object.keys(entry.snapshot).some(

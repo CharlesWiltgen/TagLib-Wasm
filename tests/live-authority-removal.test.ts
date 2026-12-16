@@ -415,7 +415,7 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
-  it.fails("MP4: a total-only write reads the live trkn item, not a freeform TRACKNUMBER twin [taglib-mfmy.5 2d]", async () => {
+  it("MP4: a total-only write reads the live trkn item, not a freeform TRACKNUMBER twin", async () => {
     const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seedFile = await tlSeed.open(
       new Uint8Array(await readFile(FIXTURE_PATH.m4a)),

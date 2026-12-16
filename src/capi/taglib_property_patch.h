@@ -24,10 +24,10 @@
  *             names and which item a write creates
  *   Matroska  SimpleTag by SimpleTag, asked of a scratch Matroska::Tag the
  *             same way, so language, default flag and spelling survive
+ *   MP4       atom by atom (taglib_mp4_properties.h)
  *   others    the tag's own properties(), patched, through that tag's
- *             setProperties(): lossless for Xiph and RIFF INFO; MP4 and ASF
- *             keep TagLib's replace-style loss until slices 2d/2e give them
- *             item-level writes
+ *             setProperties(): lossless for Xiph and RIFF INFO; ASF keeps
+ *             TagLib's replace-style loss until slice 2e
  *
  * The probes ask TagLib rather than copying its key tables, so they cannot
  * drift. The fan-out list is copied from TagLib: the native drift test
@@ -38,6 +38,7 @@
 
 #include "taglib_id3v1_render.h"
 #include "taglib_id3v2_property_delta.h"
+#include "taglib_mp4_properties.h"
 #include "taglib_property_read.h"
 
 #include <apefile.h>
@@ -68,10 +69,15 @@
 
 namespace taglib_wasm {
 
-/** One caller property edit: empty values removes matching keys. */
+/**
+ * One caller property edit: empty values removes matching keys. \a mp4Atom
+ * is the exact `----:mean:name` spelling a new MP4 atom for this key takes
+ * (iTunNORM), when the caller's key table names one.
+ */
 struct PropertyEdit {
     std::string key;
     TagLib::StringList values;
+    std::string mp4Atom;
 };
 
 namespace property_patch_detail {
@@ -330,9 +336,12 @@ inline void apply_tag_map_delta(TagLib::Tag* tag,
 }
 
 /** Apply \a delta to one tag through that tag's own API. */
-inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta) {
+inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
+                            const Mp4AtomNames& mp4Atoms = {}) {
     if (delta.isEmpty()) return;
-    if (auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag)) {
+        apply_mp4_delta(mp4, delta, mp4Atoms);
+    } else if (auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
         apply_id3v2_delta(v2, delta);
     } else if (auto* v1 = dynamic_cast<TagLib::ID3v1::Tag*>(tag)) {
         apply_id3v1_delta(v1, delta);
@@ -376,15 +385,17 @@ inline void apply_property_patch(TagLib::File* file,
     if (file == nullptr || edits.empty()) return;
     const TagLib::PropertyMap current = read_properties(file);
     TagLib::PropertyMap delta;
+    Mp4AtomNames mp4Atoms;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
         const TagLib::String key(edit.key, TagLib::String::UTF8);
         if (is_empty_echo(current, key, edit.values)) continue;
         delta[key] = edit.values;
+        if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
     }
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
-    for (TagLib::Tag* tag : targets.fanOut) apply_tag_delta(tag, delta);
+    for (TagLib::Tag* tag : targets.fanOut) apply_tag_delta(tag, delta, mp4Atoms);
     for (TagLib::Tag* tag : targets.others) {
         apply_tag_delta(tag, delta_for_holder(tag, delta));
     }

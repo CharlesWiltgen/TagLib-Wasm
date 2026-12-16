@@ -301,7 +301,7 @@ const CANONICAL_ATOMS: Array<[name: string, value: string]> = [
 ];
 
 for (const backend of BACKENDS) {
-  it.fails(`[${backend}] setProperties(appleSoundCheck) writes Apple's iTunNORM casing (taglib-bnhl) [taglib-mfmy.5 2d]`, async () => {
+  it(`[${backend}] setProperties(appleSoundCheck) writes Apple's iTunNORM casing (taglib-bnhl)`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const file = await tl.open(
       new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -454,7 +454,7 @@ const TYPED_FREEFORM: Array<[property: string, atom: string]> = [
 
 for (const backend of BACKENDS) {
   for (const [property, atom] of TYPED_FREEFORM) {
-    it.fails(`[${backend}] ${property} writes the atom "${atom}" (taglib-bnhl) [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] ${property} writes the atom "${atom}" (taglib-bnhl)`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -584,7 +584,7 @@ for (const backend of BACKENDS) {
  * was caught only by probing a path the tests did not reach.
  */
 for (const backend of BACKENDS) {
-  it.fails(`[${backend}] saveToFile preserves freeform atom casing (reconstruct path) [taglib-mfmy.5 2d]`, async () => {
+  it(`[${backend}] saveToFile preserves freeform atom casing (reconstruct path)`, async () => {
     // The casing fix lived in the C++ write path; the saveToFile reconstruct
     // rebuilds the property map at the FileHandle layer, below the site that
     // supplies atom names, so casing silently reverted for save-as only.
@@ -611,7 +611,7 @@ for (const backend of BACKENDS) {
     }
   });
 
-  it.fails(`[${backend}] setProperty (singular) writes the canonical atom name [taglib-mfmy.5 2d]`, async () => {
+  it(`[${backend}] setProperty (singular) writes the canonical atom name`, async () => {
     // The atom-name channel was wired into setProperties only.
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const file = await tl.open(
@@ -742,7 +742,7 @@ for (const backend of BACKENDS) {
     });
   }
 
-  it.fails(`[${backend}] writing a freeform property leaves no upper-cased twin [m4a] [taglib-mfmy.5 2d]`, async () => {
+  it(`[${backend}] writing a freeform property leaves no upper-cased twin [m4a]`, async () => {
     // acoustidFingerprint's atom name differs from its wire key by a separator
     // (space vs underscore), so a twin-detection scheme that only re-cases the
     // name misses it and both spellings end up on disk.
@@ -995,7 +995,7 @@ for (const backend of BACKENDS) {
     }
   });
 
-  it.fails(`[${backend}] freeform items survive a property-map write (taglib-gja) [taglib-mfmy.5 2d]`, async () => {
+  it(`[${backend}] freeform items survive a property-map write (taglib-gja)`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const file = await tl.open(
       new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -1108,7 +1108,7 @@ for (const backend of BACKENDS) {
     }
   });
 
-  it.fails(`[${backend}] clearTags clears a property-backed freeform atom (taglib-gja review) [taglib-mfmy.5 2d]`, async () => {
+  it(`[${backend}] clearTags clears a property-backed freeform atom (taglib-gja review)`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const source = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
     const seeded = await tl.open(source);
@@ -2856,16 +2856,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
 
   /** Restored main cases the live branch still fails, by the slice that fixes each. */
   const KNOWN_RED_CASES: Readonly<Record<string, string>> = {
-    "an Acoustid property write then its exact atom item write":
-      "taglib-mfmy.5 2d",
-    "an rtng write drops a pending freeform ITUNESADVISORY": "taglib-mfmy.5 2d",
-    "a title property clear deletes the freeform TITLE twin":
-      "taglib-mfmy.5 2d",
-    "a pair then a total write keeps the numerator": "taglib-mfmy.5 2d",
-    "a pair removal then a total write stores 0/total": "taglib-mfmy.5 2d",
-    "an integer UPC atom survives its field's property write":
-      "taglib-mfmy.5 2d",
-    "a typed BARCODE atom survives a barcode clear": "taglib-mfmy.5 2d",
     "a typed comment clear uses the full-map clear": "taglib-mfmy.4 2c",
   };
 
@@ -3019,7 +3009,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: a pending BPM item edit reads normalized before save [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a pending BPM item edit reads normalized before save`, async () => {
       const file = await openFixture(backend);
       try {
         file.setMP4Item("tmpo", "120.5");
@@ -3031,7 +3021,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
 
     // taglib-6ubi.6: a boolean atom maps "true" to 1; storing it as text made
     // TagLib render 0, silently inverting the flag.
-    it.fails(`[${backend}] exact-atom contract: a pending boolean item edit maps "true" to 1 [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a pending boolean item edit maps "true" to 1`, async () => {
       const file = await openFixture(backend);
       try {
         file.setMP4Item("cpil", "true");
@@ -3121,7 +3111,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: a property write deletes text twins but not typed atoms [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a property write deletes text twins but not typed atoms`, async () => {
       const seed = await seeded([
         ["TITLE", "tw"],
         ["UPC", 7, APPLE, 21],
@@ -3229,7 +3219,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: rtng is the native advisory byte [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: rtng is the native advisory byte`, async () => {
       const file = await openFixture(backend);
       let bytes: Uint8Array;
       try {
@@ -3267,7 +3257,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: an rtng write drops a freeform ITUNESADVISORY [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: an rtng write drops a freeform ITUNESADVISORY`, async () => {
       const seed = await seeded([["ITUNESADVISORY", "2"]]);
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed.bytes);
@@ -3609,7 +3599,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
    * rule, the rating channel precedence, and the WASI accessor/save contract.
    */
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] exact-atom contract: a staged total plus a typed track clear leaves no pair [taglib-mfmy.7 2f]`, async () => {
+    it(`[${backend}] exact-atom contract: a staged total plus a typed track clear leaves no pair`, async () => {
       const file = await openFixture(backend);
       try {
         file.setProperties({ trackNumber: ["5"], totalTracks: ["12"] });
@@ -3624,7 +3614,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: a mood property write lands on the captured Mood atom [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a mood property write lands on the captured Mood atom`, async () => {
       const seed = await seeded([["Mood", "happy"]]);
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed.bytes);
@@ -3684,7 +3674,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] exact-atom contract: a typed alias survives a property set then clear [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a typed alias survives a property set then clear`, async () => {
       const seed = await seeded([["UPC", 7, APPLE, 21]]);
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed.bytes);
@@ -3716,7 +3706,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: removeProperty and setProperties clear preserve a typed MusicBrainz Track Id twin [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: removeProperty and setProperties clear preserve a typed MusicBrainz Track Id twin`, async () => {
       const seed = await seeded([["MusicBrainz Track Id", 7, APPLE, 21]]);
       for (const via of ["removeProperty", "setProperties"] as const) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -3784,7 +3774,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: a foreign same-name atom cannot delete a typed Apple atom [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a foreign same-name atom cannot delete a typed Apple atom`, async () => {
       const seed = await seeded([
         ["FOO", 7, APPLE, 21],
         ["FOO", "f", "com.foo"],
@@ -3826,7 +3816,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     });
   }
 
-  it.fails(`[emscripten] exact-atom contract: a staged total plus a property-map number clear leaves no pair [taglib-mfmy.5 2d]`, async () => {
+  it(`[emscripten] exact-atom contract: a staged total plus a property-map number clear leaves no pair`, async () => {
     const file = await openFixture("emscripten");
     try {
       file.setProperties({ totalTracks: ["12"] });
@@ -4159,7 +4149,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] exact-atom contract: a property clear expires the pending captured name [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a property clear expires the pending captured name`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -4183,7 +4173,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] exact-atom contract: a property write keeps Apple's atom casing [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a property write keeps Apple's atom casing`, async () => {
       const seed = await seeded([["REPLAYGAIN_TRACK_GAIN", "-6 dB"]]);
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed.bytes);
@@ -4223,30 +4213,26 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       ],
     ];
     for (const [label, remove] of zSequences) {
-      const red = label === "item removal" ? "taglib-mfmy.5 2d" : undefined;
-      (red ? it.fails : it)(
-        `[${backend}] exact-atom contract: a ${label} after a casing-corrected write stays deleted${red ? ` [${red}]` : ""}`,
-        async () => {
-          const seed = await seeded([["REPLAYGAIN_TRACK_GAIN", "-6 dB"]]);
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const file = await tl.open(seed.bytes);
-          try {
-            file.setProperties({ REPLAYGAIN_TRACK_GAIN: ["-6 dB!"] });
-            remove(file);
-            file.save();
-            expect(
-              freeformAtomsOnDisk(file.getFileBuffer()),
-              `${backend}: the removal resurrected the upper-case atom`,
-            ).toStrictEqual(
-              withDelta(seed.atoms, {
-                [freeformLineKey("REPLAYGAIN_TRACK_GAIN")]: null,
-              }),
-            );
-          } finally {
-            file.dispose();
-          }
-        },
-      );
+      it(`[${backend}] exact-atom contract: a ${label} after a casing-corrected write stays deleted`, async () => {
+        const seed = await seeded([["REPLAYGAIN_TRACK_GAIN", "-6 dB"]]);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(seed.bytes);
+        try {
+          file.setProperties({ REPLAYGAIN_TRACK_GAIN: ["-6 dB!"] });
+          remove(file);
+          file.save();
+          expect(
+            freeformAtomsOnDisk(file.getFileBuffer()),
+            `${backend}: the removal resurrected the upper-case atom`,
+          ).toStrictEqual(
+            withDelta(seed.atoms, {
+              [freeformLineKey("REPLAYGAIN_TRACK_GAIN")]: null,
+            }),
+          );
+        } finally {
+          file.dispose();
+        }
+      });
     }
   }
 
@@ -4300,7 +4286,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: clearing a typed MOOD leaves both typed case variants [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: clearing a typed MOOD leaves both typed case variants`, async () => {
       const seed = await seeded([
         ["MOOD", 7, APPLE, 21],
         ["Mood", 8, APPLE, 21],
@@ -4319,7 +4305,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: a FOO_BAR property write leaves a binary FOO-BAR atom [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a FOO_BAR property write leaves a binary FOO-BAR atom`, async () => {
       const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
       const seeder = await tlSeed.open(
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
@@ -4364,7 +4350,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: a logical total write drops stale text totals and aliases [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a logical total write drops stale text totals and aliases`, async () => {
       const seed = await seeded(
         [
           ["TRACKTOTAL", "10"],
@@ -4405,7 +4391,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it.fails(`[${backend}] exact-atom contract: a logical total write preserves a typed total atom [taglib-mfmy.5 2d]`, async () => {
+    it(`[${backend}] exact-atom contract: a logical total write preserves a typed total atom`, async () => {
       const seed = await seeded([["TRACKTOTAL", 11, APPLE, 21]], {
         trkn: "3/10",
       });
@@ -4815,13 +4801,6 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   const KNOWN_RED_REBUILDS: Readonly<Record<string, string>> = {
     "a typed track setter keeps the total from the item edit":
       "taglib-mfmy.7 2f",
-    "a typed track clear after a total write removes the pair":
-      "taglib-mfmy.7 2f",
-    "a pair removal then a total write": "taglib-mfmy.5 2d",
-    "a disc removal then a total write": "taglib-mfmy.5 2d",
-    "a typed atom survives its field's property write": "taglib-mfmy.5 2d",
-    "a lyrics write before an item edit": "taglib-mfmy.5 2d",
-    "an item edit of ©lyr after a lyrics write": "taglib-mfmy.5 2d",
   };
 
   for (const rebuildCase of REBUILD_CASES) {
@@ -4850,7 +4829,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     }
   }
 
-  it.fails("[emscripten] exact-atom contract: a property rebuild over a typed TITLE twin adds no data-less ©nam [taglib-mfmy.5 2d]", async () => {
+  it("[emscripten] exact-atom contract: a property rebuild over a typed TITLE twin adds no data-less ©nam", async () => {
     // The property-based rebuild leg's shrunk counterexample: a write to an
     // UNRELATED field makes the full-map merge carry the typed `----:TITLE`
     // atom's empty property value, which the old path stored as a data-less
@@ -4907,7 +4886,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
 
   for (const backend of BACKENDS) {
     for (const via of REBUILD_VIAS) {
-      it.fails(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed track clear after a total write [taglib-mfmy.7 2f]`, async () => {
+      it(`[${backend}] exact-atom contract: a ${via} rebuild agrees with a plain save on a typed track clear after a total write`, async () => {
         const base = await seededAlac([], { trkn: "1/9" });
         const edit = (file: AudioFile) => {
           file.setProperties({ totalTracks: ["12"] });
@@ -5087,7 +5066,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         { aART: "AA" },
       );
 
-    it.fails("random item/list orders agree on both backends [taglib-mfmy.5 2d]", async () => {
+    it("random item/list orders agree on both backends", async () => {
       const seed = await interleavingSeed();
       const opIndices = fc.array(fc.integer({ min: 0, max: OPS.length - 1 }), {
         minLength: 2,
@@ -5182,7 +5161,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       );
     });
 
-    it.fails("every ordered pair agrees on both backends and survives a reopen [taglib-mfmy.5 2d]", async () => {
+    it("every ordered pair agrees on both backends and survives a reopen", async () => {
       const seed = await interleavingSeed();
       // Exhaustive 2-step sweep over the same alphabet: every ordered pair must
       // leave the same FULL atom list on both backends and the same editable

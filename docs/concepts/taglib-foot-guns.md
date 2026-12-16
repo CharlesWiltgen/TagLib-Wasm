@@ -149,6 +149,41 @@ Writing back an empty value a read reported (for example `genre: [""]` from
 TCON's genre"), `tests/live-round10-fixes.test.ts` and the native check in
 `tests/capi_property_fanout.test.cpp`.
 
+## MP4: a property write rewrites atoms the property map cannot represent
+
+**TagLib.** `MP4::Tag::setProperties()` replaces the whole map, recreating
+every atom from it. Changing one field that way deleted or rewrote what the
+map cannot represent:
+
+- a typed or binary freeform atom, such as an integer `BARCODE`, was erased by
+  an unrelated title edit;
+- a mixed-case atom came back upper-cased (Apple's `iTunNORM` as `ITUNNORM`),
+  leaving two copies, and a new Sound Check value went to the wrong one;
+- the native `rtng` advisory byte, which the map never reports, could be
+  neither read nor written as `ITUNESADVISORY`;
+- a separate track or disc total did not reach the `trkn`/`disk` pair.
+
+TagLib also stores a boolean atom written as `"true"` (such as `cpil`) as 0,
+inverting it.
+
+**TagLib-Wasm.** A property write changes one atom per field, built by
+TagLib's own item factory, and leaves every other atom as it is:
+
+- An existing atom keeps its spelling (`Mood`, Picard's
+  `Acoustid Fingerprint`).
+- A new or all-caps one takes Apple's spelling (`iTunNORM`,
+  `replaygain_track_gain`), and the other case spellings of that atom are
+  removed.
+- Clearing a field removes its text copies. A typed or binary atom is
+  removed only through the exact atom methods (`removeMP4Item`).
+- `ITUNESADVISORY` reads and writes the native `rtng` byte.
+- `TRACKTOTAL` and `DISCTOTAL` fold into the `trkn`/`disk` pair.
+- A boolean atom maps `"true"` to 1.
+
+**Tests.** `tests/mp4-items.test.ts` (the exact-atom contract),
+`tests/mp4-freeform-validation.test.ts`, `tests/advisory.test.ts` and
+`tests/read-aliases.test.ts`.
+
 ## ID3v2: a save turns encrypted or grouped frames into ordinary text
 
 **TagLib.** TagLib cannot decrypt a frame, and it keeps a compressed frame it
