@@ -16,10 +16,8 @@ import type {
 } from "../wasm.ts";
 import type { RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
-import {
-  type NativePropertyPatch,
-  toNativePropertyPatch,
-} from "./property-merge.ts";
+import { encodePropertyMap } from "../msgpack/encoder.ts";
+import { toNativePropertyPatch } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -114,7 +112,7 @@ export interface EmbindFileHandle {
 /** Embind's raw PropertyMap accessors; setProperties sends a delta. */
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
-  setProperties(properties: NativePropertyPatch): boolean;
+  setProperties(patch: Uint8Array): boolean;
   isMP4(): boolean;
 };
 
@@ -131,13 +129,15 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let destroyed = false;
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
-  // Raw setProperties applies the patch natively, tag by tag
-  // (src/capi/taglib_property_patch.h), with the spellings table the patch
-  // carries; it returns false, applying nothing, for a malformed patch.
+  // Raw setProperties takes the same MessagePack bytes as WASI and decodes
+  // them with the same C++ (src/capi/taglib_property_patch_decode.h), then
+  // applies the patch tag by tag (src/capi/taglib_property_patch.h); it
+  // returns false, applying nothing, for a malformed patch.
   const applyPropertyPatch = (
     update: Record<string, string[]> | Readonly<Record<string, string[]>>,
   ): boolean => {
-    if (!rawProperties.setProperties(toNativePropertyPatch(update))) {
+    const patch = encodePropertyMap(toNativePropertyPatch(update));
+    if (!rawProperties.setProperties(patch)) {
       throw new MetadataError(
         "write",
         "Property write rejected: malformed property patch (Emscripten binding)",

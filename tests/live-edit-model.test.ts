@@ -513,9 +513,9 @@ it("a FLAC's ID3v2 holding only TXXX:TRACKTOTAL takes a new total on both backen
   }
 });
 
-// The two bindings decode a native property patch by one rule: a patch is
-// exactly {edits, spellings}, and anything else is rejected, never applied
-// in part (src/capi/taglib_write.cpp, build/taglib_embind.cpp).
+// Both bindings take a property patch as the same MessagePack bytes and
+// decode it with the same C++ (src/capi/taglib_property_patch_decode.h): a
+// patch is exactly {edits, spellings}, and anything else is rejected whole.
 describe("native property patch decoding agrees on both bindings", () => {
   const good = toNativePropertyPatch({ TITLE: ["T"] });
   const shapes: Array<[string, unknown, boolean]> = [
@@ -582,12 +582,17 @@ describe("native property patch decoding agrees on both bindings", () => {
     const results = shapes.map(([label, patch]) => {
       const raw = module.createFileHandle() as unknown as {
         loadFromBuffer(buffer: Uint8Array): boolean;
-        setProperties(patch: unknown): boolean;
+        setProperties(patch: Uint8Array): boolean;
         destroy(): void;
       };
       try {
         expect(raw.loadFromBuffer(seed), `${label}: open`).toBe(true);
-        return [label, raw.setProperties(patch)];
+        return [
+          label,
+          raw.setProperties(
+            encodePropertyMap(patch as Parameters<typeof encodePropertyMap>[0]),
+          ),
+        ];
       } finally {
         raw.destroy();
       }

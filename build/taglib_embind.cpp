@@ -71,6 +71,7 @@
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_id3v2_frames.h"
 #include "../src/capi/taglib_property_patch.h"
+#include "../src/capi/taglib_property_patch_decode.h"
 #include "../src/capi/taglib_property_read.h"
 #include "../src/capi/taglib_audio_props.h"
 #include "../src/capi/taglib_mp4_genre.h"
@@ -510,94 +511,20 @@ public:
     }
     
     /**
-     * The keys of \a object whose value is not undefined: the keys a
-     * MessagePack encoding of it carries, so both bindings see one shape.
+     * Apply a property patch: the MessagePack bytes src/msgpack/encoder.ts
+     * produces, decoded by the one decoder both bindings share
+     * (src/capi/taglib_property_patch_decode.h). A malformed patch is
+     * rejected whole: false, nothing applied.
      */
-    static std::vector<std::string> definedKeys(const val& object) {
-        std::vector<std::string> keys;
-        const val all = val::global("Object").call<val>("keys", object);
-        const int count = all["length"].as<int>();
-        for (int i = 0; i < count; i++) {
-            std::string key = all[i].as<std::string>();
-            if (!object[key].isUndefined()) keys.push_back(std::move(key));
-        }
-        return keys;
-    }
-
-    /**
-     * Whether \a value is a plain object: its prototype is Object.prototype
-     * or null, as for a MessagePack map (a typed array is binary there).
-     */
-    static bool isPlainObject(const val& value) {
-        if (value.typeOf().as<std::string>() != "object" || value.isNull()) {
-            return false;
-        }
-        const val object = val::global("Object");
-        const val proto = object.call<val>("getPrototypeOf", value);
-        return proto.isNull() || proto.strictlyEquals(object["prototype"]);
-    }
-
-    /** Read [string, ...] into \a out; false for anything else. */
-    static bool readStrings(const val& list, TagLib::StringList& out) {
-        if (!list.isArray()) return false;
-        const int count = list["length"].as<int>();
-        for (int i = 0; i < count; i++) {
-            if (!list[i].isString()) return false;
-            out.append(TagLib::String(list[i].as<std::string>(),
-                                      TagLib::String::UTF8));
-        }
-        return true;
-    }
-
-    /** Read one edit value: [string, ...] or {values: [...], mp4Atom?: string}. */
-    static bool readEdit(const val& entry, taglib_wasm::PropertyEdit& edit) {
-        if (entry.isArray()) return readStrings(entry, edit.values);
-        if (!isPlainObject(entry)) return false;
-        bool sawValues = false;
-        for (const std::string& field : definedKeys(entry)) {
-            if (field == "values") {
-                if (!readStrings(entry["values"], edit.values)) return false;
-                sawValues = true;
-            } else if (field == "mp4Atom" && entry["mp4Atom"].isString()) {
-                edit.mp4Atom = entry["mp4Atom"].as<std::string>();
-            } else {
-                return false;
-            }
-        }
-        return sawValues;
-    }
-
-    /**
-     * A patch: {edits: {key: values, ...}, spellings: {field: [...], ...}},
-     * exactly, by the WASI decoder's rule (src/capi/taglib_write.cpp
-     * decode_property_patch); an undefined entry is absent, as MessagePack
-     * drops it. A malformed patch is rejected whole: false, nothing applied.
-     */
-    bool setProperties(const val& patch) {
+    bool setProperties(const val& patchBytes) {
         requireValid();
-        if (!isPlainObject(patch)) return false;
-        const std::vector<std::string> top = definedKeys(patch);
-        const bool shaped =
-            top.size() == 2 &&
-            ((top[0] == "edits" && top[1] == "spellings") ||
-             (top[0] == "spellings" && top[1] == "edits"));
-        if (!shaped) return false;
-        const val properties = patch["edits"];
-        const val fields = patch["spellings"];
-        if (!isPlainObject(properties) || !isPlainObject(fields)) return false;
-        taglib_wasm::PropertySpellings spellings;
-        for (const std::string& name : definedKeys(fields)) {
-            TagLib::StringList field;
-            if (!readStrings(fields[name], field)) return false;
-            spellings.push_back(field);
-        }
+        const std::vector<char> bytes = copyJsBytes(patchBytes);
         std::vector<taglib_wasm::PropertyEdit> edits;
-        for (std::string& key : definedKeys(properties)) {
-            if (key.find('\0') != std::string::npos) return false;
-            taglib_wasm::PropertyEdit edit;
-            if (!readEdit(properties[key], edit)) return false;
-            edit.key = std::move(key);
-            edits.push_back(std::move(edit));
+        taglib_wasm::PropertySpellings spellings;
+        if (taglib_wasm::decode_property_patch(
+                reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                edits, spellings) != TL_SUCCESS) {
+            return false;
         }
         taglib_wasm::apply_property_patch(fileRef->file(), edits, spellings);
         return true;
