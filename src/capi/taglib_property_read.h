@@ -13,7 +13,9 @@
  * TagLib-Wasm reports, for every key, the value of the first tag in the
  * union's own order (TagUnion::tag(index), TagLib's read precedence) that
  * holds a non-empty value; a key only present empty keeps that projection.
- * Formats without a union report File::properties() unchanged.
+ * Formats without a union report File::properties(), plus MP4's native rtng
+ * advisory (taglib_mp4_properties.h) and ASF's text attributes outside
+ * TagLib's table (taglib_asf_properties.h).
  *
  * GENRE is the one narrowing: an ID3v2 TCON holding a number outside the
  * ID3v1 list (taglib-nvn5) projects as GENRE [""] although the frame holds a
@@ -22,6 +24,7 @@
  */
 #pragma once
 
+#include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_mp4_properties.h"
 
@@ -74,6 +77,10 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file) {
     TagLib::PropertyMap native = file->properties();
     if (const auto* mp4 = dynamic_cast<const TagLib::MP4::Tag*>(file->tag())) {
         merge_mp4_advisory(mp4, native);
+        return native;
+    }
+    if (const auto* asf = dynamic_cast<const TagLib::ASF::Tag*>(file->tag())) {
+        merge_asf_reads(asf, native);
         return native;
     }
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());

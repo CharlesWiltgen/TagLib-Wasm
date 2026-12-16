@@ -427,7 +427,7 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
       }
     });
 
-    it.fails(`[${backend}] fully eligible values keep order when ECDO precedes the header extension [taglib-mfmy.13 4]`, async () => {
+    it(`[${backend}] fully eligible values keep order when ECDO precedes the header extension`, async () => {
       const base = await loadWma();
       // The seed physically writes ECDO before the header extension and puts
       // every value in the ECDO object, so opening reads the list in order.
@@ -494,7 +494,7 @@ describe("ASF legacy WM/Track ownership", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] canonical plus legacy track clear removes both on both backends [taglib-mfmy.6 2e]`, async () => {
+    it.fails(`[${backend}] canonical plus legacy track clear removes both on both backends [taglib-mfmy.4 2c]`, async () => {
       const seed = await wmaWithTrack([
         ecdoAttribute("WM/TrackNumber", "5"),
         ecdoAttribute("WM/Track", dword(3), DWORD),
@@ -544,7 +544,7 @@ describe("ASF legacy WM/Track ownership", () => {
       }
     });
 
-    it.fails(`[${backend}] legacy-only track reads on both backends and an unrelated write keeps it [taglib-mfmy.6 2e]`, async () => {
+    it(`[${backend}] legacy-only track reads on both backends and an unrelated write keeps it`, async () => {
       const seed = await wmaWithTrack([
         ecdoAttribute("WM/Track", dword(3), DWORD),
       ]);

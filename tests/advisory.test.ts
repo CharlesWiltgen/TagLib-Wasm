@@ -281,7 +281,7 @@ describe("advisory typed simple-API round-trips (taglib-an30)", () => {
     ).toBeTruthy();
   });
 
-  it.fails("wma: ASF attribute path carries explicit (taglib-984r) [taglib-mfmy.6 2e]", async () => {
+  it("wma: ASF attribute path carries explicit (taglib-984r)", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
     const modified = await applyTags(src, { advisory: "explicit" });
     const tags = await readTags(modified);

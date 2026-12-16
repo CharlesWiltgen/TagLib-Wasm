@@ -143,14 +143,11 @@ describe("R128 raw property round-trip (taglib-2ii2)", () => {
   const FORMATS = ["mp3", "m4a", "flac", "wma"] as const;
   for (const format of FORMATS) {
     for (const backend of BACKENDS) {
-      (format === "wma" ? it.fails : it)(
-        `[${backend}] ${format} carries R128 and reads back on the other backend${format === "wma" ? " [taglib-mfmy.6 2e]" : ""}`,
-        async () => {
-          const { readBack } = await rawRoundTrip(backend, format);
-          expect(readBack.r128TrackGain).toStrictEqual([INT_TRACK]);
-          expect(readBack.r128AlbumGain).toStrictEqual([INT_ALBUM]);
-        },
-      );
+      it(`[${backend}] ${format} carries R128 and reads back on the other backend`, async () => {
+        const { readBack } = await rawRoundTrip(backend, format);
+        expect(readBack.r128TrackGain).toStrictEqual([INT_TRACK]);
+        expect(readBack.r128AlbumGain).toStrictEqual([INT_ALBUM]);
+      });
     }
   }
 });

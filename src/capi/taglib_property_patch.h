@@ -25,9 +25,9 @@
  *   Matroska  SimpleTag by SimpleTag, asked of a scratch Matroska::Tag the
  *             same way, so language, default flag and spelling survive
  *   MP4       atom by atom (taglib_mp4_properties.h)
+ *   ASF       attribute by attribute (taglib_asf_properties.h)
  *   others    the tag's own properties(), patched, through that tag's
- *             setProperties(): lossless for Xiph and RIFF INFO; ASF keeps
- *             TagLib's replace-style loss until slice 2e
+ *             setProperties() (lossless for Xiph and RIFF INFO)
  *
  * The probes ask TagLib rather than copying its key tables, so they cannot
  * drift. The fan-out list is copied from TagLib: the native drift test
@@ -36,6 +36,7 @@
  */
 #pragma once
 
+#include "taglib_asf_properties.h"
 #include "taglib_id3v1_render.h"
 #include "taglib_id3v2_property_delta.h"
 #include "taglib_mp4_properties.h"
@@ -341,6 +342,8 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
     if (delta.isEmpty()) return;
     if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag)) {
         apply_mp4_delta(mp4, delta, mp4Atoms);
+    } else if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
+        apply_asf_delta(asf, delta);
     } else if (auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
         apply_id3v2_delta(v2, delta);
     } else if (auto* v1 = dynamic_cast<TagLib::ID3v1::Tag*>(tag)) {

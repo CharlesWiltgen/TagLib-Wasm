@@ -316,7 +316,7 @@ async function roundTrip(
 
 describe("ASF unknown attributes (taglib-984r)", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] unknown attributes round-trip to disk and read truthfully [taglib-mfmy.6 2e]`, async () => {
+    it(`[${backend}] unknown attributes round-trip to disk and read truthfully`, async () => {
       const props = {
         replayGainTrackGain: ["-3.00 dB"],
         "X-CUSTOM-TAG": ["1"],
@@ -334,7 +334,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       expect(sameHandle["X-CUSTOM-TAG"]).toStrictEqual(["1"]);
     });
 
-    it.fails(`[${backend}] multi-value unknown attribute keeps order across a save [taglib-mfmy.6 2e]`, async () => {
+    it.fails(`[${backend}] multi-value unknown attribute keeps order across a save [taglib-mfmy.13 4]`, async () => {
       const { readBack } = await roundTrip(backend, {
         "X-CUSTOM-TAG": ["a", "b", "c"],
       });
@@ -364,7 +364,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       expect(props["X-CUSTOM-TAG"]).toStrictEqual(undefined);
     });
 
-    it.fails(`[${backend}] unknown attributes survive a no-op save [taglib-mfmy.6 2e]`, async () => {
+    it(`[${backend}] unknown attributes survive a no-op save`, async () => {
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(new Uint8Array(src));
@@ -422,7 +422,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       expect(survived).toStrictEqual(["-3.00 dB"]);
     });
 
-    it.fails(`[${backend}] read surfaces mixed-case attribute names verbatim [taglib-mfmy.6 2e]`, async () => {
+    it(`[${backend}] read surfaces mixed-case attribute names verbatim`, async () => {
       // The fixture carries a capital-"A" "Author" attribute; the read merge
       // reports it exactly as stored, not normalized.
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
@@ -433,7 +433,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       file.dispose();
     });
 
-    it.fails(`[${backend}] unrelated write preserves scoped ASF attributes and their multiplicity [taglib-mfmy.6 2e]`, async () => {
+    it(`[${backend}] unrelated write preserves scoped ASF attributes and their multiplicity`, async () => {
       const seed = await wmaWithScopedAttributes();
       const before = parseAsfAttributes(seed);
       expect(
@@ -477,7 +477,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       ).toStrictEqual(["R&B|0|0", "Rock|1031|0"]);
     });
 
-    it.fails(`[${backend}] clearing one ASF key removes only that key's attributes [taglib-mfmy.6 2e]`, async () => {
+    it(`[${backend}] clearing one ASF key removes only that key's attributes`, async () => {
       const seed = await wmaWithScopedAttributes();
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);
@@ -543,7 +543,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
   }
 
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] localized multi-value attributes keep order across unrelated and no-op saves [taglib-mfmy.13 4]`, async () => {
+    it(`[${backend}] localized multi-value attributes keep order across unrelated and no-op saves`, async () => {
       const seed = await wmaWithLibraryAttributes([
         asfAttribute("WM/Composer", "Alice", 0x0409, 0),
         asfAttribute("WM/Composer", "Bob", 0x040c, 0),
@@ -599,7 +599,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       }
     });
 
-    it.fails(`[${backend}] tag().setTitle("") also clears a raw lowercase title attribute [taglib-mfmy.6 2e]`, async () => {
+    it.fails(`[${backend}] tag().setTitle("") also clears a raw lowercase title attribute [taglib-mfmy.4 2c]`, async () => {
       const seed = await wmaWithLibraryAttributes([
         asfAttribute("title", "Raw Stale", 0, 0),
       ]);
@@ -636,7 +636,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       }
     });
 
-    it.fails(`[${backend}] tag().setGenre replaces a differently-cased raw attribute [taglib-mfmy.6 2e]`, async () => {
+    it.fails(`[${backend}] tag().setGenre replaces a differently-cased raw attribute [taglib-mfmy.4 2c]`, async () => {
       const seed = await wmaWithLibraryAttributes([
         asfAttribute("wm/genre", "Raw Rock", 0, 0),
       ]);
@@ -672,7 +672,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       }
     });
 
-    it.fails(`[${backend}] boolean ASF attribute round-trips TRUE and FALSE [taglib-mfmy.6 2e]`, async () => {
+    it(`[${backend}] boolean ASF attribute round-trips TRUE and FALSE`, async () => {
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
       for (const [input, expected] of [
         ["TRUE", "1"],

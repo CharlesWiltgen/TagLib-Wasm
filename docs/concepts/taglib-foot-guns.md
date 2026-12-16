@@ -184,6 +184,28 @@ TagLib's own item factory, and leaves every other atom as it is:
 `tests/mp4-freeform-validation.test.ts`, `tests/advisory.test.ts` and
 `tests/read-aliases.test.ts`.
 
+## WMA: a property write drops attribute details and custom attributes
+
+**TagLib.** `ASF::Tag::setProperties()` replaces the whole map, erasing and
+re-adding every attribute it translates. Changing one field that way:
+
+- dropped the stream and language of every other attribute, such as a
+  composer stored once per language;
+- could not store a custom attribute (`X-CUSTOM-TAG`), because keys outside
+  TagLib's table are ignored;
+- did not report such attributes on read;
+- stored a boolean written as `"TRUE"` as false.
+
+**TagLib-Wasm.** A property write changes only the attributes of the fields
+it names, in the form TagLib uses for each. A key outside TagLib's table is
+stored as a text attribute under its own name, and text attributes outside
+the table are reported on read. Booleans are stored as written. Every copy of
+the field is updated too: an attribute named after the property (a raw
+`Title` beside the title), and for the track number the legacy `WM/Track`.
+
+**Tests.** `tests/asf-unknown-attributes.test.ts` and
+`tests/asf-physical-records.test.ts`.
+
 ## ID3v2: a save turns encrypted or grouped frames into ordinary text
 
 **TagLib.** TagLib cannot decrypt a frame, and it keeps a compressed frame it
