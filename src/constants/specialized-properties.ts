@@ -129,7 +129,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "ReplayGain_Track_Gain" },
+      id3v2: { frame: "TXXX", description: "REPLAYGAIN_TRACK_GAIN" },
       vorbis: "REPLAYGAIN_TRACK_GAIN",
       mp4: "----:com.apple.iTunes:replaygain_track_gain",
     },
@@ -140,7 +140,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "ReplayGain_Track_Peak" },
+      id3v2: { frame: "TXXX", description: "REPLAYGAIN_TRACK_PEAK" },
       vorbis: "REPLAYGAIN_TRACK_PEAK",
       mp4: "----:com.apple.iTunes:replaygain_track_peak",
     },
@@ -151,7 +151,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "ReplayGain_Album_Gain" },
+      id3v2: { frame: "TXXX", description: "REPLAYGAIN_ALBUM_GAIN" },
       vorbis: "REPLAYGAIN_ALBUM_GAIN",
       mp4: "----:com.apple.iTunes:replaygain_album_gain",
     },
@@ -162,7 +162,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "ReplayGain_Album_Peak" },
+      id3v2: { frame: "TXXX", description: "REPLAYGAIN_ALBUM_PEAK" },
       vorbis: "REPLAYGAIN_ALBUM_PEAK",
       mp4: "----:com.apple.iTunes:replaygain_album_peak",
     },

@@ -60,7 +60,7 @@ export const BASIC_PROPERTIES = {
       id3v2: { frame: "TRCK" },
       vorbis: "TRACKNUMBER",
       mp4: "trkn",
-      wav: "ITRK",
+      wav: "IPRT",
     },
   },
   genre: {

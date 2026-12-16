@@ -568,7 +568,7 @@ export const FormatMappings: {
         readonly mp4: "trkn";
         readonly vorbis: "TRACKNUMBER";
         readonly ape: "Track";
-        readonly riff: "ITRK";
+        readonly riff: "IPRT";
     };
 };
 
