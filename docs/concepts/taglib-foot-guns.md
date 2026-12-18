@@ -75,8 +75,12 @@ Both happened on a save that changed nothing.
 
 **TagLib-Wasm.** The APEv2 tag is written only when an edit changed it.
 Otherwise it stays as it is, byte for byte, whichever `id3v1` option is used.
-When an edit does change it, the items TagLib cannot represent are still
-dropped.
+
+**Not yet prevented.** When an edit does change the APEv2 tag (adding a cover
+to the file can), TagLib's rewrite still applies: items it cannot represent are
+dropped, and a footer with a wrong size or header flag can still cost audio. An
+APE, Musepack or WavPack save writes the tag every time, so it has the same
+problem without an edit.
 
 **Tests.** `tests/live-round10-fixes.test.ts` ("an MPEG save leaves an APEv2
 tag the edit did not change byte for byte", "an MPEG save writes APEv2 edits in
