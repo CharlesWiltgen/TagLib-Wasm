@@ -827,7 +827,9 @@ function writeTagsBatch(
 ```
 
 Each update is applied in one save through TagLib's `PropertyMap`
-(`setProperties`), merging the typed `tags` and raw `properties` channels. Each
+(`setProperties`), merging the typed `tags` and raw `properties` channels. Raw entries
+count as the later ones when both name a field (see
+[`setProperties()`](#setproperties)). Each
 entry binds its own destination when the batch is invoked and is saved
 independently; a path may appear more than once, and the entry that loses a
 commit race against an earlier duplicate rejects as a changed destination, while
