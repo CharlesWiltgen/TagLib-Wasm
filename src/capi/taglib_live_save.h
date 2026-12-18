@@ -90,7 +90,7 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
         // in-memory tag otherwise (mpegfile.cpp:361-367), whose values would
         // fill ID3v2 back in, a removed frame included.
         mpeg.strip(TagLib::MPEG::File::ID3v1);
-        taglib_wasm::split_later_id3v2_tags(&mpeg, version);
+        taglib_wasm::split_later_id3v2_tags(&mpeg);
         if (version == TagLib::ID3v2::v3) {
             taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
         }
@@ -102,7 +102,7 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
                          : TagLib::MPEG::File::ID3v2;
     taglib_wasm::duplicate_id3_tags_losslessly(
         &mpeg, tags, TagLib::File::StripNone, keepComment30);
-    taglib_wasm::split_later_id3v2_tags(&mpeg, version);
+    taglib_wasm::split_later_id3v2_tags(&mpeg);
     if (version == TagLib::ID3v2::v3) {
         taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
     }
@@ -120,7 +120,7 @@ inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options,
     if (file == nullptr) return false;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpeg == nullptr) {
-        taglib_wasm::split_later_id3v2_tags(file, TagLib::ID3v2::v4);
+        taglib_wasm::split_later_id3v2_tags(file);
         return ref.save();
     }
     return save_mpeg(*mpeg, options, keepComment30);
@@ -149,7 +149,11 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             "Remove it with removeId3v2Frames() or replace it before saving";
         return outcome;
     }
-    if (taglib_wasm::later_id3v2_refused(established)) {
+    const bool asV23 =
+        options.id3v2Version == 3 &&
+        dynamic_cast<TagLib::MPEG::File*>(established) != nullptr;
+    if (!taglib_wasm::plan_later_id3v2_tags(
+            established, asV23 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4)) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "Cannot save: The edit changes a field in a second ID3v2 tag that "

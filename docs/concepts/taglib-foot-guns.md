@@ -115,8 +115,11 @@ genre and MusicBrainz IDs.
   later ID3v2.2 tag: TagLib rewrites that tag as ID3v2.4, without the frames
   that version has no name for.
 - When an edit changes a field in a later tag that is damaged (junk in the
-  padding, wrong frame sizes) or has an extended header, `save()` throws a
-  `FileOperationError` and writes nothing. Edits of other fields still save.
+  padding, wrong frame sizes), `save()` throws a `FileOperationError` and writes
+  nothing. Edits of other fields still save, and clearing every field removes
+  the tag. The same goes for a later ID3v2.4 tag with an extended header; an
+  ID3v2.3 one is kept, but TagLib cannot read it, so it is neither shown nor
+  edited.
 - Up to 16 later tags, with 2,000 frames in all, are read and edited. Any more
   are kept but not shown.
 

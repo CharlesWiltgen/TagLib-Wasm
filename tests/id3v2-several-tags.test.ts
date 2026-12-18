@@ -618,11 +618,10 @@ describe("a file that starts with several ID3v2 tags", () => {
       const tl = await init();
       const junk = id3v2([text("TALB", "Album")], 40);
       junk.set(enc.encode("not padding"), junk.length - 20);
-      // A picture whose size is plain, where ID3v2.4 wants it syncsafe.
-      const picture = id3v2([text("TALB", "Album"), cover(3, "x".repeat(200))]);
-      const at = Buffer.from(picture).indexOf("APIC") + 4;
-      picture.set([0, 0, 0, readSyncsafe(picture, at)], at);
-      for (const [name, second] of Object.entries({ junk, picture })) {
+      // A last frame that states more bytes than the tag has.
+      const cutOff = id3v2([text("TALB", "Album"), text("TCOM", "Composer")]);
+      cutOff[Buffer.from(cutOff).indexOf("TCOM") + 7] += 5;
+      for (const [name, second] of Object.entries({ junk, cutOff })) {
         const source = cat(id3v2(FIRST), second, await audioOf("mp3"));
         const kept = await edited(tl, source, (file) =>
           file.setProperty("artist", "New"),
@@ -653,6 +652,134 @@ describe("a file that starts with several ID3v2 tags", () => {
       expect(new Set(tagsOf(bytes)[1])).toStrictEqual(
         new Set(["TPE2=New", "TALB=Album"]),
       );
+    });
+
+    it(`[${backend}] an ID3v1 tag does not edit the later tags`, async () => {
+      const tl = await init();
+      const full = "A title that is longer than thirty characters";
+      const id3v1 = new Uint8Array(128);
+      id3v1.set(enc.encode(`TAG${full.slice(0, 30)}`), 0);
+      id3v1[127] = 255;
+      const damaged = id3v2(
+        [text("TIT2", ""), text("TCOM", "Composer"), cover(3, "front")],
+        40,
+      );
+      damaged.set(enc.encode("not padding"), damaged.length - 20);
+      const later = {
+        "a damaged tag with an empty title": [FIRST.slice(1), damaged],
+        "a full title behind an empty one": [
+          [text("TIT2", ""), ...FIRST.slice(1)],
+          id3v2([text("TIT2", full), text("TCOM", "Composer")]),
+        ],
+      } as const;
+      for (const [name, [first, second]] of Object.entries(later)) {
+        for (const mode of ["write", "keep"] as const) {
+          const bytes = await edited(
+            tl,
+            cat(id3v2([...first]), second, await audioOf("mp3"), id3v1),
+            () => {},
+            { id3v1: mode },
+          );
+          expect(
+            Buffer.from(bytes).includes(Buffer.from(second)),
+            `${name}, ${mode}`,
+          ).toBe(true);
+        }
+      }
+      const file = await tl.open(
+        cat(
+          id3v2([...later["a full title behind an empty one"][0]]),
+          later["a full title behind an empty one"][1],
+          await audioOf("mp3"),
+          id3v1,
+        ),
+      );
+      expect(file.getProperty("title")).toStrictEqual([full]);
+      file.dispose();
+    });
+
+    it(`[${backend}] later tags in the forms iTunes writes are edited`, async () => {
+      const tl = await init();
+      // ID3v2.2 names in an ID3v2.3 tag.
+      const oldNames = id3v2(
+        [latin1("TP1\0", "Artist"), latin1("TCP ", "1"), latin1("TALB", "A")],
+        0,
+        3,
+      );
+      // Plain sizes in an ID3v2.4 tag, in the middle and at the end.
+      const plain = (frames: Frame[]) => {
+        const tag = id3v2(frames);
+        let at = 10;
+        for (const [, body] of frames) {
+          new DataView(tag.buffer).setUint32(at + 4, body.length);
+          at += 10 + body.length;
+        }
+        return tag;
+      };
+      const big = cover(3, "x".repeat(300));
+      const forms = {
+        oldNames,
+        middle: plain([big, text("TALB", "A")]),
+        last: plain([text("TALB", "A"), big]),
+      };
+      for (const [name, second] of Object.entries(forms)) {
+        const source = cat(id3v2(FIRST), second, await audioOf("mp3"));
+        const bytes = await edited(tl, source, (file) =>
+          file.setProperty("album", "New"),
+        );
+        const reopened = await tl.open(bytes);
+        expect(
+          [
+            reopened.getProperty("album"),
+            reopened.getPictures()[0]?.data.length,
+          ],
+          name,
+        ).toStrictEqual([
+          ["New"],
+          name === "oldNames"
+            ? undefined
+            : enc.encode(`\u0089PNG${"x".repeat(300)}`).length,
+        ]);
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] clearing every field drops a damaged later tag`, async () => {
+      const tl = await init();
+      const junk = id3v2([text("TALB", "Album")], 40);
+      junk.set(enc.encode("not padding"), junk.length - 20);
+      const bytes = await edited(
+        tl,
+        cat(id3v2(FIRST), junk, await audioOf("mp3")),
+        (file) => file.setProperties({ title: [], artist: [], album: [] }),
+        { id3v1: "remove" },
+      );
+      expect(tagsOf(bytes)).toStrictEqual([]);
+    });
+
+    it(`[${backend}] an empty field hides no later tag's value`, async () => {
+      const tl = await init();
+      const file = await tl.open(
+        cat(
+          id3v2([text("TPE1", "Artist")]),
+          id3v2([text("TIT2", "")]),
+          id3v2([text("TIT2", "Third")]),
+          await audioOf("mp3"),
+        ),
+      );
+      expect(file.getProperty("title")).toStrictEqual(["Third"]);
+      file.dispose();
+    });
+
+    it(`[${backend}] a flagged field in the first tag still wins`, async () => {
+      const tl = await init();
+      const first = id3v2([text("TALB", "First"), text("TIT2", "T")]);
+      first[10 + 8] = 0x40;
+      const file = await tl.open(
+        cat(first, id3v2([text("TALB", "Second")]), await audioOf("mp3")),
+      );
+      expect(file.getProperty("album")).toStrictEqual(["First"]);
+      file.dispose();
     });
 
     it(`[${backend}] TagLib's own sample shows and keeps its second tag`, async () => {
