@@ -1,0 +1,250 @@
+/**
+ * @fileoverview The APEv2 tag at the end of MP3, APE, Musepack and WavPack
+ * files, when its footer lies about its size or it holds items TagLib cannot
+ * represent (taglib-mfmy.32). TagLib rewrites the tag on a save from the items
+ * it could read, over the size the footer claims, so a wrong size deleted
+ * audio and an unread item vanished. Every expectation here is read from the
+ * saved bytes.
+ */
+
+import { describe, expect, it } from "vite-plus/test";
+import { readFile } from "node:fs/promises";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
+import { FIXTURE_PATH } from "./shared-fixtures.ts";
+
+const BACKENDS = ["wasi", "emscripten"] as const;
+const FORMATS = {
+  MP3: FIXTURE_PATH.mp3,
+  APE: "lib/taglib/tests/data/mac-399.ape",
+  MPC: "lib/taglib/tests/data/click.mpc",
+  WavPack: "lib/taglib/tests/data/click.wv",
+} as const;
+const FORMAT_NAMES = Object.keys(FORMATS) as Array<keyof typeof FORMATS>;
+
+const enc = new TextEncoder();
+const cat = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
+const same = (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) === 0;
+
+function u32(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, true);
+  return out;
+}
+
+function item(key: string, value: string | Uint8Array, flags = 0): Uint8Array {
+  const bytes = typeof value === "string" ? enc.encode(value) : value;
+  return cat(
+    u32(bytes.length),
+    u32(flags),
+    enc.encode(key),
+    Uint8Array.of(0),
+    bytes,
+  );
+}
+
+interface TagShape {
+  /** Added to the true size the footer states. */
+  readonly sizeOff?: number;
+  readonly count?: number;
+  /** Whether a header is written, and whether the footer says so. */
+  readonly header?: boolean;
+  readonly headerFlag?: boolean;
+}
+
+function apeTag(items: Uint8Array[], shape: TagShape = {}): Uint8Array {
+  const body = cat(...items);
+  const header = shape.header ?? false;
+  const flag = (shape.headerFlag ?? header) ? 0x80000000 : 0;
+  const block = (extra: number) =>
+    cat(
+      enc.encode("APETAGEX"),
+      u32(2000),
+      u32(body.length + 32 + (shape.sizeOff ?? 0)),
+      u32(shape.count ?? items.length),
+      u32(flag + extra),
+      new Uint8Array(8),
+    );
+  return cat(header ? block(0x20000000) : new Uint8Array(0), body, block(0));
+}
+
+const TITLE = item("Title", "Held");
+const MOOD = item("Mood", "Calm", 1);
+const LATIN1 = item("Artist", Uint8Array.of(66, 101, 121, 0xe9));
+const PLAIN = [TITLE, MOOD];
+
+/** Damage with one provable start: recovered, read and saved. */
+const RECOVERABLE: Record<string, Uint8Array> = {
+  "size 32 too large": apeTag(PLAIN, { sizeOff: 32 }),
+  "size 1,000 too large": apeTag(PLAIN, { sizeOff: 1000 }),
+  "size past the start of the file": apeTag(PLAIN, { sizeOff: 0x7f000000 }),
+  "size 20 too small": apeTag(PLAIN, { sizeOff: -20 }),
+  "size counts the header": apeTag(PLAIN, { sizeOff: 32, header: true }),
+  "header flagged but absent": apeTag(PLAIN, { headerFlag: true }),
+  "item count too high": apeTag(PLAIN, { count: 9 }),
+};
+
+/** The last value holds a whole item, so two starts read one item each. */
+const TWO_STARTS = apeTag([item("Title", cat(enc.encode("x"), MOOD))], {
+  sizeOff: 500,
+});
+/** Damage with no provable start: never rewritten. */
+const UNRECOVERABLE: Record<string, Uint8Array> = {
+  "two possible starts": TWO_STARTS,
+  "size and count both wrong": apeTag(PLAIN, { sizeOff: 45, count: 7 }),
+};
+
+async function audioOf(format: keyof typeof FORMATS): Promise<Uint8Array> {
+  return new Uint8Array(await readFile(FORMATS[format]));
+}
+
+async function saved(
+  tl: TagLib,
+  source: Uint8Array,
+  edit: (file: AudioFile) => void = () => {},
+): Promise<Uint8Array> {
+  const file = await tl.open(source.slice());
+  try {
+    edit(file);
+    expect(file.save()).toStrictEqual(true);
+    return file.getFileBuffer();
+  } finally {
+    file.dispose();
+  }
+}
+
+/** The file without the ID3v1 footer a save may add or update. */
+function withoutId3v1(bytes: Uint8Array): Uint8Array {
+  const at = bytes.length - 128;
+  return Buffer.from(bytes.subarray(at, at + 3)).toString() === "TAG"
+    ? bytes.subarray(0, at)
+    : bytes;
+}
+
+/** The audio an MP3 save keeps starts after its ID3v2 tag. */
+function afterId3v2(bytes: Uint8Array): Uint8Array {
+  if (Buffer.from(bytes.subarray(0, 3)).toString() !== "ID3") return bytes;
+  const size = (bytes[6] << 21) | (bytes[7] << 14) | (bytes[8] << 7) | bytes[9];
+  return bytes.subarray(10 + size);
+}
+
+const endsWith = (bytes: Uint8Array, tail: Uint8Array) =>
+  bytes.length >= tail.length &&
+  same(bytes.subarray(bytes.length - tail.length), tail);
+
+describe("an APEv2 tag the edit does not change is kept byte for byte", () => {
+  const TAGS: Record<string, Uint8Array> = {
+    ...RECOVERABLE,
+    ...UNRECOVERABLE,
+    "well formed": apeTag(PLAIN, { header: true }),
+    "a Latin-1 value": apeTag([TITLE, LATIN1]),
+    "two items of one key": apeTag([MOOD, item("MOOD", "Loud")]),
+    "a one-character key": apeTag([TITLE, item("X", "kept")]),
+  };
+
+  for (const backend of BACKENDS) {
+    for (const format of FORMAT_NAMES) {
+      it(`[${backend}] ${format}`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = await audioOf(format);
+        const damaged: string[] = [];
+        for (const [name, tag] of Object.entries(TAGS)) {
+          const once = await saved(tl, cat(audio, tag));
+          const twice = await saved(tl, once);
+          const kept = cat(afterId3v2(audio), tag);
+          for (const bytes of [once, twice]) {
+            if (!same(afterId3v2(withoutId3v1(bytes)), kept))
+              damaged.push(name);
+          }
+        }
+        expect(damaged).toStrictEqual([]);
+      });
+    }
+  }
+});
+
+describe("an edit of an APEv2 tag with a wrong footer keeps the audio", () => {
+  for (const backend of BACKENDS) {
+    for (const format of FORMAT_NAMES) {
+      it(`[${backend}] ${format}: the real start is found, read and rewritten`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = await audioOf(format);
+        const results: Record<string, unknown> = {};
+        const expected: Record<string, unknown> = {};
+        // The edited item in place, the other one untouched, a correct footer.
+        const tag = apeTag([item("TITLE", "New"), MOOD], { header: true });
+        for (const [name, broken] of Object.entries(RECOVERABLE)) {
+          const source = cat(audio, broken);
+          const opened = await tl.open(source.slice());
+          const mood = opened.getProperty("MOOD");
+          opened.dispose();
+          const bytes = withoutId3v1(
+            await saved(tl, source, (file) => file.setProperty("title", "New")),
+          );
+          results[name] = {
+            mood,
+            kept: same(afterId3v2(bytes), cat(afterId3v2(audio), tag)),
+          };
+          expected[name] = { mood: ["Calm"], kept: true };
+        }
+        expect(results).toStrictEqual(expected);
+      });
+
+      it(`[${backend}] ${format}: with no provable start the save is refused and nothing changes`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = await audioOf(format);
+        for (const [name, broken] of Object.entries(UNRECOVERABLE)) {
+          const source = cat(audio, broken);
+          const file = await tl.open(source.slice());
+          try {
+            // A cover reaches the APEv2 tag on every format, MP3 included.
+            file.setPictures([
+              {
+                mimeType: "image/png",
+                data: Uint8Array.of(0x89, 0x50, 0x4e, 0x47),
+                type: "FrontCover",
+              },
+            ]);
+            expect(() => file.save(), name).toThrow("APEv2");
+            expect(same(file.getFileBuffer(), source), name).toBe(true);
+          } finally {
+            file.dispose();
+          }
+        }
+      });
+    }
+  }
+});
+
+describe("an edit of an APEv2 tag keeps the items TagLib cannot represent", () => {
+  for (const backend of BACKENDS) {
+    for (const format of FORMAT_NAMES) {
+      it(`[${backend}] ${format}`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = await audioOf(format);
+        const others = [
+          LATIN1,
+          MOOD,
+          item("MOOD", "Loud"),
+          item("X", "kept"),
+          item("Cover Art (Back)", Uint8Array.of(98, 0, 1, 2), 2),
+        ];
+        const source = cat(audio, apeTag([TITLE, ...others]));
+        const edited = withoutId3v1(
+          await saved(tl, source, (file) => file.setProperty("title", "New")),
+        );
+        const cleared = withoutId3v1(
+          await saved(tl, source, (file) =>
+            file.setProperties({ title: [], artist: [], MOOD: [] }),
+          ),
+        );
+        expect({
+          edited: endsWith(
+            edited,
+            apeTag([item("TITLE", "New"), ...others], { header: true }),
+          ),
+          cleared: endsWith(cleared, apeTag(others.slice(3), { header: true })),
+        }).toStrictEqual({ edited: true, cleared: true });
+      });
+    }
+  }
+});

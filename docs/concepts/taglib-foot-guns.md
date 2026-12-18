@@ -60,31 +60,39 @@ TRCK/TDRC that narrows to 0", "an MPEG save adds no ID3v1 copy of a field ID3v2
 holds in another frame"), `tests/live-round10-fixes.test.ts` ("MPEG duplicate
 policy") and `tests/live-handle-preservation.test.ts`.
 
-## MP3: a save rewrites an APEv2 tag it could not read, and can delete audio
+## APEv2: a save can delete audio, and drops items TagLib could not read
 
-**TagLib.** Every MP3 save writes the file's APEv2 tag again from the items
-TagLib could read, over the size the tag's footer claims:
+This applies to every format that keeps an APEv2 tag at the end of the file:
+MP3, APE, Musepack and WavPack.
 
-- A footer that claims too large a size reads as an empty tag, so the save
-  removes the claimed region. A size 5,000 bytes too large deleted the last
-  5,000 bytes of audio along with the tag.
+**TagLib.** A save writes the APEv2 tag again from the items TagLib could read,
+over the size the tag's footer claims:
+
+- A footer that claims too large a size, or a header that is not there, covers
+  audio, and the save deletes it. A size 5,000 bytes too large cost the last
+  5,000 bytes of audio. Such a tag also reads as empty.
 - An item TagLib cannot represent is dropped: a value that is not UTF-8 (older
-  software wrote Latin-1), a second item with the same key, or an invalid key.
+  software wrote Latin-1), all but the last item of one key, or an invalid key.
 
 Both happened on a save that changed nothing.
 
-**TagLib-Wasm.** The APEv2 tag is written only when an edit changed it.
-Otherwise it stays as it is, byte for byte, whichever `id3v1` option is used.
+**TagLib-Wasm.** The size in the footer is checked, not trusted: each item
+states its own length, so reading forward from the real start ends exactly at
+the footer.
 
-**Not yet prevented.** When an edit does change the APEv2 tag (adding a cover
-to the file can), TagLib's rewrite still applies: items it cannot represent are
-dropped, and a footer with a wrong size or header flag can still cost audio. An
-APE, Musepack or WavPack save writes the tag every time, so it has the same
-problem without an edit.
+- If the claimed start fails that test, the real one is looked for. It is used
+  only when exactly one position passes and the tag's own item count agrees.
+  The tag's fields can then be read, and a save that edits the tag writes a
+  correct footer.
+- A tag your edit does not change keeps its bytes, wrong footer included.
+- An edited tag is rewritten item by item, and the items you did not change
+  keep their bytes.
+- When an edit changes a tag whose real start cannot be proven, `save()`
+  throws a `FileOperationError` and writes nothing.
 
-**Tests.** `tests/live-round10-fixes.test.ts` ("an MPEG save leaves an APEv2
-tag the edit did not change byte for byte", "an MPEG save writes APEv2 edits in
-every id3v1 mode").
+**Tests.** `tests/ape-tag-region.test.ts` and `tests/live-round10-fixes.test.ts`
+("an MPEG save leaves an APEv2 tag the edit did not change byte for byte", "an
+MPEG save writes APEv2 edits in every id3v1 mode").
 
 ## ID3v1: a save truncates a 30-byte comment and deletes footers TagLib reads as empty
 
