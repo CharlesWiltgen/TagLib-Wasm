@@ -90,7 +90,7 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
         // in-memory tag otherwise (mpegfile.cpp:361-367), whose values would
         // fill ID3v2 back in, a removed frame included.
         mpeg.strip(TagLib::MPEG::File::ID3v1);
-        taglib_wasm::split_later_id3v2_tags(&mpeg);
+        taglib_wasm::split_later_id3v2_tags(&mpeg, version);
         if (version == TagLib::ID3v2::v3) {
             taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
         }
@@ -102,7 +102,7 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
                          : TagLib::MPEG::File::ID3v2;
     taglib_wasm::duplicate_id3_tags_losslessly(
         &mpeg, tags, TagLib::File::StripNone, keepComment30);
-    taglib_wasm::split_later_id3v2_tags(&mpeg);
+    taglib_wasm::split_later_id3v2_tags(&mpeg, version);
     if (version == TagLib::ID3v2::v3) {
         taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
     }
@@ -120,7 +120,7 @@ inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options,
     if (file == nullptr) return false;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpeg == nullptr) {
-        taglib_wasm::split_later_id3v2_tags(file);
+        taglib_wasm::split_later_id3v2_tags(file, TagLib::ID3v2::v4);
         return ref.save();
     }
     return save_mpeg(*mpeg, options, keepComment30);
@@ -138,15 +138,24 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     TagLib::File* established = ref->file();
     if (established == nullptr) return outcome;
     const std::type_info& establishedClass = typeid(*established);
-    std::string opaque = unpreservable_id3v2_frame(
-        taglib_wasm::file_id3v2_tag(established, false));
-    if (opaque.empty()) opaque = taglib_wasm::later_id3v2_refusal(established);
-    if (!opaque.empty()) {
+    if (const std::string opaque =
+            unpreservable_id3v2_frame(
+                taglib_wasm::file_id3v2_tag(established, false));
+        !opaque.empty()) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "Cannot save: ID3v2 frame " + opaque +
             " has flags that cannot be preserved (encrypted or grouped). "
             "Remove it with removeId3v2Frames() or replace it before saving";
+        return outcome;
+    }
+    if (const std::string frame = taglib_wasm::later_id3v2_refusal(established);
+        !frame.empty()) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "Cannot save: The edit changes a field in a second ID3v2 tag, and "
+            "rewriting that tag would destroy its frame " + frame +
+            " (encrypted or grouped). Nothing was written";
         return outcome;
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);
@@ -163,11 +172,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty())) {
         return outcome;
     }
-    const bool asV23 =
-        options.id3v2Version == 3 &&
-        dynamic_cast<TagLib::MPEG::File*>(established) != nullptr;
-    taglib_wasm::append_later_id3v2_tags(
-        established, asV23 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4);
+    taglib_wasm::append_later_id3v2_tags(established);
     taglib_wasm::settle_ape_tag(established, ape);
     taglib_wasm::settle_id3v1(established, id3v1);
     if (!reparse()) return outcome;

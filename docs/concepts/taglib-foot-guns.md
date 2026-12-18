@@ -110,7 +110,13 @@ genre and MusicBrainz IDs.
 - An edit changes the field in every tag that holds it. Players disagree about
   which tag to show, so a value left in one of them would still appear
   somewhere.
-- Everything else in the later tags stays as it is, byte for byte.
+- Everything else in the later tags stays as it is, byte for byte, frames
+  TagLib cannot represent included. The exception is an edit of a field in an
+  ID3v2.2 tag, or in one with an extended header, a footer or
+  unsynchronisation: TagLib rewrites that tag as ID3v2.4. When that would
+  destroy an encrypted or grouped frame, `save()` throws and writes nothing.
+- Up to 16 later tags, with 2,000 frames in all, are read and edited. Any more
+  are kept but not shown.
 
 There is no standard for this. ID3v2.4 says a later tag replaces or updates an
 earlier one, but most software shows the first: Mutagen, eyeD3, Kid3 and

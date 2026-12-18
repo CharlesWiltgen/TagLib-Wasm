@@ -28,6 +28,10 @@ const text = (id: string, value: string): Frame => [
   id,
   enc.encode(`\u0003${value}`),
 ];
+const latin1 = (id: string, value: string): Frame => [
+  id,
+  enc.encode(`\0${value}`),
+];
 const cover = (type: number, mark: string): Frame => [
   "APIC",
   cat(
@@ -37,16 +41,28 @@ const cover = (type: number, mark: string): Frame => [
   ),
 ];
 
-function id3v2(frames: Frame[], padding = 0): Uint8Array {
+/** Bodies of an ID3v2.2 or 2.3 tag stay under 128 bytes: plain sizes. */
+function id3v2(
+  frames: Frame[],
+  padding = 0,
+  version: 2 | 3 | 4 = 4,
+): Uint8Array {
   const body = cat(
     ...frames.map(([id, data, flags = 0]) =>
-      cat(enc.encode(id), syncsafe(data.length), Uint8Array.of(0, flags), data),
+      version === 2
+        ? cat(enc.encode(id), syncsafe(data.length).subarray(1), data)
+        : cat(
+            enc.encode(id),
+            syncsafe(data.length),
+            Uint8Array.of(0, flags),
+            data,
+          ),
     ),
     new Uint8Array(padding),
   );
   return cat(
     enc.encode("ID3"),
-    Uint8Array.of(4, 0, 0),
+    Uint8Array.of(version, 0, 0),
     syncsafe(body.length),
     body,
   );
@@ -64,7 +80,11 @@ function tagsOf(bytes: Uint8Array): string[][] {
       const size = readSyncsafe(bytes, p + 4);
       const id = Buffer.from(bytes.subarray(p, p + 4)).toString();
       const body = Buffer.from(bytes.subarray(p + 11, p + 10 + size));
-      frames.push(`${id}=${body.toString("latin1").replaceAll("\0", "|")}`);
+      const wide = id.startsWith("T") && bytes[p + 10] === 1;
+      const value = wide
+        ? body.toString("utf16le").replaceAll("\uFEFF", "")
+        : body.toString("latin1");
+      frames.push(`${id}=${value.replaceAll("\0", "|")}`);
       p += 10 + size;
     }
     tags.push(frames);
@@ -334,20 +354,195 @@ describe("a file that starts with several ID3v2 tags", () => {
       }
     });
 
-    it(`[${backend}] an unreadable frame in a later tag blocks only an edit of that tag`, async () => {
+    it(`[${backend}] an edit of a later tag keeps its other frames' bytes`, async () => {
       const tl = await init();
-      const second = id3v2([
-        text("TALB", "Album"),
-        ["TCOM", enc.encode("\u0003secret"), 0x04],
-      ]);
-      const source = cat(id3v2(FIRST), second, await audioOf("mp3"));
-      const kept = await edited(tl, source, (file) =>
-        file.setProperty("artist", "New"),
+      const second: Record<3 | 4, Frame[]> = {
+        4: [
+          ["TCOM", enc.encode("\u0003secret"), 0x04], // encrypted
+          ["XABC", enc.encode("unknown frame")],
+          text("TALB", "Album"),
+          ["PRIV", enc.encode("owner\0data")],
+        ],
+        // Frames ID3v2.4 has no equivalent of; TagLib drops them.
+        3: [
+          ["RVAD", Uint8Array.of(3, 16, 1, 2, 3, 4)],
+          latin1("TSIZ", "12345"),
+          latin1("TALB", "Album"),
+          latin1("TYER", "1986"),
+          latin1("TDAT", "2503"),
+        ],
+      };
+      for (const version of [3, 4] as const) {
+        const bytes = Buffer.from(
+          await edited(
+            tl,
+            cat(
+              id3v2(FIRST),
+              id3v2(second[version], 40, version),
+              await audioOf("mp3"),
+            ),
+            (file) => file.setProperty("album", "New"),
+            { id3v1: "remove" },
+          ),
+        );
+        for (const frame of second[version]) {
+          const raw = Buffer.from(id3v2([frame], 0, version).subarray(10));
+          expect(bytes.includes(raw), `v2.${version} ${frame[0]}`).toBe(
+            frame[0] !== "TALB",
+          );
+        }
+        const reopened = await tl.open(new Uint8Array(bytes));
+        expect(reopened.getProperty("album")).toStrictEqual(["New"]);
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] a later ID3v2.2 tag opens, reads and survives`, async () => {
+      const tl = await init();
+      const second = id3v2(
+        [
+          latin1("TAL", "Album"),
+          latin1("TYE", "1986"),
+          // No ID3v2.4 equivalent: TagLib keeps their three-letter IDs.
+          latin1("TDA", "2503"),
+          latin1("TIM", "1020"),
+          latin1("TSI", "12345"),
+          ["RVA", Uint8Array.of(3, 16, 1, 2, 3, 4)],
+          ["XYZ", enc.encode("unknown")],
+        ],
+        0,
+        2,
       );
-      expect(Buffer.from(kept).includes(Buffer.from(second))).toBe(true);
-      await expect(
-        edited(tl, source, (file) => file.setProperty("album", "New")),
-      ).rejects.toThrow("TCOM");
+      for (const format of FORMATS) {
+        const source = cat(id3v2(FIRST), second, await audioOf(format));
+        const file = await tl.open(source.slice());
+        if (format !== "flac") {
+          expect(file.getProperty("album"), format).toStrictEqual(["Album"]);
+        }
+        file.dispose();
+        const saved = Buffer.from(await edited(tl, source));
+        expect(saved.includes(Buffer.from(second)), format).toBe(true);
+      }
+      const bytes = await edited(
+        tl,
+        cat(id3v2(FIRST), second, await audioOf("mp3")),
+        (file) => file.setProperty("album", "New"),
+        { id3v1: "remove" },
+      );
+      expect(tagsOf(bytes)[1]).toContain("TALB=New");
+    });
+
+    it(`[${backend}] a later ID3v2.3 date reads as one date and does not spread`, async () => {
+      const tl = await init();
+      const second = id3v2(
+        [
+          latin1("TYER", "1986"),
+          latin1("TDAT", "2503"),
+          latin1("TIME", "1020"),
+        ],
+        0,
+        3,
+      );
+      const audio = await audioOf("mp3");
+      const undated = await tl.open(cat(id3v2(FIRST), second, audio));
+      expect([
+        undated.getProperty("date")?.[0].slice(0, 10),
+        undated.getProperty("date")?.length,
+        undated.tag().year,
+      ]).toStrictEqual(["1986-03-25", 1, 1986]);
+      undated.dispose();
+      let bytes: Uint8Array = cat(
+        id3v2([...FIRST, text("TDRC", "1999")]),
+        second,
+        audio,
+      );
+      for (let save = 0; save < 3; save++) {
+        bytes = await edited(tl, bytes, () => {}, { id3v1: "remove" });
+        expect(tagsOf(bytes)[0]).toStrictEqual([
+          "TIT2=First",
+          "TPE1=Artist",
+          "TDRC=1999",
+        ]);
+        expect(Buffer.from(bytes).includes(Buffer.from(second))).toBe(true);
+      }
+      const changed = await edited(
+        tl,
+        bytes,
+        (file) => file.setProperty("date", "2001-02-03"),
+        { id3v1: "remove" },
+      );
+      expect(tagsOf(changed)).toStrictEqual([
+        ["TIT2=First", "TPE1=Artist", "TDRC=2001-02-03"],
+        ["TYER=2001", "TDAT=0302"],
+      ]);
+    });
+
+    it(`[${backend}] an edit of one credit or number leaves the others in a later tag`, async () => {
+      const tl = await init();
+      const source = cat(
+        id3v2([text("TIPL", "producer\0P"), text("TRCK", "3")]),
+        id3v2([
+          text("TIPL", "producer\0P\0mix\0M\0arranger\0AR"),
+          text("TMCL", "guitar\0G\0bass\0B"),
+          text("TRCK", "3/12"),
+        ]),
+        await audioOf("mp3"),
+      );
+      const file = await tl.open(source.slice());
+      expect([
+        file.getProperty("PRODUCER"),
+        file.getProperty("MIXER"),
+        file.getProperty("PERFORMER:BASS"),
+      ]).toStrictEqual([["P"], ["M"], ["B"]]);
+      file.dispose();
+      const untouched = await edited(tl, source, () => {}, { id3v1: "remove" });
+      expect(tagsOf(untouched)[0]).toStrictEqual(["TIPL=producer|P", "TRCK=3"]);
+      const bytes = await edited(
+        tl,
+        source,
+        (f) =>
+          f.setProperties({
+            PRODUCER: ["P2"],
+            "PERFORMER:GUITAR": ["G2"],
+            trackNumber: ["4"],
+          }),
+        { id3v1: "remove" },
+      );
+      expect(new Set(tagsOf(bytes)[1])).toStrictEqual(
+        new Set([
+          "TIPL=producer|P2|mix|M|arranger|AR",
+          "TMCL=guitar|G2|bass|B",
+          "TRCK=4/12",
+        ]),
+      );
+    });
+
+    it(`[${backend}] synchronized lyrics of one language leave another's alone`, async () => {
+      const tl = await init();
+      const sylt = (language: string, line: string): Frame => [
+        "SYLT",
+        cat(
+          enc.encode(`\u0003${language}\u0002\u0001\0${line}\0`),
+          Uint8Array.of(0, 0, 0, 10),
+        ),
+      ];
+      const source = cat(
+        id3v2([...FIRST, sylt("eng", "line")]),
+        id3v2([sylt("fra", "ligne")]),
+        await audioOf("mp3"),
+      );
+      const bytes = await edited(tl, source, (file) => {
+        const lyrics = file.getSynchronizedLyrics();
+        expect(lyrics.map((l) => l.language)).toStrictEqual(["eng", "fra"]);
+        lyrics[0].lines = [{ timeMs: 5, text: "new" }];
+        file.setSynchronizedLyrics(lyrics);
+      });
+      const [first, second] = tagsOf(bytes);
+      expect([
+        first.some((line) => line.includes("new")),
+        second.length,
+        second[0].includes("ligne"),
+      ]).toStrictEqual([true, 1, true]);
     });
 
     it(`[${backend}] TagLib's own sample shows and keeps its second tag`, async () => {
