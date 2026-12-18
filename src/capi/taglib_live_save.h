@@ -68,24 +68,27 @@ inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
 /**
  * Save an MPEG file: SaveOptions choose TagLib's save mask, and the duplicate
  * pass is the lossless one (taglib_id3_duplicate.h) followed by a
- * DoNotDuplicate save, for every option combination.
+ * DoNotDuplicate save, for every option combination. The options choose what
+ * happens to ID3v1 alone; ID3v2 and APEv2 are always saved, so an edit reaches
+ * every copy of its field (taglib-mfmy.30).
  */
 inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
                       bool keepComment30) {
     const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
                                                    : TagLib::ID3v2::v4;
+    constexpr int kOtherTags =
+        TagLib::MPEG::File::ID3v2 | TagLib::MPEG::File::APE;
     if (options.id3v1Mode == 2) {
         // Nothing is copied when ID3v1 is removed. TagLib's own pass is skipped
         // too, but only when an ID3v1 tag is on disk: strip() keeps the
         // in-memory tag otherwise (mpegfile.cpp:361-367), whose values would
         // fill ID3v2 back in, a removed frame included.
         mpeg.strip(TagLib::MPEG::File::ID3v1);
-        return mpeg.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripNone,
-                         version, TagLib::File::DoNotDuplicate);
+        return mpeg.save(kOtherTags, TagLib::File::StripNone, version,
+                         TagLib::File::DoNotDuplicate);
     }
     const bool writeId3v1 = options.id3v1Mode == 0;
-    const int tags = writeId3v1 ? TagLib::MPEG::File::AllTags
-                                : TagLib::MPEG::File::ID3v2;
+    const int tags = writeId3v1 ? TagLib::MPEG::File::AllTags : kOtherTags;
     const auto strip = writeId3v1 ? TagLib::File::StripOthers
                                   : TagLib::File::StripNone;
     taglib_wasm::duplicate_id3_tags_losslessly(&mpeg, tags, strip,

@@ -2269,9 +2269,10 @@ reopened. Calling `save()` while any `saveToFile()` is in flight throws.
 - `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) makes TagLib
   fill missing ID3v1 fields from ID3v2 without overwriting existing non-empty
   ID3v1 fields (and fills missing ID3v2 fields from ID3v1 the same way), so
-  conflicting values can remain different; `"keep"` writes only ID3v2, leaving
-  the on-disk ID3v1 block untouched; `"remove"` deletes the ID3v1 block. The
-  values are exported as the `Id3v1SaveMode` type.
+  conflicting values can remain different; `"keep"` leaves the on-disk ID3v1
+  block untouched; `"remove"` deletes the ID3v1 block. The
+  values are exported as the `Id3v1SaveMode` type. Every mode writes ID3v2 and
+  an APEv2 tag the file already has.
 
 **Note**: For a buffer or `File` input this modifies the in-memory
 representation only; write the buffer to disk or use `saveToFile()`. A handle

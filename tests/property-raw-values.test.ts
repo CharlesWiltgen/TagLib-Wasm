@@ -1487,7 +1487,7 @@ describe("an MPEG save adds no ID3v1 copy of a field ID3v2 holds in another fram
           file.dispose();
         }
       }
-      // ID3v2 text frames store no empty list entry.
+      // TagLib drops an empty entry from an ID3v2.4 text frame on read.
       expect(results).toStrictEqual([
         ["a", "b"],
         ["a", "b"],

@@ -242,12 +242,13 @@ inline TagLib::String ape_item_key(const TagLib::APE::Item& item) {
  * TRACKNUMBER in TRACK; apetag.cpp keyConversions), so a key spelled like the
  * item (a Vorbis YEAR) creates that same item. Other formats keep the two
  * apart; APEv2 has one place, and it belongs to the field the item projects
- * as. Such a key is stored only while that field is absent, after the
- * delta's other keys: it never overwrites a full DATE with a year
- * (taglib-mfmy.25).
+ * as. Such a key is stored only when the edit leaves the file without that
+ * field: it never replaces a DATE the file reports, an ID3v1-only one included
+ * (taglib-mfmy.25). \a current is the file's read before the edit.
  */
 inline void apply_ape_delta(TagLib::APE::Tag* tag,
-                            const TagLib::PropertyMap& delta) {
+                            const TagLib::PropertyMap& delta,
+                            const TagLib::PropertyMap& current) {
     using namespace TagLib;
     std::vector<std::pair<String, String>> projected;
     for (const auto& [mapKey, item] : tag->itemListMap()) {
@@ -286,7 +287,8 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
         }
     }
     for (const auto& [field, item] : itemNamed) {
-        if (!property_read_detail::has_value(tag->properties(), field)) {
+        const PropertyMap& after = delta.contains(field) ? delta : current;
+        if (!property_read_detail::has_value(after, field)) {
             tag->setItem(item.key(), item);
         }
     }
@@ -367,9 +369,13 @@ inline void apply_tag_map_delta(TagLib::Tag* tag,
     if (merged != before) tag->setProperties(merged);
 }
 
-/** Apply \a delta to one tag through that tag's own API. */
+/**
+ * Apply \a delta to one tag through that tag's own API. \a current is the
+ * file's read before the edit.
+ */
 inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
-                            const Mp4AtomNames& mp4Atoms = {}) {
+                            const TagLib::PropertyMap& current,
+                            const Mp4AtomNames& mp4Atoms) {
     if (delta.isEmpty()) return;
     if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag)) {
         apply_mp4_delta(mp4, delta, mp4Atoms);
@@ -380,7 +386,7 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
     } else if (auto* v1 = dynamic_cast<TagLib::ID3v1::Tag*>(tag)) {
         apply_id3v1_delta(v1, delta);
     } else if (auto* ape = dynamic_cast<TagLib::APE::Tag*>(tag)) {
-        apply_ape_delta(ape, delta);
+        apply_ape_delta(ape, delta, current);
     } else if (auto* mkv = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         apply_matroska_delta(mkv, delta);
     } else {
@@ -439,10 +445,11 @@ inline void apply_property_patch(TagLib::File* file,
             spellings);
     };
     for (TagLib::Tag* tag : targets.fanOut) {
-        apply_tag_delta(tag, tag_delta(tag, true), mp4Atoms);
+        apply_tag_delta(tag, tag_delta(tag, true), current, mp4Atoms);
     }
     for (TagLib::Tag* tag : targets.others) {
-        apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false), spellings));
+        apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false), spellings),
+                        current, mp4Atoms);
     }
 }
 

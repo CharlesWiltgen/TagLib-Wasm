@@ -468,6 +468,61 @@ describe("rating transport and shared collection", () => {
 
 // --- 3. single MPEG duplicate policy ---------------------------------------
 
+// Only ID3v1 is the option's business: an edit reaches every other tag the
+// file holds, whichever mode saves it (taglib-mfmy.30).
+describe("an MPEG save writes APEv2 edits in every id3v1 mode", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a cleared comment and a new title reach APEv2`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const results: unknown[] = [];
+      const MODES = ["write", "keep", "remove"] as const;
+      for (const id3v1 of MODES) {
+        const file = await tl.open(
+          await mp3With({
+            id3v2: [textFrame("TIT2", "Kiss")],
+            ape: [
+              apeText("COMMENT", "apec"),
+              apeText("TITLE", "Kiss"),
+              apeText("MOOD", "Calm"),
+            ],
+            id3v1: { title: "Kiss" },
+          }),
+        );
+        let saved: Uint8Array;
+        try {
+          file.setProperties({ comment: [], title: ["New"] });
+          expect(file.save({ id3v1 })).toStrictEqual(true);
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const footer = id3v1AtEnd(saved);
+        const reopened = await tl.open(saved);
+        const { comment, title } = reopened.properties();
+        results.push({
+          id3v1,
+          comment,
+          title,
+          footer: footer && id3v1Field(footer, 3, 30),
+          ape: ["apec", "Calm"].map((text) =>
+            containsBytes(saved, enc.encode(text)),
+          ),
+          staleTitle: containsBytes(saved, apeText("TITLE", "Kiss")),
+        });
+        reopened.dispose();
+      }
+      const expected = { comment: undefined, title: ["New"] };
+      const ape = { ape: [false, true], staleTitle: false };
+      expect(results).toStrictEqual([
+        // BASELINE: "write" always saved every tag.
+        { id3v1: "write", ...expected, footer: "New", ...ape },
+        { id3v1: "keep", ...expected, footer: "Kiss", ...ape },
+        { id3v1: "remove", ...expected, footer: undefined, ...ape },
+      ]);
+    });
+  }
+});
+
 describe("MPEG duplicate policy", () => {
   // Every SaveOptions branch runs the lossless pass. "remove" is a baseline:
   // ID3v1 is stripped first, so no duplicate pass runs at all.

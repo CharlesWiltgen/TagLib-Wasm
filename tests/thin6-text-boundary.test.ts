@@ -201,34 +201,58 @@ describe("strings with an embedded NUL", () => {
           { mean: APPLE_MEAN, name: "N", type: "utf8", value: NUL },
         ]),
     ],
+    [
+      "MP4 freeform item, UTF-8 by type code",
+      "m4a",
+      (file) =>
+        file.setMP4FreeformItems([
+          {
+            mean: APPLE_MEAN,
+            name: "N",
+            type: "other",
+            typeCode: 1,
+            value: new TextEncoder().encode(NUL),
+          },
+        ]),
+    ],
   ];
 
   for (const backend of BACKENDS) {
     it(`[${backend}] are rejected by every text write, and nothing changes`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const results: unknown[] = [];
-      for (const [label, format, write] of WRITES) {
+      const savedAfter = async (
+        format: Format,
+        edit: (file: AudioFile) => void,
+      ): Promise<Uint8Array> => {
         const file = await tl.open(
           new Uint8Array(await readFile(FIXTURE_PATH[format])),
         );
         try {
-          const before = file.properties();
-          let error: unknown;
+          edit(file);
+          expect(file.save()).toStrictEqual(true);
+          return file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+      };
+      for (const [label, format, write] of WRITES) {
+        let error: unknown;
+        const untouched = await savedAfter(format, () => {});
+        const rejected = await savedAfter(format, (file) => {
           try {
             write(file);
           } catch (caught) {
             error = caught;
           }
-          results.push([
-            label,
-            format,
-            error instanceof MetadataError &&
-              error.message.includes("embedded NUL"),
-            JSON.stringify(file.properties()) === JSON.stringify(before),
-          ]);
-        } finally {
-          file.dispose();
-        }
+        });
+        results.push([
+          label,
+          format,
+          error instanceof MetadataError &&
+            error.message.includes("embedded NUL"),
+          Buffer.compare(untouched, rejected) === 0,
+        ]);
       }
       expect(results).toStrictEqual(
         WRITES.map(([label, format]) => [label, format, true, true]),

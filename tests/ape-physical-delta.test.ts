@@ -253,6 +253,49 @@ describe("a property named after an APEv2 item keeps the field stored there", ()
   }
 });
 
+describe("a property named after an APEv2 item keeps a field held only in ID3v1", () => {
+  function id3v1Footer(): Uint8Array {
+    const tag = new Uint8Array(128);
+    tag.set(enc.encode("TAG"), 0);
+    tag.set(enc.encode("1986"), 93);
+    tag[126] = 5;
+    tag[127] = 255;
+    return tag;
+  }
+
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      it(`[${backend}] ${format.name}: the read date and track do not change`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const base = new Uint8Array(await readFile(format.path));
+        const results: unknown[] = [];
+        for (const update of [
+          { YEAR: ["1888"], TRACK: ["77"] },
+          { DATE: [], YEAR: ["1888"], TRACKNUMBER: [], TRACK: ["77"] },
+        ]) {
+          const file = await tl.open(cat(base, id3v1Footer()));
+          let saved: Uint8Array;
+          try {
+            file.setProperties(update);
+            expect(file.save()).toStrictEqual(true);
+            saved = file.getFileBuffer();
+          } finally {
+            file.dispose();
+          }
+          const reopened = await tl.open(saved);
+          const { date, trackNumber } = reopened.properties();
+          results.push([date, trackNumber]);
+          reopened.dispose();
+        }
+        expect(results).toStrictEqual([
+          [["1986"], ["5"]],
+          [["1888"], ["77"]],
+        ]);
+      });
+    }
+  }
+});
+
 describe("APEv2 physical text delta", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMATS) {

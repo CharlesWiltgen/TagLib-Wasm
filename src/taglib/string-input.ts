@@ -8,7 +8,9 @@
  *
  * An embedded NUL is rejected here too: TagLib ends or splits text at it in
  * every format, and a picture, SYLT or POPM string holding one shifts the data
- * stored behind it. No TagLib read returns one, so a read always writes back.
+ * stored behind it. No TagLib text read returns one, so a read always writes
+ * back. A SYLT language is three raw bytes, not text, and may hold NULs
+ * (assertWellFormedString).
  */
 
 import { MetadataError } from "../errors.ts";
@@ -28,8 +30,18 @@ export function hasUnpairedSurrogate(value: string): boolean {
   return false;
 }
 
+/** Reject a string that cannot cross the UTF-8 boundary losslessly. */
+export function assertWellFormedString(value: string, label: string): void {
+  if (hasUnpairedSurrogate(value)) {
+    throw new MetadataError(
+      "write",
+      `Invalid ${label}: contains an unpaired UTF-16 surrogate`,
+    );
+  }
+}
+
 /**
- * Reject a string that no tag can store as given. `nulRemedy` says what to
+ * Reject text that no tag can store as given. `nulRemedy` says what to
  * write instead of an embedded NUL, where there is such a form.
  */
 export function assertStorableString(
@@ -37,12 +49,7 @@ export function assertStorableString(
   label: string,
   nulRemedy?: string,
 ): void {
-  if (hasUnpairedSurrogate(value)) {
-    throw new MetadataError(
-      "write",
-      `Invalid ${label}: contains an unpaired UTF-16 surrogate`,
-    );
-  }
+  assertWellFormedString(value, label);
   if (value.includes("\0")) {
     throw new MetadataError(
       "write",

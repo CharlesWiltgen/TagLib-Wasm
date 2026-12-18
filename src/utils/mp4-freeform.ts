@@ -12,7 +12,10 @@ import type {
   RawMP4FreeformItem,
 } from "../types/tags.ts";
 import { MetadataError } from "../errors.ts";
-import { assertStorableString } from "../taglib/string-input.ts";
+import {
+  assertStorableString,
+  assertWellFormedString,
+} from "../taglib/string-input.ts";
 import { UTF8_DECODER } from "./utf8.ts";
 
 type KnownFreeformType = Exclude<MP4FreeformType, "other">;
@@ -115,7 +118,7 @@ function encodeFreeformValue(
         'MP4 freeform type "utf8" requires a string value',
       );
     }
-    assertStorableString(value, "MP4 freeform utf8 value");
+    assertWellFormedString(value, "MP4 freeform utf8 value");
     return new TextEncoder().encode(value);
   }
   if (type === "integer") {
@@ -194,12 +197,14 @@ export function toRawFreeformItem(item: MP4FreeformItem): RawMP4FreeformItem {
   validateAtomPart("name", item.name);
   assertStorableString(item.mean, "MP4 freeform mean");
   assertStorableString(item.name, "MP4 freeform name");
-  return {
-    mean: item.mean,
-    name: item.name,
-    type: freeformCode(item.type, item.typeCode),
-    value: encodeFreeformValue(item.type, item.value),
-  };
+  const type = freeformCode(item.type, item.typeCode);
+  const value = encodeFreeformValue(item.type, item.value);
+  // TagLib reads this atom type as text whether the caller said "utf8" or
+  // gave the bytes under "other" with typeCode 1.
+  if (type === TYPE_TO_CODE.utf8) {
+    assertStorableString(UTF8_DECODER.decode(value), "MP4 freeform utf8 value");
+  }
+  return { mean: item.mean, name: item.name, type, value };
 }
 
 /** Raw FileHandle entry -> public item. */

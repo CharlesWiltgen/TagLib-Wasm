@@ -301,3 +301,50 @@ for (const backend of BACKENDS) {
     }
   });
 }
+
+// The SYLT language is three raw bytes, not text: an unset one is 00 00 00,
+// and both backends report and store it as it is (taglib-mfmy.28 review).
+it("a SYLT frame with an unset language is written back unchanged on both backends", async () => {
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(new Uint8Array(await readFile(MP3)));
+    let saved: Uint8Array;
+    try {
+      for (const language of ["\0\0\0", "en\0"]) {
+        file.setId3v2Frames("SYLT", [
+          Uint8Array.from([
+            3,
+            ...new TextEncoder().encode(language),
+            2,
+            1,
+            0,
+            ...new TextEncoder().encode("line"),
+            0,
+            0,
+            0,
+            0,
+            10,
+          ]),
+        ]);
+        const [read] = file.getSynchronizedLyrics();
+        expect(read?.language, backend).toStrictEqual(language);
+        file.setSynchronizedLyrics([
+          { ...read, lines: [...read.lines, { timeMs: 20, text: "added" }] },
+        ]);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+        expect((await readBack(backend, saved)).sylt, backend).toStrictEqual([
+          {
+            ...read,
+            lines: [
+              { timeMs: 10, text: "line" },
+              { timeMs: 20, text: "added" },
+            ],
+          },
+        ]);
+      }
+    } finally {
+      file.dispose();
+    }
+  }
+});

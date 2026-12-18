@@ -41,7 +41,10 @@ import {
 } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
-import { assertStorableString } from "./string-input.ts";
+import {
+  assertStorableString,
+  assertWellFormedString,
+} from "./string-input.ts";
 import {
   chapterTimeMs,
   ID3_TIME_MAX_MS,
@@ -275,7 +278,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void {
     assertMp3(this.getFormat(), "setSynchronizedLyrics");
     for (const entry of lyrics) {
-      assertStorableString(entry.language, "synchronized lyrics language");
+      assertWellFormedString(entry.language, "synchronized lyrics language");
       if (entry.description !== undefined) {
         assertStorableString(
           entry.description,
