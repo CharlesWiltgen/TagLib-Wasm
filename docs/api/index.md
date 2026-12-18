@@ -1495,6 +1495,10 @@ integer `BARCODE`) survives every property write and clear; use
 `removeMP4Item()` / `setMP4FreeformItems()` to remove one. The same applies to
 `setProperty()` and `removeProperty()`.
 
+When one map names a field under two spellings, a value wins over an empty
+array, and between two values the one under the standard key wins, whatever
+their order.
+
 A value containing an embedded NUL throws `MetadataError` before anything
 changes, as in every method that writes text: no tag can store one. Write
 several values as separate list entries.

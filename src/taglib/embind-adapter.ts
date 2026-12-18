@@ -134,7 +134,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // means the patch was malformed (nothing applied) or the apply failed part
   // way; reads then report whatever the live file holds.
   const applyPropertyPatch = (
-    update: Record<string, string[]> | Readonly<Record<string, string[]>>,
+    update: Readonly<Record<string, readonly string[] | undefined>>,
   ): boolean => {
     if (!rawProperties.setProperties(encodeNativePropertyPatch(update))) {
       throw new MetadataError(
@@ -191,7 +191,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           : raw.loadPartial(head, tail, totalSize);
       return loaded || throwIfAmbiguous(totalSize);
     },
-    setProperties(update: Record<string, string[]>): boolean {
+    setProperties(
+      update: Readonly<Record<string, readonly string[] | undefined>>,
+    ): boolean {
       return applyPropertyPatch(update);
     },
     setProperty(key: string, value: string): boolean {

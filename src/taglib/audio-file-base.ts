@@ -92,17 +92,9 @@ export abstract class BaseAudioFileImpl {
   }
 
   setProperties(properties: PropertyMap): void {
-    const wire: Record<string, string[]> = {};
-    for (const [key, values] of Object.entries(properties)) {
-      if (values === undefined) continue;
-      Object.defineProperty(wire, canonicalPropertyKey(key), {
-        value: values,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    this.handle.setProperties(wire);
+    // Keys go through as the caller spelled them: toNativePropertyPatch
+    // resolves them, and needs every spelling to settle one named twice.
+    this.handle.setProperties(properties);
   }
 
   getProperty(key: string): string[] | undefined {

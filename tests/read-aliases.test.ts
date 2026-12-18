@@ -1049,3 +1049,54 @@ describe("typed round-trip with legacy names (taglib-7ru2)", () => {
     }).toStrictEqual({ number: true, legacy: false });
   });
 });
+
+// One update can name a field twice, under two spellings. The result must not
+// depend on key order: the later removal used to erase the value (taglib-v7f3).
+describe("one update naming a field under two spellings", () => {
+  const UPDATES: ReadonlyArray<[Record<string, string[]>, string[]]> = [
+    [{ ALBUMARTIST: ["A"], "ALBUM ARTIST": [] }, ["A"]],
+    [{ "ALBUM ARTIST": [], ALBUMARTIST: ["A"] }, ["A"]],
+    [{ ALBUMARTIST: [], "ALBUM ARTIST": ["A"] }, ["A"]],
+    [{ albumArtist: ["A"], "Album Artist": [] }, ["A"]],
+    [{ ALBUMARTIST: ["A"], "ALBUM ARTIST": ["B"] }, ["A"]],
+    [{ "ALBUM ARTIST": ["B"], ALBUMARTIST: ["A"] }, ["A"]],
+  ];
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] keeps the value, and the standard spelling's of two`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const results: unknown[] = [];
+      for (const format of ["mp3", "flac", "m4a", "wv", "wma"] as const) {
+        for (const [update] of UPDATES) {
+          const file = await tl.open(
+            new Uint8Array(await readFile(FIXTURE_PATH[format])),
+          );
+          file.setProperties(update);
+          file.save();
+          const reopened = await tl.open(file.getFileBuffer());
+          results.push([format, reopened.properties().albumArtist]);
+          file.dispose();
+          reopened.dispose();
+        }
+      }
+      expect(results).toStrictEqual(
+        ["mp3", "flac", "m4a", "wv", "wma"].flatMap((format) =>
+          UPDATES.map(([, expected]) => [format, expected]),
+        ),
+      );
+    });
+
+    it(`[${backend}] removes the field when every spelling is empty`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      );
+      try {
+        file.setProperty("albumArtist", "A");
+        file.setProperties({ ALBUMARTIST: [], "ALBUM ARTIST": [] });
+        expect(file.properties().albumArtist).toBeUndefined();
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});

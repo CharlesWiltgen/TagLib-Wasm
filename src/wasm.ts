@@ -166,7 +166,9 @@ export interface FileHandle {
   save(options?: SaveOptions): RenderOutcome;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
-  setProperties(props: Record<string, string[]>): void;
+  setProperties(
+    props: Readonly<Record<string, readonly string[] | undefined>>,
+  ): void;
   getProperty(key: string): string;
   setProperty(key: string, value: string): void;
   isMP4(): boolean;

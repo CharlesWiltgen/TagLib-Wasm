@@ -72,6 +72,28 @@ function setOwnValue(
   });
 }
 
+/** What an update says about one field, and the spelling it used. */
+type FieldEdit = { spelling: string; values: readonly string[] };
+
+/**
+ * Which of two edits of one field (ALBUMARTIST and "ALBUM ARTIST" in one
+ * update) counts, whatever their order: a value over a removal, then the
+ * spelling a read prefers. Between equals the later one wins.
+ */
+function settleFieldEdit(
+  field: string,
+  earlier: FieldEdit | undefined,
+  later: FieldEdit,
+): FieldEdit {
+  if (earlier === undefined) return later;
+  const removes = (edit: FieldEdit) => edit.values.length === 0;
+  if (removes(earlier) !== removes(later)) {
+    return removes(earlier) ? later : earlier;
+  }
+  const rank = (edit: FieldEdit) => propertySpellingRank(field, edit.spelling);
+  return rank(earlier) < rank(later) ? earlier : later;
+}
+
 /**
  * Convert a caller's partial property update into the native patch payload:
  * canonical wire keys (an empty list removes) and the spellings table. Native
@@ -82,12 +104,19 @@ function setOwnValue(
 export function toNativePropertyPatch(
   update: Readonly<Record<string, readonly string[] | undefined>>,
 ): NativePropertyPatch {
-  const edits: Record<string, NativePropertyValue> = {};
-  for (const [key, values] of Object.entries(update)) {
+  const fields = new Map<string, FieldEdit>();
+  for (const [spelling, values] of Object.entries(update)) {
     if (values === undefined) continue;
-    assertValidPropertyKey(key);
-    assertValidPropertyValues(key, values);
-    const target = canonicalPropertyKey(key);
+    assertValidPropertyKey(spelling);
+    assertValidPropertyValues(spelling, values);
+    const field = canonicalPropertyKey(spelling);
+    fields.set(
+      field,
+      settleFieldEdit(field, fields.get(field), { spelling, values }),
+    );
+  }
+  const edits: Record<string, NativePropertyValue> = {};
+  for (const [target, { values }] of fields) {
     const mp4Atom = values.length > 0 ? mp4FreeformAtomFor(target) : undefined;
     setOwnValue(
       edits,

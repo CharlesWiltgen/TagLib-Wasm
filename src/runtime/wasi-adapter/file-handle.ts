@@ -183,7 +183,9 @@ export class WasiFileHandle implements FileHandle {
     return copy;
   }
 
-  setProperties(properties: Record<string, string[]>): boolean {
+  setProperties(
+    properties: Readonly<Record<string, readonly string[] | undefined>>,
+  ): boolean {
     this.checkNotDestroyed();
     // A failed apply can leave part of the edit applied, so the cached
     // projection is dropped whether or not the write is accepted.
