@@ -69,6 +69,8 @@ function containerEnd(
   // end lies outside what we are vouching for.
   if (at >= bytes.length) return bytes.length < limit ? null : undefined;
   if (at + 8 > bytes.length) return undefined;
+  // Another tag whose header the buffer cuts off.
+  if (startsWith(bytes, "ID3", at)) return undefined;
   if (startsWith(bytes, "fLaC", at)) return flacEnd(bytes, limit, at);
   if (startsWith(bytes, "ftyp", at + 4)) return mp4MoovEnd(bytes, limit, at);
   if (startsWith(bytes, "OggS", at)) return oggMetadataEnd(bytes, limit, at);

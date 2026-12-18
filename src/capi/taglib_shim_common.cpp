@@ -6,6 +6,7 @@
 
 #include "taglib_shim_common.h"
 #include "taglib_id3v2_factory.h"
+#include "taglib_later_id3v2.h"
 
 #include <cstring>
 
@@ -46,8 +47,10 @@ TagLib::File* new_id3v2_file(TagLib::IOStream* stream) {
 
 TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream) {
     switch (format) {
-        case TL_FORMAT_MP3:      return new_id3v2_file<TagLib::MPEG::File>(stream);
-        case TL_FORMAT_FLAC:     return new_id3v2_file<TagLib::FLAC::File>(stream);
+        case TL_FORMAT_MP3:      return new_id3v2_file<
+            taglib_wasm::WithLaterId3v2Tags<TagLib::MPEG::File>>(stream);
+        case TL_FORMAT_FLAC:     return new_id3v2_file<
+            taglib_wasm::WithLaterId3v2Tags<TagLib::FLAC::File>>(stream);
         case TL_FORMAT_M4A:      return new TagLib::MP4::File(stream);
         case TL_FORMAT_OGG:      return new TagLib::Ogg::Vorbis::File(stream);
         case TL_FORMAT_WAV:      return new_id3v2_file<TagLib::RIFF::WAV::File>(stream);
@@ -58,7 +61,8 @@ TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream)
         case TL_FORMAT_MPC:      return new TagLib::MPC::File(stream);
         case TL_FORMAT_ASF:      return new TagLib::ASF::File(stream);
         case TL_FORMAT_DSF:      return new_id3v2_file<TagLib::DSF::File>(stream);
-        case TL_FORMAT_TTA:      return new_id3v2_file<TagLib::TrueAudio::File>(stream);
+        case TL_FORMAT_TTA:      return new_id3v2_file<
+            taglib_wasm::WithLaterId3v2Tags<TagLib::TrueAudio::File>>(stream);
         case TL_FORMAT_OGG_FLAC: return new TagLib::Ogg::FLAC::File(stream);
         case TL_FORMAT_SPEEX:    return new TagLib::Ogg::Speex::File(stream);
         case TL_FORMAT_DSDIFF:   return new_id3v2_file<TagLib::DSDIFF::File>(stream);

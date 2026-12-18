@@ -15,6 +15,7 @@
 #include "taglib_ape_tag.h"
 #include "taglib_file_type.h"
 #include "taglib_id3v23_text.h"
+#include "taglib_later_id3v2.h"
 #include "taglib_mp4_genre.h"
 #include "taglib_shim_common.h"
 
@@ -119,17 +120,6 @@ bool has_audio_evidence(const TagLib::File* file) {
             props->channels() > 0 || props->lengthInMilliseconds() > 0);
 }
 
-/** Offset of the first byte after a leading ID3v2 tag (TagLib's own rule). */
-TagLib::offset_t header_position(TagLib::IOStream* stream) {
-    rewind(stream);
-    const TagLib::ByteVector data =
-        stream->readBlock(TagLib::ID3v2::Header::size());
-    rewind(stream);
-    if (!data.startsWith(TagLib::ID3v2::Header::fileIdentifier())) return 0;
-    return static_cast<TagLib::offset_t>(
-        TagLib::ID3v2::Header(data).completeTagSize());
-}
-
 TagLib::ByteVector read_at(TagLib::IOStream* stream, TagLib::offset_t at,
                            unsigned int length) {
     stream->clear();
@@ -206,6 +196,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     taglib_wasm::resolve_mp4_genre_precedence(file.get());
     taglib_wasm::recover_ape_items(file.get());
     taglib_wasm::restore_id3v23_text(file.get());
+    taglib_wasm::read_later_id3v2_tags(file.get());
     SelectedFile out;
     out.format = format;
     out.ref = std::make_unique<TagLib::FileRef>(file.release());
@@ -252,7 +243,7 @@ uint32_t crc32_ieee(const TagLib::ByteVector& data) {
  */
 bool tta1_header_valid(TagLib::IOStream* stream) {
     const TagLib::ByteVector header =
-        read_at(stream, header_position(stream), 22);
+        read_at(stream, after_id3v2_tags(stream), 22);
     if (header.size() < 22 || !header.startsWith("TTA1")) return false;
     return header.toUInt(18, false) == crc32_ieee(header.mid(0, 18));
 }
@@ -273,11 +264,11 @@ bool anchored_probe(tl_format format, TagLib::IOStream* stream) {
         case TL_FORMAT_OPUS:
             return ogg_probe(format, stream, true);
         case TL_FORMAT_FLAC:
-            return read_at(stream, header_position(stream), 4) == "fLaC";
+            return read_at(stream, after_id3v2_tags(stream), 4) == "fLaC";
         case TL_FORMAT_MPC: return TagLib::MPC::File::isSupported(stream);
         case TL_FORMAT_WV: return TagLib::WavPack::File::isSupported(stream);
         case TL_FORMAT_APE:
-            return read_at(stream, header_position(stream), 4) == "MAC ";
+            return read_at(stream, after_id3v2_tags(stream), 4) == "MAC ";
         case TL_FORMAT_TTA: return tta1_header_valid(stream);
         case TL_FORMAT_M4A: return TagLib::MP4::File::isSupported(stream);
         case TL_FORMAT_ASF: return TagLib::ASF::File::isSupported(stream);
@@ -383,7 +374,7 @@ bool may_be_module_title(TagLib::IOStream* stream, const SelectedFile& found) {
         return std::none_of(numbers.begin(), numbers.end(),
                             [](char byte) { return byte > 0 && byte < 0x20; });
     }
-    if (is_tracker_format(found.format) || header_position(stream) > 0) {
+    if (is_tracker_format(found.format) || after_id3v2_tags(stream) > 0) {
         return false;
     }
     const TagLib::AudioProperties* props = found.ref->file()->audioProperties();

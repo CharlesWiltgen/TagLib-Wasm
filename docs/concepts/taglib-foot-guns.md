@@ -92,6 +92,32 @@ Frames that are not text and do not exist in ID3v2.3 (`RVA2`, `EQU2`, `ASPI`,
 **Tests.** `tests/id3-save-options.test.ts` ("an ID3v2.3 save keeps text its own
 frames cannot hold").
 
+## ID3v2: a second tag at the start of the file is deleted
+
+This applies to MP3, TrueAudio and FLAC files.
+
+**TagLib.** Some files start with two or more ID3v2 tags, usually because a
+program added a tag without removing the old one. TagLib reads only the first
+and treats the others as empty space: their fields are never shown, and every
+save overwrites them, even one that changes nothing. The second tag can be the
+fuller one. In TagLib's own sample file it holds the cover art, track number,
+genre and MusicBrainz IDs.
+
+**TagLib-Wasm.** All the tags are kept:
+
+- The first tag's value is shown. Fields and pictures it lacks come from the
+  next tag that has them.
+- An edit changes the field in every tag that holds it. Players disagree about
+  which tag to show, so a value left in one of them would still appear
+  somewhere.
+- Everything else in the later tags stays as it is, byte for byte.
+
+There is no standard for this. ID3v2.4 says a later tag replaces or updates an
+earlier one, but most software shows the first: Mutagen, eyeD3, Kid3 and
+ExifTool show it alone, and FFmpeg fills in from the others as TagLib-Wasm does.
+
+**Tests.** `tests/id3v2-several-tags.test.ts`.
+
 ## ID3v2: a genre in parentheses is deleted
 
 This applies to every format that can hold an ID3v2 tag: MP3, WAV, AIFF,
