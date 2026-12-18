@@ -19,9 +19,10 @@ export interface SaveOptions {
   /**
    * ID3v2 version written for MP3 files. Default `4`.
    *
-   * v2.3 output is intentionally lossy: TagLib converts TDRC to
-   * TYER+TDAT+TIME, TDOR to TORY, TIPL/TMCL to IPLS, drops v2.4-only frames
-   * and coerces UTF-8 text to UTF-16.
+   * v2.3 output uses that version's frames: TDRC becomes TYER+TDAT+TIME, TDOR
+   * TORY, TIPL/TMCL IPLS, and UTF-8 text UTF-16. Text they cannot hold (the
+   * date "1986-03", a mood) is kept in a TXXX frame and reads back as before;
+   * v2.4-only frames that are not text are dropped.
    */
   readonly id3v2Version?: 3 | 4;
 

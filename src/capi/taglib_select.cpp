@@ -14,6 +14,7 @@
 #include "taglib_select.h"
 #include "taglib_ape_tag.h"
 #include "taglib_file_type.h"
+#include "taglib_id3v23_text.h"
 #include "taglib_mp4_genre.h"
 #include "taglib_shim_common.h"
 
@@ -130,6 +131,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     if (file == nullptr || !file->isValid()) return {};
     taglib_wasm::resolve_mp4_genre_precedence(file.get());
     taglib_wasm::recover_ape_items(file.get());
+    taglib_wasm::restore_id3v23_text(file.get());
     SelectedFile out;
     out.format = format;
     out.ref = std::make_unique<TagLib::FileRef>(file.release());

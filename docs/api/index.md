@@ -2269,9 +2269,11 @@ reopened. Calling `save()` while any `saveToFile()` is in flight throws.
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
 - `id3v2Version?: 3 | 4` — version written for MP3 files (default `4`). v2.3
-  output is TagLib's documented lossy downgrade: TDRC becomes TYER+TDAT+TIME,
-  TDOR becomes TORY, TIPL/TMCL become IPLS, v2.4-only frames are dropped, and
-  UTF-8 text is coerced to UTF-16.
+  output uses that version's frames: TDRC becomes TYER+TDAT+TIME, TDOR becomes
+  TORY, TIPL/TMCL become IPLS, and UTF-8 text becomes UTF-16. Text those frames
+  cannot hold, such as the date `1986-03` or a mood, is
+  [kept in a custom frame](../concepts/taglib-foot-guns.md#mp3-an-id3v23-save-cuts-dates-and-genres-and-drops-mood);
+  v2.4-only frames that are not text are dropped.
 - `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) makes TagLib
   fill missing ID3v1 fields from ID3v2 without overwriting existing non-empty
   ID3v1 fields (and fills missing ID3v2 fields from ID3v1 the same way), so

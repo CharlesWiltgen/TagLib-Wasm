@@ -24,6 +24,7 @@
 #include "taglib_ape_tag.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v2_frames.h"
+#include "taglib_id3v23_text.h"
 
 #include <fileref.h>
 #include <id3v2tag.h>
@@ -87,6 +88,9 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
         // in-memory tag otherwise (mpegfile.cpp:361-367), whose values would
         // fill ID3v2 back in, a removed frame included.
         mpeg.strip(TagLib::MPEG::File::ID3v1);
+        if (version == TagLib::ID3v2::v3) {
+            taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
+        }
         return mpeg.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripNone,
                          version, TagLib::File::DoNotDuplicate);
     }
@@ -95,6 +99,9 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
                          : TagLib::MPEG::File::ID3v2;
     taglib_wasm::duplicate_id3_tags_losslessly(
         &mpeg, tags, TagLib::File::StripNone, keepComment30);
+    if (version == TagLib::ID3v2::v3) {
+        taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
+    }
     return mpeg.save(tags, TagLib::File::StripNone, version,
                      TagLib::File::DoNotDuplicate);
 }

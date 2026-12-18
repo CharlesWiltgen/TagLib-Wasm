@@ -50,15 +50,47 @@ it. With `id3v1: "write"` (the default) both directions run and ID3v1 is
 written. With `"keep"` only ID3v1's values fill ID3v2, and the ID3v1 block
 stays as it is on disk. With `"remove"` nothing is copied.
 
-`id3v2Version: 3` is a separate, lossy conversion: ID3v2.3 has no `TDRC`, and
-TagLib's conversion drops or shortens a date that is not a plain year
-(`n/a` is dropped, `unknown` becomes `unkn`), and a `TCON` of `255` reads back
-empty.
+`id3v2Version: 3` converts some values as well; see the next entry.
 
 **Tests.** `tests/property-raw-values.test.ts` ("an MPEG save keeps a
 TRCK/TDRC that narrows to 0", "an MPEG save adds no ID3v1 copy of a field ID3v2
 holds in another frame"), `tests/live-round10-fixes.test.ts` ("MPEG duplicate
 policy") and `tests/live-handle-preservation.test.ts`.
+
+## MP3: an ID3v2.3 save cuts dates and genres and drops mood
+
+**TagLib.** ID3v2.3 stores a year in four digits and has no frame for some
+ID3v2.4 text. `save({ id3v2Version: 3 })` lost what did not fit:
+
+| Value                                                            | After the save     |
+| ---------------------------------------------------------------- | ------------------ |
+| date `1986-03`                                                   | `1986`             |
+| date `unknown`                                                   | `unkn`             |
+| date `n/a`                                                       | gone               |
+| original date `1986-03-25`                                       | `1986`             |
+| several genres without an ID3v1 number                           | only the first one |
+| genre `(Live)` or `255`                                          | empty              |
+| mood, release date, tagging date, disc subtitle, produced notice | gone               |
+
+**TagLib-Wasm.** A value that would not read back the same is also written to a
+custom text frame (`TXXX`), and the two read back as one value. The standard
+frame is still written when it holds something true, such as the year of
+`1986-03`, so other software shows it. Values that fit are written as before,
+without a custom frame. A later ID3v2.4 save moves the value into its own frame.
+
+The ID3v2.3 specification offers `TXXX` for text without a frame, but names no
+fallback for these values, so this is a convention. The names are the ones other
+software uses: `mood` and `RELEASEDATE` are MusicBrainz Picard's, and the rest
+follow the common rule of naming the frame after its field (`DATE`, `GENRE`,
+`ORIGINALDATE`, `TAGGINGDATE`, `PRODUCEDNOTICE`, `DISCSUBTITLE`). Software that
+does not know them may ignore the frame or show it as an extra field. A `TXXX`
+frame another program wrote for its own use is left alone.
+
+Frames that are not text and do not exist in ID3v2.3 (`RVA2`, `EQU2`, `ASPI`,
+`SEEK`, `SIGN`) are still dropped.
+
+**Tests.** `tests/id3-save-options.test.ts` ("an ID3v2.3 save keeps text its own
+frames cannot hold").
 
 ## APEv2: a save can delete audio, and drops items TagLib could not read
 
