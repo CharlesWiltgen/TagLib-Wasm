@@ -121,6 +121,12 @@ inline bool is_item_head(const ByteVector& data, unsigned int at,
     return nul < limit && nul - keyStart >= 2;
 }
 
+/** Whether \a bytes are all zero (or none). */
+inline bool is_padding(const ByteVector& bytes) {
+    return std::all_of(bytes.begin(), bytes.end(),
+                       [](char byte) { return byte == 0; });
+}
+
 /** A tag's body: its first items, and the bytes after them. */
 struct Body {
     std::vector<ByteVector> items;
@@ -148,8 +154,6 @@ struct Search {
     std::optional<unsigned int> start;
     /** The number of items from there. */
     unsigned int count = 0;
-    /** Some item ends at the footer, whether or not its start was accepted. */
-    bool sawItems = false;
 };
 
 /**
@@ -172,7 +176,6 @@ inline Search find_start(const ByteVector& data, unsigned int itemCount) {
         if (next == itemsFrom.end()) continue;
         const unsigned int count = next->second + 1;
         itemsFrom.emplace(at, count);
-        search.sawItems = true;
         const bool headed = at >= kFooterSize &&
                             is_header_at(data, at - kFooterSize) &&
                             u32_at(data, at - kFooterSize + 16) == count;
@@ -212,10 +215,13 @@ struct Region {
  * The claimed start is established when
  *   - an APE header stating the footer's size stands in front of it, or
  *   - an item head stands there and the footer's number of items follows, or
- *   - the stated number of items fills the claim exactly, the first one named.
- * With fewer items than stated filling it, a search decides first: the claim
- * may start at a later item. (TagLib itself overstates the number when it
- * writes an empty item.)
+ *   - the stated number of items fills the claim but for padding, and the
+ *     first is not itself only zeros (zero-filled audio reads as items with no
+ *     key).
+ * Without such a header, a claim that holds another tag's marker after its
+ * items reaches into that tag and is not believed. With fewer items than
+ * stated filling it, a search decides first: the claim may start at a later
+ * item. (TagLib itself overstates the number when it writes an empty item.)
  */
 inline Region locate(TagLib::File* file, offset_t end) {
     Region region;
@@ -254,17 +260,20 @@ inline Region locate(TagLib::File* file, offset_t end) {
         const ByteVector header = header_before(claimedBody);
         const bool sealed =
             !header.isEmpty() && u32_at(header, 12) == footer.tagSize();
-        const bool filled = split.rest.isEmpty();
-        const bool named =
-            body.isEmpty() || is_item_head(body, 0, body.size()) ||
-            (filled && body[kItemHead] != 0);
+        const bool filled = is_padding(split.rest);
+        const bool begins =
+            is_item_head(body, 0, body.size()) ||
+            (filled && !split.items.empty() && !is_padding(split.items.front()));
+        const bool overlaps =
+            split.rest.find(TagLib::APE::Tag::fileIdentifier()) >= 0;
         const bool counted =
             split.items.size() == std::min(stated, kMaxItems);
-        if (sealed || (named && counted)) {
+        const bool empty = body.isEmpty() && stated == 0;
+        if (sealed || empty || (begins && counted && !overlaps)) {
             accept(claimedBody, std::move(split));
             return region;
         }
-        if (named && filled) fallback = std::move(split);
+        if (begins && filled) fallback = std::move(split);
     }
 
     const offset_t from = std::max<offset_t>(0, footerAt - kSearchLimit);
@@ -275,7 +284,7 @@ inline Region locate(TagLib::File* file, offset_t end) {
         region.searched = true;
         accept(from + *search.start,
                split_body(data.mid(*search.start), search.count));
-    } else if (fallback && !(fallback->items.empty() && search.sawItems)) {
+    } else if (fallback) {
         accept(claimedBody, std::move(*fallback));
     }
     return region;
@@ -373,8 +382,7 @@ inline ByteVector render_edited(const Body& onDisk,
     for (const auto& [key, item] : live) {
         if (written.insert(key).second) append(item.render());
     }
-    const bool padding = std::all_of(onDisk.rest.begin(), onDisk.rest.end(),
-                                     [](char byte) { return byte == 0; });
+    const bool padding = is_padding(onDisk.rest);
     if (count == 0 && padding) return {};
     if (!padding) body.append(onDisk.rest);
     TagLib::APE::Footer footer;

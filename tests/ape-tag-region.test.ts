@@ -102,6 +102,10 @@ const UNRECOVERABLE: Record<string, Uint8Array> = {
   "two possible starts": TWO_STARTS,
   "size and count both wrong": apeTag(PLAIN, { sizeOff: 45, count: 7 }),
   // The search takes no one-character key for an item, so the count never fits.
+  "size claims no items, last key invalid": apeTag(
+    [TITLE, MOOD, item("X", "kept")],
+    { sizeOff: -(TITLE.length + MOOD.length + 8 + 2 + 4) },
+  ),
   "size claims no items, one key invalid": apeTag(
     [TITLE, item("X", "kept"), MOOD],
     { sizeOff: -(TITLE.length + 8 + 2 + 4 + MOOD.length) },
@@ -228,7 +232,9 @@ describe("an ID3v1 footer after a damaged APEv2 tag survives", () => {
 });
 
 // At 131 bytes the tag's header puts the "TAG" of "APETAGEX" where an ID3v1
-// block would start, so a footer TagLib dropped looked present and stayed lost.
+// block would start. Guards settle_id3v1, which asks the bytes for the block:
+// without the check in trailing_id3v1_block a footer TagLib dropped looks
+// present and stays lost.
 describe("an APEv2 tag of 131 bytes is not taken for an ID3v1 block", () => {
   const items = [item("Title", "x".repeat(53))];
   const genreOnly = new Uint8Array(128);
@@ -257,6 +263,10 @@ describe("a correct APEv2 footer is believed whatever the items hold", () => {
       apeTag([TITLE, item("", "v"), MOOD], { header }),
     "a 300-character key": (header) =>
       apeTag([TITLE, item("K".repeat(300), "v"), MOOD], { header }),
+    "an empty key first": (header) =>
+      apeTag([item("", "v"), TITLE, MOOD], { header }),
+    "a one-character key first, and padding": (header) =>
+      apeTag([item("X", "v"), TITLE, cat(MOOD, pad)], { header }),
     "a count too low": (header) =>
       apeTag([TITLE, MOOD, item("Extra", "e")], { header, count: 2 }),
   };
@@ -289,6 +299,35 @@ describe("a correct APEv2 footer is believed whatever the items hold", () => {
       }
       expect(results).toStrictEqual(expected);
     });
+  }
+});
+
+describe("a claim reaching into an older APEv2 tag is not believed", () => {
+  const older = apeTag([item("Album", "old"), item("Genre", "old")]);
+  for (const backend of BACKENDS) {
+    for (const format of FORMAT_NAMES) {
+      it(`[${backend}] ${format}: the last tag is read and edited, the older one stays`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = cat(await audioOf(format), older);
+        const last = apeTag([MOOD], { sizeOff: older.length });
+        const opened = await tl.open(cat(audio, last));
+        const read = opened.getProperty("MOOD");
+        opened.dispose();
+        const bytes = await saved(tl, cat(audio, last), (file) =>
+          file.setProperty("MOOD", "New"),
+        );
+        expect([
+          read,
+          same(
+            afterId3v2(withoutId3v1(bytes)),
+            cat(
+              afterId3v2(audio),
+              apeTag([item("MOOD", "New", 1)], { header: true }),
+            ),
+          ),
+        ]).toStrictEqual([["Calm"], true]);
+      });
+    }
   }
 });
 

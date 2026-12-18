@@ -78,7 +78,7 @@ Both happened on a save that changed nothing.
 
 **TagLib-Wasm.** The size in the footer is checked, not trusted. It is believed
 when a matching APE header stands where the tag should start, or when the
-stated number of items can be read from there.
+stated number of items can be read from there without running into another tag.
 
 - Otherwise the real start is looked for. Each item states its own length, so
   reading forward from the real start ends exactly at the footer. A start is
