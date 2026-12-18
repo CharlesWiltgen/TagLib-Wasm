@@ -111,10 +111,12 @@ genre and MusicBrainz IDs.
   which tag to show, so a value left in one of them would still appear
   somewhere.
 - Everything else in the later tags stays as it is, byte for byte, frames
-  TagLib cannot represent included. The exception is an edit of a field in an
-  ID3v2.2 tag, or in one with an extended header, a footer or
-  unsynchronisation: TagLib rewrites that tag as ID3v2.4. When that would
-  destroy an encrypted or grouped frame, `save()` throws and writes nothing.
+  TagLib cannot represent included. The exception is an edit of a field in a
+  later ID3v2.2 tag: TagLib rewrites that tag as ID3v2.4, without the frames
+  that version has no name for.
+- When an edit changes a field in a later tag that is damaged (junk in the
+  padding, wrong frame sizes) or has an extended header, `save()` throws a
+  `FileOperationError` and writes nothing. Edits of other fields still save.
 - Up to 16 later tags, with 2,000 frames in all, are read and edited. Any more
   are kept but not shown.
 

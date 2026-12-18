@@ -426,6 +426,9 @@ inline void apply_property_patch(TagLib::File* file,
                                  const PropertySpellings& spellings) {
     using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return;
+    if (auto* holder = dynamic_cast<HoldsPropertySpellings*>(file)) {
+        holder->spellings = spellings;
+    }
     const TagLib::PropertyMap current = read_properties(file);
     TagLib::PropertyMap delta;
     Mp4AtomNames mp4Atoms;

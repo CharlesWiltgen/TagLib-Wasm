@@ -545,6 +545,116 @@ describe("a file that starts with several ID3v2 tags", () => {
       ]).toStrictEqual([true, 1, true]);
     });
 
+    it(`[${backend}] a damaged frame in a later tag does not spread`, async () => {
+      const tl = await init();
+      const second = id3v2([
+        ["SYLT", Uint8Array.of(3)],
+        ["COMM", enc.encode("\u0003en")],
+        text("TALB", "Album"),
+      ]);
+      let bytes: Uint8Array = cat(id3v2(FIRST), second, await audioOf("mp3"));
+      for (let save = 0; save < 3; save++) {
+        bytes = await edited(tl, bytes, () => {}, { id3v1: "remove" });
+        expect(tagsOf(bytes)[0]).toStrictEqual(["TIT2=First", "TPE1=Artist"]);
+        expect(Buffer.from(bytes).includes(Buffer.from(second))).toBe(true);
+      }
+    });
+
+    it(`[${backend}] a flagged frame in a later tag is shown and replaced`, async () => {
+      const tl = await init();
+      // "Discard this frame if the tag is altered": 0x40 in ID3v2.4.
+      const flagged = id3v2([text("TALB", "Old"), text("TCOM", "Composer")]);
+      flagged[10 + 8] = 0x40;
+      const source = cat(id3v2(FIRST), flagged, await audioOf("mp3"));
+      const file = await tl.open(source.slice());
+      expect(file.getProperty("album")).toStrictEqual(["Old"]);
+      file.dispose();
+      const bytes = await edited(tl, source, (f) =>
+        f.setProperty("album", "New"),
+      );
+      expect(new Set(tagsOf(bytes)[1])).toStrictEqual(
+        new Set(["TALB=New", "TCOM=Composer"]),
+      );
+    });
+
+    it(`[${backend}] unusual forms of a later tag are edited in place`, async () => {
+      const tl = await init();
+      const frames = [
+        text("TALB", "Album"),
+        ["TCOM", enc.encode("\u0003secret"), 0x04] as Frame,
+        ["PRIV", enc.encode("o\0\u0001")] as Frame, // a short last frame
+      ];
+      const withFlags = (flags: number, footer = false) => {
+        const tag = id3v2(frames);
+        tag[5] = flags;
+        if (!footer) return tag;
+        const end = tag.slice(0, 10);
+        end.set(enc.encode("3DI"), 0);
+        return cat(tag, end);
+      };
+      const forms = {
+        footer: withFlags(0x10, true),
+        experimental: withFlags(0x20),
+        unsynchronised: withFlags(0x80),
+      };
+      for (const [name, second] of Object.entries(forms)) {
+        const bytes = Buffer.from(
+          await edited(
+            tl,
+            cat(id3v2(FIRST), second, await audioOf("mp3")),
+            (file) => file.setProperty("album", "New"),
+            { id3v1: "remove" },
+          ),
+        );
+        const tags = tagsOf(new Uint8Array(bytes));
+        expect(tags[1], name).toContain("TALB=New");
+        expect(tags[1], name).toContain("TCOM=secret");
+        expect(tags[1], name).toContain("PRIV=|\u0001");
+        expect(bytes.includes(Buffer.from("Album")), name).toBe(false);
+      }
+    });
+
+    it(`[${backend}] an edit of a later tag with unread bytes is refused, and only that`, async () => {
+      const tl = await init();
+      const junk = id3v2([text("TALB", "Album")], 40);
+      junk.set(enc.encode("not padding"), junk.length - 20);
+      // A picture whose size is plain, where ID3v2.4 wants it syncsafe.
+      const picture = id3v2([text("TALB", "Album"), cover(3, "x".repeat(200))]);
+      const at = Buffer.from(picture).indexOf("APIC") + 4;
+      picture.set([0, 0, 0, readSyncsafe(picture, at)], at);
+      for (const [name, second] of Object.entries({ junk, picture })) {
+        const source = cat(id3v2(FIRST), second, await audioOf("mp3"));
+        const kept = await edited(tl, source, (file) =>
+          file.setProperty("artist", "New"),
+        );
+        expect(Buffer.from(kept).includes(Buffer.from(second)), name).toBe(
+          true,
+        );
+        const file = await tl.open(source.slice());
+        file.setProperty("album", "New");
+        expect(() => file.save(), name).toThrow("second ID3v2 tag");
+        expect(Buffer.compare(file.getFileBuffer(), source), name).toBe(0);
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] an edit reaches a later tag's other spelling of the field`, async () => {
+      const tl = await init();
+      const bytes = await edited(
+        tl,
+        cat(
+          id3v2([...FIRST, text("TPE2", "Old")]),
+          id3v2([text("TXXX", "ALBUM ARTIST\0Old"), text("TALB", "Album")]),
+          await audioOf("mp3"),
+        ),
+        (file) => file.setProperty("albumArtist", "New"),
+        { id3v1: "remove" },
+      );
+      expect(new Set(tagsOf(bytes)[1])).toStrictEqual(
+        new Set(["TPE2=New", "TALB=Album"]),
+      );
+    });
+
     it(`[${backend}] TagLib's own sample shows and keeps its second tag`, async () => {
       const tl = await init();
       const source = new Uint8Array(

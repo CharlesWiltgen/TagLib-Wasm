@@ -149,13 +149,12 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             "Remove it with removeId3v2Frames() or replace it before saving";
         return outcome;
     }
-    if (const std::string frame = taglib_wasm::later_id3v2_refusal(established);
-        !frame.empty()) {
+    if (taglib_wasm::later_id3v2_refused(established)) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
-            "Cannot save: The edit changes a field in a second ID3v2 tag, and "
-            "rewriting that tag would destroy its frame " + frame +
-            " (encrypted or grouped). Nothing was written";
+            "Cannot save: The edit changes a field in a second ID3v2 tag that "
+            "is damaged or has an unusual form, so rewriting that tag could "
+            "lose data. Nothing was written";
         return outcome;
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);

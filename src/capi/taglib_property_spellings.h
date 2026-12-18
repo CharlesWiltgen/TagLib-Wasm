@@ -21,6 +21,16 @@ namespace taglib_wasm {
 /** Each field with several spellings: its spellings, canonical first. */
 using PropertySpellings = std::vector<TagLib::StringList>;
 
+/**
+ * A file that applies property edits again when it is saved
+ * (taglib_later_id3v2.h) and needs the spellings its last edit came with.
+ */
+class HoldsPropertySpellings {
+public:
+    virtual ~HoldsPropertySpellings() = default;
+    PropertySpellings spellings;
+};
+
 /** The spellings of \a key's field, or nullptr when it has only one. */
 inline const TagLib::StringList* spellings_of(const PropertySpellings& spellings,
                                               const TagLib::String& key) {
