@@ -105,7 +105,9 @@ parenthesis. The next save, even of an unrelated edit, deleted the text.
 
 **TagLib-Wasm.** Only a number, `RX` (Remix) or `CR` (Cover) in parentheses is a
 reference; anything else is text and is kept. An ID3v2.3 save writes such text
-in the prescribed form.
+in the prescribed form. Text that looks like a reference is read as one, as
+other software does: a genre set to `(17)` reads `Rock` after an ID3v2.4 save.
+A genre inside a chapter's own frames is still read TagLib's way.
 
 **Tests.** `tests/id3v2-genre.test.ts`.
 

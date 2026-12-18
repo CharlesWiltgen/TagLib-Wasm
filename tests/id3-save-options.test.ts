@@ -392,6 +392,31 @@ describe("an ID3v2.3 save keeps text its own frames cannot hold", () => {
       expect(differing).toStrictEqual([]);
     });
 
+    it(`[${backend}] reads the ID3v2.3 escape "((" and writes it only there`, async () => {
+      const results: unknown[] = [];
+      const genres = ["(Live)", "((Intro", "(((x)"];
+      for (const genre of genres) {
+        const source = tagged(3, [["TCON", `(${genre}`]]);
+        const v24 = await saveAs(backend, source, 4);
+        const v24Again = await saveAs(backend, v24, 4);
+        const v23 = await saveAs(backend, v24Again, 3);
+        results.push([
+          await read(backend, source, "genre"),
+          framesOf(v24),
+          await read(backend, v24Again, "genre"),
+          framesOf(v23),
+        ]);
+      }
+      expect(results).toStrictEqual(
+        genres.map((genre) => [
+          [genre],
+          [["TCON", genre]],
+          [genre],
+          [["TCON", `(${genre}`]],
+        ]),
+      );
+    });
+
     it(`[${backend}] a TXXX of the same name is taken in once`, async () => {
       const inputs: Array<[Frames, string, string[]]> = [
         [

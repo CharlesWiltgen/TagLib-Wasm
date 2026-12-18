@@ -13,9 +13,11 @@ import { FIXTURE_PATH } from "./shared-fixtures.ts";
 /** A TCON's text and the genres it states. */
 const GENRES: ReadonlyArray<[string, string[]]> = [
   ["(Live)", ["(Live)"]],
-  ["((Live)", ["(Live)"]],
+  // "((" is an escape in ID3v2.3 only; these frames are ID3v2.4.
+  ["((Live)", ["((Live)"]],
+  ["(((x", ["(((x"]],
   ["(Live) Rock", ["(Live) Rock"]],
-  ["(17)((Live)", ["Rock", "(Live)"]],
+  ["(17)((Live)", ["Rock", "((Live)"]],
   ["(17)(Live)", ["Rock", "(Live)"]],
   ["()", ["()"]],
   ["(Live)\u0000Jazz", ["(Live)", "Jazz"]],

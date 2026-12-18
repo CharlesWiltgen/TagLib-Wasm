@@ -10,7 +10,8 @@
  *
  * TagLib-Wasm reads a TCON through TagLib's own extension point, a
  * FrameFactory subclass: only what ID3v2.3 4.2.1 defines as a reference, a
- * number, "RX" or "CR", is one, "((" is an escaped "(", and the rest is text.
+ * number, "RX" or "CR", is one, and the rest is text. "((" is an escaped "("
+ * in tags older than ID3v2.4, which dropped the syntax; there it is text too.
  * References read as TagLib reads them, except that "(255)" keeps its number
  * as a bare "255" does, where TagLib drops it.
  */
@@ -25,14 +26,18 @@
 
 namespace taglib_wasm {
 
-/** The genres a TCON's raw \a fields state; see the file comment. */
-inline TagLib::StringList read_genre_fields(const TagLib::StringList& fields) {
+/**
+ * The genres a TCON's raw \a fields state; see the file comment. \a escapes
+ * says whether the tag is of a version that writes "((" for "(".
+ */
+inline TagLib::StringList read_genre_fields(const TagLib::StringList& fields,
+                                            bool escapes) {
     using TagLib::String;
     TagLib::StringList genres;
     for (String text : fields) {
         while (text.startsWith("(")) {
             if (text.startsWith("((")) {
-                text = text.substr(1);
+                if (escapes) text = text.substr(1);
                 break;
             }
             const int close = text.find(")");
@@ -56,7 +61,7 @@ inline TagLib::StringList read_genre_fields(const TagLib::StringList& fields) {
 /** \a genre as an ID3v2.3 TCON states it as text: a leading "(" is escaped. */
 inline TagLib::String escape_genre_text(const TagLib::String& genre) {
     const bool text = genre.startsWith("(") &&
-                      read_genre_fields(TagLib::StringList(genre)) ==
+                      read_genre_fields(TagLib::StringList(genre), false) ==
                           TagLib::StringList(genre);
     return text ? TagLib::String("(") + genre : genre;
 }
@@ -87,7 +92,8 @@ protected:
         header->setFrameID("TCON");
         if (auto* text =
                 dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(frame)) {
-            text->setText(read_genre_fields(text->fieldList()));
+            text->setText(read_genre_fields(text->fieldList(),
+                                            tagHeader->majorVersion() < 4));
         }
         return frame;
     }
