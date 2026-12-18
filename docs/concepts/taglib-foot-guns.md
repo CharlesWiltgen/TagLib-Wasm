@@ -240,6 +240,8 @@ it without running into another tag.
   used only when it is the only one that passes and the tag's own item count
   agrees. The tag's fields can then be read, and a save that edits the tag
   writes a correct footer.
+- When more items than the stated number run exactly to the footer, the number
+  is wrong, and all of them are read.
 - A tag your edit does not change keeps its bytes, wrong footer included.
 - An edited tag is rewritten item by item, and the items you did not change
   keep their bytes.

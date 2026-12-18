@@ -98,19 +98,23 @@ inline unsigned int item_size(const ByteVector& data, unsigned int at,
     return valueStart - at + valueLength;
 }
 
+/** Whether the flags of an item at \a at have no unused bit set. */
+inline bool has_item_flags(const ByteVector& data, unsigned int at) {
+    const char* bytes = data.data();
+    return static_cast<unsigned char>(bytes[at + 4]) <= 7 && bytes[at + 5] == 0 &&
+           bytes[at + 6] == 0 && bytes[at + 7] == 0;
+}
+
 /**
  * Whether the specification's item head (no unused flag bits, a printable key
  * of 2 to 255 characters) stands at \a at. Audio passes for one by chance about
- * once in a billion positions.
+ * once in a billion positions. \a minKey lets shorter keys pass.
  */
 inline bool is_item_head(const ByteVector& data, unsigned int at,
-                         unsigned int end) {
-    if (end < at || end - at < kItemHead + 3) return false;
+                         unsigned int end, unsigned int minKey = 2) {
+    if (end < at || end - at < kItemHead + minKey + 1) return false;
     const char* bytes = data.data();
-    if (static_cast<unsigned char>(bytes[at + 4]) > 7 || bytes[at + 5] != 0 ||
-        bytes[at + 6] != 0 || bytes[at + 7] != 0) {
-        return false;
-    }
+    if (!has_item_flags(data, at)) return false;
     const unsigned int keyStart = at + kItemHead;
     const unsigned int limit = std::min(end, keyStart + kMaxKey + 1);
     unsigned int nul = keyStart;
@@ -118,7 +122,22 @@ inline bool is_item_head(const ByteVector& data, unsigned int at,
         const auto c = static_cast<unsigned char>(bytes[nul]);
         if (c < 0x20 || c > 0x7e) return false;
     }
-    return nul < limit && nul - keyStart >= 2;
+    return nul < limit && nul - keyStart >= minKey;
+}
+
+/**
+ * Whether an item, its key within the rules or not, ends exactly at \a end.
+ * Zeros do not count, though they read as items without a key or a value.
+ */
+inline bool item_ends_at(const ByteVector& data, unsigned int end) {
+    for (unsigned int at = end; at-- > 0;) {
+        if (end - at <= kItemHead || !has_item_flags(data, at)) continue;
+        if (item_size(data, at, end) == end - at &&
+            !(u32_at(data, at) == 0 && data.data()[at + kItemHead] == 0)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** Whether \a bytes are all zero (or none). */
@@ -214,15 +233,17 @@ struct Region {
  * Locate the tag in front of \a end, where TagLib looks (Utils::findAPE).
  * The claimed start is established when
  *   - an APE header stating the footer's size stands in front of it, or
+ *   - an item stands there, with a key of one character at least, and more
+ *     than the stated number run exactly to the footer: the number is wrong, or
  *   - an item head stands there, the footer's number of items follows, and no
  *     other tag's marker comes after them (the claim may reach into an older
  *     tag in front).
  * Otherwise a search decides first. When it finds no start, the claim is
  * still believed if an item head stands there and its items, fewer than
- * stated, fill it but for padding: TagLib itself overstates the number when it
- * writes an empty item. A claim that starts with anything else is not: audio
- * that ends in zeros reads as items with odd keys, so believing one could pull
- * audio into the tag.
+ * stated, fill it but for padding, and no other item ends where it starts:
+ * the missing ones would be there. A claim that starts with anything else is
+ * not: audio that ends in zeros reads as items with odd keys, so believing one
+ * could pull audio into the tag.
  */
 inline Region locate(TagLib::File* file, offset_t end) {
     Region region;
@@ -268,7 +289,20 @@ inline Region locate(TagLib::File* file, offset_t end) {
         const bool counted =
             split.items.size() == std::min(stated, kMaxItems);
         const bool empty = body.isEmpty() && stated == 0;
-        if (sealed || empty || (begins && counted && !overlaps)) {
+        if (sealed || empty) {
+            accept(claimedBody, std::move(split));
+            return region;
+        }
+        if (!filled && is_item_head(body, 0, body.size(), 1)) {
+            Body run = split_body(body, kMaxItems);
+            if (run.rest.isEmpty() && run.items.size() > stated) {
+                // TagLib stopped at the stated number.
+                region.searched = true;
+                accept(claimedBody, std::move(run));
+                return region;
+            }
+        }
+        if (begins && counted && !overlaps) {
             accept(claimedBody, std::move(split));
             return region;
         }
@@ -283,7 +317,9 @@ inline Region locate(TagLib::File* file, offset_t end) {
         region.searched = true;
         accept(from + *search.start,
                split_body(data.mid(*search.start), search.count));
-    } else if (fallback) {
+    } else if (fallback &&
+               (claimedBody < from ||
+                !item_ends_at(data, static_cast<unsigned int>(claimedBody - from)))) {
         accept(claimedBody, std::move(*fallback));
     }
     return region;
