@@ -2271,8 +2271,8 @@ reopened. Calling `save()` while any `saveToFile()` is in flight throws.
   ID3v1 fields (and fills missing ID3v2 fields from ID3v1 the same way), so
   conflicting values can remain different; `"keep"` leaves the on-disk ID3v1
   block untouched; `"remove"` deletes the ID3v1 block. The
-  values are exported as the `Id3v1SaveMode` type. Every mode writes ID3v2 and
-  an APEv2 tag the file already has.
+  values are exported as the `Id3v1SaveMode` type. Every mode writes ID3v2,
+  and an existing APEv2 tag when an edit changed it.
 
 **Note**: For a buffer or `File` input this modifies the in-memory
 representation only; write the buffer to disk or use `saveToFile()`. A handle

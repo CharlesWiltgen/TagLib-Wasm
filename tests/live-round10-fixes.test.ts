@@ -523,6 +523,75 @@ describe("an MPEG save writes APEv2 edits in every id3v1 mode", () => {
   }
 });
 
+// TagLib reads no item from an APEv2 tag whose footer overstates its size, or
+// drops the items it cannot represent, and its save then strips or rewrites
+// the whole claimed region: audio bytes included (taglib-mfmy.30).
+describe("an MPEG save leaves an APEv2 tag the edit did not change byte for byte", () => {
+  const rawItem = (key: string, value: number[]) =>
+    cat(
+      new Uint8Array([value.length, 0, 0, 0, 0, 0, 0, 0]),
+      enc.encode(key),
+      new Uint8Array([0, ...value]),
+    );
+  const claiming = (tag: Uint8Array, extra: number) => {
+    const out = tag.slice();
+    const view = new DataView(out.buffer);
+    const at = out.length - 32 + 12;
+    view.setUint32(at, view.getUint32(at, true) + extra, true);
+    return out;
+  };
+  const MOOD = apeText("MOOD", "Calm");
+  const TAGS: Record<string, Uint8Array> = {
+    "a size 32 bytes too large": claiming(apev2Tag([MOOD]), 32),
+    "a size 5,000 bytes too large": claiming(apev2Tag([MOOD]), 5000),
+    "a Latin-1 value": apev2Tag([
+      MOOD,
+      rawItem("ARTIST", [66, 101, 121, 0xe9]),
+    ]),
+    "two items of one key": apev2Tag([MOOD, apeText("MOOD", "Loud")]),
+    "a one-character key": apev2Tag([MOOD, apeText("X", "kept")]),
+  };
+  const EDITS: Record<string, (file: AudioFile) => void> = {
+    "no edit": () => {},
+    "a title edit": (file) => file.setProperty("title", "New"),
+  };
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] in every id3v1 mode, with the audio before it`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const damaged: string[] = [];
+      for (const [tagName, ape] of Object.entries(TAGS)) {
+        const seed = await mp3With({ id3v2: [textFrame("TIT2", "Kiss")] });
+        const audio = seed.subarray(
+          id3v2Tag([textFrame("TIT2", "Kiss")]).length,
+        );
+        const source = cat(seed, ape, id3v1Tag({ title: "Kiss" }));
+        for (const [editName, edit] of Object.entries(EDITS)) {
+          for (const id3v1 of ["write", "keep", "remove"] as const) {
+            const file = await tl.open(source.slice());
+            try {
+              edit(file);
+              expect(file.save({ id3v1 })).toStrictEqual(true);
+              const saved = file.getFileBuffer();
+              const footer = id3v1 === "remove" ? 0 : 128;
+              const kept = saved.subarray(
+                saved.length - footer - ape.length - audio.length,
+                saved.length - footer,
+              );
+              if (Buffer.compare(kept, cat(audio, ape)) !== 0) {
+                damaged.push(`${tagName}, ${editName}, ${id3v1}`);
+              }
+            } finally {
+              file.dispose();
+            }
+          }
+        }
+      }
+      expect(damaged).toStrictEqual([]);
+    });
+  }
+});
+
 describe("MPEG duplicate policy", () => {
   // Every SaveOptions branch runs the lossless pass. "remove" is a baseline:
   // ID3v1 is stripped first, so no duplicate pass runs at all.

@@ -217,6 +217,30 @@ describe("strings with an embedded NUL", () => {
     ],
   ];
 
+  it("MP4 freeform UTF-8 bytes that are malformed are rejected, not stored empty", async () => {
+    for (const backend of BACKENDS) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      try {
+        expectMetadataError(() =>
+          file.setMP4FreeformItems([
+            {
+              mean: APPLE_MEAN,
+              name: "N",
+              type: "other",
+              typeCode: 1,
+              value: new Uint8Array([0x61, 0xff, 0x62]),
+            },
+          ]),
+        );
+      } finally {
+        file.dispose();
+      }
+    }
+  });
+
   for (const backend of BACKENDS) {
     it(`[${backend}] are rejected by every text write, and nothing changes`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });

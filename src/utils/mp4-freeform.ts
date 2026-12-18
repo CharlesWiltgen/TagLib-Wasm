@@ -146,6 +146,22 @@ function encodeFreeformValue(
   return new Uint8Array(value);
 }
 
+/** `bytes` as text; TagLib reads a malformed sequence back as "". */
+function decodeUtf8Strictly(bytes: Uint8Array): string {
+  const text = UTF8_DECODER.decode(bytes);
+  const encoded = new TextEncoder().encode(text);
+  if (
+    encoded.length !== bytes.length ||
+    encoded.some((byte, index) => byte !== bytes[index])
+  ) {
+    throw new MetadataError(
+      "write",
+      "Invalid MP4 freeform utf8 value: the bytes are not well-formed UTF-8",
+    );
+  }
+  return text;
+}
+
 function decodeFreeformValue(
   type: MP4FreeformType,
   bytes: Uint8Array,
@@ -202,7 +218,7 @@ export function toRawFreeformItem(item: MP4FreeformItem): RawMP4FreeformItem {
   // TagLib reads this atom type as text whether the caller said "utf8" or
   // gave the bytes under "other" with typeCode 1.
   if (type === TYPE_TO_CODE.utf8) {
-    assertStorableString(UTF8_DECODER.decode(value), "MP4 freeform utf8 value");
+    assertStorableString(decodeUtf8Strictly(value), "MP4 freeform utf8 value");
   }
   return { mean: item.mean, name: item.name, type, value };
 }

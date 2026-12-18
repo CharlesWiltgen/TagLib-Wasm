@@ -21,6 +21,9 @@
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v2_frames.h"
 
+#include <apefooter.h>
+#include <apeitem.h>
+#include <apetag.h>
 #include <fileref.h>
 #include <id3v2tag.h>
 #include <mpegfile.h>
@@ -65,35 +68,82 @@ inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
     return {};
 }
 
+/** Whether two APEv2 tags hold the same items, flags included. */
+inline bool same_ape_items(const TagLib::APE::Tag& a, const TagLib::APE::Tag& b) {
+    const auto& left = a.itemListMap();
+    const auto& right = b.itemListMap();
+    if (left.size() != right.size()) return false;
+    for (const auto& [key, item] : left) {
+        const auto found = right.find(key);
+        if (found == right.end()) return false;
+        const TagLib::APE::Item& other = found->second;
+        if (item.key() != other.key() || item.type() != other.type() ||
+            item.isReadOnly() != other.isReadOnly()) {
+            return false;
+        }
+        const bool same = item.type() == TagLib::APE::Item::Text
+                              ? item.values() == other.values()
+                              : item.binaryData() == other.binaryData();
+        if (!same) return false;
+    }
+    return true;
+}
+
+/**
+ * Whether \a mpeg's APEv2 tag holds an edit the file does not: its items are
+ * not the ones TagLib reads from the file now.
+ *
+ * TagLib rewrites the tag on every save from the items it could read, over
+ * the size the footer claims. A footer that claims too much reads as an empty
+ * tag, which the save strips, audio included; an item TagLib cannot represent
+ * (a Latin-1 value, a repeated or invalid key) is dropped. An unedited tag is
+ * therefore never written.
+ */
+inline bool ape_tag_is_edited(TagLib::MPEG::File& mpeg) {
+    const TagLib::APE::Tag* tag = mpeg.APETag();
+    if (tag == nullptr) return false;
+    // Where TagLib looks for the footer (tagutils.cpp Utils::findAPE).
+    constexpr TagLib::offset_t kId3v1Size = 128;
+    const TagLib::offset_t footer = mpeg.length() -
+                                    (mpeg.hasID3v1Tag() ? kId3v1Size : 0) -
+                                    TagLib::APE::Footer::size();
+    if (footer < 0) return !tag->isEmpty();
+    mpeg.seek(footer);
+    const TagLib::ByteVector id = TagLib::APE::Tag::fileIdentifier();
+    if (mpeg.readBlock(id.size()) != id) return !tag->isEmpty();
+    return !same_ape_items(*tag, TagLib::APE::Tag(&mpeg, footer));
+}
+
 /**
  * Save an MPEG file: SaveOptions choose TagLib's save mask, and the duplicate
  * pass is the lossless one (taglib_id3_duplicate.h) followed by a
  * DoNotDuplicate save, for every option combination. The options choose what
- * happens to ID3v1 alone; ID3v2 and APEv2 are always saved, so an edit reaches
- * every copy of its field (taglib-mfmy.30).
+ * happens to ID3v1 alone. ID3v2 is always saved, and APEv2 whenever the edit
+ * changed it, so an edit reaches every copy of its field (taglib-mfmy.30).
  */
 inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
                       bool keepComment30) {
     const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
                                                    : TagLib::ID3v2::v4;
-    constexpr int kOtherTags =
-        TagLib::MPEG::File::ID3v2 | TagLib::MPEG::File::APE;
+    const int otherTags =
+        TagLib::MPEG::File::ID3v2 |
+        (ape_tag_is_edited(mpeg) ? TagLib::MPEG::File::APE : 0);
     if (options.id3v1Mode == 2) {
         // Nothing is copied when ID3v1 is removed. TagLib's own pass is skipped
         // too, but only when an ID3v1 tag is on disk: strip() keeps the
         // in-memory tag otherwise (mpegfile.cpp:361-367), whose values would
         // fill ID3v2 back in, a removed frame included.
         mpeg.strip(TagLib::MPEG::File::ID3v1);
-        return mpeg.save(kOtherTags, TagLib::File::StripNone, version,
+        return mpeg.save(otherTags, TagLib::File::StripNone, version,
                          TagLib::File::DoNotDuplicate);
     }
-    const bool writeId3v1 = options.id3v1Mode == 0;
-    const int tags = writeId3v1 ? TagLib::MPEG::File::AllTags : kOtherTags;
-    const auto strip = writeId3v1 ? TagLib::File::StripOthers
-                                  : TagLib::File::StripNone;
-    taglib_wasm::duplicate_id3_tags_losslessly(&mpeg, tags, strip,
-                                               keepComment30);
-    return mpeg.save(tags, strip, version, TagLib::File::DoNotDuplicate);
+    const int tags = options.id3v1Mode == 0
+                         ? otherTags | TagLib::MPEG::File::ID3v1
+                         : otherTags;
+    taglib_wasm::duplicate_id3_tags_losslessly(
+        &mpeg, tags, TagLib::File::StripNone, keepComment30);
+    return mpeg.save(tags, TagLib::File::StripNone, version,
+                     TagLib::File::DoNotDuplicate);
 }
 
 /**

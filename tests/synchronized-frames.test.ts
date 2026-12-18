@@ -303,7 +303,7 @@ for (const backend of BACKENDS) {
 }
 
 // The SYLT language is three raw bytes, not text: an unset one is 00 00 00,
-// and both backends report and store it as it is (taglib-mfmy.28 review).
+// and both backends write back any ASCII one (taglib-mfmy.28 review).
 it("a SYLT frame with an unset language is written back unchanged on both backends", async () => {
   for (const backend of BACKENDS) {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
