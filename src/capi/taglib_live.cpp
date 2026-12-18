@@ -253,12 +253,7 @@ tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {
     if (!isValid()) return false;
-    auto* flac = dynamic_cast<TagLib::FLAC::File*>(ref_->file());
-    if (flac == nullptr) return true;  // No-op on every other format.
-    int mask = 0;
-    if (v1) mask |= TagLib::FLAC::File::ID3v1;
-    if (v2) mask |= TagLib::FLAC::File::ID3v2;
-    if (mask != 0) flac->strip(mask);
+    taglib_wasm::strip_flac_id3_tags(ref_->file(), v1, v2);
     return true;
 }
 

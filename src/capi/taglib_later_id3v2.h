@@ -39,6 +39,7 @@
 #include <mpeg/id3v2/frames/synchronizedlyricsframe.h>
 #include <mpeg/id3v2/frames/uniquefileidentifierframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
+#include <flacfile.h>
 #include <mpegfile.h>
 #include <tbytevectorstream.h>
 #include <tfile.h>
@@ -570,9 +571,6 @@ inline LaterEdit edit_later_tag(const ByteVector& raw, const Changes& changes,
         if (!bytes.isEmpty() && !after.contains(slot)) edited.insert(slot);
     }
     if (edited.empty()) return {raw};
-    // Cleared altogether: what could not be read goes with it.
-    if (frames_of(tag).empty()) return {};
-
     const auto plain = plain_form(raw);
     if (!plain) return {{}, true};
     if (plain->version == 2) {
@@ -615,6 +613,13 @@ inline bool is_empty_text(Frame* frame) {
            });
 }
 
+/** Remove \a tag's frames of \a slot: empty ones that a copy replaces. */
+inline void remove_slot(Tag* tag, const std::string& slot) {
+    for (Frame* frame : frames_of(tag)) {
+        if (frame_slot(frame) == slot) tag->removeFrame(frame);
+    }
+}
+
 /** Copy the fields \a first lacks from the later tag \a raw. */
 inline void fill_from_later_tag(Tag* first, const ByteVector& raw,
                                 LaterId3v2Tags& later,
@@ -632,6 +637,7 @@ inline void fill_from_later_tag(Tag* first, const ByteVector& raw,
             std::unique_ptr<Frame> clone(clone_frame(frame));
             // A damaged frame can come back as another field, or not at all.
             if (clone == nullptr || frame_slot(clone.get()) != slot) continue;
+            if (!later.copiedSlots.contains(slot)) remove_slot(first, slot);
             first->addFrame(clone.release());
             later.copiedSlots.insert(slot);
             held.insert(slot);
@@ -670,6 +676,20 @@ inline void read_later_id3v2_tags(TagLib::File* file) {
     }
 }
 
+/** FLAC: strip the ID3v1 tag, or every ID3v2 tag, at the next save. */
+inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
+    auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
+    if (flac == nullptr) return;
+    int mask = 0;
+    if (v1) mask |= TagLib::FLAC::File::ID3v1;
+    if (v2) mask |= TagLib::FLAC::File::ID3v2;
+    if (mask != 0) flac->strip(mask);
+    if (auto* later = later_id3v2_detail::later_tags(file); v2 && later != nullptr) {
+        later->tags.clear();
+        later->rest.clear();
+    }
+}
+
 /**
  * Decide what a save as ID3v2.\a version makes of the later tags. Call it
  * before anything else the save does to the first tag: its ID3v1 pass fills in
@@ -685,11 +705,7 @@ inline bool plan_later_id3v2_tags(TagLib::File* file,
     later->slotsToRemove.clear();
     later->creditsToRemove.clear();
     const Tag* first = file_id3v2_tag(file, false);
-    if (first == nullptr) {
-        // ID3v2 was stripped from the file.
-        later->rest.clear();
-        return true;
-    }
+    if (first == nullptr) return true;
     const Changes changes = changes_since_open(*later, first);
     for (const ByteVector& raw : later->tags) {
         LaterEdit edit = edit_later_tag(raw, changes, *later, first, version);

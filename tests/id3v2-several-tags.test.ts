@@ -744,19 +744,6 @@ describe("a file that starts with several ID3v2 tags", () => {
       }
     });
 
-    it(`[${backend}] clearing every field drops a damaged later tag`, async () => {
-      const tl = await init();
-      const junk = id3v2([text("TALB", "Album")], 40);
-      junk.set(enc.encode("not padding"), junk.length - 20);
-      const bytes = await edited(
-        tl,
-        cat(id3v2(FIRST), junk, await audioOf("mp3")),
-        (file) => file.setProperties({ title: [], artist: [], album: [] }),
-        { id3v1: "remove" },
-      );
-      expect(tagsOf(bytes)).toStrictEqual([]);
-    });
-
     it(`[${backend}] an empty field hides no later tag's value`, async () => {
       const tl = await init();
       const file = await tl.open(
@@ -780,6 +767,72 @@ describe("a file that starts with several ID3v2 tags", () => {
       );
       expect(file.getProperty("album")).toStrictEqual(["First"]);
       file.dispose();
+    });
+
+    it(`[${backend}] clearing one field never drops a damaged later tag`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      // A bad ID stops TagLib before the cover.
+      const hidden = id3v2([
+        text("TALB", "Album"),
+        ["bad!", enc.encode("x")],
+        cover(3, "front"),
+      ]);
+      // A size that reaches into the audio.
+      const overrun = id3v2([text("TALB", "Album")]);
+      overrun.set(syncsafe(readSyncsafe(overrun, 6) + 5000), 6);
+      for (const [name, second] of Object.entries({ hidden, overrun })) {
+        const source = cat(id3v2(FIRST), second, audio);
+        const file = await tl.open(source.slice());
+        file.setProperties({ album: [] });
+        expect(() => file.save(), name).toThrow("second ID3v2 tag");
+        expect(Buffer.compare(file.getFileBuffer(), source), name).toBe(0);
+        file.dispose();
+      }
+      // Nor does a clear that leaves nothing TagLib can read.
+      for (const first of [FIRST, []]) {
+        const all = await tl.open(cat(id3v2(first, 20), hidden, audio));
+        all.setProperties({ title: [], artist: [], album: [] });
+        expect(() => all.save()).toThrow("second ID3v2 tag");
+        all.dispose();
+      }
+    });
+
+    it(`[${backend}] an empty comment in the first tag gives way to a later one`, async () => {
+      const tl = await init();
+      const comment = (value: string): Frame => [
+        "COMM",
+        enc.encode(`\u0003eng\0${value}`),
+      ];
+      const file = await tl.open(
+        cat(
+          id3v2([...FIRST, comment("")]),
+          id3v2([comment("Real")]),
+          await audioOf("mp3"),
+        ),
+      );
+      expect([file.getProperty("comment"), file.tag().comment]).toStrictEqual([
+        ["Real"],
+        "Real",
+      ]);
+      file.dispose();
+    });
+
+    it(`[${backend}] stripping a FLAC file's ID3 tags drops every ID3v2 tag`, async () => {
+      const tl = await init();
+      const second = id3v2([
+        text("TALB", "Album"),
+        ["TCOM", enc.encode("\u0003secret"), 0x04],
+      ]);
+      const source = cat(id3v2(FIRST), second, await audioOf("flac"));
+      const bytes = await edited(tl, source, (file) => {
+        file.stripId3Tags();
+        file.setId3v2Frames("TIT2", [enc.encode("\u0003Fresh")]);
+      });
+      expect(tagsOf(bytes)).toStrictEqual([["TIT2=Fresh"]]);
+      expect(
+        tagsOf(await edited(tl, source, (f) => f.stripId3Tags())),
+      ).toStrictEqual([]);
     });
 
     it(`[${backend}] TagLib's own sample shows and keeps its second tag`, async () => {

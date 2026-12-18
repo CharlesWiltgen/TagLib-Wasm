@@ -1137,14 +1137,11 @@ public:
     void stripId3Tags(const val& opts) {
         requireValid();
         if (opts.isNull() || opts.isUndefined()) return;
-        auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file());
-        if (!flac) return;
-        int mask = 0;
-        val v1 = opts["v1"];
-        val v2 = opts["v2"];
-        if (!v1.isUndefined() && v1.as<bool>()) mask |= TagLib::FLAC::File::ID3v1;
-        if (!v2.isUndefined() && v2.as<bool>()) mask |= TagLib::FLAC::File::ID3v2;
-        if (mask) flac->strip(mask);
+        const val v1 = opts["v1"];
+        const val v2 = opts["v2"];
+        taglib_wasm::strip_flac_id3_tags(fileRef->file(),
+                                         !v1.isUndefined() && v1.as<bool>(),
+                                         !v2.isUndefined() && v2.as<bool>());
     }
 
     // Get all ratings from the audio file
