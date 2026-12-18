@@ -412,3 +412,209 @@ describe("a filename outranks a MOD signature inside audio", () => {
     });
   }
 });
+
+// TagLib's four Ogg probes look for "OggS" and the codec's marker anywhere in
+// the first KB, a leading ID3v2 tag included (taglib-mfmy.19): an MP3 whose
+// tag carried an Ogg file opened as that file, and a save edited it inside
+// the tag.
+describe("an Ogg file inside an ID3v2 tag does not choose the class", () => {
+  const OGG = {
+    OGG: "tests/test-files/ogg/kiss-snippet.ogg",
+    OPUS: "tests/test-files/opus/kiss-snippet.opus",
+    SPEEX: "tests/test-files/speex/kiss-snippet.spx",
+    OggFLAC: "tests/test-files/oga/kiss-snippet-flac.oga",
+  } as const;
+  const cat = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat(parts));
+  const syncsafe = (n: number) =>
+    Uint8Array.from([21, 14, 7, 0].map((shift) => (n >> shift) & 0x7f));
+  const id3v2 = (id: string, body: Uint8Array) => {
+    const frame = cat(
+      encoder.encode(id),
+      syncsafe(body.length),
+      new Uint8Array(2),
+      body,
+    );
+    return cat(
+      encoder.encode("ID3"),
+      Uint8Array.of(4, 0, 0),
+      syncsafe(frame.length),
+      frame,
+    );
+  };
+  const geob = (file: Uint8Array) =>
+    id3v2("GEOB", cat(encoder.encode("\0audio/ogg\0a.ogg\0\0"), file));
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] an MP3 stays MP3 under any name, and keeps the file it carries`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const mp3 = new Uint8Array(
+        await readFile("tests/test-files/mp3/kiss-snippet.mp3"),
+      );
+      const audio = mp3.subarray(id3End(mp3));
+      const results: unknown[] = [];
+      const expected: unknown[] = [];
+      for (const [codec, path] of Object.entries(OGG)) {
+        const carried = new Uint8Array(await readFile(path));
+        const data = cat(geob(carried), audio);
+        for (const name of [undefined, "a.mp3", "a.ogg", "a.opus"]) {
+          const file = await tl.open(
+            name === undefined ? data : { name, data },
+          );
+          try {
+            file.setProperty("title", "New");
+            file.save();
+            const saved = Buffer.from(file.getFileBuffer());
+            results.push([
+              codec,
+              name,
+              file.getFormat(),
+              saved.includes(Buffer.from(carried)),
+              saved
+                .subarray(-audio.length - 128)
+                .includes(Buffer.from(audio.subarray(0, 4096))),
+            ]);
+          } finally {
+            file.dispose();
+          }
+          expected.push([codec, name, "MP3", true, true]);
+        }
+      }
+      expect(results).toStrictEqual(expected);
+    });
+
+    it(`[${backend}] a real Ogg file opens as itself, after an ID3v2 tag too`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const results: unknown[] = [];
+      const expected: unknown[] = [];
+      for (const [codec, path] of Object.entries(OGG)) {
+        const ogg = new Uint8Array(await readFile(path));
+        const small = id3v2("TIT2", encoder.encode("\u0003Tag"));
+        const large = id3v2(
+          "TIT2",
+          encoder.encode(`\u0003${"T".repeat(5000)}`),
+        );
+        for (const [label, prefix] of [
+          ["bare", new Uint8Array(0)],
+          ["small tag", small],
+          ["5 KB tag", large],
+        ] as const) {
+          const file = await tl.open(cat(prefix, ogg));
+          let saved: Uint8Array;
+          let format: string;
+          try {
+            format = file.getFormat();
+            file.setProperty("title", "New");
+            file.save();
+            saved = file.getFileBuffer();
+          } finally {
+            file.dispose();
+          }
+          const reopened = await tl.open(saved);
+          results.push([codec, label, format, reopened.getProperty("title")]);
+          reopened.dispose();
+          expected.push([codec, label, codec, ["New"]]);
+        }
+      }
+      expect(results).toStrictEqual(expected);
+    });
+  }
+});
+
+// A MOD or S3M starts with its title, so a song named "MAC ATTACK" starts with
+// Monkey's Audio magic (taglib-mfmy.20): it opened as APE, and a save appended
+// an APE tag while the title in the module never changed.
+describe("a tracker title that spells another format's magic", () => {
+  const TITLES = [
+    "MAC ATTACK",
+    "RIFF....WAVE",
+    "RF64....WAVE",
+    "FORM....AIFF",
+    "wvpk",
+    "MP+ song",
+    "MPCK",
+    "TTA1",
+    "fLaC",
+    "OggS OpusHead",
+  ];
+  const SOURCES = {
+    MOD: ["lib/taglib/tests/data/test.mod", "a.mod"],
+    S3M: ["lib/taglib/tests/data/test.s3m", "a.s3m"],
+  } as const;
+
+  for (const backend of BACKENDS) {
+    for (const [format, [path, name]] of Object.entries(SOURCES)) {
+      it(`[${backend}] ${format}: opens as ${format} and keeps the edited title`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const source = new Uint8Array(await readFile(path));
+        const results: unknown[] = [];
+        for (const title of TITLES) {
+          for (const named of [false, true]) {
+            const data = withTitle(source, title);
+            const open = (bytes: Uint8Array) =>
+              tl.open(named ? { name, data: bytes } : bytes);
+            const file = await open(data);
+            let saved: Uint8Array;
+            let opened: string;
+            try {
+              opened = file.getFormat();
+              file.setProperty("title", "New");
+              file.save();
+              saved = file.getFileBuffer();
+            } finally {
+              file.dispose();
+            }
+            const reopened = await open(saved);
+            results.push([
+              title,
+              named,
+              opened,
+              reopened.getProperty("title"),
+              Buffer.compare(saved.subarray(28), data.subarray(28)),
+            ]);
+            reopened.dispose();
+          }
+        }
+        expect(results).toStrictEqual(
+          TITLES.flatMap((title) =>
+            [false, true].map((named) => [title, named, format, ["New"], 0]),
+          ),
+        );
+      });
+    }
+
+    it(`[${backend}] an unsigned 15-sample MOD named .mod opens as MOD under such a title`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = new Uint8Array(await readFile(SOURCES.MOD[0]));
+      source.fill(0, 1080, 1084);
+      const formats: unknown[] = [];
+      for (const title of TITLES) {
+        const file = await tl.open({
+          name: "a.mod",
+          data: withTitle(source, title),
+        });
+        formats.push([title, file.getFormat()]);
+        file.dispose();
+      }
+      expect(formats).toStrictEqual(TITLES.map((title) => [title, "MOD"]));
+    });
+
+    it(`[${backend}] a WAV whose sizes happen to be text stays WAV`, async () => {
+      // "RIFF" ABCD "WAVE" "JUNK" 92: twenty bytes that read as a title.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const wav = zeroWav();
+      const junk = new Uint8Array(8 + 92);
+      junk.set(encoder.encode("JUNK"), 0);
+      junk[4] = 92;
+      const data = new Uint8Array(wav.length + junk.length);
+      data.set(wav.subarray(0, 12), 0);
+      data.set(encoder.encode("ABCD"), 4);
+      data.set(junk, 12);
+      data.set(wav.subarray(12), 12 + junk.length);
+      for (const input of [data, { name: "a.wav", data }]) {
+        const file = await tl.open(input);
+        expect(file.getFormat()).toStrictEqual("WAV");
+        file.dispose();
+      }
+    });
+  }
+});

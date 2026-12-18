@@ -3,8 +3,8 @@
  *
  * TagLib's FileRef stops at the first content probe that matches, and some
  * probes match incidental bytes: FLAC and APE look for their magic anywhere in
- * the first KB, TrueAudio checks only "TTA", and TagLib has no tracker probe
- * at all. Selection here runs TagLib's probes and parsers itself and weighs
+ * the first KB, the Ogg classes do too and without skipping an ID3v2 tag,
+ * TrueAudio checks only "TTA", and TagLib has no tracker probe at all. Selection here runs TagLib's probes and parsers itself and weighs
  * what they find (select_file). The filename hint breaks a tie among anchored
  * evidence, outranks weaker evidence, and is the fallback when content
  * carries none. A reparse after save keeps
@@ -32,14 +32,10 @@
 #include <mp4file.h>
 #include <mpcfile.h>
 #include <mpegfile.h>
-#include <oggflacfile.h>
-#include <opusfile.h>
 #include <shortenfile.h>
-#include <speexfile.h>
 #include <tfile.h>
 #include <tiostream.h>
 #include <trueaudiofile.h>
-#include <vorbisfile.h>
 #include <wavfile.h>
 #include <wavpackfile.h>
 
@@ -203,22 +199,53 @@ bool tta1_header_valid(TagLib::IOStream* stream) {
     return header.toUInt(18, false) == crc32_ieee(header.mid(0, 18));
 }
 
+/** The bytes TagLib's content probes look at (File::bufferSize()). */
+constexpr unsigned int kProbeWindow = 1024;
+
+/** The marker TagLib's Ogg probe for \a format looks for, or "". */
+TagLib::ByteVector ogg_codec_marker(tl_format format) {
+    switch (format) {
+        case TL_FORMAT_OGG: return "\x01vorbis";
+        case TL_FORMAT_OGG_FLAC: return "fLaC";
+        case TL_FORMAT_SPEEX: return "Speex   ";
+        case TL_FORMAT_OPUS: return "OpusHead";
+        default: return {};
+    }
+}
+
+/**
+ * TagLib's Ogg probes ("OggS" and the codec's marker anywhere in the first KB,
+ * e.g. vorbisfile.cpp:55-61), asked of the bytes after a leading ID3v2 tag.
+ * TagLib's own do not skip the tag, so an MP3 whose tag carries an Ogg file
+ * (GEOB) was claimed by them, and an Ogg file behind a long tag was not
+ * (taglib-mfmy.19). \a anchored also requires the first page to start there.
+ */
+bool ogg_probe(tl_format format, TagLib::IOStream* stream, bool anchored) {
+    const TagLib::ByteVector marker = ogg_codec_marker(format);
+    if (marker.isEmpty()) return false;
+    const TagLib::ByteVector window =
+        read_at(stream, header_position(stream), kProbeWindow);
+    const int page = window.find("OggS");
+    return (anchored ? page == 0 : page >= 0) && window.find(marker) >= 0;
+}
+
 /**
  * Anchored content evidence: TagLib's probes, in detectByContent's order
  * (fileref.cpp:244-313), tightened where TagLib's probe does not anchor.
  * FLAC and APE magic may sit anywhere in the first KB (flacfile.cpp:89-95,
  * apefile.cpp:73-79), so an MP4 or WAV that merely contains "fLaC" or "MAC "
- * was claimed by them; TrueAudio checks only "TTA". MPEG, whose probe scans
+ * was claimed by them; so may Ogg's (ogg_probe); TrueAudio checks only "TTA". MPEG, whose probe scans
  * for any frame sync, is the catch-all and not evidence.
  */
 bool anchored_probe(tl_format format, TagLib::IOStream* stream) {
     switch (format) {
-        case TL_FORMAT_OGG: return TagLib::Ogg::Vorbis::File::isSupported(stream);
-        case TL_FORMAT_OGG_FLAC: return TagLib::Ogg::FLAC::File::isSupported(stream);
+        case TL_FORMAT_OGG:
+        case TL_FORMAT_OGG_FLAC:
+        case TL_FORMAT_SPEEX:
+        case TL_FORMAT_OPUS:
+            return ogg_probe(format, stream, true);
         case TL_FORMAT_FLAC:
             return read_at(stream, header_position(stream), 4) == "fLaC";
-        case TL_FORMAT_SPEEX: return TagLib::Ogg::Speex::File::isSupported(stream);
-        case TL_FORMAT_OPUS: return TagLib::Ogg::Opus::File::isSupported(stream);
         case TL_FORMAT_MPC: return TagLib::MPC::File::isSupported(stream);
         case TL_FORMAT_WV: return TagLib::WavPack::File::isSupported(stream);
         case TL_FORMAT_APE:
@@ -244,9 +271,14 @@ constexpr tl_format kContentOrder[] = {
     TL_FORMAT_MATROSKA,
 };
 
-/** TagLib's own probe where anchored_probe is stricter; otherwise none. */
+/** TagLib's own rule where anchored_probe is stricter; otherwise none. */
 bool unanchored_probe(tl_format format, TagLib::IOStream* stream) {
     switch (format) {
+        case TL_FORMAT_OGG:
+        case TL_FORMAT_OGG_FLAC:
+        case TL_FORMAT_SPEEX:
+        case TL_FORMAT_OPUS:
+            return ogg_probe(format, stream, false);
         case TL_FORMAT_FLAC: return TagLib::FLAC::File::isSupported(stream);
         case TL_FORMAT_APE: return TagLib::APE::File::isSupported(stream);
         case TL_FORMAT_TTA: return TagLib::TrueAudio::File::isSupported(stream);
@@ -291,6 +323,36 @@ bool mod_recognized(TagLib::IOStream* stream, const SelectedFile& found) {
 }
 
 /**
+ * Whether the file starts with a tracker title: MOD and S3M begin with one, 20
+ * bytes of (ASCII) text padded with NULs. Magic there is then a word of the title
+ * ("MAC ATTACK"), not a container's: every container's header has size,
+ * version or flag bytes in its first 20 that are not text.
+ */
+bool starts_with_title(TagLib::IOStream* stream) {
+    const TagLib::ByteVector head = read_at(stream, 0, 20);
+    if (head.size() < 20 || head[0] == 0) return false;
+    auto at = head.begin();
+    while (at != head.end() && *at >= 0x20 && *at < 0x7f) ++at;
+    return std::all_of(at, head.end(), [](char byte) { return byte == 0; });
+}
+
+/**
+ * Parse \a format after its probe matched, and believe it unless the magic is
+ * part of a tracker title. A WAV is the exception, and needs audio properties:
+ * over 512 MB its size can read as text, as a following chunk's can.
+ */
+SelectedFile probed_container(TagLib::IOStream* stream, tl_format format) {
+    const bool titled = starts_with_title(stream);
+    if (titled && format != TL_FORMAT_WAV) return {};
+    SelectedFile parsed = try_format_selected(stream, format);
+    if (titled && parsed.ref != nullptr &&
+        !has_audio_evidence(parsed.ref->file())) {
+        return {};
+    }
+    return parsed;
+}
+
+/**
  * Anchored evidence (D1's strongest tier): container magic at the header
  * position, or a self-validating tracker parse (IT/S3M/XM: itfile.cpp:199,
  * s3mfile.cpp:168, xmfile.cpp:504). Several candidates here are a tie.
@@ -299,7 +361,7 @@ std::vector<SelectedFile> anchored_candidates(TagLib::IOStream* stream) {
     std::vector<SelectedFile> found;
     for (const tl_format format : kContentOrder) {
         if (!anchored_probe(format, stream)) continue;
-        SelectedFile parsed = try_format_selected(stream, format);
+        SelectedFile parsed = probed_container(stream, format);
         if (parsed.ref != nullptr) found.push_back(std::move(parsed));
     }
     for (const tl_format format : {TL_FORMAT_IT, TL_FORMAT_S3M, TL_FORMAT_XM}) {
@@ -322,7 +384,7 @@ SelectedFile weaker_candidate(TagLib::IOStream* stream) {
     }
     for (const tl_format format : kContentOrder) {
         if (!unanchored_probe(format, stream)) continue;
-        SelectedFile parsed = try_format_selected(stream, format);
+        SelectedFile parsed = probed_container(stream, format);
         if (parsed.ref != nullptr) return parsed;
     }
     return {};
@@ -346,13 +408,16 @@ SelectedFile named_candidate(TagLib::IOStream* stream, tl_format by_ext) {
         }
         return {};
     }
-    const bool probed = is_tracker_format(by_ext) ||
-                        (by_ext == TL_FORMAT_MP3
-                             ? TagLib::MPEG::File::isSupported(stream)
-                             : anchored_probe(by_ext, stream) ||
-                                   unanchored_probe(by_ext, stream));
-    if (!probed) return {};
-    return try_format_selected(stream, by_ext);
+    if (is_tracker_format(by_ext)) return try_format_selected(stream, by_ext);
+    if (by_ext == TL_FORMAT_MP3) {
+        return TagLib::MPEG::File::isSupported(stream)
+                   ? try_format_selected(stream, by_ext)
+                   : SelectedFile{};
+    }
+    if (!anchored_probe(by_ext, stream) && !unanchored_probe(by_ext, stream)) {
+        return {};
+    }
+    return probed_container(stream, by_ext);
 }
 
 /** An ID3 tag with no detectable audio frames still opens as MPEG. */

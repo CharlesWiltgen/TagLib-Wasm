@@ -111,6 +111,26 @@ A genre inside a chapter's own frames is still read TagLib's way.
 
 **Tests.** `tests/id3v2-genre.test.ts`.
 
+## File type: content that looks like another format
+
+**TagLib.** Each format's content check looks for a few marker bytes, and some
+of them match by accident:
+
+- The Ogg checks (Vorbis, Opus, Speex, Ogg FLAC) search the first kilobyte, an
+  ID3v2 tag included. An MP3 carrying an Ogg file in its tag opened as that Ogg
+  file, and a save edited it inside the tag. An Ogg file behind a long ID3v2 tag
+  opened as MP3.
+- A MOD or S3M module starts with its title. One titled `MAC ATTACK` opened as
+  Monkey's Audio: a save appended an APE tag, and the title never changed.
+  `RIFF....WAVE`, `wvpk` and `MP+` did the same.
+
+**TagLib-Wasm.** The Ogg checks look at what follows the ID3v2 tag, and marker
+bytes that are part of a module's title do not count.
+
+**Tests.** `tests/selector-taglib-detection.test.ts` ("an Ogg file inside an
+ID3v2 tag does not choose the class", "a tracker title that spells another
+format's magic").
+
 ## APEv2: a save can delete audio, and drops items TagLib could not read
 
 This applies to every format that keeps an APEv2 tag at the end of the file:
