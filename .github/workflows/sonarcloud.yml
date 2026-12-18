@@ -1,29 +1,14 @@
 name: SonarCloud Analysis
 
 on:
-  # Fast feedback: a push to main re-analyses so the gate verdict tracks the
-  # merged tree within minutes instead of up to a week (the 2026-10-12 failure
-  # stayed red for nine days under the weekly-only schedule). The paths mirror
-  # what the analysis reads — sonar.sources is src, sonar.typescript.tsconfigPaths
-  # points the TypeScript frontend at tsconfig.json, and the coverage feed comes
-  # from tests/, vite.config.ts, and the merge script. The weekly run stays as
-  # the safety net for changes that reach the analysis without touching an
-  # analyzed file (dependency bumps, toolchain moves).
-  push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "scripts/merge-lcov.mjs"
-      - "vite.config.ts"
-      - "tsconfig.json"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "sonar-project.properties"
-      - "build/taglib-wasi.wasm"
-      - ".github/workflows/**"
+  # Nightly, not per push: the scan rebuilds the WASI backend and re-runs the
+  # Vitest, Deno and Bun coverage legs, duplicating the Tests workflow for ~4
+  # billed minutes on every push. The nightly run keeps the quality-gate verdict
+  # within a day of main (the 2026-10-12 failure stayed red for nine days under
+  # the weekly-only schedule); dispatch it after a refresh-only commit, such as
+  # a WASI reference update, to get the verdict immediately.
   schedule:
-    - cron: "0 6 * * 1" # Weekly on Monday at 6am UTC
+    - cron: "17 6 * * *" # Nightly at 06:17 UTC
   workflow_dispatch: # Manual trigger
 
 # Least privilege: the scan reads the repository and uploads results; the
@@ -31,9 +16,9 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes an in-flight scan: the gate only needs to speak for
+# A newer run supersedes an in-flight scan: the gate only needs to speak for
 # main's current tree. Cancellation is the trade — a superseded scan leaves no
-# verdict — which is why the weekly run does not depend on push volume.
+# verdict — which is why the nightly run does not depend on dispatch volume.
 concurrency:
   group: sonar-${{ github.ref }}
   cancel-in-progress: true

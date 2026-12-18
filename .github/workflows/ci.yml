@@ -21,6 +21,14 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded runs of the same event on the same ref: a newer push (or
+# PR update) supersedes an in-flight run instead of paying for every
+# intermediate commit. Keyed by event so a manual dispatch on main does not
+# cancel the push gate for the same commit.
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: Lint & Format
@@ -470,10 +478,9 @@ jobs:
           ./build/build-wasi.sh
 
       # The committed-reference comparison lives in wasi-reference.yml: it runs
-      # as an advisory check on pushes that touch the WASI inputs, as an
-      # on-demand refresh, and as the hard pre-publish gate (mode: check).
-      # Keeping it out of this job means a source push tests the freshly built
-      # binary without waiting for a second binary-refresh commit.
+      # on demand (workflow_dispatch) and as the hard pre-publish gate (mode:
+      # check). Keeping it out of this job means a source push tests the freshly
+      # built binary without waiting for a second binary-refresh commit.
       # build/taglib-wasi.wasm is still the reference the main test job and the
       # publish workflow ship; the publish gate proves it matches this source.
 
@@ -491,14 +498,13 @@ jobs:
             dist/wasi/
           retention-days: 1
 
+  # Windows is deliberately not in this matrix: the 2x-priced Windows leg cost
+  # ~5 billed minutes on every push and PR. It runs nightly, on demand, and as
+  # a pre-publish gate in windows-tests.yml.
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (ubuntu-24.04)
     needs: build-embind
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -534,7 +540,6 @@ jobs:
         run: pnpm exec vp test --coverage
 
       - name: Upload coverage reports
-        if: matrix.os == 'ubuntu-24.04'
         uses: actions/upload-artifact@v7
         with:
           name: coverage-lcov

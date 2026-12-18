@@ -6,12 +6,14 @@ name: WASI Reference
 # match (taglib-yk7j).
 #
 # This workflow is the one place that builds and compares the reference:
-#   * push to main (C++/WASI paths): advisory — reports a stale reference and
-#     uploads the fresh bytes, but never blocks the Tests workflow.
 #   * workflow_dispatch mode=refresh: builds and uploads the artifact that
 #     `pnpm run refresh:wasi` verifies and commits.
 #   * workflow_call / workflow_dispatch mode=check: hard gate called by
 #     publish-everywhere.yml and release-safe.sh before any registry write.
+#
+# It no longer runs on push: the advisory check rebuilt the WASI binary on
+# every C++/WASI push (duplicating the Tests workflow's WASI build) and never
+# blocked anything. The publish gate below remains the hard check.
 #
 # The artifact carries wasi-reference.json (source SHA + sha256) so the refresh
 # script can prove the bytes belong to the commit it is about to modify.
@@ -24,17 +26,6 @@ on:
         type: choice
         options: [advisory, check, refresh]
         default: refresh
-  push:
-    branches: [main]
-    paths:
-      - "build/taglib-wasi.wasm"
-      - "build/build-wasi.sh"
-      - "src/capi/**"
-      - "lib/taglib"
-      - "lib/taglib/**"
-      - "lib/mpack"
-      - "lib/mpack/**"
-      - ".github/workflows/wasi-reference.yml"
   workflow_call:
     inputs:
       mode:
@@ -50,7 +41,7 @@ env:
   # stringifies it to "34", which breaks the download URL. Keep in sync with
   # ci.yml; scripts/check-toolchain-pins.sh enforces that.
   WASI_VERSION: "34.0"
-  MODE: ${{ github.event_name == 'push' && 'advisory' || inputs.mode || 'check' }}
+  MODE: ${{ inputs.mode || 'check' }}
 
 jobs:
   reference:

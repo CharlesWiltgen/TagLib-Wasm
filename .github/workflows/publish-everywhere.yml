@@ -30,12 +30,14 @@ concurrency:
 # 1. prepare-and-build: Confirm CI passed, then build the package
 # 2. verify-wasi-reference: Rebuild the WASI binary from this commit and
 #    byte-compare the committed reference before any registry write
-# 3. publish-jsr: Publish to JSR first (fail-fast if JSR OIDC is not working)
-# 4. verify-jsr: Instantiate both wasm backends from the published JSR package —
+# 3. test-windows: Run the Windows Vitest suite before any registry write (the
+#    per-push CI is ubuntu-only; nightly runs cover drift)
+# 4. publish-jsr: Publish to JSR first (fail-fast if JSR OIDC is not working)
+# 5. verify-jsr: Instantiate both wasm backends from the published JSR package —
 #    the only check that can catch Deno's publish-time wasm import unfurl
-# 5. publish-npm: Publish to NPM (only if JSR succeeds)
-# 6. publish-github: Publish to GitHub Packages (only if JSR and NPM succeed)
-# 7. finalize: On success, create the release tag + GitHub release (notes from
+# 6. publish-npm: Publish to NPM (only if JSR succeeds)
+# 7. publish-github: Publish to GitHub Packages (only if JSR and NPM succeed)
+# 8. finalize: On success, create the release tag + GitHub release (notes from
 #    the `notes` dispatch input); on failure, write the failure summary with
 #    rollback commands.
 #    Tag/release creation lives here rather than in scripts/release-safe.sh so a
@@ -61,7 +63,8 @@ concurrency:
 # CI gate: release-safe.sh already waits for ci.yml to pass before dispatching.
 # The wait step here is belt-and-suspenders for the workflow_dispatch path and
 # for direct release edits — it uses scripts/wait-for-ci.sh with per-leg
-# classification so flaky Windows/macOS legs don't block a publish.
+# classification so flaky legs don't block a publish. Windows is gated
+# separately by the test-windows job below because ci.yml is ubuntu-only.
 
 jobs:
   prepare-and-build:
@@ -322,9 +325,9 @@ jobs:
           retention-days: 1
 
   # Hard pre-publish gate: rebuild the WASI binary from this commit and
-  # byte-compare the committed reference. The same workflow backs the advisory
-  # push check and `pnpm run refresh:wasi`; here it must pass before any
-  # registry write, so a stale reference can never ship.
+  # byte-compare the committed reference. The same workflow backs
+  # `pnpm run refresh:wasi`; here it must pass before any registry write, so a
+  # stale reference can never ship.
   verify-wasi-reference:
     name: Verify WASI reference
     needs: prepare-and-build
@@ -333,9 +336,17 @@ jobs:
     with:
       mode: check
 
+  # Pre-publish Windows gate: ci.yml's per-push leg is ubuntu-only, so the
+  # Windows suite runs here before any registry write (and nightly for drift).
+  test-windows:
+    name: Test (Windows)
+    needs: prepare-and-build
+    if: needs.prepare-and-build.outputs.should-publish == 'true'
+    uses: ./.github/workflows/windows-tests.yml
+
   publish-jsr:
     name: Publish to JSR
-    needs: [prepare-and-build, verify-wasi-reference]
+    needs: [prepare-and-build, verify-wasi-reference, test-windows]
     if: needs.prepare-and-build.outputs.should-publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -832,11 +843,12 @@ jobs:
       [
         prepare-and-build,
         verify-wasi-reference,
+        test-windows,
         publish-jsr,
         verify-jsr,
         publish-npm,
         publish-github,
-      ] # every publish leg and the pre-publish gate is
+      ] # every publish leg and pre-publish gate is
     # listed so a failed leg cannot produce a tag/release (review findings
     # SEC-04 / rkx0 review finding 2, and verify-jsr so a failed post-publish
     # check cannot produce one either).
@@ -875,12 +887,14 @@ jobs:
           JSR_RESULT: ${{ needs.publish-jsr.result }}
           VERIFY_JSR_RESULT: ${{ needs.verify-jsr.result }}
           VERIFY_WASI_RESULT: ${{ needs.verify-wasi-reference.result }}
+          TEST_WINDOWS_RESULT: ${{ needs.test-windows.result }}
         run: |
           SUCCESS=true
           FAILURES=""
 
           for entry in \
             "WASI reference:${VERIFY_WASI_RESULT}" \
+            "Windows tests:${TEST_WINDOWS_RESULT}" \
             "JSR:${JSR_RESULT}" \
             "JSR verification:${VERIFY_JSR_RESULT}" \
             "npm:${NPM_RESULT}" \

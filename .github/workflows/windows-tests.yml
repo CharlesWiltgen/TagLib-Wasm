@@ -1,0 +1,48 @@
+name: Windows Tests
+
+# The Windows leg of the Vitest suite. It is deliberately not in ci.yml's
+# per-push matrix: Windows minutes are 2x priced, and the leg cost ~5 billed
+# minutes on every push and PR. It runs nightly (schedule), on demand, and as a
+# hard pre-publish gate called by publish-everywhere.yml before any registry
+# write, so a Windows regression cannot ship while push/PR CI stays cheap.
+on:
+  schedule:
+    - cron: "0 5 * * *" # Nightly at 05:00 UTC
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup pnpm
+        # Version comes from packageManager in package.json — pnpm/action-setup
+        # reads it, so there is no version here to drift out of sync.
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.23.0
+          # Cache the pnpm store (content-addressed), not node_modules:
+          # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
+          # would install.
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run tests (Vitest)
+        # Same suite ci.yml runs on ubuntu. The Emscripten artifacts are
+        # committed (ci.yml's Build (Embind) byte-verifies them before a
+        # publish), so this leg needs no build artifact. --expose-gc comes from
+        # vite.config.ts `test.execArgv`.
+        run: pnpm exec vp test --coverage
