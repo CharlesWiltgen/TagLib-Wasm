@@ -14,11 +14,9 @@
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
  * start cannot be proven (taglib_ape_tag.h), or when an ID3v2 frame carries
- * a header flag TagLib's renderer cannot reproduce: Frame::Header::render()
- * writes every flag as zero, so an encrypted frame (TagLib never decrypts) or
- * a frame with a grouping byte (TagLib reads it as content) would come back
- * as ordinary text with a different meaning. A compressed frame is not
- * refused: both builds link zlib, so TagLib decodes it and renders it plain.
+ * a header flag TagLib's renderer cannot reproduce (opaque_id3v2_frame in
+ * taglib_id3v2_frames.h). A compressed frame is inflated when it is read and
+ * written plain, so only one that cannot be inflated is refused.
  */
 #pragma once
 
@@ -30,8 +28,6 @@
 
 #include <fileref.h>
 #include <id3v2tag.h>
-#include <mpeg/id3v2/frames/chapterframe.h>
-#include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpegfile.h>
 #include <tfile.h>
 
@@ -60,25 +56,12 @@ struct LiveSaveOutcome {
     std::string message;
 };
 
-/** The ID of the first frame whose meaning a render would change, or "". */
-inline std::string unpreservable_id3v2_frame(
-    const TagLib::ID3v2::FrameList& frames) {
-    for (const auto* frame : frames) {
-        const auto* header = frame != nullptr ? frame->header() : nullptr;
-        if (header == nullptr) continue;
-        if (header->encryption() || header->groupingIdentity()) {
-            const TagLib::ByteVector id = frame->frameID();
-            return std::string(id.data(), id.size());
-        }
-        std::string inside;
-        if (const auto* chapter =
-                dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame)) {
-            inside = unpreservable_id3v2_frame(chapter->embeddedFrameList());
-        } else if (const auto* contents = dynamic_cast<
-                       const TagLib::ID3v2::TableOfContentsFrame*>(frame)) {
-            inside = unpreservable_id3v2_frame(contents->embeddedFrameList());
-        }
-        if (!inside.empty()) return inside;
+/** The ID of the first frame in \a tag that a save cannot preserve, or "". */
+inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
+    if (tag == nullptr) return {};
+    for (const auto* frame : tag->frameList()) {
+        const TagLib::ByteVector id = taglib_wasm::opaque_id3v2_frame(frame);
+        if (!id.isEmpty()) return std::string(id.data(), id.size());
     }
     return {};
 }
@@ -149,16 +132,15 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     TagLib::File* established = ref->file();
     if (established == nullptr) return outcome;
     const std::type_info& establishedClass = typeid(*established);
-    const TagLib::ID3v2::Tag* id3v2 =
-        taglib_wasm::file_id3v2_tag(established, false);
     if (const std::string opaque =
-            id3v2 == nullptr ? std::string()
-                             : unpreservable_id3v2_frame(id3v2->frameList());
+            unpreservable_id3v2_frame(
+                taglib_wasm::file_id3v2_tag(established, false));
         !opaque.empty()) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "Cannot save: ID3v2 frame " + opaque +
-            " has flags that cannot be preserved (encrypted or grouped). "
+            " cannot be preserved (encrypted, grouped, or damaged and "
+            "compressed). "
             "Remove it with removeId3v2Frames() or replace it before saving";
         return outcome;
     }

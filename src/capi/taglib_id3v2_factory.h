@@ -24,7 +24,8 @@
  * empties a frame that inflates to more than 64 times the bytes left in the
  * tag. The frame is inflated here, by TagLib's own zlib wrapper, and parsed
  * plain, with the size it turns out to have. The same goes for a frame that
- * only states its content's size.
+ * only states its content's size. One that cannot be inflated keeps its
+ * compression flag, and a save refuses to write it (opaque_id3v2_frame).
  *
  * FRAMES IN A CHAPTER (taglib-mfmy.35). TagLib parses the frames inside a CHAP
  * or CTOC with its default factory, so all of the above is lost there, and it
@@ -115,15 +116,22 @@ inline TagLib::ByteVector without_discard_flag(const TagLib::ByteVector& data,
 }
 
 /**
+ * The most that the frames of one tag may inflate to: what TagLib allows each
+ * of them (id3v2frame.cpp). A small file could take gigabytes otherwise.
+ */
+inline constexpr unsigned int kMaxInflated = 64U * 1024U * 1024U;
+
+/**
  * The content of the frame in \a data that \a header describes, when it is
  * compressed or states its length in front; nothing when it is neither, when it
- * cannot be inflated, and when the frame is grouped, which no save writes.
+ * cannot be inflated within \a budget, and when the frame is grouped, which no
+ * save writes. What a frame inflates to is taken off the budget. One that is
+ * too large for it takes all: trying each of many would be as slow.
  */
 inline std::optional<TagLib::ByteVector> unpacked_content(
-    const TagLib::ByteVector& data, const TagLib::ID3v2::Frame::Header* header) {
+    const TagLib::ByteVector& data, const TagLib::ID3v2::Frame::Header* header,
+    unsigned int& budget) {
     constexpr unsigned int kLengthField = 4;
-    // TagLib's own limit (id3v2frame.cpp).
-    constexpr unsigned int kMaxContent = 64U * 1024U * 1024U;
     const bool packed = header->compression() || header->dataLengthIndicator();
     if (!packed || header->groupingIdentity() || header->frameID().size() != 4 ||
         header->frameSize() < kLengthField) {
@@ -132,10 +140,12 @@ inline std::optional<TagLib::ByteVector> unpacked_content(
     const TagLib::ByteVector content = data.mid(
         header->size() + kLengthField, header->frameSize() - kLengthField);
     if (!header->compression()) return content;
-    const TagLib::ByteVector inflated =
-        TagLib::zlib::decompress(content, kMaxContent);
-    if (inflated.isEmpty() || inflated.size() >= kMaxContent) return std::nullopt;
-    return inflated;
+    if (budget == 0) return std::nullopt;
+    const TagLib::ByteVector inflated = TagLib::zlib::decompress(content, budget);
+    if (inflated.isEmpty()) return std::nullopt;
+    const bool fits = inflated.size() < budget;
+    budget = fits ? budget - inflated.size() : 0;
+    return fits ? std::optional(inflated) : std::nullopt;
 }
 
 /** Where in a file TagLib read a tag, and the size its own header states. */
@@ -165,13 +175,17 @@ public:
         const TagLib::ByteVector& data,
         const TagLib::ID3v2::Header* tagHeader) const override {
         note_place(tagHeader);
-        return FrameFactory::createFrame(
+        TagLib::ID3v2::Frame* frame = FrameFactory::createFrame(
             without_discard_flag(data, tagHeader->majorVersion()), tagHeader);
+        // TagLib gives up on a tag at a frame it cannot make.
+        if (frame == nullptr) budget_ = kMaxInflated;
+        return frame;
     }
 
     /** TagLib calls this after the last frame, and also when it read none. */
     void rebuildAggregateFrames(TagLib::ID3v2::Tag* tag) const override {
         note_place(tag->header());
+        budget_ = kMaxInflated;
         FrameFactory::rebuildAggregateFrames(tag);
     }
 
@@ -185,8 +199,12 @@ protected:
     TagLib::ID3v2::Frame* createFrame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const override {
-        const auto content = unpacked_content(data, header);
-        if (!content) return create_plain_frame(data, header, tagHeader);
+        const bool compressed = header->compression();
+        const auto content = unpacked_content(data, header, budget_);
+        if (!content) {
+            return compressed ? create_opaque_frame(data, header, tagHeader)
+                              : create_plain_frame(data, header, tagHeader);
+        }
         // TagLib moves on by the size the frame had in the tag.
         const unsigned int size = header->frameSize();
         const unsigned int version = header->version();
@@ -203,14 +221,30 @@ protected:
     }
 
 private:
+    /** A frame of unknown content, whatever its ID, with \a header's flags. */
+    TagLib::ID3v2::Frame* create_opaque_frame(
+        const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
+        const TagLib::ID3v2::Header* tagHeader) const {
+        const TagLib::ByteVector id = header->frameID();
+        // TagLib has no class for this ID, and not enough data to inflate.
+        header->setFrameID("ZZZZ");
+        TagLib::ID3v2::Frame* frame = FrameFactory::createFrame(
+            data.mid(0, header->size() + 4), header, tagHeader);
+        header->setFrameID(id);
+        return frame;
+    }
+
     TagLib::ID3v2::Frame* create_plain_frame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const {
+        const bool packed = header->compression() ||
+                            header->dataLengthIndicator() ||
+                            header->groupingIdentity();
+        if (!packed && (header->frameID() == "CHAP" || header->frameID() == "CTOC")) {
+            return create_chapter_frame(data, header, tagHeader);
+        }
         if (header->frameID() != "TCON") {
-            TagLib::ID3v2::Frame* frame =
-                FrameFactory::createFrame(data, header, tagHeader);
-            read_embedded_frames(frame, data, tagHeader->majorVersion());
-            return frame;
+            return FrameFactory::createFrame(data, header, tagHeader);
         }
         // Parsed under another text frame's ID, TagLib leaves the fields raw.
         header->setFrameID("TIT1");
@@ -225,30 +259,33 @@ private:
         return frame;
     }
 
-    /** The bytes of \a frame's embedded frames; \a fields are all of its own. */
-    static TagLib::ByteVector embedded_bytes(
-        const TagLib::ID3v2::ChapterFrame* frame,
-        const TagLib::ByteVector& fields) {
-        // The ID and its NUL, two times and two offsets.
-        return fields.mid(frame->elementID().size() + 1 + 4 * 4);
-    }
-    static TagLib::ByteVector embedded_bytes(
-        const TagLib::ID3v2::TableOfContentsFrame* frame,
-        const TagLib::ByteVector& fields) {
-        // The ID and its NUL, flags and entry count, the child IDs.
-        unsigned int at = frame->elementID().size() + 1 + 2;
-        for (const auto& child : frame->childElements()) at += child.size() + 1;
-        return fields.mid(at);
+    /**
+     * Where the frames inside the CHAP or CTOC with these \a fields start: behind
+     * the ID and its NUL and, in a CHAP, two times and two offsets, in a CTOC,
+     * flags, the number of entries and their IDs.
+     */
+    static unsigned int embedded_start(const TagLib::ByteVector& fields,
+                                       bool chapter) {
+        const auto behind_id = [&](unsigned int at) {
+            const int nul = fields.find('\0', at);
+            return nul < 0 ? fields.size() : static_cast<unsigned int>(nul) + 1;
+        };
+        unsigned int at = behind_id(0);
+        if (chapter) return at + 4 * 4;
+        if (at + 2 > fields.size()) return fields.size();
+        const auto entries =
+            static_cast<unsigned char>(fields[static_cast<int>(at) + 1]);
+        at += 2;
+        for (unsigned int i = 0; i < entries && at < fields.size(); ++i) {
+            at = behind_id(at);
+        }
+        return at;
     }
 
+    /** Read the frames in \a body, of an ID3v2.\a version tag, into \a holder. */
     template <typename Holder>
-    void replace_embedded_frames(Holder* holder, const TagLib::ByteVector& fields,
-                                 unsigned int version) const {
-        const TagLib::ByteVector body = embedded_bytes(holder, fields);
-        // Not a FrameList: a copy of this one would delete the frames too.
-        const std::vector<TagLib::ID3v2::Frame*> old(
-            holder->embeddedFrameList().begin(), holder->embeddedFrameList().end());
-        for (auto* frame : old) holder->removeEmbeddedFrame(frame);
+    void add_embedded_frames(Holder* holder, const TagLib::ByteVector& body,
+                             unsigned int version) const {
         // The holder's unsynchronisation is undone, and covered these too.
         TagLib::ID3v2::Header plain;
         plain.setMajorVersion(version);
@@ -279,33 +316,45 @@ private:
     }
 
     /**
-     * Read the frames inside \a frame, a CHAP or CTOC made from \a data, with
-     * this factory. Chapters inside chapters stay TagLib's, which limits their
-     * depth; so do those in a frame that stays packed.
+     * The CHAP or CTOC in \a data: TagLib reads its own fields, and this factory
+     * the frames inside. One too far inside others stays unread, and a save
+     * refuses to write it.
      */
-    void read_embedded_frames(TagLib::ID3v2::Frame* frame,
-                              const TagLib::ByteVector& data,
-                              unsigned int version) const {
-        auto* chapter = dynamic_cast<TagLib::ID3v2::ChapterFrame*>(frame);
-        auto* contents = dynamic_cast<TagLib::ID3v2::TableOfContentsFrame*>(frame);
-        const auto* header = frame->header();
-        if ((chapter == nullptr && contents == nullptr) || embedded_ ||
-            header->compression() || header->dataLengthIndicator() ||
-            header->groupingIdentity()) {
-            return;
+    TagLib::ID3v2::Frame* create_chapter_frame(
+        const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
+        const TagLib::ID3v2::Header* tagHeader) const {
+        if (depth_ >= kMaxDepth) {
+            // The flag says that the content is not known.
+            TagLib::ByteVector flagged = data.mid(0, header->size() + 4);
+            const unsigned int size = header->frameSize();
+            flagged[9] = header->version() == 4 ? '\x08' : '\x80';
+            header->setData(flagged, header->version());
+            header->setFrameSize(size);
+            return create_opaque_frame(flagged, header, tagHeader);
         }
+        const bool isChapter = header->frameID() == "CHAP";
         const TagLib::ByteVector fields =
             data.mid(header->size(), header->frameSize());
-        struct Embedded {
-            bool& flag;
-            explicit Embedded(bool& f) : flag(f) { flag = true; }
-            ~Embedded() { flag = false; }
-        } const embedded(embedded_);
-        if (chapter != nullptr) {
-            replace_embedded_frames(chapter, fields, version);
-        } else {
-            replace_embedded_frames(contents, fields, version);
+        const unsigned int start = embedded_start(fields, isChapter);
+        const unsigned int version = tagHeader->majorVersion();
+        TagLib::ByteVector own = data.mid(0, header->size() + start);
+        // TagLib wants 18 bytes, and an empty ID leaves 17. Too few of these
+        // to be taken for a frame.
+        if (start <= fields.size()) own.append(TagLib::ByteVector(3, '\0'));
+        TagLib::ID3v2::Frame* frame =
+            FrameFactory::createFrame(own, header, tagHeader);
+        struct Deeper {
+            unsigned int& depth;
+            explicit Deeper(unsigned int& d) : depth(d) { ++depth; }
+            ~Deeper() { --depth; }
+        } const deeper(depth_);
+        if (auto* chapter = dynamic_cast<TagLib::ID3v2::ChapterFrame*>(frame)) {
+            add_embedded_frames(chapter, fields.mid(start), version);
+        } else if (auto* contents =
+                       dynamic_cast<TagLib::ID3v2::TableOfContentsFrame*>(frame)) {
+            add_embedded_frames(contents, fields.mid(start), version);
         }
+        return frame;
     }
 
     void note_place(const TagLib::ID3v2::Header* header) const {
@@ -319,8 +368,11 @@ private:
     TagLib::IOStream* stream_;
     mutable const TagLib::ID3v2::Header* header_ = nullptr;
     mutable Id3v2TagPlace place_;
-    /** Whether the frames being read are those inside a chapter. */
-    mutable bool embedded_ = false;
+    /** How many chapters the frames being read are inside of. */
+    static constexpr unsigned int kMaxDepth = 4;
+    mutable unsigned int depth_ = 0;
+    /** What the compressed frames of the tag being read may still inflate to. */
+    mutable unsigned int budget_ = kMaxInflated;
 };
 
 }  // namespace taglib_wasm

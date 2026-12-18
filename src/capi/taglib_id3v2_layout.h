@@ -110,14 +110,17 @@ inline bool is_frame_end(const FrameArea& area, unsigned int at,
 /**
  * Where the frame at \a at ends, or nothing. iTunes also wrote plain sizes
  * into ID3v2.4 tags, where they are syncsafe. The reading that leads to
- * further frames is the right one: to several, as a picture can hold what
- * looks like a frame, or to one in front of damage.
+ * further frames is the right one. The standard one needs two: a picture can
+ * hold what looks like one frame, hardly one that leads to another. The plain
+ * one needs more, as it can end at the end of the tag by chance, over frames
+ * in front of damage. One frame is enough where nothing better is found.
  */
 inline std::optional<unsigned int> frame_end(const FrameArea& area,
                                              unsigned int at) {
     const auto ends = stated_ends(area, at);
-    for (const unsigned int following : {4U, 1U}) {
+    for (const unsigned int needed : {2U, 1U}) {
         for (const unsigned int end : ends) {
+            const unsigned int following = end == ends.front() ? needed : needed * 2;
             if (!is_frame_end(area, end, following)) continue;
             // With junk behind the frame the standard reading leads nowhere,
             // and the other one into the padding by chance. A frame's content

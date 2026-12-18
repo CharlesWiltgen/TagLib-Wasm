@@ -77,7 +77,8 @@ void encode_id3_chapters(mpack_writer_t* writer, const TagLib::ID3v2::Tag* tag) 
 
         uint32_t fields = title.isEmpty() ? 4 : 5; // id, startTimeMs, endTimeMs, source[, title]
         mpack_start_map(writer, fields);
-        TagLib::ByteVector eid = chap->elementID();
+        const std::string eid =
+            taglib_wasm::chapter_id_text(chap->elementID());
         mpack_write_cstr(writer, "id");
         mpack_write_str(writer, eid.data(), static_cast<uint32_t>(eid.size()));
         mpack_write_cstr(writer, "startTimeMs");

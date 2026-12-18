@@ -150,10 +150,14 @@ deleted, and one it read in part is cut, even when nothing was edited:
   the tag was shown, and then dropped by every save.
 
 **TagLib-Wasm.** All of these frames are read and kept. Of the two ways to read
-a frame's size, the one that leads to the next frames is used. Compressed frames
-are saved uncompressed, as TagLib saves them. The request to be
+a frame's size, the one that leads to the next frames is used. The request to be
 dropped is ignored, and is not written back. In a damaged tag, frames are read
 up to the damage, as TagLib does, and a save writes only those.
+
+Compressed frames are saved uncompressed, as TagLib saves them. The frames of
+one tag may unpack to 64 MB together, so that a small file cannot fill the
+memory. A save is refused when a frame is damaged or too large to unpack, as for
+encrypted frames below.
 
 **Tests.** `tests/id3v2-unread-frames.test.ts`.
 
@@ -186,8 +190,9 @@ and times means building new chapters, without anything else the old ones held.
 **TagLib-Wasm.** All frames in a chapter are read and kept, with the same care
 for genres and sizes as elsewhere. `setChapters()` changes the chapters whose
 `id` is in the list in place and keeps their other frames. New chapters are
-added to the file's table of contents, and removed ones taken out of it. A save
-is refused when a frame in a chapter is encrypted or grouped, as below.
+added to the file's table of contents, and removed ones taken out of it. A table
+holds at most 255 entries, so further chapters are left out of it. A save is
+refused when a chapter or a frame in it is encrypted or grouped, as below.
 
 **Tests.** `tests/id3v2-chapter-frames.test.ts`.
 
@@ -231,17 +236,16 @@ over the size the tag's footer claims:
 Both happened on a save that changed nothing.
 
 **TagLib-Wasm.** The size in the footer is checked, not trusted. It is believed
-when a matching APE header stands where the tag should start, or when a
-well-formed item starts there and the stated number of items can be read from
-it without running into another tag.
+when a matching APE header stands where the tag should start, or when the items
+that start there agree with it.
 
 - Otherwise the real start is looked for. Each item states its own length, so
   reading forward from the real start ends exactly at the footer. A start is
-  used only when it is the only one that passes and the tag's own item count
-  agrees. The tag's fields can then be read, and a save that edits the tag
-  writes a correct footer.
-- When more items than the stated number run exactly to the footer, the number
-  is wrong, and all of them are read.
+  used only when it is the only one that passes, the tag's own item count agrees
+  and no other item ends right in front of it. The tag's fields can then be
+  read, and a save that edits the tag writes a correct footer.
+- All items up to the footer are read, also when the footer states fewer. One
+  past that number never replaces one before it.
 - A tag your edit does not change keeps its bytes, wrong footer included.
 - An edited tag is rewritten item by item, and the items you did not change
   keep their bytes.

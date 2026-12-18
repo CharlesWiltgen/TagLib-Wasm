@@ -37,8 +37,10 @@ export interface Chapter {
   /** Chapter title. */
   title?: string;
   /**
-   * ID3v2 CHAP element ID. `undefined` for MP4 chapters — Nero and QuickTime
-   * chapters carry no element identifiers.
+   * ID3v2 CHAP element ID, which can be empty. `undefined` for MP4 chapters —
+   * Nero and QuickTime chapters carry no element identifiers. On write, a
+   * chapter with the ID of one in the file keeps what else that holds; one
+   * without an ID is new.
    */
   id?: string;
   /** Which container structure this chapter was read from. */

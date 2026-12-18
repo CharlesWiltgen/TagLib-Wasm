@@ -818,8 +818,7 @@ public:
                 auto* chap = dynamic_cast<TagLib::ID3v2::ChapterFrame*>(frame);
                 if (!chap) continue;
                 val obj = val::object();
-                obj.set("id", std::string(chap->elementID().data(),
-                                          chap->elementID().size()));
+                obj.set("id", taglib_wasm::chapter_id_text(chap->elementID()));
                 obj.set("startTimeMs", static_cast<double>(chap->startTime()));
                 obj.set("endTimeMs", static_cast<double>(chap->endTime()));
                 obj.set("source", std::string("id3"));

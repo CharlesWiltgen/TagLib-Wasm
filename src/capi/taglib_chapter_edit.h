@@ -5,9 +5,13 @@
  * The list is what a file's chapters become. An ID3v2 chapter is more than the
  * list states: it can hold a picture, a link, a subtitle. So a chapter that
  * stays, told by its ID, is edited in place, and the tables of contents
- * (CTOC), which state the list a second time, follow it: a new chapter is
- * entered next to its neighbour, a removed one is taken out, and everything
- * else in them stays.
+ * (CTOC), which state the list a second time, follow it: entries of chapters
+ * that are gone are taken out, a new chapter is entered next to its neighbour,
+ * a table that was in the order of time stays so, and everything else in them
+ * stays.
+ *
+ * An ID is bytes. It is shown as UTF-8 where it is that, else as the Latin-1
+ * the standard asks for, and a chapter is found again by what was shown.
  */
 #ifndef TAGLIB_CHAPTER_EDIT_H
 #define TAGLIB_CHAPTER_EDIT_H
@@ -23,8 +27,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace taglib_wasm {
@@ -68,22 +76,30 @@ std::vector<Frame*> frames_as(const Tag* tag, const char* id) {
     return frames;
 }
 
-/** Take the chapter \a entry names out of \a old; chapters can share an ID. */
-inline ChapterFrame* take_chapter(std::vector<ChapterFrame*>& old,
-                                  const ChapterEntry& entry) {
+/** The chapters of a tag by what their ID is shown as, each in time order. */
+using ChaptersById = std::map<std::string, std::deque<ChapterFrame*>>;
+
+/**
+ * Take the chapter \a entry names out of \a old. Chapters can share an ID: when
+ * as many are listed as there were, \a sameNumber, their order tells them
+ * apart, as all may have moved; else the start time does, where it can.
+ */
+inline ChapterFrame* take_chapter(ChaptersById& old, const ChapterEntry& entry,
+                                  bool sameNumber) {
     if (!entry.id) return nullptr;
-    const ByteVector id(entry.id->data(),
-                        static_cast<unsigned int>(entry.id->size()));
-    const auto named = [&](const ChapterFrame* chapter) {
-        return chapter->elementID() == id;
-    };
-    auto found = std::find_if(old.begin(), old.end(), [&](const auto* chapter) {
-        return named(chapter) && chapter->startTime() == entry.startTimeMs;
-    });
-    if (found == old.end()) found = std::find_if(old.begin(), old.end(), named);
-    if (found == old.end()) return nullptr;
+    const auto named = old.find(*entry.id);
+    if (named == old.end() || named->second.empty()) return nullptr;
+    auto& chapters = named->second;
+    auto found = chapters.begin();
+    if (!sameNumber) {
+        const auto exact =
+            std::find_if(chapters.begin(), chapters.end(), [&](const auto* c) {
+                return c->startTime() == entry.startTimeMs;
+            });
+        if (exact != chapters.end()) found = exact;
+    }
     ChapterFrame* chapter = *found;
-    old.erase(found);
+    chapters.erase(found);
     return chapter;
 }
 
@@ -119,130 +135,256 @@ inline void update_chapter(ChapterFrame* chapter, const ChapterEntry& entry) {
     set_title(chapter, entry.title);
 }
 
-/** "chapN", counting from \a index, the first that is not in \a used. */
-inline ByteVector unused_id(const ByteVectorList& used, size_t index) {
-    for (;; ++index) {
-        const ByteVector id(("chap" + std::to_string(index)).c_str());
-        if (!used.contains(id)) return id;
-    }
+inline std::string id_bytes(const ByteVector& id) {
+    return std::string(id.data(), id.size());
 }
 
-inline void remove_entry(const std::vector<TableOfContentsFrame*>& tables,
-                         const ByteVector& id) {
-    for (auto* table : tables) {
-        ByteVectorList children;
-        for (const auto& child : table->childElements()) {
-            if (child != id) children.append(child);
-        }
-        table->setChildElements(children);
+/** A table of contents, and whether it lists its chapters in order of time. */
+struct Contents {
+    TableOfContentsFrame* frame = nullptr;
+    bool inOrder = false;
+};
+
+/** The place of each chapter ID in the list of chapters. */
+using Places = std::unordered_map<std::string, size_t>;
+
+/** The places of the chapters \a table lists, in the order it lists them. */
+inline std::vector<size_t> listed_places(const TableOfContentsFrame* table,
+                                         const Places& places) {
+    std::vector<size_t> listed;
+    for (const auto& child : table->childElements()) {
+        const auto found = places.find(id_bytes(child));
+        if (found != places.end()) listed.push_back(found->second);
     }
+    return listed;
 }
 
-/** Enter \a id beside \a neighbour where that stands; false when it does not. */
-inline bool insert_entry(const std::vector<TableOfContentsFrame*>& tables,
-                         const ByteVector& id, const ByteVector& neighbour,
-                         bool behind) {
-    for (auto* table : tables) {
-        if (!table->childElements().contains(neighbour)) continue;
-        if (table->entryCount() >= kMaxEntries) return true;
+/**
+ * Enter \a id beside \a neighbour in the table that lists that; false when
+ * none does. A full table takes no more.
+ */
+inline bool insert_entry(const std::vector<Contents>& tables, const ByteVector& id,
+                         const ByteVector& neighbour, bool behind) {
+    for (const auto& table : tables) {
+        const ByteVectorList listed = table.frame->childElements();
+        if (!listed.contains(neighbour)) continue;
+        if (listed.size() >= kMaxEntries) return true;
         ByteVectorList children;
         bool entered = false;
-        for (const auto& child : table->childElements()) {
+        for (const auto& child : listed) {
             const bool here = !entered && child == neighbour;
             if (here && !behind) children.append(id);
             children.append(child);
             if (here && behind) children.append(id);
             entered = entered || here;
         }
-        table->setChildElements(children);
+        table.frame->setChildElements(children);
         return true;
     }
     return false;
 }
 
-/** Remove the tables that \a filled held entries and are now empty. */
-inline void remove_emptied(Tag* tag, std::vector<TableOfContentsFrame*> filled) {
-    for (size_t i = 0; i < filled.size();) {
-        TableOfContentsFrame* table = filled[i];
-        if (table->entryCount() > 0) {
-            ++i;
-            continue;
+/** Put the chapters \a table lists in the order of \a places. */
+inline void sort_entries(TableOfContentsFrame* table, const Places& places) {
+    std::vector<ByteVector> chapters;
+    for (const auto& child : table->childElements()) {
+        if (places.contains(id_bytes(child))) chapters.push_back(child);
+    }
+    std::stable_sort(chapters.begin(), chapters.end(),
+                     [&](const auto& a, const auto& b) {
+                         return places.at(id_bytes(a)) < places.at(id_bytes(b));
+                     });
+    ByteVectorList children;
+    auto next = chapters.begin();
+    for (const auto& child : table->childElements()) {
+        children.append(places.contains(id_bytes(child)) ? *next++ : child);
+    }
+    table->setChildElements(children);
+}
+
+/** Take entries out of \a tables that name neither a chapter nor a table. */
+inline bool remove_dangling(const std::vector<Contents>& tables,
+                            const Places& places) {
+    std::set<std::string> tableIds;
+    for (const auto& table : tables) {
+        tableIds.insert(id_bytes(table.frame->elementID()));
+    }
+    bool removed = false;
+    for (const auto& table : tables) {
+        ByteVectorList children;
+        for (const auto& child : table.frame->childElements()) {
+            const std::string id = id_bytes(child);
+            if (places.contains(id) || tableIds.contains(id)) children.append(child);
         }
-        filled.erase(filled.begin() + static_cast<std::ptrdiff_t>(i));
-        remove_entry(filled, table->elementID());
-        tag->removeFrame(table);
-        i = 0;
+        if (children.size() == table.frame->entryCount()) continue;
+        table.frame->setChildElements(children);
+        removed = true;
+    }
+    return removed;
+}
+
+/** Remove the \a tables left without entries, and the entries naming them. */
+inline void remove_emptied(Tag* tag, std::vector<Contents> tables,
+                           const Places& places) {
+    for (;;) {
+        const auto empty =
+            std::find_if(tables.begin(), tables.end(), [](const auto& table) {
+                return table.frame->entryCount() == 0;
+            });
+        if (empty == tables.end()) return;
+        tag->removeFrame(empty->frame);
+        tables.erase(empty);
+        remove_dangling(tables, places);
     }
 }
 
+inline Places places_of(const std::vector<ChapterFrame*>& chapters) {
+    Places places;
+    for (size_t i = 0; i < chapters.size(); ++i) {
+        places.emplace(id_bytes(chapters[i]->elementID()), i);
+    }
+    return places;
+}
+
+/** The tables of contents of \a tag that list something. */
+inline std::vector<Contents> tables_of(const Tag* tag,
+                                       const std::vector<ChapterFrame*>& inTime) {
+    const Places places = places_of(inTime);
+    std::vector<Contents> tables;
+    for (auto* frame : frames_as<TableOfContentsFrame>(tag, "CTOC")) {
+        if (frame->entryCount() == 0) continue;
+        const auto listed = listed_places(frame, places);
+        tables.push_back({frame, std::is_sorted(listed.begin(), listed.end())});
+    }
+    return tables;
+}
+
+/** Make \a tables list \a chapters; \a isNew says which were not there before. */
+inline void update_tables(Tag* tag, const std::vector<Contents>& tables,
+                          const std::vector<ChapterFrame*>& chapters,
+                          std::vector<bool> isNew, bool wereStale) {
+    if (tables.empty()) return;
+    const Places places = places_of(chapters);
+    remove_dangling(tables, places);
+    if (wereStale) {
+        // The tables named other chapters: those they miss are entered too.
+        std::set<size_t> listed;
+        for (const auto& table : tables) {
+            for (const size_t place : listed_places(table.frame, places)) {
+                listed.insert(place);
+            }
+        }
+        for (size_t i = 0; i < chapters.size(); ++i) {
+            if (!listed.contains(i)) isNew[i] = true;
+        }
+    }
+    const auto top = std::find_if(tables.begin(), tables.end(), [](const auto& t) {
+        return t.frame->isTopLevel();
+    });
+    TableOfContentsFrame* main = top != tables.end() ? top->frame : tables.front().frame;
+    for (size_t i = 0; i < chapters.size(); ++i) {
+        if (!isNew[i]) continue;
+        const ByteVector id = chapters[i]->elementID();
+        // A chapter that shares its ID is listed once.
+        if (places.at(id_bytes(id)) != i) continue;
+        bool entered =
+            i > 0 && insert_entry(tables, id, chapters[i - 1]->elementID(), true);
+        for (size_t next = i + 1; !entered && next < chapters.size(); ++next) {
+            if (isNew[next]) continue;
+            entered = insert_entry(tables, id, chapters[next]->elementID(), false);
+        }
+        if (!entered && main->entryCount() < kMaxEntries) main->addChildElement(id);
+    }
+    for (const auto& table : tables) {
+        if (table.inOrder) sort_entries(table.frame, places);
+    }
+    remove_emptied(tag, tables, places);
+}
+
 }  // namespace chapter_edit_detail
+
+/** What the ID of a chapter is shown as; see the file comment. */
+inline std::string chapter_id_text(const TagLib::ByteVector& id) {
+    const TagLib::String utf8(id, TagLib::String::UTF8);
+    if (utf8.data(TagLib::String::UTF8) == id) {
+        return std::string(id.data(), id.size());
+    }
+    return TagLib::String(id, TagLib::String::Latin1).to8Bit(true);
+}
 
 /** Make \a entries, in their order, the chapters of \a tag. */
 inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
                                  const std::vector<ChapterEntry>& entries) {
     using namespace chapter_edit_detail;
-    std::vector<TableOfContentsFrame*> tables =
-        frames_as<TableOfContentsFrame>(tag, "CTOC");
-    std::erase_if(tables, [](const auto* table) { return table->entryCount() == 0; });
-    ByteVectorList used;
-    for (const auto* table : tables) used.append(table->elementID());
-    for (const auto& entry : entries) {
-        if (entry.id && !entry.id->empty()) {
-            used.append(ByteVector(entry.id->data(),
-                                   static_cast<unsigned int>(entry.id->size())));
+    // A CHAP of another class is encrypted or damaged. It stays, and a save
+    // refuses to write it, rather than being dropped without a word.
+    std::vector<ChapterFrame*> old = frames_as<ChapterFrame>(tag, "CHAP");
+    // TagLib searches its list from the front to remove a frame.
+    const std::vector<ChapterFrame*> inTagOrder = old;
+    std::stable_sort(old.begin(), old.end(), [](const auto* a, const auto* b) {
+        return a->startTime() < b->startTime();
+    });
+    const std::vector<Contents> tables = tables_of(tag, old);
+    const Places before = places_of(old);
+    std::set<std::string> tableIds;
+    for (const auto& table : tables) {
+        tableIds.insert(id_bytes(table.frame->elementID()));
+    }
+    // A new chapter gets none of these IDs: an entry naming a removed chapter
+    // would name the new one.
+    std::set<std::string> used = tableIds;
+    for (const auto& [id, _] : before) used.insert(id);
+    bool wereStale = false;
+    for (const auto& table : tables) {
+        for (const auto& child : table.frame->childElements()) {
+            const std::string id = id_bytes(child);
+            wereStale =
+                wereStale || (!before.contains(id) && !tableIds.contains(id));
+            used.insert(id);
         }
     }
 
-    std::vector<ChapterFrame*> old = frames_as<ChapterFrame>(tag, "CHAP");
-    for (auto* chapter : old) tag->removeFrame(chapter, false);
-    tag->removeFrames("CHAP");
+    ChaptersById byId;
+    for (auto* chapter : inTagOrder) tag->removeFrame(chapter, false);
+    for (auto* chapter : old) {
+        byId[chapter_id_text(chapter->elementID())].push_back(chapter);
+    }
+    std::map<std::string, size_t> had;
+    for (const auto& [id, chapters] : byId) had[id] = chapters.size();
+    std::map<std::string, size_t> listed;
+    for (const auto& entry : entries) {
+        if (entry.id) ++listed[*entry.id];
+    }
+
     std::vector<ChapterFrame*> chapters;
     std::vector<bool> isNew;
+    for (const ChapterEntry& entry : entries) {
+        const bool sameNumber = entry.id && had[*entry.id] == listed[*entry.id];
+        ChapterFrame* chapter = take_chapter(byId, entry, sameNumber);
+        chapters.push_back(chapter);
+        isNew.push_back(chapter == nullptr);
+        if (entry.id) used.insert(*entry.id);
+    }
+    size_t next = 0;
     for (size_t i = 0; i < entries.size(); ++i) {
         const ChapterEntry& entry = entries[i];
-        ChapterFrame* chapter = take_chapter(old, entry);
-        isNew.push_back(chapter == nullptr);
-        if (chapter == nullptr) {
-            const bool named = entry.id && !entry.id->empty();
-            const ByteVector id =
-                named ? ByteVector(entry.id->data(),
-                                   static_cast<unsigned int>(entry.id->size()))
-                      : unused_id(used, i);
-            if (!named) used.append(id);
-            chapter = new ChapterFrame(id, 0, 0, kNoOffset, kNoOffset);
+        if (chapters[i] == nullptr) {
+            std::string id = entry.id.value_or("");
+            for (next = std::max(next, i); id.empty(); ++next) {
+                const std::string free = "chap" + std::to_string(next);
+                if (used.insert(free).second) id = free;
+            }
+            chapters[i] = new ChapterFrame(
+                ByteVector(id.data(), static_cast<unsigned int>(id.size())), 0, 0,
+                kNoOffset, kNoOffset);
         }
-        update_chapter(chapter, entry);
-        tag->addFrame(chapter);
-        chapters.push_back(chapter);
+        update_chapter(chapters[i], entry);
+        tag->addFrame(chapters[i]);
     }
-
-    // New entries first: their neighbours may be among the removed.
-    for (size_t i = 0; i < chapters.size(); ++i) {
-        if (!isNew[i]) continue;
-        const ByteVector id = chapters[i]->elementID();
-        bool entered = i > 0 && insert_entry(tables, id,
-                                             chapters[i - 1]->elementID(), true);
-        for (size_t next = i + 1; !entered && next < chapters.size(); ++next) {
-            entered = !isNew[next] &&
-                      insert_entry(tables, id, chapters[next]->elementID(), false);
-        }
-        if (!entered && !tables.empty()) {
-            const auto top =
-                std::find_if(tables.begin(), tables.end(),
-                             [](const auto* table) { return table->isTopLevel(); });
-            auto* table = top != tables.end() ? *top : tables.front();
-            if (table->entryCount() < kMaxEntries) table->addChildElement(id);
-        }
+    for (const auto& [id, removed] : byId) {
+        for (auto* chapter : removed) delete chapter;
     }
-    for (auto* chapter : old) {
-        const bool stays = std::any_of(
-            chapters.begin(), chapters.end(), [&](const auto* other) {
-                return other->elementID() == chapter->elementID();
-            });
-        if (!stays) remove_entry(tables, chapter->elementID());
-        delete chapter;
-    }
-    remove_emptied(tag, tables);
+    update_tables(tag, tables, chapters, isNew, wereStale);
 }
 
 /** Make \a entries the chapters of \a mp4, in the structures \a style names. */

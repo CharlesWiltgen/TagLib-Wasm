@@ -466,85 +466,207 @@ describe("an edit of an APEv2 tag with a wrong footer keeps the audio", () => {
   }
 });
 
-/** Tags of which a wrong footer used to leave the first items out of an edit. */
+/** Items whose count the footer understates: all are read and kept. */
 const WORK = item("Work", "Opus 1");
 const ODD = item("X", "kept");
 const NOTE = item("Note", "x APETAGEX y");
-const LEFT_OUT: Record<string, [items: Uint8Array[], shape: TagShape]> = {
+const UNDERCOUNTED: Record<string, [Uint8Array[], TagShape]> = {
+  "a count too low": [[WORK, TITLE, MOOD], { count: 2 }],
   "a count too low, a marker in the last value": [
-    [WORK, TITLE, NOTE],
+    [WORK, TITLE, MOOD, NOTE],
     { count: 2 },
   ],
-  "a count too low": [[WORK, TITLE, MOOD], { count: 2 }],
-  "a count too low, a first key of one character": [
-    [ODD, WORK, TITLE],
-    { count: 1 },
+  "a count too low, with a header": [
+    [WORK, TITLE, MOOD],
+    { count: 2, header: true },
   ],
 };
 
-describe("an APEv2 tag with a wrong footer keeps its first items", () => {
+/** Tags whose claimed or found start may not be the first item's. */
+type Doubt = [Uint8Array[], TagShape];
+const DOUBTFUL: Record<string, Doubt> = {
+  ...Object.fromEntries<Doubt>(
+    [
+      ODD,
+      item("", "kept"),
+      item("K".repeat(300), "v"),
+      item("Foo", "o", 0x100),
+    ].flatMap((odd, i): [string, Doubt][] => [
+      [
+        `odd item ${i} in front of the claimed start`,
+        [[WORK, odd, TITLE], { sizeOff: -(WORK.length + odd.length) }],
+      ],
+      [
+        `odd item ${i} first, a count too low`,
+        [[odd, WORK, TITLE], { count: 1 }],
+      ],
+    ]),
+  ),
+  "a key outside ASCII first, a count too low": [
+    [cat(u32(1), u32(0), Uint8Array.of(0xe9, 0x6b, 0, 0x6f)), WORK, TITLE],
+    { count: 1 },
+  ],
+  "size too large and count too low": [
+    [WORK, TITLE, MOOD],
+    { count: 2, sizeOff: 32 },
+  ],
+  "no items, over zeros that can be audio": [
+    [new Uint8Array(40)],
+    { count: 0 },
+  ],
+  "size and count leave out the first item": [
+    [WORK, ODD, TITLE],
+    { count: 0, sizeOff: -WORK.length },
+  ],
+};
+
+describe("an APEv2 tag with a wrong footer keeps all its items", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMAT_NAMES) {
-      it(`[${backend}] ${format}`, async () => {
+      it(`[${backend}] ${format}: items past the stated number are read and kept`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const audio = await audioOf(format);
-        for (const [name, [items, shape]] of Object.entries(LEFT_OUT)) {
+        for (const [name, [items, shape]] of Object.entries(UNDERCOUNTED)) {
           const source = cat(audio, apeTag(items, shape));
           const file = await tl.open(source.slice());
           // An MP3 shows its ID3v2 title; these are in the APEv2 tag alone.
-          const read = ["WORK", "MOOD", "NOTE"].flatMap(
+          const read = ["WORK", "MOOD"].flatMap(
             (key) => file.getProperty(key) ?? [],
           );
           file.dispose();
           const edited = withoutId3v1(
             await saved(tl, source, (f) => f.setProperty("title", "New")),
           );
-          expect([
+          const expected = apeTag(
+            items.map((held) => (held === TITLE ? item("TITLE", "New") : held)),
+            { header: true },
+          );
+          expect([name, read, endsWith(edited, expected)]).toStrictEqual([
             name,
-            read,
-            endsWith(
-              edited,
-              apeTag(
-                items.map((held) =>
-                  held === TITLE ? item("TITLE", "New") : held,
-                ),
-                { header: true },
-              ),
-            ),
-          ]).toStrictEqual([
-            name,
-            [
-              "Opus 1",
-              ...(items.includes(MOOD) ? ["Calm"] : []),
-              ...(items.includes(NOTE) ? ["x APETAGEX y"] : []),
-            ],
+            ["Opus 1", "Calm"],
             true,
           ]);
         }
       });
 
-      it(`[${backend}] ${format}: an item in front of the claimed start refuses the edit`, async () => {
+      it(`[${backend}] ${format}: an edit is refused when the first item is in doubt`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const audio = await audioOf(format);
-        for (const odd of [ODD, item("", "kept"), item("K".repeat(300), "v")]) {
-          // The size covers the last item alone; the odd one hides the rest.
-          const tag = apeTag([WORK, odd, TITLE], {
-            sizeOff: -(WORK.length + odd.length),
-          });
+        for (const [name, [items, shape]] of Object.entries(DOUBTFUL)) {
+          const tag = apeTag(items, shape);
           const source = cat(audio, tag);
           const file = await tl.open(source.slice());
           try {
+            file.setPictures([COVER]);
             file.setProperty("title", "New");
-            expect(() => file.save()).toThrow(/APEv2 tag's start/);
+            expect(() => file.save(), name).toThrow(/APEv2 tag's start/);
           } finally {
             file.dispose();
           }
-          expect(endsWith(withoutId3v1(await saved(tl, source)), tag)).toBe(
-            true,
-          );
+          expect(
+            endsWith(withoutId3v1(await saved(tl, source)), tag),
+            name,
+          ).toBe(true);
+        }
+      });
+
+      it(`[${backend}] ${format}: audio that reads as a one-character key stays audio`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = cat(
+          await audioOf(format),
+          new Uint8Array(8),
+          Uint8Array.of(0x41),
+          new Uint8Array(55),
+        );
+        const source = cat(audio, apeTag(PLAIN, { sizeOff: 64 }));
+        const edited = withoutId3v1(
+          await saved(tl, source, (f) => f.setProperty("title", "New")),
+        );
+        expect(
+          endsWith(
+            edited,
+            cat(
+              audio.subarray(-64),
+              apeTag([item("TITLE", "New"), MOOD], { header: true }),
+            ),
+          ),
+        ).toBe(true);
+      });
+
+      it(`[${backend}] ${format}: a duplicate past the stated number stays in the background`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = await audioOf(format);
+        const held = item("Work", "New");
+        const stale = item("Work", "Old");
+        const source = cat(audio, apeTag([held, TITLE, stale], { count: 2 }));
+        const work = async (bytes: Uint8Array) => {
+          const file = await tl.open(bytes.slice());
+          const value = file.getProperty("WORK");
+          file.dispose();
+          return value;
+        };
+        const edited = await saved(tl, source, (f) =>
+          f.setProperty("title", "New"),
+        );
+        const cleared = await saved(tl, source, (f) =>
+          f.removeProperty("WORK"),
+        );
+        const at = Buffer.from(edited).lastIndexOf("APETAGEX");
+        expect({
+          read: await work(source),
+          afterAnEdit: await work(edited),
+          counted: edited[at + 16],
+          kept: Buffer.from(edited).includes(Buffer.from(stale)),
+          afterRemoval: await work(cleared),
+        }).toStrictEqual({
+          read: ["New"],
+          afterAnEdit: ["New"],
+          counted: 2,
+          kept: true,
+          afterRemoval: undefined,
+        });
+      });
+
+      it(`[${backend}] ${format}: zero padding is no item`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = await audioOf(format);
+        for (const count of [2, 3, 9]) {
+          for (const zeros of [17, 18]) {
+            const items = [WORK, TITLE, MOOD];
+            const padded = cat(...items, new Uint8Array(zeros));
+            const whole = apeTag([padded], { count });
+            const edited = withoutId3v1(
+              await saved(tl, cat(audio, whole), (f) =>
+                f.setProperty("title", "New"),
+              ),
+            );
+            expect(
+              endsWith(
+                edited,
+                apeTag([WORK, item("TITLE", "New"), MOOD], { header: true }),
+              ),
+              `${count} ${zeros}`,
+            ).toBe(true);
+          }
         }
       });
     }
+
+    it(`[${backend}] an item in front of a last one over 16 MB refuses the edit`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const big = item("Cover Art (Front)", new Uint8Array(17_000_000), 2);
+      const source = cat(
+        await audioOf("APE"),
+        apeTag([WORK, ODD, big], { sizeOff: -(WORK.length + ODD.length) }),
+      );
+      const file = await tl.open(source);
+      try {
+        file.setProperty("title", "New");
+        expect(() => file.save()).toThrow(/APEv2 tag's start/);
+      } finally {
+        file.dispose();
+      }
+    });
   }
 });
 

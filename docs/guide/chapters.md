@@ -119,8 +119,8 @@ file.setChapters(
 ```
 
 A chapter without an `id` is a new one and gets an ID of its own. If the file
-has a table of contents (`CTOC`), new chapters are added to it and removed ones
-taken out.
+has a table of contents (`CTOC`), new chapters are added to it, up to its limit
+of 255 entries, and removed ones taken out.
 
 ## Clearing chapters
 

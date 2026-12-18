@@ -10,6 +10,8 @@
 
 #include <dsdiff/dsdifffile.h>
 #include <flac/flacfile.h>
+#include <mpeg/id3v2/frames/chapterframe.h>
+#include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
 #include <mpeg/id3v2/id3v2frame.h>
 #include <mpeg/id3v2/id3v2framefactory.h>
@@ -60,6 +62,35 @@ inline TagLib::ID3v2::Tag* file_id3v2_tag(TagLib::File* file, bool create) {
         return f->ID3v2Tag(create);
     }
     return dynamic_cast<TagLib::ID3v2::Tag*>(file->tag());
+}
+
+/**
+ * The ID of the first frame, \a frame or one inside it, whose meaning a render
+ * would change, or nothing. TagLib's renderer writes every flag as zero, so an
+ * encrypted frame, one with a grouping byte, and a compressed one that cannot
+ * be inflated (taglib_id3v2_factory.h) come back as other content.
+ */
+inline TagLib::ByteVector opaque_id3v2_frame(const TagLib::ID3v2::Frame* frame) {
+    const auto* header = frame != nullptr ? frame->header() : nullptr;
+    if (header == nullptr) return {};
+    if (header->encryption() || header->groupingIdentity() ||
+        header->compression()) {
+        return frame->frameID();
+    }
+    const TagLib::ID3v2::FrameList* inside = nullptr;
+    if (const auto* chapter =
+            dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame)) {
+        inside = &chapter->embeddedFrameList();
+    } else if (const auto* contents =
+                   dynamic_cast<const TagLib::ID3v2::TableOfContentsFrame*>(
+                       frame)) {
+        inside = &contents->embeddedFrameList();
+    }
+    if (inside == nullptr) return {};
+    for (const auto* embedded : *inside) {
+        if (const auto id = opaque_id3v2_frame(embedded); !id.isEmpty()) return id;
+    }
+    return {};
 }
 
 }  // namespace taglib_wasm

@@ -80,6 +80,21 @@ function contents(
 
 const TOP = 0x02 | 0x01;
 
+/** A chapter of one second without frames. */
+const bare = (id: string, start: number) =>
+  cat(
+    enc.encode(`${id}\0`),
+    ...[start, start + 1000, NO_OFFSET, NO_OFFSET].map(u32),
+  );
+
+/** A top-level table of contents without frames. */
+const table = (id: string, children: string[]) =>
+  cat(
+    enc.encode(`${id}\0`),
+    Uint8Array.of(TOP, children.length),
+    ...children.map((child) => enc.encode(`${child}\0`)),
+  );
+
 function unsynchronise(data: Uint8Array): Uint8Array {
   const out: number[] = [];
   data.forEach((byte, i) => {
@@ -407,6 +422,236 @@ describe("the frames inside an ID3v2 chapter", () => {
         [0, "\0d\0http://early"],
         [1000, "\0d\0http://late"],
       ]);
+    });
+
+    /** The IDs of the chapters and of the entries in the first table. */
+    const listed = async (
+      chapterIds: string[],
+      entries: string[],
+      edit: Edit,
+    ): Promise<[string[], string[]]> => {
+      const source = await mp3With(4, [
+        ...chapterIds.map((id, i): [string, Uint8Array] => [
+          "CHAP",
+          bare(id, i * 1000),
+        ]),
+        ["CTOC", table("toc", entries)],
+      ]);
+      const result = await edited(backend, source, (file) =>
+        file.setChapters(edit(file.getChapters())),
+      );
+      return [
+        result.chapters.map(({ id }) => id),
+        result.contents[0]?.children ?? [],
+      ];
+    };
+    const ids = (count: number, name = "c") =>
+      Array.from({ length: count }, (_, i) => `${name}${i}`);
+    const fresh = (count: number): Chapter[] =>
+      Array.from({ length: count }, (_, i) => ({
+        startTimeMs: i * 1000,
+        endTimeMs: i * 1000 + 1000,
+      }));
+
+    it(`[${backend}] the table of contents lists each chapter once, in order`, async () => {
+      const replaced: [string[], string[]][] = [];
+      for (const count of [3, 150, 200, 255]) {
+        const all = ids(count, "chap");
+        replaced.push(await listed(all, all, () => fresh(count)));
+      }
+      for (const [chapters, entries] of replaced) {
+        expect(entries).toStrictEqual(chapters);
+        expect(new Set(entries).size).toBe(entries.length);
+      }
+      expect(replaced.map(([chapters]) => chapters.length)).toStrictEqual([
+        3, 150, 200, 255,
+      ]);
+
+      const full = ids(255);
+      const [chapters, entries] = await listed(full, full, (all) => [
+        ...all.slice(0, 100),
+        { startTimeMs: 100_000, endTimeMs: 101_000 },
+        ...all.slice(101),
+      ]);
+      expect(entries).toStrictEqual(chapters);
+      expect(entries).toHaveLength(255);
+    });
+
+    it(`[${backend}] a table of contents that named other chapters is set right`, async () => {
+      expect(
+        await listed(["chap0", "chap1"], ["ch0", "ch1"], (all) => [
+          ...all,
+          { startTimeMs: 2000, endTimeMs: 3000 },
+        ]),
+      ).toStrictEqual([
+        ["chap0", "chap1", "chap2"],
+        ["chap0", "chap1", "chap2"],
+      ]);
+    });
+
+    it(`[${backend}] the table of contents follows new times, unless it had an order of its own`, async () => {
+      const swap: Edit = ([one, two]) => [
+        { ...one, startTimeMs: 1000, endTimeMs: 2000 },
+        { ...two, startTimeMs: 0, endTimeMs: 1000 },
+      ];
+      expect([
+        await listed(["a", "b"], ["a", "b"], swap),
+        await listed(["a", "b"], ["b", "a"], (all) => all),
+      ]).toStrictEqual([
+        [
+          ["b", "a"],
+          ["b", "a"],
+        ],
+        [
+          ["a", "b"],
+          ["b", "a"],
+        ],
+      ]);
+    });
+
+    it(`[${backend}] chapters with an empty or Latin-1 ID keep their frames`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const withId = (id: Uint8Array) =>
+        cat(
+          id,
+          Uint8Array.of(0),
+          ...[0, 1000, NO_OFFSET, NO_OFFSET].map(u32),
+          frame(4, "WXXX", enc.encode("\0d\0http://x")),
+        );
+      const shown: unknown[] = [];
+      for (const id of [
+        new Uint8Array(0),
+        Uint8Array.of(0x63, 0xe9),
+        enc.encode("c\u00e9\u4e2d"),
+      ]) {
+        const data = withId(id);
+        const file = await tl.open(await mp3With(4, [["CHAP", data]]));
+        const chapters = file.getChapters();
+        file.setChapters(chapters);
+        file.save();
+        const kept = Buffer.from(file.getFileBuffer()).includes(
+          Buffer.from(data),
+        );
+        shown.push([chapters[0].id, kept]);
+        file.dispose();
+      }
+      expect(shown).toStrictEqual([
+        ["", true],
+        ["c\u00e9", true],
+        ["c\u00e9\u4e2d", true],
+      ]);
+    });
+
+    it(`[${backend}] chapters that share an ID keep their frames when all move`, async () => {
+      const source = await mp3With(
+        4,
+        [0, 1000, 2000].map((start): [string, Uint8Array] => [
+          "CHAP",
+          cat(
+            bare("same", start),
+            frame(4, "WXXX", enc.encode(`\0d\0http://${start}`)),
+          ),
+        ]),
+      );
+      const { chapters } = await edited(backend, source, (file) =>
+        file.setChapters(
+          file.getChapters().map((c) => ({
+            ...c,
+            startTimeMs: c.startTimeMs + 1000,
+            endTimeMs: (c.endTimeMs ?? 0) + 1000,
+          })),
+        ),
+      );
+      expect(
+        chapters.map(({ times, rest }) => [times[0], rest[0][1]]),
+      ).toStrictEqual([
+        [1000, "\0d\0http://0"],
+        [2000, "\0d\0http://1000"],
+        [3000, "\0d\0http://2000"],
+      ]);
+    });
+
+    it(`[${backend}] a chapter inside a chapter keeps its frames`, async () => {
+      const inner = chapter(4, "in", [0, 500], "Inner");
+      const source = await mp3With(4, [
+        ["CHAP", cat(bare("out", 0), frame(4, "CHAP", inner))],
+      ]);
+      const { chapters } = await edited(backend, source);
+      expect(chapters.map(({ rest }) => rest)).toStrictEqual([
+        [["CHAP", latin1(inner)]],
+      ]);
+    });
+
+    it(`[${backend}] an encrypted chapter is never dropped silently`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const plain = frame(4, "CHAP", bare("c1", 0));
+      const secret = frame(4, "CHAP", enc.encode("\u0080secret bytes"), 0x04);
+      const body = cat(plain, secret);
+      const file = await tl.open(
+        cat(
+          enc.encode("ID3"),
+          Uint8Array.of(4, 0, 0),
+          syncsafe(body.length),
+          body,
+          new Uint8Array(await readFile(FIXTURE_PATH.mp3)).subarray(-40_000),
+        ),
+      );
+      try {
+        file.setChapters(file.getChapters());
+        expect(() => file.save()).toThrow(/CHAP/);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a grouped frame in a later tag's chapter keeps its bytes`, async () => {
+      const grouped = cat(
+        bare("c1", 0),
+        frame(4, "TIT3", enc.encode("\u0007\0text"), 0x40),
+      );
+      const only = async (frames: [string, Uint8Array][]) => {
+        const file = await mp3With(4, frames);
+        return file.subarray(0, 10 + readSyncsafe(file, 6));
+      };
+      const second = await only([["CHAP", grouped]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        cat(
+          await only([["CHAP", chapter(4, "c1", [0, 1000], "One")]]),
+          second,
+          new Uint8Array(await readFile(FIXTURE_PATH.mp3)).subarray(-40_000),
+        ),
+      );
+      try {
+        file.setChapters(
+          file.getChapters().map((c) => ({ ...c, title: "New" })),
+        );
+        expect(file.save()).toBe(true);
+        expect(
+          Buffer.from(file.getFileBuffer()).includes(
+            Buffer.from(frame(4, "CHAP", grouped)),
+          ),
+        ).toBe(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] thousands of new chapters are written in good time`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const all = ids(8000, "chap").map((id, i): [string, Uint8Array] => [
+        "CHAP",
+        bare(id, i),
+      ]);
+      const file = await tl.open(await mp3With(4, all));
+      try {
+        const start = performance.now();
+        file.setChapters(fresh(8000));
+        // 2 s when every new ID was looked up in a list.
+        expect(performance.now() - start).toBeLessThan(700);
+      } finally {
+        file.dispose();
+      }
     });
 
     it(`[${backend}] a grouped frame inside a chapter refuses the save`, async () => {

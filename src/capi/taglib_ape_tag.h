@@ -13,16 +13,16 @@
  * APE, MPC and WavPack write the tag on every save; MPEG when the save mask
  * says so, which save_mpeg never does.
  *
- * TagLib-Wasm checks where the tag starts. A claimed start is believed when a
- * header stating the same size stands in front of it, or when an item starts
- * there and the stated number of items follows (see locate). Otherwise the
- * start is looked for: items carry their own lengths, so reading forward from
- * the true one ends exactly at the footer. It is used only when it is the one
- * position that passes (see find_start).
- *   - On open, a tag found that way gives TagLib's tag object its items.
+ * TagLib-Wasm checks where the tag starts. The claimed start is believed when a
+ * matching header, or size and number of items together, vouch for it.
+ * Otherwise the start is looked for: items carry their own lengths, so reading
+ * forward from the true one ends exactly at the footer. One right behind
+ * another item is never believed, as the tag may start earlier (see locate).
+ *   - Every item up to the footer is kept, whatever number is stated.
+ *   - On open, a tag TagLib read otherwise gives its tag object the right items.
  *   - On save, an unedited tag keeps its bytes. An edited one is rewritten
  *     item by item: an item whose key the edit did not change keeps its bytes,
- *     and so does anything but zero padding after the stated number of items.
+ *     and so does anything but zero padding after the items.
  *   - An edited tag whose start is not established refuses the save.
  */
 #ifndef TAGLIB_APE_TAG_H
@@ -105,16 +105,12 @@ inline bool has_item_flags(const ByteVector& data, unsigned int at) {
            bytes[at + 6] == 0 && bytes[at + 7] == 0;
 }
 
-/**
- * Whether the specification's item head (no unused flag bits, a printable key
- * of 2 to 255 characters) stands at \a at. Audio passes for one by chance about
- * once in a billion positions. \a minKey lets shorter keys pass.
- */
-inline bool is_item_head(const ByteVector& data, unsigned int at,
-                         unsigned int end, unsigned int minKey = 2) {
-    if (end < at || end - at < kItemHead + minKey + 1) return false;
+/** Whether a key the specification allows, 2 to 255 printable characters, follows. */
+inline bool has_item_key(const ByteVector& data, unsigned int at,
+                         unsigned int end) {
+    constexpr unsigned int kMinKey = 2;
+    if (end < at || end - at < kItemHead + kMinKey + 1) return false;
     const char* bytes = data.data();
-    if (!has_item_flags(data, at)) return false;
     const unsigned int keyStart = at + kItemHead;
     const unsigned int limit = std::min(end, keyStart + kMaxKey + 1);
     unsigned int nul = keyStart;
@@ -122,22 +118,17 @@ inline bool is_item_head(const ByteVector& data, unsigned int at,
         const auto c = static_cast<unsigned char>(bytes[nul]);
         if (c < 0x20 || c > 0x7e) return false;
     }
-    return nul < limit && nul - keyStart >= minKey;
+    return nul < limit && nul - keyStart >= kMinKey;
 }
 
 /**
- * Whether an item, its key within the rules or not, ends exactly at \a end.
- * Zeros do not count, though they read as items without a key or a value.
+ * Whether the specification's item head (no unused flag bits, an allowed key)
+ * stands at \a at. Audio passes for one by chance about once in a billion
+ * positions.
  */
-inline bool item_ends_at(const ByteVector& data, unsigned int end) {
-    for (unsigned int at = end; at-- > 0;) {
-        if (end - at <= kItemHead || !has_item_flags(data, at)) continue;
-        if (item_size(data, at, end) == end - at &&
-            !(u32_at(data, at) == 0 && data.data()[at + kItemHead] == 0)) {
-            return true;
-        }
-    }
-    return false;
+inline bool is_item_head(const ByteVector& data, unsigned int at,
+                         unsigned int end) {
+    return has_item_key(data, at, end) && has_item_flags(data, at);
 }
 
 /** Whether \a bytes are all zero (or none). */
@@ -146,18 +137,30 @@ inline bool is_padding(const ByteVector& bytes) {
                        [](char byte) { return byte == 0; });
 }
 
-/** A tag's body: its first items, and the bytes after them. */
+/** A tag's body: its items, and the bytes after them. */
 struct Body {
     std::vector<ByteVector> items;
+    /** Items past the stated number whose key is among those before it. */
+    std::vector<ByteVector> stale;
     ByteVector rest;
+
+    /** Whether the items fill the body, but for padding. */
+    bool filled() const { return is_padding(rest); }
 };
 
-/** Split \a body into at most \a count items and the rest. */
-inline Body split_body(const ByteVector& body, unsigned int count) {
+/** An item's key as its map spells it. */
+inline String item_key(const ByteVector& raw) {
+    const int nul = raw.find('\0', kItemHead);
+    return String(raw.mid(kItemHead, nul - kItemHead), String::Latin1).upper();
+}
+
+/** Split \a body into its items and the rest. Padding is no item. */
+inline Body split_body(const ByteVector& body) {
+    unsigned int padding = body.size();
+    while (padding > 0 && body[static_cast<int>(padding) - 1] == 0) --padding;
     Body split;
     unsigned int at = 0;
-    const unsigned int limit = std::min(count, kMaxItems);
-    while (at < body.size() && split.items.size() < limit) {
+    while (at < padding && split.items.size() < kMaxItems) {
         const unsigned int size = item_size(body, at, body.size());
         if (size == 0) break;
         split.items.push_back(body.mid(at, size));
@@ -165,6 +168,39 @@ inline Body split_body(const ByteVector& body, unsigned int count) {
     }
     split.rest = body.mid(at);
     return split;
+}
+
+/**
+ * \a split with the footer's number of items, \a stated, applied. Where the
+ * items run to the footer, those past the number count too, but none replaces
+ * one before it: a writer that lowered the number left it behind. Where they
+ * do not, the bytes past the number are not known to be items.
+ */
+inline Body counted(Body split, unsigned int stated) {
+    if (split.items.size() <= stated) return split;
+    Body out;
+    out.rest = split.rest;
+    std::set<String> keys;
+    for (size_t i = 0; i < split.items.size(); ++i) {
+        const ByteVector& item = split.items[i];
+        if (i < stated) {
+            keys.insert(item_key(item));
+            out.items.push_back(item);
+        } else if (keys.contains(item_key(item))) {
+            out.stale.push_back(item);
+        } else {
+            out.items.push_back(item);
+        }
+    }
+    if (split.filled()) return out;
+    out.items.assign(split.items.begin(), split.items.begin() + stated);
+    out.stale.clear();
+    out.rest.clear();
+    for (size_t i = stated; i < split.items.size(); ++i) {
+        out.rest.append(split.items[i]);
+    }
+    out.rest.append(split.rest);
+    return out;
 }
 
 /** What a search for the tag's start found. */
@@ -214,6 +250,30 @@ inline ByteVector read_range(TagLib::File* file, offset_t from, offset_t to) {
     return file->readBlock(static_cast<size_t>(to - from));
 }
 
+/**
+ * Whether an item, its key or flags within the rules or not, ends exactly at
+ * \a end in \a file: a tag said to start there may start earlier. An APE header
+ * or footer there rules that out. Zeros do not count, though they read as items
+ * without a key or a value.
+ */
+inline bool item_ends_at(TagLib::File* file, offset_t end) {
+    const ByteVector data =
+        read_range(file, std::max<offset_t>(0, end - kSearchLimit), end);
+    const unsigned int size = data.size();
+    if (size >= kFooterSize &&
+        data.containsAt(TagLib::APE::Tag::fileIdentifier(), size - kFooterSize)) {
+        return false;
+    }
+    for (unsigned int at = size; at-- > 0;) {
+        if (size - at <= kItemHead || u32_at(data, at) > size - at) continue;
+        if (!has_item_flags(data, at) && !has_item_key(data, at, size)) continue;
+        const bool zeros =
+            u32_at(data, at) == 0 && data.data()[at + kItemHead] == 0;
+        if (!zeros && item_size(data, at, size) == size - at) return true;
+    }
+    return false;
+}
+
 /** An APEv2 tag on disk, as its own bytes establish it. */
 struct Region {
     /** The end of the footer; the position a new tag takes when there is none. */
@@ -224,8 +284,8 @@ struct Region {
     offset_t claimed = 0;
     /** Where the tag starts, or -1 when its bytes do not establish it. */
     offset_t start = 0;
-    /** The tag was found by search, so TagLib did not read these items. */
-    bool searched = false;
+    /** TagLib read other items: from elsewhere, or only the stated number. */
+    bool misread = false;
     Body body;
 };
 
@@ -233,17 +293,18 @@ struct Region {
  * Locate the tag in front of \a end, where TagLib looks (Utils::findAPE).
  * The claimed start is established when
  *   - an APE header stating the footer's size stands in front of it, or
- *   - an item stands there, with a key of one character at least, and more
- *     than the stated number run exactly to the footer: the number is wrong, or
- *   - an item head stands there, the footer's number of items follows, and no
- *     other tag's marker comes after them (the claim may reach into an older
- *     tag in front).
- * Otherwise a search decides first. When it finds no start, the claim is
- * still believed if an item head stands there and its items, fewer than
- * stated, fill it but for padding, and no other item ends where it starts:
- * the missing ones would be there. A claim that starts with anything else is
- * not: audio that ends in zeros reads as items with odd keys, so believing one
- * could pull audio into the tag.
+ *   - an item head stands there, and the stated number of items runs from
+ *     there exactly to the footer, or
+ *   - an item head stands there, and no item ends there, and either more items
+ *     than stated run to the footer, or as many as stated are followed by other
+ *     data without another tag's marker (the claim may reach into an older tag
+ *     in front).
+ * Otherwise the start found by search is, if a header stands in front of it or
+ * no item ends there. Failing that, the claimed one still is if an item head
+ * stands there, no item ends there, and items run to the footer, fewer than
+ * stated: TagLib itself overstates the number when it writes an empty item.
+ * Audio that ends in zeros reads as items with odd keys, so a start at anything
+ * but an item head could pull audio into the tag.
  */
 inline Region locate(TagLib::File* file, offset_t end) {
     Region region;
@@ -264,64 +325,57 @@ inline Region locate(TagLib::File* file, offset_t end) {
             at < 0 ? ByteVector() : read_range(file, at, bodyStart);
         return is_header_at(block, 0) ? block : ByteVector();
     };
-    const auto accept = [&](offset_t bodyStart, Body body) {
+    const auto accept = [&](offset_t bodyStart, Body split, unsigned int number) {
         region.start = header_before(bodyStart).isEmpty()
                            ? bodyStart
                            : bodyStart - kFooterSize;
-        region.body = std::move(body);
+        region.misread = bodyStart != end - static_cast<offset_t>(footer.tagSize()) ||
+                         (split.filled() && split.items.size() > stated);
+        region.body = counted(std::move(split), number);
+        return region;
     };
 
     const offset_t claimedBody = end - static_cast<offset_t>(footer.tagSize());
-    std::optional<Body> fallback;
+    std::optional<Body> overstated;
     if (claimedBody >= 0 && claimedBody <= footerAt) {
         const ByteVector body = read_range(file, claimedBody, footerAt);
         if (body.size() != static_cast<unsigned int>(footerAt - claimedBody)) {
             return region;
         }
-        Body split = split_body(body, stated);
+        Body split = split_body(body);
+        const size_t number = split.items.size();
+        const bool filled = split.filled();
         const ByteVector header = header_before(claimedBody);
         const bool sealed =
             !header.isEmpty() && u32_at(header, 12) == footer.tagSize();
-        const bool filled = is_padding(split.rest);
         const bool begins = is_item_head(body, 0, body.size());
-        const bool overlaps =
-            split.rest.find(TagLib::APE::Tag::fileIdentifier()) >= 0;
-        const bool counted =
-            split.items.size() == std::min(stated, kMaxItems);
-        const bool empty = body.isEmpty() && stated == 0;
-        if (sealed || empty) {
-            accept(claimedBody, std::move(split));
-            return region;
+        // Audio can read as an item with an odd key that takes in the tag's
+        // first one, so that the number is right and the size is not; and
+        // nothing but zeros can be audio.
+        const bool agreed = filled && number == std::min(stated, kMaxItems) &&
+                            (begins || body.isEmpty());
+        if (sealed || agreed) {
+            return accept(claimedBody, std::move(split), stated);
         }
-        if (!filled && is_item_head(body, 0, body.size(), 1)) {
-            Body run = split_body(body, kMaxItems);
-            if (run.rest.isEmpty() && run.items.size() > stated) {
-                // TagLib stopped at the stated number.
-                region.searched = true;
-                accept(claimedBody, std::move(run));
-                return region;
+        const bool marked = counted(split, stated).rest.find(
+                                TagLib::APE::Tag::fileIdentifier()) >= 0;
+        if (begins && !item_ends_at(file, claimedBody)) {
+            if (number >= stated && !marked) {
+                return accept(claimedBody, std::move(split), stated);
             }
+            if (filled) overstated = std::move(split);
         }
-        if (begins && counted && !overlaps) {
-            accept(claimedBody, std::move(split));
-            return region;
-        }
-        if (begins && filled) fallback = std::move(split);
     }
 
     const offset_t from = std::max<offset_t>(0, footerAt - kSearchLimit);
     const ByteVector data = read_range(file, from, footerAt);
     if (data.size() != static_cast<unsigned int>(footerAt - from)) return region;
-    const Search search = find_start(data, stated);
-    if (search.start) {
-        region.searched = true;
-        accept(from + *search.start,
-               split_body(data.mid(*search.start), search.count));
-    } else if (fallback &&
-               (claimedBody < from ||
-                !item_ends_at(data, static_cast<unsigned int>(claimedBody - from)))) {
-        accept(claimedBody, std::move(*fallback));
+    if (const Search search = find_start(data, stated); search.start) {
+        const offset_t found = from + *search.start;
+        if (header_before(found).isEmpty() && item_ends_at(file, found)) return region;
+        return accept(found, split_body(data.mid(*search.start)), search.count);
     }
+    if (overstated) return accept(claimedBody, std::move(*overstated), stated);
     return region;
 }
 
@@ -359,7 +413,7 @@ inline void set_items(TagLib::APE::Tag* tag, const std::vector<ByteVector>& item
 /** The items the live tag held when it was parsed from \a region. */
 inline ItemMap parsed_items(TagLib::File* file, const Region& region) {
     if (region.footer < 0) return {};
-    if (!region.searched) {
+    if (!region.misread) {
         return TagLib::APE::Tag(file, region.footer).itemListMap();
     }
     TagLib::APE::Tag tag;
@@ -382,12 +436,6 @@ inline bool same_item(const ItemMap& a, const ItemMap& b, const String& key) {
     }
     return x.type() == TagLib::APE::Item::Text ? x.values() == y.values()
                                                : x.binaryData() == y.binaryData();
-}
-
-/** An item's key as its map spells it. */
-inline String item_key(const ByteVector& raw) {
-    const int nul = raw.find('\0', kItemHead);
-    return String(raw.mid(kItemHead, nul - kItemHead), String::Latin1).upper();
 }
 
 /**
@@ -417,6 +465,10 @@ inline ByteVector render_edited(const Body& onDisk,
     for (const auto& [key, item] : live) {
         if (written.insert(key).second) append(item.render());
     }
+    // Behind the counted items, unless the edit changed or removed their key.
+    for (const ByteVector& raw : onDisk.stale) {
+        if (same_item(parsed, live, item_key(raw))) body.append(raw);
+    }
     const bool padding = is_padding(onDisk.rest);
     if (count == 0 && padding) return {};
     if (!padding) body.append(onDisk.rest);
@@ -439,7 +491,7 @@ inline void recover_ape_items(TagLib::File* file) {
     TagLib::APE::Tag* tag = live_tag(file);
     if (tag == nullptr) return;
     const Region region = locate(file, ape_end(file));
-    if (!region.searched) return;
+    if (!region.misread) return;
     std::vector<String> keys;
     for (const auto& [key, _] : tag->itemListMap()) keys.push_back(key);
     for (const String& key : keys) tag->removeItem(key);

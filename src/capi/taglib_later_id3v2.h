@@ -103,11 +103,8 @@ inline constexpr unsigned int kMaxFrames = 2000;
 /** The slot of a tag's credits (TIPL and TMCL, IPLS before ID3v2.4). */
 inline constexpr const char* kCredits = "credits";
 
-/** A frame whose meaning a render would change (see taglib_live_save.h). */
 inline bool is_opaque(const Frame* frame) {
-    const auto* header = frame->header();
-    return header != nullptr &&
-           (header->encryption() || header->groupingIdentity());
+    return !opaque_id3v2_frame(frame).isEmpty();
 }
 
 /**
@@ -316,8 +313,9 @@ inline std::string raw_slot(const ByteVector& bytes, unsigned int version) {
     }
     TagLib::ID3v2::Header header;
     header.setMajorVersion(version);
-    const std::unique_ptr<Frame> frame(
-        Id3v2FrameFactory::instance()->createFrame(bytes, &header));
+    // Not the shared one: what it inflates counts against one tag's limit.
+    const Id3v2FrameFactory factory;
+    const std::unique_ptr<Frame> frame(factory.createFrame(bytes, &header));
     if (frame == nullptr || !is_renderable(frame.get())) return {};
     return frame_slot(frame.get());
 }

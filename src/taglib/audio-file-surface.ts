@@ -197,12 +197,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       return {
         startTimeMs: c.startTimeMs,
         ...(endTimeMs !== undefined ? { endTimeMs } : {}),
-        // Truthiness, not !== undefined: an empty CHAP title/id must read back
-        // as ABSENT (the old `c.title || undefined` contract; the Embind
-        // reader emits "" unconditionally, WASI omits — coalescing keeps the
-        // backends agreeing).
+        // An empty title reads back as absent. An empty ID does not: it is
+        // what tells setChapters() which chapter this is.
         ...(c.title ? { title: c.title } : {}),
-        ...(c.id ? { id: c.id } : {}),
+        ...(c.id !== undefined ? { id: c.id } : {}),
         ...(c.source !== undefined
           ? { source: c.source as Exclude<Chapter["source"], undefined> }
           : {}),

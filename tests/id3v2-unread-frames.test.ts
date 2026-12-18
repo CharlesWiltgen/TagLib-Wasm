@@ -300,6 +300,23 @@ const CASES: readonly Case[] = [
     album: "Album",
   },
   {
+    // BASELINE: TagLib reads it. Read as plain, the album's size ends exactly
+    // at the end of the tag, over the two frames behind it.
+    name: "frames in front of junk that a plain size would cover",
+    tag: tag(
+      4,
+      0,
+      title(4),
+      text(4, "TALB", LONG),
+      text(4, "TPE1", "a".repeat(91)),
+      text(4, "TPE2", "b"),
+      enc.encode("left over"),
+      new Uint8Array(128 - 102 - 12 - 9),
+    ),
+    album: LONG,
+  },
+  {
+    // BASELINE: guards the reading of damaged tags.
     name: "a damaged ID3v2.3 tag with an extended header, up to the damage",
     tag: tag(
       3,
@@ -519,6 +536,72 @@ function zeroRunTag(count: number, zeros: number): Uint8Array {
   body.set(enc.encode("junk"), end + zeros);
   return tag(4, 0, body);
 }
+
+/** Compressed frames that a save cannot write back as they were. */
+const PACKED = frame(
+  4,
+  "APIC",
+  cat(syncsafe(FLAT.length + 13), deflateSync(picture(FLAT))),
+  { format: V24_COMPRESSED },
+);
+const damagedZlib = () => {
+  const bytes = PACKED.slice();
+  bytes[bytes.length - 1] ^= 1;
+  return bytes;
+};
+
+describe("a compressed frame that cannot be unpacked", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] refuses the save instead of being emptied`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = await FILES.mp3(tag(4, 0, title(4), damagedZlib()));
+      const file = await tl.open(source.slice());
+      try {
+        file.setProperty("title", "New");
+        expect(() => file.save()).toThrow(/APIC/);
+        file.removeId3v2Frames("APIC");
+        expect(file.save()).toBe(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] does not hide the compressed frames behind it`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        await FILES.mp3(tag(4, 0, damagedZlib(), PACKED)),
+      );
+      const sizes = file.getPictures().map(({ data }) => data.length);
+      file.dispose();
+      expect(sizes).toStrictEqual([FLAT.length]);
+    });
+
+    it(`[${backend}] a small tag cannot unpack to gigabytes`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const bomb = deflateSync(new Uint8Array(4_000_000));
+      const inner = cat(
+        enc.encode("c1\0"),
+        new Uint8Array(16),
+        ...Array.from({ length: 200 }, () =>
+          frame(4, "PRIV", cat(syncsafe(4_000_000), bomb), {
+            format: V24_COMPRESSED,
+          }),
+        ),
+      );
+      const chapter = frame(
+        4,
+        "CHAP",
+        cat(syncsafe(inner.length), deflateSync(inner)),
+        { format: V24_COMPRESSED },
+      );
+      const start = performance.now();
+      const file = await tl.open(await FILES.mp3(tag(4, 0, chapter)));
+      file.dispose();
+      // 3.3 s and 2 GB without a limit for the whole tag.
+      expect(performance.now() - start).toBeLessThan(1500);
+    });
+  }
+});
 
 describe("a tag made to be slow to read", () => {
   for (const backend of BACKENDS) {
