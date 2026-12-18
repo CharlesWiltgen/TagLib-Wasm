@@ -67,6 +67,7 @@
 #include "../src/capi/taglib_mp4_atoms.h"
 #include "../src/capi/taglib_mp4_freeform.h"
 #include "../src/capi/taglib_mp4_items.h"
+#include "../src/capi/taglib_chapter_edit.h"
 #include "../src/capi/taglib_rating_core.h"
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_id3v2_frames.h"
@@ -852,65 +853,41 @@ public:
         requireValid();
         if (!chapters.isArray()) return false;
         TagLib::File* f = fileRef->file();
-        int length = chapters["length"].as<int>();
+        std::vector<taglib_wasm::ChapterEntry> entries;
+        const int length = chapters["length"].as<int>();
+        for (int i = 0; i < length; i++) {
+            const val c = chapters[i];
+            const auto stated = [&](const char* key) {
+                return !c[key].isUndefined() && !c[key].isNull();
+            };
+            const auto time = [&](const char* key) {
+                return stated(key)
+                           ? static_cast<std::uint64_t>(c[key].as<double>())
+                           : std::uint64_t{0};
+            };
+            taglib_wasm::ChapterEntry entry;
+            if (stated("id")) entry.id = c["id"].as<std::string>();
+            if (stated("title")) {
+                entry.title = TagLib::String(c["title"].as<std::string>(),
+                                             TagLib::String::UTF8);
+            }
+            entry.startTimeMs = time("startTimeMs");
+            entry.endTimeMs = time("endTimeMs");
+            entries.push_back(std::move(entry));
+        }
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
             // Validate the whole list before touching the tag: an embedded NUL
             // truncates CHAP element IDs on parse and corrupts the timings.
-            for (int i = 0; i < length; i++) {
-                val c = chapters[i];
-                if (!c["id"].isUndefined() && !c["id"].isNull()) {
-                    const std::string rawId = c["id"].as<std::string>();
-                    if (rawId.find('\0') != std::string::npos) return false;
+            for (const auto& entry : entries) {
+                if (entry.id && entry.id->find('\0') != std::string::npos) {
+                    return false;
                 }
             }
-            TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
-            tag->removeFrames("CHAP");
-            for (int i = 0; i < length; i++) {
-                val c = chapters[i];
-                std::string id = (c["id"].isUndefined() || c["id"].isNull())
-                    ? ("chap" + std::to_string(i)) : c["id"].as<std::string>();
-                if (id.empty()) id = "chap" + std::to_string(i);
-                unsigned int start = c["startTimeMs"].isUndefined()
-                    ? 0u : static_cast<unsigned int>(c["startTimeMs"].as<double>());
-                unsigned int end = c["endTimeMs"].isUndefined()
-                    ? 0u : static_cast<unsigned int>(c["endTimeMs"].as<double>());
-                TagLib::ID3v2::FrameList embedded;
-                if (!c["title"].isUndefined() && !c["title"].isNull()) {
-                    std::string title = c["title"].as<std::string>();
-                    if (!title.empty()) {
-                        auto* tit2 = new TagLib::ID3v2::TextIdentificationFrame("TIT2");
-                        tit2->setText(TagLib::String(title, TagLib::String::UTF8));
-                        embedded.append(tit2);
-                    }
-                }
-                tag->addFrame(new TagLib::ID3v2::ChapterFrame(
-                    TagLib::ByteVector(id.c_str(), static_cast<unsigned int>(id.size())),
-                    start, end, 0xFFFFFFFF, 0xFFFFFFFF, embedded));
-            }
+            taglib_wasm::write_id3v2_chapters(mpegFile->ID3v2Tag(true), entries);
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            TagLib::MP4::ChapterList list;
-            for (int i = 0; i < length; i++) {
-                val c = chapters[i];
-                std::string title = (!c["title"].isUndefined() && !c["title"].isNull())
-                    ? c["title"].as<std::string>() : "";
-                long long start = c["startTimeMs"].isUndefined()
-                    ? 0LL : static_cast<long long>(c["startTimeMs"].as<double>());
-                list.append(TagLib::MP4::Chapter(
-                    TagLib::String(title, TagLib::String::UTF8), start));
-            }
-            const bool wantQt = (mp4Style != "nero");
-            const bool wantNero = (mp4Style == "nero" || mp4Style == "both");
-            mp4File->setQtChapters(wantQt ? list : TagLib::MP4::ChapterList());
-            if (!wantNero) {
-                mp4File->setNeroChapters(TagLib::MP4::ChapterList());
-            } else if (list.size() > 255) {
-                TagLib::MP4::ChapterList capped;
-                for (unsigned int j = 0; j < 255; j++) capped.append(list[j]);
-                mp4File->setNeroChapters(capped);
-            } else {
-                mp4File->setNeroChapters(list);
-            }
+            taglib_wasm::write_mp4_chapters(
+                mp4File, entries, taglib_wasm::mp4_chapter_style(mp4Style));
         }
         return true;
     }

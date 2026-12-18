@@ -1,4 +1,5 @@
 #include "taglib_chapters.h"
+#include "taglib_chapter_edit.h"
 #include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
@@ -111,21 +112,8 @@ void encode_mp4_chapters(mpack_writer_t* writer, TagLib::MP4::File* mp4) {
     mpack_finish_array(writer);
 }
 
-struct ChapterEntry {
-    std::string id;
-    std::uint64_t startTimeMs = 0;
-    std::uint64_t endTimeMs = 0;
-    TagLib::String title;
-};
-
-enum class Mp4Style { QuickTime, Nero, Both };
-using enum Mp4Style;
-
-Mp4Style parse_mp4_style(const char* s) {
-    if (s && strcmp(s, "nero") == 0) return Nero;
-    if (s && strcmp(s, "both") == 0) return Both;
-    return QuickTime;
-}
+using taglib_wasm::ChapterEntry;
+using Mp4Style = taglib_wasm::Mp4ChapterStyle;
 
 bool read_msgpack_string(mpack_reader_t* reader, std::string& out) {
     const uint32_t vlen = mpack_expect_str(reader);
@@ -172,51 +160,6 @@ bool read_chapter_entry(mpack_reader_t* reader, ChapterEntry* entry) {
     return mpack_reader_error(reader) == mpack_ok;
 }
 
-void write_id3_chapters(TagLib::ID3v2::Tag* tag, const std::vector<ChapterEntry>& entries) {
-    tag->removeFrames("CHAP");
-    uint32_t j = 0;
-    for (const auto& e : entries) {
-        std::string generated;
-        if (e.id.empty()) generated = "chap" + std::to_string(j);
-        TagLib::ByteVector elementId = e.id.empty()
-            ? TagLib::ByteVector(generated.c_str())
-            : TagLib::ByteVector(e.id.c_str(), static_cast<unsigned int>(e.id.size()));
-        TagLib::ID3v2::FrameList embedded;
-        if (!e.title.isEmpty()) {
-            auto* tit2 = new TagLib::ID3v2::TextIdentificationFrame("TIT2");
-            tit2->setText(e.title);
-            embedded.append(tit2);
-        }
-        tag->addFrame(new TagLib::ID3v2::ChapterFrame(
-            elementId, static_cast<unsigned int>(e.startTimeMs),
-            static_cast<unsigned int>(e.endTimeMs), 0xFFFFFFFF, 0xFFFFFFFF,
-            embedded));
-        j++;
-    }
-}
-
-void write_mp4_chapters(TagLib::MP4::File* mp4,
-                        const std::vector<ChapterEntry>& entries, Mp4Style style) {
-    TagLib::MP4::ChapterList list;
-    for (const auto& e : entries)
-        list.append(TagLib::MP4::Chapter(e.title, static_cast<long long>(e.startTimeMs)));
-
-    const bool wantQt = (style == QuickTime || style == Both);
-    const bool wantNero = (style == Nero || style == Both);
-
-    mp4->setQtChapters(wantQt ? list : TagLib::MP4::ChapterList());
-
-    if (!wantNero) {
-        mp4->setNeroChapters(TagLib::MP4::ChapterList());
-    } else if (list.size() > 255) {
-        TagLib::MP4::ChapterList capped;
-        for (unsigned int i = 0; i < 255; ++i) capped.append(list[i]);
-        mp4->setNeroChapters(capped);
-    } else {
-        mp4->setNeroChapters(list);
-    }
-}
-
 } // namespace
 
 uint32_t count_chapters(TagLib::File* file) {
@@ -237,7 +180,7 @@ void read_mp4_style_value(mpack_reader_t* reader, Mp4Style& style) {
     if (st.type == mpack_type_str && mpack_tag_str_length(&st) < sbuf.size()) {
         uint32_t slen = mpack_expect_str_buf(reader, sbuf.data(), sbuf.size());
         sbuf[slen] = '\0';
-        style = parse_mp4_style(sbuf.data());
+        style = taglib_wasm::mp4_chapter_style(sbuf.data());
     } else {
         taglib_wasm::discard_value(reader);
     }
@@ -302,7 +245,7 @@ tl_error_code apply_chapters_from_msgpack(
     }
 
     bool found = false;
-    Mp4Style style = QuickTime;
+    Mp4Style style = Mp4Style::QuickTime;
     std::vector<ChapterEntry> entries;
     MapEntryScan scan = Continue;
     for (uint32_t i = 0; i < map_count; i++) {
@@ -320,14 +263,14 @@ tl_error_code apply_chapters_from_msgpack(
 
     if (id3) {
         for (const auto& entry : entries) {
-            if (entry.id.find('\0') != std::string::npos)
+            if (entry.id && entry.id->find('\0') != std::string::npos)
                 return TL_ERROR_INVALID_INPUT;
             if (entry.startTimeMs > std::numeric_limits<unsigned int>::max() ||
                 entry.endTimeMs > std::numeric_limits<unsigned int>::max()) {
                 return TL_ERROR_INVALID_INPUT;
             }
         }
-        write_id3_chapters(id3, entries);
+        taglib_wasm::write_id3v2_chapters(id3, entries);
     } else if (mp4) {
         for (const auto& entry : entries) {
             if (entry.startTimeMs >
@@ -336,7 +279,7 @@ tl_error_code apply_chapters_from_msgpack(
                 return TL_ERROR_INVALID_INPUT;
             }
         }
-        write_mp4_chapters(mp4, entries, style);
+        taglib_wasm::write_mp4_chapters(mp4, entries, style);
     }
     return TL_SUCCESS;
 }

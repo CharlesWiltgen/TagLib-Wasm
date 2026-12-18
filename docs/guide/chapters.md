@@ -104,6 +104,24 @@ ID3v2 `CHAP` frames).
   embedded NUL; a rejected `setChapters` list leaves existing chapters
   untouched.
 
+## Editing chapters
+
+Pass the chapters you read back with your changes. On MP3 a chapter can hold
+more than `getChapters()` shows, such as a picture, a link or a subtitle. A
+chapter whose `id` is still in the list keeps all of it:
+
+```typescript
+file.setChapters(
+  file
+    .getChapters()
+    .map((ch) => (ch.title === "Intro" ? { ...ch, title: "Welcome" } : ch)),
+);
+```
+
+A chapter without an `id` is a new one and gets an ID of its own. If the file
+has a table of contents (`CTOC`), new chapters are added to it and removed ones
+taken out.
+
 ## Clearing chapters
 
 ```typescript

@@ -217,13 +217,13 @@ inline TagLib::PropertyMap credits_of(const Tag* tag) {
 
 /** The frames in \a raw, counted without reading them, to just past the limit. */
 inline unsigned int count_frames(const ByteVector& raw) {
-    const unsigned int version = TagLib::ID3v2::Header(raw).majorVersion();
-    unsigned int at = TagLib::ID3v2::Header::size();
+    const auto body = tag_body(raw);
+    if (!body) return 0;
     unsigned int count = 0;
-    while (count <= kMaxFrames && at < raw.size() && raw[at] != 0) {
-        const auto size = frame_size(raw, at, version);
-        if (!size) break;
-        at += *size;
+    for (unsigned int at = 0; count <= kMaxFrames && !body->frames.ends(at);) {
+        const auto end = frame_end(body->frames, at);
+        if (!end) break;
+        at = *end;
         ++count;
     }
     return count;
@@ -240,12 +240,20 @@ struct ParsedTag : ParsedId3v2Tag {
 inline bool locate_tags(TagLib::File* file, const Tag* first,
                         LaterId3v2Tags& later) {
     using TagLib::ID3v2::Header;
-    const auto place = id3v2_tag_place(file, first);
-    // The live header states the first tag's size plus all those behind it.
-    if (!place || place->size >= first->header()->tagSize()) return false;
-    later.location = place->location;
-    later.firstTagSize = place->size;
+    // A tag that was not read from the file has no size.
+    if (first->header()->tagSize() == 0) return false;
+    if (const auto place = id3v2_tag_place(file, first)) {
+        later.location = place->location;
+    } else if (!is_tag_header(read_at(file, 0, Header::size()))) {
+        // An empty first tag is never parsed, so its place is not noted. TagLib
+        // accepts other bytes in front of an MPEG file's tag.
+        later.location = file->find(Header::fileIdentifier());
+        if (later.location < 0) return false;
+    }
     const Header own(read_at(file, later.location, Header::size()));
+    // The live header states the first tag's size plus all those behind it.
+    if (own.tagSize() >= first->header()->tagSize()) return false;
+    later.firstTagSize = own.tagSize();
     TagLib::offset_t at = later.location + own.completeTagSize();
     unsigned int frames = 0;
     for (;;) {

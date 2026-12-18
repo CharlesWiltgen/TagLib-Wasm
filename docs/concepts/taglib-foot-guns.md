@@ -143,11 +143,15 @@ deleted, and one it read in part is cut, even when nothing was edited:
   of data or fewer), nor in an ID3v2.4 tag with a footer (ten or fewer).
 - A last frame whose size is written the ID3v2.3 way in an ID3v2.4 tag, as old
   iTunes versions did, was cut. A 20,000-byte picture became 10,016 bytes.
+- A compressed frame was emptied when it unpacks to more than 64 times the bytes
+  left in the tag, as flat pictures and repeated text do. In an ID3v2.3 tag it
+  was cut when it unpacks to 128 bytes or more.
 - A frame that asks to be dropped when a program that does not know it changes
   the tag was shown, and then dropped by every save.
 
 **TagLib-Wasm.** All of these frames are read and kept. Of the two ways to read
-a frame's size, the one that leads to the next frames is used. The request to be
+a frame's size, the one that leads to the next frames is used. Compressed frames
+are saved uncompressed, as TagLib saves them. The request to be
 dropped is ignored, and is not written back. In a damaged tag, frames are read
 up to the damage, as TagLib does, and a save writes only those.
 
@@ -168,9 +172,24 @@ parenthesis. The next save, even of an unrelated edit, deleted the text.
 reference; anything else is text and is kept. An ID3v2.3 save writes such text
 in the prescribed form. Text that looks like a reference is read as one, as
 other software does: a genre set to `(17)` reads `Rock` after an ID3v2.4 save.
-A genre inside a chapter's own frames is still read TagLib's way.
 
 **Tests.** `tests/id3v2-genre.test.ts`.
+
+## ID3v2: a chapter loses its picture and links
+
+**TagLib.** An ID3v2 chapter (`CHAP`) or table of contents (`CTOC`) holds frames
+of its own: a title, and often a picture, a link or a subtitle. TagLib stops at
+the first one it has no class for, so that frame and all after it are deleted by
+every save. Chapters are also easy to lose in an edit: writing a list of titles
+and times means building new chapters, without anything else the old ones held.
+
+**TagLib-Wasm.** All frames in a chapter are read and kept, with the same care
+for genres and sizes as elsewhere. `setChapters()` changes the chapters whose
+`id` is in the list in place and keeps their other frames. New chapters are
+added to the file's table of contents, and removed ones taken out of it. A save
+is refused when a frame in a chapter is encrypted or grouped, as below.
+
+**Tests.** `tests/id3v2-chapter-frames.test.ts`.
 
 ## File type: content that looks like another format
 

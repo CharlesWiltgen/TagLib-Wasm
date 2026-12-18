@@ -1,10 +1,10 @@
 /**
  * @fileoverview Files whose ID3v2 tag is read whole (taglib-mfmy.38).
  *
- * THE TAGLIB BEHAVIOR. ID3v2::Tag::parse() never gets to some frames: a short
- * last one, and all of those behind an ID3v2.3 extended header
- * (taglib_stops_early in taglib_id3v2_layout.h). They are not shown, and a save
- * that changes nothing deletes them.
+ * THE TAGLIB BEHAVIOR. ID3v2::Tag::parse() never gets to some frames, and cuts
+ * others short: a short last one, all behind an ID3v2.3 extended header, a last
+ * one with a plain size (taglib_reads_all in taglib_id3v2_layout.h). What it
+ * did not read is not shown, and a save that changes nothing deletes it.
  *
  * Every file class that can hold ID3v2 is made as an Id3v2File, whose frame
  * factory notes where the tag is. Such a tag is then read a second time, in a
@@ -86,7 +86,7 @@ inline std::optional<Id3v2TagPlace> id3v2_tag_place(
     return place;
 }
 
-/** Give \a file's ID3v2 tag the frames TagLib passed over. */
+/** Give \a file's ID3v2 tag the frames TagLib passed over or cut. */
 inline void read_whole_id3v2_tag(TagLib::File* file) {
     TagLib::ID3v2::Tag* tag = file_id3v2_tag(file, false);
     const auto place = id3v2_tag_place(file, tag);
@@ -94,7 +94,7 @@ inline void read_whole_id3v2_tag(TagLib::File* file) {
     const TagLib::ByteVector raw =
         read_at(file, place->location,
                 TagLib::ID3v2::Header::size() + place->size);
-    if (!id3v2_layout::taglib_stops_early(raw)) return;
+    if (id3v2_layout::taglib_reads_all(raw)) return;
     ParsedId3v2Tag parsed(raw);
     for (auto* frame : frames_of(tag)) tag->removeFrame(frame);
     for (auto* frame : frames_of(parsed.tag())) {

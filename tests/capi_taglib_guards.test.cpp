@@ -67,8 +67,7 @@ int main() {
                             ByteVector(20, '\0')));
         check(sizes.size() == 2 && !written,
               "drops a frame with the discard flag from a render",
-              "the discard flag in settled_frame "
-              "(src/capi/taglib_id3v2_factory.h)");
+              "without_discard_flag (src/capi/taglib_id3v2_factory.h)");
     }
     {
         // 300 bytes, 0x012C: 172 when taken for a syncsafe size.
@@ -80,7 +79,8 @@ int main() {
         (void)written;
         check(sizes == std::vector<unsigned int>{2, 172},
               "cuts a last ID3v2.4 frame with a plain size",
-              "the size in settled_frame (src/capi/taglib_id3v2_factory.h)");
+              "the size check in taglib_reads_all "
+              "(src/capi/taglib_id3v2_layout.h)");
     }
     {
         const ByteVector body = text_frame("TIT2", 2) + text_frame("TALB", 9);
@@ -94,7 +94,7 @@ int main() {
                                     ByteVector(6, '\0') + body;
         const auto [skipped, w3] = frames_read(id3v2(3, 0x40, extended));
         (void)w1, (void)w2, (void)w3;
-        const char* guard = "taglib_stops_early and read_whole_id3v2_tag "
+        const char* guard = "taglib_reads_all and read_whole_id3v2_tag "
                             "(src/capi/taglib_id3v2_layout.h, _file.h)";
         check(footer.size() == 1, "misses a short last frame before a footer",
               guard);

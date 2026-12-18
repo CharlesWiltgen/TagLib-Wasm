@@ -30,6 +30,8 @@
 
 #include <fileref.h>
 #include <id3v2tag.h>
+#include <mpeg/id3v2/frames/chapterframe.h>
+#include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpegfile.h>
 #include <tfile.h>
 
@@ -59,15 +61,24 @@ struct LiveSaveOutcome {
 };
 
 /** The ID of the first frame whose meaning a render would change, or "". */
-inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
-    if (tag == nullptr) return {};
-    for (const auto* frame : tag->frameList()) {
+inline std::string unpreservable_id3v2_frame(
+    const TagLib::ID3v2::FrameList& frames) {
+    for (const auto* frame : frames) {
         const auto* header = frame != nullptr ? frame->header() : nullptr;
         if (header == nullptr) continue;
         if (header->encryption() || header->groupingIdentity()) {
             const TagLib::ByteVector id = frame->frameID();
             return std::string(id.data(), id.size());
         }
+        std::string inside;
+        if (const auto* chapter =
+                dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame)) {
+            inside = unpreservable_id3v2_frame(chapter->embeddedFrameList());
+        } else if (const auto* contents = dynamic_cast<
+                       const TagLib::ID3v2::TableOfContentsFrame*>(frame)) {
+            inside = unpreservable_id3v2_frame(contents->embeddedFrameList());
+        }
+        if (!inside.empty()) return inside;
     }
     return {};
 }
@@ -138,9 +149,11 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     TagLib::File* established = ref->file();
     if (established == nullptr) return outcome;
     const std::type_info& establishedClass = typeid(*established);
+    const TagLib::ID3v2::Tag* id3v2 =
+        taglib_wasm::file_id3v2_tag(established, false);
     if (const std::string opaque =
-            unpreservable_id3v2_frame(
-                taglib_wasm::file_id3v2_tag(established, false));
+            id3v2 == nullptr ? std::string()
+                             : unpreservable_id3v2_frame(id3v2->frameList());
         !opaque.empty()) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =

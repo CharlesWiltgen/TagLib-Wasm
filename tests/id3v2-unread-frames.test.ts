@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
+import { deflateSync } from "node:zlib";
 import { TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -30,13 +31,22 @@ function frame(
   version: Version,
   id: string,
   data: Uint8Array,
-  { status = 0, size }: { status?: number; size?: Uint8Array } = {},
+  {
+    status = 0,
+    format = 0,
+    size,
+  }: { status?: number; format?: number; size?: Uint8Array } = {},
 ): Uint8Array {
   if (version === 2) {
     return cat(enc.encode(id), plain(data.length).subarray(1), data);
   }
   const stated = version === 4 ? syncsafe(data.length) : plain(data.length);
-  return cat(enc.encode(id), size ?? stated, Uint8Array.of(status, 0), data);
+  return cat(
+    enc.encode(id),
+    size ?? stated,
+    Uint8Array.of(status, format),
+    data,
+  );
 }
 
 const text = (
@@ -79,6 +89,16 @@ LOOKALIKE.set(
 const title = (version: Version) =>
   text(version, version === 2 ? "TT2" : "TIT2", "T");
 const padding = new Uint8Array(40);
+
+const V24_COMPRESSED = 0x09;
+const V24_LENGTH = 0x01;
+const V23_COMPRESSED = 0x80;
+const picture = (data: Uint8Array) =>
+  cat(enc.encode("\0image/png\0\u0003\0"), data);
+/** Compresses far better than 64:1, where TagLib stops. */
+const FLAT = new Uint8Array(20_000).fill(0x5a);
+/** Text of 200 characters, whose size reads as 328 when taken as plain. */
+const LONG = "c".repeat(199);
 
 interface Case {
   name: string;
@@ -187,6 +207,112 @@ const CASES: readonly Case[] = [
     ),
     album: "A".repeat(330),
   },
+  ...[
+    "tit3\0\0\0\u0005\0\0\0abcd",
+    "COM\0junk",
+    "3DI\u0004\0",
+    "left over",
+  ].map((junk): Case => ({
+    // BASELINE: TagLib reads it. Read as plain, its size ends in the padding.
+    name: `a last frame in front of junk and padding: ${JSON.stringify(junk)}`,
+    tag: tag(
+      4,
+      0,
+      title(4),
+      text(4, "TALB", LONG),
+      enc.encode(junk),
+      new Uint8Array(1024),
+    ),
+    album: LONG,
+  })),
+  ...[padding, cat()].flatMap((behind): Case[] => [
+    {
+      name: `a compressed ID3v2.4 picture, ${behind.length} zeros behind it`,
+      tag: tag(
+        4,
+        0,
+        title(4),
+        frame(
+          4,
+          "APIC",
+          cat(syncsafe(FLAT.length + 13), deflateSync(picture(FLAT))),
+          { format: V24_COMPRESSED },
+        ),
+        behind,
+      ),
+      picture: FLAT,
+    },
+    {
+      // ID3v2.3 states the size as a plain number; TagLib reads a syncsafe one.
+      name: `a compressed ID3v2.3 picture, ${behind.length} zeros behind it`,
+      tag: tag(
+        3,
+        0,
+        title(3),
+        frame(
+          3,
+          "APIC",
+          cat(plain(FLAT.length + 13), deflateSync(picture(FLAT))),
+          { format: V23_COMPRESSED },
+        ),
+        behind,
+      ),
+      picture: FLAT,
+    },
+  ]),
+  {
+    name: "a picture whose data length is written as a plain number",
+    tag: tag(
+      4,
+      0,
+      title(4),
+      frame(4, "APIC", cat(plain(noise.length + 13), picture(noise)), {
+        format: V24_LENGTH,
+      }),
+      padding,
+    ),
+    picture: noise,
+  },
+  {
+    // BASELINE: TagLib counts the size field in both versions.
+    name: "an ID3v2.3 extended header whose size counts itself",
+    tag: tag(
+      3,
+      EXTENDED,
+      plain(10),
+      Uint8Array.of(0, 0),
+      plain(0),
+      title(3),
+      text(3, "TALB", "Album"),
+    ),
+    album: "Album",
+  },
+  {
+    name: "an ID3v2.4 extended header whose size does not count itself",
+    tag: tag(
+      4,
+      EXTENDED,
+      syncsafe(2),
+      Uint8Array.of(1, 0),
+      title(4),
+      text(4, "TALB", "Album"),
+    ),
+    album: "Album",
+  },
+  {
+    name: "a damaged ID3v2.3 tag with an extended header, up to the damage",
+    tag: tag(
+      3,
+      EXTENDED,
+      plain(6),
+      Uint8Array.of(0, 0),
+      plain(0),
+      title(3),
+      text(3, "TALB", "Album"),
+      enc.encode("junk that is no frame"),
+    ),
+    album: "Album",
+  },
   {
     name: "an ID3v2.3 tag with an extended header",
     tag: tag(
@@ -233,6 +359,7 @@ const CASES: readonly Case[] = [
     album: "A\u00ffB",
   },
   {
+    // BASELINE: TagLib reads it.
     name: "an ID3v2.4 tag with an extended header",
     tag: tag(
       4,
@@ -370,5 +497,56 @@ describe("ID3v2 frames TagLib passes over are read and kept", () => {
         });
       }
     }
+  }
+});
+
+/**
+ * Frames with plain sizes. Taken as syncsafe, each size leads to a frame that
+ * leads into a long run of zeros, with junk behind it.
+ */
+function zeroRunTag(count: number, zeros: number): Uint8Array {
+  const size = 600;
+  const misread = 344;
+  const end = count * (size + 10);
+  const body = new Uint8Array(end + zeros + 4).fill(0x41, 0, end);
+  for (let at = 0; at < end; at += size + 10) {
+    body.set(cat(enc.encode("PRIV"), plain(size), new Uint8Array(2)), at);
+    const decoy = at + 10 + misread;
+    const run = plain(end - decoy - 10).slice();
+    if (!run.some((byte) => byte > 0x7f)) run[3] |= 0x80;
+    body.set(cat(enc.encode("PRIV"), run, new Uint8Array(2)), decoy);
+  }
+  body.set(enc.encode("junk"), end + zeros);
+  return tag(4, 0, body);
+}
+
+describe("a tag made to be slow to read", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] opens in time linear in its size`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const open = async (bytes: Uint8Array) => {
+        const start = performance.now();
+        (await tl.open(bytes)).dispose();
+        return performance.now() - start;
+      };
+      // 3.4 s when the zeros were read again for every frame.
+      const single = await FILES.mp3(zeroRunTag(2000, 1_200_000));
+      // 8 s when these frames escaped the limit on those of later tags.
+      const later = cat(
+        tag(4, 0, title(4)),
+        tag(
+          3,
+          EXTENDED,
+          plain(6),
+          new Uint8Array(6),
+          ...Array.from({ length: 10_000 }, (_, i) =>
+            frame(3, "PRIV", enc.encode(`o${i}\0x`)),
+          ),
+        ),
+        withoutTag(await read(FIXTURE_PATH.mp3)),
+      );
+      expect(await open(single)).toBeLessThan(500);
+      expect(await open(later)).toBeLessThan(500);
+    });
   }
 });

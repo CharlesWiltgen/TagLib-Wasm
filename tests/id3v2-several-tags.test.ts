@@ -835,6 +835,23 @@ describe("a file that starts with several ID3v2 tags", () => {
       ).toStrictEqual([]);
     });
 
+    it(`[${backend}] an empty first tag hides and loses nothing`, async () => {
+      const tl = await init();
+      for (const format of FORMATS) {
+        const second = id3v2(SECOND);
+        const source = cat(id3v2([]), second, await audioOf(format));
+        const file = await tl.open(source.slice());
+        const shown = file.getId3v2Frames("TALB").length;
+        file.dispose();
+        const bytes = await edited(tl, source);
+        expect([
+          format,
+          shown,
+          Buffer.from(bytes).includes(Buffer.from(second)),
+        ]).toStrictEqual([format, 1, true]);
+      }
+    });
+
     it(`[${backend}] a later tag with an extended header is shown and edited`, async () => {
       const tl = await init();
       // Its size counts itself in ID3v2.4, and does not in ID3v2.3.
