@@ -19,13 +19,16 @@
  *     the later tags are written back behind it.
  * What counts as one field is frame_slot(). MPEG, TrueAudio and FLAC read
  * their leading ID3v2 tag this way; the file classes are made by
- * create_file_for_format as WithLaterId3v2Tags.
+ * create_file_for_format as WithLaterId3v2Tags. How a tag's bytes divide into
+ * frames is taglib_id3v2_layout.h's to say.
  */
 #ifndef TAGLIB_LATER_ID3V2_H
 #define TAGLIB_LATER_ID3V2_H
 
 #include "taglib_id3v2_factory.h"
+#include "taglib_id3v2_file.h"
 #include "taglib_id3v2_frames.h"
+#include "taglib_id3v2_layout.h"
 #include "taglib_id3v2_property_delta.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_property_patch.h"
@@ -41,7 +44,6 @@
 #include <mpeg/id3v2/frames/unknownframe.h>
 #include <flacfile.h>
 #include <mpegfile.h>
-#include <tbytevectorstream.h>
 #include <tfile.h>
 #include <tstring.h>
 
@@ -81,9 +83,9 @@ public:
 };
 
 template <typename Format>
-class WithLaterId3v2Tags final : public Format, public LaterId3v2Tags {
+class WithLaterId3v2Tags final : public Id3v2File<Format>, public LaterId3v2Tags {
 public:
-    using Format::Format;
+    using Id3v2File<Format>::Id3v2File;
 };
 
 namespace later_id3v2_detail {
@@ -91,6 +93,7 @@ namespace later_id3v2_detail {
 using TagLib::ByteVector;
 using TagLib::ID3v2::Frame;
 using TagLib::ID3v2::Tag;
+using namespace id3v2_layout;
 
 /** More tags than any tagger leaves; the rest are only kept. */
 inline constexpr size_t kMaxTags = 16;
@@ -174,13 +177,6 @@ inline Frame* clone_frame(Frame* frame) {
                                                       &header);
 }
 
-/** The frames of \a tag, as a list that does not own them. */
-inline std::vector<Frame*> frames_of(const Tag* tag) {
-    std::vector<Frame*> frames;
-    for (auto* frame : tag->frameList()) frames.push_back(frame);
-    return frames;
-}
-
 using Slots = std::map<std::string, std::vector<Frame*>>;
 
 /** \a tag's frames by slot, without those a render drops. */
@@ -219,156 +215,6 @@ inline TagLib::PropertyMap credits_of(const Tag* tag) {
     return credits;
 }
 
-inline ByteVector read_at(TagLib::File* file, TagLib::offset_t at,
-                          unsigned int size) {
-    file->seek(at);
-    return file->readBlock(size);
-}
-
-inline bool is_tag_header(const ByteVector& bytes) {
-    return bytes.size() >= TagLib::ID3v2::Header::size() &&
-           bytes.startsWith(TagLib::ID3v2::Header::fileIdentifier());
-}
-
-/** A tag whose every byte is accounted for: header, frames, zero padding. */
-struct PlainTag {
-    unsigned int version = 0;
-    /** The experimental indicator, the one header flag that stays. */
-    char flags = 0;
-    /** Each frame's bytes, its header included. */
-    std::vector<ByteVector> frames;
-};
-
-inline constexpr char kUnsynchronised = '\x80';
-inline constexpr char kExperimental = '\x20';
-inline constexpr char kFooter = '\x10';
-
-inline bool is_zero(const ByteVector& bytes) {
-    return std::all_of(bytes.begin(), bytes.end(),
-                       [](char byte) { return byte == 0; });
-}
-
-/**
- * Whether a frame ID stands at \a at. iTunes wrote ID3v2.2 names, three
- * characters and a NUL or space, into ID3v2.3 tags; TagLib reads them.
- */
-inline bool is_frame_id(const ByteVector& body, unsigned int at,
-                        unsigned int version) {
-    const unsigned int idSize = version == 2 ? 3 : 4;
-    if (at > body.size() || body.size() - at < idSize) return false;
-    for (unsigned int i = 0; i < idSize; ++i) {
-        const char c = body[at + i];
-        const bool named = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-        const bool oldName = version == 3 && i == 3 && (c == 0 || c == ' ');
-        if (!named && !oldName) return false;
-    }
-    return true;
-}
-
-/** Whether a frame may end at \a at: another follows, or only padding. */
-inline bool is_frame_end(const ByteVector& body, unsigned int at,
-                         unsigned int version) {
-    if (at > body.size()) return false;
-    return at == body.size() || is_frame_id(body, at, version) ||
-           (body[at] == 0 && is_zero(body.mid(at)));
-}
-
-/**
- * The size of the frame at \a at in an ID3v2.\a version body, or nothing.
- * iTunes also wrote plain sizes into ID3v2.4 tags, where they are syncsafe:
- * the reading that leads to the next frame is the right one.
- */
-inline std::optional<unsigned int> frame_size(const ByteVector& body,
-                                              unsigned int at,
-                                              unsigned int version) {
-    const unsigned int idSize = version == 2 ? 3 : 4;
-    const unsigned int headerSize = version == 2 ? 6 : 10;
-    if (body.size() - at < headerSize || !is_frame_id(body, at, version)) {
-        return std::nullopt;
-    }
-    const ByteVector field = body.mid(at + idSize, idSize);
-    const unsigned int available = body.size() - at - headerSize;
-    const auto ends = [&](unsigned int size) {
-        return size <= available &&
-               is_frame_end(body, at + headerSize + size, version);
-    };
-    if (version == 4) {
-        const bool syncsafe = std::all_of(field.begin(), field.end(),
-                                          [](char byte) { return byte >= 0; });
-        const unsigned int size = TagLib::ID3v2::SynchData::toUInt(field);
-        if (syncsafe && ends(size)) return headerSize + size;
-    }
-    const unsigned int size = field.toUInt();
-    if (!ends(size)) return std::nullopt;
-    return headerSize + size;
-}
-
-/**
- * \a raw in plain form: unsynchronisation and a footer undone. Nothing when
- * bytes stay unexplained: an extended header, an unknown flag, junk in the
- * padding, or sizes that do not lead from frame to frame.
- */
-inline std::optional<PlainTag> plain_form(const ByteVector& raw) {
-    const TagLib::ID3v2::Header header(raw);
-    PlainTag plain;
-    plain.version = header.majorVersion();
-    plain.flags = static_cast<char>(raw[5] & kExperimental);
-    const bool unsynchronised = (raw[5] & kUnsynchronised) != 0;
-    const char known = plain.version == 4 ? kUnsynchronised | kExperimental | kFooter
-                       : plain.version == 3 ? kUnsynchronised | kExperimental
-                                            : kUnsynchronised;
-    if (plain.version < 2 || plain.version > 4 || (raw[5] & ~known) != 0) {
-        return std::nullopt;
-    }
-    ByteVector body =
-        raw.mid(TagLib::ID3v2::Header::size(), header.tagSize());
-    if (body.size() != header.tagSize()) return std::nullopt;
-    if (unsynchronised && plain.version < 4) {
-        body = TagLib::ID3v2::SynchData::decode(body);
-    }
-    unsigned int at = 0;
-    while (at < body.size() && body[at] != 0) {
-        const auto size = frame_size(body, at, plain.version);
-        if (!size) return std::nullopt;
-        ByteVector frame = body.mid(at, *size);
-        if (plain.version == 4) {
-            frame = frame.mid(0, 4) +
-                    TagLib::ID3v2::SynchData::fromUInt(*size - 10) + frame.mid(8);
-        }
-        // ID3v2.4 unsynchronises frame by frame, and flags each one.
-        constexpr char kFrameUnsynchronised = 0x02;
-        if (unsynchronised && plain.version == 4) frame[9] |= kFrameUnsynchronised;
-        plain.frames.push_back(frame);
-        at += *size;
-    }
-    if (!is_zero(body.mid(at))) return std::nullopt;
-    return plain;
-}
-
-/** A tag of \a frames behind \a plain's header, \a padding zeros after them. */
-inline ByteVector write_tag(const PlainTag& plain, const ByteVector& frames,
-                            unsigned int padding) {
-    ByteVector tag(TagLib::ID3v2::Header::fileIdentifier());
-    tag.append(static_cast<char>(plain.version));
-    tag.append('\0');
-    tag.append(plain.flags);
-    tag.append(TagLib::ID3v2::SynchData::fromUInt(frames.size() + padding));
-    tag.append(frames);
-    tag.append(ByteVector(padding, '\0'));
-    return tag;
-}
-
-/**
- * \a frame without the flag that asks to drop it when the tag is altered.
- * TagLib then leaves it out of every render, and sets the same flag itself on
- * frames it cannot write (is_renderable).
- */
-inline ByteVector without_discard_flag(ByteVector frame, unsigned int version) {
-    if (version == 3) frame[8] &= 0x7f;
-    if (version == 4) frame[8] &= static_cast<char>(~0x40);
-    return frame;
-}
-
 /** The frames in \a raw, counted without reading them, to just past the limit. */
 inline unsigned int count_frames(const ByteVector& raw) {
     const unsigned int version = TagLib::ID3v2::Header(raw).majorVersion();
@@ -383,48 +229,23 @@ inline unsigned int count_frames(const ByteVector& raw) {
     return count;
 }
 
-/** \a raw as TagLib reads all of it: in plain form where it has one. */
-inline ByteVector readable_form(const ByteVector& raw) {
-    const auto plain = plain_form(raw);
-    if (!plain) return raw;
-    ByteVector frames;
-    for (const ByteVector& frame : plain->frames) {
-        frames.append(without_discard_flag(frame, plain->version));
-    }
-    // TagLib does not read a short last frame without padding behind it.
-    constexpr unsigned int kReadPadding = 32;
-    return write_tag(*plain, frames, kReadPadding);
-}
-
-/** A parse of one tag's bytes, on a file of its own. */
-struct ParsedTag {
-    TagLib::ByteVectorStream stream;
-    TagLib::MPEG::File file;
-
-    explicit ParsedTag(const ByteVector& raw)
-        : stream(readable_form(raw)),
-          file(&stream, false, TagLib::AudioProperties::Average,
-               Id3v2FrameFactory::instance()) {
+/** A later tag as TagLib-Wasm shows it. */
+struct ParsedTag : ParsedId3v2Tag {
+    explicit ParsedTag(const ByteVector& raw) : ParsedId3v2Tag(raw) {
         restore_id3v23_text(&file);
     }
-    Tag* tag() { return file.ID3v2Tag(); }
 };
 
 /** Locate the tags behind the first; false when there is none. */
 inline bool locate_tags(TagLib::File* file, const Tag* first,
                         LaterId3v2Tags& later) {
     using TagLib::ID3v2::Header;
-    // A tag that was not read from the file has no size.
-    if (first->header()->tagSize() == 0) return false;
-    if (!is_tag_header(read_at(file, 0, Header::size()))) {
-        // TagLib accepts other bytes in front of an MPEG file's tag.
-        later.location = file->find(Header::fileIdentifier());
-        if (later.location < 0) return false;
-    }
-    const Header own(read_at(file, later.location, Header::size()));
+    const auto place = id3v2_tag_place(file, first);
     // The live header states the first tag's size plus all those behind it.
-    if (own.tagSize() >= first->header()->tagSize()) return false;
-    later.firstTagSize = own.tagSize();
+    if (!place || place->size >= first->header()->tagSize()) return false;
+    later.location = place->location;
+    later.firstTagSize = place->size;
+    const Header own(read_at(file, later.location, Header::size()));
     TagLib::offset_t at = later.location + own.completeTagSize();
     unsigned int frames = 0;
     for (;;) {
@@ -488,8 +309,7 @@ inline std::string raw_slot(const ByteVector& bytes, unsigned int version) {
     TagLib::ID3v2::Header header;
     header.setMajorVersion(version);
     const std::unique_ptr<Frame> frame(
-        Id3v2FrameFactory::instance()->createFrame(
-            without_discard_flag(bytes, version), &header));
+        Id3v2FrameFactory::instance()->createFrame(bytes, &header));
     if (frame == nullptr || !is_renderable(frame.get())) return {};
     return frame_slot(frame.get());
 }
@@ -589,7 +409,7 @@ inline LaterEdit edit_later_tag(const ByteVector& raw, const Changes& changes,
         plain->version == 3 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4));
     if (frames.isEmpty()) return {};
     const unsigned int used = TagLib::ID3v2::Header::size() + frames.size();
-    return {write_tag(*plain, frames,
+    return {write_tag(plain->version, plain->flags, frames,
                       used < raw.size() ? raw.size() - used : 0)};
 }
 

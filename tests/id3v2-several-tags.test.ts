@@ -835,6 +835,42 @@ describe("a file that starts with several ID3v2 tags", () => {
       ).toStrictEqual([]);
     });
 
+    it(`[${backend}] a later tag with an extended header is shown and edited`, async () => {
+      const tl = await init();
+      // Its size counts itself in ID3v2.4, and does not in ID3v2.3.
+      const headers = {
+        3: Uint8Array.of(0, 0, 0, 6, 0, 0, 0, 0, 0, 0),
+        4: Uint8Array.of(0, 0, 0, 6, 1, 0),
+      };
+      for (const version of [3, 4] as const) {
+        const bare = id3v2(
+          [latin1("TALB", "Album"), latin1("TCOM", "Composer")],
+          0,
+          version,
+        );
+        const body = cat(headers[version], bare.subarray(10));
+        const second = cat(
+          enc.encode("ID3"),
+          Uint8Array.of(version, 0, 0x40),
+          syncsafe(body.length),
+          body,
+        );
+        const source = cat(id3v2(FIRST), second, await audioOf("mp3"));
+        const untouched = await edited(tl, source);
+        expect(Buffer.from(untouched).includes(Buffer.from(second))).toBe(true);
+        const bytes = await edited(tl, source, (file) => {
+          expect(file.getProperty("composer")).toStrictEqual(["Composer"]);
+          file.setProperty("album", "New");
+        });
+        // The edited album is the first tag's own now, beside the later one's.
+        expect(
+          tagsOf(bytes).map((frames) =>
+            frames.filter((f) => /TALB|TCOM/.test(f)).sort(),
+          ),
+        ).toStrictEqual([["TALB=New"], ["TALB=New", "TCOM=Composer"]]);
+      }
+    });
+
     it(`[${backend}] TagLib's own sample shows and keeps its second tag`, async () => {
       const tl = await init();
       const source = new Uint8Array(

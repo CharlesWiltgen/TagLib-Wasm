@@ -3,13 +3,19 @@
 // exists for. A failure means TagLib changed: delete the named guard (and
 // this check) rather than keep a copy of a fact TagLib now owns.
 #include <asftag.h>
+#include <id3v2framefactory.h>
+#include <id3v2tag.h>
 #include <mp4item.h>
 #include <mp4itemfactory.h>
 #include <mp4tag.h>
+#include <mpegfile.h>
+#include <tbytevectorstream.h>
 #include <tpropertymap.h>
 
 #include <iostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -25,9 +31,77 @@ void check(bool stillTrue, const char* behavior, const char* guard) {
     ++failures;
 }
 
+using TagLib::ByteVector;
+
+ByteVector id3v2(char version, char flags, const ByteVector& body) {
+    return ByteVector("ID3") + version + '\0' + flags +
+           ByteVector(2, '\0') + static_cast<char>(body.size() >> 7) +
+           static_cast<char>(body.size() & 0x7f) + body;
+}
+
+/** An ID3v2.3 or 2.4 text frame holding \a size bytes, under 128. */
+ByteVector text_frame(const char* id, unsigned int size, char status = 0) {
+    return ByteVector(id) + ByteVector(3, '\0') + static_cast<char>(size) +
+           status + ByteVector(2, '\0') + ByteVector(size - 1, 'a');
+}
+
+/** The sizes of the frames TagLib reads in \a tag, and whether it writes all. */
+std::pair<std::vector<unsigned int>, bool> frames_read(const ByteVector& tag) {
+    TagLib::ByteVectorStream stream(tag);
+    TagLib::MPEG::File file(&stream, false);
+    std::vector<unsigned int> sizes;
+    bool written = true;
+    for (const auto* frame : file.ID3v2Tag()->frameList()) {
+        sizes.push_back(frame->size());
+        written = written && !frame->header()->tagAlterPreservation();
+    }
+    return {sizes, written};
+}
+
 }  // namespace
 
 int main() {
+    {
+        const auto [sizes, written] = frames_read(
+            id3v2(4, 0, text_frame("TIT2", 2) + text_frame("TALB", 9, 0x40) +
+                            ByteVector(20, '\0')));
+        check(sizes.size() == 2 && !written,
+              "drops a frame with the discard flag from a render",
+              "the discard flag in settled_frame "
+              "(src/capi/taglib_id3v2_factory.h)");
+    }
+    {
+        // 300 bytes, 0x012C: 172 when taken for a syncsafe size.
+        const ByteVector frame = ByteVector("TALB") + ByteVector(2, '\0') +
+                                 '\x01' + '\x2c' + ByteVector(3, '\0') +
+                                 ByteVector(299, 'a');
+        const auto [sizes, written] =
+            frames_read(id3v2(4, 0, text_frame("TIT2", 2) + frame));
+        (void)written;
+        check(sizes == std::vector<unsigned int>{2, 172},
+              "cuts a last ID3v2.4 frame with a plain size",
+              "the size in settled_frame (src/capi/taglib_id3v2_factory.h)");
+    }
+    {
+        const ByteVector body = text_frame("TIT2", 2) + text_frame("TALB", 9);
+        const auto [footer, w1] = frames_read(
+            id3v2(4, 0x10, body) + ByteVector("3DI") + ByteVector(7, '\0'));
+        const ByteVector v22 = ByteVector("TT2") + ByteVector(2, '\0') + '\x02' +
+                               '\0' + 'a' + ByteVector("TAL") + ByteVector(2, '\0') +
+                               '\x02' + '\0' + 'a';
+        const auto [old, w2] = frames_read(id3v2(2, 0, v22));
+        const ByteVector extended = ByteVector(3, '\0') + '\x06' +
+                                    ByteVector(6, '\0') + body;
+        const auto [skipped, w3] = frames_read(id3v2(3, 0x40, extended));
+        (void)w1, (void)w2, (void)w3;
+        const char* guard = "taglib_stops_early and read_whole_id3v2_tag "
+                            "(src/capi/taglib_id3v2_layout.h, _file.h)";
+        check(footer.size() == 1, "misses a short last frame before a footer",
+              guard);
+        check(old.size() == 1, "misses a short last ID3v2.2 frame", guard);
+        check(skipped.empty(),
+              "misses the frames behind an ID3v2.3 extended header", guard);
+    }
     const auto* factory = TagLib::MP4::ItemFactory::instance();
 
     {

@@ -117,9 +117,9 @@ genre and MusicBrainz IDs.
 - When an edit changes a field in a later tag that is damaged (junk in the
   padding, wrong frame sizes), `save()` throws a `FileOperationError` and writes
   nothing, because the part TagLib cannot read would be lost. That includes
-  clearing the file. Edits of other fields still save. The same goes for a later ID3v2.4 tag with an extended header; an
-  ID3v2.3 one is kept, but TagLib cannot read it, so it is neither shown nor
-  edited.
+  clearing the file. Edits of other fields still save.
+- An edit of a later tag drops its extended header, as every save does for the
+  first tag: its checksum would no longer match.
 - Up to 16 later tags, with 2,000 frames in all, are read and edited. Any more
   are kept but not shown.
 
@@ -128,6 +128,30 @@ earlier one, but most software shows the first: Mutagen, eyeD3, Kid3 and
 ExifTool show it alone, and FFmpeg fills in from the others as TagLib-Wasm does.
 
 **Tests.** `tests/id3v2-several-tags.test.ts`.
+
+## ID3v2: frames TagLib passes over are deleted
+
+This applies to every format that can hold an ID3v2 tag: MP3, WAV, AIFF,
+TrueAudio, FLAC, DSF and DSDIFF.
+
+**TagLib.** A save writes the frames TagLib read, so a frame it did not read is
+deleted, and one it read in part is cut, even when nothing was edited:
+
+- An ID3v2.3 tag with an extended header lost every frame. TagLib starts reading
+  four bytes too early and takes what it finds for the end of the tag.
+- A short last frame was not read in an ID3v2.2 tag without padding (four bytes
+  of data or fewer), nor in an ID3v2.4 tag with a footer (ten or fewer).
+- A last frame whose size is written the ID3v2.3 way in an ID3v2.4 tag, as old
+  iTunes versions did, was cut. A 20,000-byte picture became 10,016 bytes.
+- A frame that asks to be dropped when a program that does not know it changes
+  the tag was shown, and then dropped by every save.
+
+**TagLib-Wasm.** All of these frames are read and kept. Of the two ways to read
+a frame's size, the one that leads to the next frames is used. The request to be
+dropped is ignored, and is not written back. In a damaged tag, frames are read
+up to the damage, as TagLib does, and a save writes only those.
+
+**Tests.** `tests/id3v2-unread-frames.test.ts`.
 
 ## ID3v2: a genre in parentheses is deleted
 
