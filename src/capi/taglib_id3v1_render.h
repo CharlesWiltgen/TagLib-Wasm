@@ -33,6 +33,7 @@
 #define TAGLIB_ID3V1_RENDER_H
 
 #include <apefile.h>
+#include <apetag.h>
 #include <flacfile.h>
 #include <id3v1tag.h>
 #include <mpcfile.h>
@@ -85,9 +86,17 @@ inline constexpr unsigned int kId3v1CommentOffset = 97;
 inline constexpr unsigned int kId3v1CommentPrefix = 28;
 inline constexpr unsigned int kId3v1CommentSize = 30;
 
-/** The file's trailing ID3v1 block, or an empty vector when it has none. */
+/**
+ * The file's trailing ID3v1 block, or an empty vector when it has none. The
+ * "TAG" of an APE header's "APETAGEX" is not one (tagutils.cpp findID3v1).
+ */
 inline TagLib::ByteVector trailing_id3v1_block(TagLib::File* file) {
     if (file->length() < kId3v1BlockSize) return {};
+    constexpr TagLib::offset_t kApePrefix = 3;
+    if (file->length() >= kId3v1BlockSize + kApePrefix) {
+        file->seek(-(kId3v1BlockSize + kApePrefix), TagLib::File::End);
+        if (file->readBlock(8) == TagLib::APE::Tag::fileIdentifier()) return {};
+    }
     file->seek(-kId3v1BlockSize, TagLib::File::End);
     TagLib::ByteVector block =
         file->readBlock(static_cast<size_t>(kId3v1BlockSize));
@@ -154,10 +163,12 @@ inline Id3v1Capture capture_id3v1(TagLib::File* file) {
 /** Undo what the save's ID3v1 rendering lost; see the file comment. */
 inline void settle_id3v1(TagLib::File* file, const Id3v1Capture& before) {
     if (!before.onDisk) return;
-    const Id3v1Presence after = id3v1_presence(file);
-    if (!after.onDisk) {
-        if (after.tag == nullptr) return;
-        const TagLib::ByteVector rendered = after.tag->render();
+    // Asked of the bytes: TagLib's own idea of where the block is goes wrong
+    // with an APEv2 footer that overstates its size (taglib_ape_tag.h).
+    if (trailing_id3v1_block(file).isEmpty()) {
+        const TagLib::ID3v1::Tag* tag = id3v1_presence(file).tag;
+        if (tag == nullptr) return;
+        const TagLib::ByteVector rendered = tag->render();
         if (rendered == TagLib::ID3v1::Tag().render()) return;
         file->seek(0, TagLib::File::End);
         file->writeBlock(rendered);

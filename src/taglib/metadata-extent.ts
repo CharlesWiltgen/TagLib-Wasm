@@ -183,6 +183,25 @@ function apeFooterSize(tail: Uint8Array, at: number): number | undefined {
 }
 
 /**
+ * Whether the APE footer at `at` states where its tag starts truthfully: the
+ * stated number of items fills the claimed size. Only a claim that starts in
+ * view is checked. When it fails, the tag may start before the window, and a
+ * full load lets the native parser look for it (src/capi/taglib_ape_tag.h).
+ */
+function apeClaimHolds(tail: Uint8Array, at: number, size: number): boolean {
+  let position = at + 32 - size;
+  if (position < 0) return true;
+  const view = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  for (let left = view.getUint32(at + 16, true); left > 0; left--) {
+    if (position + 8 >= at) return false;
+    const nul = tail.indexOf(0, position + 8);
+    if (nul === -1 || nul >= at) return false;
+    position = nul + 1 + view.getUint32(position, true);
+  }
+  return position === at;
+}
+
+/**
  * True when a file's TRAILER metadata provably fits in the last `footerSize`
  * bytes, given `tail` — the end of the file, at least that long.
  *
@@ -218,6 +237,8 @@ export function trailerFitsInFooter(
     // this left a 96-byte band where an APE tag was cut and read as audio.
     const trailing = offsetFromEnd === 32 ? 0 : 128;
     if (size + 32 + trailing > footerSize) return false;
+    const at = tail.length - offsetFromEnd;
+    if (!apeClaimHolds(tail, at, size)) return false;
   }
   return true;
 }

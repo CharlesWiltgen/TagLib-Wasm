@@ -139,8 +139,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     if (ape.refused) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
-            "Cannot save: The APEv2 tag's footer is wrong and the tag's real "
-            "start cannot be determined, so rewriting it could delete audio. "
+            "Cannot save: The APEv2 tag's start cannot be determined from its "
+            "footer or its items, so rewriting the tag could delete audio. "
             "Nothing was written";
         return outcome;
     }

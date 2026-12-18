@@ -76,19 +76,20 @@ over the size the tag's footer claims:
 
 Both happened on a save that changed nothing.
 
-**TagLib-Wasm.** The size in the footer is checked, not trusted: each item
-states its own length, so reading forward from the real start ends exactly at
-the footer.
+**TagLib-Wasm.** The size in the footer is checked, not trusted. It is believed
+when a matching APE header stands where the tag should start, or when the
+stated number of items can be read from there.
 
-- If the claimed start fails that test, the real one is looked for. It is used
-  only when exactly one position passes and the tag's own item count agrees.
-  The tag's fields can then be read, and a save that edits the tag writes a
-  correct footer.
+- Otherwise the real start is looked for. Each item states its own length, so
+  reading forward from the real start ends exactly at the footer. A start is
+  used only when it is the only one that passes and the tag's own item count
+  agrees. The tag's fields can then be read, and a save that edits the tag
+  writes a correct footer.
 - A tag your edit does not change keeps its bytes, wrong footer included.
 - An edited tag is rewritten item by item, and the items you did not change
   keep their bytes.
-- When an edit changes a tag whose real start cannot be proven, `save()`
-  throws a `FileOperationError` and writes nothing.
+- When an edit changes a tag whose start cannot be determined, `save()` throws
+  a `FileOperationError` and writes nothing.
 
 **Tests.** `tests/ape-tag-region.test.ts` and `tests/live-round10-fixes.test.ts`
 ("an MPEG save leaves an APEv2 tag the edit did not change byte for byte", "an

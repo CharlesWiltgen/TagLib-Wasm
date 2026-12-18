@@ -81,6 +81,16 @@ const RECOVERABLE: Record<string, Uint8Array> = {
   "size counts the header": apeTag(PLAIN, { sizeOff: 32, header: true }),
   "header flagged but absent": apeTag(PLAIN, { headerFlag: true }),
   "item count too high": apeTag(PLAIN, { count: 9 }),
+  // 32-bit sizes TagLib reads as negative.
+  "size over 2 GiB": apeTag(PLAIN, { sizeOff: 0x80000000 + 100_000 }),
+  "size of 2^32 - 1": apeTag(PLAIN, { sizeOff: 0xffffffff - 64 }),
+  "size starts at the second item": apeTag(PLAIN, {
+    sizeOff: -TITLE.length,
+    header: true,
+  }),
+  "size claims no items": apeTag(PLAIN, {
+    sizeOff: -(TITLE.length + MOOD.length),
+  }),
 };
 
 /** The last value holds a whole item, so two starts read one item each. */
@@ -91,6 +101,11 @@ const TWO_STARTS = apeTag([item("Title", cat(enc.encode("x"), MOOD))], {
 const UNRECOVERABLE: Record<string, Uint8Array> = {
   "two possible starts": TWO_STARTS,
   "size and count both wrong": apeTag(PLAIN, { sizeOff: 45, count: 7 }),
+  // The search takes no one-character key for an item, so the count never fits.
+  "size claims no items, one key invalid": apeTag(
+    [TITLE, item("X", "kept"), MOOD],
+    { sizeOff: -(TITLE.length + 8 + 2 + 4 + MOOD.length) },
+  ),
 };
 
 async function audioOf(format: keyof typeof FORMATS): Promise<Uint8Array> {
@@ -111,6 +126,19 @@ async function saved(
     file.dispose();
   }
 }
+
+function id3v1(title: string): Uint8Array {
+  const tag = new Uint8Array(128);
+  tag.set(enc.encode("TAG"), 0);
+  tag.set(enc.encode(title), 3);
+  tag[127] = 255;
+  return tag;
+}
+
+const id3v1Title = (bytes: Uint8Array) =>
+  Buffer.from(bytes.subarray(bytes.length - 128))
+    .toString("latin1", 0, 33)
+    .replace(/\0+$/, "");
 
 /** The file without the ID3v1 footer a save may add or update. */
 function withoutId3v1(bytes: Uint8Array): Uint8Array {
@@ -159,6 +187,108 @@ describe("an APEv2 tag the edit does not change is kept byte for byte", () => {
         expect(damaged).toStrictEqual([]);
       });
     }
+  }
+});
+
+describe("an ID3v1 footer after a damaged APEv2 tag survives", () => {
+  for (const backend of BACKENDS) {
+    for (const format of FORMAT_NAMES) {
+      it(`[${backend}] ${format}: with and without an edit`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const audio = await audioOf(format);
+        const damaged: string[] = [];
+        for (const [name, tag] of Object.entries(RECOVERABLE)) {
+          const source = cat(audio, tag, id3v1("Old"));
+          const untouched = await saved(tl, source);
+          const edited = await saved(tl, source, (file) =>
+            file.setProperty("title", "New"),
+          );
+          const audioIn = (bytes: Uint8Array) =>
+            same(
+              afterId3v2(bytes).subarray(0, afterId3v2(audio).length),
+              afterId3v2(audio),
+            );
+          if (
+            // An MP3 save fills ID3v1's empty fields, so only its title is fixed.
+            !same(
+              afterId3v2(withoutId3v1(untouched)),
+              afterId3v2(withoutId3v1(source)),
+            ) ||
+            id3v1Title(untouched) !== "TAGOld" ||
+            id3v1Title(edited) !== "TAGNew" ||
+            !audioIn(edited)
+          ) {
+            damaged.push(name);
+          }
+        }
+        expect(damaged).toStrictEqual([]);
+      });
+    }
+  }
+});
+
+// At 131 bytes the tag's header puts the "TAG" of "APETAGEX" where an ID3v1
+// block would start, so a footer TagLib dropped looked present and stayed lost.
+describe("an APEv2 tag of 131 bytes is not taken for an ID3v1 block", () => {
+  const items = [item("Title", "x".repeat(53))];
+  const genreOnly = new Uint8Array(128);
+  genreOnly.set(enc.encode("TAG"), 0);
+  genreOnly[127] = 250;
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] an ID3v1 footer holding only an unlisted genre survives`, async () => {
+      const tag = apeTag(items, { header: true });
+      expect(tag.length).toBe(131);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const format of ["APE", "MPC", "WavPack"] as const) {
+        const source = cat(await audioOf(format), tag, genreOnly);
+        expect(same(await saved(tl, source), source), format).toBe(true);
+      }
+    });
+  }
+});
+
+describe("a correct APEv2 footer is believed whatever the items hold", () => {
+  const pad = new Uint8Array(64);
+  const odd: Record<string, (header: boolean) => Uint8Array> = {
+    "zero padding after the items": (header) =>
+      apeTag([TITLE, cat(MOOD, pad)], { header }),
+    "an empty key": (header) =>
+      apeTag([TITLE, item("", "v"), MOOD], { header }),
+    "a 300-character key": (header) =>
+      apeTag([TITLE, item("K".repeat(300), "v"), MOOD], { header }),
+    "a count too low": (header) =>
+      apeTag([TITLE, MOOD, item("Extra", "e")], { header, count: 2 }),
+  };
+  for (const backend of BACKENDS) {
+    it(`[${backend}] the tag reads, saves and keeps what TagLib skips`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const results: Record<string, unknown> = {};
+      const expected: Record<string, unknown> = {};
+      for (const format of FORMAT_NAMES) {
+        const audio = await audioOf(format);
+        for (const [name, build] of Object.entries(odd)) {
+          for (const header of [true, false]) {
+            const label = `${format}, ${name}, header ${header}`;
+            const bytes = await saved(tl, cat(audio, build(header)), (file) =>
+              file.setProperty("MOOD", "New"),
+            );
+            const reopened = await tl.open(bytes);
+            const mood = reopened.getProperty("MOOD");
+            reopened.dispose();
+            const text = Buffer.from(bytes).toString("latin1");
+            results[label] = [
+              mood,
+              text.includes("Title\0Held"),
+              name === "a 300-character key" ? /K{300}\0v/.test(text) : true,
+              name === "a count too low" ? text.includes("Extra\0e") : true,
+            ];
+            expected[label] = [["New"], true, true, true];
+          }
+        }
+      }
+      expect(results).toStrictEqual(expected);
+    });
   }
 });
 

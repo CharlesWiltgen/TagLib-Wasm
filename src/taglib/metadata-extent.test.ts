@@ -429,6 +429,35 @@ describe("trailerFitsInFooter", () => {
     );
   });
 
+  it("accepts an APE tag in view only when its items fill the claimed size", () => {
+    // A wrong size hides where the tag starts, which the windows may have cut
+    // off; a full load lets the native parser look for it (taglib-mfmy.32).
+    const inView = (sizeOff: number, count: number) => {
+      const item = [
+        4, 0, 0, 0, 0, 0, 0, 0, 77, 79, 79, 68, 0, 67, 97, 108, 109,
+      ];
+      const tail = new Uint8Array(4096);
+      const at = tail.length - 32;
+      tail.set(item, at - item.length);
+      tail.set(new TextEncoder().encode("APETAGEX"), at);
+      new DataView(tail.buffer).setUint32(
+        at + 12,
+        item.length + 32 + sizeOff,
+        true,
+      );
+      tail[at + 16] = count;
+      return trailerFitsInFooter(tail, 4096);
+    };
+    expect([
+      inView(0, 1),
+      inView(32, 1),
+      inView(1000, 1),
+      inView(-17, 1),
+      inView(-49, 1),
+      inView(0, 2),
+    ]).toStrictEqual([true, false, false, false, false, false]);
+  });
+
   it("refuses to vouch for a tail shorter than the footer it is asked about", () => {
     expect(trailerFitsInFooter(new Uint8Array(8), FOOTER)).toStrictEqual(false);
   });
