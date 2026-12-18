@@ -312,6 +312,10 @@ describe("an ID3v2.3 save keeps text its own frames cannot hold", () => {
     ["genre", ["Rock"], [["TCON", "Rock"]]],
     ["genre", ["Rock", "Techno"], [["TCON", "(17)(18)"]]],
     ["originalDate", ["1986"], [["TORY", "1986"]]],
+    // "((" is the ID3v2.3 escape for a text genre that starts with "(".
+    ["genre", ["(Live)"], [["TCON", "((Live)"]]],
+    ["genre", ["Rock", "(Live)"], [["TCON", "(17)((Live)"]]],
+    ["genre", ["255"], [["TCON", "(255)"]]],
     // The standard frame holds part of the value.
     [
       "date",
@@ -337,12 +341,10 @@ describe("an ID3v2.3 save keeps text its own frames cannot hold", () => {
         ["TXXX", "GENRE=Chillwave|Rock|Shoegazing"],
       ],
     ],
-    // It holds nothing true: "unkn" and "(255)" are not written.
+    // It holds nothing true: "unkn" is not written.
     ["date", ["unknown"], [["TXXX", "DATE=unknown"]]],
     ["date", ["n/a"], [["TXXX", "DATE=n/a"]]],
     ["date", ["circa 1986"], [["TXXX", "DATE=circa 1986"]]],
-    ["genre", ["(Live)"], [["TXXX", "GENRE=(Live)"]]],
-    ["genre", ["255"], [["TXXX", "GENRE=255"]]],
     // ID3v2.3 has no such frame; mood and RELEASEDATE are Picard's names.
     ["mood", ["Calm"], [["TXXX", "mood=Calm"]]],
     ["releaseDate", ["1986-03"], [["TXXX", "RELEASEDATE=1986-03"]]],
@@ -372,10 +374,7 @@ describe("an ID3v2.3 save keeps text its own frames cannot hold", () => {
       for (const [key, values] of CASES) {
         const v24 = await saveAs(backend, tagged(4, []), 4, { [key]: values });
         const v23 = await saveAs(backend, tagged(4, []), 3, { [key]: values });
-        // TagLib reads "(Live)" in an ID3v2.4 TCON as no genre at all, so
-        // there the value itself is the expectation.
-        const parenthesized = values[0] === "(Live)";
-        const want = parenthesized ? values : await read(backend, v24, key);
+        const want = await read(backend, v24, key);
         const got = await read(backend, v23, key);
         const again = await saveAs(backend, v23, 3);
         const v24Again = await saveAs(backend, v23, 4);
@@ -384,8 +383,7 @@ describe("an ID3v2.3 save keeps text its own frames cannot hold", () => {
         if (
           JSON.stringify(want) !== JSON.stringify(got) ||
           Buffer.compare(v23, again) !== 0 ||
-          (!parenthesized &&
-            JSON.stringify(want) !== JSON.stringify(upgraded)) ||
+          JSON.stringify(want) !== JSON.stringify(upgraded) ||
           leftover
         ) {
           differing.push([key, values, { want, got, upgraded, leftover }]);
@@ -394,10 +392,75 @@ describe("an ID3v2.3 save keeps text its own frames cannot hold", () => {
       expect(differing).toStrictEqual([]);
     });
 
+    it(`[${backend}] a TXXX of the same name is taken in once`, async () => {
+      const inputs: Array<[Frames, string, string[]]> = [
+        [
+          [
+            ["TCON", "a\u0000b"],
+            ["TXXX", "GENRE\u0000Rock"],
+          ],
+          "genre",
+          ["a", "b", "Rock"],
+        ],
+        [
+          [
+            ["TCON", "17\u0000Chillwave\u0000Shoegazing"],
+            ["TXXX", "GENRE\u0000Jazz"],
+          ],
+          "genre",
+          ["Rock", "Chillwave", "Shoegazing", "Jazz"],
+        ],
+        [
+          [
+            ["TDRC", "1986-03"],
+            ["TXXX", "DATE\u0000other"],
+          ],
+          "date",
+          ["1986-03", "other"],
+        ],
+      ];
+      const results: unknown[] = [];
+      for (const [frames, key] of inputs) {
+        const v23 = await saveAs(backend, tagged(4, frames), 3);
+        const v24 = await saveAs(backend, v23, 4);
+        results.push([
+          await read(backend, v23, key),
+          await read(backend, v24, key),
+        ]);
+      }
+      expect(results).toStrictEqual(inputs.map(([, , want]) => [want, want]));
+    });
+
+    it(`[${backend}] a TXXX genre TCON cannot show stays where it is`, async () => {
+      const source = tagged(3, [["TXXX", "GENRE\u0000255"]]);
+      expect([
+        await read(backend, source, "genre"),
+        await read(backend, await saveAs(backend, source, 4), "genre"),
+        await read(backend, await saveAs(backend, source, 3), "genre"),
+      ]).toStrictEqual([["255"], ["255"], ["255"]]);
+    });
+
+    it(`[${backend}] keeps the credits of every TMCL frame`, async () => {
+      const credits = async (bytes: Uint8Array) => [
+        await read(backend, bytes, "PERFORMER:GUITAR"),
+        await read(backend, bytes, "PERFORMER:BASS"),
+      ];
+      const saved = await saveAs(
+        backend,
+        tagged(4, [
+          ["TMCL", "Guitar\u0000G1"],
+          ["TMCL", "Bass\u0000B1"],
+          ["TIPL", "PRODUCER\u0000P1"],
+        ]),
+        3,
+      );
+      expect(await credits(saved)).toStrictEqual([["G1"], ["B1"]]);
+    });
+
     it(`[${backend}] an edit replaces the kept value`, async () => {
       const first = await saveAs(backend, tagged(4, []), 3, {
         date: ["1986-03"],
-        genre: ["(Live)"],
+        genre: ["Chillwave", "Shoegazing"],
       });
       const second = await saveAs(backend, first, 3, {
         date: ["1999"],

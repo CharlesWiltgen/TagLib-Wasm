@@ -5,6 +5,7 @@
  */
 
 #include "taglib_shim_common.h"
+#include "taglib_id3v2_factory.h"
 
 #include <cstring>
 
@@ -32,24 +33,35 @@
 #include <xmfile.h>
 #include <matroskafile.h>
 
+namespace {
+
+/** A file class that can hold ID3v2, reading it through our frame factory. */
+template <typename Format>
+TagLib::File* new_id3v2_file(TagLib::IOStream* stream) {
+    return new Format(stream, true, TagLib::AudioProperties::Average,
+                      taglib_wasm::Id3v2FrameFactory::instance());
+}
+
+}  // namespace
+
 TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream) {
     switch (format) {
-        case TL_FORMAT_MP3:      return new TagLib::MPEG::File(stream);
-        case TL_FORMAT_FLAC:     return new TagLib::FLAC::File(stream);
+        case TL_FORMAT_MP3:      return new_id3v2_file<TagLib::MPEG::File>(stream);
+        case TL_FORMAT_FLAC:     return new_id3v2_file<TagLib::FLAC::File>(stream);
         case TL_FORMAT_M4A:      return new TagLib::MP4::File(stream);
         case TL_FORMAT_OGG:      return new TagLib::Ogg::Vorbis::File(stream);
-        case TL_FORMAT_WAV:      return new TagLib::RIFF::WAV::File(stream);
+        case TL_FORMAT_WAV:      return new_id3v2_file<TagLib::RIFF::WAV::File>(stream);
         case TL_FORMAT_OPUS:     return new TagLib::Ogg::Opus::File(stream);
-        case TL_FORMAT_AIFF:     return new TagLib::RIFF::AIFF::File(stream);
+        case TL_FORMAT_AIFF:     return new_id3v2_file<TagLib::RIFF::AIFF::File>(stream);
         case TL_FORMAT_APE:      return new TagLib::APE::File(stream);
         case TL_FORMAT_WV:       return new TagLib::WavPack::File(stream);
         case TL_FORMAT_MPC:      return new TagLib::MPC::File(stream);
         case TL_FORMAT_ASF:      return new TagLib::ASF::File(stream);
-        case TL_FORMAT_DSF:      return new TagLib::DSF::File(stream);
-        case TL_FORMAT_TTA:      return new TagLib::TrueAudio::File(stream);
+        case TL_FORMAT_DSF:      return new_id3v2_file<TagLib::DSF::File>(stream);
+        case TL_FORMAT_TTA:      return new_id3v2_file<TagLib::TrueAudio::File>(stream);
         case TL_FORMAT_OGG_FLAC: return new TagLib::Ogg::FLAC::File(stream);
         case TL_FORMAT_SPEEX:    return new TagLib::Ogg::Speex::File(stream);
-        case TL_FORMAT_DSDIFF:   return new TagLib::DSDIFF::File(stream);
+        case TL_FORMAT_DSDIFF:   return new_id3v2_file<TagLib::DSDIFF::File>(stream);
         case TL_FORMAT_SHN:      return new TagLib::Shorten::File(stream);
         case TL_FORMAT_MOD:      return new TagLib::Mod::File(stream);
         case TL_FORMAT_S3M:      return new TagLib::S3M::File(stream);

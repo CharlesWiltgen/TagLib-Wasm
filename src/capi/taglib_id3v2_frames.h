@@ -1,6 +1,8 @@
 #ifndef TAGLIB_ID3V2_FRAMES_H
 #define TAGLIB_ID3V2_FRAMES_H
 
+#include "taglib_id3v2_factory.h"
+
 #include "core/taglib_core.h"
 #include <mpack/mpack.h>
 
@@ -85,7 +87,7 @@ inline TagLib::ID3v2::Frame* create_id3v2_frame(
     full.append(ID3v2::SynchData::fromUInt(body.size()));
     full.append(ByteVector("\0\0", 2));
     full.append(body);
-    return ID3v2::FrameFactory::instance()->createFrame(full, &clean);
+    return taglib_wasm::Id3v2FrameFactory::instance()->createFrame(full, &clean);
 }
 
 /** Rendered ID3v2 frame field data plus the v2.3/v2.4 header flags. */

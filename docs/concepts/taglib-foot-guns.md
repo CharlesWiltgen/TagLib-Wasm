@@ -69,7 +69,6 @@ ID3v2.4 text. `save({ id3v2Version: 3 })` lost what did not fit:
 | date `n/a`                                                       | gone               |
 | original date `1986-03-25`                                       | `1986`             |
 | several genres without an ID3v1 number                           | only the first one |
-| genre `(Live)` or `255`                                          | empty              |
 | mood, release date, tagging date, disc subtitle, produced notice | gone               |
 
 **TagLib-Wasm.** A value that would not read back the same is also written to a
@@ -84,13 +83,31 @@ software uses: `mood` and `RELEASEDATE` are MusicBrainz Picard's, and the rest
 follow the common rule of naming the frame after its field (`DATE`, `GENRE`,
 `ORIGINALDATE`, `TAGGINGDATE`, `PRODUCEDNOTICE`, `DISCSUBTITLE`). Software that
 does not know them may ignore the frame or show it as an extra field. A `TXXX`
-frame another program wrote for its own use is left alone.
+frame of one of these names is read this way only when the standard frame is
+missing or holds the shortened value; otherwise it is left alone.
 
 Frames that are not text and do not exist in ID3v2.3 (`RVA2`, `EQU2`, `ASPI`,
 `SEEK`, `SIGN`) are still dropped.
 
 **Tests.** `tests/id3-save-options.test.ts` ("an ID3v2.3 save keeps text its own
 frames cannot hold").
+
+## ID3v2: a genre in parentheses is deleted
+
+This applies to every format that can hold an ID3v2 tag: MP3, WAV, AIFF,
+TrueAudio, FLAC, DSF and DSDIFF.
+
+**TagLib.** ID3v2.3 writes an ID3v1 genre by number in parentheses, `(17)`.
+TagLib takes any parentheses at the start of a genre for such a number and drops
+them when they are not: `(Live)` read as no genre and `(Live) Rock` as ` Rock`.
+So did `((Live)`, the form ID3v2.3 prescribes for text that starts with a
+parenthesis. The next save, even of an unrelated edit, deleted the text.
+
+**TagLib-Wasm.** Only a number, `RX` (Remix) or `CR` (Cover) in parentheses is a
+reference; anything else is text and is kept. An ID3v2.3 save writes such text
+in the prescribed form.
+
+**Tests.** `tests/id3v2-genre.test.ts`.
 
 ## APEv2: a save can delete audio, and drops items TagLib could not read
 

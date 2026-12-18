@@ -5,9 +5,9 @@
  * THE TAGLIB BEHAVIOR. Rendering a tag as ID3v2.3 converts the frames that
  * version lacks (id3v2tag.cpp downgradeFrames): TDRC and TDOR become a
  * four-character TYER/TORY ("1986-03" -> "1986", "unknown" -> "unkn", "n/a"
- * -> nothing), genres become one TCON that cannot hold them all and may read
- * back empty ("(Live)", "255"), and TMOO, TDRL, TDTG, TPRO and TSST are
- * discarded.
+ * -> nothing), genres become one TCON that holds only the first without an
+ * ID3v1 number, TMOO, TDRL, TDTG, TPRO and TSST are discarded, and of several
+ * TMCL or TIPL frames only the last is converted.
  *
  * TagLib-Wasm adds a TXXX frame holding the whole value when, and only when,
  * TagLib would not read the same value back. The specification offers TXXX for
@@ -17,17 +17,18 @@
  * A standard frame TagLib would fill with a false value is left out.
  *
  * On open, such a TXXX goes back into its ID3v2.4 frame, so the pair reads as
- * one value and any save writes it properly again. A TXXX that is not what
- * this conversion leaves beside the standard frame is another tagger's own,
- * and is left alone.
+ * one value and any save writes it properly again. That is done only where the
+ * standard frame is exactly what this conversion leaves (missing, or holding
+ * the shortened value), and the ID3v2.4 frame would read the same.
  *
  * What survives a conversion is asked of TagLib (converted), never copied
- * from its rules. Only the frames it discards that are not text (RVA2, EQU2,
- * ASPI, SEEK, SIGN) are still lost.
+ * from its rules. The frames it discards that are not text (RVA2, EQU2, ASPI,
+ * SEEK, SIGN) are still lost.
  */
 #ifndef TAGLIB_ID3V23_TEXT_H
 #define TAGLIB_ID3V23_TEXT_H
 
+#include "taglib_id3v2_factory.h"
 #include "taglib_id3v2_property_delta.h"
 
 #include <id3v2header.h>
@@ -74,6 +75,11 @@ inline bool has_text(const StringList& values) {
                        [](const auto& value) { return !value.isEmpty(); });
 }
 
+inline bool all_text(const StringList& values) {
+    return std::none_of(values.begin(), values.end(),
+                        [](const auto& value) { return value.isEmpty(); });
+}
+
 /** The values of every \a id text frame in \a tag, in order. */
 inline StringList text_of(const TagLib::ID3v2::Tag* tag, const char* id) {
     StringList values;
@@ -100,14 +106,29 @@ inline bool reads_same(const char* id, const StringList& a, const StringList& b)
     return has_text(left) && left == projected(id, b);
 }
 
-/** What TagLib reads back after writing \a values as ID3v2.3. */
-inline StringList converted(const char* id, const StringList& values) {
-    TagLib::ID3v2::Tag tag;
+inline void set_text_frame(TagLib::ID3v2::Tag* tag, const char* id,
+                           const StringList& values) {
+    tag->removeFrames(id);
     auto* frame = new TextFrame(id, TagLib::String::UTF8);
     frame->setText(values);
-    tag.addFrame(frame);
+    tag->addFrame(frame);
+}
+
+/** \a values as a frame must hold them for TagLib's ID3v2.3 render. */
+inline StringList before_render(const char* id, const StringList& values) {
+    if (TagLib::ByteVector(id) != "TCON") return values;
+    StringList escaped;
+    for (const auto& genre : values) escaped.append(escape_genre_text(genre));
+    return escaped;
+}
+
+/** What is read back after writing \a values as ID3v2.3. */
+inline StringList converted(const char* id, const StringList& values) {
+    TagLib::ID3v2::Tag tag;
+    set_text_frame(&tag, id, before_render(id, values));
     TagLib::ByteVectorStream stream(tag.render(TagLib::ID3v2::v3));
-    TagLib::MPEG::File file(&stream, false);
+    TagLib::MPEG::File file(&stream, false, TagLib::AudioProperties::Average,
+                            Id3v2FrameFactory::instance());
     const TagLib::ID3v2::Tag* reread = file.ID3v2Tag();
     return reread == nullptr ? StringList() : text_of(reread, id);
 }
@@ -131,12 +152,18 @@ inline StringList kept_in_frame(const KeptFrame& kept, const StringList& values)
     return reread;
 }
 
-inline void set_text_frame(TagLib::ID3v2::Tag* tag, const char* id,
-                           const StringList& values) {
-    tag->removeFrames(id);
-    auto* frame = new TextFrame(id, TagLib::String::UTF8);
-    frame->setText(values);
-    tag->addFrame(frame);
+/** Join \a tag's \a id frames: TagLib converts only the last of them. */
+inline void join_credits(TagLib::ID3v2::Tag* tag, const char* id) {
+    if (tag->frameList(id).size() < 2) return;
+    StringList pairs;
+    for (const auto* frame : tag->frameList(id)) {
+        const auto* text = dynamic_cast<const TextFrame*>(frame);
+        if (text == nullptr) return;
+        StringList fields = text->fieldList();
+        if (fields.size() % 2 != 0) fields.append(TagLib::String());
+        pairs.append(fields);
+    }
+    set_text_frame(tag, id, pairs);
 }
 
 /** The TXXX frames named exactly \a description. */
@@ -168,23 +195,37 @@ inline StringList user_values(const UserTextFrame* frame) {
 inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
     using namespace id3v23_text_detail;
     if (tag == nullptr) return;
+    join_credits(tag, "TMCL");
+    join_credits(tag, "TIPL");
     for (const KeptFrame& kept : kKeptFrames) {
         StringList values = text_of(tag, kept.id);
         if (!has_text(values)) continue;
-        const StringList left = kept_in_frame(kept, values);
-        // TagLib converts only the last of several frames with one ID.
-        if (tag->frameList(kept.id).size() > 1) {
-            set_text_frame(tag, kept.id, values);
+        if (reads_same(kept.id, kept_in_frame(kept, values), values)) {
+            const StringList ready = before_render(kept.id, values);
+            // TagLib converts only the last of several frames with one ID.
+            if (ready != values || tag->frameList(kept.id).size() > 1) {
+                set_text_frame(tag, kept.id, ready);
+            }
+            continue;
         }
-        if (reads_same(kept.id, left, values)) continue;
-        // One TXXX per description (ID3v2.3 4.2.2): take in an existing one.
+        // One TXXX per description (ID3v2.3 4.2.2): take in an existing one,
+        // before deciding what the standard frame holds of the whole.
         for (auto* frame : user_frames(tag, kept.description)) {
             values.append(user_values(frame));
             tag->removeFrame(frame);
         }
+        // "Rock", not the "17" a TCON may hold for it.
+        if (const StringList shown = projected(kept.id, values);
+            shown.size() == values.size() && all_text(shown)) {
+            values = shown;
+        }
         tag->addFrame(new UserTextFrame(kept.description, values,
                                         TagLib::String::UTF8));
-        if (!has_text(left)) tag->removeFrames(kept.id);
+        if (has_text(kept_in_frame(kept, values))) {
+            set_text_frame(tag, kept.id, before_render(kept.id, values));
+        } else {
+            tag->removeFrames(kept.id);
+        }
     }
 }
 
@@ -205,6 +246,9 @@ inline void restore_id3v23_text(TagLib::File* file) {
             text_of(tag, kept.id) != left) {
             continue;
         }
+        // A genre of "255" shows in a TXXX and not in a TCON: it stays, unless
+        // it would then stand beside a second copy of the other genres.
+        if (!has_text(left) && projected(kept.id, values) != values) continue;
         tag->removeFrame(users.front());
         set_text_frame(tag, kept.id, values);
     }
