@@ -119,9 +119,87 @@ bool has_audio_evidence(const TagLib::File* file) {
             props->channels() > 0 || props->lengthInMilliseconds() > 0);
 }
 
+/** Offset of the first byte after a leading ID3v2 tag (TagLib's own rule). */
+TagLib::offset_t header_position(TagLib::IOStream* stream) {
+    rewind(stream);
+    const TagLib::ByteVector data =
+        stream->readBlock(TagLib::ID3v2::Header::size());
+    rewind(stream);
+    if (!data.startsWith(TagLib::ID3v2::Header::fileIdentifier())) return 0;
+    return static_cast<TagLib::offset_t>(
+        TagLib::ID3v2::Header(data).completeTagSize());
+}
+
+TagLib::ByteVector read_at(TagLib::IOStream* stream, TagLib::offset_t at,
+                           unsigned int length) {
+    stream->clear();
+    stream->seek(at, TagLib::IOStream::Beginning);
+    const TagLib::ByteVector out = stream->readBlock(length);
+    rewind(stream);
+    return out;
+}
+
+/** The bytes TagLib's content probes look at (File::bufferSize()). */
+constexpr unsigned int kProbeWindow = 1024;
+
+/** The marker TagLib's Ogg probe for \a format looks for, or "". */
+TagLib::ByteVector ogg_codec_marker(tl_format format) {
+    switch (format) {
+        case TL_FORMAT_OGG: return "\x01vorbis";
+        case TL_FORMAT_OGG_FLAC: return "fLaC";
+        case TL_FORMAT_SPEEX: return "Speex   ";
+        case TL_FORMAT_OPUS: return "OpusHead";
+        default: return {};
+    }
+}
+
+/** Offset of the first byte after the leading ID3v2 tags (at most 16). */
+TagLib::offset_t after_id3v2_tags(TagLib::IOStream* stream) {
+    constexpr int kMaxTags = 16;
+    TagLib::offset_t at = 0;
+    for (int tag = 0; tag < kMaxTags; ++tag) {
+        const TagLib::ByteVector data =
+            read_at(stream, at, TagLib::ID3v2::Header::size());
+        if (data.size() < TagLib::ID3v2::Header::size() ||
+            !data.startsWith(TagLib::ID3v2::Header::fileIdentifier())) {
+            return at;
+        }
+        at += TagLib::ID3v2::Header(data).completeTagSize();
+    }
+    return at;
+}
+
+/**
+ * TagLib's Ogg probes ("OggS" and the codec's marker anywhere in the first KB,
+ * e.g. vorbisfile.cpp:55-61), asked of the bytes after the leading ID3v2 tags.
+ * TagLib's own do not skip a tag, so an MP3 whose tag carries an Ogg file
+ * (GEOB) was claimed by them, and an Ogg file behind a long tag was not
+ * (taglib-mfmy.19). \a anchored also requires the first page to start there.
+ */
+bool ogg_probe(tl_format format, TagLib::IOStream* stream, bool anchored) {
+    const TagLib::ByteVector marker = ogg_codec_marker(format);
+    if (marker.isEmpty()) return false;
+    const TagLib::ByteVector window =
+        read_at(stream, after_id3v2_tags(stream), kProbeWindow);
+    const int page = window.find("OggS");
+    return (anchored ? page == 0 : page >= 0) && window.find(marker) >= 0;
+}
+
+/**
+ * Whether the Ogg stream follows ID3v2 tags that carry another Ogg file.
+ * TagLib's Ogg classes start at the first page in the file, so they would
+ * read and edit the carried one.
+ */
+bool tags_shadow_ogg(TagLib::IOStream* stream) {
+    const TagLib::offset_t start = after_id3v2_tags(stream);
+    return start > 0 && read_at(stream, start, 4) == "OggS" &&
+           read_at(stream, 0, static_cast<unsigned int>(start)).find("OggS") >= 0;
+}
+
 SelectedFile try_format_selected(TagLib::IOStream* stream,
                                  tl_format format) {
     if (format == TL_FORMAT_AUTO) return {};
+    if (!ogg_codec_marker(format).isEmpty() && tags_shadow_ogg(stream)) return {};
     rewind(stream);
     std::unique_ptr<TagLib::File> file(create_file_for_format(format, stream));
     if (file == nullptr || !file->isValid()) return {};
@@ -155,26 +233,6 @@ SelectedFile try_extension(TagLib::IOStream* stream, const std::string& ext) {
     return {};
 }
 
-/** Offset of the first byte after a leading ID3v2 tag (TagLib's own rule). */
-TagLib::offset_t header_position(TagLib::IOStream* stream) {
-    rewind(stream);
-    const TagLib::ByteVector data =
-        stream->readBlock(TagLib::ID3v2::Header::size());
-    rewind(stream);
-    if (!data.startsWith(TagLib::ID3v2::Header::fileIdentifier())) return 0;
-    return static_cast<TagLib::offset_t>(
-        TagLib::ID3v2::Header(data).completeTagSize());
-}
-
-TagLib::ByteVector read_at(TagLib::IOStream* stream, TagLib::offset_t at,
-                           unsigned int length) {
-    stream->clear();
-    stream->seek(at, TagLib::IOStream::Beginning);
-    const TagLib::ByteVector out = stream->readBlock(length);
-    rewind(stream);
-    return out;
-}
-
 /** CRC-32 (IEEE, reflected), as the TTA1 header stores it. */
 uint32_t crc32_ieee(const TagLib::ByteVector& data) {
     uint32_t crc = 0xFFFFFFFFu;
@@ -197,36 +255,6 @@ bool tta1_header_valid(TagLib::IOStream* stream) {
         read_at(stream, header_position(stream), 22);
     if (header.size() < 22 || !header.startsWith("TTA1")) return false;
     return header.toUInt(18, false) == crc32_ieee(header.mid(0, 18));
-}
-
-/** The bytes TagLib's content probes look at (File::bufferSize()). */
-constexpr unsigned int kProbeWindow = 1024;
-
-/** The marker TagLib's Ogg probe for \a format looks for, or "". */
-TagLib::ByteVector ogg_codec_marker(tl_format format) {
-    switch (format) {
-        case TL_FORMAT_OGG: return "\x01vorbis";
-        case TL_FORMAT_OGG_FLAC: return "fLaC";
-        case TL_FORMAT_SPEEX: return "Speex   ";
-        case TL_FORMAT_OPUS: return "OpusHead";
-        default: return {};
-    }
-}
-
-/**
- * TagLib's Ogg probes ("OggS" and the codec's marker anywhere in the first KB,
- * e.g. vorbisfile.cpp:55-61), asked of the bytes after a leading ID3v2 tag.
- * TagLib's own do not skip the tag, so an MP3 whose tag carries an Ogg file
- * (GEOB) was claimed by them, and an Ogg file behind a long tag was not
- * (taglib-mfmy.19). \a anchored also requires the first page to start there.
- */
-bool ogg_probe(tl_format format, TagLib::IOStream* stream, bool anchored) {
-    const TagLib::ByteVector marker = ogg_codec_marker(format);
-    if (marker.isEmpty()) return false;
-    const TagLib::ByteVector window =
-        read_at(stream, header_position(stream), kProbeWindow);
-    const int page = window.find("OggS");
-    return (anchored ? page == 0 : page >= 0) && window.find(marker) >= 0;
 }
 
 /**
@@ -323,36 +351,6 @@ bool mod_recognized(TagLib::IOStream* stream, const SelectedFile& found) {
 }
 
 /**
- * Whether the file starts with a tracker title: MOD and S3M begin with one, 20
- * bytes of (ASCII) text padded with NULs. Magic there is then a word of the title
- * ("MAC ATTACK"), not a container's: every container's header has size,
- * version or flag bytes in its first 20 that are not text.
- */
-bool starts_with_title(TagLib::IOStream* stream) {
-    const TagLib::ByteVector head = read_at(stream, 0, 20);
-    if (head.size() < 20 || head[0] == 0) return false;
-    auto at = head.begin();
-    while (at != head.end() && *at >= 0x20 && *at < 0x7f) ++at;
-    return std::all_of(at, head.end(), [](char byte) { return byte == 0; });
-}
-
-/**
- * Parse \a format after its probe matched, and believe it unless the magic is
- * part of a tracker title. A WAV is the exception, and needs audio properties:
- * over 512 MB its size can read as text, as a following chunk's can.
- */
-SelectedFile probed_container(TagLib::IOStream* stream, tl_format format) {
-    const bool titled = starts_with_title(stream);
-    if (titled && format != TL_FORMAT_WAV) return {};
-    SelectedFile parsed = try_format_selected(stream, format);
-    if (titled && parsed.ref != nullptr &&
-        !has_audio_evidence(parsed.ref->file())) {
-        return {};
-    }
-    return parsed;
-}
-
-/**
  * Anchored evidence (D1's strongest tier): container magic at the header
  * position, or a self-validating tracker parse (IT/S3M/XM: itfile.cpp:199,
  * s3mfile.cpp:168, xmfile.cpp:504). Several candidates here are a tie.
@@ -361,7 +359,7 @@ std::vector<SelectedFile> anchored_candidates(TagLib::IOStream* stream) {
     std::vector<SelectedFile> found;
     for (const tl_format format : kContentOrder) {
         if (!anchored_probe(format, stream)) continue;
-        SelectedFile parsed = probed_container(stream, format);
+        SelectedFile parsed = try_format_selected(stream, format);
         if (parsed.ref != nullptr) found.push_back(std::move(parsed));
     }
     for (const tl_format format : {TL_FORMAT_IT, TL_FORMAT_S3M, TL_FORMAT_XM}) {
@@ -369,6 +367,23 @@ std::vector<SelectedFile> anchored_candidates(TagLib::IOStream* stream) {
         if (parsed.ref != nullptr) found.push_back(std::move(parsed));
     }
     return found;
+}
+
+/**
+ * Whether \a found may be a module whose title spells the format's magic: a
+ * MOD or S3M starts with its title, so "MAC ATTACK" starts like Monkey's Audio
+ * (taglib-mfmy.20). Real audio has a duration and a bitrate; a title parsed as
+ * a header has neither, or (Musepack "MP+7") hours at 0 kbps. An XM has 1A at
+ * offset 37, where a MOD has a sample name.
+ */
+bool may_be_module_title(TagLib::IOStream* stream, const SelectedFile& found) {
+    if (found.format == TL_FORMAT_XM) return read_at(stream, 37, 1) != "\x1a";
+    if (is_tracker_format(found.format) || header_position(stream) > 0) {
+        return false;
+    }
+    const TagLib::AudioProperties* props = found.ref->file()->audioProperties();
+    return props == nullptr || props->bitrate() <= 0 ||
+           props->lengthInMilliseconds() <= 0;
 }
 
 /**
@@ -384,7 +399,7 @@ SelectedFile weaker_candidate(TagLib::IOStream* stream) {
     }
     for (const tl_format format : kContentOrder) {
         if (!unanchored_probe(format, stream)) continue;
-        SelectedFile parsed = probed_container(stream, format);
+        SelectedFile parsed = try_format_selected(stream, format);
         if (parsed.ref != nullptr) return parsed;
     }
     return {};
@@ -417,7 +432,37 @@ SelectedFile named_candidate(TagLib::IOStream* stream, tl_format by_ext) {
     if (!anchored_probe(by_ext, stream) && !unanchored_probe(by_ext, stream)) {
         return {};
     }
-    return probed_container(stream, by_ext);
+    return try_format_selected(stream, by_ext);
+}
+
+/**
+ * Drop the candidates that are better explained as a module's title, when the
+ * file is a module by its own evidence: a valid S3M or IT, a recognized MOD, or
+ * a tracker's filename. Returns the module when no candidate is left. Without
+ * such evidence the candidates stand.
+ */
+SelectedFile settle_module_titles(TagLib::IOStream* stream, tl_format by_ext,
+                                  std::vector<SelectedFile>& candidates) {
+    const auto doubtful = [stream](const SelectedFile& found) {
+        return may_be_module_title(stream, found);
+    };
+    if (std::none_of(candidates.begin(), candidates.end(), doubtful)) return {};
+    SelectedFile module = try_format_selected(stream, TL_FORMAT_MOD);
+    if (!mod_recognized(stream, module)) {
+        const bool isXm = std::any_of(
+            candidates.begin(), candidates.end(),
+            [](const SelectedFile& found) { return found.format == TL_FORMAT_XM; });
+        module = is_tracker_format(by_ext) && !isXm
+                     ? named_candidate(stream, by_ext)
+                     : SelectedFile{};
+    }
+    const bool otherTracker = std::any_of(
+        candidates.begin(), candidates.end(), [&](const SelectedFile& found) {
+            return is_tracker_format(found.format) && !doubtful(found);
+        });
+    if (module.ref == nullptr && !otherTracker) return {};
+    std::erase_if(candidates, doubtful);
+    return candidates.empty() ? std::move(module) : SelectedFile{};
 }
 
 /** An ID3 tag with no detectable audio frames still opens as MPEG. */
@@ -452,6 +497,10 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
     // 1. Anchored content evidence decides (D1). One candidate wins; between
     //    several, the filename breaks the tie, and a nameless tie is reported.
     std::vector<SelectedFile> candidates = anchored_candidates(stream);
+    if (SelectedFile module = settle_module_titles(stream, by_ext, candidates);
+        module.ref != nullptr) {
+        return module;
+    }
     if (candidates.size() == 1) return std::move(candidates.front());
     if (candidates.size() > 1) {
         for (SelectedFile& candidate : candidates) {

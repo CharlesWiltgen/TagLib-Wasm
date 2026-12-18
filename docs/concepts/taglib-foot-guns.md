@@ -124,8 +124,11 @@ of them match by accident:
   Monkey's Audio: a save appended an APE tag, and the title never changed.
   `RIFF....WAVE`, `wvpk` and `MP+` did the same.
 
-**TagLib-Wasm.** The Ogg checks look at what follows the ID3v2 tag, and marker
-bytes that are part of a module's title do not count.
+**TagLib-Wasm.** The Ogg checks look at what follows the ID3v2 tags. When marker
+bytes lead to a file with no playable audio (no duration or bitrate), and the
+file is a module by its own signature or its file name, it opens as the module.
+An Ogg file whose own ID3v2 tag carries another Ogg file opens as an ID3v2 file,
+because TagLib would edit the carried one.
 
 **Tests.** `tests/selector-taglib-detection.test.ts` ("an Ogg file inside an
 ID3v2 tag does not choose the class", "a tracker title that spells another
