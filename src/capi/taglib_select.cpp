@@ -373,11 +373,16 @@ std::vector<SelectedFile> anchored_candidates(TagLib::IOStream* stream) {
  * Whether \a found may be a module whose title spells the format's magic: a
  * MOD or S3M starts with its title, so "MAC ATTACK" starts like Monkey's Audio
  * (taglib-mfmy.20). Real audio has a duration and a bitrate; a title parsed as
- * a header has neither, or (Musepack "MP+7") hours at 0 kbps. An XM has 1A at
- * offset 37, where a MOD has a sample name.
+ * a header has neither, or (Musepack "MP+7") hours at 0 kbps. An XM has its
+ * version and header size at offset 58, where a MOD has a sample name: text
+ * holds no control bytes, and those numbers do, a stripped XM's size included.
  */
 bool may_be_module_title(TagLib::IOStream* stream, const SelectedFile& found) {
-    if (found.format == TL_FORMAT_XM) return read_at(stream, 37, 1) != "\x1a";
+    if (found.format == TL_FORMAT_XM) {
+        const TagLib::ByteVector numbers = read_at(stream, 58, 6);
+        return std::none_of(numbers.begin(), numbers.end(),
+                            [](char byte) { return byte > 0 && byte < 0x20; });
+    }
     if (is_tracker_format(found.format) || header_position(stream) > 0) {
         return false;
     }
@@ -439,20 +444,17 @@ SelectedFile named_candidate(TagLib::IOStream* stream, tl_format by_ext) {
  * Drop the candidates that are better explained as a module's title, when the
  * file is a module by its own evidence: a valid S3M or IT, a recognized MOD, or
  * a tracker's filename. Returns the module when no candidate is left. Without
- * such evidence the candidates stand.
+ * such evidence the candidates stand, as does one the filename names.
  */
 SelectedFile settle_module_titles(TagLib::IOStream* stream, tl_format by_ext,
                                   std::vector<SelectedFile>& candidates) {
-    const auto doubtful = [stream](const SelectedFile& found) {
-        return may_be_module_title(stream, found);
+    const auto doubtful = [stream, by_ext](const SelectedFile& found) {
+        return found.format != by_ext && may_be_module_title(stream, found);
     };
     if (std::none_of(candidates.begin(), candidates.end(), doubtful)) return {};
     SelectedFile module = try_format_selected(stream, TL_FORMAT_MOD);
     if (!mod_recognized(stream, module)) {
-        const bool isXm = std::any_of(
-            candidates.begin(), candidates.end(),
-            [](const SelectedFile& found) { return found.format == TL_FORMAT_XM; });
-        module = is_tracker_format(by_ext) && !isXm
+        module = is_tracker_format(by_ext)
                      ? named_candidate(stream, by_ext)
                      : SelectedFile{};
     }

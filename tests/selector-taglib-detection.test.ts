@@ -643,15 +643,42 @@ describe("a tracker title that spells another format's magic", () => {
       });
     }
 
-    it(`[${backend}] a signed MOD titled "Extended Module: x" is not an XM`, async () => {
+    it(`[${backend}] a MOD titled "Extended Module: x" is not an XM, and a stripped XM is`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const source = new Uint8Array(await readFile(SOURCES.MOD[0]));
-      const data = withTitle(source, "Extended Module: x");
-      for (const input of [data, { name: "a.mod", data }]) {
+      const signed = withTitle(source, "Extended Module: x");
+      const unsigned = signed.slice().fill(0, 1080, 1084);
+      const stripped = new Uint8Array(
+        await readFile("lib/taglib/tests/data/stripped.xm"),
+      );
+      const formats: string[] = [];
+      for (const input of [
+        signed,
+        { name: "a.mod", data: signed },
+        { name: "a.mod", data: unsigned },
+        stripped,
+        { name: "a.mod", data: stripped },
+      ]) {
         const file = await tl.open(input);
-        expect(file.getFormat()).toStrictEqual("MOD");
+        formats.push(file.getFormat());
         file.dispose();
       }
+      expect(formats).toStrictEqual(["MOD", "MOD", "MOD", "XM", "XM"]);
+    });
+
+    it(`[${backend}] a FLAC of unknown length keeps its class when its name says so`, async () => {
+      // Streaming encoders write 0 total samples, which reads as no duration.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const data = new Uint8Array(
+        await readFile("tests/test-files/flac/kiss-snippet.flac"),
+      );
+      data[21] &= 0xf0;
+      data.fill(0, 22, 26);
+      data.set(encoder.encode("M.K."), 1080);
+      data.fill(0, 952, 1080);
+      const file = await tl.open({ name: "a.flac", data });
+      expect(file.getFormat()).toStrictEqual("FLAC");
+      file.dispose();
     });
 
     it(`[${backend}] audio behind bytes of plain text still opens`, async () => {
