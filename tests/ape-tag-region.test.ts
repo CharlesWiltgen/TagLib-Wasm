@@ -652,6 +652,45 @@ describe("an APEv2 tag with a wrong footer keeps all its items", () => {
       });
     }
 
+    it(`[${backend}] zeros between the items are not items`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const left = cat(new Uint8Array(18), NOTE);
+      const source = cat(
+        await audioOf("APE"),
+        apeTag([TITLE, WORK, left], { count: 2, header: true }),
+      );
+      const edited = withoutId3v1(
+        await saved(tl, source, (f) => f.setProperty("title", "New")),
+      );
+      expect(
+        endsWith(
+          edited,
+          apeTag([item("TITLE", "New"), WORK, left], {
+            count: 2,
+            header: true,
+          }),
+        ),
+      ).toBe(true);
+    });
+
+    it(`[${backend}] a wrong footer behind printable audio opens in good time`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      // LAME pads the frames of digital silence with runs of "U".
+      const source = cat(
+        await audioOf("APE"),
+        new Uint8Array(8_000_000).fill(0x55),
+        apeTag([WORK, TITLE], { sizeOff: 32 }),
+      );
+      const start = performance.now();
+      const file = await tl.open(source);
+      const took = performance.now() - start;
+      const work = file.getProperty("WORK");
+      file.dispose();
+      expect(work).toStrictEqual(["Opus 1"]);
+      // Seconds when each position was read as a key first.
+      expect(took).toBeLessThan(700);
+    });
+
     it(`[${backend}] an item in front of a last one over 16 MB refuses the edit`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const big = item("Cover Art (Front)", new Uint8Array(17_000_000), 2);

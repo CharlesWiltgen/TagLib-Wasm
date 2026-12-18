@@ -14,10 +14,12 @@
  * says so, which save_mpeg never does.
  *
  * TagLib-Wasm checks where the tag starts. The claimed start is believed when a
- * matching header, or size and number of items together, vouch for it.
- * Otherwise the start is looked for: items carry their own lengths, so reading
- * forward from the true one ends exactly at the footer. One right behind
- * another item is never believed, as the tag may start earlier (see locate).
+ * matching header stands in front of it, when the stated number of items runs
+ * from it to the footer, or when an item stands there and none ends right in
+ * front of it: the tag may then start earlier. Otherwise the start is looked
+ * for: items carry their own lengths, so reading forward from the true one ends
+ * exactly at the footer (see locate). Size and number wrong in a way that agrees
+ * cannot be told from right.
  *   - Every item up to the footer is kept, whatever number is stated.
  *   - On open, a tag TagLib read otherwise gives its tag object the right items.
  *   - On save, an unedited tag keeps its bytes. An edited one is rewritten
@@ -128,7 +130,9 @@ inline bool has_item_key(const ByteVector& data, unsigned int at,
  */
 inline bool is_item_head(const ByteVector& data, unsigned int at,
                          unsigned int end) {
-    return has_item_key(data, at, end) && has_item_flags(data, at);
+    // The flags first: a search asks this of every byte, and a key is long.
+    return end >= at && end - at > kItemHead && has_item_flags(data, at) &&
+           has_item_key(data, at, end);
 }
 
 /** Whether \a bytes are all zero (or none). */
@@ -162,7 +166,7 @@ inline Body split_body(const ByteVector& body) {
     unsigned int at = 0;
     while (at < padding && split.items.size() < kMaxItems) {
         const unsigned int size = item_size(body, at, body.size());
-        if (size == 0) break;
+        if (size == 0 || is_padding(body.mid(at, size))) break;
         split.items.push_back(body.mid(at, size));
         at += size;
     }
@@ -251,7 +255,7 @@ inline ByteVector read_range(TagLib::File* file, offset_t from, offset_t to) {
 }
 
 /**
- * Whether an item, its key or flags within the rules or not, ends exactly at
+ * Whether an item, its key or its flags outside the rules or not, ends exactly at
  * \a end in \a file: a tag said to start there may start earlier. An APE header
  * or footer there rules that out. Zeros do not count, though they read as items
  * without a key or a value.
