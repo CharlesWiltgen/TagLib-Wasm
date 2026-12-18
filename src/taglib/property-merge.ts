@@ -8,11 +8,13 @@
  */
 
 import {
+  asciiUpper,
   canonicalPropertyKey,
   mp4FreeformAtomFor,
   PROPERTY_SPELLINGS,
   propertyKeyIdentity,
   propertySpellingRank,
+  toTagLibKey,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
 import { encodePropertyMap } from "../msgpack/encoder.ts";
@@ -72,26 +74,30 @@ function setOwnValue(
   });
 }
 
-/** What an update says about one field, and the spelling it used. */
-type FieldEdit = { spelling: string; values: readonly string[] };
+/** What an update says about one field, and the key it used. */
+type FieldEdit = { key: string; values: readonly string[] };
+
+/** A key as the file would spell it: the public name of a field is its standard key. */
+function nativeSpelling(key: string): string {
+  return asciiUpper(toTagLibKey(key));
+}
 
 /**
- * Which of two edits of one field (ALBUMARTIST and "ALBUM ARTIST" in one
- * update) counts, whatever their order: a value over a removal, then the
- * spelling a read prefers. Between equals the later one wins.
+ * The edit that counts when one update names a field twice: the later one, as
+ * in any object spread, except that an empty entry under another spelling
+ * ({ ALBUMARTIST: ["A"], "ALBUM ARTIST": [] }) does not erase a value.
  */
 function settleFieldEdit(
-  field: string,
   earlier: FieldEdit | undefined,
   later: FieldEdit,
 ): FieldEdit {
   if (earlier === undefined) return later;
-  const removes = (edit: FieldEdit) => edit.values.length === 0;
-  if (removes(earlier) !== removes(later)) {
-    return removes(earlier) ? later : earlier;
-  }
-  const rank = (edit: FieldEdit) => propertySpellingRank(field, edit.spelling);
-  return rank(earlier) < rank(later) ? earlier : later;
+  const isEmpty = (edit: FieldEdit) => edit.values.every((v) => v === "");
+  const keepsEarlier =
+    isEmpty(later) &&
+    !isEmpty(earlier) &&
+    nativeSpelling(earlier.key) !== nativeSpelling(later.key);
+  return keepsEarlier ? earlier : later;
 }
 
 /**
@@ -105,15 +111,12 @@ export function toNativePropertyPatch(
   update: Readonly<Record<string, readonly string[] | undefined>>,
 ): NativePropertyPatch {
   const fields = new Map<string, FieldEdit>();
-  for (const [spelling, values] of Object.entries(update)) {
+  for (const [key, values] of Object.entries(update)) {
     if (values === undefined) continue;
-    assertValidPropertyKey(spelling);
-    assertValidPropertyValues(spelling, values);
-    const field = canonicalPropertyKey(spelling);
-    fields.set(
-      field,
-      settleFieldEdit(field, fields.get(field), { spelling, values }),
-    );
+    assertValidPropertyKey(key);
+    assertValidPropertyValues(key, values);
+    const field = canonicalPropertyKey(key);
+    fields.set(field, settleFieldEdit(fields.get(field), { key, values }));
   }
   const edits: Record<string, NativePropertyValue> = {};
   for (const [target, { values }] of fields) {

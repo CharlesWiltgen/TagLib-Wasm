@@ -214,14 +214,15 @@ struct Region {
  * Locate the tag in front of \a end, where TagLib looks (Utils::findAPE).
  * The claimed start is established when
  *   - an APE header stating the footer's size stands in front of it, or
- *   - an item head stands there and the footer's number of items follows, or
- *   - the stated number of items fills the claim but for padding, and the
- *     first is not itself only zeros (zero-filled audio reads as items with no
- *     key).
- * Without such a header, a claim that holds another tag's marker after its
- * items reaches into that tag and is not believed. With fewer items than
- * stated filling it, a search decides first: the claim may start at a later
- * item. (TagLib itself overstates the number when it writes an empty item.)
+ *   - an item head stands there, the footer's number of items follows, and no
+ *     other tag's marker comes after them (the claim may reach into an older
+ *     tag in front).
+ * Otherwise a search decides first. When it finds no start, the claim is
+ * still believed if an item head stands there and its items, fewer than
+ * stated, fill it but for padding: TagLib itself overstates the number when it
+ * writes an empty item. A claim that starts with anything else is not: audio
+ * that ends in zeros reads as items with odd keys, so believing one could pull
+ * audio into the tag.
  */
 inline Region locate(TagLib::File* file, offset_t end) {
     Region region;
@@ -261,9 +262,7 @@ inline Region locate(TagLib::File* file, offset_t end) {
         const bool sealed =
             !header.isEmpty() && u32_at(header, 12) == footer.tagSize();
         const bool filled = is_padding(split.rest);
-        const bool begins =
-            is_item_head(body, 0, body.size()) ||
-            (filled && !split.items.empty() && !is_padding(split.items.front()));
+        const bool begins = is_item_head(body, 0, body.size());
         const bool overlaps =
             split.rest.find(TagLib::APE::Tag::fileIdentifier()) >= 0;
         const bool counted =

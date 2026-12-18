@@ -23,7 +23,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TagLib } from "../src/taglib.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { applyTags, readTags, writeTagsBatch } from "../src/simple/index.ts";
@@ -1050,53 +1050,134 @@ describe("typed round-trip with legacy names (taglib-7ru2)", () => {
   });
 });
 
-// One update can name a field twice, under two spellings. The result must not
-// depend on key order: the later removal used to erase the value (taglib-v7f3).
+// One update can name a field twice, under two spellings. An empty entry used
+// to erase the value under the other one (taglib-v7f3).
 describe("one update naming a field under two spellings", () => {
   const UPDATES: ReadonlyArray<[Record<string, string[]>, string[]]> = [
+    // An empty entry never erases a value under another spelling.
     [{ ALBUMARTIST: ["A"], "ALBUM ARTIST": [] }, ["A"]],
     [{ "ALBUM ARTIST": [], ALBUMARTIST: ["A"] }, ["A"]],
     [{ ALBUMARTIST: [], "ALBUM ARTIST": ["A"] }, ["A"]],
+    [{ ALBUMARTIST: [""], "ALBUM ARTIST": ["A"] }, ["A"]],
+    [{ "ALBUM ARTIST": ["A"], ALBUMARTIST: [""] }, ["A"]],
     [{ albumArtist: ["A"], "Album Artist": [] }, ["A"]],
-    [{ ALBUMARTIST: ["A"], "ALBUM ARTIST": ["B"] }, ["A"]],
+    // Of two values the later one wins, as in any object spread.
+    [{ ALBUMARTIST: ["B"], "ALBUM ARTIST": ["A"] }, ["A"]],
     [{ "ALBUM ARTIST": ["B"], ALBUMARTIST: ["A"] }, ["A"]],
+    [{ albumArtist: ["B"], ALBUMARTIST: ["A"] }, ["A"]],
   ];
-  for (const backend of ["wasi", "emscripten"] as const) {
-    it(`[${backend}] keeps the value, and the standard spelling's of two`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const results: unknown[] = [];
-      for (const format of ["mp3", "flac", "m4a", "wv", "wma"] as const) {
-        for (const [update] of UPDATES) {
-          const file = await tl.open(
-            new Uint8Array(await readFile(FIXTURE_PATH[format])),
-          );
-          file.setProperties(update);
-          file.save();
-          const reopened = await tl.open(file.getFileBuffer());
-          results.push([format, reopened.properties().albumArtist]);
-          file.dispose();
-          reopened.dispose();
-        }
-      }
-      expect(results).toStrictEqual(
-        ["mp3", "flac", "m4a", "wv", "wma"].flatMap((format) =>
-          UPDATES.map(([, expected]) => [format, expected]),
-        ),
-      );
-    });
+  const TWICE = ["mp3", "flac", "m4a", "wv", "wma"] as const;
 
-    it(`[${backend}] removes the field when every spelling is empty`, async () => {
+  for (const backend of ["wasi", "emscripten"] as const) {
+    const edited = async (
+      format: (typeof TWICE)[number],
+      edit: (file: AudioFile) => void,
+    ) => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
-        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        new Uint8Array(await readFile(FIXTURE_PATH[format])),
       );
       try {
-        file.setProperty("albumArtist", "A");
-        file.setProperties({ ALBUMARTIST: [], "ALBUM ARTIST": [] });
-        expect(file.properties().albumArtist).toBeUndefined();
+        edit(file);
+        file.save();
+        const reopened = await tl.open(file.getFileBuffer());
+        const properties = reopened.properties();
+        reopened.dispose();
+        return properties;
       } finally {
         file.dispose();
       }
+    };
+
+    it(`[${backend}] setProperties keeps the value`, async () => {
+      const results: unknown[] = [];
+      const expected: unknown[] = [];
+      for (const format of TWICE) {
+        for (const [update, albumArtist] of UPDATES) {
+          const read = await edited(format, (f) => f.setProperties(update));
+          results.push([format, update, read.albumArtist]);
+          expected.push([format, update, albumArtist]);
+        }
+      }
+      expect(results).toStrictEqual(expected);
+    });
+
+    it(`[${backend}] an edit spread over properties() applies under any spelling`, async () => {
+      const results: unknown[] = [];
+      for (const format of TWICE) {
+        const read = await edited(format, (file) => {
+          file.setProperties({
+            title: ["Old"],
+            albumArtist: ["Old"],
+            barcode: ["1"],
+            totalTracks: ["12"],
+            trackNumber: ["3"],
+          });
+          file.setProperties({
+            ...file.properties(),
+            TITLE: [],
+            "ALBUM ARTIST": ["New"],
+            UPC: ["2"],
+            TRACKTOTAL: ["14"],
+          });
+        });
+        results.push([
+          format,
+          read.title,
+          read.albumArtist,
+          read.barcode,
+          read.totalTracks ?? read.trackNumber?.[0]?.split("/").slice(1),
+        ]);
+      }
+      expect(results).toStrictEqual(
+        TWICE.map((format) => [format, undefined, ["New"], ["2"], ["14"]]),
+      );
     });
   }
+
+  it("writeTagsBatch settles them by the same rule", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-v7f3-"));
+    try {
+      const cases: Array<
+        [Parameters<typeof writeTagsBatch>[0][number], unknown]
+      > = [
+        ...UPDATES.map(
+          ([properties, expected], index) =>
+            [{ path: join(dir, `${index}.flac`), properties }, expected] as [
+              Parameters<typeof writeTagsBatch>[0][number],
+              unknown,
+            ],
+        ),
+        [
+          {
+            path: join(dir, "undefined.flac"),
+            tags: { albumArtist: "A" },
+            properties: { ALBUMARTIST: undefined } as never,
+          },
+          ["A"],
+        ],
+        [
+          {
+            path: join(dir, "channels.flac"),
+            tags: { albumArtist: "B" },
+            properties: { ALBUMARTIST: ["A"] },
+          },
+          ["A"],
+        ],
+      ];
+      const source = await readFile(FIXTURE_PATH.flac);
+      for (const [{ path }] of cases) await writeFile(path, source);
+      const result = await writeTagsBatch(cases.map(([update]) => update));
+      expect(result.items.map((entry) => entry.status)).toStrictEqual(
+        cases.map(() => "ok"),
+      );
+      const read: unknown[] = [];
+      for (const [{ path }] of cases) {
+        read.push((await readTags(path)).albumArtist);
+      }
+      expect(read).toStrictEqual(cases.map(([, expected]) => expected));
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
 });

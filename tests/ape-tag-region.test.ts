@@ -71,6 +71,11 @@ const TITLE = item("Title", "Held");
 const MOOD = item("Mood", "Calm", 1);
 const LATIN1 = item("Artist", Uint8Array.of(66, 101, 121, 0xe9));
 const PLAIN = [TITLE, MOOD];
+const COVER = {
+  mimeType: "image/png",
+  data: Uint8Array.of(0x89, 0x50, 0x4e, 0x47),
+  type: "FrontCover",
+} as const;
 
 /** Damage with one provable start: recovered, read and saved. */
 const RECOVERABLE: Record<string, Uint8Array> = {
@@ -254,7 +259,7 @@ describe("an APEv2 tag of 131 bytes is not taken for an ID3v1 block", () => {
   }
 });
 
-describe("a correct APEv2 footer is believed whatever the items hold", () => {
+describe("a correct APEv2 footer is believed with odd items in the tag", () => {
   const pad = new Uint8Array(64);
   const odd: Record<string, (header: boolean) => Uint8Array> = {
     "zero padding after the items": (header) =>
@@ -263,6 +268,8 @@ describe("a correct APEv2 footer is believed whatever the items hold", () => {
       apeTag([TITLE, item("", "v"), MOOD], { header }),
     "a 300-character key": (header) =>
       apeTag([TITLE, item("K".repeat(300), "v"), MOOD], { header }),
+    "an old footer left after the items": (header) =>
+      apeTag([TITLE, cat(MOOD, apeTag([]))], { header }),
     "an empty key first": (header) =>
       apeTag([item("", "v"), TITLE, MOOD], { header }),
     "a one-character key first, and padding": (header) =>
@@ -270,6 +277,12 @@ describe("a correct APEv2 footer is believed whatever the items hold", () => {
     "a count too low": (header) =>
       apeTag([TITLE, MOOD, item("Extra", "e")], { header, count: 2 }),
   };
+  // Without a header, audio that ends in zeros can look like these.
+  const needHeader = new Set([
+    "an old footer left after the items",
+    "an empty key first",
+    "a one-character key first, and padding",
+  ]);
   for (const backend of BACKENDS) {
     it(`[${backend}] the tag reads, saves and keeps what TagLib skips`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -280,7 +293,16 @@ describe("a correct APEv2 footer is believed whatever the items hold", () => {
         for (const [name, build] of Object.entries(odd)) {
           for (const header of [true, false]) {
             const label = `${format}, ${name}, header ${header}`;
-            const bytes = await saved(tl, cat(audio, build(header)), (file) =>
+            // An MP3's MOOD reaches APEv2 only when TagLib can read it there.
+            const source = cat(audio, build(header));
+            if (!header && needHeader.has(name)) {
+              await expect(
+                saved(tl, source, (file) => file.setPictures([COVER])),
+                label,
+              ).rejects.toThrow("APEv2");
+              continue;
+            }
+            const bytes = await saved(tl, source, (file) =>
               file.setProperty("MOOD", "New"),
             );
             const reopened = await tl.open(bytes);
@@ -331,6 +353,72 @@ describe("a claim reaching into an older APEv2 tag is not believed", () => {
   }
 });
 
+describe("bytes before the tag that happen to read as an item stay audio", () => {
+  for (const backend of BACKENDS) {
+    for (const format of FORMAT_NAMES) {
+      it(`[${backend}] ${format}`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const cc = item("Mood", "CC");
+        // The last four audio bytes state a length that ends at the footer.
+        const audio = cat(await audioOf(format), u32(cc.length - 5));
+        const source = cat(audio, apeTag([cc], { sizeOff: 4 }));
+        const opened = await tl.open(source.slice());
+        const read = opened.getProperty("MOOD");
+        opened.dispose();
+        const bytes = await saved(tl, source, (file) =>
+          file.setProperty("MOOD", "New"),
+        );
+        expect([
+          read,
+          same(
+            afterId3v2(withoutId3v1(bytes)),
+            cat(
+              afterId3v2(audio),
+              apeTag([item("MOOD", "New")], { header: true }),
+            ),
+          ),
+        ]).toStrictEqual([["CC"], true]);
+      });
+    }
+  }
+});
+
+// Audio ending in a small number and zeros reads as an item with no key, here
+// one whose value swallows the first real item, so the stated count still
+// fits; the invalid key leaves the search nothing to find (found by fuzzing).
+describe("audio that reads as an item with no key is not pulled into the tag", () => {
+  for (const backend of BACKENDS) {
+    for (const format of ["APE", "MPC", "WavPack"] as const) {
+      it(`[${backend}] ${format}`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const plain = await audioOf(format);
+        const items = [TITLE, item("X", "kept"), MOOD];
+        const moved: number[] = [];
+        for (let zeros = 0; zeros <= 40; zeros++) {
+          const fake = cat(
+            u32(zeros + TITLE.length),
+            new Uint8Array(5 + zeros),
+          );
+          const audio = cat(plain, fake);
+          const file = await tl.open(
+            cat(audio, apeTag(items, { sizeOff: fake.length })),
+          );
+          try {
+            file.setProperty("title", "New");
+            expect(() => file.save()).toThrow("APEv2");
+          } catch {
+            moved.push(zeros);
+          }
+          const bytes = file.getFileBuffer();
+          file.dispose();
+          if (!same(bytes.subarray(0, audio.length), audio)) moved.push(zeros);
+        }
+        expect(moved).toStrictEqual([]);
+      });
+    }
+  }
+});
+
 describe("an edit of an APEv2 tag with a wrong footer keeps the audio", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMAT_NAMES) {
@@ -366,13 +454,7 @@ describe("an edit of an APEv2 tag with a wrong footer keeps the audio", () => {
           const file = await tl.open(source.slice());
           try {
             // A cover reaches the APEv2 tag on every format, MP3 included.
-            file.setPictures([
-              {
-                mimeType: "image/png",
-                data: Uint8Array.of(0x89, 0x50, 0x4e, 0x47),
-                type: "FrontCover",
-              },
-            ]);
+            file.setPictures([COVER]);
             expect(() => file.save(), name).toThrow("APEv2");
             expect(same(file.getFileBuffer(), source), name).toBe(true);
           } finally {

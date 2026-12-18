@@ -5,7 +5,6 @@
 
 import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
-import { fromTagLibKey } from "../constants/properties.ts";
 import { bindPathSafely } from "../utils/file.ts";
 import {
   captureDestinationExpectation,
@@ -200,7 +199,10 @@ export async function writeTagsBatch(
         boundPath,
         (audioFile) => {
           const merged: Record<string, string[]> = {};
-          const setMerged = (key: string, values: string[]) => {
+          const setMerged = (key: string, values: string[] | undefined) => {
+            if (values === undefined) return;
+            // Deleted first, so a later entry is also later in key order.
+            delete merged[key];
             Object.defineProperty(merged, key, {
               value: values,
               enumerable: true,
@@ -212,14 +214,15 @@ export async function writeTagsBatch(
             for (const [key, values] of Object.entries(
               normalizeTagInput(update.tags),
             )) {
-              if (values !== undefined) setMerged(key, values);
+              setMerged(key, values);
             }
           }
-          // Raw wire-key entries fold into the same map so one setProperties call
-          // carries every change. An empty array removes the key.
+          // Raw entries follow in the same map, under the caller's own keys, so
+          // one setProperties call carries every change and settles a field
+          // named twice. An empty array removes the key.
           if (update.properties !== undefined) {
             for (const [key, values] of Object.entries(update.properties)) {
-              setMerged(fromTagLibKey(key), values);
+              setMerged(key, values);
             }
           }
           audioFile.setProperties(merged);
