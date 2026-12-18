@@ -350,8 +350,7 @@ the track duration for the last chapter). Timestamps must be finite (`NaN` and
 to the requested writer's bound: ID3v2 CHAP and the MP4 QuickTime track (also
 the `"both"` intersection) cap at 4,294,967,295 ms (unsigned 32-bit sample
 ticks), while Nero `chpl` carries signed 64-bit 100-nanosecond units and caps at
-922,337,203,685,477 ms. ID3v2 CHAP element IDs cannot contain an embedded NUL
-byte.
+922,337,203,685,477 ms. Chapter titles and IDs cannot contain an embedded NUL.
 
 ### Working with Synchronized Lyrics and Event Timing
 

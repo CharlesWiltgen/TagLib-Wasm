@@ -1495,6 +1495,10 @@ integer `BARCODE`) survives every property write and clear; use
 `removeMP4Item()` / `setMP4FreeformItems()` to remove one. The same applies to
 `setProperty()` and `removeProperty()`.
 
+A value containing an embedded NUL throws `MetadataError` before anything
+changes, as in every method that writes text: no tag can store one. Write
+several values as separate list entries.
+
 ```typescript
 setProperties(properties: PropertyMap): void
 ```
@@ -1515,7 +1519,9 @@ getProperty(key: string): string[] | undefined
 
 Set a single property value; an empty value removes the field. Uses the same
 alias-aware, case-folded field identity as `setProperties()` (exact public
-camelCase keys first; `year` maps to DATE while raw `YEAR` stays distinct),
+camelCase keys first; `year` maps to DATE while raw `YEAR` stays distinct, except
+on APE, Musepack and WavPack, where
+[a raw `YEAR` is stored only when there is no date](../concepts/taglib-foot-guns.md#ape-musepack-wavpack-a-year-write-replaces-the-full-date)),
 with the same PropertyMap scope and MP4 destructive behavior (exact mixed-case
 MP4 freeform atoms and mapped binary atoms are addressed with `setMP4Item()` /
 `setMP4FreeformItems()`, and mapped binary atoms also with the direct native
@@ -1666,8 +1672,8 @@ The bound is selected from the requested destination before ordering and
 end-time inference: ID3v2 CHAP (MP3/AAC) and MP4 QuickTime (`"quicktime"`
 default, and the `"both"` intersection) cap at 4,294,967,295 ms (unsigned
 32-bit milliseconds); Nero `chpl` caps at 922,337,203,685,477 ms (signed 64-bit
-100-nanosecond units). ID3v2 CHAP element IDs cannot contain an embedded NUL
-byte; a rejected list leaves the existing chapters and their timestamps
+100-nanosecond units). Chapter titles and IDs cannot contain an embedded NUL; a
+rejected list leaves the existing chapters and their timestamps
 untouched.
 
 Chapters are read from ID3v2 `CHAP` frames (MP3) or, for MP4, a QuickTime

@@ -31,9 +31,15 @@ track numbers such as `A1`, and the same values could not be written at all.
 The same pass replaced an empty ID3v1 comment with an iTunes payload such as
 `iTunNORM`.
 
+The pass also looks for each field in one kind of frame only. TagLib stores a
+list of comments as a `TXXX:COMMENT` frame, so the comment looked missing and
+the ID3v1 comment was added to the list: `["a", "b"]` was saved as
+`["a", "b", "a"]`.
+
 **TagLib-Wasm.** MP3 saves run the same pass, minus the steps that lose data:
 
-- A value that is present in either tag is never treated as missing.
+- A value that is present in either tag is never treated as missing, whichever
+  ID3v2 frame holds it.
 - An empty ID3v1 comment never clears ID3v2's comment frames.
 - A described comment (`iTunNORM`, `iTunSMPB`) is never copied into ID3v1.
 - An ID3v1 value is not copied into ID3v2 when APEv2 already carries that
@@ -50,8 +56,9 @@ TagLib's conversion drops or shortens a date that is not a plain year
 empty.
 
 **Tests.** `tests/property-raw-values.test.ts` ("an MPEG save keeps a
-TRCK/TDRC that narrows to 0"), `tests/live-round10-fixes.test.ts` ("MPEG
-duplicate policy") and `tests/live-handle-preservation.test.ts`.
+TRCK/TDRC that narrows to 0", "an MPEG save adds no ID3v1 copy of a field ID3v2
+holds in another frame"), `tests/live-round10-fixes.test.ts` ("MPEG duplicate
+policy") and `tests/live-handle-preservation.test.ts`.
 
 ## ID3v1: a save truncates a 30-byte comment and deletes footers TagLib reads as empty
 
@@ -125,6 +132,40 @@ it from every tag.
 multilingual COMM frames intact"), `tests/live-property-delta.test.ts`,
 `tests/ape-physical-delta.test.ts`, `tests/live-ownership-round9.test.ts` and
 the native fan-out drift test `tests/capi_property_fanout.test.cpp`.
+
+## APE, Musepack, WavPack: a `YEAR` write replaces the full date
+
+**TagLib.** APEv2 has its own names for some fields: `DATE` is stored in the
+item `YEAR`, `TRACKNUMBER` in `TRACK`, `DISCNUMBER` in `DISC` and `REMIXER` in
+`MIXARTIST`. A property with one of those item names is a separate field in
+other formats (a Vorbis file can hold both `DATE` and `YEAR`), but on APEv2
+both land in the same item. Copying `DATE` `1999-01-02` and `YEAR` `1999` from
+a FLAC file to a WavPack file kept only `1999`.
+
+**TagLib-Wasm.** The item belongs to the standard field. A property named after
+the item is stored only while the file has no value for that field, so `YEAR`
+never replaces a `DATE`. On a file without a date, `YEAR` is stored and reads
+back as the date. To change a date that is already there, write `date`.
+
+**Tests.** `tests/ape-physical-delta.test.ts` ("a property named after an APEv2
+item keeps the field stored there").
+
+## Text: an embedded NUL truncates or splits a value
+
+**TagLib.** A string containing a NUL character (`"a\0b"`) is accepted, then
+damaged by the save. Vorbis comments, MP4, WMA, Matroska and ID3v2 comments
+read back `a`; ID3v2 text frames and APEv2 read back two values. Inside a
+picture description, synchronized lyrics or a rating's email, the NUL shifts
+what is stored behind it: a WMA cover came back with no image data, lyrics with
+wrong timestamps, and a rating with a wrong play counter.
+
+**TagLib-Wasm.** Every method that writes text throws a `MetadataError` for a
+string with an embedded NUL, before anything changes. To write several values,
+pass a list: `setProperties({ genre: ["Pop", "Rock"] })`.
+
+**Tests.** `tests/thin6-text-boundary.test.ts` ("strings with an embedded NUL")
+and `tests/live-edit-model.test.ts` ("native property patch decoding agrees on
+both bindings").
 
 ## Property reads: a value held only in a secondary tag is invisible
 

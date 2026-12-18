@@ -547,6 +547,11 @@ describe("native property patch decoding agrees on both bindings", () => {
       { ...good, edits: { "": 5, TITLE: ["T"] } },
       false,
     ],
+    [
+      "a value with an embedded NUL",
+      { ...good, edits: { TITLE: ["a\u0000b"] } },
+      false,
+    ],
     ["edits as bytes", { ...good, edits: new Uint8Array(0) }, false],
     ["spellings as bytes", { ...good, spellings: new Uint8Array(0) }, false],
   ];

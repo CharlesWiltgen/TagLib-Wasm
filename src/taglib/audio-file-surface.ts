@@ -41,7 +41,7 @@ import {
 } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
-import { assertWellFormedString } from "./string-input.ts";
+import { assertStorableString } from "./string-input.ts";
 import {
   chapterTimeMs,
   ID3_TIME_MAX_MS,
@@ -131,9 +131,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     // An empty list is a clear, not a storage request: every format accepts it.
     if (pictures.length > 0) assertPicturesSupported(this.getFormat());
     for (const picture of pictures) {
-      assertWellFormedString(picture.mimeType, "picture mime type");
+      assertStorableString(picture.mimeType, "picture mime type");
       if (picture.description !== undefined) {
-        assertWellFormedString(picture.description, "picture description");
+        assertStorableString(picture.description, "picture description");
       }
     }
     this.handle.setPictures(
@@ -148,9 +148,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   addPicture(picture: Picture): void {
     assertPicturesSupported(this.getFormat());
-    assertWellFormedString(picture.mimeType, "picture mime type");
+    assertStorableString(picture.mimeType, "picture mime type");
     if (picture.description !== undefined) {
-      assertWellFormedString(picture.description, "picture description");
+      assertStorableString(picture.description, "picture description");
     }
     this.handle.addPicture({
       mimeType: picture.mimeType,
@@ -166,9 +166,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
    */
   replacePictureByType(picture: Picture): void {
     assertPicturesSupported(this.getFormat());
-    assertWellFormedString(picture.mimeType, "picture mime type");
+    assertStorableString(picture.mimeType, "picture mime type");
     if (picture.description !== undefined) {
-      assertWellFormedString(picture.description, "picture description");
+      assertStorableString(picture.description, "picture description");
     }
     this.handle.replacePictureByType({
       mimeType: picture.mimeType,
@@ -220,16 +220,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     const serializesEnd = fmt === "MP3" || fmt === "AAC";
     for (const chapter of chapters) {
       if (chapter.title !== undefined) {
-        assertWellFormedString(chapter.title, "chapter title");
+        assertStorableString(chapter.title, "chapter title");
       }
       if (chapter.id !== undefined) {
-        assertWellFormedString(chapter.id, "chapter id");
-        if (serializesEnd && chapter.id.includes("\0")) {
-          throw new MetadataError(
-            "write",
-            "Invalid chapter id: ID3v2 CHAP element IDs cannot contain a NUL byte",
-          );
-        }
+        assertStorableString(chapter.id, "chapter id");
       }
     }
     const style = options?.mp4ChapterStyle ?? "quicktime";
@@ -281,15 +275,15 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void {
     assertMp3(this.getFormat(), "setSynchronizedLyrics");
     for (const entry of lyrics) {
-      assertWellFormedString(entry.language, "synchronized lyrics language");
+      assertStorableString(entry.language, "synchronized lyrics language");
       if (entry.description !== undefined) {
-        assertWellFormedString(
+        assertStorableString(
           entry.description,
           "synchronized lyrics description",
         );
       }
       for (const line of entry.lines) {
-        assertWellFormedString(line.text, "synchronized lyrics line text");
+        assertStorableString(line.text, "synchronized lyrics line text");
       }
     }
     this.handle.setSynchronizedLyrics(lyrics.map(toRawSynchronizedLyrics));
@@ -346,7 +340,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   setRatings(ratings: Rating[]): void {
     for (const r of ratings) {
       if (r.email !== undefined) {
-        assertWellFormedString(r.email, "rating email");
+        assertStorableString(r.email, "rating email");
       }
       if (
         r.counter !== undefined &&
@@ -382,12 +376,12 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setLyrics(lyrics: UnsyncedLyrics[]): void {
     for (const lyric of lyrics) {
-      assertWellFormedString(lyric.text, "lyrics text");
+      assertStorableString(lyric.text, "lyrics text");
       if (lyric.description !== undefined) {
-        assertWellFormedString(lyric.description, "lyrics description");
+        assertStorableString(lyric.description, "lyrics description");
       }
       if (lyric.language !== undefined) {
-        assertWellFormedString(lyric.language, "lyrics language");
+        assertStorableString(lyric.language, "lyrics language");
       }
     }
     this.handle.setLyrics(

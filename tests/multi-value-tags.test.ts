@@ -333,61 +333,30 @@ describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
   }
 });
 
-describe("embedded-null single-string multi-value (taglib-ktfn)", () => {
-  it("'Pop\\0Rock' via setProperty writes byte-identical TCON on both backends and reads back both values", async () => {
-    const written: Uint8Array[] = [];
-    for (const backend of BACKENDS) {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const src = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-      const file = await tl.open(new Uint8Array(src));
-      file.setProperty("genre", "Pop\u0000Rock");
-      file.save();
-      const buf = file.getFileBuffer();
-      const tcon = file.getId3v2Frames("TCON");
-      const body =
-        tcon.length === 1 ? new Uint8Array(tcon[0].data) : new Uint8Array(0);
-      file.dispose();
-      written.push(body);
-      expect(
-        new TextDecoder().decode(body),
-        `${backend} truncated the value after the embedded null`,
-      ).toStrictEqual("\u0003Pop\u0000Rock");
-      // The saved file must read back BOTH values (cross-backend read).
-      const tlR = await TagLib.initialize({
-        forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
-      });
-      const reopened = await tlR.open(buf);
-      const props = reopened.properties() as Record<string, string[]>;
-      reopened.dispose();
-      expect(props.genre).toStrictEqual(["Pop", "Rock"]);
-    }
-    expect(
-      written[0],
-      "backends produced different TCON bytes for the same input",
-    ).toStrictEqual(written[1]);
-  });
-
-  it("'Pop\\0Rock' survives property and scalar reads on both backends", async () => {
-    const value = "Pop\u0000Rock";
+// 'Pop\0Rock' in one string (taglib-ktfn) was two values on MP3 and only
+// "Pop" on FLAC. It is now rejected on every format (taglib-mfmy.28,
+// tests/thin6-text-boundary.test.ts); the list form is the one way to write
+// several values, and stores the same bytes.
+describe("several values are written as a list, never NUL-joined", () => {
+  it("a genre list writes the NUL-separated TCON on both backends; the joined string is rejected", async () => {
     for (const backend of BACKENDS) {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
-        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
       );
       try {
-        file.setProperties({ title: [value] });
+        expect(() => file.setProperty("genre", "Pop\u0000Rock")).toThrow(
+          "write several values as separate list entries",
+        );
+        file.setProperties({ genre: ["Pop", "Rock"] });
+        file.save();
         expect(
-          file.getProperty("title"),
-          `${backend}: property read truncated at NUL`,
-        ).toStrictEqual([value]);
-        expect(
-          file.properties().title,
-          `${backend}: properties() read truncated at NUL`,
-        ).toStrictEqual([value]);
-        expect(
-          file.tag().title,
-          `${backend}: scalar read truncated at NUL`,
-        ).toStrictEqual(value);
+          file
+            .getId3v2Frames("TCON")
+            .map((frame) => new TextDecoder().decode(frame.data)),
+          backend,
+        ).toStrictEqual(["\u0003Pop\u0000Rock"]);
+        expect(file.properties().genre, backend).toStrictEqual(["Pop", "Rock"]);
       } finally {
         file.dispose();
       }

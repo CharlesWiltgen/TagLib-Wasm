@@ -237,6 +237,14 @@ inline TagLib::String ape_item_key(const TagLib::APE::Item& item) {
  * one; here only the items projecting an edited key change. The replacement
  * is the item TagLib's own setProperties() creates, flagged like the item it
  * replaces.
+ *
+ * TagLib stores some fields in an item of another name (DATE in YEAR,
+ * TRACKNUMBER in TRACK; apetag.cpp keyConversions), so a key spelled like the
+ * item (a Vorbis YEAR) creates that same item. Other formats keep the two
+ * apart; APEv2 has one place, and it belongs to the field the item projects
+ * as. Such a key is stored only while that field is absent, after the
+ * delta's other keys: it never overwrites a full DATE with a year
+ * (taglib-mfmy.25).
  */
 inline void apply_ape_delta(TagLib::APE::Tag* tag,
                             const TagLib::PropertyMap& delta) {
@@ -245,6 +253,7 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
     for (const auto& [mapKey, item] : tag->itemListMap()) {
         projected.emplace_back(mapKey, ape_item_key(item));
     }
+    std::vector<std::pair<String, APE::Item>> itemNamed;
     for (const auto& [key, values] : delta) {
         bool readOnly = false;
         bool flagged = false;
@@ -262,11 +271,23 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
         one[key] = values;
         one.removeEmpty();
         if (!one.isEmpty() && !created.setProperties(one).isEmpty()) continue;
+        if (!created.isEmpty()) {
+            const APE::Item& item = created.itemListMap().begin()->second;
+            if (const String field = ape_item_key(item); field != key) {
+                itemNamed.emplace_back(field, item);
+                continue;
+            }
+        }
         for (const String& mapKey : removeKeys) tag->removeItem(mapKey);
         for (const auto& [_, item] : created.itemListMap()) {
             APE::Item copy = item;
             copy.setReadOnly(readOnly);
             tag->setItem(copy.key(), copy);
+        }
+    }
+    for (const auto& [field, item] : itemNamed) {
+        if (!property_read_detail::has_value(tag->properties(), field)) {
+            tag->setItem(item.key(), item);
         }
     }
 }

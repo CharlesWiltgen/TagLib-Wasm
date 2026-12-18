@@ -1437,6 +1437,90 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
   }
 });
 
+// A save fills a field ID3v2 lacks from ID3v1. ID3v2 holds a list of comments
+// as TXXX:COMMENT (TagLib's FrameFactory), which TagLib's comment() getter does
+// not see, so the fill added the ID3v1 comment to the list (taglib-mfmy.29).
+describe("an MPEG save adds no ID3v1 copy of a field ID3v2 holds in another frame", () => {
+  const text = (value: string) => new TextEncoder().encode(value);
+
+  async function saved(
+    backend: Backend,
+    source: Uint8Array,
+    edit: (file: AudioFile) => void,
+  ): Promise<Uint8Array> {
+    const file = await taglibs[backend].open(source.slice());
+    try {
+      edit(file);
+      expect(file.save()).toStrictEqual(true);
+      return file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+  }
+
+  function withId3v1Title(source: Uint8Array, value: string): Uint8Array {
+    const bytes = source.slice();
+    const tag = bytes.length - 128;
+    expect(new TextDecoder().decode(bytes.slice(tag, tag + 3))).toBe("TAG");
+    bytes.fill(0, tag + 3, tag + 33);
+    bytes.set(text(value), tag + 3);
+    return bytes;
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a comment list reads back as written`, async () => {
+      const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+      const lists = [
+        ["a", "b"],
+        ["", "x"],
+        ["x", ""],
+      ];
+      const results: unknown[] = [];
+      for (const list of lists) {
+        const once = await saved(backend, source, (file) =>
+          file.setProperties({ comment: list }),
+        );
+        const twice = await saved(backend, once, () => {});
+        for (const bytes of [once, twice]) {
+          const file = await taglibs[backend].open(bytes);
+          results.push(file.properties().comment);
+          file.dispose();
+        }
+      }
+      // ID3v2 text frames store no empty list entry.
+      expect(results).toStrictEqual([
+        ["a", "b"],
+        ["a", "b"],
+        ["x"],
+        ["x"],
+        ["x"],
+        ["x"],
+      ]);
+    });
+
+    it(`[${backend}] a no-op save keeps a title held only as TXXX:TITLE as it is`, async () => {
+      const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+      const seeded = withId3v1Title(
+        await saved(backend, source, (file) => {
+          file.setId3v2Frames("TIT2", []);
+          file.setId3v2Frames("TXXX", [
+            Uint8Array.from([3, ...text("TITLE"), 0, ...text("Held")]),
+          ]);
+        }),
+        "FromV1",
+      );
+      const file = await taglibs[backend].open(
+        await saved(backend, seeded, () => {}),
+      );
+      try {
+        expect(file.properties().title).toStrictEqual(["Held"]);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});
+
 describe("track and disc totals land in the standard on-disk field", () => {
   // Every totals test in the suite used FLAC, which stores TRACKTOTAL as its own
   // Vorbis field — so nothing covered the formats where the total belongs INSIDE

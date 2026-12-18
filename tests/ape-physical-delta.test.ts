@@ -185,6 +185,74 @@ describe("APEv2 typed DATE/YEAR writes", () => {
   }
 });
 
+// APEv2 stores DATE in the item named YEAR, TRACKNUMBER in TRACK, and so on
+// (apetag.cpp keyConversions), so a property named after one of those items
+// has no place of its own (taglib-mfmy.25). It never overwrites the field the
+// item holds, as on every other format, where the two are separate fields.
+describe("a property named after an APEv2 item keeps the field stored there", () => {
+  const PAIRS = [
+    { raw: "YEAR", field: "DATE", read: "date", held: "1999-01-02" },
+    { raw: "TRACK", field: "TRACKNUMBER", read: "trackNumber", held: "3" },
+    { raw: "DISC", field: "DISCNUMBER", read: "discNumber", held: "2" },
+    { raw: "MIXARTIST", field: "REMIXER", read: "remixedBy", held: "Remix" },
+  ] as const;
+
+  for (const backend of BACKENDS) {
+    for (const format of ALL_APE_FORMATS) {
+      it(`[${backend}] ${format.name}: the raw name is stored only when the field is absent`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const edit = async (
+          source: Uint8Array,
+          update: Record<string, string[]>,
+        ): Promise<Uint8Array> => {
+          const file = await tl.open(source.slice());
+          try {
+            file.setProperties(update);
+            expect(file.save()).toStrictEqual(true);
+            return file.getFileBuffer();
+          } finally {
+            file.dispose();
+          }
+        };
+        const read = async (bytes: Uint8Array, key: string) => {
+          const file = await tl.open(bytes);
+          try {
+            return file.properties()[key];
+          } finally {
+            file.dispose();
+          }
+        };
+        const empty = await seedItems(format.path, []);
+        const results: Record<string, unknown> = {};
+        const expected: Record<string, unknown> = {};
+        for (const { raw, field, read: key, held } of PAIRS) {
+          const seeded = await edit(empty, { [field]: [held] });
+          results[raw] = {
+            oneEdit: await read(
+              await edit(empty, { [field]: [held], [raw]: ["77"] }),
+              key,
+            ),
+            overHeld: await read(await edit(seeded, { [raw]: ["77"] }), key),
+            // BASELINE: nothing to lose, so TagLib's item takes the value.
+            absent: await read(await edit(empty, { [raw]: ["77"] }), key),
+            fieldRemoved: await read(
+              await edit(seeded, { [field]: [], [raw]: ["77"] }),
+              key,
+            ),
+          };
+          expected[raw] = {
+            oneEdit: [held],
+            overHeld: [held],
+            absent: ["77"],
+            fieldRemoved: ["77"],
+          };
+        }
+        expect(results).toStrictEqual(expected);
+      });
+    }
+  }
+});
+
 describe("APEv2 physical text delta", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMATS) {

@@ -13,6 +13,9 @@
  *     outside the ID3v1 list ("255", "200").
  *   - comment() reads "" when the bare COMM is empty, and falls back to the
  *     first DESCRIBED COMM when there is no bare one (id3v2tag.cpp:172-178).
+ *   - Every getter reads one frame ID, but FrameFactory stores a list of
+ *     comments as TXXX:COMMENT, so comment() reads "" and the fill adds the
+ *     ID3v1 comment to the list (["a", "b"] became ["a", "b", "a"]).
  *   - In ID3v1, genre() reads "" for a byte outside the list (250), and
  *     year() reads a stored "????" as 0; the fill then rewrites them.
  * The ID3v2 setters then delete: setTrack(0), setYear(0) and setGenre("") are
@@ -96,7 +99,8 @@ inline bool id3v2_has_described_comment(const TagLib::ID3v2::Tag* tag) {
 
 /**
  * ID3v1 -> ID3v2 (mpegfile.cpp:221-222), keeping Tag::duplicate's "only if
- * the target is empty" rule but never acting on a hidden value. A field APEv2
+ * the target is empty" rule but never acting on a hidden value, nor on a field
+ * ID3v2 projects from another frame (TXXX:COMMENT, TXXX:TITLE). A field APEv2
  * carries is not copied either: APEv2 outranks ID3v1 in MPEG's tag union, so
  * the copy would change what tag() reports.
  */
@@ -106,39 +110,40 @@ inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg) {
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(true);
     const TagLib::PropertyMap ape =
         mpeg->APETag() ? mpeg->APETag()->properties() : TagLib::PropertyMap();
-    auto apeHas = [&ape](const char* key) {
-        return property_has_value(ape, key);
+    const TagLib::PropertyMap held = v2->properties();
+    auto hasField = [&ape, &held](const char* key) {
+        return property_has_value(held, key) || property_has_value(ape, key);
     };
     // Every fill also requires that no frame of the ID carries text: the
     // getters read the first frame only, and the setters replace them all.
     if (v2->title().isEmpty() && !id3v2_frames_carry_text(v2, "TIT2") &&
-        !apeHas("TITLE")) {
+        !hasField("TITLE")) {
         v2->setTitle(v1->title());
     }
     if (v2->artist().isEmpty() && !id3v2_frames_carry_text(v2, "TPE1") &&
-        !apeHas("ARTIST")) {
+        !hasField("ARTIST")) {
         v2->setArtist(v1->artist());
     }
     if (v2->album().isEmpty() && !id3v2_frames_carry_text(v2, "TALB") &&
-        !apeHas("ALBUM")) {
+        !hasField("ALBUM")) {
         v2->setAlbum(v1->album());
     }
     // Copying an EMPTY comment would be setComment(""), which deletes every
     // COMM frame, described ones included.
     if (v2->comment().isEmpty() && !v1->comment().isEmpty() &&
-        !apeHas("COMMENT")) {
+        !hasField("COMMENT")) {
         v2->setComment(v1->comment());
     }
     if (v2->genre().isEmpty() && !id3v2_frames_carry_text(v2, "TCON") &&
-        !apeHas("GENRE")) {
+        !hasField("GENRE")) {
         v2->setGenre(v1->genre());
     }
     if (v2->year() == 0 && !id3v2_frames_carry_text(v2, "TDRC") &&
-        !apeHas("DATE")) {
+        !hasField("DATE")) {
         v2->setYear(v1->year());
     }
     if (v2->track() == 0 && !id3v2_frames_carry_text(v2, "TRCK") &&
-        !apeHas("TRACKNUMBER")) {
+        !hasField("TRACKNUMBER")) {
         v2->setTrack(v1->track());
     }
 }

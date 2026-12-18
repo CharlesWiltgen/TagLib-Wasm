@@ -29,14 +29,15 @@ namespace taglib_wasm {
 namespace property_patch_decode {
 
 /**
- * Whether \a converted, TagLib's reading of \a text as UTF-8, is \a text:
+ * Whether a tag can store \a text, read by TagLib as \a converted, as given.
  * TagLib::String turns a malformed sequence into something else (an invalid
  * key into ""), so the round trip is the test, and TagLib decides what is
- * well-formed. TypeScript rejects ill-formed strings before encoding
- * (assertWellFormedString); this holds the line for raw bytes.
+ * well-formed. An embedded NUL survives TagLib::String but ends or splits the
+ * text in every tag. TypeScript rejects both before encoding
+ * (assertStorableString); this holds the line for raw bytes.
  */
-inline bool reads_as(const TagLib::String& converted, const std::string& text) {
-    return converted.to8Bit(true) == text;
+inline bool is_storable(const TagLib::String& converted, const std::string& text) {
+    return text.find('\0') == std::string::npos && converted.to8Bit(true) == text;
 }
 
 /*! Read a msgpack string array into \a list, losslessly (no length cap). */
@@ -57,7 +58,7 @@ inline tl_error_code read_string_list(mpack_reader_t& reader,
         mpack_done_str(&reader);
         if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
         TagLib::String value(text, TagLib::String::UTF8);
-        if (!reads_as(value, text)) return TL_ERROR_INVALID_INPUT;
+        if (!is_storable(value, text)) return TL_ERROR_INVALID_INPUT;
         list.append(value);
     }
 
@@ -125,8 +126,7 @@ inline tl_error_code decode_property_map_entry(
     if (klen > 0) mpack_read_bytes(&reader, key.data(), klen);
     mpack_done_str(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (key.find('\0') != std::string::npos ||
-        !reads_as(TagLib::String(key, TagLib::String::UTF8), key)) {
+    if (!is_storable(TagLib::String(key, TagLib::String::UTF8), key)) {
         return TL_ERROR_INVALID_INPUT;
     }
 

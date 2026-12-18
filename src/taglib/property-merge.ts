@@ -16,20 +16,14 @@ import {
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
 import { encodePropertyMap } from "../msgpack/encoder.ts";
-import { assertWellFormedString } from "./string-input.ts";
+import { assertStorableString } from "./string-input.ts";
 
 /** Reject a property key the native stores cannot represent safely. */
 export function assertValidPropertyKey(key: string): void {
   if (key.length === 0) {
     throw new MetadataError("write", "Property keys cannot be empty");
   }
-  if (key.includes("\0")) {
-    throw new MetadataError(
-      "write",
-      `Property keys cannot contain embedded NUL bytes. Key: ${JSON.stringify(key)}`,
-    );
-  }
-  assertWellFormedString(key, "property key");
+  assertStorableString(key, `property key ${JSON.stringify(key)}`);
 }
 
 /** Validate one field's values before the patch reaches either binding. */
@@ -38,7 +32,11 @@ function assertValidPropertyValues(
   values: readonly string[],
 ): void {
   for (const value of values) {
-    assertWellFormedString(value, `property value for ${JSON.stringify(key)}`);
+    assertStorableString(
+      value,
+      `property value for ${JSON.stringify(key)}`,
+      "write several values as separate list entries",
+    );
   }
 }
 

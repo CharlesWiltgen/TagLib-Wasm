@@ -100,8 +100,8 @@ ID3v2 `CHAP` frames).
   the MP4 QuickTime chapter track (`"quicktime"` default, and the `"both"`
   intersection) cap at 4,294,967,295 ms (unsigned 32-bit sample ticks at
   timescale 1000); the Nero `chpl` atom caps at 922,337,203,685,477 ms (signed
-  64-bit 100-nanosecond units). ID3v2 CHAP element IDs cannot contain an
-  embedded NUL byte; a rejected `setChapters` list leaves existing chapters
+  64-bit 100-nanosecond units). Chapter titles and IDs cannot contain an
+  embedded NUL; a rejected `setChapters` list leaves existing chapters
   untouched.
 
 ## Clearing chapters
