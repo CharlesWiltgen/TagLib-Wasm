@@ -432,10 +432,37 @@ namespace chapter_edit_detail {
 
 using Chapters = std::vector<ChapterEntry>;
 
-/** \a list with the chapters' IDs, or false when two share one. */
-inline bool by_id(const Chapters& list, std::map<std::string, ChapterEntry>& out) {
-    for (const auto& entry : list) out.emplace(*entry.id, entry);
-    return out.size() == list.size();
+/**
+ * For each chapter of \a before, what it is in \a after, or nullptr when it is
+ * gone. Chapters can share an ID; take_chapter() says how they are told apart.
+ */
+inline std::vector<const ChapterEntry*> successors(const Chapters& before,
+                                                   const Chapters& after) {
+    std::map<std::string, std::vector<size_t>> was;
+    std::map<std::string, std::vector<const ChapterEntry*>> is;
+    for (size_t i = 0; i < before.size(); ++i) was[*before[i].id].push_back(i);
+    for (const auto& entry : after) is[*entry.id].push_back(&entry);
+    std::vector<const ChapterEntry*> found(before.size(), nullptr);
+    for (const auto& [id, places] : was) {
+        auto& left = is[id];
+        if (left.size() != places.size()) {
+            for (const size_t place : places) {
+                const auto same =
+                    std::find_if(left.begin(), left.end(), [&](const auto* entry) {
+                        return entry->startTimeMs == before[place].startTimeMs;
+                    });
+                if (same == left.end()) continue;
+                found[place] = *same;
+                left.erase(same);
+            }
+        }
+        for (const size_t place : places) {
+            if (found[place] != nullptr || left.empty()) continue;
+            found[place] = left.front();
+            left.erase(left.begin());
+        }
+    }
+    return found;
 }
 
 /**
@@ -473,62 +500,49 @@ inline std::vector<const ChapterEntry*> counterparts(const Chapters& own,
  * Carry what changed between \a before and \a after, the file's chapters, into
  * the chapters of \a tag, another tag: a changed title or time changes there too,
  * a removed chapter goes and a new one comes, and the others, and what else a
- * changed one holds, stay. \a after is taken over where no old chapter is left, and where
- * chapters share an ID, as they cannot be told apart between tags then.
+ * changed one holds, stay. \a after is taken over where no old chapter is left.
  */
 inline void carry_chapters(TagLib::ID3v2::Tag* tag, const Chapters& before,
                            const Chapters& after) {
-    const Chapters own = read_id3v2_chapters(tag);
-    std::map<std::string, ChapterEntry> now;
-    std::map<std::string, ChapterEntry> then;
-    std::map<std::string, ChapterEntry> held;
-    const bool unique = by_id(after, now) && by_id(before, then) && by_id(own, held);
-    const bool someStay = std::any_of(then.begin(), then.end(), [&](const auto& entry) {
-        return now.contains(entry.first);
-    });
-    if (!unique || !someStay) {
+    const auto now = successors(before, after);
+    std::set<const ChapterEntry*> carried(now.begin(), now.end());
+    if (carried.empty() || (carried.size() == 1 && carried.contains(nullptr))) {
         write_id3v2_chapters(tag, after);
         return;
     }
-    // TagLib cannot write a chapter with, say, an encrypted picture again. It can
-    // go, but not change.
-    std::set<std::string> locked;
-    for (auto* chapter : frames_as<ChapterFrame>(tag, "CHAP")) {
-        if (id3v2_tags_detail::is_opaque(chapter)) {
-            locked.insert(chapter_id_text(chapter->elementID()));
-        }
-    }
-    Chapters entries;
-    std::set<std::string> listed;
+    const Chapters own = read_id3v2_chapters(tag);
     const auto matches = counterparts(own, before);
+    Chapters entries;
     for (size_t i = 0; i < own.size(); ++i) {
-        const ChapterEntry& entry = own[i];
-        const ChapterEntry* was = matches[i];
-        ChapterEntry kept = entry;
-        if (was != nullptr) {
-            const auto is = now.find(*was->id);
-            if (is == now.end()) continue;
-            listed.insert(*was->id);
-            const ChapterEntry& to = is->second;
-            if (to.startTimeMs != was->startTimeMs || to.endTimeMs != was->endTimeMs) {
-                kept.startTimeMs = to.startTimeMs;
-                kept.endTimeMs = to.endTimeMs;
+        ChapterEntry kept = own[i];
+        if (matches[i] != nullptr) {
+            const ChapterEntry& was = *matches[i];
+            const ChapterEntry* is = now[&was - before.data()];
+            if (is == nullptr) continue;
+            if (is->startTimeMs != was.startTimeMs || is->endTimeMs != was.endTimeMs) {
+                kept.startTimeMs = is->startTimeMs;
+                kept.endTimeMs = is->endTimeMs;
             }
-            if (to.title != was->title) kept.title = to.title;
-        } else if (const auto fresh = now.find(*entry.id);
-                   fresh != now.end() && !then.contains(*entry.id)) {
+            if (is->title != was.title) kept.title = is->title;
+        } else {
             // Not shown before, as the shown tag has other chapters: it stays,
-            // unless the caller gives a new chapter its ID.
-            listed.insert(*entry.id);
-            kept = fresh->second;
+            // unless the caller gives a new chapter an ID only it has.
+            const auto fresh =
+                std::find_if(after.begin(), after.end(), [&](const auto& entry) {
+                    return entry.id == kept.id && !carried.contains(&entry);
+                });
+            const bool known =
+                std::any_of(before.begin(), before.end(),
+                            [&](const auto& entry) { return entry.id == kept.id; });
+            if (fresh != after.end() && !known) {
+                carried.insert(&*fresh);
+                kept = *fresh;
+            }
         }
-        kept.id = entry.id;
-        entries.push_back(locked.contains(*entry.id) ? entry : kept);
+        entries.push_back(kept);
     }
     for (const auto& entry : after) {
-        if (!then.contains(*entry.id) && !listed.contains(*entry.id)) {
-            entries.push_back(entry);
-        }
+        if (!carried.contains(&entry)) entries.push_back(entry);
     }
     std::stable_sort(entries.begin(), entries.end(),
                      [](const auto& a, const auto& b) {
@@ -581,8 +595,6 @@ inline void set_id3v2_chapters(TagLib::File* file,
         // The first tag takes an edit, so it needs what the edit leaves as is.
         for (const char* id : {"CHAP", "CTOC"}) {
             for (auto* frame : (*owner)->frameList(id)) {
-                // A copy of what TagLib cannot represent would be garbage.
-                if (id3v2_tags_detail::is_opaque(frame)) continue;
                 if (auto* clone = id3v2_tags_detail::clone_frame(frame)) {
                     first->addFrame(clone);
                 }

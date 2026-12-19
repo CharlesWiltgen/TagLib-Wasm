@@ -116,8 +116,8 @@ genre and MusicBrainz IDs.
   chapter, and removing a chapter removes it there. What only one of the tags
   holds, such as a picture or a link, stays with the chapter.
 - Everything else in the later tags stays as it is, byte for byte. Frames TagLib
-  cannot represent, such as encrypted ones, are not shown, and only removing their
-  field removes them. The exception is an edit of a field in a
+  cannot represent, such as encrypted ones, are not shown, and no edit changes or
+  removes them. The exception is an edit of a field in a
   later ID3v2.2 tag: TagLib rewrites that tag as ID3v2.4, without the frames
   that version has no name for.
 - When an edit changes a field in a later tag that is damaged (junk in the
@@ -385,8 +385,9 @@ and `clearTags()` can name it. Names that programs use for the same field, such
 as `ALBUM ARTIST` and `ALBUMARTIST`, count as one key here. One value is not filled from a lower tag: an
 ID3v2 genre stored as a number outside the ID3v1 genre list (such as `200`)
 reads as an empty genre, and the ID3v1 genre is not reported in its place.
-Writing back an empty value a read reported (for example `genre: [""]` from
-`readTags()`) changes nothing. A stored field without text always reads that way.
+Writing back an empty value a read reported (`genre: [""]`) changes nothing, and
+`readTags()` leaves such a field out, so copying tags to another file clears
+nothing there. A stored field without text always reads that way.
 TagLib gives an iTunes podcast flag (`PCST`) an empty list, which in a write means
 remove, so a map written back as it was read would have deleted the flag.
 

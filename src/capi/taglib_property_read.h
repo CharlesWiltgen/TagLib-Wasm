@@ -109,10 +109,7 @@ inline TagLib::StringList number_beside_total(const MergedRead& merged,
 
 /** Add to \a merged what the next tag, \a tag, has and the earlier ones lack. */
 inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v2) {
-    const auto* v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag);
-    const TagLib::PropertyMap props = laterId3v2
-                                          ? id3v2_tags_detail::readable_properties(v2)
-                                          : tag->properties();
+    const TagLib::PropertyMap props = tag->properties();
     TagLib::PropertyMap added;
     for (const auto& [key, stored] : props) {
         const bool filled = has_text_value(stored);

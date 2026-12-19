@@ -131,7 +131,10 @@ inline std::string raw_field(const Id3v2FrameFactory& factory,
     TagLib::ID3v2::Header header;
     header.setMajorVersion(version);
     const std::unique_ptr<Frame> frame(factory.createFrame(bytes, &header));
-    if (frame == nullptr || !is_renderable(frame.get())) return {};
+    // Such a frame is in these bytes only, and no edit is about it.
+    if (frame == nullptr || is_opaque(frame.get()) || !is_renderable(frame.get())) {
+        return {};
+    }
     return stored_field(frame.get());
 }
 
@@ -161,12 +164,10 @@ inline ByteVector render_frames(const std::vector<Frame*>& frames,
     return bytes;
 }
 
-/** The frames of \a tag that a render writes, by field. */
+/** The frames of \a tag, by the field each is replaced with. */
 inline FramesByField written_fields(const Tag* tag) {
     FramesByField fields;
-    for (Frame* frame : frames_of(tag)) {
-        if (is_renderable(frame)) fields[stored_field(frame)].push_back(frame);
-    }
+    for (Frame* frame : frames_of(tag)) fields[stored_field(frame)].push_back(frame);
     return fields;
 }
 
@@ -180,8 +181,7 @@ inline bool same_bytes(const std::vector<Frame*>& a, const std::vector<Frame*>& 
 /**
  * What a save as ID3v2.\a version writes for \a tag: its own bytes when it was
  * not edited, and nothing when an edit emptied it. No value when the edit
- * cannot be written without losing what else a damaged tag holds, or changes a
- * frame that TagLib cannot write.
+ * cannot be written without losing what else a damaged tag holds.
  */
 inline std::optional<ByteVector> saved_bytes(const LaterId3v2Tag& tag,
                                              TagLib::ID3v2::Version version) {
@@ -215,10 +215,7 @@ inline std::optional<ByteVector> saved_bytes(const LaterId3v2Tag& tag,
     }
     std::vector<Frame*> fresh;
     for (const std::string& field : edited) {
-        for (Frame* frame : after[field]) {
-            if (is_opaque(frame)) return std::nullopt;
-            fresh.push_back(frame);
-        }
+        for (Frame* frame : after[field]) fresh.push_back(frame);
     }
     frames.append(render_frames(
         fresh, plain->version == 3 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4));

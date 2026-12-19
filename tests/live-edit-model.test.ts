@@ -11,6 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { applyTags, readTags, setBufferMode } from "../src/simple/index.ts";
 import { TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
@@ -1375,6 +1376,47 @@ describe("a stored field without text", () => {
         [[""], true],
         [[""], false],
       ]);
+    });
+
+    it(`[${backend}] clears nothing when tags are copied to another file`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const audio = audioOnly(new Uint8Array(await readFile(FIXTURE_PATH.mp3)));
+      const source = cat(
+        id3v2Tag([
+          ...["TIT2", "TRCK", "TDRC", "TCMP", "TCON"].map((id) =>
+            textFrame(id, ""),
+          ),
+          textFrame("TALB", "New"),
+        ]),
+        audio,
+      );
+      const target = cat(
+        id3v2Tag([
+          textFrame("TIT2", "Title"),
+          textFrame("TRCK", "3/12"),
+          textFrame("TDRC", "1999"),
+          textFrame("TCMP", "1"),
+          textFrame("TCON", "Jazz"),
+        ]),
+        audio,
+      );
+      setBufferMode(backend === "emscripten");
+      const copied = await applyTags(target, await readTags(source)).finally(
+        () => setBufferMode(false),
+      );
+      const file = await tl.open(copied);
+      try {
+        expect(file.properties()).toStrictEqual({
+          album: ["New"],
+          compilation: ["1"],
+          date: ["1999"],
+          genre: ["Jazz"],
+          title: ["Title"],
+          trackNumber: ["3/12"],
+        });
+      } finally {
+        file.dispose();
+      }
     });
   }
 });

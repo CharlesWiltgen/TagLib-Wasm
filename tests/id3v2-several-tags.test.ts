@@ -1350,15 +1350,121 @@ describe("a file that starts with several ID3v2 tags", () => {
           marks.filter((mark) => frames.some((f) => f.includes(mark))),
         );
       expect({
-        renamed: await about(([one, two]) => [{ ...one, title: "New" }, two]),
+        renamed: await about(([one, ...more]) => [
+          { ...one, title: "New" },
+          ...more,
+        ]),
         cleared: await about(() => []),
       }).toStrictEqual({
-        renamed: [
-          ["New", "Two"],
-          ["New", "Locked", "Two", "secret"],
-        ],
+        renamed: [["New"], ["New", "Locked", "Two", "secret"]],
         // What cannot be read is never shown, so it is not cleared either.
-        cleared: [[], ["Locked"]],
+        cleared: [[], ["Locked", "Two", "secret"]],
+      });
+    });
+
+    it(`[${backend}] a protected frame of a later tag changes nothing beside it`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const grouped = (id: string, value: string): Frame => [
+        id,
+        enc.encode(`\u0007\u0003${value}`),
+        0x40,
+      ];
+      const about = async (
+        tags: Frame[][],
+        edit: (f: AudioFile) => void = () => {},
+      ) => {
+        const source = cat(...tags.map((frames) => id3v2(frames)), audio);
+        const file = await tl.open(source.slice());
+        const { genre } = file.properties();
+        file.dispose();
+        const bytes = Buffer.from(await edited(tl, source, edit));
+        return [
+          genre?.[0],
+          ["Jazz", "PGroup", "Psecret", "98765", "Performer"].filter((mark) =>
+            bytes.includes(mark),
+          ),
+        ];
+      };
+      const locked: Frame = ["TIT2", enc.encode("\u0001Psecret"), 4];
+      expect({
+        genre: await about([
+          [title],
+          [grouped("TCON", "PGroup")],
+          [text("TCON", "Jazz")],
+        ]),
+        number: await about(
+          [[title], [grouped("TRCK", "PGroup"), total("98765")]],
+          (f) => f.setProperties({ trackNumber: ["9"] }),
+        ),
+        title: await about([[title], [locked, text("TIT2", "b")]], (f) =>
+          f.setProperties({ title: ["New"] }),
+        ),
+        performer: await about(
+          [
+            [title],
+            [grouped("TMCL", "PGroup"), text("TXXX", "PERFORMER:GUITAR\0Old")],
+          ],
+          (f) => f.setProperty("PERFORMER:GUITAR", "Performer"),
+        ),
+      }).toStrictEqual({
+        genre: ["Jazz", ["Jazz", "PGroup"]],
+        number: [undefined, ["PGroup", "98765"]],
+        title: [undefined, ["Psecret"]],
+        performer: [undefined, ["PGroup", "Performer"]],
+      });
+    });
+
+    it(`[${backend}] chapters that share an ID in a later tag survive an edit of another`, async () => {
+      const tl = await init();
+      const chapter = (id: string, start: number, name: string): Frame => [
+        "CHAP",
+        cat(
+          enc.encode(`${id}\0`),
+          Uint8Array.from([0, 0, start, 0, 0, 0, start + 1, 0]),
+          new Uint8Array(8).fill(0xff),
+          id3v2([text("TIT2", name)]).subarray(10),
+        ),
+      ];
+      const marks = ["One", "Two", "Three", "New"];
+      const about = async (
+        first: Frame[],
+        second: Frame[],
+        edit: (all: Chapter[]) => Chapter[],
+      ) =>
+        tagsOf(
+          await edited(
+            tl,
+            cat(id3v2(first), id3v2(second), await audioOf("mp3")),
+            (f) => f.setChapters(edit(f.getChapters())),
+          ),
+        ).map((frames) =>
+          marks.filter((mark) => frames.some((f) => f.includes(mark))),
+        );
+      const one = chapter("ac0", 0, "One");
+      const rest = [chapter("axx", 4, "Two"), chapter("axx", 8, "Three")];
+      expect({
+        hidden: await about([one], [one, ...rest], ([c]) => [
+          { ...c, title: "New" },
+        ]),
+        shown: await about([one, ...rest], [one, ...rest], ([c, two]) => [
+          c,
+          two,
+        ]),
+        added: await about([one], [one, ...rest], ([c]) => [
+          c,
+          { ...c, startTimeMs: 3000, endTimeMs: 4000, title: "New" },
+        ]),
+      }).toStrictEqual({
+        hidden: [["New"], ["Two", "Three", "New"]],
+        shown: [
+          ["One", "Two"],
+          ["One", "Two"],
+        ],
+        added: [
+          ["One", "New"],
+          ["One", "Two", "Three", "New"],
+        ],
       });
     });
 

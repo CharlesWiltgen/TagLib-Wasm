@@ -231,7 +231,21 @@ function applyExtendedProperties(
   }
 }
 
-export function mapPropertiesToExtendedTag(props: PropertyMap): ExtendedTag {
+/**
+ * The fields of `stored` that have text. A field stored without any reads as
+ * `[""]`; in a tag object that would be an instruction to clear the field in
+ * whatever file the object is applied to.
+ */
+function withText(stored: PropertyMap): PropertyMap {
+  return Object.fromEntries(
+    Object.entries(stored).filter(([, values]) =>
+      values?.some((value) => value !== ""),
+    ),
+  );
+}
+
+export function mapPropertiesToExtendedTag(stored: PropertyMap): ExtendedTag {
+  const props = withText(stored);
   const tag: Record<string, unknown> = {};
   applyBasicProperties(props, tag);
   applyDerivedPairTotals(props, tag);

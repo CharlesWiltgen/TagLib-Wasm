@@ -183,9 +183,7 @@ inline bool tag_holds(TagLib::Tag* tag, const TagLib::PropertyMap& held,
 inline TagLib::PropertyMap delta_for_holder(TagLib::Tag* tag,
                                             const TagLib::PropertyMap& delta,
                                             const PropertySpellings& spellings) {
-    const auto* v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag);
-    const TagLib::PropertyMap held =
-        v2 == nullptr ? tag->properties() : id3v2_tags_detail::readable_properties(v2);
+    const TagLib::PropertyMap held = tag->properties();
     TagLib::PropertyMap result;
     for (const auto& [key, values] : delta) {
         if (values.isEmpty() || tag_holds(tag, held, key, spellings)) {

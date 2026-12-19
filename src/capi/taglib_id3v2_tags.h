@@ -8,14 +8,14 @@
  * TagLib-Wasm keeps them all (owner decision, 2026-12-18). Each is a live tag
  * of its own; nothing is copied between them:
  *   - A read takes a field from the first tag that holds it: frames through
- *     shown_id3v2_frames, properties through read_properties. Of a later tag it
- *     sees readable_frames() only.
+ *     shown_id3v2_frames, properties through read_properties.
  *   - A write of a field as it is shown is no edit of it. Any other changes the
  *     field in the first tag and in every other that holds it: frames through
  *     set_id3v2_frames and its neighbours, properties through
  *     apply_property_patch, chapters through set_id3v2_chapters.
  *   - Everything else in a tag stays. taglib_later_id3v2.h finds the later tags
- *     and writes them back.
+ *     and writes them back. A frame of theirs that TagLib cannot represent is
+ *     not in the live tag at all, so no read or write meets it.
  * What counts as one field is frame_field().
  */
 #ifndef TAGLIB_ID3V2_TAGS_H
@@ -51,14 +51,45 @@
 
 namespace taglib_wasm {
 
-/** An ID3v2 tag behind a file's first: its bytes, and the live tag in them. */
+namespace id3v2_tags_detail {
+
+using TagLib::ByteVector;
+using TagLib::ID3v2::Frame;
+using TagLib::ID3v2::Tag;
+
+inline bool is_opaque(const Frame* frame) {
+    return !opaque_id3v2_frame(frame).isEmpty();
+}
+
+/**
+ * Whether TagLib renders \a frame. It drops an ID3v2.2 frame without an
+ * ID3v2.4 name, and the older ones ID3v2.4 replaced (TDAT, TSIZ, RVAD).
+ */
+inline bool is_renderable(const Frame* frame) {
+    return frame->frameID().size() == 4 &&
+           !frame->header()->tagAlterPreservation();
+}
+
+}  // namespace id3v2_tags_detail
+
+/**
+ * An ID3v2 tag behind a file's first: its bytes, and the live tag in them. The
+ * live tag has the frames TagLib can read and write again. Others, encrypted or
+ * grouped ones say, are in the bytes only, where a save keeps them.
+ */
 class LaterId3v2Tag {
 public:
     const TagLib::ByteVector raw;
 
     explicit LaterId3v2Tag(const TagLib::ByteVector& bytes)
         : raw(bytes), parsed_(bytes) {
+        using namespace id3v2_tags_detail;
         restore_id3v23_text(&parsed_.file);
+        for (Frame* frame : frames_of(parsed_.tag())) {
+            if (is_opaque(frame) || !is_renderable(frame)) {
+                parsed_.tag()->removeFrame(frame);
+            }
+        }
     }
     TagLib::ID3v2::Tag* tag() const { return parsed_.tag(); }
 
@@ -94,37 +125,8 @@ inline std::vector<TagLib::ID3v2::Tag*> id3v2_tags(TagLib::File* file) {
 
 namespace id3v2_tags_detail {
 
-using TagLib::ByteVector;
-using TagLib::ID3v2::Frame;
-using TagLib::ID3v2::Tag;
-
 inline std::string to_std_string(const ByteVector& bytes) {
     return std::string(bytes.data(), bytes.size());
-}
-
-inline bool is_opaque(const Frame* frame) {
-    return !opaque_id3v2_frame(frame).isEmpty();
-}
-
-/**
- * Whether TagLib renders \a frame. It drops an ID3v2.2 frame without an
- * ID3v2.4 name, and the older ones ID3v2.4 replaced (TDAT, TSIZ, RVAD).
- */
-inline bool is_renderable(const Frame* frame) {
-    return frame->frameID().size() == 4 &&
-           !frame->header()->tagAlterPreservation();
-}
-
-/**
- * The frames of a later tag that can be shown. One that TagLib cannot represent
- * (encrypted, grouped) or render stays as its bytes are.
- */
-inline std::vector<Frame*> readable_frames(const Tag* tag) {
-    std::vector<Frame*> frames;
-    for (Frame* frame : frames_of(tag)) {
-        if (!is_opaque(frame) && is_renderable(frame)) frames.push_back(frame);
-    }
-    return frames;
 }
 
 /** \a frame's bytes as ID3v2.4, the form two frames are compared in. */
@@ -140,11 +142,6 @@ inline Frame* clone_frame(Frame* frame) {
                                                       &header);
 }
 
-/** The properties a later tag shows. */
-inline TagLib::PropertyMap readable_properties(const Tag* tag) {
-    return LentId3v2Frames(readable_frames(tag)).scratch.properties();
-}
-
 /** The properties \a frame states, by the canonical spelling of each. */
 inline std::set<std::string> property_fields(Frame* frame) {
     std::set<std::string> fields;
@@ -154,7 +151,6 @@ inline std::set<std::string> property_fields(Frame* frame) {
     return fields;
 }
 
-inline constexpr const char* kOpaqueField = "opaque:";
 inline constexpr const char* kPropertyField = "property";
 inline constexpr const char* kChapters = "chapters";
 
@@ -169,14 +165,13 @@ inline constexpr const char* kChapters = "chapters";
 inline std::string frame_field(Frame* frame) {
     using namespace TagLib::ID3v2;
     const std::string id = to_std_string(frame->frameID());
-    const std::string opaque = is_opaque(frame) ? kOpaqueField : "";
+    if (is_opaque(frame)) return "opaque:" + id;
     if (const auto* f = dynamic_cast<ChapterFrame*>(frame)) {
-        return opaque + "CHAP:" + to_std_string(f->elementID());
+        return "CHAP:" + to_std_string(f->elementID());
     }
     if (const auto* f = dynamic_cast<TableOfContentsFrame*>(frame)) {
-        return opaque + "CTOC:" + to_std_string(f->elementID());
+        return "CTOC:" + to_std_string(f->elementID());
     }
-    if (!opaque.empty()) return opaque + id;
     if (id == "TIPL" || id == "TMCL") return id;
     if (const auto* f = dynamic_cast<AttachedPictureFrame*>(frame)) {
         // A type without a name is shown, and written back, as another.
@@ -241,7 +236,7 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
     for (const Tag* tag : tags) {
         const bool first = tag == tags.front();
         std::set<std::string> own;
-        for (Frame* frame : first ? frames_of(tag) : readable_frames(tag)) {
+        for (Frame* frame : frames_of(tag)) {
             const std::string field = frame_field(frame);
             const std::string list = shown_field(frame, field);
             const bool empty = is_empty_text(frame);
@@ -266,9 +261,7 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
         }
         held.merge(own);
         if (tag == tags.back()) break;
-        const TagLib::PropertyMap properties =
-            first ? tag->properties() : readable_properties(tag);
-        for (const auto& [key, values] : stated_fields(properties)) {
+        for (const auto& [key, values] : stated_fields(tag->properties())) {
             if (!has_text_value(heldProperties.value(key))) {
                 heldProperties[key] = values;
             }
@@ -334,9 +327,7 @@ inline void write_fields(const std::vector<Tag*>& tags, const ByteVector& id,
         const FramesByField own = frames_by_field(tag);
         for (const std::string& field : fields) {
             const auto held = own.find(field);
-            // What a later tag does not show, no write can be about.
-            const bool takes = held != own.end() && !field.starts_with(kOpaqueField);
-            if (!first && !takes) continue;
+            if (held == own.end() && !first) continue;
             if (held != own.end()) {
                 for (Frame* frame : held->second) {
                     // The first tag takes the write as it is. Another may state

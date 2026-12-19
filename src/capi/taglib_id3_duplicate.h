@@ -116,8 +116,7 @@ inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg) {
     const auto tags = id3v2_tags(mpeg);
     TagLib::PropertyMap laterFields;
     for (size_t i = 1; i < tags.size(); ++i) {
-        const auto properties = id3v2_tags_detail::readable_properties(tags[i]);
-        for (const auto& [key, values] : by_field(properties)) {
+        for (const auto& [key, values] : by_field(tags[i]->properties())) {
             if (has_text_value(values)) laterFields[key] = values;
         }
     }
@@ -207,14 +206,8 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg, int tags,
         duplicate_id3v1_into_id3v2(mpeg);
     }
     if ((tags & File::ID3v1) && (othersKept || (tags & File::ID3v2))) {
-        const auto id3v2 = id3v2_tags(mpeg);
-        for (const auto* v2 : id3v2) {
-            if (v2 == id3v2.front()) {
-                duplicate_id3v2_into_id3v1(v2, mpeg, keepComment30);
-                continue;
-            }
-            const LentId3v2Frames shown(id3v2_tags_detail::readable_frames(v2));
-            duplicate_id3v2_into_id3v1(&shown.scratch, mpeg, keepComment30);
+        for (const auto* v2 : id3v2_tags(mpeg)) {
+            duplicate_id3v2_into_id3v1(v2, mpeg, keepComment30);
         }
     }
 }
