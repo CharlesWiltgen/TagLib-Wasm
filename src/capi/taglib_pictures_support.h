@@ -324,7 +324,11 @@ inline std::vector<ShownPicture> shown_pictures(TagLib::File* file) {
                                             : untyped);
         entry.description = variant_string(picture, "description");
         entry.data = variant_data(picture);
+        // What the tag leaves out is stated when the picture goes to another.
         entry.stored = picture;
+        entry.stored["mimeType"] = entry.mimeType;
+        entry.stored["pictureType"] =
+            TagLib::Utils::pictureTypeToString(entry.type);
         shown.push_back(std::move(entry));
     }
     return shown;

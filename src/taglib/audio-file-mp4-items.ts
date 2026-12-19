@@ -3,6 +3,7 @@
  * atoms through the property surface, freeform atoms through the item API.
  */
 
+import { isWriteBack } from "../utils/same-value.ts";
 import type { WasmFileHandle } from "../wasm.ts";
 import type { FileType, MP4FreeformItem } from "../types.ts";
 import {
@@ -96,6 +97,8 @@ export function setMP4ItemOnHandle(
   if (new TextEncoder().encode(value).byteLength > MP4_ITEM_VALUE_LIMIT) {
     throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
   }
+  if (isWriteBack(value, () => getMP4ItemFromHandle(handle, format, key)))
+    return;
   if (key === "rtng") {
     // rtng is the native advisory byte: validate its range, then use the same
     // exact-atom write as every other item.

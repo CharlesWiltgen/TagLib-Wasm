@@ -31,8 +31,12 @@ const ID3V2_FORMATS = [
   "TTA",
 ] as const;
 
+export function carriesId3v2(format: string): boolean {
+  return (ID3V2_FORMATS as readonly string[]).includes(format);
+}
+
 export function assertId3v2Format(format: string): void {
-  if (!(ID3V2_FORMATS as readonly string[]).includes(format)) {
+  if (!carriesId3v2(format)) {
     throw new UnsupportedFormatError(format, [...ID3V2_FORMATS], {
       operation: "id3v2Frames",
     });

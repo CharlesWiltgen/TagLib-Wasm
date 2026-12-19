@@ -65,6 +65,17 @@ function sortChapters<T extends { startTimeMs: number }>(
   return [...list].sort((a, b) => a.startTimeMs - b.startTimeMs);
 }
 
+/**
+ * What a file stores of `chapter`: never `source`, which says where it was read
+ * from, and in an MP4 neither an ID nor an end.
+ */
+function storedChapter(
+  { id, startTimeMs, endTimeMs, title = "" }: Chapter,
+  isMp4: boolean,
+) {
+  return isMp4 ? { startTimeMs, title } : { id, startTimeMs, endTimeMs, title };
+}
+
 function assertPartialChapterEnd(
   sorted: readonly { startTimeMs: number; endTimeMs?: number }[],
   partial: boolean,
@@ -230,9 +241,12 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       }
     }
     // A named style asks for a conversion, also of unchanged chapters.
+    const converts = fmt === "MP4" && options?.mp4ChapterStyle !== undefined;
+    const stored = (list: readonly Chapter[]) =>
+      list.map((chapter) => storedChapter(chapter, fmt === "MP4"));
     if (
-      options?.mp4ChapterStyle === undefined &&
-      isWriteBack(chapters, () => this.getChapters())
+      !converts &&
+      isWriteBack(stored(chapters), () => stored(this.getChapters()))
     ) {
       return;
     }
@@ -403,7 +417,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         assertStorableString(lyric.language, "lyrics language");
       }
     }
-    if (isWriteBack(lyrics, () => this.getLyrics())) return;
+    // Lyrics are a property: the native layer compares them (ADR-012).
     this.handle.setLyrics(
       lyrics.map((l) => ({
         text: l.text,

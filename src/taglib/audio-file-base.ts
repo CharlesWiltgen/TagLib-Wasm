@@ -137,7 +137,6 @@ export abstract class BaseAudioFileImpl {
   }
 
   setMP4Item(key: string, value: string): void {
-    if (value !== "" && isWriteBack(value, () => this.getMP4Item(key))) return;
     setMP4ItemOnHandle(this.handle, this.getFormat(), key, value);
   }
 

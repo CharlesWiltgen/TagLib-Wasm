@@ -1733,8 +1733,9 @@ describe("a file that starts with several ID3v2 tags", () => {
           f.setProperty("totalTracks", "15"),
         ),
         noNumber: await about([total("14")], [number("0/14")], echo),
-        // Only the second tag states a total, in a number that is not shown.
-        inNumber: await about([number("3")], [number("2/18")], echo),
+        // A total in a number belongs to that number.
+        inNumber: await about([number("3")], [number("03/18")], echo),
+        ofAnother: await about([number("3")], [number("2/18")], echo),
         // The number goes; the edit states the total it read.
         numberGone: await about([number("3/12")], [number("3/14")], (f) =>
           f.setProperties({ trackNumber: [], totalTracks: ["12"] }),
@@ -1757,7 +1758,8 @@ describe("a file that starts with several ID3v2 tags", () => {
         echoed: ["9/16", "TXXX=TRACKTOTAL|16", "TRCK=9/14"],
         changed: ["3/15", "TRCK=3/15", "TXXX=TRACKTOTAL|15"],
         noNumber: ["/14", "TXXX=TRACKTOTAL|14", "TRCK=0/14"],
-        inNumber: ["3/18", "TRCK=3", "TRCK=2/18"],
+        inNumber: ["3/18", "TRCK=3", "TRCK=03/18"],
+        ofAnother: ["3/", "TRCK=3", "TRCK=2/18"],
         numberGone: ["0/12", "TRCK=0/12", "TRCK=0/14"],
         emptyNumber: ["/12", "TXXX=TRACKTOTAL|12", ""],
         emptyTotal: ["3/12", "TRCK=3/12 TXXX=TOTALTRACKS|", "TRCK=5/14"],

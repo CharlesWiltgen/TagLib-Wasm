@@ -9,6 +9,7 @@ import type {
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
 import { FileOperationError, MetadataError } from "../errors.ts";
 
+import { carriesId3v2 } from "../taglib/id3v2-frames.ts";
 import { mergeTagUpdates, readExtendedTag } from "../utils/tag-mapping.ts";
 import { bindPath, resolveAbsolutePath } from "../utils/file.ts";
 import { getTagLib } from "./config.ts";
@@ -193,6 +194,9 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     for (const { key } of Object.values(BASIC_PROPERTIES)) cleared[key] = [];
     for (const key of Object.keys(audioFile.properties())) cleared[key] = [];
     audioFile.setProperties(cleared);
+    // A TXXX without a description states no property, so none names it.
+    if (carriesId3v2(audioFile.getFormat()))
+      audioFile.removeId3v2Frames("TXXX");
 
     // Structured fields each have a dedicated accessor and never ride the text
     // PropertyMap. removePictures/setLyrics/setRatings are safe on any format;

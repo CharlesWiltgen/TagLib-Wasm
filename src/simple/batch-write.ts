@@ -10,7 +10,7 @@ import {
   captureDestinationExpectation,
   type PublishExpectation,
 } from "../utils/publish.ts";
-import { normalizeTagInput } from "../utils/tag-mapping.ts";
+import { tagInputEdit } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -212,7 +212,7 @@ export async function writeTagsBatch(
           };
           if (update.tags !== undefined) {
             for (const [key, values] of Object.entries(
-              normalizeTagInput(update.tags),
+              tagInputEdit(update.tags, audioFile.properties()),
             )) {
               setMerged(key, values);
             }

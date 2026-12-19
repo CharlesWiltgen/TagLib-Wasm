@@ -88,7 +88,8 @@ Object.values(PROPERTIES).forEach((prop) => {
   title that differs. `properties()` shows one of them, and the other is kept
   until you write a _different_ value, which then replaces both. Every other
   getter with a setter treats an unchanged value the same way, in every format:
-  `readTags()` and `applyTags()`, `tag()`, pictures, ratings, lyrics, chapters. To
+  `readTags()` with `applyTags()` or `writeTagsBatch()`, `tag()`, pictures,
+  ratings, lyrics, chapters. To
   keep only the value you already see, remove the field first and then write it.
 - **What you write is in the format's own tag.** When only another tag holds the
   field, its value is copied there, so `stripId3Tags()` afterwards loses nothing

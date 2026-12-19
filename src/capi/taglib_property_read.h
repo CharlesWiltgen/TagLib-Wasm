@@ -107,6 +107,20 @@ inline TagLib::StringList number_beside_total(const MergedRead& merged,
                                                        false);
 }
 
+/** Whether \a own, a tag's number, is the \a shown one ("03" and "3") or none. */
+inline bool same_number(const TagLib::StringList& own,
+                        const TagLib::StringList& shown) {
+    using pair_totals_detail::first_non_empty;
+    const TagLib::String a = first_non_empty(own);
+    const TagLib::String b = first_non_empty(shown);
+    if (a.isEmpty() || a == b) return true;
+    bool aIsInt = false;
+    bool bIsInt = false;
+    const int first = a.toInt(&aIsInt);
+    const int second = b.toInt(&bIsInt);
+    return aIsInt && bIsInt && first == second;
+}
+
 /** Add to \a merged what the next tag, \a tag, has and the earlier ones lack. */
 inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v2) {
     const TagLib::PropertyMap props = tag->properties();
@@ -127,12 +141,15 @@ inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v
         const TagLib::StringList values = number_beside_total(merged, key, stored);
         if (!values.isEmpty() || stored.isEmpty()) added[key] = values;
     }
-    // A total in a number that is not shown stands on its own.
+    // A total in a number that is not shown stands on its own, if it belongs to
+    // the number that is.
     const TagLib::PropertyMap stated = stated_fields(props);
     for (const auto& pair : pair_totals_detail::kPairs) {
         if (has_value(stated, pair.totalKey) &&
             !has_value(merged.fields, pair.totalKey) &&
-            !has_value(stated_fields(added), pair.totalKey)) {
+            !has_value(stated_fields(added), pair.totalKey) &&
+            same_number(stated.value(pair.numberKey),
+                        merged.fields.value(pair.numberKey))) {
             added[pair.totalKey] = stated[pair.totalKey];
         }
     }
@@ -195,7 +212,14 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
 
 /** The property map a read of \a file reports; see the file comment. */
 inline TagLib::PropertyMap read_properties(TagLib::File* file) {
-    const TagLib::PropertyMap held = property_read_detail::file_properties(file);
+    TagLib::PropertyMap held = property_read_detail::file_properties(file);
+    for (auto& [key, values] : held) {
+        for (auto& value : values) {
+            // Text that UTF-8 cannot express (half a surrogate pair) reaches the
+            // caller as "", so that is what it is compared as when written back.
+            if (value.to8Bit(true).empty()) value = TagLib::String();
+        }
+    }
     const TagLib::PropertyMap fields = stated_fields(held);
     TagLib::PropertyMap shown;
     for (const auto& [key, values] : held) {

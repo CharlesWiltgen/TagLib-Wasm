@@ -23,6 +23,7 @@ import {
   readTags,
   writeTagsBatch,
 } from "../src/simple/index.ts";
+import type { PropertyMap, TagInput } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 
@@ -41,6 +42,17 @@ async function makeTempFiles(): Promise<TempFiles> {
   await writeFile(flac, new Uint8Array(await readFile(FIXTURE_PATH.flac)));
   await writeFile(corrupt, new Uint8Array(4096)); // not audio
   return { mp3, flac, corrupt };
+}
+
+/** The properties stored in the file at `path`. */
+async function withFile(path: string): Promise<PropertyMap> {
+  const tl = await TagLib.initialize();
+  const file = await tl.open(path);
+  try {
+    return file.properties();
+  } finally {
+    file.dispose();
+  }
 }
 
 async function bytesOf(path: string): Promise<Uint8Array> {
@@ -62,6 +74,33 @@ function runScenarios(): void {
     const flacTags = await readTags(flac);
     expect(mp3Tags.title).toStrictEqual(["New Title"]);
     expect(flacTags.artist).toStrictEqual(["New Artist"]);
+  });
+
+  it("writeTagsBatch takes tags read from the file as applyTagsToFile does", async () => {
+    const { mp3 } = await makeTempFiles();
+    await writeTagsBatch([
+      {
+        path: mp3,
+        properties: {
+          TRACKNUMBER: ["03/09"],
+          DISCNUMBER: ["01/02"],
+          BPM: ["127.53"],
+          DATE: ["1999-02-03"],
+        },
+      },
+    ]);
+    const tags = await readTags(mp3);
+    const after = async (edit: Partial<TagInput>) => {
+      const result = await writeTagsBatch([{ path: mp3, tags: edit }]);
+      expect(result.items[0].status).toStrictEqual("ok");
+      const { trackNumber, discNumber, bpm, date } = await withFile(mp3);
+      return [trackNumber, discNumber, bpm, date];
+    };
+    const same = [["03/09"], ["01/02"], ["127.53"], ["1999-02-03"]];
+    expect([
+      await after({ ...tags, album: ["New"] }),
+      await after({ ...tags, track: 4 }),
+    ]).toStrictEqual([same, [["4/09"], ...same.slice(1)]]);
   });
 
   it("onProgress reports processed/total with the current file", async () => {

@@ -1740,6 +1740,7 @@ describe("writing back what was read saves the same bytes as no edit", () => {
         barcode: ["123"],
         COMPILATION: ["TRUE"],
         CUSTOM: ["Own"],
+        TWO: ["First", "Second"],
       }),
     (f) =>
       f.setPictures([
@@ -1766,16 +1767,11 @@ describe("writing back what was read saves the same bytes as no edit", () => {
       f.setSynchronizedLyrics([
         { language: "eng", lines: [{ timeMs: 5, text: "Line" }] },
       ]),
+    // Two lists of event times, of which a read shows the first.
     (f) =>
-      f.setEventTimingCodes({ events: [{ timeMs: 5, type: "introStart" }] }),
-    (f) =>
-      f.setMP4FreeformItems([
-        {
-          mean: "com.apple.iTunes",
-          name: "TWO",
-          type: "utf8",
-          value: "Value",
-        },
+      f.setId3v2Frames("ETCO", [
+        new Uint8Array([2, 3, 0, 0, 0, 1]),
+        new Uint8Array([2, 3, 0, 0, 0, 2]),
       ]),
     (f) => {
       const bext = new Uint8Array(602);
@@ -1860,6 +1856,107 @@ describe("an edit that differs little from what was read is made", () => {
         expect([mime, now()]).toStrictEqual([
           [["FrontCover", "image/jpeg"]],
           [["BackCover", "image/jpeg"]],
+        ]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a total of another track number is not this track's`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const read = async (ape: string) => {
+        const file = await tl.open(
+          await mp3With({
+            id3v2: [textFrame("TRCK", "3")],
+            ape: [apeText("Track", ape)],
+          }),
+        );
+        try {
+          const { trackNumber, totalTracks } = file.properties();
+          return [trackNumber, totalTracks];
+        } finally {
+          file.dispose();
+        }
+      };
+      expect([await read("7/98"), await read("03/98")]).toStrictEqual([
+        [["3"], undefined],
+        [["3"], ["98"]],
+      ]);
+    });
+
+    it(`[${backend}] lyrics written back are in the format's own tag`, async () => {
+      const source = await flacWithPrependedId3([lyricsFrame("Only here")]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      try {
+        file.setLyrics(file.getLyrics());
+        file.stripId3Tags({ v2: true });
+        expect(file.getLyrics().map(({ text }) => text)).toStrictEqual([
+          "Only here",
+        ]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] text that cannot be read is not cleared by writing back its absence`, async () => {
+      // UTF-16 with half of a surrogate pair reads as "".
+      const broken = frame(
+        "TIT2",
+        new Uint8Array([1, 0xff, 0xfe, 0, 0xd8, 0x41, 0]),
+      );
+      const file = await open(broken, textFrame("TPE1", "A"));
+      try {
+        file.setProperties({ ...file.properties(), album: ["New"] });
+        file.save();
+        expect(
+          containsBytes(
+            file.getFileBuffer(),
+            new Uint8Array([0xff, 0xfe, 0, 0xd8, 0x41, 0]),
+          ),
+        ).toBe(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] chapters without the structure they were read from`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(
+          await readFile("tests/test-files/mp4/chapters-both.m4a"),
+        ),
+      );
+      try {
+        file.save();
+        const plain = file.getFileBuffer();
+        file.setChapters(
+          file
+            .getChapters()
+            .map(({ startTimeMs, title = "" }) => ({ startTimeMs, title })),
+        );
+        file.save();
+        expect(sameBytes(file.getFileBuffer(), plain)).toBe(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] an APEv2 cover copied into ID3v2 keeps a MIME type`, async () => {
+      const cover = apeText("Cover Art (Front)", "c.png\0ApeArt");
+      cover[4] = 2;
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        await mp3With({ id3v2: [textFrame("TIT2", "T")], ape: [cover] }),
+      );
+      try {
+        file.setPictures([
+          ...file.getPictures(),
+          { mimeType: "image/png", data: enc.encode("New"), type: "BackCover" },
+        ]);
+        expect(file.getPictures().map((p) => p.mimeType)).toStrictEqual([
+          "application/octet-stream",
+          "image/png",
         ]);
       } finally {
         file.dispose();
