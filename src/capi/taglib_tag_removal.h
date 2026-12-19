@@ -49,11 +49,15 @@ inline void give_fields(TagLib::Tag* own, TagLib::PropertyMap lost,
                         const TagLib::PropertyMap& before) {
     using namespace pair_totals_detail;
     for (const auto& pair : kPairs) {
-        // "3/12" that goes as a whole comes back in that form.
-        if (lost.contains(pair.numberKey) && lost.contains(pair.totalKey) &&
-            !stated_total(before.value(pair.numberKey)).isEmpty()) {
-            lost[pair.numberKey] = before.value(pair.numberKey);
+        if (!lost.contains(pair.numberKey) || !lost.contains(pair.totalKey)) continue;
+        const TagLib::StringList numbers = before.value(pair.numberKey);
+        if (lost[pair.totalKey] == TagLib::StringList(stated(stated_total(numbers)))) {
+            // "3/12" that goes as a whole comes back in that form.
+            lost[pair.numberKey] = numbers;
             lost.erase(pair.totalKey);
+        } else {
+            // The total stands apart. Beside it, the slash of "3/0" would clear it.
+            lost[pair.numberKey] = map_with_total(numbers, TagLib::String(), false);
         }
     }
     const PropertySpellings& spellings = property_spellings();

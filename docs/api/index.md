@@ -2279,7 +2279,8 @@ reopened. Calling `save()` while any `saveToFile()` is in flight throws.
   fill missing ID3v1 fields from ID3v2 without overwriting existing non-empty
   ID3v1 fields (and fills missing ID3v2 fields from ID3v1 the same way), so
   conflicting values can remain different; `"keep"` leaves the on-disk ID3v1
-  block untouched; `"remove"` deletes the ID3v1 block. The
+  block untouched; `"remove"` deletes the ID3v1 block, and what only it holds
+  moves to ID3v2. The
   values are exported as the `Id3v1SaveMode` type. Every mode writes ID3v2,
   and an existing APEv2 tag when an edit changed it.
 

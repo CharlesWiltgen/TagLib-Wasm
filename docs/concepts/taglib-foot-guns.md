@@ -425,8 +425,12 @@ MP3's ID3v1 tag has, was shown, and gone after the removal.
 
 **TagLib-Wasm.** `stripId3Tags()` on a FLAC and `save({ id3v1: "remove" })` on an MP3
 first move every property and the lyrics that only the removed tag holds to the
-format's own tag: FLAC's, or the MP3's ID3v2 tag. A file shows the same properties
-before and after. No other tag changes. A field you removed first stays gone.
+format's own tag: FLAC's, or the MP3's ID3v2 tag. A file shows the same values
+before and after; a total may change its form, between `"3/12"` and a `totalTracks`
+of its own. No other tag changes. A field you removed first stays gone.
+
+One kind of value is still lost: a FLAC comment cannot hold a field whose name has
+characters outside plain ASCII, or a `=` or `~`, such as a custom `Größe`.
 
 **Tests.** `tests/live-edit-model.test.ts` ("removing a tag loses no value that was
 shown").

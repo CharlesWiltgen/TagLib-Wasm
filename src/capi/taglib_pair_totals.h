@@ -212,7 +212,9 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         }
         if (combined) {
             TagLib::String kept = hasTotal ? total : currentTotal;
-            if (!hasTotal && kept.isEmpty()) kept = first_non_empty(held.value(totalKey));
+            if (!hasTotal && kept.isEmpty()) {
+                kept = stated(first_non_empty(held.value(totalKey)));
+            }
             delta[numberKey] = map_with_total(numbers, kept, false);
             delta[totalKey] = TagLib::StringList();
         } else if (!hasTotal) {

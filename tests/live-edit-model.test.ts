@@ -100,6 +100,7 @@ interface Id3v1Fields {
   album?: string;
   year?: string;
   comment?: string;
+  track?: number;
   genre?: number;
 }
 
@@ -115,6 +116,7 @@ function id3v1Tag(fields: Id3v1Fields): Uint8Array {
   put(63, 30, fields.album);
   put(93, 4, fields.year);
   put(97, 28, fields.comment);
+  tag[126] = fields.track ?? 0;
   tag[127] = fields.genre ?? 255;
   return tag;
 }
@@ -1839,6 +1841,47 @@ describe("removing a tag loses no value that was shown", () => {
           ).toStrictEqual([before, undefined]);
         }
       }
+    });
+
+    it(`[${backend}] a total beside a number that states none`, async () => {
+      const total = (key: string, value: string) =>
+        textFrame("TXXX", `${key}\u0000${value}`);
+      const after = async (...frames: Uint8Array[]) => {
+        const { reopened } = await around(
+          await untagged(id3v2Tag(frames)),
+          (file) => file.stripId3Tags(),
+        );
+        const { trackNumber, totalTracks, discNumber, totalDiscs } = reopened;
+        return [trackNumber, totalTracks, discNumber, totalDiscs];
+      };
+      const own = await around(
+        await mp3With({
+          id3v2: [total("TOTALTRACKS", "0")],
+          id3v1: { title: "T", track: 5 },
+        }),
+        () => {},
+        { id3v1: "remove" },
+      );
+      expect({
+        zero: await after(
+          textFrame("TRCK", "3/0"),
+          total("TOTALTRACKS", "12"),
+          textFrame("TPOS", "1/0"),
+          total("DISCTOTAL", "2"),
+        ),
+        open: await after(
+          textFrame("TRCK", "3/"),
+          total("TRACKTOTAL", "12"),
+          textFrame("TPOS", "1/"),
+          total("DISCTOTAL", "2"),
+        ),
+        // "0" states no total, so the number gets none.
+        none: own.reopened.trackNumber,
+      }).toStrictEqual({
+        zero: [["3"], ["12"], ["1"], ["2"]],
+        open: [["3"], ["12"], ["1"], ["2"]],
+        none: ["5"],
+      });
     });
 
     for (const via of VIAS) {
