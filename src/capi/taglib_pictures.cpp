@@ -19,72 +19,30 @@
 #include <vector>
 
 uint32_t count_pictures(TagLib::File* file) {
-    auto pictures = taglib_wasm::read_pictures(file);
-    return static_cast<uint32_t>(pictures.size());
+    return static_cast<uint32_t>(taglib_wasm::shown_pictures(file).size());
 }
 
 void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
-    auto pictures = taglib_wasm::read_pictures(file);
-    if (pictures.isEmpty()) return;
+    const auto pictures = taglib_wasm::shown_pictures(file);
+    if (pictures.empty()) return;
+    const auto write_text = [&](const char* key, const TagLib::String& text) {
+        const std::string utf8 = text.to8Bit(true);
+        mpack_write_cstr(writer, key);
+        mpack_write_str(writer, utf8.c_str(), static_cast<uint32_t>(utf8.size()));
+    };
 
     mpack_write_cstr(writer, "pictures");
     mpack_start_array(writer, static_cast<uint32_t>(pictures.size()));
 
-    for (const auto& pic : pictures) {
+    for (const auto& picture : pictures) {
         mpack_start_map(writer, 4);
-
-        // mimeType
-        mpack_write_cstr(writer, "mimeType");
-        if (auto mimeIt = pic.find("mimeType"); mimeIt != pic.end()) {
-            std::string mime = mimeIt->second.toString().to8Bit(true);
-            mpack_write_str(writer, mime.c_str(),
-                            static_cast<uint32_t>(mime.size()));
-        } else {
-            mpack_write_cstr(writer, "application/octet-stream");
-        }
-
-        // data
+        write_text("mimeType", picture.mimeType);
         mpack_write_cstr(writer, "data");
-        if (auto dataIt = pic.find("data"); dataIt != pic.end()) {
-            TagLib::ByteVector bv = dataIt->second.toByteVector();
-            mpack_write_bin(writer, bv.data(),
-                            static_cast<uint32_t>(bv.size()));
-        } else {
-            mpack_write_bin(writer, "", 0);
-        }
-
-        // type
+        mpack_write_bin(writer, picture.data.data(),
+                        static_cast<uint32_t>(picture.data.size()));
         mpack_write_cstr(writer, "type");
-        if (auto typeIt = pic.find("pictureType"); typeIt != pic.end()) {
-            mpack_write_uint(
-                writer,
-                static_cast<uint32_t>(TagLib::Utils::pictureTypeFromString(
-                    typeIt->second.toString())));
-        } else if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
-            // taglib-cvr: an MP4 covr atom has no per-atom picture type, so
-            // TagLib's MP4::Tag::complexProperties("PICTURE") emits no
-            // "pictureType" key. covr is album art by definition; read it back
-            // as Front Cover to match the Emscripten backend's getPictures()
-            // (type 3, "FrontCover" for MP4) and every other format's
-            // convention (ID3v2/FLAC/Xiph/ASF/APE all emit a real type).
-            mpack_write_uint(
-                writer,
-                static_cast<uint32_t>(
-                    TagLib::Utils::pictureTypeFromString("Front Cover")));
-        } else {
-            mpack_write_uint(writer, 0);
-        }
-
-        // description
-        mpack_write_cstr(writer, "description");
-        if (auto descIt = pic.find("description"); descIt != pic.end()) {
-            std::string desc = descIt->second.toString().to8Bit(true);
-            mpack_write_str(writer, desc.c_str(),
-                            static_cast<uint32_t>(desc.size()));
-        } else {
-            mpack_write_cstr(writer, "");
-        }
-
+        mpack_write_uint(writer, static_cast<uint32_t>(picture.type));
+        write_text("description", picture.description);
         mpack_finish_map(writer);
     }
 
@@ -185,8 +143,7 @@ static PictureParse parse_picture_entry(mpack_reader_t* reader,
 static TagLib::VariantMap picture_variant(const ParsedPicture& parsed) {
     TagLib::VariantMap picture;
     picture["data"] = parsed.data;
-    picture["mimeType"] =
-        taglib_wasm::normalize_picture_mime(parsed.mimeType);
+    picture["mimeType"] = parsed.mimeType;
     TagLib::String typeName = TagLib::Utils::pictureTypeToString(
         static_cast<int>(parsed.type));
     picture["pictureType"] = typeName.isEmpty() ? TagLib::String("Other")

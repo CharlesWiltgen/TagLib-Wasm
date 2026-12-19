@@ -19,6 +19,7 @@ import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
+import { mergeTagUpdates, readExtendedTag } from "../src/utils/tag-mapping.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import type { TagLibModule } from "../src/wasm.ts";
 
@@ -1602,91 +1603,397 @@ describe("values written back as they were read change no tag", () => {
 // The promise itself (ADR-012), over every format and every get/set pair: a file
 // whose values are written back as they were read saves as one nobody edited.
 describe("writing back what was read saves the same bytes as no edit", () => {
-  const PAIRS: Record<string, (file: AudioFile) => void> = {
-    setProperties: (f) => f.setProperties(f.properties()),
-    setProperty: (f) => {
-      for (const [key, values] of Object.entries(f.properties())) {
-        if (values?.length === 1) f.setProperty(key, values[0]);
-      }
-    },
-    tag: (f) => {
-      const tag = f.tag();
-      tag.setTitle(tag.title);
-      tag.setArtist(tag.artist);
-      tag.setAlbum(tag.album);
-      tag.setComment(tag.comment);
-      tag.setGenre(tag.genre);
-      tag.setYear(tag.year);
-      tag.setTrack(tag.track);
-    },
-    setPictures: (f) => f.setPictures(f.getPictures()),
-    setRatings: (f) => f.setRatings(f.getRatings()),
-    setLyrics: (f) => f.setLyrics(f.getLyrics()),
-    setChapters: (f) => f.setChapters(f.getChapters()),
-    setSynchronizedLyrics: (f) =>
-      f.setSynchronizedLyrics(f.getSynchronizedLyrics()),
-    setEventTimingCodes: (f) => f.setEventTimingCodes(f.getEventTimingCodes()),
-    setMP4FreeformItems: (f) => f.setMP4FreeformItems(f.getMP4FreeformItems()),
-    setId3v2Frames: (f) => {
-      const frames = f.getId3v2Frames();
-      for (const id of new Set(frames.map((each) => each.id))) {
-        const same = frames.filter((each) => each.id === id);
-        f.setId3v2Frames(
-          id,
-          same.map(({ data }) => data),
-        );
-      }
-    },
-    setBextData: (f) => f.setBextData(f.getBextData() ?? null),
-    setIxml: (f) => f.setIxml(f.getIxml() ?? null),
+  const DATA = "lib/taglib/tests/data";
+  const SOURCES: Record<string, string> = {
+    ...FIXTURE_PATH,
+    aac: "tests/test-files/aac/empty1s.aac",
+    aiff: "tests/test-files/aiff/kiss-snippet.aiff",
+    spx: "tests/test-files/speex/kiss-snippet.spx",
+    ape: `${DATA}/mac-399.ape`,
+    mpc: `${DATA}/click.mpc`,
+    dsf: `${DATA}/empty10ms.dsf`,
+    dff: `${DATA}/empty10ms.dff`,
   };
-  const saved = async (
-    tl: TagLib,
-    source: Uint8Array,
-    edit: (file: AudioFile) => void = () => {},
-  ) => {
-    const file = await tl.open(source.slice());
+  /** A getter, and the setter that takes what it returned. */
+  const pair = <T>(
+    get: (file: AudioFile) => T,
+    set: (file: AudioFile, value: T) => void,
+  ) => ({
+    /** Whether there was something to write back. */
+    writeBack: (file: AudioFile) => {
+      const value = get(file);
+      set(file, value);
+      if (value === undefined || value === null) return false;
+      return typeof value !== "object" || Object.keys(value).length > 0;
+    },
+  });
+  const PAIRS: Record<string, { writeBack: (file: AudioFile) => boolean }> = {
+    setProperties: pair(
+      (f) => f.properties(),
+      (f, value) => f.setProperties(value),
+    ),
+    setProperty: pair(
+      (f) => f.properties(),
+      (f, value) => {
+        for (const [key, values] of Object.entries(value)) {
+          if (values?.length === 1) f.setProperty(key, values[0]);
+        }
+      },
+    ),
+    applyTags: pair(readExtendedTag, mergeTagUpdates),
+    tag: pair(
+      (f) => ({ ...f.tag() }),
+      (f, value) => {
+        const tag = f.tag();
+        tag.setTitle(value.title);
+        tag.setArtist(value.artist);
+        tag.setAlbum(value.album);
+        tag.setComment(value.comment);
+        tag.setGenre(value.genre);
+        tag.setYear(value.year);
+        tag.setDate(value.date ?? "");
+        tag.setTrack(value.track);
+      },
+    ),
+    setPictures: pair(
+      (f) => f.getPictures(),
+      (f, value) => f.setPictures(value),
+    ),
+    setRatings: pair(
+      (f) => f.getRatings(),
+      (f, value) => f.setRatings(value),
+    ),
+    setRating: pair(
+      (f) => f.getRating(),
+      (f, value) => {
+        if (value !== undefined) f.setRating(value);
+      },
+    ),
+    setLyrics: pair(
+      (f) => f.getLyrics(),
+      (f, value) => f.setLyrics(value),
+    ),
+    setChapters: pair(
+      (f) => f.getChapters(),
+      (f, value) => f.setChapters(value),
+    ),
+    setSynchronizedLyrics: pair(
+      (f) => f.getSynchronizedLyrics(),
+      (f, value) => f.setSynchronizedLyrics(value),
+    ),
+    setEventTimingCodes: pair(
+      (f) => f.getEventTimingCodes(),
+      (f, value) => f.setEventTimingCodes(value),
+    ),
+    setId3v2Frames: pair(
+      (f) => f.getId3v2Frames(),
+      (f, value) => {
+        for (const id of new Set(value.map((each) => each.id))) {
+          const same = value.filter((each) => each.id === id);
+          f.setId3v2Frames(
+            id,
+            same.map(({ data }) => data),
+          );
+        }
+      },
+    ),
+    setMP4FreeformItems: pair(
+      (f) => f.getMP4FreeformItems(),
+      (f, value) => f.setMP4FreeformItems(value),
+    ),
+    setMP4Item: pair(
+      (f) => f.getMP4Item("----:com.apple.iTunes:TWO"),
+      (f, value) => {
+        if (value !== undefined)
+          f.setMP4Item("----:com.apple.iTunes:TWO", value);
+      },
+    ),
+    setBext: pair(
+      (f) => f.getBext(),
+      (f, value) => {
+        if (value !== undefined) f.setBext(value);
+      },
+    ),
+    setBextData: pair(
+      (f) => f.getBextData(),
+      (f, value) => f.setBextData(value ?? null),
+    ),
+    setIxml: pair(
+      (f) => f.getIxml(),
+      (f, value) => f.setIxml(value ?? null),
+    ),
+  };
+  const png = (mark: string) => enc.encode(`\u0089PNG\r\n\u001a\n${mark}`);
+  /** Something of each kind, in forms the typed reads narrow. */
+  const SEEDS: ((file: AudioFile) => void)[] = [
+    (f) =>
+      f.setProperties({
+        title: ["Title"],
+        albumArtist: ["One", "Two"],
+        trackNumber: ["03"],
+        totalTracks: ["09"],
+        discNumber: ["01/02"],
+        date: ["1999-02-03"],
+        YEAR: ["1998"],
+        bpm: ["127.53"],
+        comment: ["Comment"],
+        barcode: ["123"],
+        COMPILATION: ["TRUE"],
+        CUSTOM: ["Own"],
+      }),
+    (f) =>
+      f.setPictures([
+        {
+          mimeType: "image/png",
+          data: png("front"),
+          type: "FrontCover",
+          description: "Front",
+        },
+        { mimeType: "image/png", data: png("back"), type: "BackCover" },
+      ]),
+    (f) =>
+      f.setRatings([
+        { rating: 0.4, email: "me@x", counter: 57 },
+        { rating: 0.8, email: "other@x" },
+      ]),
+    (f) => f.setLyrics([{ text: "Lyrics", language: "deu" }]),
+    (f) =>
+      f.setChapters([
+        { startTimeMs: 0, endTimeMs: 400, title: "First" },
+        { startTimeMs: 400, endTimeMs: 900, title: "Second" },
+      ]),
+    (f) =>
+      f.setSynchronizedLyrics([
+        { language: "eng", lines: [{ timeMs: 5, text: "Line" }] },
+      ]),
+    (f) =>
+      f.setEventTimingCodes({ events: [{ timeMs: 5, type: "introStart" }] }),
+    (f) =>
+      f.setMP4FreeformItems([
+        {
+          mean: "com.apple.iTunes",
+          name: "TWO",
+          type: "utf8",
+          value: "Value",
+        },
+      ]),
+    (f) => {
+      const bext = new Uint8Array(602);
+      bext.set(enc.encode("Description"));
+      // A UMID, which version 0 does not define.
+      bext.fill(7, 348, 360);
+      f.setBextData(bext);
+    },
+    (f) => f.setIxml("<BWFXML/>"),
+  ];
+  const supported = <T>(call: () => T): T | undefined => {
     try {
-      edit(file);
-      file.save();
-      return file.getFileBuffer();
+      return call();
     } catch (error) {
       if (error instanceof UnsupportedFormatError) return undefined;
       throw error;
-    } finally {
-      file.dispose();
     }
   };
   for (const backend of BACKENDS) {
-    for (const [format, path] of Object.entries(FIXTURE_PATH)) {
+    const saved = async (
+      source: Uint8Array,
+      edit: (file: AudioFile) => boolean,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        const wrote = supported(() => edit(file)) ?? false;
+        expect(file.save()).toBe(true);
+        return { wrote, bytes: file.getFileBuffer() };
+      } finally {
+        file.dispose();
+      }
+    };
+    const writtenBack = new Set<string>();
+    for (const [format, path] of Object.entries(SOURCES)) {
       it(`[${backend}] ${format}`, async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
         const fixture = new Uint8Array(await readFile(path));
-        // Values in the fields a fixture may lack.
-        const source =
-          (await saved(tl, fixture, (f) => {
-            f.setProperties({
-              title: ["Title"],
-              albumArtist: ["One", "Two"],
-              trackNumber: ["3"],
-              totalTracks: ["12"],
-              discNumber: ["1/2"],
-              date: ["1999-02-03"],
-              comment: ["Comment"],
-              barcode: ["123"],
-              CUSTOM: ["Own"],
-            });
-          })) ?? fixture;
-        const plain = await saved(tl, source);
-        if (plain === undefined) throw new Error(`${format} does not save`);
+        const { bytes: source } = await saved(fixture, (f) => {
+          for (const seed of SEEDS) supported(() => seed(f));
+          return true;
+        });
+        const { bytes: plain } = await saved(source, () => true);
         const changed: string[] = [];
-        for (const [name, writeBack] of Object.entries(PAIRS)) {
-          const bytes = await saved(tl, source, writeBack);
-          if (bytes !== undefined && !sameBytes(bytes, plain))
-            changed.push(name);
+        for (const [name, { writeBack }] of Object.entries(PAIRS)) {
+          const { wrote, bytes } = await saved(source, writeBack);
+          if (wrote) writtenBack.add(name);
+          if (!sameBytes(bytes, plain)) changed.push(name);
         }
         expect(changed).toStrictEqual([]);
       });
     }
+    it(`[${backend}] each pair had something to write back`, () => {
+      expect([...writtenBack].sort()).toStrictEqual(Object.keys(PAIRS).sort());
+    });
+  }
+});
+
+describe("an edit that differs little from what was read is made", () => {
+  for (const backend of BACKENDS) {
+    const picture = (type: number, mime: string, mark: string) =>
+      cat(
+        new Uint8Array([0]),
+        enc.encode(`${mime}\0`),
+        new Uint8Array([type, 0]),
+        enc.encode(mark),
+      );
+    const open = async (...frames: Uint8Array[]) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      return tl.open(await mp3With({ id3v2: frames }));
+    };
+
+    it(`[${backend}] a picture's type or MIME type`, async () => {
+      const front = picture(3, "image/jpg", "same");
+      const file = await open(frame("APIC", front));
+      try {
+        const now = () => file.getPictures().map((p) => [p.type, p.mimeType]);
+        file.setPictures(
+          file.getPictures().map((p) => ({ ...p, mimeType: "image/jpeg" })),
+        );
+        const mime = now();
+        file.setId3v2Frames("APIC", [picture(4, "image/jpeg", "same")]);
+        expect([mime, now()]).toStrictEqual([
+          [["FrontCover", "image/jpeg"]],
+          [["BackCover", "image/jpeg"]],
+        ]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a typed value beside its unchanged companions`, async () => {
+      const file = await open(
+        textFrame("TRCK", "03/09"),
+        textFrame("TDRC", "1999-02-03"),
+        textFrame("TBPM", "127.53"),
+      );
+      try {
+        mergeTagUpdates(file, {
+          ...readExtendedTag(file),
+          track: 4,
+          year: 2001,
+        });
+        expect(file.properties()).toStrictEqual({
+          bpm: ["127.53"],
+          date: ["2001"],
+          trackNumber: ["4/09"],
+        });
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a filled name beside an empty standard one is shown and kept`, async () => {
+      // AIFF has no other tag, which takes another path through the read.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(
+          await readFile("tests/test-files/aiff/kiss-snippet.aiff"),
+        ),
+      );
+      try {
+        file.setProperty("albumArtist", "");
+        file.setId3v2Frames("TXXX", [
+          enc.encode("\u0003ALBUMARTIST\0"),
+          enc.encode("\u0003ALBUM ARTIST\0Real"),
+        ]);
+        const before = file.properties();
+        file.setProperties({ ...before, title: ["New"] });
+        expect([before.albumArtist, file.properties()]).toStrictEqual([
+          ["Real"],
+          { ...before, title: ["New"] },
+        ]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a number brings its total along from another tag`, async () => {
+      const source = await flacWithPrependedId3([textFrame("TRCK", "3/12")]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      try {
+        file.setProperties({ trackNumber: [], totalTracks: [] });
+        file.setId3v2Frames("TRCK", [enc.encode("\u00033/12")]);
+        file.tag().setTrack(4);
+        file.stripId3Tags({ v2: true });
+        const { trackNumber, totalTracks } = file.properties();
+        expect([trackNumber, totalTracks]).toStrictEqual([["4"], ["12"]]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a total in another tag's number stays shown beside a new number`, async () => {
+      const source = await flacWithPrependedId3([textFrame("TRCK", "3/14")]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      try {
+        const now = () => {
+          const { trackNumber, totalTracks } = file.properties();
+          return [trackNumber, totalTracks];
+        };
+        file.setId3v2Frames("TRCK", []);
+        file.setProperties({ trackNumber: ["3"], totalTracks: [] });
+        file.setId3v2Frames("TRCK", [enc.encode("\u00033/14")]);
+        const before = now();
+        file.tag().setTrack(9);
+        expect([before, now()]).toStrictEqual([
+          [["3"], ["14"]],
+          [["9"], ["14"]],
+        ]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] unchanged Matroska attachments keep their names beside a new one`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mka)),
+      );
+      const add = (mark: string) =>
+        file.setPictures([
+          ...file.getPictures(),
+          {
+            mimeType: "image/png",
+            data: enc.encode(`\u0089PNG${mark}`),
+            type: "FrontCover",
+          },
+        ]);
+      try {
+        add("one");
+        file.save();
+        const named = file.getFileBuffer();
+        const at = decLatin1.decode(named).indexOf("attachment.png");
+        expect(at).toBeGreaterThan(0);
+        named.set(enc.encode("land_cover.png"), at);
+        const again = await tl.open(named);
+        try {
+          again.setPictures([
+            ...again.getPictures(),
+            {
+              mimeType: "image/png",
+              data: enc.encode("\u0089PNGtwo"),
+              type: "BackCover",
+            },
+          ]);
+          again.save();
+          expect([
+            containsBytes(again.getFileBuffer(), enc.encode("land_cover.png")),
+            again.getPictures().length,
+          ]).toStrictEqual([true, 2]);
+        } finally {
+          again.dispose();
+        }
+      } finally {
+        file.dispose();
+      }
+    });
   }
 });

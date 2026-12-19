@@ -40,6 +40,7 @@ import {
   UnsupportedFormatError,
 } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
+import { isWriteBack } from "../utils/same-value.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
 import {
   assertStorableString,
@@ -139,6 +140,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         assertStorableString(picture.description, "picture description");
       }
     }
+    if (isWriteBack(pictures, () => this.getPictures())) return;
     this.handle.setPictures(
       pictures.map((pic) => ({
         mimeType: pic.mimeType,
@@ -227,6 +229,13 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         assertStorableString(chapter.id, "chapter id");
       }
     }
+    // A named style asks for a conversion, also of unchanged chapters.
+    if (
+      options?.mp4ChapterStyle === undefined &&
+      isWriteBack(chapters, () => this.getChapters())
+    ) {
+      return;
+    }
     const style = options?.mp4ChapterStyle ?? "quicktime";
     const maxTimeMs =
       fmt === "MP4" ? mp4ChapterTimeMaxMs(style) : ID3_TIME_MAX_MS;
@@ -265,9 +274,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       ...(c.title !== undefined ? { title: c.title } : {}),
       source,
     }));
-    // The native side must know whether a style was named: without one, chapters
-    // written back as they were read are no edit (ADR-012).
-    this.handle.setChapters(raw, options?.mp4ChapterStyle ?? "");
+    this.handle.setChapters(raw, style);
   }
 
   getSynchronizedLyrics(): SynchronizedLyrics[] {
@@ -289,6 +296,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         assertStorableString(line.text, "synchronized lyrics line text");
       }
     }
+    if (isWriteBack(lyrics, () => this.getSynchronizedLyrics())) return;
     this.handle.setSynchronizedLyrics(lyrics.map(toRawSynchronizedLyrics));
   }
 
@@ -300,6 +308,12 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setEventTimingCodes(codes: EventTimingCodes | null): void {
     assertMp3(this.getFormat(), "setEventTimingCodes");
+    if (
+      codes !== null &&
+      isWriteBack(codes, () => this.getEventTimingCodes() ?? undefined)
+    ) {
+      return;
+    }
     this.handle.setEventTimingCodes(
       codes === null ? null : toRawEventTimingCodes(codes),
     );
@@ -310,6 +324,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setBext(bext: BroadcastAudioExtension): void {
+    if (isWriteBack(bext, () => this.getBext())) return;
     bwf.setBext(this.handle, this.getFormat(), bext);
   }
 
@@ -359,6 +374,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         );
       }
     }
+    if (isWriteBack(ratings, () => this.getRatings())) return;
     this.handle.setRatings(
       ratings.map((r) => ({
         rating: sanitizeRatingValue(r.rating),
@@ -387,6 +403,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         assertStorableString(lyric.language, "lyrics language");
       }
     }
+    if (isWriteBack(lyrics, () => this.getLyrics())) return;
     this.handle.setLyrics(
       lyrics.map((l) => ({
         text: l.text,
@@ -402,6 +419,11 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setRating(rating: number, email?: string): void {
+    // getRating() shows one number of what can be several whole ratings.
+    const [shown] = this.getRatings();
+    const sameEmail = email === undefined || email === (shown?.email ?? "");
+    if (sameEmail && isWriteBack<number>(rating, () => this.getRating()))
+      return;
     this.setRatings([
       {
         rating,
@@ -421,6 +443,8 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     assertId3v2Format(this.getFormat());
     assertFrameId(id, "write");
     assertFrameBodies(id, data);
+    const shown = () => this.getId3v2Frames(id).map((frame) => frame.data);
+    if (isWriteBack(data, shown)) return;
     this.handle.setId3v2Frames(id, data);
   }
 

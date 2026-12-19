@@ -1022,19 +1022,29 @@ describe("typed write replaces a pre-existing RELEASETYPE value", () => {
 });
 
 describe("typed round-trip with legacy names (taglib-7ru2)", () => {
-  it("readTags -> applyTags preserves resolved values and canonicalizes YEAR", async () => {
+  it("readTags -> applyTags keeps a legacy YEAR, and a new year replaces it", async () => {
     const src = await yearOnlyFlac();
     const tags = await readTags(src);
     expect(tags.year).toStrictEqual(1986);
     expect(tags.date).toStrictEqual("1986");
 
-    const back = await applyTags(src, tags);
-    const text = new TextDecoder().decode(back);
-    // The typed surface canonicalizes the fallback: YEAR becomes DATE.
-    expect(text.includes("DATE=1986")).toBeTruthy();
-    expect(!text.includes("YEAR=1986")).toBeTruthy();
-    const reread = await readTags(back);
-    expect(reread.year).toStrictEqual(1986);
+    const stored = async (edit: typeof tags) => {
+      const back = await applyTags(src, edit);
+      const text = new TextDecoder().decode(back);
+      return [
+        text.includes("DATE=19"),
+        text.includes("YEAR=1986"),
+        (await readTags(back)).year,
+      ];
+    };
+    expect([
+      // As it was read, it is no edit (ADR-012).
+      await stored(tags),
+      await stored({ ...tags, year: 1987 }),
+    ]).toStrictEqual([
+      [false, true, 1986],
+      [true, false, 1987],
+    ]);
   });
 
   it("readTags reads a legacy TRACKNUM as the track, and a typed track write removes it", async () => {

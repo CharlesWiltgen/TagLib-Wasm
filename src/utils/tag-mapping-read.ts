@@ -193,10 +193,14 @@ function applyExtendedProperty(
     if (num !== undefined) setTagField(tag, camelKey, num);
   } else if (camelKey === "compilation") {
     // "1" is the canonical wire value (what the typed write side emits).
-    // "true" is accepted for non-canonical disk values: raw property transport
+    // "true" in any case is accepted for non-canonical disk values: raw property transport
     // is verbatim on both backends and boolean interpretation lives here on
     // the typed surface only (taglib-c9b).
-    setTagField(tag, camelKey, values[0] === "1" || values[0] === "true");
+    setTagField(
+      tag,
+      camelKey,
+      values[0] === "1" || values[0].toLowerCase() === "true",
+    );
   } else if (camelKey === "itunesAdvisory") {
     // Content advisory tri-state (taglib-an30), pinned contract:
     // ITUNESADVISORY "1" -> explicit, "2" -> clean, "0" -> unspecified.

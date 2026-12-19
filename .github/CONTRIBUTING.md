@@ -136,8 +136,8 @@ simulate an npm consumer in a scratch directory.
   every format, on both backends: handing back what a getter returned changes
   nothing stored, not another tag's value for the field, nor a second one under
   another name. A value that differs is an edit and reaches every tag that holds
-  the field. A new setter compares in the native layer with what its getter
-  shows, and joins the table in `tests/live-edit-model.test.ts` ("writing back
+  the field. A new setter compares its argument with what its own getter returns,
+  before converting it, and joins the table in `tests/live-edit-model.test.ts` ("writing back
   what was read saves the same bytes as no edit").
 - **Avoid patch-on-patch solutions.** Owner standing directive: _"Avoid
   patch-on-patch solutions — you own the entire codebase."_ When a defect

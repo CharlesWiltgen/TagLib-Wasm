@@ -108,24 +108,23 @@ describe("basicTagEdit", () => {
   });
 
   // The read joins and narrows, so writing it back would merge values or
-  // narrow the stored date or track: such an echo is no edit.
+  // narrow the stored date or track. It goes as it is stored, which is no edit
+  // (ADR-012); a legacy YEAR standing in for DATE is left alone.
   it.each([
     ["title", "T1 / T2", { TITLE: ["T1", "T2"] }],
     ["year", 1986, { DATE: ["1986-03-25"] }],
-    ["year", 1986, { YEAR: ["1986"] }],
     ["track", 0, { TRACKNUMBER: ["A1"] }],
     ["track", 3, { TRACKNUMBER: ["3/12"] }],
     ["track", 3, { TRACKNUMBER: ["03"] }],
   ] as const)(
-    "writing back %s = %j over %j is no edit",
+    "writing back %s = %j over %j hands on what is stored",
     (field, value, current) => {
-      expect(basicTagEdit(field, value, current)).toStrictEqual({});
+      expect(basicTagEdit(field, value, current)).toStrictEqual(current);
     },
   );
 
-  // An exact echo stores what is stored, so it is written again: that copies
-  // an ID3v1-only value into ID3v2 (main's "writing back an ID3v1-only title").
-  // It writes the main key only: a differing legacy YEAR or TRACKNUM is a
+  // Handing on what is stored lets the native layer copy an ID3v1-only value
+  // into ID3v2 (main's "writing back an ID3v1-only title"). It names the main key only: a differing legacy YEAR or TRACKNUM is a
   // value the read never showed, and stays.
   it("writes back a value the read did not change", () => {
     expect([
@@ -133,12 +132,14 @@ describe("basicTagEdit", () => {
       basicTagEdit("year", 2001, { DATE: ["2001"], YEAR: ["1986"] }),
       basicTagEdit("track", 3, { TRACKNUMBER: ["3"], TRACKNUM: ["9"] }),
       basicTagEdit("genre", "", {}),
+      basicTagEdit("year", 1986, { YEAR: ["1986"] }),
       basicTagDateEdit("2001", { DATE: ["2001"], YEAR: ["1986"] }),
     ]).toStrictEqual([
       { TITLE: ["Song"] },
       { DATE: ["2001"] },
       { TRACKNUMBER: ["3"] },
-      { GENRE: [] },
+      {},
+      {},
       { DATE: ["2001"] },
     ]);
   });
@@ -150,7 +151,7 @@ describe("basicTagTrackEdit", () => {
     [{}, 5, 11, { TRACKNUMBER: ["5/11"], TRACKNUM: [] }],
     [{}, 5, 0, { TRACKNUMBER: ["5"], TRACKNUM: [], TRACKTOTAL: [] }],
     [{ TRACKNUMBER: ["9"] }, 0, 11, { TRACKNUMBER: [], TRACKNUM: [] }],
-    [{ TRACKNUMBER: ["A1"] }, 0, undefined, {}],
+    [{ TRACKNUMBER: ["A1"] }, 0, undefined, { TRACKNUMBER: ["A1"] }],
     [{ TRACKNUMBER: ["3/12"] }, 3, 12, { TRACKNUMBER: ["3/12"], TRACKNUM: [] }],
   ] as const)(
     "over %j, setTrack(%j, %j) edits %j",
@@ -169,12 +170,16 @@ describe("basicTagDate", () => {
     ]).toStrictEqual(["1986-03-25", "1999", undefined]);
   });
 
-  it("makes no edit when setDate writes back the read date", () => {
+  it("hands on what is stored when setDate writes back the read date", () => {
     expect([
       basicTagDateEdit("1999", { YEAR: ["1999"] }),
       basicTagDateEdit("1986-03-25", { DATE: ["1986-03-25", "1987"] }),
       basicTagDateEdit("2001", { YEAR: ["1999"] }),
-    ]).toStrictEqual([{}, {}, { DATE: ["2001"], YEAR: [] }]);
+    ]).toStrictEqual([
+      {},
+      { DATE: ["1986-03-25", "1987"] },
+      { DATE: ["2001"], YEAR: [] },
+    ]);
   });
 });
 

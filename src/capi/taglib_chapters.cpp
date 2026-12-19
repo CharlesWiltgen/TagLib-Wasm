@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -80,7 +79,7 @@ void encode_mp4_chapters(mpack_writer_t* writer, TagLib::MP4::File* mp4) {
 }
 
 using taglib_wasm::ChapterEntry;
-using Mp4Style = std::optional<taglib_wasm::Mp4ChapterStyle>;
+using Mp4Style = taglib_wasm::Mp4ChapterStyle;
 
 bool read_msgpack_string(mpack_reader_t* reader, std::string& out) {
     const uint32_t vlen = mpack_expect_str(reader);
@@ -214,7 +213,7 @@ tl_error_code apply_chapters_from_msgpack(
     }
 
     bool found = false;
-    Mp4Style style;
+    Mp4Style style = Mp4Style::QuickTime;
     std::vector<ChapterEntry> entries;
     MapEntryScan scan = Continue;
     for (uint32_t i = 0; i < map_count; i++) {
@@ -248,7 +247,7 @@ tl_error_code apply_chapters_from_msgpack(
                 return TL_ERROR_INVALID_INPUT;
             }
         }
-        taglib_wasm::set_mp4_chapters(mp4, entries, style);
+        taglib_wasm::write_mp4_chapters(mp4, entries, style);
     }
     return TL_SUCCESS;
 }

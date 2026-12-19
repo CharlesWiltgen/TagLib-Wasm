@@ -218,24 +218,8 @@ inline void apply_mp4_ratings(TagLib::MP4::File* file,
     tag->setItem(kMp4RatingKey, TagLib::MP4::Item(list));
 }
 
-/**
- * Whether \a entries are the ratings \a file shows. Writing them back is no edit
- * (ADR-012): an MP4 file can hold another rating under another name.
- */
-inline bool are_shown_ratings(TagLib::File* file,
-                              const std::vector<RatingEntry>& entries) {
-    std::vector<RatingEntry> shown;
-    collect_ratings(file, shown);
-    return std::equal(shown.begin(), shown.end(), entries.begin(), entries.end(),
-                      [](const auto& a, const auto& b) {
-                          return format_rating(a.rating) == format_rating(b.rating) &&
-                                 a.email == b.email && a.counter == b.counter;
-                      });
-}
-
 inline void apply_ratings_to_file(TagLib::File* file,
                                   const std::vector<RatingEntry>& entries) {
-    if (!entries.empty() && are_shown_ratings(file, entries)) return;
     if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
         apply_mpeg_ratings(mpeg, entries);
         return;

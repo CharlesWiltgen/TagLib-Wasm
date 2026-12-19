@@ -10,6 +10,7 @@ import {
   fromTagLibKey,
   remapKeysFromTagLib,
 } from "../constants/properties.ts";
+import { isWriteBack } from "../utils/same-value.ts";
 import { propertyValuesFor } from "./property-merge.ts";
 import { MetadataError } from "../errors.ts";
 import type { MutableTag } from "./mutable-tag.ts";
@@ -136,6 +137,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   setMP4Item(key: string, value: string): void {
+    if (value !== "" && isWriteBack(value, () => this.getMP4Item(key))) return;
     setMP4ItemOnHandle(this.handle, this.getFormat(), key, value);
   }
 
@@ -148,6 +150,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   setMP4FreeformItems(items: readonly MP4FreeformItem[]): void {
+    if (isWriteBack(items, () => this.getMP4FreeformItems())) return;
     setMP4FreeformItemsOnHandle(this.handle, this.getFormat(), items);
   }
 

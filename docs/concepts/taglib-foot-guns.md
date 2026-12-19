@@ -303,8 +303,9 @@ again replaces the values it never saw.
 
 **TagLib-Wasm.** A value written exactly as it was read is no edit and changes
 nothing in any tag. This holds for every getter with a setter: properties, the
-`tag()` fields, pictures, ratings, lyrics, chapters, timed lyrics, event times and
-raw frames. A value that differs is an edit and replaces every copy.
+`tag()` fields, `readTags()` with `applyTags()`, pictures, ratings, lyrics,
+chapters, timed lyrics, event times and raw frames. A property value that differs
+is an edit and replaces every copy.
 
 **Tests.** `tests/live-edit-model.test.ts` ("writing back what was read saves the
 same bytes as no edit", "values written back as they were read change no tag").

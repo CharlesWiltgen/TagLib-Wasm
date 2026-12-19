@@ -58,12 +58,10 @@ struct ChapterEntry {
 
 enum class Mp4ChapterStyle { QuickTime, Nero, Both };
 
-/** The style a caller names, if any. */
-inline std::optional<Mp4ChapterStyle> mp4_chapter_style(const std::string& name) {
-    if (name == "quicktime") return Mp4ChapterStyle::QuickTime;
+inline Mp4ChapterStyle mp4_chapter_style(const std::string& name) {
     if (name == "nero") return Mp4ChapterStyle::Nero;
     if (name == "both") return Mp4ChapterStyle::Both;
-    return std::nullopt;
+    return Mp4ChapterStyle::QuickTime;
 }
 
 namespace chapter_edit_detail {
@@ -584,8 +582,6 @@ inline std::vector<ChapterEntry> shown_id3v2_chapters(TagLib::File* file) {
 inline void set_id3v2_chapters(TagLib::File* file,
                                const std::vector<ChapterEntry>& entries) {
     using namespace chapter_edit_detail;
-    // The chapters as they are shown are no edit (ADR-012).
-    if (!entries.empty() && entries == shown_id3v2_chapters(file)) return;
     TagLib::ID3v2::Tag* first = file_id3v2_tag(file, true);
     const auto tags = id3v2_tags(file);
     const auto owner = std::find_if(tags.begin(), tags.end(), has_chapters);
@@ -624,26 +620,10 @@ inline ShownMp4Chapters shown_mp4_chapters(TagLib::MP4::File* mp4) {
     return {};
 }
 
-/**
- * Make \a entries the chapters of \a mp4, in the structures \a style names, the
- * QuickTime track when it names none. Without a style, the chapters as they are
- * shown are no edit (ADR-012); with one, they are to be converted.
- */
-inline void set_mp4_chapters(TagLib::MP4::File* mp4,
-                             const std::vector<ChapterEntry>& entries,
-                             std::optional<Mp4ChapterStyle> named) {
-    if (!named && !entries.empty()) {
-        const auto shown = shown_mp4_chapters(mp4).list;
-        const bool same = std::equal(
-            entries.begin(), entries.end(), shown.begin(), shown.end(),
-            [](const ChapterEntry& entry, const TagLib::MP4::Chapter& chapter) {
-                return entry.title == chapter.title() &&
-                       static_cast<long long>(entry.startTimeMs) ==
-                           std::max(0LL, chapter.startTime());
-            });
-        if (same) return;
-    }
-    const Mp4ChapterStyle style = named.value_or(Mp4ChapterStyle::QuickTime);
+/** Make \a entries the chapters of \a mp4, in the structures \a style names. */
+inline void write_mp4_chapters(TagLib::MP4::File* mp4,
+                               const std::vector<ChapterEntry>& entries,
+                               Mp4ChapterStyle style) {
     // The Nero atom's count is one byte.
     constexpr unsigned int kMaxNero = 255;
     TagLib::MP4::ChapterList all;

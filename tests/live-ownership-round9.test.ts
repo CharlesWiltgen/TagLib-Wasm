@@ -480,7 +480,7 @@ describe("explicit raw ID3v2 frame ownership", () => {
       }
     });
 
-    it(`[${backend}] a parsed encrypted TIT2 does not block setTitle("")`, async () => {
+    it(`[${backend}] a parsed encrypted TIT2 does not block an explicit clear`, async () => {
       // ID3v2.4 frame format flag 0x04 marks encryption; TagLib keeps such a
       // frame as an UnknownFrame, which is NOT a pending raw write.
       const encrypted = frame(
@@ -497,7 +497,14 @@ describe("explicit raw ID3v2 frame ownership", () => {
           file.getId3v2Frames("TIT2").length,
           `${backend}: seed parsed as a frame`,
         ).toStrictEqual(1);
+        // The title reads "", so this is also what a write-back looks like, and
+        // is no edit (ADR-012).
         file.tag().setTitle("");
+        expect(
+          file.getId3v2Frames("TIT2").length,
+          `${backend}: a write-back keeps the frame`,
+        ).toStrictEqual(1);
+        file.setProperty("title", "");
         expect(
           file.getId3v2Frames("TIT2").length,
           `${backend}: explicit clear removed the non-raw frame`,

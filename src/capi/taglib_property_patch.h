@@ -457,16 +457,35 @@ inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
  * a caller who writes a field and then strips that other tag would lose it.
  */
 inline TagLib::PropertyMap missing_fields(TagLib::File* file, const PartedEdit& edit,
+                                          const TagLib::PropertyMap& current,
                                           const PropertyTargets& targets) {
+    using property_read_detail::has_value;
     TagLib::PropertyMap missing;
     if (dynamic_cast<const TagLib::TagUnion*>(file->tag()) == nullptr) return missing;
-    missing = edit.asShown;
+    TagLib::PropertyMap wanted = edit.asShown;
+    const TagLib::PropertyMap shown = stated_fields(current);
+    for (const auto& pair : pair_totals_detail::kPairs) {
+        // A new number keeps the total it is shown with.
+        const bool newNumber = has_value(edit.changed, pair.numberKey) &&
+                               !edit.changed.contains(pair.totalKey) &&
+                               !edit.pairs.contains(pair.numberKey);
+        if (newNumber && has_value(shown, pair.totalKey)) {
+            wanted[pair.totalKey] = shown[pair.totalKey];
+        }
+    }
+    missing = wanted;
     const auto drop_held = [&](const TagLib::Tag* tag) {
         const TagLib::PropertyMap held = stated_fields(tag->properties());
-        for (const auto& [key, values] : edit.asShown) {
-            if (!has_text_value(values) ||
-                property_read_detail::has_value(held, canonical_spelling(key))) {
+        for (const auto& [key, values] : wanted) {
+            if (!has_text_value(values) || has_value(held, canonical_spelling(key))) {
                 missing.erase(key);
+            }
+        }
+        for (const auto& pair : pair_totals_detail::kPairs) {
+            // A tag with a number of its own states the pair itself.
+            if (has_value(held, pair.numberKey) &&
+                !edit.asShown.contains(pair.totalKey)) {
+                missing.erase(pair.totalKey);
             }
         }
     };
@@ -544,7 +563,7 @@ inline void apply_property_patch(TagLib::File* file,
     const PartedEdit edit = part_edit(delta, current);
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
-    const TagLib::PropertyMap missing = missing_fields(file, edit, targets);
+    const TagLib::PropertyMap missing = missing_fields(file, edit, current, targets);
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
         return with_spellings_removed(
             reconcile_pair_totals(tag, delta_of(tag, fanOut, edit, missing), current,

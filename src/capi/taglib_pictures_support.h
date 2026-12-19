@@ -47,6 +47,7 @@
 #include <mpeg/id3v2/id3v2tag.h>
 #include <mpegfile.h>
 #include <tfile.h>
+#include <tpicturetype.h>
 #include <tlist.h>
 #include <tstring.h>
 #include <trueaudiofile.h>
@@ -296,26 +297,72 @@ inline TagLib::List<TagLib::VariantMap> read_pictures(TagLib::File* file) {
     return pictures.isEmpty() ? file->complexProperties("PICTURE") : pictures;
 }
 
-/**
- * Whether \a pictures are those \a file shows, as a caller can state them. Writing
- * them back is no edit: another tag's cover may differ.
- */
-inline bool are_shown_pictures(TagLib::File* file,
-                               const TagLib::List<TagLib::VariantMap>& pictures) {
+/** A picture as a read shows it, and all that TagLib states about it. */
+struct ShownPicture {
+    TagLib::String mimeType;
+    int type = 0;
+    TagLib::String description;
+    TagLib::ByteVector data;
+    TagLib::VariantMap stored;
+};
+
+/** The pictures \a file shows. */
+inline std::vector<ShownPicture> shown_pictures(TagLib::File* file) {
     using namespace picture_append_detail;
-    const auto shown = read_pictures(file);
-    return shown.size() == pictures.size() &&
-           std::equal(shown.begin(), shown.end(), pictures.begin(),
-                      [](const auto& a, const auto& b) {
-                          return variant_string(a, "pictureType") ==
-                                     variant_string(b, "pictureType") &&
-                                 variant_string(a, "description") ==
-                                     variant_string(b, "description") &&
-                                 normalize_picture_mime(variant_string(a, "mimeType")) ==
-                                     normalize_picture_mime(
-                                         variant_string(b, "mimeType")) &&
-                                 variant_data(a) == variant_data(b);
-                      });
+    // An MP4 cover has no type, and is album art by definition.
+    const bool isMp4 = dynamic_cast<TagLib::MP4::File*>(file) != nullptr;
+    const TagLib::String untyped = isMp4 ? "Front Cover" : "Other";
+    std::vector<ShownPicture> shown;
+    for (const auto& picture : read_pictures(file)) {
+        if (!picture.contains("data")) continue;
+        ShownPicture entry;
+        entry.mimeType = picture.contains("mimeType")
+                             ? variant_string(picture, "mimeType")
+                             : TagLib::String("application/octet-stream");
+        entry.type = TagLib::Utils::pictureTypeFromString(
+            picture.contains("pictureType") ? variant_string(picture, "pictureType")
+                                            : untyped);
+        entry.description = variant_string(picture, "description");
+        entry.data = variant_data(picture);
+        entry.stored = picture;
+        shown.push_back(std::move(entry));
+    }
+    return shown;
+}
+
+/** \a picture from a caller, with its MIME type in the standard spelling. */
+inline TagLib::VariantMap normalized_picture(TagLib::VariantMap picture) {
+    picture["mimeType"] = normalize_picture_mime(
+        picture_append_detail::variant_string(picture, "mimeType"));
+    return picture;
+}
+
+/**
+ * The caller's \a pictures as they are to be stored in \a file. One the file shows
+ * already keeps what else is stored with it (ADR-012): a Matroska attachment its
+ * name, a FLAC picture its size.
+ */
+inline TagLib::List<TagLib::VariantMap> pictures_to_store(
+    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
+    using namespace picture_append_detail;
+    auto shown = shown_pictures(file);
+    TagLib::List<TagLib::VariantMap> out;
+    for (const auto& picture : pictures) {
+        const auto same = std::find_if(shown.begin(), shown.end(), [&](const auto& s) {
+            return s.mimeType == variant_string(picture, "mimeType") &&
+                   s.type == TagLib::Utils::pictureTypeFromString(
+                                 variant_string(picture, "pictureType")) &&
+                   s.description == variant_string(picture, "description") &&
+                   s.data == variant_data(picture);
+        });
+        if (same == shown.end()) {
+            out.append(normalized_picture(picture));
+        } else {
+            out.append(same->stored);
+            shown.erase(same);
+        }
+    }
+    return out;
 }
 
 /** Replace all pictures on \a file. An empty list clears them.
@@ -328,9 +375,9 @@ inline bool are_shown_pictures(TagLib::File* file,
  *
  * \returns whether the write found a tag that can store pictures. */
 inline bool set_pictures(
-    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
+    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& given) {
     if (!file) return false;
-    if (!pictures.isEmpty() && are_shown_pictures(file, pictures)) return true;
+    const auto pictures = pictures_to_store(file, given);
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         if (pictures.isEmpty()) {
             if (auto* tag = mp4->tag()) tag->removeItem("covr");
@@ -364,9 +411,10 @@ inline bool set_pictures(
 
 /** Append one picture to the physical picture-owning tag, without replacing
  * any existing typed or raw records on that tag or any other tag. */
-inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
+inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& given) {
     using namespace picture_append_detail;
     if (!file) return false;
+    const TagLib::VariantMap picture = normalized_picture(given);
     if (has_pictures_in_several_tags(file)) {
         add_id3v2_frame(file, std::unique_ptr<TagLib::ID3v2::Frame>(
                                   id3v2_picture_frame(picture)));
@@ -441,9 +489,10 @@ inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
  * tag, leaving all other native picture entries untouched (FLAC/Xiph geometry
  * and palette fields stay on their existing objects). */
 inline bool replace_picture_by_type(TagLib::File* file,
-                                    const TagLib::VariantMap& picture) {
+                                    const TagLib::VariantMap& given) {
     using namespace picture_append_detail;
     if (!file) return false;
+    const TagLib::VariantMap picture = normalized_picture(given);
     const TagLib::String typeName = variant_string(picture, "pictureType");
     if (has_pictures_in_several_tags(file)) {
         replace_id3v2_field(file, std::unique_ptr<TagLib::ID3v2::Frame>(

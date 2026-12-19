@@ -27,7 +27,6 @@
 #include "taglib_id3v2_property_delta.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_pair_totals.h"
-#include "taglib_picture_mime.h"
 #include "taglib_property_spellings.h"
 
 #include <id3v2tag.h>
@@ -270,12 +269,11 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
     return shown;
 }
 
-/** Two pictures of a type, whatever text encoding and MIME spelling they have. */
+/** Two pictures of a type, whatever text encoding they have. */
 inline bool same_picture(const TagLib::ID3v2::AttachedPictureFrame* a,
                          const TagLib::ID3v2::AttachedPictureFrame* b) {
     return a->description() == b->description() &&
-           normalize_picture_mime(a->mimeType()) ==
-               normalize_picture_mime(b->mimeType()) &&
+           a->mimeType() == b->mimeType() &&
            a->picture() == b->picture();
 }
 
@@ -308,6 +306,12 @@ inline bool same_frame(Frame* a, Frame* b) {
     return frame_bytes(a) == frame_bytes(b);
 }
 
+/** Whether \a a and \a b are the same to a caller who sees a frame's bytes. */
+inline bool same_frame_bytes(Frame* a, Frame* b) {
+    return frame_bytes(a) == frame_bytes(b);
+}
+
+using SameFrame = bool (*)(Frame*, Frame*);
 using FramesByField = std::map<std::string, std::vector<Frame*>>;
 
 inline FramesByField frames_by_field(const Tag* tag) {
@@ -363,23 +367,18 @@ inline std::vector<TagLib::ID3v2::Frame*> shown_id3v2_frames(
 using OwnedId3v2Frames = std::vector<std::unique_ptr<TagLib::ID3v2::Frame>>;
 
 /**
- * Make \a fresh the frames with \a id that \a file shows; those it shows already
- * are no edit (ADR-012). In a file with one ID3v2 tag they replace that tag's.
- * With several, only the fields that change do: in the first tag, and in each
- * other that holds the field.
+ * Make \a fresh the frames with \a id that \a file shows. In a file with one
+ * ID3v2 tag they replace that tag's. With several, only the fields that change
+ * do, as \a same tells: in the first tag, and in each other that holds the field.
  */
-inline void set_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& id,
-                             OwnedId3v2Frames fresh) {
+inline void set_id3v2_frames(
+    TagLib::File* file, const TagLib::ByteVector& id, OwnedId3v2Frames fresh,
+    id3v2_tags_detail::SameFrame same = id3v2_tags_detail::same_frame) {
     using namespace id3v2_tags_detail;
     if (!fresh.empty()) file_id3v2_tag(file, true);
     const std::vector<Tag*> tags = id3v2_tags(file);
     if (tags.empty()) return;
     if (tags.size() == 1) {
-        const auto held = shown_id3v2_frames(file, id);
-        const bool same = std::equal(
-            held.begin(), held.end(), fresh.begin(), fresh.end(),
-            [](Frame* a, const auto& b) { return same_frame(a, b.get()); });
-        if (same) return;
         tags.front()->removeFrames(id);
         for (auto& frame : fresh) tags.front()->addFrame(frame.release());
         return;
@@ -397,7 +396,7 @@ inline void set_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& id,
         const auto now = after.find(field);
         if (now == after.end() ||
             !std::equal(frames.begin(), frames.end(), now->second.begin(),
-                        now->second.end(), same_frame)) {
+                        now->second.end(), same)) {
             changed.insert(field);
         }
     }
@@ -405,22 +404,6 @@ inline void set_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& id,
         if (!before.contains(field)) changed.insert(field);
     }
     write_fields(tags, id, changed, after);
-}
-
-/**
- * Make \a fresh the one frame with its ID. A tag can hold more, of which a read
- * shows the first; \a fresh is no edit when that states the same.
- */
-inline void set_one_id3v2_frame(TagLib::File* file,
-                                std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
-    const TagLib::ByteVector id = fresh->frameID();
-    const auto shown = shown_id3v2_frames(file, id);
-    if (!shown.empty() && id3v2_tags_detail::same_frame(shown.front(), fresh.get())) {
-        return;
-    }
-    OwnedId3v2Frames frames;
-    frames.push_back(std::move(fresh));
-    set_id3v2_frames(file, id, std::move(frames));
 }
 
 /**
@@ -472,7 +455,8 @@ inline bool set_raw_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& i
         if (frames.back() == nullptr) return false;
     }
     if (!bodies.empty() && file_id3v2_tag(file, true) == nullptr) return false;
-    set_id3v2_frames(file, id, std::move(frames));
+    set_id3v2_frames(file, id, std::move(frames),
+                     id3v2_tags_detail::same_frame_bytes);
     return true;
 }
 

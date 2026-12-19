@@ -7,6 +7,8 @@
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, TagInput } from "../types.ts";
 import { legacyKeyRemoval } from "./basic-tag.ts";
+import { sameValue } from "./same-value.ts";
+import { mapPropertiesToExtendedTag } from "./tag-mapping-read.ts";
 import {
   BASIC_FIELDS,
   isWritableTagInputField,
@@ -17,7 +19,42 @@ export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
 ): void {
-  file.setProperties(normalizeTagInput(tags));
+  file.setProperties(tagInputEdit(tags, file.properties()));
+}
+
+/** The property a typed field is read from, where its name is another. */
+const STORED_KEYS: Readonly<Record<string, string>> = {
+  year: "date",
+  track: "trackNumber",
+  advisory: "itunesAdvisory",
+};
+
+/**
+ * The property edit `tags` makes over the file's `current` properties. A field
+ * that is what readTags() gives for this file goes as it is stored ("01/02", not
+ * the 1 it reads as), which the native layer takes for no edit (ADR-012). Where
+ * two fields state one property, the one that changed counts.
+ */
+export function tagInputEdit(
+  tags: Partial<TagInput>,
+  current: PropertyMap,
+): PropertyMap {
+  const read = mapPropertiesToExtendedTag(current) as Record<string, unknown>;
+  const changed: Record<string, unknown> = {};
+  const props: Record<string, string[]> = {};
+  for (const [field, value] of Object.entries(tags)) {
+    if (value === undefined) continue;
+    if (!Object.hasOwn(read, field) || !sameValue(value, read[field])) {
+      changed[field] = value;
+      continue;
+    }
+    const key = STORED_KEYS[field] ?? field;
+    const stored = current[key];
+    if (isWritableTagInputField(field) && stored !== undefined) {
+      props[key] = stored;
+    }
+  }
+  return { ...props, ...normalizeTagInput(changed) };
 }
 
 /** Apply the basic text fields. */

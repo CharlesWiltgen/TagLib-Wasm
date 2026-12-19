@@ -127,15 +127,13 @@ inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v
         const TagLib::StringList values = number_beside_total(merged, key, stored);
         if (!values.isEmpty() || stored.isEmpty()) added[key] = values;
     }
-    if (laterId3v2) {
-        // A total in a number that is not shown stands on its own.
-        const TagLib::PropertyMap stated = stated_fields(props);
-        for (const auto& pair : pair_totals_detail::kPairs) {
-            if (has_value(stated, pair.totalKey) &&
-                !has_value(merged.fields, pair.totalKey) &&
-                !has_value(stated_fields(added), pair.totalKey)) {
-                added[pair.totalKey] = stated[pair.totalKey];
-            }
+    // A total in a number that is not shown stands on its own.
+    const TagLib::PropertyMap stated = stated_fields(props);
+    for (const auto& pair : pair_totals_detail::kPairs) {
+        if (has_value(stated, pair.totalKey) &&
+            !has_value(merged.fields, pair.totalKey) &&
+            !has_value(stated_fields(added), pair.totalKey)) {
+            added[pair.totalKey] = stated[pair.totalKey];
         }
     }
     for (const auto& [key, values] : added) {
@@ -161,16 +159,7 @@ inline TagLib::PropertyMap merged_properties(
         merge_tag(merged, tag, isId3v2 && seenId3v2);
         seenId3v2 = seenId3v2 || isId3v2;
     }
-    // An empty spelling of a field is not shown beside a filled one, be that of
-    // another tag or the total in a number: written back, it would clear it.
-    TagLib::PropertyMap shown;
-    for (const auto& [key, values] : merged.shown) {
-        if (has_text_value(values) ||
-            !has_value(merged.fields, canonical_spelling(key))) {
-            shown[key] = values;
-        }
-    }
-    return shown;
+    return merged.shown;
 }
 
 namespace property_read_detail {
@@ -206,11 +195,23 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
 
 /** The property map a read of \a file reports; see the file comment. */
 inline TagLib::PropertyMap read_properties(TagLib::File* file) {
-    TagLib::PropertyMap properties = property_read_detail::file_properties(file);
-    for (auto& [key, values] : properties) {
-        if (values.isEmpty()) values.append(TagLib::String());
+    const TagLib::PropertyMap held = property_read_detail::file_properties(file);
+    const TagLib::PropertyMap fields = stated_fields(held);
+    TagLib::PropertyMap shown;
+    for (const auto& [key, values] : held) {
+        // A TXXX without a description states no field, and cannot be written.
+        if (key.isEmpty()) continue;
+        if (has_text_value(values)) {
+            shown[key] = values;
+        } else if (!property_read_detail::has_value(fields, canonical_spelling(key))) {
+            // Beside a filled spelling, or a total in a number, an empty one would
+            // hide it, and clear it when written back.
+            shown[key] = values.isEmpty() ? TagLib::StringList(TagLib::String())
+                                          : values;
+        }
     }
-    return properties;
+    for (const auto& id : held.unsupportedData()) shown.addUnsupportedData(id);
+    return shown;
 }
 
 }  // namespace taglib_wasm

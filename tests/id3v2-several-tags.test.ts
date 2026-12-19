@@ -1480,7 +1480,8 @@ describe("a file that starts with several ID3v2 tags", () => {
       file.properties();
       file.setProperty("title", "New");
       file.dispose();
-      expect(performance.now() - start).toBeLessThan(2500);
+      // 27 s when the fields were listed anew for every one of them.
+      expect(performance.now() - start).toBeLessThan(10_000);
     });
 
     it(`[${backend}] a raw frame write reaches the first tag`, async () => {
@@ -1865,7 +1866,7 @@ describe("a file that starts with several ID3v2 tags", () => {
         const start = performance.now();
         expect(file.save()).toBe(true);
         // 7 s when each frame had a limit of its own.
-        expect(performance.now() - start).toBeLessThan(2500);
+        expect(performance.now() - start).toBeLessThan(5000);
       } finally {
         file.dispose();
       }

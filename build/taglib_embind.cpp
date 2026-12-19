@@ -708,38 +708,12 @@ public:
         val pictures = val::array();
 
         TagLib::File* f = fileRef->file();
-        const bool isMp4 = dynamic_cast<TagLib::MP4::File*>(f) != nullptr;
-
-        for (const auto& picture : taglib_wasm::read_pictures(f)) {
-            auto data = picture.find("data");
-            if (data == picture.end()) continue;
-
+        for (const auto& picture : taglib_wasm::shown_pictures(f)) {
             val pictureObj = val::object();
-
-            auto mimeType = picture.find("mimeType");
-            pictureObj.set("mimeType",
-                mimeType != picture.end()
-                    ? mimeType->second.toString().to8Bit(true)
-                    : std::string("application/octet-stream"));
-
-            // An MP4 covr atom carries no per-picture type; covr is album art
-            // by definition, so it reads back as Front Cover (3), the same
-            // normalization the WASI backend applies.
-            auto type = picture.find("pictureType");
-            pictureObj.set("type",
-                type != picture.end()
-                    ? TagLib::Utils::pictureTypeFromString(
-                          type->second.toString())
-                    : (isMp4 ? 3 : 0));
-
-            auto description = picture.find("description");
-            pictureObj.set("description",
-                description != picture.end()
-                    ? description->second.toString().to8Bit(true)
-                    : std::string(""));
-
-            pictureObj.set("data",
-                byteVectorToUint8Array(data->second.toByteVector()));
+            pictureObj.set("mimeType", picture.mimeType.to8Bit(true));
+            pictureObj.set("type", picture.type);
+            pictureObj.set("description", picture.description.to8Bit(true));
+            pictureObj.set("data", byteVectorToUint8Array(picture.data));
             pictures.call<void>("push", pictureObj);
         }
 
@@ -749,9 +723,8 @@ public:
     static TagLib::VariantMap pictureEntryFromVal(const val& picture) {
         TagLib::VariantMap entry;
         entry["data"] = uint8ArrayToByteVector(picture["data"]);
-        entry["mimeType"] = taglib_wasm::normalize_picture_mime(
-            TagLib::String(picture["mimeType"].as<std::string>(),
-                           TagLib::String::UTF8));
+        entry["mimeType"] = TagLib::String(
+            picture["mimeType"].as<std::string>(), TagLib::String::UTF8);
         entry["description"] = TagLib::String(
             picture["description"].as<std::string>(), TagLib::String::UTF8);
         entry["pictureType"] = TagLib::Utils::pictureTypeToString(
@@ -833,8 +806,7 @@ public:
         return chapters;
     }
 
-    // Replace all chapters. mp4Style is "quicktime" | "nero" | "both", or "" when
-    // the caller names none (set_mp4_chapters).
+    // Replace all chapters. mp4Style is "quicktime" (default) | "nero" | "both".
     bool setChapters(const val& chapters, const std::string& mp4Style) {
         requireValid();
         if (!chapters.isArray()) return false;
@@ -872,7 +844,7 @@ public:
             }
             taglib_wasm::set_id3v2_chapters(mpegFile, entries);
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            taglib_wasm::set_mp4_chapters(
+            taglib_wasm::write_mp4_chapters(
                 mp4File, entries, taglib_wasm::mp4_chapter_style(mp4Style));
         }
         return true;
@@ -1017,7 +989,9 @@ public:
                     event["type"].as<int>())));
         }
         frame->setSynchedEvents(events);
-        taglib_wasm::set_one_id3v2_frame(mpeg, std::move(frame));
+        taglib_wasm::OwnedId3v2Frames frames;
+        frames.push_back(std::move(frame));
+        taglib_wasm::set_id3v2_frames(mpeg, "ETCO", std::move(frames));
         return true;
     }
 

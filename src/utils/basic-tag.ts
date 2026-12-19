@@ -43,7 +43,7 @@ const SCALAR_KEYS = {
  */
 export const LEGACY_SCALAR_KEYS = { year: "YEAR", track: "TRACKNUM" } as const;
 
-/** The removal of \`field\`'s legacy copy that every year or track edit carries. */
+/** The removal of `field`'s legacy copy that every year or track edit carries. */
 export function legacyKeyRemoval(
   field: "year" | "track",
 ): Record<string, string[]> {
@@ -61,7 +61,7 @@ function scalarNumber(field: "year" | "track", text: string): number {
   return Math.max(0, parsed ?? 0);
 }
 
-/** The first non-empty value of \`key\`, or "". */
+/** The first non-empty value of `key`, or "". */
 function firstValue(props: PropertyValues, key: string): string {
   return props[key]?.find((value) => value !== "") ?? "";
 }
@@ -97,47 +97,39 @@ export function basicTagDate(props: PropertyValues): string | undefined {
 }
 
 /**
- * Whether writing \`written\` to \`key\` would change a value the read had to
- * join or narrow: the read is \`read\`, but \`key\` stores something else.
+ * The property edit for writing back what a scalar field reads: `key` as it is
+ * stored, not as the read joined (" / ") or narrowed it ("1986-03-25" reads 1986,
+ * "A1" reads 0). The native layer changes nothing for a value written as it is
+ * stored, beyond copying one that only another tag holds into the format's own
+ * (ADR-012). No edit when `key` stores no text: a legacy YEAR stands in for DATE.
  */
-function rewritesRead(
+function storedEdit(
   current: PropertyValues,
   key: string,
-  written: readonly string[],
-  isRead: boolean,
-): boolean {
-  if (!isRead) return false;
-  const stored = current[key] ?? [];
-  return (
-    stored.length !== written.length ||
-    stored.some((value, index) => value !== written[index])
-  );
+): Record<string, string[]> {
+  const stored = current[key];
+  return stored?.some((value) => value !== "") ? { [key]: [...stored] } : {};
 }
 
 /**
- * The property edit a scalar setter makes over the file's \`current\`
+ * The property edit a scalar setter makes over the file's `current`
  * properties: an empty string or a 0 year or track clears the field, as
- * TagLib's own setters do. Writing back what the field reads never changes
- * what is stored: when the read joined values (" / ") or narrowed a number
- * ("1986-03-25" reads 1986, "A1" reads 0, a legacy YEAR stands in for DATE),
- * there is no edit; when the read is the stored value, it is written again,
- * which copies a value read from one tag (ID3v1) into the others, and a
- * legacy copy (a YEAR beside the DATE) is left alone.
+ * TagLib's own setters do. Writing back what the field reads is no edit.
  */
 export function basicTagEdit<F extends keyof BasicTagData>(
   field: F,
   value: BasicTagData[F],
   current: PropertyValues,
 ): Record<string, string[]> {
+  const key = SCALAR_KEYS[field];
+  if (basicTagFromProperties(current)[field] === value) {
+    return storedEdit(current, key);
+  }
   const cleared = value === "" || value === 0;
-  const written = cleared ? [] : [String(value)];
-  const isRead = basicTagFromProperties(current)[field] === value;
-  if (rewritesRead(current, SCALAR_KEYS[field], written, isRead)) return {};
-  if (isRead) return { [SCALAR_KEYS[field]]: written };
   if (field === "year" || field === "track") {
     return basicTagRawEdit(field, cleared ? "" : String(value));
   }
-  return { [SCALAR_KEYS[field]]: written };
+  return { [key]: cleared ? [] : [String(value)] };
 }
 
 /** The edit `setDate(raw)` makes, with basicTagEdit's write-back rule. */
@@ -145,11 +137,8 @@ export function basicTagDateEdit(
   raw: string,
   current: PropertyValues,
 ): Record<string, string[]> {
-  const isRead = raw === (basicTagDate(current) ?? "");
-  const written = raw === "" ? [] : [raw];
-  if (rewritesRead(current, SCALAR_KEYS.year, written, isRead)) return {};
-  return isRead
-    ? { [SCALAR_KEYS.year]: written }
+  return raw === (basicTagDate(current) ?? "")
+    ? storedEdit(current, SCALAR_KEYS.year)
     : basicTagRawEdit("year", raw);
 }
 

@@ -1,6 +1,6 @@
 /**
  * Thin-4 cleanup: lossless native PropertyMap transport, alias precedence with
- * empty canonical lists, explicit totals on typed writes, and prototype-safe
+ * canonical atoms without text, explicit totals on typed writes, and prototype-safe
  * property translation/patch construction.
  */
 
@@ -13,19 +13,16 @@ import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 
-function expectCanonicalEmptyBarcode(file: AudioFile): void {
+/** An atom without text does not hide, or on a write-back clear, the alias. */
+function expectAliasBarcode(file: AudioFile): void {
   const props = file.properties() as Record<string, string[]>;
-  expect(props.barcode, "the canonical empty value must win").toStrictEqual([
-    "",
-  ]);
-  expect(file.getProperty("barcode")).toBeUndefined();
+  expect(props.barcode).toStrictEqual(["123"]);
+  expect(file.getProperty("barcode")).toStrictEqual(["123"]);
 }
 
 describe("native PropertyMap transport", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] canonical empty atom beats a non-empty alias before and after reopen`, async () => {
-      // Emscripten is the baseline (it already exposed the empty canonical
-      // list); WASI dropped it at projection and let the alias win.
+    it(`[${backend}] a filled alias is shown beside a canonical atom without text`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const source = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
       const file = await tl.open(source);
@@ -45,7 +42,7 @@ describe("native PropertyMap transport", () => {
             value: "123",
           },
         ]);
-        expectCanonicalEmptyBarcode(file);
+        expectAliasBarcode(file);
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -54,7 +51,7 @@ describe("native PropertyMap transport", () => {
 
       const reopened = await tl.open(saved);
       try {
-        expectCanonicalEmptyBarcode(reopened);
+        expectAliasBarcode(reopened);
       } finally {
         reopened.dispose();
       }
