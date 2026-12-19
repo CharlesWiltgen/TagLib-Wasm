@@ -243,7 +243,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     // A named style asks for a conversion, also of unchanged chapters.
     const converts = fmt === "MP4" && options?.mp4ChapterStyle !== undefined;
     const stored = (list: readonly Chapter[]) =>
-      list.map((chapter) => storedChapter(chapter, fmt === "MP4"));
+      sortChapters(list).map((c) => storedChapter(c, fmt === "MP4"));
     if (
       !converts &&
       isWriteBack(stored(chapters), () => stored(this.getChapters()))

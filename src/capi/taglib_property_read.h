@@ -223,8 +223,9 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file) {
     const TagLib::PropertyMap fields = stated_fields(held);
     TagLib::PropertyMap shown;
     for (const auto& [key, values] : held) {
-        // A TXXX without a description states no field, and cannot be written.
-        if (key.isEmpty()) continue;
+        // A TXXX without a description, or with one that reaches the caller as "",
+        // states no field, and cannot be written.
+        if (key.to8Bit(true).empty()) continue;
         if (has_text_value(values)) {
             shown[key] = values;
         } else if (!property_read_detail::has_value(fields, canonical_spelling(key))) {

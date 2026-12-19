@@ -1920,6 +1920,65 @@ describe("an edit that differs little from what was read is made", () => {
       }
     });
 
+    it(`[${backend}] a name that cannot be read is left out, and stays`, async () => {
+      // TXXX in UTF-16 whose description is half of a surrogate pair.
+      const broken = frame(
+        "TXXX",
+        new Uint8Array([
+          1, 0xff, 0xfe, 0, 0xd8, 0, 0, 0xff, 0xfe, 0x41, 0, 0x42, 0,
+        ]),
+      );
+      const file = await open(broken, textFrame("TPE1", "A"));
+      try {
+        const read = file.properties();
+        file.setProperties({ ...read, album: ["New"] });
+        expect([read, file.getId3v2Frames("TXXX").length]).toStrictEqual([
+          { artist: ["A"] },
+          1,
+        ]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] lyrics beside others in an ID3v2 tag`, async () => {
+      const source = await flacWithPrependedId3([lyricsFrame("Other lyrics")]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      try {
+        file.setId3v2Frames("USLT", []);
+        file.setLyrics([{ text: "Own lyrics" }]);
+        file.setId3v2Frames("USLT", [enc.encode("\u0003eng\0Other lyrics")]);
+        const shown = file.getLyrics().map(({ text }) => text);
+        file.setLyrics(file.getLyrics());
+        const [other] = file.getId3v2Frames("USLT");
+        expect([
+          shown,
+          containsBytes(other.data, enc.encode("Other lyrics")),
+        ]).toStrictEqual([["Own lyrics"], true]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] chapters in another order than they were read`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(
+          await readFile("tests/test-files/mp4/chapters-both.m4a"),
+        ),
+      );
+      try {
+        file.save();
+        const plain = file.getFileBuffer();
+        file.setChapters(file.getChapters().reverse());
+        file.save();
+        expect(sameBytes(file.getFileBuffer(), plain)).toBe(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
     it(`[${backend}] chapters without the structure they were read from`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
