@@ -59,9 +59,15 @@
 namespace taglib_wasm {
 
 /** The later ID3v2 tags of a file that can have them. */
-class LaterId3v2Tags {
+class LaterId3v2Tags : public ShowsCopies {
 public:
-    virtual ~LaterId3v2Tags() = default;
+    bool is_copy(const TagLib::String& key,
+                 const TagLib::StringList& values) const override {
+        return (copiedKeys.contains(canonical_spelling(key).to8Bit(true)) ||
+                copiedCredits.contains(key)) &&
+               by_field(propertiesAtOpen).value(canonical_spelling(key)) == values;
+    }
+
     /** Each later tag's bytes. */
     std::vector<TagLib::ByteVector> tags;
     /**
@@ -78,11 +84,17 @@ public:
     unsigned int firstTagSize = 0;
     /** What was copied into the first tag: slots, and single credits. */
     std::set<std::string> copiedSlots;
+    /** The copied frames that state a property, by slot, as ID3v2.4 bytes. */
+    std::map<std::string, std::set<std::string>> copiedFrames;
+    /** The properties the copied frames state, by canonical spelling. */
+    std::set<std::string> copiedKeys;
     TagLib::PropertyMap copiedCredits;
     /** The first tag at open, copies included. */
     TagLib::PropertyMap propertiesAtOpen;
     std::map<std::string, TagLib::ByteVector> slotsAtOpen;
     std::vector<ChapterEntry> chaptersAtOpen;
+    /** The IDs the later tags' chapters and tables of contents have. */
+    std::set<std::string> chapterIds;
 };
 
 template <typename Format>
@@ -124,7 +136,7 @@ inline bool is_renderable(const Frame* frame) {
 /**
  * The field a frame states a value of: frames of one slot replace each other.
  * A text, comment or lyrics frame is its property keys, each by the canonical
- * spelling of its field; a picture its type; a
+ * spelling of its field, and so is a MusicBrainz identifier; a picture its type; a
  * private, identifier, rating or object frame its owner; synchronized lyrics
  * their language and description; chapters, with their table of contents, are
  * one field; any other frame is its ID.
@@ -145,9 +157,6 @@ inline std::string frame_slot(Frame* frame) {
     if (const auto* f = dynamic_cast<PrivateFrame*>(frame)) {
         return "PRIV:" + f->owner().to8Bit(true);
     }
-    if (const auto* f = dynamic_cast<UniqueFileIdentifierFrame*>(frame)) {
-        return "UFID:" + f->owner().to8Bit(true);
-    }
     if (const auto* f = dynamic_cast<GeneralEncapsulatedObjectFrame*>(frame)) {
         return "GEOB:" + f->description().to8Bit(true);
     }
@@ -160,7 +169,11 @@ inline std::string frame_slot(Frame* frame) {
     for (const auto& [key, _] : id3v2_frame_properties(frame)) {
         keys += "|" + canonical_spelling(key).to8Bit(true);
     }
-    return keys.empty() ? id : "property" + keys;
+    if (!keys.empty()) return "property" + keys;
+    if (const auto* f = dynamic_cast<UniqueFileIdentifierFrame*>(frame)) {
+        return "UFID:" + f->owner().to8Bit(true);
+    }
+    return id;
 }
 
 inline bool is_property_slot(const std::string& slot) {
@@ -291,11 +304,34 @@ struct Changes {
     std::set<std::string> slots;
 };
 
+/**
+ * \a props by field, with a total that stands in the number ("9/14") as the
+ * field it is, so that moving it there is no change.
+ */
+inline TagLib::PropertyMap stated_fields(const TagLib::PropertyMap& props) {
+    using namespace pair_totals_detail;
+    TagLib::PropertyMap fields = by_field(props);
+    for (const auto& pair : kPairs) {
+        const TagLib::StringList numbers = fields.value(pair.numberKey);
+        const TagLib::String total = stated(stated_total(numbers));
+        if (total.isEmpty()) continue;
+        TagLib::StringList bare;
+        for (const auto& number : numbers) {
+            const TagLib::String own = numerator_of(number);
+            if (!own.isEmpty() && !is_zero(own)) bare.append(own);
+        }
+        fields.erase(pair.numberKey);
+        if (!bare.isEmpty()) fields[pair.numberKey] = bare;
+        fields[pair.totalKey] = TagLib::StringList(total);
+    }
+    return fields;
+}
+
 inline Changes changes_since_open(const LaterId3v2Tags& later, const Tag* first) {
     Changes changes;
     // By field: the same value under another spelling is no change.
-    const TagLib::PropertyMap now = by_field(first->properties());
-    const TagLib::PropertyMap then = by_field(later.propertiesAtOpen);
+    const TagLib::PropertyMap now = stated_fields(first->properties());
+    const TagLib::PropertyMap then = stated_fields(later.propertiesAtOpen);
     for (const auto& [key, values] : now) {
         if (!then.contains(key) || then[key] != values) {
             changes.properties[key] = values;
@@ -309,14 +345,6 @@ inline Changes changes_since_open(const LaterId3v2Tags& later, const Tag* first)
         if (slot_bytes(slots, slot) != bytes) changes.slots.insert(slot);
     }
     return changes;
-}
-
-/** Whether \a frame states a property that \a changes name. */
-inline bool states_change(Frame* frame, const Changes& changes) {
-    const TagLib::PropertyMap stated = id3v2_frame_properties(frame);
-    return std::any_of(stated.begin(), stated.end(), [&](const auto& entry) {
-        return changes.properties.contains(canonical_spelling(entry.first));
-    });
 }
 
 /**
@@ -376,11 +404,32 @@ inline std::optional<std::map<std::string, ChapterEntry>> by_id(
 }
 
 /**
+ * The chapter of \a first that \a own, one of another tag, is a copy of: the one
+ * with its ID, else the one that starts with it and whose ID \a others, the
+ * other tag's chapters, do not have. Programs name the same chapters
+ * differently.
+ */
+inline std::optional<ChapterEntry> counterpart(
+    const ChapterEntry& own, const std::map<std::string, ChapterEntry>& first,
+    const std::map<std::string, ChapterEntry>& others) {
+    if (const auto same = first.find(*own.id); same != first.end()) {
+        return same->second;
+    }
+    for (const auto& [id, entry] : first) {
+        if (entry.startTimeMs == own.startTimeMs && !others.contains(id)) {
+            return entry;
+        }
+    }
+    return std::nullopt;
+}
+
+/**
  * Carry the changes to the first tag's chapters since it was opened into the
  * chapters of the later tag \a tag: a changed chapter changes there too, a
  * removed one goes and a new one comes, and the others, and what else a changed
- * one holds, stay. Chapters that share an ID cannot be told apart between tags;
- * then the first tag's list is taken over.
+ * one holds, stay. The first tag's list is taken over where none of its old
+ * chapters is left, and where chapters share an ID, as they then cannot be told
+ * apart between tags.
  */
 inline void edit_later_chapters(Tag* tag, const LaterId3v2Tags& later,
                                 const Tag* first) {
@@ -389,31 +438,35 @@ inline void edit_later_chapters(Tag* tag, const LaterId3v2Tags& later,
     const auto now = by_id(list);
     const auto then = by_id(later.chaptersAtOpen);
     const auto held = by_id(own);
-    std::vector<ChapterEntry> entries;
-    if (now && then && held && !now->empty()) {
-        for (const auto& entry : own) {
-            const auto is = now->find(*entry.id);
-            const auto was = then->find(*entry.id);
-            if (is == now->end()) {
-                // Not listed before either: the first tag's chapters hide it.
-                if (was == then->end()) entries.push_back(entry);
-            } else {
-                const bool changed = was == then->end() || !(is->second == was->second);
-                entries.push_back(changed ? is->second : entry);
-            }
-        }
-        for (const auto& entry : list) {
-            if (!then->contains(*entry.id) && !held->contains(*entry.id)) {
-                entries.push_back(entry);
-            }
-        }
-        std::stable_sort(entries.begin(), entries.end(),
-                         [](const auto& a, const auto& b) {
-                             return a.startTimeMs < b.startTimeMs;
-                         });
-    } else {
-        entries = list;
+    const bool someStay =
+        now && then &&
+        std::any_of(then->begin(), then->end(),
+                    [&](const auto& entry) { return now->contains(entry.first); });
+    if (!someStay || !held) {
+        write_id3v2_chapters(tag, list);
+        return;
     }
+    std::vector<ChapterEntry> entries;
+    for (const auto& entry : own) {
+        const auto was = counterpart(entry, *then, *held);
+        if (!was) {
+            // Not listed before either: the first tag's chapters hide it.
+            entries.push_back(entry);
+            continue;
+        }
+        const auto is = now->find(*was->id);
+        if (is == now->end()) continue;
+        ChapterEntry changed = is->second;
+        changed.id = entry.id;
+        entries.push_back(is->second == *was ? entry : changed);
+    }
+    for (const auto& entry : list) {
+        if (!then->contains(*entry.id)) entries.push_back(entry);
+    }
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const auto& a, const auto& b) {
+                         return a.startTimeMs < b.startTimeMs;
+                     });
     write_id3v2_chapters(tag, entries);
 }
 
@@ -512,44 +565,108 @@ inline bool is_empty_text(Frame* frame) {
            });
 }
 
-/** Remove \a tag's frames of \a slot: empty ones that a copy replaces. */
-inline void remove_slot(Tag* tag, const std::string& slot) {
-    for (Frame* frame : frames_of(tag)) {
-        if (frame_slot(frame) == slot) tag->removeFrame(frame);
+inline std::string bytes_of(Frame* frame) {
+    const ByteVector bytes = frame_bytes(frame);
+    return std::string(bytes.data(), bytes.size());
+}
+
+/**
+ * Take copies out of \a first beside which a raw frame write put the field in a
+ * frame of another kind: TPE2 beside a copied TXXX "ALBUM ARTIST". The copy was
+ * never the caller's, and would state the old value.
+ */
+inline void drop_outdated_copies(Tag* first, const LaterId3v2Tags& later) {
+    for (const auto& [slot, frames] : slots_of(first)) {
+        const auto copied = later.copiedFrames.find(slot);
+        if (copied == later.copiedFrames.end()) continue;
+        std::vector<Frame*> copies;
+        std::vector<Frame*> own;
+        for (Frame* frame : frames) {
+            const bool copy = copied->second.contains(bytes_of(frame));
+            (copy ? copies : own).push_back(frame);
+        }
+        for (Frame* copy : copies) {
+            const bool outdated =
+                std::any_of(own.begin(), own.end(), [&](const Frame* frame) {
+                    return frame->frameID() != copy->frameID();
+                });
+            if (outdated) first->removeFrame(copy);
+        }
     }
+}
+
+/** What the tags read so far hold, while a file's later tags are read. */
+struct Held {
+    /** Slots with content. */
+    std::set<std::string> slots;
+    /** The first tag's empty text frames by slot: a copy replaces them. */
+    std::map<std::string, std::vector<Frame*>> empty;
+    /** The slots of the later tags. */
+    std::set<std::string> seen;
+};
+
+/**
+ * Whether one of \a shown, the properties shown so far by field, has a value for
+ * a property \a frame states. One field can be stated by frames of two kinds: a
+ * producer by a credit and by a TXXX.
+ */
+inline bool is_shown(Frame* frame, const TagLib::PropertyMap& shown) {
+    const TagLib::PropertyMap stated = id3v2_frame_properties(frame);
+    return std::any_of(stated.begin(), stated.end(), [&](const auto& entry) {
+        return has_text_value(shown.value(canonical_spelling(entry.first)));
+    });
 }
 
 /** Copy the fields \a first lacks from the later tag \a raw. */
 inline void fill_from_later_tag(Tag* first, const ByteVector& raw,
-                                LaterId3v2Tags& later,
-                                std::set<std::string>& held,
-                                std::set<std::string>& seen) {
+                                LaterId3v2Tags& later, Held& held) {
     ParsedTag parsed(raw);
+    const TagLib::PropertyMap shown = by_field(first->properties());
     for (const auto& [slot, frames] : slots_of(parsed.tag())) {
-        seen.insert(slot);
-        if (slot == kCredits || held.contains(slot) ||
+        held.seen.insert(slot);
+        if (slot == kCredits || held.slots.contains(slot) ||
             is_opaque(frames.front())) {
             continue;
         }
         for (Frame* frame : frames) {
             if (is_empty_text(frame)) continue;
+            if (is_property_slot(slot) && is_shown(frame, shown)) continue;
             std::unique_ptr<Frame> clone(clone_frame(frame));
             // A damaged frame can come back as another field, or not at all.
             if (clone == nullptr || frame_slot(clone.get()) != slot) continue;
-            if (!later.copiedSlots.contains(slot)) remove_slot(first, slot);
+            if (const auto empty = held.empty.find(slot); empty != held.empty.end()) {
+                for (Frame* old : empty->second) first->removeFrame(old);
+                held.empty.erase(empty);
+            }
+            if (is_property_slot(slot)) {
+                for (const auto& [key, _] : id3v2_frame_properties(clone.get())) {
+                    later.copiedKeys.insert(canonical_spelling(key).to8Bit(true));
+                }
+                later.copiedFrames[slot].insert(bytes_of(clone.get()));
+            }
             first->addFrame(clone.release());
             later.copiedSlots.insert(slot);
-            held.insert(slot);
+            held.slots.insert(slot);
         }
     }
-    const TagLib::PropertyMap shown = first->properties();
     TagLib::PropertyMap missing;
     for (const auto& [key, values] : credits_of(parsed.tag())) {
-        if (shown.contains(key)) continue;
+        if (has_text_value(shown.value(key))) continue;
         missing[key] = values;
         later.copiedCredits[key] = values;
     }
     apply_id3v2_delta(first, missing);
+    for (const auto* chapter : parsed.tag()->frameList("CHAP")) {
+        if (const auto* f = dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(chapter)) {
+            later.chapterIds.insert(chapter_id_text(f->elementID()));
+        }
+    }
+    for (const auto* table : parsed.tag()->frameList("CTOC")) {
+        if (const auto* f =
+                dynamic_cast<const TagLib::ID3v2::TableOfContentsFrame*>(table)) {
+            later.chapterIds.insert(chapter_id_text(f->elementID()));
+        }
+    }
 }
 
 }  // namespace later_id3v2_detail
@@ -560,18 +677,22 @@ inline void read_later_id3v2_tags(TagLib::File* file) {
     auto* later = dynamic_cast<LaterId3v2Tags*>(file);
     Tag* first = later == nullptr ? nullptr : file_id3v2_tag(file, false);
     if (first == nullptr || !locate_tags(file, first, *later)) return;
-    std::set<std::string> held;
-    std::set<std::string> seen;
+    Held held;
     for (Frame* frame : frames_of(first)) {
-        if (!is_empty_text(frame)) held.insert(frame_slot(frame));
+        const std::string slot = frame_slot(frame);
+        if (is_empty_text(frame)) {
+            held.empty[slot].push_back(frame);
+        } else {
+            held.slots.insert(slot);
+        }
     }
     for (const ByteVector& raw : later->tags) {
-        fill_from_later_tag(first, raw, *later, held, seen);
+        fill_from_later_tag(first, raw, *later, held);
     }
     later->propertiesAtOpen = first->properties();
     later->chaptersAtOpen = read_id3v2_chapters(first);
     const Slots filled = slots_of(first);
-    for (const std::string& slot : seen) {
+    for (const std::string& slot : held.seen) {
         later->slotsAtOpen[slot] = slot_bytes(filled, slot);
     }
 }
@@ -604,31 +725,28 @@ inline bool plan_later_id3v2_tags(TagLib::File* file,
     later->toWrite.clear();
     later->slotsToRemove.clear();
     later->creditsToRemove.clear();
-    const Tag* first = file_id3v2_tag(file, false);
+    Tag* first = file_id3v2_tag(file, false);
     if (first == nullptr) return true;
+    drop_outdated_copies(first, *later);
     const Changes changes = changes_since_open(*later, first);
     for (const ByteVector& raw : later->tags) {
         LaterEdit edit = edit_later_tag(raw, changes, *later, first, version);
         if (edit.refused) return false;
         later->toWrite.push_back(std::move(edit.bytes));
     }
-    const Slots slots = slots_of(first);
     for (const std::string& slot : later->copiedSlots) {
-        const auto frames = slots.find(slot);
-        const bool changed =
-            changes.slots.contains(slot) &&
-            // The same value in another form is still the copy.
-            !(is_property_slot(slot) && frames != slots.end() &&
-              std::none_of(frames->second.begin(), frames->second.end(),
-                           [&](Frame* frame) {
-                               return states_change(frame, changes);
-                           }));
-        if (!changed) later->slotsToRemove.insert(slot);
+        if (!changes.slots.contains(slot)) later->slotsToRemove.insert(slot);
     }
     for (const auto& [key, _] : later->copiedCredits) {
         if (!changes.properties.contains(key)) later->creditsToRemove[key] = {};
     }
     return true;
+}
+
+/** The IDs the chapters of \a file's later tags have; a new one differs. */
+inline std::set<std::string> later_chapter_ids(TagLib::File* file) {
+    const auto* later = later_id3v2_detail::later_tags(file);
+    return later == nullptr ? std::set<std::string>() : later->chapterIds;
 }
 
 /** Right before TagLib renders the first tag: take the plan's copies out. */

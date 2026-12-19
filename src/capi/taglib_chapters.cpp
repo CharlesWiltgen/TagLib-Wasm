@@ -1,5 +1,6 @@
 #include "taglib_chapters.h"
 #include "taglib_chapter_edit.h"
+#include "taglib_later_id3v2.h"
 #include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
@@ -271,7 +272,8 @@ tl_error_code apply_chapters_from_msgpack(
                 return TL_ERROR_INVALID_INPUT;
             }
         }
-        taglib_wasm::write_id3v2_chapters(id3, entries);
+        taglib_wasm::write_id3v2_chapters(
+            id3, entries, taglib_wasm::later_chapter_ids(file));
     } else if (mp4) {
         for (const auto& entry : entries) {
             if (entry.startTimeMs >

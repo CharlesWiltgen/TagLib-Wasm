@@ -999,6 +999,217 @@ describe("a file that starts with several ID3v2 tags", () => {
       ]);
     });
 
+    const ufid = (id: string): Frame => [
+      "UFID",
+      enc.encode(`http://musicbrainz.org\0${id}`),
+    ];
+    const comment = (language: string, value: string): Frame => [
+      "COMM",
+      enc.encode(`\u0003${language}\0${value}`),
+    ];
+    const title = text("TIT2", "T");
+    /** Two tags, a property and what it reads as: the first tag's value. */
+    const SHAPES: Record<string, [Frame[], Frame[], string, string[]]> = {
+      "a recording ID as UFID and as TXXX": [
+        [title, ufid("AAAA")],
+        [text("TXXX", "MUSICBRAINZ_TRACKID\0BBBB")],
+        "MUSICBRAINZ_TRACKID",
+        ["AAAA"],
+      ],
+      "a recording ID as Picard's TXXX and as UFID": [
+        [title, text("TXXX", "MusicBrainz Track Id\0AAAA")],
+        [ufid("BBBB")],
+        "MUSICBRAINZ_TRACKID",
+        ["AAAA"],
+      ],
+      "both forms of the ID in the second tag alone": [
+        [title],
+        [ufid("AAAA"), text("TXXX", "MUSICBRAINZ_TRACKID\0BBBB")],
+        "MUSICBRAINZ_TRACKID",
+        ["AAAA", "BBBB"],
+      ],
+      "a producer as a credit and as TXXX": [
+        [title, text("TIPL", "producer\0A")],
+        [text("TXXX", "PRODUCER\0B")],
+        "PRODUCER",
+        ["A"],
+      ],
+      "a total of its own, and one in the number": [
+        [title, text("TXXX", "TRACKTOTAL\u000014")],
+        [text("TRCK", "9/14")],
+        "TRACKTOTAL",
+        ["14"],
+      ],
+      "a total in the number, and one of its own": [
+        [title, text("TRCK", "9/14")],
+        [text("TRCK", "9"), text("TXXX", "TOTALTRACKS\u000014")],
+        "TRACKNUMBER",
+        ["9/14"],
+      ],
+      "an empty standard name beside a filled other one": [
+        [title, text("TPE2", ""), text("TXXX", "ALBUM ARTIST\0First")],
+        [text("TPE2", "Second")],
+        "ALBUMARTIST",
+        ["First"],
+      ],
+    };
+
+    it(`[${backend}] no write-back of what was read loses a value of either tag`, async () => {
+      const tl = await init();
+      const results: unknown[] = [];
+      const expected: unknown[] = [];
+      for (const [name, [first, second, key, value]] of Object.entries(
+        SHAPES,
+      )) {
+        const source = cat(id3v2(first), id3v2(second), await audioOf("mp3"));
+        const file = await tl.open(source.slice());
+        const read = file.getProperty(key);
+        file.dispose();
+        const saved = Buffer.from(
+          await edited(tl, source, (f) => f.setProperties(f.properties())),
+        );
+        results.push([
+          name,
+          read,
+          saved.includes(Buffer.from(id3v2(second))),
+          // A total may move into the number; its digits stay.
+          value.filter((v) => !saved.toString("latin1").includes(v)),
+        ]);
+        expected.push([name, value, true, []]);
+      }
+      expect(results).toStrictEqual(expected);
+    });
+
+    it(`[${backend}] a raw frame write reaches the first tag`, async () => {
+      const tl = await init();
+      const about = async (second: Frame[], edit: (f: AudioFile) => void) =>
+        tagsOf(
+          await edited(
+            tl,
+            cat(id3v2([title]), id3v2(second), await audioOf("mp3")),
+            edit,
+          ),
+        );
+      expect([
+        await about([comment("XXX", "hello")], (f) =>
+          f.setId3v2Frames("COMM", [comment("eng", "hello")[1]]),
+        ),
+        await about([named], (f) =>
+          f.setId3v2Frames("TPE2", [text("TPE2", "New")[1]]),
+        ),
+      ]).toStrictEqual([
+        // The comment's value did not change: the second tag keeps its form.
+        [["TIT2=T", "COMM=eng|hello"], ["COMM=XXX|hello"]],
+        [["TIT2=T", "TPE2=New"], ["TPE2=New"]],
+      ]);
+    });
+
+    it(`[${backend}] chapter edits reach a second tag that names them otherwise`, async () => {
+      const tl = await init();
+      const chapter = (
+        id: string,
+        start: number,
+        ...frames: Frame[]
+      ): Frame => [
+        "CHAP",
+        cat(
+          enc.encode(`${id}\0`),
+          ...[start, start + 1000, 0xffffffff, 0xffffffff].map((n) =>
+            Uint8Array.from(
+              [24, 16, 8, 0].map((shift) => (n >>> shift) & 0xff),
+            ),
+          ),
+          id3v2(frames).subarray(10),
+        ),
+      ];
+      const about = async (
+        first: Frame[],
+        second: Frame[],
+        edit: (all: Chapter[]) => Chapter[],
+      ) =>
+        tagsOf(
+          await edited(
+            tl,
+            cat(
+              id3v2([title, ...first]),
+              id3v2([text("TALB", "A"), ...second]),
+              await audioOf("mp3"),
+            ),
+            (f) => f.setChapters(edit(f.getChapters())),
+          ),
+        ).map((frames) =>
+          frames
+            .filter((f) => f.startsWith("CHAP"))
+            .map((f) =>
+              [
+                f.slice(5, f.indexOf("|")),
+                ...["One", "Two", "New", "Own", "PNGsecond"].filter((t) =>
+                  f.includes(t),
+                ),
+              ].join(" "),
+            ),
+        );
+      const a = [
+        chapter("ach0", 0, text("TIT2", "One")),
+        chapter("ach1", 1000, text("TIT2", "Two")),
+      ];
+      const b = [
+        chapter("bch0", 0, text("TIT2", "One"), cover(3, "second")),
+        chapter("bch1", 1000, text("TIT2", "Two")),
+      ];
+      expect({
+        renamed: await about(a, b, ([one, two]) => [
+          { ...one, title: "New" },
+          two,
+        ]),
+        removed: await about(a, b, ([one]) => [one]),
+        replaced: await about(a, b, () => [
+          { startTimeMs: 0, endTimeMs: 700, title: "New" },
+        ]),
+        // The second tag has a chapter by the name a new one would get.
+        added: await about(
+          [chapter("chap0", 0, text("TIT2", "One"))],
+          [
+            chapter("chap0", 0, text("TIT2", "One")),
+            chapter("chap1", 5000, text("TIT2", "Own"), cover(3, "second")),
+          ],
+          (all) => [
+            ...all,
+            { startTimeMs: 1000, endTimeMs: 2000, title: "New" },
+          ],
+        ),
+      }).toStrictEqual({
+        renamed: [
+          ["ch0 New", "ch1 Two"],
+          ["ch0 New PNGsecond", "ch1 Two"],
+        ],
+        removed: [["ch0 One"], ["ch0 One PNGsecond"]],
+        replaced: [["hap0 New"], ["hap0 New"]],
+        added: [
+          ["hap0 One", "hap2 New"],
+          ["hap0 One", "hap2 New", "hap1 Own PNGsecond"],
+        ],
+      });
+    });
+
+    it(`[${backend}] tags of many frames open in good time`, async () => {
+      const tl = await init();
+      const many = (count: number, mark: string): Frame[] =>
+        Array.from({ length: count }, (_, i) => [
+          "PRIV",
+          enc.encode(`${mark}${i}\0x`),
+        ]);
+      const source = cat(
+        id3v2(many(10_000, "a")),
+        id3v2(many(1900, "b")),
+        await audioOf("mp3"),
+      );
+      const start = performance.now();
+      (await tl.open(source)).dispose();
+      // 18 s when the first tag was searched for every frame of the second.
+      expect(performance.now() - start).toBeLessThan(1500);
+    });
+
     it(`[${backend}] an edit reaches both tags whichever name each uses`, async () => {
       const tl = await init();
       const source = cat(

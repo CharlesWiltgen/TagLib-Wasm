@@ -104,6 +104,13 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file) {
         merge_lower(merged, props, genrePinned);
         genrePinned = genrePinned || hides_genre(tag, props);
     }
+    // Nor does a tag's empty spelling of a field hide its own filled one.
+    const TagLib::PropertyMap fields = by_field(merged);
+    for (const auto& [key, _] : TagLib::PropertyMap(merged)) {
+        if (!has_value(merged, key) && has_value(fields, canonical_spelling(key))) {
+            merged.erase(key);
+        }
+    }
     for (const auto& id : native.unsupportedData()) merged.addUnsupportedData(id);
     return merged;
 }

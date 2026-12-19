@@ -882,7 +882,9 @@ public:
                     return false;
                 }
             }
-            taglib_wasm::write_id3v2_chapters(mpegFile->ID3v2Tag(true), entries);
+            taglib_wasm::write_id3v2_chapters(
+                mpegFile->ID3v2Tag(true), entries,
+                taglib_wasm::later_chapter_ids(f));
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
             taglib_wasm::write_mp4_chapters(
                 mp4File, entries, taglib_wasm::mp4_chapter_style(mp4Style));

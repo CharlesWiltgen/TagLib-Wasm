@@ -329,9 +329,13 @@ inline std::string chapter_id_text(const TagLib::ByteVector& id) {
     return TagLib::String(id, TagLib::String::Latin1).to8Bit(true);
 }
 
-/** Make \a entries, in their order, the chapters of \a tag. */
+/**
+ * Make \a entries, in their order, the chapters of \a tag. A new chapter gets
+ * an ID that is not among \a reserved, those of the file's other tags.
+ */
 inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
-                                 const std::vector<ChapterEntry>& entries) {
+                                 const std::vector<ChapterEntry>& entries,
+                                 const std::set<std::string>& reserved = {}) {
     using namespace chapter_edit_detail;
     // A CHAP of another class is encrypted or damaged. It stays, and a save
     // refuses to write it, rather than being dropped without a word.
@@ -346,7 +350,8 @@ inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
     const std::set<std::string> tableIds = table_ids(tag);
     // A new chapter gets none of these IDs: an entry naming a removed chapter
     // would name the new one.
-    std::set<std::string> used = tableIds;
+    std::set<std::string> used = reserved;
+    used.insert(tableIds.begin(), tableIds.end());
     for (const auto& [id, _] : before) used.insert(id);
     bool wereStale = false;
     for (const auto& table : tables) {

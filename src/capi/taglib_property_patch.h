@@ -413,6 +413,18 @@ inline bool is_empty_echo(const TagLib::PropertyMap& current,
 }  // namespace property_patch_detail
 
 /**
+ * A file that shows values in its first tag which only a later one holds
+ * (taglib_later_id3v2.h).
+ */
+class ShowsCopies {
+public:
+    virtual ~ShowsCopies() = default;
+    /** Whether the first tag's \a values of \a key are such a copy. */
+    virtual bool is_copy(const TagLib::String& key,
+                         const TagLib::StringList& values) const = 0;
+};
+
+/**
  * Apply \a edits to \a file: each named key changes in TagLib's fan-out and
  * in every other tag holding it, a removed key leaves every tag, and nothing
  * else changes.
@@ -425,13 +437,20 @@ inline void apply_property_patch(TagLib::File* file,
     using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return;
     const PropertySpellings& spellings = property_spellings();
+    const auto* copies = dynamic_cast<const ShowsCopies*>(file);
     const TagLib::PropertyMap current = read_properties(file);
+    const TagLib::PropertyMap shown = by_field(current);
     TagLib::PropertyMap delta;
     Mp4AtomNames mp4Atoms;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
         const TagLib::String key(edit.key, TagLib::String::UTF8);
         if (is_empty_echo(current, key, edit.values)) continue;
+        // Writing back what a later tag alone holds does not copy it.
+        if (copies != nullptr && shown.value(canonical_spelling(key)) == edit.values &&
+            copies->is_copy(key, edit.values)) {
+            continue;
+        }
         delta[key] = edit.values;
         if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
     }
