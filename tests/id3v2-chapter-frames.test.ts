@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
+import { deflateSync } from "node:zlib";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import type { Chapter } from "../src/index.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -633,6 +634,52 @@ describe("the frames inside an ID3v2 chapter", () => {
           ),
         ).toBe(true);
       } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a chapter with neither an ID nor a frame keeps its times`, async () => {
+      const source = await mp3With(4, [["CHAP", bare("", 5000)]]);
+      const { chapters } = await edited(backend, source);
+      expect(chapters.map(({ id, times }) => [id, times])).toStrictEqual([
+        ["", [5000, 6000]],
+      ]);
+    });
+
+    it(`[${backend}] an empty table inside another stays listed`, async () => {
+      const source = await mp3With(4, [
+        ["CHAP", bare("c1", 0)],
+        ["CTOC", table("top", ["c1", "none"])],
+        ["CTOC", table("none", [])],
+      ]);
+      const result = await edited(backend, source, (file) =>
+        file.setChapters(file.getChapters()),
+      );
+      expect(
+        result.contents.map(({ id, children }) => [id, children]),
+      ).toStrictEqual([
+        ["top", ["c1", "none"]],
+        ["none", []],
+      ]);
+    });
+
+    it(`[${backend}] raw chapters with compressed frames do not use up a limit`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const large = cat(
+        syncsafe(3_000_000),
+        deflateSync(
+          cat(
+            enc.encode("\0image/png\0\u0003\0"),
+            new Uint8Array(2_999_987).fill(7),
+          ),
+        ),
+      );
+      const raw = cat(bare("c1", 0), frame(4, "APIC", large, 0x09));
+      const source = await mp3With(4, []);
+      for (let i = 0; i < 24; i++) {
+        const file = await tl.open(source.slice());
+        file.setId3v2Frames("CHAP", [raw]);
+        expect(file.save(), `file ${i}`).toBe(true);
         file.dispose();
       }
     });

@@ -341,8 +341,12 @@ private:
         // TagLib wants 18 bytes, and an empty ID leaves 17. Too few of these
         // to be taken for a frame.
         if (start <= fields.size()) own.append(TagLib::ByteVector(3, '\0'));
+        // TagLib reads as much as the header states, and moves on by it later.
+        const unsigned int size = header->frameSize();
+        header->setFrameSize(own.size() - header->size());
         TagLib::ID3v2::Frame* frame =
             FrameFactory::createFrame(own, header, tagHeader);
+        frame->header()->setFrameSize(size);
         struct Deeper {
             unsigned int& depth;
             explicit Deeper(unsigned int& d) : depth(d) { ++depth; }

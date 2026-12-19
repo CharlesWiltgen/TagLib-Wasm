@@ -202,25 +202,27 @@ inline void sort_entries(TableOfContentsFrame* table, const Places& places) {
     table->setChildElements(children);
 }
 
-/** Take entries out of \a tables that name neither a chapter nor a table. */
-inline bool remove_dangling(const std::vector<Contents>& tables,
-                            const Places& places) {
-    std::set<std::string> tableIds;
-    for (const auto& table : tables) {
-        tableIds.insert(id_bytes(table.frame->elementID()));
+/** The IDs of the tables of contents in \a tag, empty ones included. */
+inline std::set<std::string> table_ids(const Tag* tag) {
+    std::set<std::string> ids;
+    for (const auto* table : frames_as<TableOfContentsFrame>(tag, "CTOC")) {
+        ids.insert(id_bytes(table->elementID()));
     }
-    bool removed = false;
+    return ids;
+}
+
+/** Take entries out of \a tables that name neither a chapter nor a table. */
+inline void remove_dangling(const Tag* tag, const std::vector<Contents>& tables,
+                            const Places& places) {
+    const std::set<std::string> tableIds = table_ids(tag);
     for (const auto& table : tables) {
         ByteVectorList children;
         for (const auto& child : table.frame->childElements()) {
             const std::string id = id_bytes(child);
             if (places.contains(id) || tableIds.contains(id)) children.append(child);
         }
-        if (children.size() == table.frame->entryCount()) continue;
         table.frame->setChildElements(children);
-        removed = true;
     }
-    return removed;
 }
 
 /** Remove the \a tables left without entries, and the entries naming them. */
@@ -234,7 +236,7 @@ inline void remove_emptied(Tag* tag, std::vector<Contents> tables,
         if (empty == tables.end()) return;
         tag->removeFrame(empty->frame);
         tables.erase(empty);
-        remove_dangling(tables, places);
+        remove_dangling(tag, tables, places);
     }
 }
 
@@ -265,7 +267,7 @@ inline void update_tables(Tag* tag, const std::vector<Contents>& tables,
                           std::vector<bool> isNew, bool wereStale) {
     if (tables.empty()) return;
     const Places places = places_of(chapters);
-    remove_dangling(tables, places);
+    remove_dangling(tag, tables, places);
     if (wereStale) {
         // The tables named other chapters: those they miss are entered too.
         std::set<size_t> listed;
@@ -326,10 +328,7 @@ inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
     });
     const std::vector<Contents> tables = tables_of(tag, old);
     const Places before = places_of(old);
-    std::set<std::string> tableIds;
-    for (const auto& table : tables) {
-        tableIds.insert(id_bytes(table.frame->elementID()));
-    }
+    const std::set<std::string> tableIds = table_ids(tag);
     // A new chapter gets none of these IDs: an entry naming a removed chapter
     // would name the new one.
     std::set<std::string> used = tableIds;

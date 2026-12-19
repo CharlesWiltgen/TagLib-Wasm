@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { clearTags } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -833,6 +834,42 @@ describe("a file that starts with several ID3v2 tags", () => {
       expect(
         tagsOf(await edited(tl, source, (f) => f.stripId3Tags())),
       ).toStrictEqual([]);
+    });
+
+    it(`[${backend}] an edit of a later tag unpacks no more than its limit`, async () => {
+      const tl = await init();
+      const packed = cat(
+        syncsafe(40_000_000),
+        deflateSync(new Uint8Array(40_000_000)),
+      );
+      const frames = Array.from({ length: 60 }, () => {
+        const header = cat(enc.encode("PRIV"), syncsafe(packed.length));
+        return cat(header, Uint8Array.of(0, 0x09), packed);
+      });
+      const album = id3v2([text("TALB", "Album")]).subarray(10);
+      const body = cat(album, ...frames);
+      const second = cat(
+        enc.encode("ID3"),
+        Uint8Array.of(4, 0, 0),
+        syncsafe(body.length),
+        body,
+      );
+      const file = await tl.open(
+        cat(
+          id3v2([text("TIT2", "T"), text("TALB", "Album")]),
+          second,
+          await audioOf("mp3"),
+        ),
+      );
+      try {
+        file.setProperty("album", "New");
+        const start = performance.now();
+        expect(file.save()).toBe(true);
+        // 7 s when each frame had a limit of its own.
+        expect(performance.now() - start).toBeLessThan(2500);
+      } finally {
+        file.dispose();
+      }
     });
 
     it(`[${backend}] an empty first tag hides and loses nothing`, async () => {

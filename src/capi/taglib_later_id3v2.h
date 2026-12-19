@@ -304,8 +304,12 @@ inline Changes changes_since_open(const LaterId3v2Tags& later, const Tag* first)
     return changes;
 }
 
-/** The slot of the frame with these \a bytes in an ID3v2.\a version tag. */
-inline std::string raw_slot(const ByteVector& bytes, unsigned int version) {
+/**
+ * The slot of the frame with these \a bytes in an ID3v2.\a version tag. The
+ * frames of one tag share a \a factory, and with it the limit on inflating.
+ */
+inline std::string raw_slot(const Id3v2FrameFactory& factory,
+                            const ByteVector& bytes, unsigned int version) {
     const ByteVector id = bytes.mid(0, 4);
     // The rest of an ID3v2.3 date; TagLib joins TDAT and TIME to TYER.
     if (version == 3 && (id == "TDAT" || id == "TIME" || id == "TRDA")) {
@@ -313,8 +317,6 @@ inline std::string raw_slot(const ByteVector& bytes, unsigned int version) {
     }
     TagLib::ID3v2::Header header;
     header.setMajorVersion(version);
-    // Not the shared one: what it inflates counts against one tag's limit.
-    const Id3v2FrameFactory factory;
     const std::unique_ptr<Frame> frame(factory.createFrame(bytes, &header));
     if (frame == nullptr || !is_renderable(frame.get())) return {};
     return frame_slot(frame.get());
@@ -404,9 +406,10 @@ inline LaterEdit edit_later_tag(const ByteVector& raw, const Changes& changes,
         if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag);
         return {tag->render(version)};
     }
+    const Id3v2FrameFactory factory;
     ByteVector frames;
     for (const ByteVector& frame : plain->frames) {
-        if (!edited.contains(raw_slot(frame, plain->version))) {
+        if (!edited.contains(raw_slot(factory, frame, plain->version))) {
             frames.append(frame);
         }
     }
