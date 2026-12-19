@@ -1989,6 +1989,45 @@ describe("a save writes only what was asked for", () => {
       expect(took).toBeLessThan(1500);
     });
 
+    it(`[${backend}] clearing the ratings removes one that does not read as a rating`, async () => {
+      const source = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const rated = await saved(source, (file) =>
+        file.setProperty("RATING", "3/5"),
+      );
+      const bytes = await saved(rated, (file) => {
+        expect(file.getRatings()).toStrictEqual([]);
+        file.setRatings([]);
+      });
+      expect(containsBytes(bytes, enc.encode("RATING="))).toBe(false);
+    });
+
+    it(`[${backend}] a save after a partial save-as is no edit`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-step1-"));
+      try {
+        const [second, third] = ["b.mp3", "c.mp3"].map((n) => join(dir, n));
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const source = cat(await titled(3), new Uint8Array(2_000_000));
+        const file = await tl.open(
+          new File([new Uint8Array(source)], "a.mp3"),
+          {
+            partial: true,
+          },
+        );
+        file.tag().setTitle("New");
+        await file.saveToFile(second, { id3v2Version: 3 });
+        await file.saveToFile(third);
+        file.dispose();
+        expect(
+          sameBytes(
+            new Uint8Array(await readFile(third)),
+            new Uint8Array(await readFile(second)),
+          ),
+        ).toBe(true);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
     it(`[${backend}] a date part that cannot be converted stays`, async () => {
       const source = cat(
         asVersion(

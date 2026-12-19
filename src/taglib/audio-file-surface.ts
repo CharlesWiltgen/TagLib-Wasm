@@ -388,7 +388,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         );
       }
     }
-    if (isWriteBack(ratings, () => this.getRatings())) return;
+    // A rating such as "3/5" is no rating to show, and one to remove.
+    const unread = ratings.length === 0 && this.getProperty("RATING");
+    if (!unread && isWriteBack(ratings, () => this.getRatings())) return;
     this.handle.setRatings(
       ratings.map((r) => ({
         rating: sanitizeRatingValue(r.rating),

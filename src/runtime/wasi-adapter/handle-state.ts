@@ -132,6 +132,7 @@ export function markEdited(state: HandleState): void {
 
 /** Close the current live handle (used by reload and destroy). */
 function closeLive(state: HandleState): void {
+  state.edited = false;
   if (state.live !== 0) {
     state.wasi.tl_live_dispose(state.live);
     state.live = 0;

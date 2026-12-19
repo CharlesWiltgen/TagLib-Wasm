@@ -157,6 +157,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {
+      edited = false;
       const loaded =
         filenameHint !== undefined && raw.loadFromBufferNamed !== undefined
           ? raw.loadFromBufferNamed(buffer, filenameHint)
@@ -167,6 +168,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return raw;
     },
     loadFromBufferLike(buffer: Uint8Array, nativeClass: unknown): boolean {
+      edited = false;
       return (
         raw.loadFromBufferLike?.(buffer, nativeClass as EmbindFileHandle) ??
         false
@@ -178,6 +180,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       totalSize: number,
       nativeClass: unknown,
     ): boolean {
+      edited = false;
       return (
         raw.loadPartialLike?.(
           head,
@@ -193,6 +196,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       totalSize: number,
       filenameHint?: string,
     ): boolean {
+      edited = false;
       const loaded =
         filenameHint !== undefined && raw.loadPartialNamed !== undefined
           ? raw.loadPartialNamed(head, tail, totalSize, filenameHint)
