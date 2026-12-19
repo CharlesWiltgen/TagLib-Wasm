@@ -82,6 +82,17 @@ Object.values(PROPERTIES).forEach((prop) => {
   such as an integer `BARCODE`. A field that is stored without text, such
   as that `BARCODE` or an iTunes podcast flag, reads as `[""]`, and the canonical
   spelling wins over a read alias even then.
+- **Writing back what you read changes nothing.** Read a file, change one field
+  and write the whole map back: only that field is edited. This matters because a
+  file can store a field more than once, such as a FLAC title beside an ID3v2
+  title that differs. `properties()` shows one of them, and the other is kept
+  until you write a _different_ value, which then replaces both. The same holds
+  for `tag()`, pictures, ratings, lyrics, chapters and every other getter with a
+  setter, in every format. To make the copies agree on the value you already see,
+  remove the field first and then write it.
+- **What you write is in the format's own tag.** When only another tag holds the
+  field, its value is copied there, so `stripId3Tags()` afterwards loses nothing
+  you wrote.
 - **Empty lists remove; empty strings are values.** `setProperties({ key: [] })`,
   `setProperty(key, "")` and `removeProperty(key)` remove the projected key.
   An empty string inside a value array (`{ key: [""] }`) is a value, not a

@@ -819,14 +819,12 @@ public:
                 chapters.call<void>("push", obj);
             }
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            TagLib::MP4::ChapterList list = mp4File->qtChapters();
-            const char* source = "quicktime";
-            if (list.isEmpty()) { list = mp4File->neroChapters(); source = "nero"; }
-            for (const auto& ch : list) {
+            const auto shown = taglib_wasm::shown_mp4_chapters(mp4File);
+            for (const auto& ch : shown.list) {
                 val obj = val::object();
                 long long st = ch.startTime();
                 obj.set("startTimeMs", static_cast<double>(st < 0 ? 0 : st));
-                obj.set("source", std::string(source));
+                obj.set("source", std::string(shown.source));
                 if (!ch.title().isEmpty())
                     obj.set("title", ch.title().to8Bit(true));
                 chapters.call<void>("push", obj);
@@ -835,7 +833,8 @@ public:
         return chapters;
     }
 
-    // Replace all chapters. mp4Style is "quicktime" (default) | "nero" | "both".
+    // Replace all chapters. mp4Style is "quicktime" | "nero" | "both", or "" when
+    // the caller names none (set_mp4_chapters).
     bool setChapters(const val& chapters, const std::string& mp4Style) {
         requireValid();
         if (!chapters.isArray()) return false;
@@ -873,7 +872,7 @@ public:
             }
             taglib_wasm::set_id3v2_chapters(mpegFile, entries);
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            taglib_wasm::write_mp4_chapters(
+            taglib_wasm::set_mp4_chapters(
                 mp4File, entries, taglib_wasm::mp4_chapter_style(mp4Style));
         }
         return true;
@@ -1018,9 +1017,7 @@ public:
                     event["type"].as<int>())));
         }
         frame->setSynchedEvents(events);
-        taglib_wasm::OwnedId3v2Frames frames;
-        frames.push_back(std::move(frame));
-        taglib_wasm::set_id3v2_frames(mpeg, "ETCO", std::move(frames));
+        taglib_wasm::set_one_id3v2_frame(mpeg, std::move(frame));
         return true;
     }
 

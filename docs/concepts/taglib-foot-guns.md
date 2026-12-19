@@ -293,6 +293,22 @@ an edit to an unrelated field such as the title:
 `tests/live-round11-fixes.test.ts` ("physical ID3v1 presence survives save")
 and `tests/wasi-path-io.test.ts`.
 
+## Property writes: saving what was read overwrites another tag
+
+**TagLib.** A file can store a field more than once: a FLAC has its own tags and
+often ID3v2 tags that another program added, and an MP3 can have ID3v2, APEv2 and
+ID3v1. A read shows one value. TagLib's `setProperties()` writes the map it is
+given to every tag it manages, so a program that reads all fields and saves them
+again replaces the values it never saw.
+
+**TagLib-Wasm.** A value written exactly as it was read is no edit and changes
+nothing in any tag. This holds for every getter with a setter: properties, the
+`tag()` fields, pictures, ratings, lyrics, chapters, timed lyrics, event times and
+raw frames. A value that differs is an edit and replaces every copy.
+
+**Tests.** `tests/live-edit-model.test.ts` ("writing back what was read saves the
+same bytes as no edit", "values written back as they were read change no tag").
+
 ## Property writes: an edit to one field rewrites every tag
 
 **TagLib.** `File::setProperties()` replaces the whole property map, and each

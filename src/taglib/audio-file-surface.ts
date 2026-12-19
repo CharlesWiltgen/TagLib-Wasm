@@ -265,7 +265,9 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       ...(c.title !== undefined ? { title: c.title } : {}),
       source,
     }));
-    this.handle.setChapters(raw, style);
+    // The native side must know whether a style was named: without one, chapters
+    // written back as they were read are no edit (ADR-012).
+    this.handle.setChapters(raw, options?.mp4ChapterStyle ?? "");
   }
 
   getSynchronizedLyrics(): SynchronizedLyrics[] {

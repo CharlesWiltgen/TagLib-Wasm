@@ -415,7 +415,9 @@ describe("the frames inside an ID3v2 chapter", () => {
         ["CHAP", shared(0, "early")],
       ]);
       const { chapters } = await edited(backend, source, (file) =>
-        file.setChapters(file.getChapters()),
+        file.setChapters(
+          file.getChapters().map((c) => ({ ...c, title: "New" })),
+        ),
       );
       expect(
         chapters.map(({ times, rest }) => [times[0], rest[0][1]]),
@@ -598,7 +600,9 @@ describe("the frames inside an ID3v2 chapter", () => {
         ),
       );
       try {
-        file.setChapters(file.getChapters());
+        file.setChapters(
+          file.getChapters().map((c) => ({ ...c, title: "New" })),
+        );
         expect(() => file.save()).toThrow(/CHAP/);
       } finally {
         file.dispose();
@@ -653,7 +657,9 @@ describe("the frames inside an ID3v2 chapter", () => {
         ["CTOC", table("none", [])],
       ]);
       const result = await edited(backend, source, (file) =>
-        file.setChapters(file.getChapters()),
+        file.setChapters(
+          file.getChapters().map((c) => ({ ...c, title: "New" })),
+        ),
       );
       expect(
         result.contents.map(({ id, children }) => [id, children]),

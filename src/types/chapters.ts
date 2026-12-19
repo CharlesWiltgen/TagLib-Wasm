@@ -52,8 +52,10 @@ export interface SetChaptersOptions {
   /**
    * MP4 files only. Selects which chapter structure(s) to write (other
    * structures are removed, so the file ends up with exactly what is
-   * requested):
-   * - `"quicktime"` (default): a QuickTime chapter track — the standard
+   * requested). Without this option, chapters written back exactly as
+   * `getChapters()` returned them change nothing, and any others are written as
+   * `"quicktime"`:
+   * - `"quicktime"`: a QuickTime chapter track — the standard
    *   mechanism, honored by Apple Books / Podcasts / iOS and most players.
    * - `"nero"`: a Nero `chpl` atom — read by ffmpeg / foobar2000 / MP4Box but
    *   ignored by Apple devices; hard limit of 255 chapters.

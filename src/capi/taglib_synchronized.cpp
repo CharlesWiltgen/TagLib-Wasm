@@ -330,9 +330,7 @@ void write_etco(TagLib::File* file, const EtcoEntry& entry) {
         events.append(EtcoFrame::SynchedEvent(
             event.timeMs, static_cast<EtcoFrame::EventType>(event.type)));
     frame->setSynchedEvents(events);
-    taglib_wasm::OwnedId3v2Frames frames;
-    frames.push_back(std::move(frame));
-    taglib_wasm::set_id3v2_frames(file, "ETCO", std::move(frames));
+    taglib_wasm::set_one_id3v2_frame(file, std::move(frame));
 }
 
 bool read_synchronized_etco(mpack_reader_t* reader, bool& etco_found,

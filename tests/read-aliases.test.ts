@@ -750,14 +750,23 @@ describe("untouched alias spellings survive a merge", () => {
         [],
       );
       const file = await tl.open(seeded);
+      const kept = () => count(file.getFileBuffer(), "ORGANIZATION=Org");
+      // The label as it was read is no edit (ADR-012).
       file.setProperties({ label: ["Lab"] });
       file.save();
-      const first = count(file.getFileBuffer(), "ORGANIZATION=Org");
+      const unchanged = kept();
+      file.setProperties({ label: ["New"] });
+      file.save();
+      const first = kept();
       file.tag().setTitle("Edited");
       file.save();
-      const second = count(file.getFileBuffer(), "ORGANIZATION=Org");
+      const second = kept();
       file.dispose();
-      expect({ first, second }).toStrictEqual({ first: 0, second: 0 });
+      expect({ unchanged, first, second }).toStrictEqual({
+        unchanged: 1,
+        first: 0,
+        second: 0,
+      });
     });
   }
 });
@@ -913,8 +922,9 @@ describe("write normalization (taglib-7ru2)", () => {
 
 describe("typed write canonicalizes a legacy APEv2-named comment", () => {
   // Consumer flow: a source FLAC carries the APEv2-style names an older tool
-  // wrote. A typed batch write must leave ONE canonical field, not a
-  // duplicate — no direct raw property write/clear is needed.
+  // wrote. A typed batch write of a new value must leave ONE canonical field, not
+  // a duplicate — no direct raw property write/clear is needed. (The value as it
+  // was read is no edit: ADR-012.)
   const CASES = [
     {
       legacy: "MUSICBRAINZ_ALBUMTYPE",
@@ -943,10 +953,11 @@ describe("typed write canonicalizes a legacy APEv2-named comment", () => {
           );
           await writeFile(path, src);
           await TagLib.initialize({ forceWasmType: backend });
+          const written = `New ${value}`;
           const tags =
             typed === "releaseType"
-              ? { releaseType: [value] }
-              : { releaseStatus: [value] };
+              ? { releaseType: [written] }
+              : { releaseStatus: [written] };
           const result = await writeTagsBatch([{ path, tags }], {
             concurrency: 1,
           });
@@ -959,7 +970,7 @@ describe("typed write canonicalizes a legacy APEv2-named comment", () => {
 
           const readBack = await readTags(buf);
           expect((readBack as Record<string, unknown>)[typed]).toStrictEqual([
-            value,
+            written,
           ]);
         } finally {
           await rm(dir, { recursive: true, force: true });

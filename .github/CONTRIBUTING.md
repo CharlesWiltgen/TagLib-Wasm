@@ -132,6 +132,13 @@ simulate an npm consumer in a scratch directory.
   `docs/concepts/taglib-foot-guns.md` stating TagLib's behavior and what
   TagLib-Wasm does instead. Calling a data-losing default "TagLib's behavior"
   is not a fix.
+- **A value written back as it was read is no edit.** On every write surface, in
+  every format, on both backends: handing back what a getter returned changes
+  nothing stored, not another tag's value for the field, nor a second one under
+  another name. A value that differs is an edit and reaches every tag that holds
+  the field. A new setter compares in the native layer with what its getter
+  shows, and joins the table in `tests/live-edit-model.test.ts` ("writing back
+  what was read saves the same bytes as no edit").
 - **Avoid patch-on-patch solutions.** Owner standing directive: _"Avoid
   patch-on-patch solutions — you own the entire codebase."_ When a defect
   exposes a wrong boundary or model, fix that layer and migrate every caller.

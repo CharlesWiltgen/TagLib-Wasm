@@ -296,6 +296,28 @@ inline TagLib::List<TagLib::VariantMap> read_pictures(TagLib::File* file) {
     return pictures.isEmpty() ? file->complexProperties("PICTURE") : pictures;
 }
 
+/**
+ * Whether \a pictures are those \a file shows, as a caller can state them. Writing
+ * them back is no edit: another tag's cover may differ.
+ */
+inline bool are_shown_pictures(TagLib::File* file,
+                               const TagLib::List<TagLib::VariantMap>& pictures) {
+    using namespace picture_append_detail;
+    const auto shown = read_pictures(file);
+    return shown.size() == pictures.size() &&
+           std::equal(shown.begin(), shown.end(), pictures.begin(),
+                      [](const auto& a, const auto& b) {
+                          return variant_string(a, "pictureType") ==
+                                     variant_string(b, "pictureType") &&
+                                 variant_string(a, "description") ==
+                                     variant_string(b, "description") &&
+                                 normalize_picture_mime(variant_string(a, "mimeType")) ==
+                                     normalize_picture_mime(
+                                         variant_string(b, "mimeType")) &&
+                                 variant_data(a) == variant_data(b);
+                      });
+}
+
 /** Replace all pictures on \a file. An empty list clears them.
  *
  * An empty list always succeeds: there is nothing to store, so a format with no
@@ -308,6 +330,7 @@ inline TagLib::List<TagLib::VariantMap> read_pictures(TagLib::File* file) {
 inline bool set_pictures(
     TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
     if (!file) return false;
+    if (!pictures.isEmpty() && are_shown_pictures(file, pictures)) return true;
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         if (pictures.isEmpty()) {
             if (auto* tag = mp4->tag()) tag->removeItem("covr");

@@ -276,6 +276,11 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // [""] is stored where the container can represent an empty value (MP3, MP4,
 // WAV) and dropped where it cannot (FLAC, Ogg).
 
+// Write-back contract: a value written exactly as a getter returned it is NO
+// edit, for every getter/setter pair, in every format. So
+// setProperties({ ...audioFile.properties(), title: ["New"] }) edits the title
+// alone. A value that differs replaces every copy of the field in the file.
+
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all
 // return string[] (undefined = absent). Scalars exist only in the typed

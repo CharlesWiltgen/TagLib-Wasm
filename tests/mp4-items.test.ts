@@ -2831,19 +2831,16 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { "©lyr": "NEW" },
     },
     {
-      name: "a full properties() rewrite canonicalizes a lone alias atom",
+      name: "properties() written back leaves a lone alias atom as it is",
       freeform: [["UPC", "222"]],
       edit: (file) => {
         file.setMP4Item(atom("UPC"), "I");
         file.setProperties(file.properties());
       },
-      delta: {
-        [freeformLineKey("UPC")]: null,
-        [freeformLineKey("BARCODE")]: "I",
-      },
+      delta: { [freeformLineKey("UPC")]: "I" },
     },
     {
-      name: "a full properties() rewrite keeps the canonical atom's value",
+      name: "properties() written back keeps both of two differing atoms",
       freeform: [
         ["BARCODE", "111"],
         ["UPC", "222"],
@@ -2852,7 +2849,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         file.setMP4Item(atom("UPC"), "I");
         file.setProperties(file.properties());
       },
-      delta: { [freeformLineKey("UPC")]: null },
+      delta: { [freeformLineKey("UPC")]: "I" },
     },
   ];
 
@@ -4461,8 +4458,8 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
   //
   // A path-mode save-as (WASI) and a partial-load save rebuild the file on a
   // fresh source. The saved atoms must match the edit, not the overlaid read:
-  // an item edit must not turn into the field's canonical atom, equal-valued
-  // writes must still apply, and a partial clear must survive. `alac.m4a`
+  // an item edit must not turn into the field's canonical atom, a value written
+  // as it was read is no edit (ADR-012), and a partial clear must survive. `alac.m4a`
   // keeps its moov in the first 2048 bytes and its top-level atoms are
   // observable through a 256-byte footer, so the partial handle really is
   // partial (`getFileBuffer()` throws) while still reading its metadata.
@@ -4691,10 +4688,16 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       delta: { [freeformLineKey("BARCODE")]: "P" },
     },
     {
-      name: "an equal-valued property write still applies",
+      name: "a property write of the value shown leaves a differing alias",
       seed: () => seededAlac([["ALBUM ARTIST", "FF"]], { aART: "AA" }),
       edit: (file) => file.setProperties({ albumArtist: ["AA"] }),
-      delta: { [freeformLineKey("ALBUM ARTIST")]: null },
+      delta: {},
+    },
+    {
+      name: "a property write of another value replaces the alias",
+      seed: () => seededAlac([["ALBUM ARTIST", "FF"]]),
+      edit: (file) => file.setProperties({ albumArtist: ["BB"] }),
+      delta: { [freeformLineKey("ALBUM ARTIST")]: null, aART: "BB" },
     },
     {
       name: "a typed atom survives its field's property write",

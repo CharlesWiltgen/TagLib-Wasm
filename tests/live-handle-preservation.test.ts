@@ -650,7 +650,7 @@ describe("cross-backend ID3v1 preservation parity", () => {
     }
   });
 
-  it("a typed setTrack matching ID3v2 writes identical ID3v1 bytes on both backends", async () => {
+  it("a typed setTrack writes identical ID3v1 bytes on both backends", async () => {
     const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
     const seed = await mp3With({
       id3v2: [textFrame("TRCK", "5"), textFrame("TIT2", "OldTitle")],
@@ -658,25 +658,36 @@ describe("cross-backend ID3v1 preservation parity", () => {
     });
     const before = id3v1AtEnd(seed);
     expect(before?.[125], "seed is v1.0 (no NUL in the comment)").not.toBe(0);
-    const blocks = {} as Record<Backend, Uint8Array>;
-    for (const backend of BACKENDS) {
-      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
-      const file = await taglibs[backend].open(seed);
-      try {
-        file.tag().setTrack(5);
-        expect(file.save()).toStrictEqual(true);
-        const block = id3v1AtEnd(file.getFileBuffer());
-        expect(block, `${backend}: ID3v1 block is present`).toBeDefined();
-        blocks[backend] = block!;
-      } finally {
-        file.dispose();
+    const blocksAfter = async (track: number) => {
+      const blocks = {} as Record<Backend, Uint8Array>;
+      for (const backend of BACKENDS) {
+        taglibs[backend] ??= await TagLib.initialize({
+          forceWasmType: backend,
+        });
+        const file = await taglibs[backend].open(seed.slice());
+        try {
+          file.tag().setTrack(track);
+          expect(file.save()).toStrictEqual(true);
+          const block = id3v1AtEnd(file.getFileBuffer());
+          expect(block, `${backend}: ID3v1 block is present`).toBeDefined();
+          blocks[backend] = block!;
+        } finally {
+          file.dispose();
+        }
       }
-    }
+      return blocks;
+    };
+    // The track as it was read is no edit (ADR-012): the comment stays whole.
+    expect(await blocksAfter(5)).toStrictEqual({
+      wasi: before,
+      emscripten: before,
+    });
+    const blocks = await blocksAfter(6);
     expect(blocks.wasi).toStrictEqual(blocks.emscripten);
     // The named TRACKNUMBER edit legitimately reshapes the 30-byte v1.0
     // comment into the v1.1 28+NUL+track layout, exactly as WASI already did.
     expect(blocks.wasi[125], "v1.1 comment terminator").toStrictEqual(0);
-    expect(blocks.wasi[126], "v1.1 track byte").toStrictEqual(5);
+    expect(blocks.wasi[126], "v1.1 track byte").toStrictEqual(6);
     expect(blocks.wasi[127], "ID3v1 genre is preserved").toStrictEqual(17);
   });
 });

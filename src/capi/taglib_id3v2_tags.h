@@ -9,7 +9,7 @@
  * of its own; nothing is copied between them:
  *   - A read takes a field from the first tag that holds it: frames through
  *     shown_id3v2_frames, properties through read_properties.
- *   - A write of a field as it is shown is no edit of it. Any other changes the
+ *   - A write of a field as it is shown is no edit of it (ADR-012). Any other changes the
  *     field in the first tag and in every other that holds it: frames through
  *     set_id3v2_frames and its neighbours, properties through
  *     apply_property_patch, chapters through set_id3v2_chapters.
@@ -363,9 +363,10 @@ inline std::vector<TagLib::ID3v2::Frame*> shown_id3v2_frames(
 using OwnedId3v2Frames = std::vector<std::unique_ptr<TagLib::ID3v2::Frame>>;
 
 /**
- * Make \a fresh the frames with \a id that \a file shows. In a file with one
- * ID3v2 tag they replace that tag's. With several, only the fields that change
- * do: in the first tag, and in each other that holds the field.
+ * Make \a fresh the frames with \a id that \a file shows; those it shows already
+ * are no edit (ADR-012). In a file with one ID3v2 tag they replace that tag's.
+ * With several, only the fields that change do: in the first tag, and in each
+ * other that holds the field.
  */
 inline void set_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& id,
                              OwnedId3v2Frames fresh) {
@@ -374,6 +375,11 @@ inline void set_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& id,
     const std::vector<Tag*> tags = id3v2_tags(file);
     if (tags.empty()) return;
     if (tags.size() == 1) {
+        const auto held = shown_id3v2_frames(file, id);
+        const bool same = std::equal(
+            held.begin(), held.end(), fresh.begin(), fresh.end(),
+            [](Frame* a, const auto& b) { return same_frame(a, b.get()); });
+        if (same) return;
         tags.front()->removeFrames(id);
         for (auto& frame : fresh) tags.front()->addFrame(frame.release());
         return;
@@ -399,6 +405,22 @@ inline void set_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& id,
         if (!before.contains(field)) changed.insert(field);
     }
     write_fields(tags, id, changed, after);
+}
+
+/**
+ * Make \a fresh the one frame with its ID. A tag can hold more, of which a read
+ * shows the first; \a fresh is no edit when that states the same.
+ */
+inline void set_one_id3v2_frame(TagLib::File* file,
+                                std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
+    const TagLib::ByteVector id = fresh->frameID();
+    const auto shown = shown_id3v2_frames(file, id);
+    if (!shown.empty() && id3v2_tags_detail::same_frame(shown.front(), fresh.get())) {
+        return;
+    }
+    OwnedId3v2Frames frames;
+    frames.push_back(std::move(fresh));
+    set_id3v2_frames(file, id, std::move(frames));
 }
 
 /**

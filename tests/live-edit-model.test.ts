@@ -12,8 +12,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyTags, readTags, setBufferMode } from "../src/simple/index.ts";
-import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
+import { FileOperationError, UnsupportedFormatError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
@@ -1418,5 +1418,275 @@ describe("a stored field without text", () => {
         file.dispose();
       }
     });
+  }
+});
+
+describe("values written back as they were read change no tag", () => {
+  const title = (value: string) => textFrame("TIT2", value);
+  for (const backend of BACKENDS) {
+    const about = async (
+      source: Uint8Array,
+      marks: string[],
+      edit: (file: AudioFile) => void,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        edit(file);
+        // FLAC has no such option, and ignores it.
+        file.save({ id3v1: "write" });
+        const bytes = file.getFileBuffer();
+        return marks.filter((mark) => containsBytes(bytes, enc.encode(mark)));
+      } finally {
+        file.dispose();
+      }
+    };
+    const echo = (file: AudioFile) => file.setProperties(file.properties());
+    const typed = (file: AudioFile) => {
+      file.tag().setTitle(file.tag().title);
+      file.setProperty("title", file.getProperty("title")?.[0] ?? "");
+    };
+    const real = (file: AudioFile) => file.setProperty("title", "Red");
+    const flacOf = async (...tags: Uint8Array[][]) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      );
+      try {
+        file.setProperty("title", "Blue");
+        file.save();
+        return cat(...tags.map(id3v2Tag), file.getFileBuffer());
+      } finally {
+        file.dispose();
+      }
+    };
+    const cases: [string, () => Promise<Uint8Array>, string[]][] = [
+      ["a FLAC with an ID3v2 tag", () => flacOf([title("Other")]), ["Other"]],
+      [
+        "a FLAC with two ID3v2 tags",
+        () => flacOf([title("Other")], [title("Third")]),
+        ["Other", "Third"],
+      ],
+      [
+        "an MP3 with APEv2 and ID3v1 tags",
+        () =>
+          mp3With({
+            id3v2: [title("Blue"), textFrame("TRCK", "3/12")],
+            ape: [apeText("Title", "Other"), apeText("Track", "7/98765")],
+            id3v1: { title: "Third" },
+          }),
+        ["Other", "Third", "98765"],
+      ],
+    ];
+    for (const [name, source, others] of cases) {
+      it(`[${backend}] ${name}`, async () => {
+        const bytes = await source();
+        const marks = ["Blue", "Red", ...others];
+        const titles = others.filter((mark) => mark !== "98765");
+        expect({
+          echo: await about(bytes, marks, echo),
+          typed: await about(bytes, marks, typed),
+          real: await about(bytes, ["Blue", "Red", ...titles], real),
+        }).toStrictEqual({
+          echo: ["Blue", ...others],
+          typed: ["Blue", ...others],
+          real: ["Red"],
+        });
+      });
+    }
+
+    it(`[${backend}] but fill a field the format's own tag lacks`, async () => {
+      const source = await flacOf([title("Other"), textFrame("TCOM", "Only")]);
+      expect(
+        await about(source, ["Blue", "Only"], (file) => {
+          echo(file);
+          file.stripId3Tags({ v2: true });
+        }),
+      ).toStrictEqual(["Blue", "Only"]);
+    });
+
+    it(`[${backend}] pictures beside an APEv2 cover`, async () => {
+      const picture = (mark: string) =>
+        cat(
+          new Uint8Array([0]),
+          enc.encode("image/png\0"),
+          new Uint8Array([3, 0]),
+          enc.encode(mark),
+        );
+      const cover = apeText("Cover Art (Front)", "c.png\0ApeArt");
+      cover[4] = 2;
+      const source = await mp3With({
+        id3v2: [title("T"), frame("APIC", picture("OwnArt"))],
+        ape: [cover],
+      });
+      const marks = ["OwnArt", "ApeArt"];
+      expect([
+        await about(source, marks, (f) => f.setPictures(f.getPictures())),
+        await about(source, marks, (f) => f.removePictures()),
+      ]).toStrictEqual([marks, []]);
+    });
+
+    it(`[${backend}] ratings and chapters of an M4A stored twice`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+      );
+      seed.setMP4FreeformItems(
+        ["RATING", "rating"].map((name, i) => ({
+          mean: "com.apple.iTunes",
+          name,
+          type: "utf8" as const,
+          value: ["0.5", "0.25"][i],
+        })),
+      );
+      seed.setChapters([{ startTimeMs: 0, title: "ChapterMark" }], {
+        mp4ChapterStyle: "both",
+      });
+      seed.save();
+      const source = seed.getFileBuffer();
+      seed.dispose();
+      const count = async (edit: (file: AudioFile) => void) => {
+        const file = await tl.open(source.slice());
+        try {
+          edit(file);
+          file.save();
+          const bytes = Buffer.from(file.getFileBuffer());
+          return [
+            file.getMP4FreeformItems().filter((i) => /^rating$/i.test(i.name))
+              .length,
+            bytes.toString("latin1").split("ChapterMark").length - 1,
+            file.getChapters()[0]?.source,
+          ];
+        } finally {
+          file.dispose();
+        }
+      };
+      expect({
+        ratings: await count((f) => f.setRatings(f.getRatings())),
+        chapters: await count((f) => f.setChapters(f.getChapters())),
+        newRating: await count((f) => f.setRating(0.75)),
+        // A named style is a request to convert.
+        nero: await count((f) =>
+          f.setChapters(f.getChapters(), { mp4ChapterStyle: "nero" }),
+        ),
+      }).toStrictEqual({
+        ratings: [2, 2, "quicktime"],
+        chapters: [2, 2, "quicktime"],
+        newRating: [1, 2, "quicktime"],
+        nero: [2, 1, "nero"],
+      });
+    });
+
+    it(`[${backend}] a second list of event times`, async () => {
+      const list = (time: number) =>
+        frame("ETCO", new Uint8Array([2, 3, 0, 0, 0, time]));
+      const source = await mp3With({ id3v2: [title("T"), list(1), list(2)] });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      try {
+        file.setEventTimingCodes(file.getEventTimingCodes());
+        const unchanged = file.getId3v2Frames("ETCO").length;
+        file.setEventTimingCodes({
+          events: [],
+        });
+        expect([unchanged, file.getId3v2Frames("ETCO").length]).toStrictEqual([
+          2, 1,
+        ]);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});
+
+// The promise itself (ADR-012), over every format and every get/set pair: a file
+// whose values are written back as they were read saves as one nobody edited.
+describe("writing back what was read saves the same bytes as no edit", () => {
+  const PAIRS: Record<string, (file: AudioFile) => void> = {
+    setProperties: (f) => f.setProperties(f.properties()),
+    setProperty: (f) => {
+      for (const [key, values] of Object.entries(f.properties())) {
+        if (values?.length === 1) f.setProperty(key, values[0]);
+      }
+    },
+    tag: (f) => {
+      const tag = f.tag();
+      tag.setTitle(tag.title);
+      tag.setArtist(tag.artist);
+      tag.setAlbum(tag.album);
+      tag.setComment(tag.comment);
+      tag.setGenre(tag.genre);
+      tag.setYear(tag.year);
+      tag.setTrack(tag.track);
+    },
+    setPictures: (f) => f.setPictures(f.getPictures()),
+    setRatings: (f) => f.setRatings(f.getRatings()),
+    setLyrics: (f) => f.setLyrics(f.getLyrics()),
+    setChapters: (f) => f.setChapters(f.getChapters()),
+    setSynchronizedLyrics: (f) =>
+      f.setSynchronizedLyrics(f.getSynchronizedLyrics()),
+    setEventTimingCodes: (f) => f.setEventTimingCodes(f.getEventTimingCodes()),
+    setMP4FreeformItems: (f) => f.setMP4FreeformItems(f.getMP4FreeformItems()),
+    setId3v2Frames: (f) => {
+      const frames = f.getId3v2Frames();
+      for (const id of new Set(frames.map((each) => each.id))) {
+        const same = frames.filter((each) => each.id === id);
+        f.setId3v2Frames(
+          id,
+          same.map(({ data }) => data),
+        );
+      }
+    },
+    setBextData: (f) => f.setBextData(f.getBextData() ?? null),
+    setIxml: (f) => f.setIxml(f.getIxml() ?? null),
+  };
+  const saved = async (
+    tl: TagLib,
+    source: Uint8Array,
+    edit: (file: AudioFile) => void = () => {},
+  ) => {
+    const file = await tl.open(source.slice());
+    try {
+      edit(file);
+      file.save();
+      return file.getFileBuffer();
+    } catch (error) {
+      if (error instanceof UnsupportedFormatError) return undefined;
+      throw error;
+    } finally {
+      file.dispose();
+    }
+  };
+  for (const backend of BACKENDS) {
+    for (const [format, path] of Object.entries(FIXTURE_PATH)) {
+      it(`[${backend}] ${format}`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const fixture = new Uint8Array(await readFile(path));
+        // Values in the fields a fixture may lack.
+        const source =
+          (await saved(tl, fixture, (f) => {
+            f.setProperties({
+              title: ["Title"],
+              albumArtist: ["One", "Two"],
+              trackNumber: ["3"],
+              totalTracks: ["12"],
+              discNumber: ["1/2"],
+              date: ["1999-02-03"],
+              comment: ["Comment"],
+              barcode: ["123"],
+              CUSTOM: ["Own"],
+            });
+          })) ?? fixture;
+        const plain = await saved(tl, source);
+        if (plain === undefined) throw new Error(`${format} does not save`);
+        const changed: string[] = [];
+        for (const [name, writeBack] of Object.entries(PAIRS)) {
+          const bytes = await saved(tl, source, writeBack);
+          if (bytes !== undefined && !sameBytes(bytes, plain))
+            changed.push(name);
+        }
+        expect(changed).toStrictEqual([]);
+      });
+    }
   }
 });
