@@ -11,6 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import {
   applyTags,
   clearTags,
@@ -1883,6 +1884,109 @@ describe("a save writes only what was asked for", () => {
           file.dispose();
         }
       }
+    });
+
+    it(`[${backend}] a date edit leaves no part of the old date behind`, async () => {
+      const dated = async (frames: [string, string][], date: string) => {
+        const tag = id3v2Tag(frames.map(([id, text]) => textFrame(id, text)));
+        const bytes = await saved(
+          cat(asVersion(tag, 3), await audio()),
+          (file) => file.setProperty("date", date),
+          { id3v2Version: 3 },
+        );
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(bytes);
+        const shown = file.getProperty("date");
+        file.dispose();
+        return shown;
+      };
+      expect([
+        await dated(
+          [
+            ["TYER", "1999"],
+            ["TDAT", "3 Feb"],
+          ],
+          "2010-05-06",
+        ),
+        await dated(
+          [
+            ["TYER", "1999"],
+            ["TIME", "1020"],
+          ],
+          "2010-05-06",
+        ),
+        await dated([["TDAT", "0302"]], "2010-05-06"),
+        await dated([["TDAT", "0302"]], "2010"),
+      ]).toStrictEqual([
+        ["2010-05-06"],
+        ["2010-05-06"],
+        ["2010-05-06"],
+        ["2010"],
+      ]);
+    });
+
+    it(`[${backend}] an unrelated edit keeps what did not get into the date`, async () => {
+      const kept = async (fields: Record<string, string>, left: string) => {
+        const tag = id3v2Tag(
+          Object.entries(fields).map(([id, text]) => textFrame(id, text)),
+        );
+        const bytes = await saved(
+          cat(asVersion(tag, 3), await audio()),
+          (file) => file.tag().setTitle("New"),
+          { id3v2Version: 3 },
+        );
+        return containsBytes(bytes, enc.encode(left));
+      };
+      expect([
+        await kept({ TYER: "1999", TDAT: "0302", TIME: "15:30" }, "15:30"),
+        await kept({ TYER: "2003-05", TDAT: "0607" }, "0607"),
+      ]).toStrictEqual([true, true]);
+    });
+
+    it(`[${backend}] an edit keeps the older date fields of an ID3v2.4 tag`, async () => {
+      const source = cat(
+        id3v2Tag([
+          textFrame("TDRC", "2003-05-06T10:20"),
+          textFrame("TDAT", "0102"),
+          textFrame("TIME", "1530"),
+        ]),
+        await audio(),
+      );
+      const bytes = await saved(source, (f) => f.tag().setTitle("New"));
+      expect(
+        ["TDAT", "TIME"].map((id) => containsBytes(bytes, enc.encode(id))),
+      ).toStrictEqual([true, true]);
+    });
+
+    it(`[${backend}] a compressed older field is kept, within the limit on inflating`, async () => {
+      const packed = (id: string, content: Uint8Array) => {
+        const body = cat(synchsafe(content.length), deflateSync(content));
+        return cat(
+          enc.encode(id),
+          synchsafe(body.length),
+          Uint8Array.of(0, 0x09),
+          body,
+        );
+      };
+      const one = cat(
+        id3v2Tag([packed("RVAD", enc.encode("adjustment"))]),
+        await audio(),
+      );
+      const bytes = await saved(one, (f) => f.tag().setTitle("New"));
+      expect(containsBytes(bytes, enc.encode("adjustment"))).toBe(true);
+
+      // 1.2 GB when each is inflated.
+      const bomb = packed("RVAD", new Uint8Array(60 * 1024 * 1024));
+      const many = cat(
+        id3v2Tag(Array.from({ length: 20 }, () => bomb)),
+        await audio(),
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const start = performance.now();
+      const file = await tl.open(many);
+      const took = performance.now() - start;
+      file.dispose();
+      expect(took).toBeLessThan(1500);
     });
 
     it(`[${backend}] a date part that cannot be converted stays`, async () => {

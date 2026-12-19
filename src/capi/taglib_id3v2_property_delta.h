@@ -295,6 +295,11 @@ inline void drop_superseded_unreadable(TagLib::ID3v2::Tag* tag,
     using TagLib::ID3v2::Frame;
     for (const auto& [key, values] : single) {
         const std::string frameId = id3v2_property_frame_id(key, values);
+        if (frameId == "TDRC") {
+            // Kept from an older tag, a day and time would join the new date.
+            tag->removeFrames("TDAT");
+            tag->removeFrames("TIME");
+        }
         if (frameId != "COMM") {
             drop_unreadable_id3v2_frames(tag, frameId);
         } else if (key == "COMMENT") {

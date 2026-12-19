@@ -187,7 +187,8 @@ public:
         note_place(tag->header());
         budget_ = kMaxInflated;
         FrameFactory::rebuildAggregateFrames(tag);
-        // TagLib writes neither. What did not get into the date stays.
+        if (tag->header()->majorVersion() >= 4) return;
+        // What the date took in is not written beside it. The rest stays.
         const auto& dates = tag->frameList("TDRC");
         const size_t length = dates.isEmpty() ? 0 : dates.front()->toString().size();
         for (auto* day : tag->frameList("TDAT")) {
@@ -207,8 +208,8 @@ public:
 protected:
     /**
      * Whether to keep a frame of an older tag. TagLib deletes the ID3v2.3 frames that
-     * ID3v2.4 does not define. Of those, TDAT and TIME have a new form, in TDRC; the
-     * others are kept as they are, unread (owner decision, 2026-12-19). ID3v2.2 has
+     * ID3v2.4 does not define. They are kept as they are, unread (owner decision,
+     * 2026-12-19); rebuildAggregateFrames() joins TDAT and TIME to TDRC. ID3v2.2 has
      * them under shorter names. One without a newer name refuses the save
      * (opaque_id3v2_frame).
      */
@@ -222,16 +223,12 @@ protected:
                 header->setFrameID(newer);
             }
         }
-        const TagLib::ByteVector id = header->frameID();
-        return known || (id.size() == 4 && id != "TDAT" && id != "TIME");
+        return known || header->frameID().size() == 4;
     }
 
     TagLib::ID3v2::Frame* createFrame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const override {
-        if (!is_current(header->frameID())) {
-            return create_opaque_frame(data, header, tagHeader);
-        }
         const bool compressed = header->compression();
         const auto content = unpacked_content(data, header, budget_);
         if (!content) {
@@ -278,6 +275,9 @@ private:
     TagLib::ID3v2::Frame* create_plain_frame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const {
+        if (!is_current(header->frameID())) {
+            return create_opaque_frame(data, header, tagHeader);
+        }
         const bool packed = header->compression() ||
                             header->dataLengthIndicator() ||
                             header->groupingIdentity();
