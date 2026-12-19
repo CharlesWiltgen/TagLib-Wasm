@@ -60,7 +60,8 @@ Object.values(PROPERTIES).forEach((prop) => {
 - Property keys use camelCase (e.g., "albumArtist", "replayGainTrackGain");
   `getProperty`/`setProperty`/`setProperties` also accept the ALL_CAPS TagLib
   wire names (e.g., "ALBUMARTIST")
-- Property values in `setProperties()` must be arrays of strings; a typed
+- Property values in `setProperties()` are arrays of strings, or a string for a
+  single value; anything else throws `MetadataError`. A typed
   boolean passed to `setProperty()` (for example `compilation`) is converted to
   the canonical `"1"`/`"0"` wire string before dispatch on both backends
 - The `PROPERTIES` constant from `taglib-wasm` provides:

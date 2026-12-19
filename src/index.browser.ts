@@ -177,6 +177,7 @@ export type {
   OpenOptions,
   Picture,
   PictureType,
+  PropertyInput,
   PropertyMap,
   SetChaptersOptions,
   SyltType,

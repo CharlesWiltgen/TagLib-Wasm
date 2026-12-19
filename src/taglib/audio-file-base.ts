@@ -3,6 +3,7 @@ import type {
   AudioProperties,
   FileType,
   MP4FreeformItem,
+  PropertyInput,
   PropertyMap,
 } from "../types.ts";
 import {
@@ -92,7 +93,7 @@ export abstract class BaseAudioFileImpl {
     return remapped;
   }
 
-  setProperties(properties: PropertyMap): void {
+  setProperties(properties: PropertyInput): void {
     // Keys go through as the caller spelled them: toNativePropertyPatch
     // resolves them, and needs every spelling to settle one named twice.
     this.handle.setProperties(properties);

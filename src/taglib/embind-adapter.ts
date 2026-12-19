@@ -14,7 +14,7 @@ import type {
   RenderOutcome,
   WasmFileHandle,
 } from "../wasm.ts";
-import type { RawMP4FreeformItem } from "../types/tags.ts";
+import type { PropertyInput, RawMP4FreeformItem } from "../types/tags.ts";
 import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
 import { encodeNativePropertyPatch } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
@@ -133,9 +133,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // applies the patch tag by tag (src/capi/taglib_property_patch.h). False
   // means the patch was malformed (nothing applied) or the apply failed part
   // way; reads then report whatever the live file holds.
-  const applyPropertyPatch = (
-    update: Readonly<Record<string, readonly string[] | undefined>>,
-  ): boolean => {
+  const applyPropertyPatch = (update: PropertyInput): boolean => {
     if (!rawProperties.setProperties(encodeNativePropertyPatch(update))) {
       throw new MetadataError(
         "write",
@@ -191,9 +189,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           : raw.loadPartial(head, tail, totalSize);
       return loaded || throwIfAmbiguous(totalSize);
     },
-    setProperties(
-      update: Readonly<Record<string, readonly string[] | undefined>>,
-    ): boolean {
+    setProperties(update: PropertyInput): boolean {
       return applyPropertyPatch(update);
     },
     setProperty(key: string, value: string): boolean {

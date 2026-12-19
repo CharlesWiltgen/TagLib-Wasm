@@ -17,6 +17,7 @@ import {
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
 import { encodePropertyMap } from "../msgpack/encoder.ts";
+import type { PropertyInput } from "../types/tags.ts";
 import { assertStorableString } from "./string-input.ts";
 
 /** Reject a property key the native stores cannot represent safely. */
@@ -27,18 +28,25 @@ export function assertValidPropertyKey(key: string): void {
   assertStorableString(key, `property key ${JSON.stringify(key)}`);
 }
 
-/** Validate one field's values before the patch reaches either binding. */
-function assertValidPropertyValues(
-  key: string,
-  values: readonly string[],
-): void {
-  for (const value of values) {
+/** The values `given` for one field states: a string is one, and "" is none. */
+function propertyValueList(key: string, given: unknown): readonly string[] {
+  const entries: unknown[] = Array.isArray(given) ? given : [given];
+  const values: string[] = [];
+  for (const value of given === "" ? [] : entries) {
+    if (typeof value !== "string") {
+      throw new MetadataError(
+        "write",
+        `Invalid property value for ${JSON.stringify(key)}: Expected a string or a list of strings, got ${value === null ? "null" : typeof value}`,
+      );
+    }
     assertStorableString(
       value,
       `property value for ${JSON.stringify(key)}`,
       "write several values as separate list entries",
     );
+    values.push(value);
   }
+  return values;
 }
 
 /**
@@ -105,13 +113,13 @@ function settleFieldEdit(
  * fields (even valid `----:` keys) are never rewritten.
  */
 export function toNativePropertyPatch(
-  update: Readonly<Record<string, readonly string[] | undefined>>,
+  update: PropertyInput,
 ): NativePropertyPatch {
   const fields = new Map<string, FieldEdit>();
-  for (const [key, values] of Object.entries(update)) {
-    if (values === undefined) continue;
+  for (const [key, given] of Object.entries(update)) {
+    if (given === undefined) continue;
     assertValidPropertyKey(key);
-    assertValidPropertyValues(key, values);
+    const values = propertyValueList(key, given);
     const field = canonicalPropertyKey(key);
     fields.set(field, settleFieldEdit(fields.get(field), { key, values }));
   }
@@ -132,9 +140,7 @@ export function toNativePropertyPatch(
  * (toNativePropertyPatch), MessagePack-encoded. Decoded by one C++ decoder
  * (src/capi/taglib_property_patch_decode.h) on either backend.
  */
-export function encodeNativePropertyPatch(
-  update: Readonly<Record<string, readonly string[] | undefined>>,
-): Uint8Array {
+export function encodeNativePropertyPatch(update: PropertyInput): Uint8Array {
   return encodePropertyMap(toNativePropertyPatch(update));
 }
 

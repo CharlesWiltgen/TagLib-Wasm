@@ -1485,7 +1485,9 @@ type PropertyMap =
 
 Merge a partial PropertyMap into the file's live TagLib property map: keys in
 the map are replaced, keys it omits are left unchanged in their existing native
-spelling, and an empty array removes a key. For the projected PropertyMap, an
+spelling, and an empty array or string removes a key. A field with one value can
+be given as a string: `{ title: "New" }` is `{ title: ["New"] }`. Anything else,
+such as a number, throws `MetadataError` before anything changes. For the projected PropertyMap, an
 edited field also replaces or removes the other ASCII-uppercased alias spellings
 that resolve to the same canonical key (for example `ALBUM ARTIST` for
 `albumArtist`). Only the named keys change, in every tag of the file that
@@ -1506,7 +1508,7 @@ changes, as in every method that writes text: no tag can store one. Write
 several values as separate list entries.
 
 ```typescript
-setProperties(properties: PropertyMap): void
+setProperties(properties: PropertyInput): void
 ```
 
 ##### getProperty()

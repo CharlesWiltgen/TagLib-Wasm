@@ -2,7 +2,7 @@
  * @fileoverview WebAssembly module interface types for Emscripten
  */
 
-import type { RawMP4FreeformItem } from "./types/tags.ts";
+import type { PropertyInput, RawMP4FreeformItem } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
 import type { FileIdentity } from "./utils/file-identity.ts";
 
@@ -166,9 +166,7 @@ export interface FileHandle {
   save(options?: SaveOptions): RenderOutcome;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
-  setProperties(
-    props: Readonly<Record<string, readonly string[] | undefined>>,
-  ): void;
+  setProperties(props: PropertyInput): void;
   getProperty(key: string): string;
   setProperty(key: string, value: string): void;
   isMP4(): boolean;

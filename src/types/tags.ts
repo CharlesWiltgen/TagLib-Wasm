@@ -350,6 +350,17 @@ export type PropertyMap = { [K in PropertyKey]?: string[] } & {
 };
 
 /**
+ * What `setProperties()` takes: a {@link PropertyMap}, where a field with one
+ * value may also be given as a plain string. An empty string or list removes
+ * the field.
+ */
+export type PropertyInput = {
+  readonly [K in PropertyKey]?: string | readonly string[];
+} & {
+  readonly [key: string]: string | readonly string[] | undefined;
+};
+
+/**
  * MP4 freeform (`----:mean:name`) data-type names exposed by TagLib-Wasm.
  *
  * `utf8` values are strings; `integer` values are numbers; every other type is

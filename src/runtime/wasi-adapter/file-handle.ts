@@ -10,7 +10,7 @@ import type {
   RawSynchronizedLyrics,
   RenderOutcome,
 } from "../../wasm.ts";
-import type { RawMP4FreeformItem } from "../../types/tags.ts";
+import type { PropertyInput, RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
@@ -183,9 +183,7 @@ export class WasiFileHandle implements FileHandle {
     return copy;
   }
 
-  setProperties(
-    properties: Readonly<Record<string, readonly string[] | undefined>>,
-  ): boolean {
+  setProperties(properties: PropertyInput): boolean {
     this.checkNotDestroyed();
     // A failed apply can leave part of the edit applied, so the cached
     // projection is dropped whether or not the write is accepted.

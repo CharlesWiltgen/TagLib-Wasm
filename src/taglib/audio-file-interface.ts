@@ -4,6 +4,7 @@ import type {
   FileType,
   MP4FreeformItem,
   Picture,
+  PropertyInput,
   PropertyMap,
 } from "../types.ts";
 import type { TypedAudioProperties } from "../types/audio-formats.ts";
@@ -56,14 +57,14 @@ export interface AudioFile {
   properties(): PropertyMap;
 
   /**
-   * Apply a partial PropertyMap: named keys are replaced, an empty array
-   * removes a key, and every key the map omits is left as it is, byte for
+   * Apply a partial property map: named keys are replaced, an empty list or
+   * string removes a key, a string is one value, and every key the map omits is left as it is, byte for
    * byte. Editing a field replaces or removes every native spelling of it
    * (read aliases resolve to the canonical key). Each tag TagLib's own
    * `File::setProperties()` would write takes only the named keys, through
    * that tag's API; a removal also reaches the file's other tags.
    */
-  setProperties(properties: PropertyMap): void;
+  setProperties(properties: PropertyInput): void;
 
   /**
    * Get a property's values by key (typed version).

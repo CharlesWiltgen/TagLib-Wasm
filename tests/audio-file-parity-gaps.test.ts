@@ -165,6 +165,44 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
     }
   });
 
+  // A string was spread into its letters: ["N", "e", "w"] (taglib-mfmy.51).
+  it("setProperties takes a string as one value, and refuses what is no text, on both backends", async () => {
+    const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const before = await propertiesAfterSave(taglib, fixture, () => {});
+      const edited = await propertiesAfterSave(taglib, fixture, (file) =>
+        file.setProperties({ title: "New", artist: ["A", "B"], album: "" }),
+      );
+      const { album: _removed, ...rest } = before;
+      expect(edited, backend).toStrictEqual({
+        ...rest,
+        title: ["New"],
+        artist: ["A", "B"],
+      });
+
+      const file = await taglib.open(fixture.slice());
+      try {
+        for (const value of [5, null, true, { 0: "x" }, [5], ["a", null]]) {
+          expectThrows(
+            () =>
+              file.setProperties({
+                artist: "Kept back",
+                title: value,
+              } as unknown as PropertyMap),
+            MetadataError,
+            '"title"',
+          );
+        }
+        expect(file.properties(), `${backend}: nothing applied`).toStrictEqual(
+          before,
+        );
+      } finally {
+        file.dispose();
+      }
+    }
+  });
+
   // removeProperty(key) is setProperty(key, ""), and the contract says an
   // empty value removes. Emscripten wrote it as a value instead: [""] on MP4
   // and Matroska, and the WMA title survived outright.

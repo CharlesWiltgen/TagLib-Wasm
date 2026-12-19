@@ -127,7 +127,7 @@ export interface AudioFile {
     setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
     setMP4Item(key: string, value: string): void;
     setPictures(pictures: Picture[]): void;
-    setProperties(properties: PropertyMap): void;
+    setProperties(properties: PropertyInput): void;
     setProperty<K extends PropertyKey_2>(key: K, value: PropertyValue<K>): void;
     setProperty(key: string, value: string): void;
     setRating(rating: number, email?: string): void;
@@ -848,6 +848,13 @@ export function prepareWasmForEmbedding(outputPath?: string): Promise<void>;
 //
 // @public (undocumented)
 export const PROPERTIES: typeof BASIC_PROPERTIES & typeof GENERAL_EXTENDED_PROPERTIES & typeof SPECIALIZED_PROPERTIES & typeof ADDITIONAL_PROPERTIES;
+
+// @public
+export type PropertyInput = {
+    readonly [K in PropertyKey_2]?: string | readonly string[];
+} & {
+    readonly [key: string]: string | readonly string[] | undefined;
+};
 
 // @public
 type PropertyKey_2 = keyof typeof PROPERTIES;
