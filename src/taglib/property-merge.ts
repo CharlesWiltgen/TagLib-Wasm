@@ -114,6 +114,12 @@ function settleFieldEdit(
 export function toNativePropertyPatch(
   update: PropertyInput,
 ): NativePropertyPatch {
+  if (typeof update !== "object" || update === null || Array.isArray(update)) {
+    throw new MetadataError(
+      "write",
+      `Invalid property map: Expected an object of property names and values, got ${Array.isArray(update) ? "a list" : update === null ? "null" : typeof update}`,
+    );
+  }
   const fields = new Map<string, FieldEdit>();
   for (const [key, given] of Object.entries(update)) {
     if (given === undefined) continue;

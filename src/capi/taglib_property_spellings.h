@@ -55,13 +55,14 @@ inline bool has_text_value(const TagLib::StringList& values) {
 
 /**
  * The yes or no a flag's text states, in every format that stores a flag as one
- * (an MP4 boolean atom, an ID3v2 PCST): by name, else as a number.
- * DELETE the names when tests/capi_taglib_guards.test.cpp reports that TagLib's
- * itemFromProperty stores "true" as 1.
+ * (an MP4 boolean atom, an ID3v2 PCST): no for "0", "false" and "no", else yes. A
+ * podcast's name in place of the flag says that the file is one.
  */
 inline bool flag_value(const TagLib::String& text) {
-    const TagLib::String name = text.upper();
-    return name == "TRUE" || name == "YES" || text.toInt() != 0;
+    const TagLib::String name = text.stripWhiteSpace().upper();
+    bool isNumber = false;
+    const int number = name.toInt(&isNumber);
+    return name != "FALSE" && name != "NO" && !(isNumber && number == 0);
 }
 
 /** \a props by canonical spelling: of several, the first that has a value. */

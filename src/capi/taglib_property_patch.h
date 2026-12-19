@@ -534,6 +534,21 @@ inline TagLib::PropertyMap delta_of(TagLib::Tag* tag, bool fanOut,
     return delta;
 }
 
+/** \a current without a DATE that is ID3v1's "????": it is no year to protect. */
+inline TagLib::PropertyMap without_odd_year(TagLib::PropertyMap current,
+                                            const PropertyTargets& targets) {
+    const TagLib::StringList date = current.value("DATE");
+    const auto is_odd = [&](const TagLib::Tag* tag) {
+        const TagLib::String year = property_read_detail::odd_id3v1_year(tag);
+        return !year.isEmpty() && date == TagLib::StringList(year);
+    };
+    if (std::any_of(targets.fanOut.begin(), targets.fanOut.end(), is_odd) ||
+        std::any_of(targets.others.begin(), targets.others.end(), is_odd)) {
+        current.erase("DATE");
+    }
+    return current;
+}
+
 }  // namespace property_patch_detail
 
 /**
@@ -569,12 +584,13 @@ inline void apply_property_patch(TagLib::File* file,
                                   fanOut, spellings),
             spellings);
     };
+    const TagLib::PropertyMap dated = without_odd_year(current, targets);
     for (TagLib::Tag* tag : targets.fanOut) {
-        apply_tag_delta(tag, tag_delta(tag, true), current, mp4Atoms);
+        apply_tag_delta(tag, tag_delta(tag, true), dated, mp4Atoms);
     }
     for (TagLib::Tag* tag : targets.others) {
         apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false), spellings),
-                        current, mp4Atoms);
+                        dated, mp4Atoms);
     }
 }
 

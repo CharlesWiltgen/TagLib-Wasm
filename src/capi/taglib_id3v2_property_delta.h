@@ -385,7 +385,6 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             // PCST is the flag itself and holds no value: there for yes, absent
             // for no.
             const bool yes = !values.isEmpty() && flag_value(values.front());
-            if (yes && !tag->frameList("PCST").isEmpty()) continue;
             single[key] = yes ? values : StringList();
         } else {
             single[key] = values;
@@ -436,6 +435,10 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             }
         }
         if (!touched) continue;
+        if (frame->frameID() == "PCST" && has_text_value(remaining["PODCAST"])) {
+            remaining.erase("PODCAST");
+            continue;
+        }
         // A frame that already holds exactly the edited value stays; TagLib
         // consumes a map entry on the first such frame, so a second frame
         // projecting the same key is removed. A removal keeps nothing, even a

@@ -121,21 +121,21 @@ int main() {
               "the hidden-value guards in src/capi/taglib_id3_duplicate.h");
         check(tag.properties()["GENRE"] == TagLib::StringList(TagLib::String()),
               "gives a genre number outside the list as an empty property",
-              "the TCON half of narrowed_text (src/capi/taglib_property_read.h)");
+              "the TCON half of genre_text (src/capi/taglib_property_read.h)");
     }
     {
         TagLib::ID3v2::Tag tag;
         tag.addFrame(new TagLib::ID3v2::PodcastFrame());
         check(tag.properties()["PODCAST"].isEmpty(),
               "gives a podcast flag without a value",
-              "the PCST half of narrowed_text (src/capi/taglib_property_read.h)");
+              "tag_properties (src/capi/taglib_property_read.h)");
     }
     {
         TagLib::ID3v1::Tag tag;
         tag.setGenreNumber(250);
         check(!tag.properties().contains("GENRE"),
               "leaves an ID3v1 genre outside the list out of the property map",
-              "the ID3v1 half of narrowed_text "
+              "the ID3v1 half of genre_text "
               "(src/capi/taglib_property_read.h)");
     }
     const auto* factory = TagLib::MP4::ItemFactory::instance();

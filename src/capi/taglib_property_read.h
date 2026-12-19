@@ -18,7 +18,7 @@
  * file can have several ID3v2 tags (taglib_id3v2_tags.h); the union knows the
  * first, and the others follow right behind it.
  * Each value read is text, and none is empty. TagLib gives nothing for some values
- * that have a text form; narrowed_text() gives that. A field stored without text (an
+ * that have a text form; tag_properties() and add_unread_text() give that. A field stored without text (an
  * empty TPE1, a binary MP4 atom) keeps its key here with no values, so that
  * clearTags() can name it; properties() leaves it out (audio-file-base.ts).
  * Formats without a union report File::properties(), plus MP4's native rtng
@@ -42,6 +42,7 @@
 #include <tfile.h>
 #include <tpropertymap.h>
 
+#include <algorithm>
 #include <set>
 #include <vector>
 
@@ -60,53 +61,93 @@ inline bool has_value(const TagLib::PropertyMap& props,
 }
 
 /**
- * The text of what \a tag stores and TagLib's properties() gives as nothing:
- *   - a podcast flag, "1" as in MP4: the PCST frame has no text
- *     (podcastframe.cpp asProperties);
- *   - a genre number outside the ID3v1 list, as the number: both tags look the
- *     name up (textidentificationframe.cpp:186-194, id3v1tag.cpp:142-145);
- *   - an ID3v1 year that is no number ("????"), as it is stored: year() reads 0.
+ * What \a tag projects, with a podcast flag as "1", as in MP4: the PCST frame has
+ * no text of its own (podcastframe.cpp asProperties).
  */
-inline TagLib::PropertyMap narrowed_text(const TagLib::Tag* tag) {
+inline TagLib::PropertyMap tag_properties(const TagLib::Tag* tag) {
     using namespace TagLib;
-    PropertyMap texts;
-    if (const auto* v2 = dynamic_cast<const ID3v2::Tag*>(tag)) {
-        for (const auto* frame : v2->frameList("PCST")) {
-            if (dynamic_cast<const ID3v2::PodcastFrame*>(frame) != nullptr) {
-                texts["PODCAST"] = StringList("1");
-            }
+    PropertyMap props = tag->properties();
+    const auto* v2 = dynamic_cast<const ID3v2::Tag*>(tag);
+    if (v2 == nullptr || has_value(props, "PODCAST")) return props;
+    for (const auto* frame : v2->frameList("PCST")) {
+        if (dynamic_cast<const ID3v2::PodcastFrame*>(frame) != nullptr) {
+            props["PODCAST"] = StringList("1");
         }
-        StringList genres;
+    }
+    return props;
+}
+
+/**
+ * The genre \a tag stores. A number outside the ID3v1 list is given as it is:
+ * TagLib looks the name up and gives none
+ * (textidentificationframe.cpp:186-194, id3v1tag.cpp:142-145).
+ */
+inline TagLib::StringList genre_text(const TagLib::Tag* tag) {
+    using namespace TagLib;
+    const StringList named = tag->properties().value("GENRE");
+    if (has_text_value(named)) return named;
+    StringList numbers;
+    if (const auto* v2 = dynamic_cast<const ID3v2::Tag*>(tag)) {
         for (const auto* frame : v2->frameList("TCON")) {
             const auto* text =
                 dynamic_cast<const ID3v2::TextIdentificationFrame*>(frame);
             if (text == nullptr) continue;
             for (const auto& value : text->fieldList()) {
-                if (!value.isEmpty()) genres.append(value);
+                if (!value.isEmpty()) numbers.append(value);
             }
-        }
-        if (!genres.isEmpty() && !has_value(v2->properties(), "GENRE")) {
-            texts["GENRE"] = genres;
         }
     } else if (const auto* v1 = dynamic_cast<const ID3v1::Tag*>(tag)) {
         constexpr unsigned int kNoGenre = 255;
-        if (v1->genreNumber() != kNoGenre && v1->genre().isEmpty()) {
-            texts["GENRE"] = String::number(static_cast<int>(v1->genreNumber()));
+        if (v1->genreNumber() != kNoGenre) {
+            numbers.append(String::number(static_cast<int>(v1->genreNumber())));
         }
-        const String year = id3v1_year_text(v1);
-        bool isNumber = false;
-        year.toInt(&isNumber);
-        if (!year.isEmpty() && !isNumber && v1->year() == 0) texts["DATE"] = year;
     }
-    return texts;
+    return numbers;
 }
 
-/** Give each field \a props has no text for the first \a tags store of it. */
-inline void add_narrowed_text(TagLib::PropertyMap& props,
-                              const std::vector<const TagLib::Tag*>& tags) {
+/** Whether one of the genres \a values is a name, not a number. */
+inline bool has_genre_name(const TagLib::StringList& values) {
+    return std::any_of(values.begin(), values.end(), [](const auto& value) {
+        bool isNumber = false;
+        value.toInt(&isNumber);
+        return !value.isEmpty() && !isNumber;
+    });
+}
+
+/** The genre \a tags show: the first with a name, else the first. */
+inline TagLib::StringList shown_genre(const std::vector<const TagLib::Tag*>& tags) {
+    TagLib::StringList first;
     for (const auto* tag : tags) {
-        for (const auto& [key, values] : narrowed_text(tag)) {
-            if (!has_value(by_field(props), key)) props[key] = values;
+        const TagLib::StringList genre = genre_text(tag);
+        if (has_genre_name(genre)) return genre;
+        if (first.isEmpty()) first = genre;
+    }
+    return first;
+}
+
+/** An ID3v1 year that is no number ("????"), else "": year() reads it as 0. */
+inline TagLib::String odd_id3v1_year(const TagLib::Tag* tag) {
+    const auto* v1 = dynamic_cast<const TagLib::ID3v1::Tag*>(tag);
+    if (v1 == nullptr || v1->year() != 0) return {};
+    const TagLib::String year = id3v1_year_text(v1);
+    bool isNumber = false;
+    year.toInt(&isNumber);
+    return isNumber ? TagLib::String() : year;
+}
+
+/**
+ * Give \a props, read from \a tags, the text of what TagLib reads as nothing. It
+ * counts last: after a genre with a name, and after a year under either key.
+ */
+inline void add_unread_text(TagLib::PropertyMap& props,
+                            const std::vector<const TagLib::Tag*>& tags) {
+    if (const auto genre = shown_genre(tags); !genre.isEmpty()) {
+        props["GENRE"] = genre;
+    }
+    for (const auto* tag : tags) {
+        if (has_value(props, "DATE") || has_value(props, "YEAR")) return;
+        if (const auto year = odd_id3v1_year(tag); !year.isEmpty()) {
+            props["DATE"] = year;
         }
     }
 }
@@ -163,13 +204,12 @@ inline bool same_number(const TagLib::StringList& own,
 }
 
 /** Add to \a merged what the next tag, \a tag, has and the earlier ones lack. */
-inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v2) {
-    const TagLib::PropertyMap props = tag->properties();
+inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag) {
+    const TagLib::PropertyMap props = tag_properties(tag);
     TagLib::PropertyMap added;
     for (const auto& [key, stored] : props) {
         const bool filled = has_text_value(stored);
-        // As with frames, a later ID3v2 tag shows no field that is empty.
-        if (!filled && (laterId3v2 || merged.shown.contains(key))) continue;
+        if (!filled && merged.shown.contains(key)) continue;
         const TagLib::String field = canonical_spelling(key);
         if (has_value(merged.shown, key) || has_value(merged.fields, field)) {
             // A total that an earlier tag has in its number may be repeated here,
@@ -209,21 +249,15 @@ inline TagLib::PropertyMap merged_properties(
     const std::vector<const TagLib::Tag*>& tags) {
     using namespace property_read_detail;
     MergedRead merged;
-    bool seenId3v2 = false;
-    for (const TagLib::Tag* tag : tags) {
-        const bool isId3v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag) != nullptr;
-        merge_tag(merged, tag, isId3v2 && seenId3v2);
-        seenId3v2 = seenId3v2 || isId3v2;
-    }
-    // A genre with a name, in whichever tag, counts before a number without one.
-    add_narrowed_text(merged.shown, tags);
+    for (const TagLib::Tag* tag : tags) merge_tag(merged, tag);
+    add_unread_text(merged.shown, tags);
     return merged.shown;
 }
 
 /** What \a tag holds, as a read gives it. */
 inline TagLib::PropertyMap text_properties(const TagLib::Tag* tag) {
-    TagLib::PropertyMap props = tag->properties();
-    property_read_detail::add_narrowed_text(props, {tag});
+    TagLib::PropertyMap props = property_read_detail::tag_properties(tag);
+    property_read_detail::add_unread_text(props, {tag});
     return props;
 }
 
@@ -241,7 +275,9 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
     }
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
     if (tagUnion == nullptr) {
-        if (file->tag() != nullptr) add_narrowed_text(native, {file->tag()});
+        if (dynamic_cast<const TagLib::ID3v2::Tag*>(file->tag()) != nullptr) {
+            return text_properties(file->tag());
+        }
         return native;
     }
     std::vector<const TagLib::Tag*> tags;

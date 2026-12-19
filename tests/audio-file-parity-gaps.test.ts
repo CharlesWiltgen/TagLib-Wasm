@@ -194,6 +194,13 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
             '"title"',
           );
         }
+        for (const map of ["title", null, ["title"], 5]) {
+          expectThrows(
+            () => file.setProperties(map as unknown as PropertyMap),
+            MetadataError,
+            "property map",
+          );
+        }
         expect(file.properties(), `${backend}: nothing applied`).toStrictEqual(
           before,
         );

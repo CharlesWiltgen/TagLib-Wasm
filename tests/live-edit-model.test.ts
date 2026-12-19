@@ -1473,6 +1473,68 @@ describe("properties() gives every value as text, and nothing else", () => {
       }
     });
 
+    it(`[${backend}] an ID3v1 year that is no number gives way to a real one`, async () => {
+      const odd = id3v1Tag({ title: "T", year: "????" });
+      const years = async (source: Uint8Array) => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(source.slice());
+        try {
+          const { year } = readExtendedTag(file);
+          return [file.tag().year, file.tag().date, year];
+        } finally {
+          file.dispose();
+        }
+      };
+      const wavpack = await edited(
+        new Uint8Array(await readFile(FIXTURE_PATH.wv)),
+        (file) => file.setProperties({ date: [], YEAR: [] }),
+      );
+      expect({
+        beside: await years(
+          await mp3(id3(["TIT2", "T"], ["TXXX", "YEAR\u00001999"]), odd),
+        ),
+        // APEv2 has one place for a date and a YEAR.
+        written: await years(
+          await edited(cat(wavpack, odd), (file) =>
+            file.setProperties({ YEAR: ["1999"] }),
+          ),
+        ),
+      }).toStrictEqual({
+        beside: [1999, "1999", 1999],
+        written: [1999, "1999", 1999],
+      });
+    });
+
+    it(`[${backend}] the first tag with a value counts, also for what TagLib gives as none`, async () => {
+      const text = (key: string, value: string) =>
+        apev2Tag([apeText(key, value)]);
+      expect({
+        number: await reads(
+          await mp3(id3(["TCON", "200"]), text("Genre", "202")),
+          "genre",
+        ),
+        name: await reads(
+          await mp3(id3(["TCON", "200"]), text("Genre", "Rock")),
+          "genre",
+        ),
+        flag: await reads(
+          await mp3(id3v2Tag([podcast]), text("PODCAST", "0")),
+          "PODCAST",
+        ),
+      }).toStrictEqual({ number: ["200"], name: ["Rock"], flag: ["1"] });
+    });
+
+    it(`[${backend}] clearTags() clears an empty field of a second ID3v2 tag`, async () => {
+      const source = await mp3(
+        cat(id3(["TIT2", "T"]), id3(["TALB", "A"], ["TCOM", ""])),
+      );
+      setBufferMode(backend === "emscripten");
+      const cleared = await clearTags(source).finally(() =>
+        setBufferMode(false),
+      );
+      expect(containsBytes(cleared, enc.encode("TCOM"))).toStrictEqual(false);
+    });
+
     it(`[${backend}] a podcast flag is set, cleared and removed`, async () => {
       const without = await mp3(id3(["TIT2", "T"]));
       const flagged = await mp3(id3v2Tag([textFrame("TIT2", "T"), podcast]));
@@ -1492,6 +1554,9 @@ describe("properties() gives every value as text, and nothing else", () => {
           ),
           "PODCAST",
         ),
+        // A show's name says that it is one.
+        named: await flag(without, "My Show"),
+        kept: await flag(flagged, "My Show"),
         no: await flag(without, "0"),
         cleared: await flag(flagged, "0"),
         removed: await flag(flagged, []),
@@ -1499,10 +1564,26 @@ describe("properties() gives every value as text, and nothing else", () => {
         set: true,
         yes: true,
         m4a: ["1"],
+        named: true,
+        kept: true,
         no: false,
         cleared: false,
         removed: false,
       });
+    });
+
+    it(`[${backend}] a podcast edit reaches the flag and a custom field of that name`, async () => {
+      const source = await mp3(
+        id3v2Tag([podcast, textFrame("TXXX", "PODCAST\u00000")]),
+      );
+      const bytes = await edited(source, (file) =>
+        file.setProperty("PODCAST", "1"),
+      );
+      expect([
+        await reads(bytes, "PODCAST"),
+        containsBytes(bytes, podcast),
+        containsBytes(bytes, enc.encode("TXXX")),
+      ]).toStrictEqual([["1"], true, false]);
     });
 
     it(`[${backend}] an empty string in a write is no value, in every format`, async () => {
