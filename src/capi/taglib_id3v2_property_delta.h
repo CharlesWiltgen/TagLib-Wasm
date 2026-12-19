@@ -41,24 +41,39 @@
 namespace taglib_wasm {
 
 /**
+ * A scratch tag holding one frame, to ask TagLib about that frame alone. The
+ * frame is lent, never owned: removeFrame(frame, false) returns it before the
+ * scratch tag is destroyed.
+ */
+struct LentId3v2Frame {
+    TagLib::ID3v2::Tag scratch;
+    TagLib::ID3v2::Frame* frame;
+
+    explicit LentId3v2Frame(TagLib::ID3v2::Frame* f) : frame(f) {
+        scratch.addFrame(f);
+    }
+    ~LentId3v2Frame() { scratch.removeFrame(frame, false); }
+    LentId3v2Frame(const LentId3v2Frame&) = delete;
+    LentId3v2Frame& operator=(const LentId3v2Frame&) = delete;
+};
+
+/**
  * A frame's own property projection, asked of TagLib. Frame::asProperties()
  * is protected, but ID3v2::Tag::properties() is that call merged over the
- * tag's frames (id3v2tag.cpp:377-385), so a scratch tag holding only this
- * frame answers for it. The frame is lent, never owned: removeFrame(frame,
- * false) returns it before the scratch tag is destroyed.
+ * tag's frames (id3v2tag.cpp:377-385).
  */
 inline TagLib::PropertyMap id3v2_frame_properties(TagLib::ID3v2::Frame* frame) {
-    struct Lend {
-        TagLib::ID3v2::Tag scratch;
-        TagLib::ID3v2::Frame* frame;
-        explicit Lend(TagLib::ID3v2::Frame* f) : frame(f) { scratch.addFrame(f); }
-        ~Lend() { scratch.removeFrame(frame, false); }
-        Lend(const Lend&) = delete;
-        Lend& operator=(const Lend&) = delete;
-    };
     if (frame == nullptr) return {};
-    const Lend lend(frame);
-    return lend.scratch.properties();
+    const LentId3v2Frame lent(frame);
+    return lent.scratch.properties();
+}
+
+/** The picture one frame holds, as TagLib's "PICTURE" property describes it. */
+inline TagLib::List<TagLib::VariantMap> id3v2_frame_pictures(
+    TagLib::ID3v2::Frame* frame) {
+    if (frame == nullptr) return {};
+    const LentId3v2Frame lent(frame);
+    return lent.scratch.complexProperties("PICTURE");
 }
 
 /**

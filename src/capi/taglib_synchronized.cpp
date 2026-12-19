@@ -8,6 +8,7 @@
  */
 
 #include "taglib_synchronized.h"
+#include "taglib_id3v2_tags.h"
 #include "core/taglib_msgpack_safe.h"
 
 #include <tbytevector.h>
@@ -34,23 +35,15 @@ namespace {
 using SyltFrame = TagLib::ID3v2::SynchronizedLyricsFrame;
 using EtcoFrame = TagLib::ID3v2::EventTimingCodesFrame;
 
-/** The ID3v2 tag, or nullptr when the file is not MPEG/ADTS or has none. */
-TagLib::ID3v2::Tag* get_id3_tag(TagLib::File* file) {
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    return mpeg ? mpeg->ID3v2Tag() : nullptr;
-}
-
-uint32_t count_sylt(const TagLib::ID3v2::Tag* tag) {
-    uint32_t count = 0;
-    for (const auto* frame : tag->frameList("SYLT"))
-        if (dynamic_cast<const SyltFrame*>(frame)) count++;
-    return count;
-}
-
-bool has_etco(const TagLib::ID3v2::Tag* tag) {
-    return std::ranges::any_of(tag->frameList("ETCO"), [](const auto* frame) {
-        return dynamic_cast<const EtcoFrame*>(frame) != nullptr;
-    });
+/** The frames of class \a Typed that \a file, if MPEG or ADTS, shows. */
+template <typename Typed>
+std::vector<Typed*> shown_as(TagLib::File* file, const char* id) {
+    std::vector<Typed*> frames;
+    if (dynamic_cast<TagLib::MPEG::File*>(file) == nullptr) return frames;
+    for (auto* frame : taglib_wasm::shown_id3v2_frames(file, id)) {
+        if (auto* typed = dynamic_cast<Typed*>(frame)) frames.push_back(typed);
+    }
+    return frames;
 }
 
 void write_string(mpack_writer_t* writer, const TagLib::String& value) {
@@ -58,16 +51,13 @@ void write_string(mpack_writer_t* writer, const TagLib::String& value) {
     mpack_write_str(writer, utf8.c_str(), static_cast<uint32_t>(utf8.size()));
 }
 
-void encode_sylt(mpack_writer_t* writer, const TagLib::ID3v2::Tag* tag) {
-    const uint32_t valid = count_sylt(tag);
-    if (valid == 0) return;
+void encode_sylt(mpack_writer_t* writer, TagLib::File* file) {
+    const auto frames = shown_as<SyltFrame>(file, "SYLT");
+    if (frames.empty()) return;
 
     mpack_write_cstr(writer, "synchronizedLyrics");
-    mpack_start_array(writer, valid);
-    for (const auto* frame : tag->frameList("SYLT")) {
-        const auto* sylt = dynamic_cast<const SyltFrame*>(frame);
-        if (!sylt) continue;
-
+    mpack_start_array(writer, static_cast<uint32_t>(frames.size()));
+    for (const auto* sylt : frames) {
         const TagLib::String description = sylt->description();
         const TagLib::ByteVector language = sylt->language();
         const auto lines = sylt->synchedText();
@@ -100,11 +90,8 @@ void encode_sylt(mpack_writer_t* writer, const TagLib::ID3v2::Tag* tag) {
     mpack_finish_array(writer);
 }
 
-void encode_etco(mpack_writer_t* writer, const TagLib::ID3v2::Tag* tag) {
-    for (const auto* frame : tag->frameList("ETCO")) {
-        const auto* etco = dynamic_cast<const EtcoFrame*>(frame);
-        if (!etco) continue;
-
+void encode_etco(mpack_writer_t* writer, TagLib::File* file) {
+    for (const auto* etco : shown_as<EtcoFrame>(file, "ETCO")) {
         const auto events = etco->synchedEvents();
         mpack_write_cstr(writer, "eventTimingCodes");
         mpack_start_map(writer, 2);
@@ -315,15 +302,8 @@ EtcoFrame::TimestampFormat etco_format(unsigned int code) {
                      : EtcoFrame::AbsoluteMilliseconds;
 }
 
-/** addFrame takes ownership of the passed frame. */
-void add_owned_frame(TagLib::ID3v2::Tag* tag,
-                     std::unique_ptr<TagLib::ID3v2::Frame> frame) {
-    tag->addFrame(frame.release());
-}
-
-void write_sylt(TagLib::ID3v2::Tag* tag,
-                const std::vector<SyltEntry>& entries) {
-    tag->removeFrames("SYLT");
+void write_sylt(TagLib::File* file, const std::vector<SyltEntry>& entries) {
+    taglib_wasm::OwnedId3v2Frames frames;
     for (const auto& entry : entries) {
         auto frame = std::make_unique<SyltFrame>(TagLib::String::UTF8);
         frame->setLanguage(
@@ -337,12 +317,12 @@ void write_sylt(TagLib::ID3v2::Tag* tag,
             lines.append(SyltFrame::SynchedText(
                 line.timeMs, TagLib::String(line.text, TagLib::String::UTF8)));
         frame->setSynchedText(lines);
-        add_owned_frame(tag, std::move(frame));
+        frames.push_back(std::move(frame));
     }
+    taglib_wasm::set_id3v2_frames(file, "SYLT", std::move(frames));
 }
 
-void write_etco(TagLib::ID3v2::Tag* tag, const EtcoEntry& entry) {
-    tag->removeFrames("ETCO");
+void write_etco(TagLib::File* file, const EtcoEntry& entry) {
     auto frame = std::make_unique<EtcoFrame>();
     frame->setTimestampFormat(etco_format(entry.timestampFormat));
     EtcoFrame::SynchedEventList events;
@@ -350,7 +330,9 @@ void write_etco(TagLib::ID3v2::Tag* tag, const EtcoEntry& entry) {
         events.append(EtcoFrame::SynchedEvent(
             event.timeMs, static_cast<EtcoFrame::EventType>(event.type)));
     frame->setSynchedEvents(events);
-    add_owned_frame(tag, std::move(frame));
+    taglib_wasm::OwnedId3v2Frames frames;
+    frames.push_back(std::move(frame));
+    taglib_wasm::set_id3v2_frames(file, "ETCO", std::move(frames));
 }
 
 bool read_synchronized_etco(mpack_reader_t* reader, bool& etco_found,
@@ -410,19 +392,15 @@ bool parse_synchronized_map(mpack_reader_t* reader, bool& sylt_found,
 } // namespace
 
 uint32_t count_synchronized_keys(TagLib::File* file) {
-    const auto* tag = get_id3_tag(file);
-    if (!tag) return 0;
     uint32_t count = 0;
-    if (count_sylt(tag) > 0) count++;
-    if (has_etco(tag)) count++;
+    if (!shown_as<SyltFrame>(file, "SYLT").empty()) count++;
+    if (!shown_as<EtcoFrame>(file, "ETCO").empty()) count++;
     return count;
 }
 
 void encode_synchronized_keys(mpack_writer_t* writer, TagLib::File* file) {
-    const auto* tag = get_id3_tag(file);
-    if (!tag) return;
-    encode_sylt(writer, tag);
-    encode_etco(writer, tag);
+    encode_sylt(writer, file);
+    encode_etco(writer, file);
 }
 
 tl_error_code apply_synchronized_from_msgpack(
@@ -443,14 +421,13 @@ tl_error_code apply_synchronized_from_msgpack(
         return TL_ERROR_PARSE_FAILED;
     if (!sylt_found && !etco_found) return TL_SUCCESS;
 
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return TL_SUCCESS; // Other formats: silently skip.
+    // Other formats: silently skip.
+    if (dynamic_cast<TagLib::MPEG::File*>(file) == nullptr) return TL_SUCCESS;
 
-    TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
-    if (sylt_found) write_sylt(tag, sylt);
+    if (sylt_found) write_sylt(file, sylt);
     if (etco_found) {
-        if (etco_clear) tag->removeFrames("ETCO");
-        else write_etco(tag, etco);
+        if (etco_clear) taglib_wasm::set_id3v2_frames(file, "ETCO", {});
+        else write_etco(file, etco);
     }
     return TL_SUCCESS;
 }

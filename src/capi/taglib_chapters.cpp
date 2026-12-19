@@ -1,6 +1,6 @@
 #include "taglib_chapters.h"
 #include "taglib_chapter_edit.h"
-#include "taglib_later_id3v2.h"
+#include "taglib_id3v2_tags.h"
 #include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
@@ -22,10 +22,8 @@
 #include <string>
 #include <vector>
 
-static TagLib::ID3v2::Tag* get_id3v2_tag(TagLib::File* file) {
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    if (!mpeg) return nullptr;
-    return mpeg->ID3v2Tag();
+static bool has_id3v2_chapters(TagLib::File* file) {
+    return dynamic_cast<TagLib::MPEG::File*>(file) != nullptr;
 }
 
 namespace {
@@ -50,45 +48,25 @@ void write_str_field(mpack_writer_t* w, const char* key, const TagLib::String& v
     mpack_write_str(w, utf8.c_str(), static_cast<uint32_t>(utf8.size()));
 }
 
-uint32_t count_id3_chapters(const TagLib::ID3v2::Tag* tag) {
-    uint32_t count = 0;
-    for (const auto* frame : tag->frameList("CHAP"))
-        if (dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame)) count++;
-    return count;
-}
-
-void encode_id3_chapters(mpack_writer_t* writer, const TagLib::ID3v2::Tag* tag) {
-    auto chaps = tag->frameList("CHAP");
-    uint32_t valid = count_id3_chapters(tag);
-    if (valid == 0) return;
+void encode_id3_chapters(mpack_writer_t* writer, TagLib::File* file) {
+    const auto chapters = taglib_wasm::shown_id3v2_chapters(file);
+    if (chapters.empty()) return;
 
     mpack_write_cstr(writer, "chapters");
-    mpack_start_array(writer, valid);
-    for (const auto* frame : chaps) {
-        auto* chap = dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame);
-        if (!chap) continue;
-
-        TagLib::String title;
-        if (auto embedded = chap->embeddedFrameList("TIT2");
-            !embedded.isEmpty()) {
-            auto* tit2 = dynamic_cast<const TagLib::ID3v2::TextIdentificationFrame*>(
-                embedded.front());
-            if (tit2) title = tit2->toString();
-        }
-
-        uint32_t fields = title.isEmpty() ? 4 : 5; // id, startTimeMs, endTimeMs, source[, title]
-        mpack_start_map(writer, fields);
-        const std::string eid =
-            taglib_wasm::chapter_id_text(chap->elementID());
+    mpack_start_array(writer, static_cast<uint32_t>(chapters.size()));
+    for (const auto& chapter : chapters) {
+        // id, startTimeMs, endTimeMs, source[, title]
+        mpack_start_map(writer, chapter.title.isEmpty() ? 4 : 5);
         mpack_write_cstr(writer, "id");
-        mpack_write_str(writer, eid.data(), static_cast<uint32_t>(eid.size()));
+        mpack_write_str(writer, chapter.id->data(),
+                        static_cast<uint32_t>(chapter.id->size()));
         mpack_write_cstr(writer, "startTimeMs");
-        mpack_write_uint(writer, chap->startTime());
+        mpack_write_uint(writer, chapter.startTimeMs);
         mpack_write_cstr(writer, "endTimeMs");
-        mpack_write_uint(writer, chap->endTime());
+        mpack_write_uint(writer, chapter.endTimeMs);
         mpack_write_cstr(writer, "source");
         mpack_write_cstr(writer, "id3");
-        if (!title.isEmpty()) write_str_field(writer, "title", title);
+        if (!chapter.title.isEmpty()) write_str_field(writer, "title", chapter.title);
         mpack_finish_map(writer);
     }
     mpack_finish_array(writer);
@@ -165,14 +143,16 @@ bool read_chapter_entry(mpack_reader_t* reader, ChapterEntry* entry) {
 } // namespace
 
 uint32_t count_chapters(TagLib::File* file) {
-    if (const auto* tag = get_id3v2_tag(file)) return count_id3_chapters(tag);
+    if (has_id3v2_chapters(file)) {
+        return static_cast<uint32_t>(taglib_wasm::shown_id3v2_chapters(file).size());
+    }
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file))
         return static_cast<uint32_t>(pick_mp4_chapters(mp4).list.size());
     return 0;
 }
 
 void encode_chapters(mpack_writer_t* writer, TagLib::File* file) {
-    if (const auto* tag = get_id3v2_tag(file)) { encode_id3_chapters(writer, tag); return; }
+    if (has_id3v2_chapters(file)) { encode_id3_chapters(writer, file); return; }
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) encode_mp4_chapters(writer, mp4);
 }
 
@@ -233,7 +213,7 @@ static MapEntryScan scan_chapters_map_entry(mpack_reader_t* reader, bool& found,
 tl_error_code apply_chapters_from_msgpack(
     TagLib::File* file, std::span<const uint8_t> data)
 {
-    auto* id3 = get_id3v2_tag(file);
+    const bool id3 = has_id3v2_chapters(file);
     auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
     if (!id3 && !mp4) return TL_SUCCESS; // Other formats: silently skip.
 
@@ -272,8 +252,7 @@ tl_error_code apply_chapters_from_msgpack(
                 return TL_ERROR_INVALID_INPUT;
             }
         }
-        taglib_wasm::write_id3v2_chapters(
-            id3, entries, taglib_wasm::later_chapter_ids(file));
+        taglib_wasm::set_id3v2_chapters(file, entries);
     } else if (mp4) {
         for (const auto& entry : entries) {
             if (entry.startTimeMs >

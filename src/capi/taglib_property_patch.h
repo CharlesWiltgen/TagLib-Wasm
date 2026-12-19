@@ -42,6 +42,7 @@
 #include "taglib_asf_properties.h"
 #include "taglib_id3v1_render.h"
 #include "taglib_id3v2_property_delta.h"
+#include "taglib_id3v2_tags.h"
 #include "taglib_mp4_properties.h"
 #include "taglib_pair_totals.h"
 #include "taglib_property_read.h"
@@ -100,7 +101,7 @@ inline void add_tag(std::vector<TagLib::Tag*>& tags, TagLib::Tag* tag) {
 
 /**
  * TagLib's per-format File::setProperties() fan-out (a tag it creates is
- * created here too), and the file's other tags.
+ * created here too), and the file's other tags, later ID3v2 tags among them.
  */
 inline PropertyTargets property_targets(TagLib::File* file) {
     PropertyTargets t;
@@ -139,6 +140,8 @@ inline PropertyTargets property_targets(TagLib::File* file) {
     } else {
         add_tag(t.fanOut, file->tag());
     }
+    const auto id3v2 = id3v2_tags(file);
+    for (size_t i = 1; i < id3v2.size(); ++i) t.others.push_back(id3v2[i]);
     return t;
 }
 
@@ -181,9 +184,12 @@ inline TagLib::PropertyMap delta_for_holder(TagLib::Tag* tag,
                                             const TagLib::PropertyMap& delta,
                                             const PropertySpellings& spellings) {
     const TagLib::PropertyMap held = tag->properties();
+    // A total in the number ("7/10") is held as much as one of its own.
+    const TagLib::PropertyMap stated = stated_fields(held);
     TagLib::PropertyMap result;
     for (const auto& [key, values] : delta) {
-        if (values.isEmpty() || tag_holds(tag, held, key, spellings)) {
+        if (values.isEmpty() || tag_holds(tag, held, key, spellings) ||
+            stated.contains(canonical_spelling(key))) {
             result[key] = values;
         }
     }
@@ -413,16 +419,24 @@ inline bool is_empty_echo(const TagLib::PropertyMap& current,
 }  // namespace property_patch_detail
 
 /**
- * A file that shows values in its first tag which only a later one holds
- * (taglib_later_id3v2.h).
+ * \a delta without what \a tags, a file's several ID3v2 tags, already show: a
+ * value written back as it was read is no edit of them. A file with one ID3v2
+ * tag takes such a write, as TagLib does: it can move a value ID3v1 alone holds
+ * there, and one field's other spelling to the standard one.
  */
-class ShowsCopies {
-public:
-    virtual ~ShowsCopies() = default;
-    /** Whether the first tag's \a values of \a key are such a copy. */
-    virtual bool is_copy(const TagLib::String& key,
-                         const TagLib::StringList& values) const = 0;
-};
+inline TagLib::PropertyMap without_shown(
+    const TagLib::PropertyMap& delta,
+    const std::vector<TagLib::ID3v2::Tag*>& tags) {
+    const TagLib::PropertyMap shown =
+        stated_fields(merged_properties({tags.begin(), tags.end()}));
+    TagLib::PropertyMap edits;
+    for (const auto& [key, values] : stated_fields(delta)) {
+        // No values is a removal, which every tag takes.
+        if (!values.isEmpty() && shown.value(key) == values) continue;
+        edits[key] = values;
+    }
+    return edits;
+}
 
 /**
  * Apply \a edits to \a file: each named key changes in TagLib's fan-out and
@@ -437,29 +451,28 @@ inline void apply_property_patch(TagLib::File* file,
     using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return;
     const PropertySpellings& spellings = property_spellings();
-    const auto* copies = dynamic_cast<const ShowsCopies*>(file);
     const TagLib::PropertyMap current = read_properties(file);
-    const TagLib::PropertyMap shown = by_field(current);
     TagLib::PropertyMap delta;
     Mp4AtomNames mp4Atoms;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
         const TagLib::String key(edit.key, TagLib::String::UTF8);
         if (is_empty_echo(current, key, edit.values)) continue;
-        // Writing back what a later tag alone holds does not copy it.
-        if (copies != nullptr && shown.value(canonical_spelling(key)) == edit.values &&
-            copies->is_copy(key, edit.values)) {
-            continue;
-        }
         delta[key] = edit.values;
         if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
     }
     delta = resolve_pair_conflicts(delta, current, spellings);
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
+    const std::vector<TagLib::ID3v2::Tag*> id3v2 = id3v2_tags(file);
+    const bool several = id3v2.size() > 1;
+    const TagLib::PropertyMap id3v2Delta =
+        several ? without_shown(delta, id3v2) : delta;
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
+        const bool isId3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag) != nullptr;
         return with_spellings_removed(
-            reconcile_pair_totals(tag, delta, current, fanOut, spellings),
+            reconcile_pair_totals(tag, isId3v2 ? id3v2Delta : delta, current,
+                                  fanOut, spellings),
             spellings);
     };
     for (TagLib::Tag* tag : targets.fanOut) {

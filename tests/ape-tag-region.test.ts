@@ -709,6 +709,26 @@ describe("an APEv2 tag with a wrong footer keeps all its items", () => {
   }
 });
 
+describe("a total inside an APEv2 number is part of the tag", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a number and a total written together keep it there`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = cat(
+        new Uint8Array(await readFile(FORMATS.MP3)),
+        apeTag([item("Track", "7/10")]),
+      );
+      const bytes = await saved(tl, source, (file) =>
+        file.setProperties({ trackNumber: ["8"], totalTracks: ["12"] }),
+      );
+      const ape = Buffer.from(bytes).toString("latin1").split("APETAGEX")[1];
+      expect([
+        /TRACK\0(\d+)/i.exec(ape)?.[1],
+        /TRACKTOTAL\0(\d+)/i.exec(ape)?.[1],
+      ]).toStrictEqual(["8", "12"]);
+    });
+  }
+});
+
 describe("an edit of an APEv2 tag keeps the items TagLib cannot represent", () => {
   for (const backend of BACKENDS) {
     for (const format of FORMAT_NAMES) {

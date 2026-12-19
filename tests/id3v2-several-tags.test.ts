@@ -1080,6 +1080,72 @@ describe("a file that starts with several ID3v2 tags", () => {
       expect(results).toStrictEqual(expected);
     });
 
+    it(`[${backend}] an empty field of a later tag is not shown, and stays`, async () => {
+      const tl = await init();
+      const second = id3v2([text("TPUB", ""), text("TALB", "Album")]);
+      const source = cat(id3v2([title]), second, await audioOf("mp3"));
+      const file = await tl.open(source.slice());
+      const read = Object.keys(file.properties()).sort();
+      file.dispose();
+      const saved = Buffer.from(
+        await edited(tl, source, (f) => f.setProperties(f.properties())),
+      );
+      expect([read, saved.includes(Buffer.from(second))]).toStrictEqual([
+        ["album", "title"],
+        true,
+      ]);
+    });
+
+    it(`[${backend}] an empty field every tag holds is written back as it was`, async () => {
+      const tl = await init();
+      const empty = text("TXXX", "ALBUM ARTIST\0");
+      const second = id3v2([empty, text("TALB", "Album")]);
+      const saved = Buffer.from(
+        await edited(
+          tl,
+          cat(id3v2([title, empty]), second, await audioOf("mp3")),
+          (f) => f.setProperties(f.properties()),
+        ),
+      );
+      expect(saved.includes(Buffer.from(second))).toBe(true);
+    });
+
+    it(`[${backend}] a moved chapter keeps the title a second tag gives it`, async () => {
+      const tl = await init();
+      const chapter = (id: string, ...frames: Frame[]): Frame => [
+        "CHAP",
+        cat(
+          enc.encode(`${id}\0`),
+          Uint8Array.from([0, 0, 0, 0, 0, 0, 4, 0]),
+          new Uint8Array(8).fill(0xff),
+          id3v2(frames).subarray(10),
+        ),
+      ];
+      const first = id3v2([title, chapter("a", text("TIT2", "One"))]);
+      const saved = await edited(
+        tl,
+        cat(
+          first,
+          id3v2([chapter("b", text("TIT2", "Own"))]),
+          await audioOf("mp3"),
+        ),
+        (f) =>
+          f.setChapters(
+            f.getChapters().map((c) => ({
+              ...c,
+              startTimeMs: 500,
+              endTimeMs: 1500,
+            })),
+          ),
+      );
+      const [, , , , , , a, b, c, d] = saved;
+      const size = 10 + ((a << 21) | (b << 14) | (c << 7) | d);
+      const file = await tl.open(saved.slice(size));
+      const [{ startTimeMs, endTimeMs, title: kept }] = file.getChapters();
+      file.dispose();
+      expect([startTimeMs, endTimeMs, kept]).toStrictEqual([500, 1500, "Own"]);
+    });
+
     it(`[${backend}] a raw frame write reaches the first tag`, async () => {
       const tl = await init();
       const about = async (second: Frame[], edit: (f: AudioFile) => void) =>
@@ -1098,8 +1164,7 @@ describe("a file that starts with several ID3v2 tags", () => {
           f.setId3v2Frames("TPE2", [text("TPE2", "New")[1]]),
         ),
       ]).toStrictEqual([
-        // The comment's value did not change: the second tag keeps its form.
-        [["TIT2=T", "COMM=eng|hello"], ["COMM=XXX|hello"]],
+        [["TIT2=T", "COMM=eng|hello"], ["COMM=eng|hello"]],
         [["TIT2=T", "TPE2=New"], ["TPE2=New"]],
       ]);
     });
@@ -1147,7 +1212,9 @@ describe("a file that starts with several ID3v2 tags", () => {
                   f.includes(t),
                 ),
               ].join(" "),
-            ),
+            )
+            // Their place in the tag says nothing.
+            .sort(),
         );
       const a = [
         chapter("ach0", 0, text("TIT2", "One")),
@@ -1166,6 +1233,34 @@ describe("a file that starts with several ID3v2 tags", () => {
         replaced: await about(a, b, () => [
           { startTimeMs: 0, endTimeMs: 700, title: "New" },
         ]),
+        // "ach1" is the first chapter of the second tag.
+        shifted: await about(
+          a,
+          [
+            chapter("ach1", 0, text("TIT2", "One"), cover(3, "second")),
+            chapter("ach2", 1000, text("TIT2", "Two")),
+          ],
+          ([one, two]) => [one, { ...two, title: "New" }],
+        ),
+        // Two chapters there could be the one renamed: by its start, by its ID.
+        twofold: await about(
+          a,
+          [
+            chapter("ach1", 5000, text("TIT2", "Own")),
+            chapter("bch0", 0, text("TIT2", "One")),
+            chapter("bch1", 1000, text("TIT2", "Two")),
+          ],
+          ([one, two]) => [one, { ...two, title: "New" }],
+        ),
+        // The caller names a chapter as one only the second tag has.
+        taken: await about(
+          [a[0]],
+          [a[0], chapter("ach9", 5000, text("TIT2", "Own"))],
+          (all) => [
+            ...all,
+            { id: "ach9", startTimeMs: 1000, endTimeMs: 2000, title: "New" },
+          ],
+        ),
         // The second tag has a chapter by the name a new one would get.
         added: await about(
           [chapter("chap0", 0, text("TIT2", "One"))],
@@ -1185,9 +1280,21 @@ describe("a file that starts with several ID3v2 tags", () => {
         ],
         removed: [["ch0 One"], ["ch0 One PNGsecond"]],
         replaced: [["hap0 New"], ["hap0 New"]],
+        shifted: [
+          ["ch0 One", "ch1 New"],
+          ["ch1 One PNGsecond", "ch2 New"],
+        ],
+        twofold: [
+          ["ch0 One", "ch1 New"],
+          ["ch0 One", "ch1 New", "ch1 Own"],
+        ],
+        taken: [
+          ["ch0 One", "ch9 New"],
+          ["ch0 One", "ch9 New"],
+        ],
         added: [
           ["hap0 One", "hap2 New"],
-          ["hap0 One", "hap2 New", "hap1 Own PNGsecond"],
+          ["hap0 One", "hap1 Own PNGsecond", "hap2 New"],
         ],
       });
     });
@@ -1208,6 +1315,119 @@ describe("a file that starts with several ID3v2 tags", () => {
       (await tl.open(source)).dispose();
       // 18 s when the first tag was searched for every frame of the second.
       expect(performance.now() - start).toBeLessThan(1500);
+    });
+
+    const producer = (value: string) => text("TXXX", `PRODUCER\0${value}`);
+    const total = (value: string) => text("TXXX", `TRACKTOTAL\0${value}`);
+    const number = (value: string) => text("TRCK", value);
+
+    it(`[${backend}] three tags with an empty producer open, read and survive`, async () => {
+      const tl = await init();
+      const tags = [
+        id3v2([title, producer("")]),
+        id3v2([text("TIPL", "producer\0,")]),
+        id3v2([producer("B")]),
+      ];
+      const source = cat(...tags, await audioOf("mp3"));
+      const saved = Buffer.from(await edited(tl, source));
+      // TagLib writes the first tag; the others keep their bytes.
+      expect([
+        tagsOf(saved)[0],
+        ...tags.slice(1).map((tag) => saved.includes(Buffer.from(tag))),
+      ]).toStrictEqual([["TIT2=T", "TXXX=PRODUCER|"], true, true]);
+    });
+
+    it(`[${backend}] a FLAC file keeps what it read back when its ID3 tags go`, async () => {
+      const tl = await init();
+      const source = cat(
+        id3v2([title]),
+        id3v2([text("TCOM", "Composer"), named, text("TXXX", "MOOD2\0Calm")]),
+        await audioOf("flac"),
+      );
+      for (const saveBetween of [false, true]) {
+        const bytes = await edited(tl, source, (file) => {
+          file.setProperties(file.properties());
+          if (saveBetween) file.save();
+          file.stripId3Tags();
+        });
+        const file = await tl.open(bytes);
+        try {
+          expect([
+            file.getProperty("composer"),
+            file.getProperty("albumArtist"),
+            file.getProperty("MOOD2"),
+          ]).toStrictEqual([["Composer"], ["First"], ["Calm"]]);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] totals the tags store differently read and change as one`, async () => {
+      const tl = await init();
+      const about = async (
+        first: Frame[],
+        second: Frame[],
+        edit?: (f: AudioFile) => void,
+      ) => {
+        const source = cat(
+          id3v2([title, ...first]),
+          id3v2([text("TALB", "A"), ...second]),
+          await audioOf("mp3"),
+        );
+        const bytes = edit ? await edited(tl, source, edit) : source;
+        const file = await tl.open(bytes.slice());
+        const [shown = ""] = file.getProperty("trackNumber") ?? [];
+        const [apart = ""] = file.getProperty("totalTracks") ?? [];
+        file.dispose();
+        return [
+          shown.includes("/") ? shown : `${shown}/${apart}`,
+          ...tagsOf(bytes).map((frames) =>
+            frames.filter((f) => /TRCK|TOTAL/.test(f)).join(" "),
+          ),
+        ];
+      };
+      const echo = (f: AudioFile) => f.setProperties(f.properties());
+      expect({
+        firstWins: await about([number("3/12")], [total("14")]),
+        echoed: await about([total("16")], [number("9/14")], echo),
+        changed: await about([number("3/12")], [total("14")], (f) =>
+          f.setProperty("totalTracks", "15"),
+        ),
+        noNumber: await about([total("14")], [number("0/14")], echo),
+        // Only the second tag states a total, in a number that is not shown.
+        inNumber: await about([number("3")], [number("2/18")], echo),
+        renumbered: await about([number("3/12")], [number("3/14")], (f) =>
+          f.setProperty("trackNumber", "4"),
+        ),
+      }).toStrictEqual({
+        firstWins: ["3/12", "TRCK=3/12", "TXXX=TRACKTOTAL|14"],
+        echoed: ["9/16", "TXXX=TRACKTOTAL|16", "TRCK=9/14"],
+        changed: ["3/15", "TRCK=3/15", "TXXX=TRACKTOTAL|15"],
+        noNumber: ["/14", "TXXX=TRACKTOTAL|14", "TRCK=0/14"],
+        inNumber: ["3/18", "TRCK=3", "TRCK=2/18"],
+        renumbered: ["4/12", "TRCK=4/12", "TRCK=4/14"],
+      });
+    });
+
+    it(`[${backend}] many fields are written back in good time`, async () => {
+      const tl = await init();
+      const file = await tl.open(
+        cat(
+          id3v2([title]),
+          id3v2(
+            Array.from({ length: 1900 }, (_, i) => text("TXXX", `K${i}\0v`)),
+          ),
+          await audioOf("mp3"),
+        ),
+      );
+      try {
+        const start = performance.now();
+        file.setProperties(file.properties());
+        expect(performance.now() - start).toBeLessThan(500);
+      } finally {
+        file.dispose();
+      }
     });
 
     it(`[${backend}] an edit reaches both tags whichever name each uses`, async () => {

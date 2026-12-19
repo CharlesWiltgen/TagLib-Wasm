@@ -341,4 +341,27 @@ inline TagLib::PropertyMap reconcile_pair_totals(
     return out;
 }
 
+/**
+ * \a props by field, with a total that stands in the number ("9/14") as the
+ * field it is: one tag can store it there and another on its own.
+ */
+inline TagLib::PropertyMap stated_fields(const TagLib::PropertyMap& props) {
+    using namespace pair_totals_detail;
+    TagLib::PropertyMap fields = by_field(props);
+    for (const auto& pair : kPairs) {
+        const TagLib::StringList numbers = fields.value(pair.numberKey);
+        const TagLib::String total = stated(stated_total(numbers));
+        if (total.isEmpty()) continue;
+        TagLib::StringList bare;
+        for (const auto& number : numbers) {
+            const TagLib::String own = numerator_of(number);
+            if (!own.isEmpty() && !is_zero(own)) bare.append(own);
+        }
+        fields.erase(pair.numberKey);
+        if (!bare.isEmpty()) fields[pair.numberKey] = bare;
+        fields[pair.totalKey] = TagLib::StringList(total);
+    }
+    return fields;
+}
+
 }  // namespace taglib_wasm

@@ -71,6 +71,7 @@
 #include "../src/capi/taglib_rating_core.h"
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_id3v2_frames.h"
+#include "../src/capi/taglib_id3v2_tags.h"
 #include "../src/capi/taglib_property_patch.h"
 #include "../src/capi/taglib_property_patch_decode.h"
 #include "../src/capi/taglib_property_read.h"
@@ -709,7 +710,7 @@ public:
         TagLib::File* f = fileRef->file();
         const bool isMp4 = dynamic_cast<TagLib::MP4::File*>(f) != nullptr;
 
-        for (const auto& picture : f->complexProperties("PICTURE")) {
+        for (const auto& picture : taglib_wasm::read_pictures(f)) {
             auto data = picture.find("data");
             if (data == picture.end()) continue;
 
@@ -807,26 +808,14 @@ public:
         TagLib::File* f = fileRef->file();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            // Reads use the LIVE tag: hasID3v2Tag() is the on-disk location
-            // (mpegfile.cpp:462-465), and read() ends with ID3v2Tag(true)
-            // (mpegfile.cpp:510-512), so a tagless file still has a tag that
-            // may hold pending writes.
-            TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
-            if (!tag) return chapters;
-            for (const auto& frame : tag->frameList("CHAP")) {
-                auto* chap = dynamic_cast<TagLib::ID3v2::ChapterFrame*>(frame);
-                if (!chap) continue;
+            for (const auto& chapter : taglib_wasm::shown_id3v2_chapters(mpegFile)) {
                 val obj = val::object();
-                obj.set("id", taglib_wasm::chapter_id_text(chap->elementID()));
-                obj.set("startTimeMs", static_cast<double>(chap->startTime()));
-                obj.set("endTimeMs", static_cast<double>(chap->endTime()));
+                obj.set("id", *chapter.id);
+                obj.set("startTimeMs", static_cast<double>(chapter.startTimeMs));
+                obj.set("endTimeMs", static_cast<double>(chapter.endTimeMs));
                 obj.set("source", std::string("id3"));
-                auto embedded = chap->embeddedFrameList("TIT2");
-                if (!embedded.isEmpty()) {
-                    if (auto* tit2 = dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(
-                            embedded.front()))
-                        obj.set("title", tit2->toString().to8Bit(true));
-                }
+                if (!chapter.title.isEmpty())
+                    obj.set("title", chapter.title.to8Bit(true));
                 chapters.call<void>("push", obj);
             }
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
@@ -882,9 +871,7 @@ public:
                     return false;
                 }
             }
-            taglib_wasm::write_id3v2_chapters(
-                mpegFile->ID3v2Tag(true), entries,
-                taglib_wasm::later_chapter_ids(f));
+            taglib_wasm::set_id3v2_chapters(mpegFile, entries);
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
             taglib_wasm::write_mp4_chapters(
                 mp4File, entries, taglib_wasm::mp4_chapter_style(mp4Style));
@@ -899,10 +886,8 @@ public:
         val result = val::array();
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return result;
-        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag();
-        if (!tag) return result;
 
-        for (const auto& frame : tag->frameList("SYLT")) {
+        for (auto* frame : taglib_wasm::shown_id3v2_frames(mpeg, "SYLT")) {
             auto* sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame*>(frame);
             if (!sylt) continue;
             val obj = val::object();
@@ -930,13 +915,12 @@ public:
         if (!entries.isArray()) return false;
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return true;
-        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
-        tag->removeFrames("SYLT");
+        taglib_wasm::OwnedId3v2Frames frames;
 
         const int count = entries["length"].as<int>();
         for (int i = 0; i < count; i++) {
             val entry = entries[i];
-            auto* frame = new TagLib::ID3v2::SynchronizedLyricsFrame(
+            auto frame = std::make_unique<TagLib::ID3v2::SynchronizedLyricsFrame>(
                 TagLib::String::UTF8);
             if (!entry["language"].isUndefined() && !entry["language"].isNull()) {
                 std::string language = entry["language"].as<std::string>();
@@ -974,8 +958,9 @@ public:
                                    TagLib::String::UTF8)));
             }
             frame->setSynchedText(lines);
-            tag->addFrame(frame);
+            frames.push_back(std::move(frame));
         }
+        taglib_wasm::set_id3v2_frames(mpeg, "SYLT", std::move(frames));
         return true;
     }
 
@@ -984,10 +969,8 @@ public:
         requireValid();
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return val::undefined();
-        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag();
-        if (!tag) return val::undefined();
 
-        for (const auto& frame : tag->frameList("ETCO")) {
+        for (auto* frame : taglib_wasm::shown_id3v2_frames(mpeg, "ETCO")) {
             auto* etco = dynamic_cast<TagLib::ID3v2::EventTimingCodesFrame*>(frame);
             if (!etco) continue;
             val obj = val::object();
@@ -1011,16 +994,10 @@ public:
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return true;
         if (codes.isUndefined() || codes.isNull()) {
-            // A pending ETCO write left the frame on the live tag; the
-            // on-disk location hasID3v2Tag() reports is still absent.
-            if (TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag()) {
-                tag->removeFrames("ETCO");
-            }
+            taglib_wasm::set_id3v2_frames(mpeg, "ETCO", {});
             return true;
         }
-        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
-        tag->removeFrames("ETCO");
-        auto* frame = new TagLib::ID3v2::EventTimingCodesFrame();
+        auto frame = std::make_unique<TagLib::ID3v2::EventTimingCodesFrame>();
         const int format = codes["timestampFormat"].isUndefined()
             ? 2 : codes["timestampFormat"].as<int>();
         frame->setTimestampFormat(
@@ -1041,7 +1018,9 @@ public:
                     event["type"].as<int>())));
         }
         frame->setSynchedEvents(events);
-        tag->addFrame(frame);
+        taglib_wasm::OwnedId3v2Frames frames;
+        frames.push_back(std::move(frame));
+        taglib_wasm::set_id3v2_frames(mpeg, "ETCO", std::move(frames));
         return true;
     }
 
@@ -1181,17 +1160,11 @@ public:
         requireValid();
         val frames = val::array();
         if (!idFilter.empty() && idFilter.size() != 4) return frames;
-        TagLib::ID3v2::Tag* tag =
-            taglib_wasm::file_id3v2_tag(fileRef->file(), false);
-        if (!tag) return frames;
-
-        for (const auto& frame : tag->frameList()) {
+        const TagLib::ByteVector filter(
+            idFilter.data(), static_cast<unsigned int>(idFilter.size()));
+        for (const auto* frame :
+             taglib_wasm::shown_id3v2_frames(fileRef->file(), filter)) {
             TagLib::ByteVector id = frame->frameID();
-            if (!idFilter.empty() &&
-                (id.size() != 4 ||
-                 std::memcmp(id.data(), idFilter.data(), 4) != 0)) {
-                continue;
-            }
             const RenderedId3v2Frame rendered = render_id3v2_frame(*frame);
 
             val obj = val::object();
@@ -1209,38 +1182,13 @@ public:
         TagLib::File* file = fileRef->file();
         if (!taglib_wasm::file_carries_id3v2(file)) return false;
 
-        TagLib::ByteVector idBv(id.data(), 4);
-        int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
-
-        if (length == 0) {
-            if (TagLib::ID3v2::Tag* tag =
-                    taglib_wasm::file_id3v2_tag(file, false)) {
-                tag->removeFrames(idBv);
-            }
-            return true;
-        }
-
-        // Construct every frame before replacing anything: a failed
-        // construction rejects the write and leaves the tag untouched.
-        std::vector<TagLib::ID3v2::Frame*> frames;
-        frames.reserve(static_cast<size_t>(length));
+        std::vector<TagLib::ByteVector> frames;
+        const int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
         for (int i = 0; i < length; i++) {
-            TagLib::ByteVector body = uint8ArrayToByteVector(bodies[i]);
-            TagLib::ID3v2::Frame* frame = create_id3v2_frame(idBv, body);
-            if (frame == nullptr) {
-                for (TagLib::ID3v2::Frame* built : frames) delete built;
-                return false;
-            }
-            frames.push_back(frame);
+            frames.push_back(uint8ArrayToByteVector(bodies[i]));
         }
-        TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, true);
-        if (tag == nullptr) {
-            for (TagLib::ID3v2::Frame* built : frames) delete built;
-            return false;
-        }
-        tag->removeFrames(idBv);
-        for (TagLib::ID3v2::Frame* frame : frames) tag->addFrame(frame);
-        return true;
+        return taglib_wasm::set_raw_id3v2_frames(
+            file, TagLib::ByteVector(id.data(), 4), frames);
     }
 
     bool removeId3v2Frames(const std::string& id) {

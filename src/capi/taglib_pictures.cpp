@@ -18,13 +18,13 @@
 #include <string>
 #include <vector>
 
-uint32_t count_pictures(const TagLib::File* file) {
-    auto pictures = file->complexProperties("PICTURE");
+uint32_t count_pictures(TagLib::File* file) {
+    auto pictures = taglib_wasm::read_pictures(file);
     return static_cast<uint32_t>(pictures.size());
 }
 
 void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
-    auto pictures = file->complexProperties("PICTURE");
+    auto pictures = taglib_wasm::read_pictures(file);
     if (pictures.isEmpty()) return;
 
     mpack_write_cstr(writer, "pictures");

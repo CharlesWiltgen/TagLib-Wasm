@@ -9,6 +9,8 @@
 #ifndef TAGLIB_RATING_CORE_H
 #define TAGLIB_RATING_CORE_H
 
+#include "taglib_id3v2_tags.h"
+
 #include <flacfile.h>
 #include <id3v2tag.h>
 #include <mp4file.h>
@@ -29,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,9 +92,7 @@ inline double mp4_int_rating(int value) {
 
 inline void collect_mpeg_ratings(TagLib::MPEG::File* file,
                                  std::vector<RatingEntry>& out) {
-    TagLib::ID3v2::Tag const* tag = file->ID3v2Tag();
-    if (tag == nullptr) return;
-    for (const auto& frame : tag->frameList("POPM")) {
+    for (const auto* frame : shown_id3v2_frames(file, "POPM")) {
         auto const* popm =
             dynamic_cast<const TagLib::ID3v2::PopularimeterFrame*>(frame);
         if (popm == nullptr) continue;
@@ -178,17 +179,17 @@ inline void collect_ratings(TagLib::File* file,
 
 inline void apply_mpeg_ratings(TagLib::MPEG::File* file,
                                const std::vector<RatingEntry>& entries) {
-    TagLib::ID3v2::Tag* tag = file->ID3v2Tag(true);
-    tag->removeFrames("POPM");
+    OwnedId3v2Frames frames;
     for (const auto& entry : entries) {
-        auto* popm = new TagLib::ID3v2::PopularimeterFrame();
+        auto popm = std::make_unique<TagLib::ID3v2::PopularimeterFrame>();
         popm->setRating(rating_popm_byte(entry.rating));
         if (!entry.email.empty() && entry.email[0] != '\0') {
             popm->setEmail(TagLib::String(entry.email, TagLib::String::UTF8));
         }
         popm->setCounter(entry.counter);
-        tag->addFrame(popm);
+        frames.push_back(std::move(popm));
     }
+    set_id3v2_frames(file, "POPM", std::move(frames));
 }
 
 inline void apply_xiph_ratings(TagLib::Ogg::XiphComment* xiph,

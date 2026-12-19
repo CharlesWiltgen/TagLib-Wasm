@@ -79,6 +79,7 @@ if [ -f "$NATIVE_DIR/install/lib/libtag.a" ] && [ -d "$TAGLIB_DATA" ]; then
     $COMPILER \
         "$SCRIPT_DIR/capi_property_fanout.test.cpp" \
         -I"$SRC_DIR" \
+        -I"$PROJECT_ROOT/lib/mpack/src" \
         -I"$NATIVE_DIR/install/include/taglib" \
         -I"$PROJECT_ROOT/lib/taglib/taglib" \
         -I"$NATIVE_DIR/taglib" \

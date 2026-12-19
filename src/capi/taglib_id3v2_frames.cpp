@@ -1,4 +1,5 @@
 #include "taglib_id3v2_frames.h"
+#include "taglib_id3v2_tags.h"
 #include "core/taglib_msgpack_safe.h"
 
 #include <tfile.h>
@@ -18,16 +19,6 @@
 #include <string_view>
 #include <vector>
 
-static bool frame_matches_filter(const TagLib::ID3v2::Frame* frame,
-                                   const char* filter, bool has_filter,
-                                   size_t filter_len)
-{
-    if (!has_filter) return true;
-    if (filter_len != 4) return false;
-    TagLib::ByteVector id = frame->frameID();
-    return id.size() == 4 && std::memcmp(id.data(), filter, 4) == 0;
-}
-
 tl_error_code read_id3v2_frames_to_msgpack(
     TagLib::File* file, const char* id_filter,
     uint8_t** out_buf, size_t* out_size)
@@ -43,12 +34,10 @@ tl_error_code read_id3v2_frames_to_msgpack(
     const bool has_filter = filter_len > 0;
 
     std::vector<TagLib::ID3v2::Frame*> matched;
-    TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, false);
-    if (tag && (!has_filter || filter_len == 4)) {
-        for (const auto& frame : tag->frameList()) {
-            if (frame_matches_filter(frame, id_filter, has_filter, filter_len))
-                matched.push_back(frame);
-        }
+    if (!has_filter || filter_len == 4) {
+        matched = taglib_wasm::shown_id3v2_frames(
+            file, has_filter ? TagLib::ByteVector(id_filter, 4)
+                             : TagLib::ByteVector());
     }
 
     char* buf = nullptr;
@@ -86,35 +75,9 @@ static tl_error_code apply_frame_set(
     TagLib::File* file, const char id[4],
     const std::vector<TagLib::ByteVector>& bodies)
 {
-    TagLib::ByteVector idBv(id, 4);
-    if (bodies.empty()) {
-        // Same live-tag rule as the reader above: a removal must reach a frame
-        // that only exists on the in-memory tag.
-        if (TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, false)) {
-            tag->removeFrames(idBv);
-        }
-        return TL_SUCCESS;
-    }
-    // Construct every frame before replacing anything: a failed construction
-    // must leave the tag untouched (and must not create an empty ID3v2 tag).
-    std::vector<TagLib::ID3v2::Frame*> frames;
-    frames.reserve(bodies.size());
-    for (const auto& body : bodies) {
-        TagLib::ID3v2::Frame* frame = create_id3v2_frame(idBv, body);
-        if (frame == nullptr) {
-            for (TagLib::ID3v2::Frame* built : frames) delete built;
-            return TL_ERROR_INVALID_INPUT;
-        }
-        frames.push_back(frame);
-    }
-    TagLib::ID3v2::Tag* tag = taglib_wasm::file_id3v2_tag(file, true);
-    if (tag == nullptr) {
-        for (TagLib::ID3v2::Frame* built : frames) delete built;
-        return TL_ERROR_UNSUPPORTED_FORMAT;
-    }
-    tag->removeFrames(idBv);
-    for (TagLib::ID3v2::Frame* frame : frames) tag->addFrame(frame);
-    return TL_SUCCESS;
+    return taglib_wasm::set_raw_id3v2_frames(file, TagLib::ByteVector(id, 4), bodies)
+               ? TL_SUCCESS
+               : TL_ERROR_INVALID_INPUT;
 }
 
 // Reads one `{frameId: [bin, ...]}` map entry and applies it (formats that

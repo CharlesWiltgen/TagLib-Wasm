@@ -40,6 +40,8 @@
 #define TAGLIB_ID3_DUPLICATE_H
 
 #include "taglib_id3v1_render.h"
+#include "taglib_id3v2_tags.h"
+#include "taglib_property_spellings.h"
 
 #include <apetag.h>
 #include <commentsframe.h>
@@ -102,17 +104,20 @@ inline bool id3v2_has_described_comment(const TagLib::ID3v2::Tag* tag) {
  * the target is empty" rule but never acting on a hidden value, nor on a field
  * ID3v2 projects from another frame (TXXX:COMMENT, TXXX:TITLE). A field APEv2
  * carries is not copied either: APEv2 outranks ID3v1 in MPEG's tag union, so
- * the copy would change what tag() reports.
+ * the copy would change what tag() reports. Nor is one that \a laterFields, the
+ * properties of further ID3v2 tags, state.
  */
-inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg) {
+inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg,
+                                       const TagLib::PropertyMap& laterFields) {
     TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
     if (v1 == nullptr) return;
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(true);
     const TagLib::PropertyMap ape =
         mpeg->APETag() ? mpeg->APETag()->properties() : TagLib::PropertyMap();
     const TagLib::PropertyMap held = v2->properties();
-    auto hasField = [&ape, &held](const char* key) {
-        return property_has_value(held, key) || property_has_value(ape, key);
+    auto hasField = [&](const char* key) {
+        return property_has_value(held, key) || property_has_value(ape, key) ||
+               property_has_value(laterFields, key);
     };
     // Every fill also requires that no frame of the ID carries text: the
     // getters read the first frame only, and the setters replace them all.
@@ -157,10 +162,9 @@ inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg) {
  * when \a keepComment30 (an unchanged v1.0 comment holds the track byte's
  * place, capture_id3v1), the track is not filled.
  */
-inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg,
+inline void duplicate_id3v2_into_id3v1(const TagLib::ID3v2::Tag* v2,
+                                       TagLib::MPEG::File* mpeg,
                                        bool keepComment30) {
-    const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag();
-    if (v2 == nullptr) return;
     TagLib::ID3v1::Tag* v1 = mpeg->ID3v1Tag(true);
     if (v1->title().isEmpty()) v1->setTitle(v2->title());
     if (v1->artist().isEmpty()) v1->setArtist(v2->artist());
@@ -177,7 +181,8 @@ inline void duplicate_id3v2_into_id3v1(TagLib::MPEG::File* mpeg,
 /**
  * Run TagLib's Duplicate pass for a save of \a tags with \a strip, minus its
  * data loss. The caller then saves with DoNotDuplicate. The halves run under
- * the same conditions as mpegfile.cpp:221-225.
+ * the same conditions as mpegfile.cpp:221-225. Every ID3v2 tag of the file takes
+ * part, as every one is shown.
  */
 inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg, int tags,
                                           TagLib::File::StripTags strip,
@@ -185,10 +190,19 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg, int tags,
     using TagLib::MPEG::File;
     const bool othersKept = strip != TagLib::File::StripOthers;
     if ((tags & File::ID3v2) && (othersKept || (tags & File::ID3v1))) {
-        duplicate_id3v1_into_id3v2(mpeg);
+        TagLib::PropertyMap laterFields;
+        const auto id3v2 = id3v2_tags(mpeg);
+        for (size_t i = 1; i < id3v2.size(); ++i) {
+            for (const auto& [key, values] : by_field(id3v2[i]->properties())) {
+                if (has_text_value(values)) laterFields[key] = values;
+            }
+        }
+        duplicate_id3v1_into_id3v2(mpeg, laterFields);
     }
     if ((tags & File::ID3v1) && (othersKept || (tags & File::ID3v2))) {
-        duplicate_id3v2_into_id3v1(mpeg, keepComment30);
+        for (const auto* v2 : id3v2_tags(mpeg)) {
+            duplicate_id3v2_into_id3v1(v2, mpeg, keepComment30);
+        }
     }
 }
 

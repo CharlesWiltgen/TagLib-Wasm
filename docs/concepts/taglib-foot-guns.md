@@ -111,8 +111,9 @@ genre and MusicBrainz IDs.
 - An edit changes the field in every tag that holds it. Players disagree about
   which tag to show, so a value left in one of them would still appear
   somewhere.
-- Changing a chapter changes it in every tag that has it, and keeps the picture
-  or link only one of them holds.
+- A new title or time for a chapter changes it in every tag that has the
+  chapter, and removing a chapter removes it there. What only one of the tags
+  holds, such as a picture or a link, stays with the chapter.
 - Everything else in the later tags stays as it is, byte for byte, frames
   TagLib cannot represent included. The exception is an edit of a field in a
   later ID3v2.2 tag: TagLib rewrites that tag as ID3v2.4, without the frames

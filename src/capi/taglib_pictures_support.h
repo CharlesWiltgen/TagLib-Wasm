@@ -16,11 +16,15 @@
  * `add_picture` appends to one physical picture owner (never the tag union):
  * ID3v2 adds a frame without removing raw APIC UnknownFrames; Xiph/FLAC/APE/
  * Matroska/ASF/MP4 append through their own representation. An unrelated
- * union member (e.g. APEv2 artwork beside ID3v2) is never rewritten.
+ * union member (e.g. APEv2 artwork beside ID3v2) is never rewritten. A file
+ * with several ID3v2 tags is written through taglib_id3v2_tags.h.
  */
 
 #ifndef TAGLIB_WASM_PICTURES_SUPPORT_H
 #define TAGLIB_WASM_PICTURES_SUPPORT_H
+
+#include "taglib_id3v2_property_delta.h"
+#include "taglib_id3v2_tags.h"
 
 #include <apefile.h>
 #include <apetag.h>
@@ -52,6 +56,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -97,35 +103,6 @@ inline void ensure_picture_tag(TagLib::File* file) {
                mpc && !mpc->hasAPETag()) {
         mpc->APETag(true);
     }
-}
-
-/** Replace all pictures on \a file. An empty list clears them.
- *
- * An empty list always succeeds: there is nothing to store, so a format with no
- * picture-capable tag has no work to fail. A non-empty list returns false when
- * no tag accepted it. The public surface rejects those formats with
- * `UnsupportedFormatError` before either backend calls this, so the return is a
- * backstop rather than the user-facing contract.
- *
- * \returns whether the write found a tag that can store pictures. */
-inline bool set_pictures(
-    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
-    if (!file) return false;
-    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
-        if (pictures.isEmpty()) {
-            if (auto* tag = mp4->tag()) tag->removeItem("covr");
-            return true;
-        }
-        return file->setComplexProperties("PICTURE", pictures);
-    }
-
-    if (pictures.isEmpty()) {
-        file->setComplexProperties("PICTURE", pictures);
-        return true;
-    }
-
-    ensure_picture_tag(file);
-    return file->setComplexProperties("PICTURE", pictures);
 }
 
 namespace picture_append_detail {
@@ -314,11 +291,101 @@ inline void append_matroska_picture(TagLib::Matroska::File* file,
 
 } // namespace picture_append_detail
 
+/**
+ * The ID3v2 picture frames of \a file, when it has several ID3v2 tags that can
+ * hold its pictures; TagLib's own accessors know the first of them only.
+ */
+inline std::optional<std::vector<TagLib::ID3v2::Frame*>> several_tags_pictures(
+    TagLib::File* file) {
+    const bool inId3v2 = dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
+                         dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr;
+    if (!inId3v2 || id3v2_tags(file).size() < 2) return std::nullopt;
+    return shown_id3v2_frames(file, "APIC");
+}
+
+/** The pictures of \a file, as TagLib's "PICTURE" property describes each. */
+inline TagLib::List<TagLib::VariantMap> read_pictures(TagLib::File* file) {
+    TagLib::List<TagLib::VariantMap> pictures;
+    if (const auto frames = several_tags_pictures(file)) {
+        for (auto* frame : *frames) {
+            for (const auto& picture : id3v2_frame_pictures(frame)) {
+                pictures.append(picture);
+            }
+        }
+    }
+    // Another tag, APEv2, can hold them where no ID3v2 tag does.
+    return pictures.isEmpty() ? file->complexProperties("PICTURE") : pictures;
+}
+
+/**
+ * Write \a picture to a file with several ID3v2 tags beside \a held, its frames
+ * now, without those of its type when it \a replaces them.
+ */
+inline void write_several_tags_picture(
+    TagLib::File* file, const std::vector<TagLib::ID3v2::Frame*>& held,
+    const TagLib::VariantMap& picture, bool replaces) {
+    using PictureFrame = TagLib::ID3v2::AttachedPictureFrame;
+    std::unique_ptr<PictureFrame> fresh(
+        picture_append_detail::id3v2_picture_frame(picture));
+    OwnedId3v2Frames frames;
+    for (auto* frame : held) {
+        const auto* other = dynamic_cast<const PictureFrame*>(frame);
+        if (replaces && other != nullptr && other->type() == fresh->type()) continue;
+        if (auto* clone = id3v2_tags_detail::clone_frame(frame)) {
+            frames.emplace_back(clone);
+        }
+    }
+    frames.push_back(std::move(fresh));
+    set_id3v2_frames(file, "APIC", std::move(frames));
+}
+
+/** Replace all pictures on \a file. An empty list clears them.
+ *
+ * An empty list always succeeds: there is nothing to store, so a format with no
+ * picture-capable tag has no work to fail. A non-empty list returns false when
+ * no tag accepted it. The public surface rejects those formats with
+ * `UnsupportedFormatError` before either backend calls this, so the return is a
+ * backstop rather than the user-facing contract.
+ *
+ * \returns whether the write found a tag that can store pictures. */
+inline bool set_pictures(
+    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
+    if (!file) return false;
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+        if (pictures.isEmpty()) {
+            if (auto* tag = mp4->tag()) tag->removeItem("covr");
+            return true;
+        }
+        return file->setComplexProperties("PICTURE", pictures);
+    }
+
+    if (several_tags_pictures(file)) {
+        OwnedId3v2Frames frames;
+        for (const auto& picture : pictures) {
+            frames.emplace_back(picture_append_detail::id3v2_picture_frame(picture));
+        }
+        set_id3v2_frames(file, "APIC", std::move(frames));
+        return true;
+    }
+
+    if (pictures.isEmpty()) {
+        file->setComplexProperties("PICTURE", pictures);
+        return true;
+    }
+
+    ensure_picture_tag(file);
+    return file->setComplexProperties("PICTURE", pictures);
+}
+
 /** Append one picture to the physical picture-owning tag, without replacing
  * any existing typed or raw records on that tag or any other tag. */
 inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
     using namespace picture_append_detail;
     if (!file) return false;
+    if (const auto held = several_tags_pictures(file)) {
+        write_several_tags_picture(file, *held, picture, false);
+        return true;
+    }
 
     if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
         flac->addPicture(flac_picture_from_variant(picture));
@@ -392,6 +459,10 @@ inline bool replace_picture_by_type(TagLib::File* file,
     using namespace picture_append_detail;
     if (!file) return false;
     const TagLib::String typeName = variant_string(picture, "pictureType");
+    if (const auto held = several_tags_pictures(file)) {
+        write_several_tags_picture(file, *held, picture, true);
+        return true;
+    }
 
     if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
         const auto targetType =
