@@ -242,20 +242,6 @@ inline void read_later_id3v2_tags(TagLib::File* file) {
     if (first != nullptr) later_id3v2_detail::read_tags(file, first, *later);
 }
 
-/** FLAC: strip the ID3v1 tag, or every ID3v2 tag, at the next save. */
-inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
-    auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
-    if (flac == nullptr) return;
-    int mask = 0;
-    if (v1) mask |= TagLib::FLAC::File::ID3v1;
-    if (v2) mask |= TagLib::FLAC::File::ID3v2;
-    if (mask != 0) flac->strip(mask);
-    if (auto* later = dynamic_cast<LaterId3v2Tags*>(file); v2 && later != nullptr) {
-        later->tags.clear();
-        later->rest.clear();
-    }
-}
-
 /**
  * The bytes a save as ID3v2.\a version writes behind \a file's first tag, "" for
  * none. No value when an edit needs a later tag rewritten that cannot be;

@@ -283,6 +283,8 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // edit, for every getter/setter pair, in every format. So
 // setProperties({ ...audioFile.properties(), title: ["New"] }) edits the title
 // alone. A value that differs replaces every copy of the field in the file.
+// Removing a tag (stripId3Tags(), save({ id3v1: "remove" })) loses no property
+// that was shown: what only that tag holds moves to the format's own tag first.
 
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all

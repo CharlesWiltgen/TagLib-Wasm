@@ -48,7 +48,8 @@ the ID3v1 comment was added to the list: `["a", "b"]` was saved as
 A genuinely absent field is still filled from the other tag, as TagLib does
 it. With `id3v1: "write"` (the default) both directions run and ID3v1 is
 written. With `"keep"` only ID3v1's values fill ID3v2, and the ID3v1 block
-stays as it is on disk. With `"remove"` nothing is copied.
+stays as it is on disk. With `"remove"`, what only ID3v1 holds moves to ID3v2
+(see [removing a tag](#removing-a-tag-drops-the-values-only-it-holds)).
 
 `id3v2Version: 3` converts some values as well; see the next entry.
 
@@ -415,6 +416,20 @@ without any text is left out, so a map copied to another file clears nothing the
 `tests/property-raw-values.test.ts` ("properties() shows ID3v1's genre beside a
 numeric TCON"), `tests/live-round10-fixes.test.ts` and the native check in
 `tests/capi_property_fanout.test.cpp`.
+
+## Removing a tag drops the values only it holds
+
+**TagLib.** `strip()` removes a tag with everything in it. A read shows the fields of
+every tag, so a composer that only a FLAC's ID3v2 tag has, or an artist that only an
+MP3's ID3v1 tag has, was shown, and gone after the removal.
+
+**TagLib-Wasm.** `stripId3Tags()` on a FLAC and `save({ id3v1: "remove" })` on an MP3
+first move every property and the lyrics that only the removed tag holds to the
+format's own tag: FLAC's, or the MP3's ID3v2 tag. A file shows the same properties
+before and after. No other tag changes. A field you removed first stays gone.
+
+**Tests.** `tests/live-edit-model.test.ts` ("removing a tag loses no value that was
+shown").
 
 ## MP4: a property write rewrites atoms the property map cannot represent
 

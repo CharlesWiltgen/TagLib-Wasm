@@ -98,9 +98,10 @@ Object.values(PROPERTIES).forEach((prop) => {
   `readTags()` with `applyTags()` or `writeTagsBatch()`, `tag()`, pictures,
   ratings, lyrics, chapters. To
   keep only the value you already see, remove the field first and then write it.
-- **What you write is in the format's own tag.** When only another tag holds the
-  field, its value is copied there, so `stripId3Tags()` afterwards loses nothing
-  you wrote.
+- **Removing a tag loses no value you were shown.** What only that tag holds moves
+  to the format's own tag first, with `stripId3Tags()` on a FLAC and with
+  `save({ id3v1: "remove" })` on an MP3. To drop a value along with the tag, remove
+  the field first.
 - **Empty removes.** `setProperties({ key: [] })`, `{ key: "" }`, `{ key: [""] }`,
   `setProperty(key, "")` and `removeProperty(key)` all remove the property. An
   empty string in a list with other values is left out. A read never returns an

@@ -26,6 +26,7 @@ import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { mergeTagUpdates, readExtendedTag } from "../src/utils/tag-mapping.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
+import type { SaveOptions } from "../src/types.ts";
 import type { TagLibModule } from "../src/wasm.ts";
 
 const enc = new TextEncoder();
@@ -1683,6 +1684,260 @@ describe("properties() gives every value as text, and nothing else", () => {
         });
       } finally {
         file.dispose();
+      }
+    });
+  }
+});
+
+describe("removing a tag loses no value that was shown", () => {
+  for (const backend of BACKENDS) {
+    const opened = async <T>(source: Uint8Array, use: (f: AudioFile) => T) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        return use(file);
+      } finally {
+        file.dispose();
+      }
+    };
+    const shown = (file: AudioFile) => ({
+      ...file.properties(),
+      lyrics: file.getLyrics().map(({ text }) => text),
+    });
+    /** What a file shows before `edit`, after it, and once saved and reopened. */
+    const around = async (
+      source: Uint8Array,
+      edit: (file: AudioFile) => void,
+      options?: SaveOptions,
+    ) => {
+      const [before, after, saved] = await opened(source, (file) => {
+        const first = shown(file);
+        edit(file);
+        const then = shown(file);
+        expect(file.save(options)).toStrictEqual(true);
+        return [first, then, file.getFileBuffer()] as const;
+      });
+      return { before, after, saved, reopened: await opened(saved, shown) };
+    };
+    /** A FLAC whose own tag holds a title, an artist and track 3 alone. */
+    const flac = async (...tags: Uint8Array[]) => {
+      const own = await opened(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        (file) => {
+          const empty: [string, string[]][] = Object.keys(
+            file.properties(),
+          ).map((key) => [key, []]);
+          file.setProperties({
+            ...Object.fromEntries(empty),
+            title: "Own",
+            artist: "Own",
+            trackNumber: "3",
+          });
+          file.save();
+          return file.getFileBuffer();
+        },
+      );
+      return cat(...tags, own);
+    };
+    /** The same without a field in its own tag. */
+    const untagged = async (tag: Uint8Array) => {
+      const plain = await opened(await flac(), (file) => {
+        file.setProperties({ title: [], artist: [], trackNumber: [] });
+        file.save();
+        return file.getFileBuffer();
+      });
+      return cat(tag, plain);
+    };
+    const others = () =>
+      id3v2Tag([
+        textFrame("TIT2", "Other"),
+        textFrame("TCOM", "Composer"),
+        textFrame("TXXX", "ALBUM ARTIST\u0000Various"),
+        textFrame("TXXX", "Mine\u0000Custom"),
+        textFrame("TCON", "200"),
+        textFrame("TRCK", "03/12"),
+        textFrame("TDRC", "1999-02-03"),
+        frame("PCST", new Uint8Array(4)),
+        lyricsFrame("Words"),
+      ]);
+    const odd = { artist: "V1", album: "V1Album", year: "????", genre: 250 };
+
+    it(`[${backend}] stripId3Tags() on a FLAC`, async () => {
+      const cases: [Uint8Array, { v1?: boolean; v2?: boolean } | undefined][] =
+        [
+          [await flac(others()), undefined],
+          [await untagged(others()), undefined],
+          [await flac(others(), id3v2Tag([textFrame("TALB", "2nd")])), {}],
+          [cat(await flac(others()), id3v1Tag(odd)), undefined],
+          [cat(await flac(others()), id3v1Tag(odd)), { v1: true, v2: false }],
+          [cat(await flac(others()), id3v1Tag(odd)), { v1: false, v2: true }],
+          [cat(await flac(), id3v1Tag(odd)), { v1: true }],
+        ];
+      for (const [i, [source, which]] of cases.entries()) {
+        const { before, after, saved, reopened } = await around(source, (f) =>
+          f.stripId3Tags(which),
+        );
+        expect({ after, reopened }, `case ${i}`).toStrictEqual({
+          after: before,
+          reopened: before,
+        });
+        expect(
+          [
+            containsBytes(saved.subarray(0, 3), enc.encode("ID3")),
+            id3v1AtEnd(saved) !== undefined,
+          ],
+          `case ${i}`,
+        ).toStrictEqual([
+          i === 4,
+          // Only the tag that stays.
+          i === 5,
+        ]);
+      }
+    });
+
+    it(`[${backend}] the value that was shown, not the one left in another tag`, async () => {
+      const own = await flac(id3v2Tag([textFrame("TALB", "Shown")]));
+      const { saved, reopened } = await around(
+        cat(own, id3v1Tag({ album: "Hidden" })),
+        (file) => file.stripId3Tags({ v1: false, v2: true }),
+      );
+      expect([
+        reopened.album,
+        id3v1Field(id3v1AtEnd(saved), 63, 30),
+      ]).toStrictEqual([["Shown"], "Hidden"]);
+    });
+
+    it(`[${backend}] id3v1: "remove" on an MP3`, async () => {
+      const block = {
+        title: "T1",
+        artist: "A1",
+        album: "L1",
+        year: "1999",
+        comment: "C1",
+        genre: 17,
+      };
+      const sources = [
+        await mp3With({ id3v1: block }),
+        await mp3With({ id3v2: [textFrame("TIT2", "T")], id3v1: block }),
+        await mp3With({ id3v2: [textFrame("TIT2", "T")], id3v1: odd }),
+        await mp3With({ id3v2: [textFrame("TCON", "200")], id3v1: block }),
+        await mp3With({
+          id3v2: [textFrame("TIT2", "T")],
+          ape: [apeText("Artist", "Ape")],
+          id3v1: block,
+        }),
+      ];
+      for (const id3v2Version of [3, 4] as const) {
+        for (const [i, source] of sources.entries()) {
+          const { before, saved, reopened } = await around(source, () => {}, {
+            id3v1: "remove",
+            id3v2Version,
+          });
+          expect(
+            [reopened, id3v1AtEnd(saved)],
+            `source ${i}, ID3v2.${id3v2Version}`,
+          ).toStrictEqual([before, undefined]);
+        }
+      }
+    });
+
+    for (const via of VIAS) {
+      it(`[${backend}] ${via}`, async () => {
+        const dir = await mkdtemp(join(tmpdir(), "taglib-tag-removal-"));
+        try {
+          const cases = [
+            ["flac", cat(await flac(others()), id3v1Tag(odd)), undefined],
+            [
+              "mp3",
+              await mp3With({
+                id3v2: [textFrame("TIT2", "T")],
+                id3v1: { artist: "V1", genre: 17 },
+              }),
+              { id3v1: "remove" },
+            ],
+          ] as const;
+          for (const [format, source, options] of cases) {
+            const work = join(dir, `${backend}.${format}`);
+            await writeFile(work, source);
+            const file = await openVia(backend, via, work, 4096);
+            const target =
+              via === "partial save-as" ? work : join(dir, `out.${format}`);
+            try {
+              file.stripId3Tags();
+              await file.saveToFile(target, options);
+            } finally {
+              file.dispose();
+            }
+            const saved = new Uint8Array(await readFile(target));
+            expect(
+              [await opened(saved, shown), id3v1AtEnd(saved)],
+              format,
+            ).toStrictEqual([await opened(source, shown), undefined]);
+          }
+        } finally {
+          await rm(dir, { force: true, recursive: true });
+        }
+      });
+    }
+
+    it(`[${backend}] a field that was cleared stays gone`, async () => {
+      const cleared = await around(await flac(others()), (file) => {
+        file.setProperties({ composer: [], Mine: [] });
+        file.setLyrics([]);
+        file.stripId3Tags();
+      });
+      const {
+        composer: _c,
+        MINE: _m,
+        ...rest
+      }: Record<string, unknown> = cleared.before;
+      expect(cleared.reopened).toStrictEqual({ ...rest, lyrics: [] });
+      const mp3 = await around(
+        await mp3With({
+          id3v2: [textFrame("TIT2", "T")],
+          id3v1: { title: "T", artist: "V1" },
+        }),
+        (file) => file.removeProperty("artist"),
+        { id3v1: "remove" },
+      );
+      expect(mp3.reopened).toStrictEqual({ title: ["T"], lyrics: [] });
+    });
+
+    it(`[${backend}] and an unchanged value is copied nowhere`, async () => {
+      const sources = [
+        await flac(others()),
+        cat(await flac(others()), id3v1Tag(odd)),
+        await mp3With({
+          id3v2: [textFrame("TIT2", "T")],
+          ape: [
+            apeText("Podcast", "My Show"),
+            apeText("Genre", "Jazz\u0000200"),
+            apeText("Track", "0/12"),
+            apeText("Composer", "Ape"),
+          ],
+        }),
+      ];
+      const echoes: ((file: AudioFile) => void)[] = [
+        (file) => file.setProperties(file.properties()),
+        (file) => mergeTagUpdates(file, readExtendedTag(file)),
+        (file) => file.setLyrics(file.getLyrics()),
+        (file) => {
+          const tag = file.tag();
+          tag.setGenre(tag.genre);
+          tag.setYear(tag.year);
+          tag.setTrack(tag.track);
+          tag.setAlbum(tag.album);
+        },
+      ];
+      for (const [i, source] of sources.entries()) {
+        const plain = await around(source, () => {});
+        for (const [j, echo] of echoes.entries()) {
+          const echoed = await around(source, echo);
+          expect(
+            [echoed.reopened, sameBytes(echoed.saved, plain.saved)],
+            `source ${i}, echo ${j}`,
+          ).toStrictEqual([plain.before, true]);
+        }
       }
     });
   }

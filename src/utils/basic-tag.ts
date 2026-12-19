@@ -100,8 +100,7 @@ export function basicTagDate(props: PropertyValues): string | undefined {
  * The property edit for writing back what a scalar field reads: `key` as it is
  * stored, not as the read joined (" / ") or narrowed it ("1986-03-25" reads 1986,
  * "A1" reads 0). The native layer changes nothing for a value written as it is
- * stored, beyond copying one that only another tag holds into the format's own
- * (ADR-012). No edit when `key` stores no text: a legacy YEAR stands in for DATE.
+ * stored (ADR-012). No edit when `key` stores no text: a legacy YEAR stands in for DATE.
  */
 function storedEdit(
   current: PropertyValues,

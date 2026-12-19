@@ -25,6 +25,7 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_tag_removal.h"
 
 #include <fileref.h>
 #include <id3v2tag.h>
@@ -79,11 +80,7 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
     const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
                                                    : TagLib::ID3v2::v4;
     if (options.id3v1Mode == 2) {
-        // Nothing is copied when ID3v1 is removed. TagLib's own pass is skipped
-        // too, but only when an ID3v1 tag is on disk: strip() keeps the
-        // in-memory tag otherwise (mpegfile.cpp:361-367), whose values would
-        // fill ID3v2 back in, a removed frame included.
-        mpeg.strip(TagLib::MPEG::File::ID3v1);
+        taglib_wasm::strip_mpeg_id3v1_tag(&mpeg);
         taglib_wasm::exclude_later_id3v2_size(&mpeg);
         if (version == TagLib::ID3v2::v3) {
             taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());

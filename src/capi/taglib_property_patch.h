@@ -451,23 +451,21 @@ inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
 }
 
 /**
- * What \a edit writes as shown and none of the format's own tags (TagLib's fan-out
- * without ID3v1) has: only another tag of \a file holds it. The own tag gets it, or
- * a caller who writes a field and then strips that other tag would lose it.
+ * The total that a new number in \a edit is shown with and none of the format's own
+ * tags (TagLib's fan-out without ID3v1) has: only another tag of \a file holds it.
+ * The own tag gets it with the number.
  */
-inline TagLib::PropertyMap missing_fields(TagLib::File* file, const PartedEdit& edit,
+inline TagLib::PropertyMap missing_totals(TagLib::File* file, const PartedEdit& edit,
                                           const TagLib::PropertyMap& current,
                                           const PropertyTargets& targets) {
     using property_read_detail::has_value;
     TagLib::PropertyMap missing;
     if (dynamic_cast<const TagLib::TagUnion*>(file->tag()) == nullptr) return missing;
-    TagLib::PropertyMap wanted = edit.asShown;
+    TagLib::PropertyMap wanted;
     const TagLib::PropertyMap shown = stated_fields(current);
     for (const auto& pair : pair_totals_detail::kPairs) {
-        // A new number keeps the total it is shown with.
         const bool newNumber = has_value(edit.changed, pair.numberKey) &&
-                               !edit.changed.contains(pair.totalKey) &&
-                               !edit.pairs.contains(pair.numberKey);
+                               !edit.changed.contains(pair.totalKey);
         if (newNumber && has_value(shown, pair.totalKey)) {
             wanted[pair.totalKey] = shown[pair.totalKey];
         }
@@ -500,7 +498,7 @@ inline TagLib::PropertyMap missing_fields(TagLib::File* file, const PartedEdit& 
 
 /**
  * What \a tag takes of \a edit: the changes and, in TagLib's \a fanOut, the
- * \a missing fields.
+ * \a missing totals.
  */
 inline TagLib::PropertyMap delta_of(TagLib::Tag* tag, bool fanOut,
                                     const PartedEdit& edit,
@@ -577,7 +575,7 @@ inline void apply_property_patch(TagLib::File* file,
     const PartedEdit edit = part_edit(delta, current);
     if (delta.isEmpty()) return;
     const PropertyTargets targets = property_targets(file);
-    const TagLib::PropertyMap missing = missing_fields(file, edit, current, targets);
+    const TagLib::PropertyMap missing = missing_totals(file, edit, current, targets);
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
         return with_spellings_removed(
             reconcile_pair_totals(tag, delta_of(tag, fanOut, edit, missing), current,

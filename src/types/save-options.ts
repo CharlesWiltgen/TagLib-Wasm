@@ -34,7 +34,7 @@ export interface SaveOptions {
    *   different)
    * - `"keep"`: do not write ID3v1; the on-disk block stays untouched, and
    *   only ID3v1's values fill missing ID3v2 fields
-   * - `"remove"`: delete the ID3v1 block; nothing is copied
+   * - `"remove"`: delete the ID3v1 block; what only it holds moves to ID3v2
    *
    * A value TagLib reads as missing but that is present, such as a TRCK of
    * "A1", is never overwritten or removed by this filling (see

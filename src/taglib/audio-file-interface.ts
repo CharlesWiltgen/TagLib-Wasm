@@ -397,8 +397,10 @@ export interface AudioFile {
   hasId3Tags(): { v1: boolean; v2: boolean };
 
   /**
-   * Remove ID3v1 and/or ID3v2 tags from a FLAC file, preserving Vorbis
-   * Comments and audio. No-op on non-FLAC files. Defaults to stripping both.
+   * Remove ID3v1 and/or ID3v2 tags from a FLAC file. Properties and lyrics
+   * that only a removed tag holds move to the Vorbis comment first, so
+   * {@link properties} shows the same. No-op on non-FLAC files. Defaults to
+   * stripping both.
    */
   stripId3Tags(opts?: { v1?: boolean; v2?: boolean }): void;
 
