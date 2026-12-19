@@ -246,9 +246,10 @@ tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
     return taglib_wasm::apply_live_write_map(ref_->file(), msgpack);
 }
 
-tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack) {
+tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack,
+                                         bool* changed) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
-    return taglib_wasm::apply_live_property_map(ref_->file(), msgpack);
+    return taglib_wasm::apply_live_property_map(ref_->file(), msgpack, changed);
 }
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {

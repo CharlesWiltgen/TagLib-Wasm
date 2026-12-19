@@ -204,7 +204,9 @@ const kept = (mark: string) =>
 async function edited(
   backend: (typeof BACKENDS)[number],
   source: Uint8Array,
-  edit: (file: AudioFile) => void = () => {},
+  // Without an edit nothing would be written.
+  edit: (file: AudioFile) => void = (file) =>
+    file.setProperty("composer", "Edited"),
 ): Promise<Saved> {
   const tl = await TagLib.initialize({ forceWasmType: backend });
   const file = await tl.open(source.slice());
@@ -339,9 +341,12 @@ describe("the frames inside an ID3v2 chapter", () => {
         it(`[${backend}] ID3v2.${version} setChapters(): ${name}`, async () => {
           const source = await mp3With(version, twoChapters(version));
           expect(
-            await edited(backend, source, (file) =>
-              file.setChapters(edit(file.getChapters())),
-            ),
+            await edited(backend, source, (file) => {
+              file.setChapters(edit(file.getChapters()));
+              if (name.startsWith("writing back")) {
+                file.setProperty("composer", "Edited");
+              }
+            }),
           ).toStrictEqual(expected);
         });
       }

@@ -20,7 +20,7 @@ import {
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FileOperationError, UnsupportedFormatError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
-import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
@@ -1683,6 +1683,258 @@ describe("properties() gives every value as text, and nothing else", () => {
           genre: ["Jazz"],
           title: ["Title"],
           trackNumber: ["3/12"],
+        });
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});
+
+describe("a save writes only what was asked for", () => {
+  // `frame()` writes ID3v2.4; these sizes are the same in ID3v2.3.
+  const asVersion = (tag: Uint8Array, version: 3 | 4) => {
+    const out = tag.slice();
+    out[3] = version;
+    return out;
+  };
+  for (const backend of BACKENDS) {
+    const saved = async (
+      source: Uint8Array,
+      edit: (file: AudioFile) => void = () => {},
+      options?: SaveOptions,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        edit(file);
+        expect(file.save(options)).toStrictEqual(true);
+        return file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+    };
+    const about = (bytes: Uint8Array) => ({
+      id3v2: bytes[3],
+      id3v1: id3v1AtEnd(bytes) !== undefined,
+    });
+    const audio = async () =>
+      audioOnly(new Uint8Array(await readFile(FIXTURE_PATH.mp3)));
+    const titled = async (version: 3 | 4, ...end: Uint8Array[]) =>
+      cat(
+        asVersion(id3v2Tag([textFrame("TIT2", "T")]), version),
+        await audio(),
+        ...end,
+      );
+
+    it(`[${backend}] without an edit, every format keeps its bytes`, async () => {
+      for (const format of FORMATS) {
+        const source = new Uint8Array(await readFile(FIXTURE_PATH[format]));
+        const echo = (file: AudioFile) => {
+          file.setProperties(file.properties());
+          file.tag().setTitle(file.tag().title);
+          file.setPictures(file.getPictures());
+        };
+        expect(
+          [
+            sameBytes(await saved(source), source),
+            sameBytes(await saved(source, echo), source),
+          ],
+          format,
+        ).toStrictEqual([true, true]);
+      }
+      for (const source of [
+        await titled(3),
+        await titled(4),
+        await titled(3, id3v1Tag({ title: "Old" })),
+        cat(await audio(), id3v1Tag({ title: "Only here" })),
+      ]) {
+        expect(sameBytes(await saved(source), source)).toStrictEqual(true);
+      }
+    });
+
+    it(`[${backend}] the ID3v2 version changes with an edit or on request`, async () => {
+      const edit = (file: AudioFile) => file.tag().setTitle("New");
+      const none = () => {};
+      expect({
+        unedited: (await saved(await titled(3)))[3],
+        edited: (await saved(await titled(3), edit))[3],
+        asked: (await saved(await titled(3), none, { id3v2Version: 4 }))[3],
+        older: (await saved(await titled(4), none, { id3v2Version: 3 }))[3],
+        kept: (await saved(await titled(3), edit, { id3v2Version: 3 }))[3],
+      }).toStrictEqual({ unedited: 3, edited: 4, asked: 4, older: 3, kept: 3 });
+    });
+
+    it(`[${backend}] an ID3v1 tag is updated where there is one, and made on request`, async () => {
+      const edit = (file: AudioFile) => file.tag().setTitle("New");
+      const block = id3v1Tag({ title: "Old", artist: "Only here" });
+      const updated = await saved(await titled(4, block), edit);
+      const fields = id3v1AtEnd(updated);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(updated);
+      const artistFrames = file.getId3v2Frames("TPE1").length;
+      file.dispose();
+      expect({
+        none: about(await saved(await titled(4), edit)),
+        asked: about(
+          await saved(await titled(4), () => {}, { id3v1: "write" }),
+        ),
+        title: id3v1Field(fields, 3, 30),
+        artist: id3v1Field(fields, 33, 30),
+        artistFrames,
+        kept: id3v1Field(
+          id3v1AtEnd(
+            await saved(await titled(4, block), edit, { id3v1: "keep" }),
+          ),
+          3,
+          30,
+        ),
+      }).toStrictEqual({
+        none: { id3v2: 4, id3v1: false },
+        asked: { id3v2: 4, id3v1: true },
+        title: "New",
+        artist: "Only here",
+        artistFrames: 0,
+        kept: "Old",
+      });
+    });
+
+    it(`[${backend}] an ID3v1 option alone leaves the ID3v2 tag as it is`, async () => {
+      const none = () => {};
+      const tag = await titled(3);
+      const block = id3v1Tag({ title: "T" });
+      const bytes = {
+        made: await saved(tag, none, { id3v1: "write" }),
+        removed: await saved(cat(tag, block), none, { id3v1: "remove" }),
+        nothingToRemove: await saved(tag, none, { id3v1: "remove" }),
+      };
+      expect({
+        made: [
+          bytes.made.length,
+          sameBytes(bytes.made.subarray(0, tag.length), tag),
+          id3v1Field(id3v1AtEnd(bytes.made), 3, 30),
+        ],
+        removed: sameBytes(bytes.removed, tag),
+        nothingToRemove: sameBytes(bytes.nothingToRemove, tag),
+      }).toStrictEqual({
+        made: [tag.length + 128, true, "T"],
+        removed: true,
+        nothingToRemove: true,
+      });
+    });
+
+    it(`[${backend}] an ID3v2.2 tag loses nothing either`, async () => {
+      const tag = (fields: [string, string][]) => {
+        const body = cat(
+          ...fields.map(([id, text]) => {
+            const data = enc.encode(text);
+            return cat(
+              enc.encode(id),
+              new Uint8Array([0, 0, data.length]),
+              data,
+            );
+          }),
+        );
+        const size = [0, 0, body.length >> 7, body.length & 0x7f];
+        return cat(enc.encode("ID3"), new Uint8Array([2, 0, 0, ...size]), body);
+      };
+      const fields: [string, string][] = [
+        ["TT2", "\u0000T"],
+        ["TYE", "\u00001999"],
+        ["TDA", "\u00000302"],
+        ["TIM", "\u00001530"],
+        ["RVA", "\u0003\u0010\u0001\u0001\u0001\u0001"],
+        ["EQU", "\u0010\u0000\u0001\u0002"],
+        ["TSI", "\u000012345"],
+        ["LNK", "TT2http://x\u0000id"],
+      ];
+      const edit = (file: AudioFile) => file.setProperty("composer", "Edited");
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const upgraded = await tl.open(
+        await saved(cat(tag(fields), await audio()), edit),
+      );
+      try {
+        expect({
+          date: upgraded.properties().date,
+          kept: ["RVAD", "EQUA", "TSIZ", "LINK"].map((id) =>
+            upgraded
+              .getId3v2Frames(id)
+              .map(({ data }) => decLatin1.decode(data)),
+          ),
+        }).toStrictEqual({
+          date: ["1999-02-03 15:30"],
+          kept: fields.slice(4).map(([, text]) => [text]),
+        });
+      } finally {
+        upgraded.dispose();
+      }
+      // A field without a name in ID3v2.4 cannot be kept, so nothing is written.
+      for (const id of ["CRM", "XYZ"]) {
+        const source = cat(tag([...fields, [id, "data"]]), await audio());
+        const file = await tl.open(source.slice());
+        try {
+          edit(file);
+          expectThrows(() => file.save(), FileOperationError, id);
+          expect(file.getId3v2Frames(id)).toHaveLength(1);
+          file.removeId3v2Frames(id);
+          expect(file.save()).toStrictEqual(true);
+          expect(file.getId3v2Frames("RVAD")).toHaveLength(1);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] a date part that cannot be converted stays`, async () => {
+      const source = cat(
+        asVersion(
+          id3v2Tag([textFrame("TIT2", "T"), textFrame("TDAT", "3 Feb")]),
+          3,
+        ),
+        await audio(),
+      );
+      const bytes = await saved(source, (f) => f.tag().setTitle("New"));
+      expect(containsBytes(bytes, enc.encode("3 Feb"))).toStrictEqual(true);
+    });
+
+    it(`[${backend}] an upgrade to ID3v2.4 converts what has a new form and copies the rest`, async () => {
+      const old = [
+        ["RVAD", "\u0003\u0010\u0001\u0001\u0001\u0001"],
+        ["EQUA", "\u0010\u0000\u0001\u0002"],
+        ["TRDA", "\u0000June 4-7"],
+        ["TSIZ", "\u000012345"],
+        ["NCON", "vendor"],
+      ] as const;
+      const source = cat(
+        asVersion(
+          id3v2Tag([
+            ...["TIT2", "T", "TYER", "1999", "TDAT", "0302"].flatMap(
+              (id, i, all) => (i % 2 ? [] : [textFrame(id, all[i + 1])]),
+            ),
+            ...old.map(([id, body]) => frame(id, enc.encode(body))),
+          ]),
+          3,
+        ),
+        await audio(),
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      let bytes = source;
+      for (const title of ["One", "Two"]) {
+        bytes = await saved(bytes, (file) => file.tag().setTitle(title));
+      }
+      const file = await tl.open(bytes);
+      try {
+        expect({
+          version: bytes[3],
+          date: file.properties().date,
+          old: old.map(([id]) => [
+            id,
+            file.getId3v2Frames(id).map(({ data }) => decLatin1.decode(data)),
+          ]),
+        }).toStrictEqual({
+          version: 4,
+          date: ["1999-02-03"],
+          old: old.map(([id, body]) => [id, [body]]),
         });
       } finally {
         file.dispose();

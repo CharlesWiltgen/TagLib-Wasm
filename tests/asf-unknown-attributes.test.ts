@@ -364,7 +364,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       expect(props["X-CUSTOM-TAG"]).toStrictEqual(undefined);
     });
 
-    it(`[${backend}] unknown attributes survive a no-op save`, async () => {
+    it(`[${backend}] unknown attributes survive an unrelated edit`, async () => {
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(new Uint8Array(src));
@@ -375,6 +375,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
 
       const tl2 = await TagLib.initialize({ forceWasmType: OTHER[backend] });
       const file2 = await tl2.open(once);
+      file2.setProperty("composer", "Edited");
       file2.save(); // no-op
       const twice = file2.getFileBuffer();
       file2.dispose();
@@ -543,7 +544,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
   }
 
   for (const backend of BACKENDS) {
-    it(`[${backend}] localized multi-value attributes keep order across unrelated and no-op saves`, async () => {
+    it(`[${backend}] localized multi-value attributes keep order across two unrelated edits`, async () => {
       const seed = await wmaWithLibraryAttributes([
         asfAttribute("WM/Composer", "Alice", 0x0409, 0),
         asfAttribute("WM/Composer", "Bob", 0x040c, 0),
@@ -577,6 +578,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
           reopened.getProperty("COMPOSER"),
           `${backend}: public order after unrelated write`,
         ).toStrictEqual(["Alice", "Bob"]);
+        reopened.setProperty("title", "Edited");
         expect(reopened.save(), `${backend}: no-op save`).toStrictEqual(true);
         twice = reopened.getFileBuffer();
       } finally {

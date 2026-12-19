@@ -203,6 +203,7 @@ inline std::optional<ByteVector> saved_bytes(const LaterId3v2Tag& tag,
     if (!plain) return std::nullopt;
     if (plain->version == 2) {
         // Frames cannot be written as ID3v2.2: TagLib renders the whole tag.
+        if (tag.hasOpaque) return std::nullopt;
         if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag.tag());
         return tag.tag()->render(version);
     }

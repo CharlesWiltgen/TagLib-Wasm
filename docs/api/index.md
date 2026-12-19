@@ -2269,20 +2269,22 @@ reopened. Calling `save()` while any `saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
-- `id3v2Version?: 3 | 4` — version written for MP3 files (default `4`). v2.3
+- `id3v2Version?: 3 | 4` — version written for MP3 files. An edit writes `4`, the
+  recommended version, unless you ask for `3`. Giving it converts the tag even
+  without an edit. v2.3
   output uses that version's frames: TDRC becomes TYER+TDAT+TIME, TDOR becomes
   TORY, TIPL/TMCL become IPLS, and UTF-8 text becomes UTF-16. Text those frames
   cannot hold, such as the date `1986-03` or a mood, is
   [kept in a custom frame](../concepts/taglib-foot-guns.md#mp3-an-id3v23-save-cuts-dates-and-genres-and-drops-mood);
   v2.4-only frames that are not text are dropped.
-- `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) makes TagLib
-  fill missing ID3v1 fields from ID3v2 without overwriting existing non-empty
-  ID3v1 fields (and fills missing ID3v2 fields from ID3v1 the same way), so
-  conflicting values can remain different; `"keep"` leaves the on-disk ID3v1
-  block untouched; `"remove"` deletes the ID3v1 block, and what only it holds
-  moves to ID3v2. The
-  values are exported as the `Id3v1SaveMode` type. Every mode writes ID3v2,
-  and an existing APEv2 tag when an edit changed it.
+- `id3v1?: "write" | "keep" | "remove"` — without it, an edit updates the ID3v1
+  tag of a file that has one, and none is made. `"write"` writes one, made from
+  ID3v2 where the file has none; a field ID3v1 already has stays. `"keep"` leaves
+  the ID3v1 tag as it is on disk. `"remove"` deletes it, and what only it holds
+  moves to ID3v2. The values are exported as the `Id3v1SaveMode` type.
+
+A save without an edit keeps the file's bytes, unless `id3v2Version`, `"write"` or
+`"remove"` asks for a change.
 
 **Note**: For a buffer or `File` input this modifies the in-memory
 representation only; write the buffer to disk or use `saveToFile()`. A handle

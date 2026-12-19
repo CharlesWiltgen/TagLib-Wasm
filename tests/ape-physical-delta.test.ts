@@ -655,7 +655,7 @@ describe("APEv2-family ID3v1 footer read as empty", () => {
   for (const backend of BACKENDS) {
     for (const format of ALL_APE_FORMATS) {
       for (const field of ["genre", "year"] as const) {
-        it(`[${backend}] ${format.name}: a no-op save keeps a footer whose only value is a ${field} TagLib cannot read`, async () => {
+        it(`[${backend}] ${format.name}: an unrelated edit keeps a footer whose only value is a ${field} TagLib cannot read`, async () => {
           const block = storedOnly(field);
           const seedBytes = cat(
             new Uint8Array(await readFile(format.path)),
@@ -666,6 +666,7 @@ describe("APEv2-family ID3v1 footer read as empty", () => {
           const file = await tl.open(seedBytes);
           let saved: Uint8Array;
           try {
+            file.setProperty("composer", "Edited");
             expect(file.save()).toStrictEqual(true);
             saved = file.getFileBuffer();
           } finally {

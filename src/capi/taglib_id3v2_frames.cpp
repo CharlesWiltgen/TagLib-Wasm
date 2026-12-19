@@ -27,18 +27,9 @@ tl_error_code read_id3v2_frames_to_msgpack(
         return TL_ERROR_UNSUPPORTED_FORMAT;
     }
 
-    size_t filter_len = 0;
-    if (id_filter) {
-        while (filter_len < 5 && id_filter[filter_len] != '\0') ++filter_len;
-    }
-    const bool has_filter = filter_len > 0;
-
-    std::vector<TagLib::ID3v2::Frame*> matched;
-    if (!has_filter || filter_len == 4) {
-        matched = taglib_wasm::shown_id3v2_frames(
-            file, has_filter ? TagLib::ByteVector(id_filter, 4)
-                             : TagLib::ByteVector());
-    }
+    const std::vector<TagLib::ID3v2::Frame*> matched =
+        taglib_wasm::shown_id3v2_frames(
+            file, TagLib::ByteVector(id_filter != nullptr ? id_filter : ""));
 
     char* buf = nullptr;
     size_t used = 0;
@@ -72,10 +63,10 @@ tl_error_code read_id3v2_frames_to_msgpack(
 }
 
 static tl_error_code apply_frame_set(
-    TagLib::File* file, const char id[4],
+    TagLib::File* file, const TagLib::ByteVector& id,
     const std::vector<TagLib::ByteVector>& bodies)
 {
-    return taglib_wasm::set_raw_id3v2_frames(file, TagLib::ByteVector(id, 4), bodies)
+    return taglib_wasm::set_raw_id3v2_frames(file, id, bodies)
                ? TL_SUCCESS
                : TL_ERROR_INVALID_INPUT;
 }
@@ -90,11 +81,10 @@ static tl_error_code parse_one_frame_entry(
 {
     uint32_t idlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_SUCCESS;
-    std::array<char, 5> frame_id{};
-    if (idlen != 4) return TL_ERROR_PARSE_FAILED;
-    mpack_read_bytes(reader, frame_id.data(), 4);
+    if (idlen < 3 || idlen > 4) return TL_ERROR_PARSE_FAILED;
+    TagLib::ByteVector frame_id(idlen, '\0');
+    mpack_read_bytes(reader, frame_id.data(), idlen);
     mpack_done_str(reader);
-    frame_id[4] = '\0';
 
     const uint32_t body_count = mpack_expect_array(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
@@ -118,7 +108,7 @@ static tl_error_code parse_one_frame_entry(
     }
     mpack_done_array(reader);
 
-    if (id3v2File) return apply_frame_set(id3v2File, frame_id.data(), bodies);
+    if (id3v2File) return apply_frame_set(id3v2File, frame_id, bodies);
     return TL_SUCCESS;
 }
 

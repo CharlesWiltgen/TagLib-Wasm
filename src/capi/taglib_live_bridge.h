@@ -30,7 +30,7 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
  * their keys.
  */
 tl_error_code apply_live_property_map(
-    TagLib::File* file, std::span<const uint8_t> data);
+    TagLib::File* file, std::span<const uint8_t> data, bool* changed);
 
 /**
  * Apply one live write map to an open file: structured channels, raw ID3v2

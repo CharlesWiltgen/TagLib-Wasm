@@ -3912,11 +3912,12 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed.bytes);
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: plain save`).toStrictEqual(true);
         expect(
           freeformAtomsOnDisk(file.getFileBuffer()),
-          `${backend}: a no-edit save rewrote the property map`,
-        ).toStrictEqual(seed.atoms);
+          `${backend}: the save rewrote the property map`,
+        ).toStrictEqual(sortAtomLines([...seed.atoms, "©wrt=Edited"]));
       } finally {
         file.dispose();
       }

@@ -134,7 +134,7 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       },
     );
 
-    it("no-op save() keeps a path-opened leading-APEv2 MP3 valid after reparse", async () => {
+    it("save() keeps a path-opened leading-APEv2 MP3 valid after reparse", async () => {
       const tmpPath = resolve(TEST_FILES_DIR, "../path-save-leading-apev2.mp3");
       const enc = new TextEncoder();
       const raw = new Uint8Array(
@@ -167,13 +167,14 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
         const taglib = await TagLib.initialize();
         {
           using file = await taglib.open(tmpPath);
+          file.setProperty("composer", "Edited");
           expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
         }
         const saved = new Uint8Array(await readFile(tmpPath));
         expect(
-          latin1.decode(saved.subarray(0, 8)),
+          Buffer.from(saved).includes(Buffer.from(front)),
           "leading APEv2 block retained",
-        ).toStrictEqual("APETAGEX");
+        ).toStrictEqual(true);
         {
           using file = await taglib.open(tmpPath);
           expect(file.isValid(), "reopened MP3 valid").toStrictEqual(true);

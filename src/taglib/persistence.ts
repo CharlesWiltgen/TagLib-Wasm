@@ -239,7 +239,23 @@ export function asSaveError(
   });
 }
 
+/** Whether `options` ask for a change of their own. Only MPEG files have them. */
+function asksForChange(
+  handle: WasmFileHandle,
+  options: SaveOptions | undefined,
+): boolean {
+  return (
+    ["MP3", "AAC"].includes(handle.getFormat()) &&
+    (options?.id3v2Version !== undefined ||
+      options?.id3v1 === "write" ||
+      options?.id3v1 === "remove")
+  );
+}
+
 /**
+ * Save an edited handle. One without an edit keeps its bytes: a save writes only
+ * what was asked for (owner decision, 2026-12-19).
+ *
  * Call the handle's native save and normalize its discriminated outcome: a
  * thrown native error is a failed render; a failed render invalidates the
  * handle (it may have written part of the file). A refusal wrote nothing and
@@ -249,6 +265,9 @@ export function runRender(
   handle: WasmFileHandle,
   options: SaveOptions | undefined,
 ): RenderOutcome {
+  if (!handle.isEdited() && !asksForChange(handle, options)) {
+    return { status: "saved" };
+  }
   let outcome: RenderOutcome;
   try {
     outcome = handle.save(options);

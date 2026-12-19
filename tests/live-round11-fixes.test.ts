@@ -546,6 +546,7 @@ describe("opaque ID3v2 frames are never silently degraded", () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);
       try {
+        file.setProperty("album", "Edited");
         expectThrows(
           () => file.save(),
           FileOperationError,
@@ -570,6 +571,7 @@ describe("opaque ID3v2 frames are never silently degraded", () => {
       const file = await tl.open(seed);
       let saved: Uint8Array;
       try {
+        file.setProperty("album", "Edited");
         expectThrows(
           () => file.save(),
           FileOperationError,
@@ -811,7 +813,7 @@ describe("physical ID3v1 presence survives save", () => {
     // The save-time half: TagLib drops a tag isEmpty() reports empty, and
     // its getters read genre 250 and year "????" as nothing.
     for (const id3v1 of [{ genre: 250 }, { year: "????" }]) {
-      it(`[${backend}] a no-op save keeps a footer whose only field is ${JSON.stringify(id3v1)}`, async () => {
+      it(`[${backend}] an unrelated edit keeps a footer whose only field is ${JSON.stringify(id3v1)}`, async () => {
         const seed = await mp3With({
           id3v2: [fieldsFrame("TCOM", ["Comp"])],
           id3v1,
@@ -820,6 +822,7 @@ describe("physical ID3v1 presence survives save", () => {
         const file = await tl.open(seed);
         let saved: Uint8Array;
         try {
+          file.setProperty("composer", "Edited");
           expect(file.save(), `${backend}: save`).toStrictEqual(true);
           saved = file.getFileBuffer();
         } finally {

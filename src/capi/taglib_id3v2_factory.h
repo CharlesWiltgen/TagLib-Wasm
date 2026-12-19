@@ -187,6 +187,15 @@ public:
         note_place(tag->header());
         budget_ = kMaxInflated;
         FrameFactory::rebuildAggregateFrames(tag);
+        // TagLib writes neither. What did not get into the date stays.
+        const auto& dates = tag->frameList("TDRC");
+        const size_t length = dates.isEmpty() ? 0 : dates.front()->toString().size();
+        for (auto* day : tag->frameList("TDAT")) {
+            day->header()->setTagAlterPreservation(length >= 10);
+        }
+        for (auto* time : tag->frameList("TIME")) {
+            time->header()->setTagAlterPreservation(length >= 16);
+        }
     }
 
     /** Where \a tag was read, when it was the last one read from the stream. */
@@ -196,13 +205,39 @@ public:
     }
 
 protected:
+    /**
+     * Whether to keep a frame of an older tag. TagLib deletes the ID3v2.3 frames that
+     * ID3v2.4 does not define. Of those, TDAT and TIME have a new form, in TDRC; the
+     * others are kept as they are, unread (owner decision, 2026-12-19). ID3v2.2 has
+     * them under shorter names. One without a newer name refuses the save
+     * (opaque_id3v2_frame).
+     */
+    bool updateFrame(TagLib::ID3v2::Frame::Header* header) const override {
+        static constexpr const char* kNewer[][2] = {
+            {"RVA", "RVAD"}, {"EQU", "EQUA"}, {"TSI", "TSIZ"},
+            {"LNK", "LINK"}, {"TDA", "TDAT"}, {"TIM", "TIME"}};
+        const bool known = FrameFactory::updateFrame(header);
+        for (const auto& [older, newer] : kNewer) {
+            if (header->version() == 2 && header->frameID() == older) {
+                header->setFrameID(newer);
+            }
+        }
+        const TagLib::ByteVector id = header->frameID();
+        return known || (id.size() == 4 && id != "TDAT" && id != "TIME");
+    }
+
     TagLib::ID3v2::Frame* createFrame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const override {
+        if (!is_current(header->frameID())) {
+            return create_opaque_frame(data, header, tagHeader);
+        }
         const bool compressed = header->compression();
         const auto content = unpacked_content(data, header, budget_);
         if (!content) {
-            return compressed ? create_opaque_frame(data, header, tagHeader)
+            // Cut short, so that TagLib does not inflate it.
+            return compressed ? create_opaque_frame(data.mid(0, header->size() + 4),
+                                                    header, tagHeader)
                               : create_plain_frame(data, header, tagHeader);
         }
         // TagLib moves on by the size the frame had in the tag.
@@ -221,15 +256,21 @@ protected:
     }
 
 private:
+    /** Whether ID3v2.4 defines \a id, as far as TagLib's conversion knows. */
+    bool is_current(const TagLib::ByteVector& id) const {
+        TagLib::ID3v2::Frame::Header probe(id + TagLib::ByteVector(6, '\0'), 3U);
+        return FrameFactory::updateFrame(&probe);
+    }
+
     /** A frame of unknown content, whatever its ID, with \a header's flags. */
     TagLib::ID3v2::Frame* create_opaque_frame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const {
         const TagLib::ByteVector id = header->frameID();
-        // TagLib has no class for this ID, and not enough data to inflate.
+        // TagLib has no class for this ID.
         header->setFrameID("ZZZZ");
         TagLib::ID3v2::Frame* frame = FrameFactory::createFrame(
-            data.mid(0, header->size() + 4), header, tagHeader);
+            data, header, tagHeader);
         header->setFrameID(id);
         return frame;
     }

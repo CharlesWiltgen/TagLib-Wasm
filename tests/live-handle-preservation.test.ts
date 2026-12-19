@@ -440,7 +440,7 @@ for (const backend of BACKENDS) {
       ).toStrictEqual(before);
     });
 
-    it("MPEG: a no-op save keeps the ID3v1 genre beside a hidden numeric TCON", async () => {
+    it("MPEG: an unrelated edit keeps the ID3v1 genre beside a hidden numeric TCON", async () => {
       taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
       const seed = await mp3With({
         id3v2: [
@@ -452,6 +452,7 @@ for (const backend of BACKENDS) {
       const file = await taglibs[backend].open(seed);
       let saved: Uint8Array;
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {

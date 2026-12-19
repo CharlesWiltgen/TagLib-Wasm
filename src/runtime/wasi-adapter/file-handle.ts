@@ -25,6 +25,7 @@ import {
   type HandleState,
   createHandleState,
   invalidate,
+  markEdited,
   invalidateHandle,
   isMp4,
   isValid,
@@ -137,6 +138,10 @@ export class WasiFileHandle implements FileHandle {
     return save(this.state, options);
   }
 
+  isEdited(): boolean {
+    return this.state.edited;
+  }
+
   getBuffer(): Uint8Array {
     this.checkNotDestroyed();
     return getBuffer(this.state);
@@ -187,15 +192,14 @@ export class WasiFileHandle implements FileHandle {
     this.checkNotDestroyed();
     // A failed apply can leave part of the edit applied, so the cached
     // projection is dropped whether or not the write is accepted.
-    try {
-      return setLiveProperties(
-        this.state.wasi,
-        this.live,
-        encodeNativePropertyPatch(properties),
-      );
-    } finally {
-      invalidate(this.state);
-    }
+    invalidate(this.state);
+    const changed = setLiveProperties(
+      this.state.wasi,
+      this.live,
+      encodeNativePropertyPatch(properties),
+    );
+    if (changed) markEdited(this.state);
+    return true;
   }
 
   getProperty(key: string): string {
@@ -248,7 +252,7 @@ export class WasiFileHandle implements FileHandle {
         edit.values.map((value) => new Uint8Array(value)),
       ]),
     });
-    invalidate(this.state);
+    markEdited(this.state);
     return accepted;
   }
 
@@ -342,7 +346,7 @@ export class WasiFileHandle implements FileHandle {
   stripId3Tags(opts: { v1: boolean; v2: boolean }): boolean {
     this.checkNotDestroyed();
     stripLiveId3Tags(this.state.wasi, this.live, opts);
-    invalidate(this.state);
+    markEdited(this.state);
     return true;
   }
 
@@ -363,7 +367,7 @@ export class WasiFileHandle implements FileHandle {
     const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
       ratings: normalized,
     });
-    invalidate(this.state);
+    markEdited(this.state);
     return accepted;
   }
 
@@ -395,7 +399,7 @@ export class WasiFileHandle implements FileHandle {
     const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
       id3v2Frames: { [id]: bodies },
     });
-    invalidate(this.state);
+    markEdited(this.state);
     return accepted;
   }
 
@@ -423,7 +427,7 @@ export class WasiFileHandle implements FileHandle {
       const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
         _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
       });
-      invalidate(this.state);
+      markEdited(this.state);
       return accepted;
     } catch (error) {
       if (error instanceof InvalidFormatError) {
@@ -440,7 +444,7 @@ export class WasiFileHandle implements FileHandle {
   /** Apply a structured channel and invalidate the read cache. */
   private applyStructured(data: Record<string, unknown>): boolean {
     const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, data);
-    invalidate(this.state);
+    markEdited(this.state);
     return accepted;
   }
 }

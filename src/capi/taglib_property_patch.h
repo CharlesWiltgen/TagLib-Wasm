@@ -556,11 +556,13 @@ inline TagLib::PropertyMap without_odd_year(TagLib::PropertyMap current,
  * TagLib::PropertyMap upper-cases each key (String::upper), so the caller's
  * canonical wire spellings arrive as one map; every tag the edit reaches loses
  * a field's other spellings (taglib_property_spellings.h).
+ *
+ * \returns whether \a edits changed anything.
  */
-inline void apply_property_patch(TagLib::File* file,
+inline bool apply_property_patch(TagLib::File* file,
                                  const std::vector<PropertyEdit>& edits) {
     using namespace property_patch_detail;
-    if (file == nullptr || edits.empty()) return;
+    if (file == nullptr || edits.empty()) return false;
     const PropertySpellings& spellings = property_spellings();
     const TagLib::PropertyMap current = read_properties(file);
     TagLib::PropertyMap delta;
@@ -573,7 +575,7 @@ inline void apply_property_patch(TagLib::File* file,
     }
     delta = resolve_pair_conflicts(delta, current, spellings);
     const PartedEdit edit = part_edit(delta, current);
-    if (delta.isEmpty()) return;
+    if (edit.changed.isEmpty()) return false;
     const PropertyTargets targets = property_targets(file);
     const TagLib::PropertyMap missing = missing_totals(file, edit, current, targets);
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
@@ -590,6 +592,7 @@ inline void apply_property_patch(TagLib::File* file,
         apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false), spellings),
                         dated, mp4Atoms);
     }
+    return true;
 }
 
 }  // namespace taglib_wasm

@@ -7,6 +7,7 @@ import type { RawId3v2Frame } from "../wasm.ts";
 import type { Id3v2Frame } from "../constants/complex-properties.ts";
 
 const FRAME_ID_PATTERN = /^[A-Z0-9]{4}$/;
+const STORED_FRAME_ID_PATTERN = /^[A-Z0-9]{3,4}$/;
 
 export function assertMp3(format: string, operation = "id3v2Frames"): void {
   // ADTS / raw AAC carries ID3v2 as well (TagLib parses both through
@@ -43,10 +44,15 @@ export function assertId3v2Format(format: string): void {
   }
 }
 
-export function assertFrameId(id: string, operation: "read" | "write"): void {
-  if (!FRAME_ID_PATTERN.test(id)) {
+/** A frame of an ID3v2.2 tag without a newer name keeps its three characters. */
+export function assertFrameId(
+  id: string,
+  operation: "read" | "write" | "remove",
+): void {
+  const stored = operation !== "write" && STORED_FRAME_ID_PATTERN.test(id);
+  if (!stored && !FRAME_ID_PATTERN.test(id)) {
     throw new MetadataError(
-      operation,
+      operation === "read" ? "read" : "write",
       `Invalid ID3v2 frame ID: "${id}". Frame IDs must match [A-Z0-9]{4}`,
       id,
     );

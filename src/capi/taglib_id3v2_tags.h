@@ -60,13 +60,9 @@ inline bool is_opaque(const Frame* frame) {
     return !opaque_id3v2_frame(frame).isEmpty();
 }
 
-/**
- * Whether TagLib renders \a frame. It drops an ID3v2.2 frame without an
- * ID3v2.4 name, and the older ones ID3v2.4 replaced (TDAT, TSIZ, RVAD).
- */
+/** Whether TagLib renders \a frame. It drops TDAT and TIME, parts of the date. */
 inline bool is_renderable(const Frame* frame) {
-    return frame->frameID().size() == 4 &&
-           !frame->header()->tagAlterPreservation();
+    return !frame->header()->tagAlterPreservation();
 }
 
 }  // namespace id3v2_tags_detail
@@ -79,12 +75,15 @@ inline bool is_renderable(const Frame* frame) {
 class LaterId3v2Tag {
 public:
     const TagLib::ByteVector raw;
+    /** Whether \a raw holds a frame that TagLib cannot write again. */
+    bool hasOpaque = false;
 
     explicit LaterId3v2Tag(const TagLib::ByteVector& bytes)
         : raw(bytes), parsed_(bytes) {
         using namespace id3v2_tags_detail;
         restore_id3v23_text(&parsed_.file);
         for (Frame* frame : frames_of(parsed_.tag())) {
+            hasOpaque = hasOpaque || is_opaque(frame);
             if (is_opaque(frame) || !is_renderable(frame)) {
                 parsed_.tag()->removeFrame(frame);
             }

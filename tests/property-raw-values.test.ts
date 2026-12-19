@@ -101,7 +101,8 @@ async function seedProperties(
       Object.keys(file.properties()).map((key) => [key, []]),
     );
     file.setProperties({ ...cleared, ...props });
-    file.save();
+    // Later steps patch the ID3v1 tag this makes.
+    file.save({ id3v1: "write" });
     const buf = file.getFileBuffer();
     await writeFile(path, buf);
   } finally {
@@ -803,7 +804,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
   // asserts cross-backend agreement. The [wasi] instance is the guard: it fails
   // against the defect.
   for (const backend of BACKENDS) {
-    it(`keeps a numeric TCON across a no-op open+save [${backend}]`, async () => {
+    it(`keeps a numeric TCON across an unrelated edit [${backend}]`, async () => {
       const path = await tempCopy("mp3");
       try {
         await seedRawFrame(path, "TCON", "255");
@@ -819,6 +820,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
 
         const file = await taglibs[backend].open(path);
         try {
+          file.setProperty("composer", "Edited");
           file.save();
           await writeFile(path, file.getFileBuffer());
         } finally {
@@ -850,14 +852,12 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
         await seedRawFrame(path, "TRCK", "A1");
         const file = await taglibs[backend].open(path);
         try {
-          file.save();
+          file.save({ id3v1: "write" });
           await writeFile(path, file.getFileBuffer());
         } finally {
           file.dispose();
         }
 
-        // v2 -> v1: MPEG::File::save() creates and populates an ID3v1 tag on
-        // every save, and skipping duplication outright would silently stop it.
         const bytes = new Uint8Array(await readFile(path));
         expect(
           new TextDecoder().decode(
@@ -870,7 +870,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
       }
     });
 
-    it(`still fills an absent TRCK from the ID3v1 tag [${backend}]`, async () => {
+    it(`an edit fills no absent TRCK from the ID3v1 tag [${backend}]`, async () => {
       // v1 -> v2: the half that carries the defect still has a legitimate job,
       // and protecting a hidden TDRC on the same file must not cost it. A frame
       // that is genuinely ABSENT still has to be filled in from ID3v1.
@@ -906,16 +906,21 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
 
         const file = await taglibs[backend].open(path);
         try {
+          file.setProperty("composer", "Edited");
           file.save();
           await writeFile(path, file.getFileBuffer());
         } finally {
           file.dispose();
         }
 
-        expect(
+        // Shown from ID3v1, and copied nowhere.
+        const reread = await taglibs[backend].open(path);
+        const trackFrames = reread.getId3v2Frames("TRCK").length;
+        reread.dispose();
+        expect([
           await readProperty("emscripten", path, "trackNumber"),
-          `${backend} dropped the ID3v1 -> ID3v2 track fill-in`,
-        ).toStrictEqual(["5"]);
+          trackFrames,
+        ]).toStrictEqual([["5"], 0]);
 
         // And the ID3v1 tag still holds its own copy: the write must PRESERVE
         // the value, not move it. Reading it back by hand because properties()
@@ -972,7 +977,7 @@ describe("an empty value survives a save on both backends (taglib-yc1x)", () => 
       ["empty", ""],
       ["non-empty", "0123456789"],
     ] as const) {
-      it(`keeps an ${label} TXXX:BARCODE across a no-op open+save [${backend}]`, async () => {
+      it(`keeps an ${label} TXXX:BARCODE across an unrelated edit [${backend}]`, async () => {
         const path = await tempCopy("mp3");
         try {
           // As a raw frame: a property write stores no empty value.
@@ -1011,6 +1016,7 @@ describe("an empty value survives a save on both backends (taglib-yc1x)", () => 
 
           const file = await taglibs[backend].open(path);
           try {
+            file.setProperty("composer", "Edited");
             file.save();
             await writeFile(path, file.getFileBuffer());
           } finally {
@@ -1217,7 +1223,7 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
     try {
       file.setProperties({ title: ["Song"], artist: ["Band"] });
       file.setId3v2Frames("COMM", [commFrame("iTunNORM", " 00000A1B")]);
-      file.save();
+      file.save({ id3v1: "write" });
       await writeFile(path, file.getFileBuffer());
     } finally {
       file.dispose();
@@ -1241,11 +1247,12 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
       .trim();
 
   for (const backend of BACKENDS) {
-    it(`keeps one COMM and the ID3v1 comment across a no-op save [${backend}]`, async () => {
+    it(`keeps one COMM and the ID3v1 comment across an unrelated edit [${backend}]`, async () => {
       const path = await seedDescribedComment(backend);
       try {
         const file = await taglibs[backend].open(path);
         try {
+          file.setProperty("composer", "Edited");
           file.save();
           await writeFile(path, file.getFileBuffer());
         } finally {
@@ -1366,7 +1373,7 @@ describe("an MPEG save adds no ID3v1 copy of a field ID3v2 holds in another fram
     const file = await taglibs[backend].open(source.slice());
     try {
       edit(file);
-      expect(file.save()).toStrictEqual(true);
+      expect(file.save({ id3v1: "write" })).toStrictEqual(true);
       return file.getFileBuffer();
     } finally {
       file.dispose();
@@ -1413,7 +1420,7 @@ describe("an MPEG save adds no ID3v1 copy of a field ID3v2 holds in another fram
       ]);
     });
 
-    it(`[${backend}] a no-op save keeps a title held only as TXXX:TITLE as it is`, async () => {
+    it(`[${backend}] an unrelated edit keeps a title held only as TXXX:TITLE as it is`, async () => {
       const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
       const seeded = withId3v1Title(
         await saved(backend, source, (file) => {
@@ -1425,7 +1432,9 @@ describe("an MPEG save adds no ID3v1 copy of a field ID3v2 holds in another fram
         "FromV1",
       );
       const file = await taglibs[backend].open(
-        await saved(backend, seeded, () => {}),
+        await saved(backend, seeded, (edited) =>
+          edited.setProperty("composer", "Edited"),
+        ),
       );
       try {
         expect(file.properties().title).toStrictEqual(["Held"]);
@@ -2367,11 +2376,13 @@ describe("comment writes leave described COMM frames alone", () => {
 
     // ID3v2::Tag::comment() falls back to the first DESCRIBED frame, so
     // TagLib's duplicate pass wrote the iTunNORM payload into a new ID3v1 tag.
-    it(`a no-op save copies no described COMM into ID3v1 [${backend}]`, async () => {
+    it(`a requested ID3v1 tag takes no described COMM [${backend}]`, async () => {
       const seed = await mp3With(null);
       const file = await taglibs[backend].open(seed.slice());
       try {
-        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        expect(file.save({ id3v1: "write" }), `${backend}: save`).toStrictEqual(
+          true,
+        );
         const saved = file.getFileBuffer();
         expect({
           id3v1: v1CommentOf(saved),
@@ -2384,7 +2395,7 @@ describe("comment writes leave described COMM frames alone", () => {
 
     // The ID3v1 clear must only undo a value copied in this save, never a
     // comment ID3v1 already held that happens to equal a described payload.
-    it(`a no-op save keeps an ID3v1 comment that equals a described frame [${backend}]`, async () => {
+    it(`an unrelated edit keeps an ID3v1 comment that equals a described frame [${backend}]`, async () => {
       const seed = await mp3With(null, {
         described: [comm("ID3v1 Comment", "Nice track")],
         v1Comment: "Nice track",
@@ -2482,7 +2493,7 @@ describe("comment writes leave described COMM frames alone", () => {
     // The untended save: WASI replays the whole snapshot on EVERY save, so the
     // hidden TCON's empty GENRE projection reached ID3v1 with no edit at all.
     // Emscripten is a baseline for this row — its no-op save never wiped it.
-    it(`a hidden numeric TCON keeps the ID3v1 genre on a no-op save [${backend}]`, async () => {
+    it(`a hidden numeric TCON keeps the ID3v1 genre on an unrelated edit [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
         v1Comment: "V1C",
@@ -2490,6 +2501,7 @@ describe("comment writes leave described COMM frames alone", () => {
       });
       const file = await taglibs[backend].open(seed.slice());
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         expect(
           v1GenreOf(file.getFileBuffer()),
@@ -2555,7 +2567,7 @@ describe("comment writes leave described COMM frames alone", () => {
     // The property-map projection hides EVERY parseable integer outside the
     // ID3v1 list, while the scalar genre() only hides 0..255: a frame of "999"
     // must not be replaced from ID3v1 either (taglib-nvn5 review).
-    it(`a numeric TCON above the ID3v1 range survives a no-op save [${backend}]`, async () => {
+    it(`a numeric TCON above the ID3v1 range survives an unrelated edit [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("999")))],
         v1Comment: "V1C",
@@ -2563,6 +2575,7 @@ describe("comment writes leave described COMM frames alone", () => {
       });
       const file = await taglibs[backend].open(seed.slice());
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         const saved = file.getFileBuffer();
         expect(v1GenreOf(saved), `${backend}: ID3v1 genre`).toStrictEqual(17);

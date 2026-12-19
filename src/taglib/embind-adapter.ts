@@ -15,7 +15,12 @@ import type {
   WasmFileHandle,
 } from "../wasm.ts";
 import type { PropertyInput, RawMP4FreeformItem } from "../types/tags.ts";
-import { ID3V1_SAVE_MODES, type SaveOptions } from "../types/save-options.ts";
+import {
+  ID3V1_SAVE_MODES,
+  ID3V1_UPDATE,
+  type SaveOptions,
+} from "../types/save-options.ts";
+import { isMutationMethod } from "./partial-edits.ts";
 import { encodeNativePropertyPatch } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
@@ -112,6 +117,8 @@ export interface EmbindFileHandle {
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
   setProperties(patch: Uint8Array): boolean;
+  /** Whether the last patch changed anything. */
+  propertiesChanged(): boolean;
   isMP4(): boolean;
 };
 
@@ -126,6 +133,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
+  let edited = false;
+  let unchanged = false;
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
   // Raw setProperties takes the same MessagePack bytes as WASI and decodes
@@ -140,6 +149,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         "Property write failed: the patch was malformed or could not be applied (Emscripten binding)",
       );
     }
+    unchanged = !rawProperties.propertiesChanged();
     return true;
   };
   const setSingle = (key: string, value: string): boolean =>
@@ -237,19 +247,25 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           ok = raw.save();
         } else {
           ok = raw.saveWithId3Options(
-            options.id3v2Version === 3 ? 3 : 4,
+            options.id3v2Version ?? (edited ? 4 : 0),
             options.id3v1 === undefined
-              ? ID3V1_SAVE_MODES.write
+              ? ID3V1_UPDATE
               : ID3V1_SAVE_MODES[options.id3v1],
           );
         }
       } catch (error) {
         return { status: "failed", error };
       }
-      if (ok) return { status: "saved" };
+      if (ok) {
+        edited = false;
+        return { status: "saved" };
+      }
       const message = raw.lastSaveError?.() ?? "";
       if (message !== "") return { status: "refused", message };
       return { status: "failed", error: undefined };
+    },
+    isEdited(): boolean {
+      return edited;
     },
     getBextData(): Uint8Array | undefined {
       const v = (raw as unknown as { getBextData(): unknown }).getBextData();
@@ -414,7 +430,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         typeof resolved === "function" && !(prop in overrides)
           ? (resolved as (...args: unknown[]) => unknown).bind(target)
           : resolved;
-      return callable;
+      if (typeof prop !== "string" || !isMutationMethod(prop)) return callable;
+      return (...args: unknown[]): unknown => {
+        unchanged = false;
+        const result = (callable as (...a: unknown[]) => unknown)(...args);
+        edited ||= !unchanged;
+        return result;
+      };
     },
   }) as unknown as WasmFileHandle;
   return proxy;

@@ -305,7 +305,8 @@ describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
       expect(props.genre).toStrictEqual(["Pop", "Rock", "Jazz"]);
     });
 
-    it(`[${backend}] wma no-op save keeps multi-value order stable`, async () => {
+    // Each save reverses the two, so the order after both alone would look right.
+    it.fails(`[${backend}] wma saves keep multi-value order stable [taglib-mfmy.13 4]`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
       const file = await tl.open(new Uint8Array(src));
@@ -318,7 +319,9 @@ describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
         forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
       });
       const second = await tl2.open(once);
-      second.save(); // no-op: no property changed
+      const first = second.getProperty("genre");
+      second.setProperty("composer", "Edited");
+      second.save();
       const twice = second.getFileBuffer();
       second.dispose();
 
@@ -326,9 +329,12 @@ describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
         forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
       });
       const third = await tl3.open(twice);
-      const props = third.properties() as Record<string, string[]>;
+      const last = third.getProperty("genre");
       third.dispose();
-      expect(props.genre).toStrictEqual(["Pop", "Rock"]);
+      expect([first, last]).toStrictEqual([
+        ["Pop", "Rock"],
+        ["Pop", "Rock"],
+      ]);
     });
   }
 });

@@ -333,11 +333,11 @@ function decodeString(bytes: Uint8Array, encoding = "utf-8"): string {
 **Solutions**:
 
 ```typescript
-// 1. Check ID3 version
+// 1. Choose the ID3 version
 using file = await taglib.open(mp3Buffer);
 
-// Force ID3v2.4 for better compatibility
-// (TagLib handles this internally)
+// An edit writes ID3v2.4, the recommended version. For an older device:
+file.save({ id3v2Version: 3 });
 
 // 2. Handle both ID3v1 and ID3v2
 if (file.getFormat() === "MP3") {

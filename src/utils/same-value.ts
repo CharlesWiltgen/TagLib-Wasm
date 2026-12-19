@@ -35,10 +35,8 @@ export function sameValue(a: unknown, b: unknown): boolean {
 /**
  * Whether `value`, given to a setter, is what its getter shows: then there is
  * nothing to write (ADR-012). Setters convert a value on its way to the file, so
- * only here, in the form the caller has it, can the two be compared. An empty list
- * is a removal, and may be about something the getter cannot show.
+ * only here, in the form the caller has it, can the two be compared.
  */
 export function isWriteBack<T>(value: T, shown: () => T | undefined): boolean {
-  if (Array.isArray(value) && value.length === 0) return false;
   return sameValue(value, shown());
 }

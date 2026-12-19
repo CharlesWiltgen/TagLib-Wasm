@@ -61,6 +61,7 @@ type NonEditHandleMethod =
   | "loadPartial"
   | "isValid"
   | "save"
+  | "isEdited"
   | "getFormat"
   | "getProperties"
   | "getProperty"
@@ -116,7 +117,7 @@ const MUTATORS = {
   stripId3Tags: true,
 } as const satisfies { readonly [K in MutationMethod]: true };
 
-function isMutationMethod(method: string): method is MutationMethod {
+export function isMutationMethod(method: string): method is MutationMethod {
   return Object.hasOwn(MUTATORS, method);
 }
 

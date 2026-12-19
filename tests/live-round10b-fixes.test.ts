@@ -247,7 +247,7 @@ describe("small footer with ID3v1 and APEv2", () => {
         "partially loaded",
       );
       file.tag().setTitle("Settled Title");
-      await file.saveToFile();
+      await file.saveToFile(undefined, { id3v1: "write" });
       expect(
         file.getFileBuffer().length,
         "a rendered trailing ID3v1 needs the APE probe range: settle full",

@@ -231,7 +231,10 @@ props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains
 
 // Save
 audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile())
-audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2.4 + ID3v1 sync
+audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only
+// A save writes only what was asked for: without an edit the file keeps its bytes.
+// An MP3 edit writes ID3v2.4 and updates an ID3v1 tag that is there; none is made
+// (id3v1: "write" asks for one). id3v2Version: 4 upgrades also without an edit.
 // saveToFile(): a full handle saves its live TagLib object directly (a WASI
 // path-backed handle detaches into private bytes first and re-checks the
 // source generation after detach, even for a save-as); a partial handle

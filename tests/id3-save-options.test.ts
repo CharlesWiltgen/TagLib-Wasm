@@ -107,10 +107,10 @@ async function readTitle(backend: Backend, buf: Uint8Array): Promise<string> {
 
 describe("MP3 save options (taglib-oxav)", () => {
   for (const backend of BACKENDS) {
-    it(`defaults to ID3v2.4 and ID3v1 sync [${backend}]`, async () => {
+    it(`defaults to ID3v2.4 and makes no ID3v1 tag [${backend}]`, async () => {
       const buf = await saveSteps(backend, [{ title: "Default Title" }]);
       expect(id3v2Version(buf)).toStrictEqual(4);
-      expect(id3v1(buf)?.title).toStrictEqual("Default Title");
+      expect(id3v1(buf)).toBeUndefined();
     });
 
     it(`writes ID3v2.3 on request [${backend}]`, async () => {
@@ -128,7 +128,7 @@ describe("MP3 save options (taglib-oxav)", () => {
 
     it(`keeps an existing ID3v1 tag untouched [${backend}]`, async () => {
       const buf = await saveSteps(backend, [
-        { title: "First Title" },
+        { title: "First Title", options: { id3v1: "write" } },
         { title: "Second Title", options: { id3v1: "keep" } },
       ]);
       expect(id3v1(buf)?.title).toStrictEqual("First Title");
@@ -137,7 +137,7 @@ describe("MP3 save options (taglib-oxav)", () => {
 
     it(`updates ID3v1 on an explicit write [${backend}]`, async () => {
       const buf = await saveSteps(backend, [
-        { title: "First Title" },
+        { title: "First Title", options: { id3v1: "write" } },
         { title: "Second Title", options: { id3v1: "write" } },
       ]);
       expect(id3v1(buf)?.title).toStrictEqual("Second Title");
@@ -145,7 +145,7 @@ describe("MP3 save options (taglib-oxav)", () => {
 
     it(`removes ID3v1 on request [${backend}]`, async () => {
       const buf = await saveSteps(backend, [
-        { title: "First Title" },
+        { title: "First Title", options: { id3v1: "write" } },
         { title: "Second Title", options: { id3v1: "remove" } },
       ]);
       expect(id3v1(buf)).toBeUndefined();

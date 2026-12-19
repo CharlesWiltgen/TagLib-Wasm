@@ -68,13 +68,14 @@ inline TagLib::ID3v2::Tag* file_id3v2_tag(TagLib::File* file, bool create) {
  * The ID of the first frame, \a frame or one inside it, whose meaning a render
  * would change, or nothing. TagLib's renderer writes every flag as zero, so an
  * encrypted frame, one with a grouping byte, and a compressed one that cannot
- * be inflated (taglib_id3v2_factory.h) come back as other content.
+ * be inflated (taglib_id3v2_factory.h) come back as other content. An ID3v2.2 frame
+ * without a newer name cannot be written at all.
  */
 inline TagLib::ByteVector opaque_id3v2_frame(const TagLib::ID3v2::Frame* frame) {
     const auto* header = frame != nullptr ? frame->header() : nullptr;
     if (header == nullptr) return {};
     if (header->encryption() || header->groupingIdentity() ||
-        header->compression()) {
+        header->compression() || header->frameID().size() != 4) {
         return frame->frameID();
     }
     const TagLib::ID3v2::FrameList* inside = nullptr;
@@ -111,6 +112,7 @@ inline TagLib::ByteVector opaque_id3v2_frame(const TagLib::ID3v2::Frame* frame) 
 inline TagLib::ID3v2::Frame* create_id3v2_frame(
     const TagLib::ByteVector& id, const TagLib::ByteVector& body) {
     using namespace TagLib;
+    if (id.size() != 4) return nullptr;
     ID3v2::Header clean;
     clean.setMajorVersion(4);
     ByteVector full;
@@ -154,7 +156,7 @@ inline RenderedId3v2Frame render_id3v2_frame(
 }
 
 // Serialize raw ID3v2 frames to msgpack array [{id, data, flags}].
-// id_filter: NULL or "" = all frames; else exact 4-char frame ID match.
+// id_filter: NULL or "" = all frames; else exact frame ID match.
 // Every format that carries ID3v2 (file_carries_id3v2); returns
 // TL_ERROR_UNSUPPORTED_FORMAT for the others.
 tl_error_code read_id3v2_frames_to_msgpack(

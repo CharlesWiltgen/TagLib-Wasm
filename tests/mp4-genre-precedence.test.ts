@@ -137,14 +137,15 @@ async function withFile<T>(
   }
 }
 
-/** Open, run `mutate` (omitted for a bare save), save, and return the bytes. */
+/** Open, run `mutate` (or edit an unrelated field), save, return the bytes. */
 async function savedBytes(
   backend: Backend,
   bytes: Uint8Array,
-  mutate?: (file: AudioFile) => void,
+  mutate: (file: AudioFile) => void = (file) =>
+    file.setProperty("composer", "Edited"),
 ): Promise<Uint8Array> {
   return await withFile(backend, bytes, (file) => {
-    mutate?.(file);
+    mutate(file);
     expect(file.save(), "save() reported failure").toBeTruthy();
     return file.getFileBuffer();
   });
@@ -168,7 +169,7 @@ for (const backend of BACKENDS) {
       });
     });
 
-    it("a bare save keeps the string and writes no gnre", async () => {
+    it("an unrelated edit keeps the string and writes no gnre", async () => {
       const bytes = new Uint8Array(
         await readFile(GNRE_GENRE_FIXTURES["before"]),
       );
@@ -196,7 +197,10 @@ for (const backend of BACKENDS) {
       const tags = await readTags(bytes);
       expectDefined(tags.genre);
       expect(tags.genre).toStrictEqual([STRING_GENRE]);
-      const out = await applyTags(bytes, { genre: tags.genre });
+      const out = await applyTags(bytes, {
+        genre: tags.genre,
+        composer: "Edited",
+      });
       expect(genreAtoms(out)).toStrictEqual([`${GEN}:${STRING_GENRE}`]);
       expect((await readTags(out)).genre).toStrictEqual([STRING_GENRE]);
     });

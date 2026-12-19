@@ -3,10 +3,9 @@
  *
  * A save calls TagLib's own File::save() (or, for MPEG, the TagLib save mask
  * selected by SaveOptions) and reparses the rendered bytes so the handle
- * reflects what a reopen would read. Three TagLib behaviors that lose data are
- * corrected: MPEG's ID3v1 <-> ID3v2 duplicate pass deletes values it cannot
- * read, so the lossless pass in taglib_id3_duplicate.h runs instead; and the
- * ID3v1 rendering of every format drops a v1.0 comment's last two bytes and
+ * reflects what a reopen would read. It runs only for a file that was edited, or
+ * when a change was asked for (runRender, src/taglib/persistence.ts). TagLib
+ * behaviors that lose data are corrected: the ID3v1 rendering of every format drops a v1.0 comment's last two bytes and
  * a footer TagLib reads as empty, which taglib_id3v1_render.h settles; and
  * the APEv2 tag is rewritten over whatever size its footer claims, which
  * taglib_ape_tag.h settles. ID3v2 tags behind the first are kept by
@@ -40,8 +39,10 @@ namespace taglib_live {
 
 /** Save controls (MP3/ID3 only; ignored by every other format). */
 struct SaveOptions {
-    int id3v2Version = 4;   // 3 or 4
-    int id3v1Mode = 0;      // 0=write, 1=keep, 2=remove
+    /** 3 or 4; 0 leaves the ID3v2 tag as it is. */
+    int id3v2Version = 4;
+    /** 0=write, 1=keep, 2=remove; 3 writes the one on disk, and makes none. */
+    int id3v1Mode = 3;
 };
 
 enum class LiveSaveStatus {
@@ -68,44 +69,41 @@ inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
 }
 
 /**
- * Save an MPEG file: SaveOptions choose TagLib's save mask, and the duplicate
- * pass is the lossless one (taglib_id3_duplicate.h) followed by a
- * DoNotDuplicate save, for every option combination. The options choose what
- * happens to ID3v1 alone. APEv2 is never in the mask: settle_ape_tag writes
+ * Save an MPEG file: SaveOptions choose TagLib's save mask, without TagLib's copies
+ * between the tags (taglib_id3_duplicate.h). The options choose what happens to
+ * ID3v1 alone. APEv2 is never in the mask: settle_ape_tag writes
  * it after the save, when an edit changed it, in every mode (taglib-mfmy.30,
  * taglib-mfmy.32).
  */
-inline bool save_mpeg(TagLib::MPEG::File& mpeg, const SaveOptions& options,
+inline bool save_mpeg(TagLib::MPEG::File& mpeg, SaveOptions& options,
                       bool keepComment30) {
-    const auto version = options.id3v2Version == 3 ? TagLib::ID3v2::v3
-                                                   : TagLib::ID3v2::v4;
+    using TagLib::MPEG::File;
+    int tags = 0;
     if (options.id3v1Mode == 2) {
-        taglib_wasm::strip_mpeg_id3v1_tag(&mpeg);
+        const bool moved = taglib_wasm::strip_mpeg_id3v1_tag(&mpeg);
+        if (moved && options.id3v2Version == 0) options.id3v2Version = 4;
+    } else if (options.id3v1Mode == 0 ||
+               (options.id3v1Mode == 3 && mpeg.hasID3v1Tag())) {
+        tags = File::ID3v1;
+    }
+    if (options.id3v1Mode == 0) taglib_wasm::fill_id3v1(&mpeg, keepComment30);
+    const bool asV23 = options.id3v2Version == 3;
+    if (options.id3v2Version != 0) {
+        tags |= File::ID3v2;
         taglib_wasm::exclude_later_id3v2_size(&mpeg);
-        if (version == TagLib::ID3v2::v3) {
-            taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
-        }
-        return mpeg.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripNone,
-                         version, TagLib::File::DoNotDuplicate);
+        if (asV23) taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
     }
-    const int tags = options.id3v1Mode == 0
-                         ? TagLib::MPEG::File::ID3v2 | TagLib::MPEG::File::ID3v1
-                         : TagLib::MPEG::File::ID3v2;
-    taglib_wasm::duplicate_id3_tags_losslessly(
-        &mpeg, tags, TagLib::File::StripNone, keepComment30);
-    taglib_wasm::exclude_later_id3v2_size(&mpeg);
-    if (version == TagLib::ID3v2::v3) {
-        taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
-    }
-    return mpeg.save(tags, TagLib::File::StripNone, version,
-                     TagLib::File::DoNotDuplicate);
+    return tags == 0 ||
+           mpeg.save(tags, File::StripNone,
+                     asV23 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4,
+                     File::DoNotDuplicate);
 }
 
 /**
  * Save through TagLib, mapping SaveOptions onto MPEG::File::save().
  * \a keepComment30 is capture_id3v1's verdict for this save.
  */
-inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options,
+inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
                               bool keepComment30) {
     TagLib::File* file = ref.file();
     if (file == nullptr) return false;
@@ -122,8 +120,7 @@ inline bool save_with_options(TagLib::FileRef& ref, const SaveOptions& options,
  */
 template <typename Reparse>
 inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
-                                      const SaveOptions& options,
-                                      Reparse&& reparse) {
+                                      SaveOptions options, Reparse&& reparse) {
     LiveSaveOutcome outcome;
     if (ref == nullptr) return outcome;
     TagLib::File* established = ref->file();
@@ -136,8 +133,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "Cannot save: ID3v2 frame " + opaque +
-            " cannot be preserved (encrypted, grouped, or damaged and "
-            "compressed). "
+            " cannot be preserved (encrypted, grouped, damaged and "
+            "compressed, or from ID3v2.2 without a newer name). "
             "Remove it with removeId3v2Frames() or replace it before saving";
         return outcome;
     }
@@ -168,7 +165,9 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty())) {
         return outcome;
     }
-    taglib_wasm::append_later_id3v2_bytes(established, *later);
+    if (options.id3v2Version != 0) {
+        taglib_wasm::append_later_id3v2_bytes(established, *later);
+    }
     taglib_wasm::settle_ape_tag(established, ape);
     taglib_wasm::settle_id3v1(established, id3v1);
     if (!reparse()) return outcome;

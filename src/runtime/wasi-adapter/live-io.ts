@@ -10,7 +10,7 @@ import { encodeStructuredWrite } from "../../msgpack/encoder.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
-import { ID3V1_SAVE_MODES } from "../../types/save-options.ts";
+import { ID3V1_SAVE_MODES, ID3V1_UPDATE } from "../../types/save-options.ts";
 import type { RenderOutcome } from "../../wasm.ts";
 import {
   FileOperationError,
@@ -227,7 +227,7 @@ export function applyLiveStructuredWrite(
  * Apply a property patch to the live file: the bytes encodeNativePropertyPatch
  * builds. Canonical keys with values replace the field, empty lists remove
  * it, and the native side applies only these keys, tag by tag
- * (src/capi/taglib_property_patch.h).
+ * (src/capi/taglib_property_patch.h). Returns whether that changed anything.
  */
 export function setLiveProperties(
   wasi: WasiModule,
@@ -236,7 +236,8 @@ export function setLiveProperties(
 ): boolean {
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
-  if (wasi.tl_live_set_properties(handle, payload.ptr, payload.size) !== 0) {
+  const result = wasi.tl_live_set_properties(handle, payload.ptr, payload.size);
+  if (result < 0) {
     // The same error the Emscripten binding raises for a dead handle
     // (build/taglib_embind.cpp throw_invalid_live_handle). Until one typed
     // error covers every live operation (taglib-mfmy.27), only property
@@ -249,7 +250,7 @@ export function setLiveProperties(
       `Property write rejected: ${lastErrorMessage(wasi)} (WASI live handle)`,
     );
   }
-  return true;
+  return result === 0;
 }
 
 export function readLiveId3v2Frames(
@@ -290,10 +291,16 @@ export function stripLiveId3Tags(
 }
 
 /** The ID3 save controls as the boundary's argument tuple. */
-function saveArgs(options: SaveOptions | undefined): [number, number] {
+function saveArgs(
+  options: SaveOptions | undefined,
+  edited: boolean,
+): [number, number] {
   return [
-    options?.id3v2Version === 3 ? 3 : 4,
-    options?.id3v1 === undefined ? 0 : ID3V1_SAVE_MODES[options.id3v1],
+    // 0 leaves the ID3v2 tag as it is.
+    options?.id3v2Version ?? (edited ? 4 : 0),
+    options?.id3v1 === undefined
+      ? ID3V1_UPDATE
+      : ID3V1_SAVE_MODES[options.id3v1],
   ];
 }
 
@@ -303,8 +310,9 @@ export function saveLiveFile(
   handle: number,
   options: SaveOptions | undefined,
   pathMode: boolean,
+  edited: boolean,
 ): RenderOutcome {
-  const result = wasi.tl_live_save(handle, ...saveArgs(options));
+  const result = wasi.tl_live_save(handle, ...saveArgs(options, edited));
   if (result === 0) return { status: "saved" };
   // A pre-write refusal leaves the native handle valid, on buffer and path
   // saves alike, and carries its reason.

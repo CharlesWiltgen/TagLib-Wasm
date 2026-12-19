@@ -480,6 +480,8 @@ async function shown(tl: TagLib, bytes: Uint8Array, formatIsFlac: boolean) {
         result.album === "" ? [] : [result.album],
       );
     }
+    // Without an edit nothing would be written.
+    file.setProperty("composer", "Edited");
     expect(file.save()).toStrictEqual(true);
     return { result, saved: file.getFileBuffer() };
   } finally {

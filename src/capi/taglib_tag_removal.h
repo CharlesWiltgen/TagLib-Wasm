@@ -100,21 +100,24 @@ inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
  * of this session went to ID3v2 as well, so what is in ID3v1 alone by now was
  * removed there on purpose (removeId3v2Frames). strip() keeps the tag in memory when
  * none is on disk (mpegfile.cpp:361-367).
+ *
+ * \returns whether a value moved to ID3v2.
  */
-inline void strip_mpeg_id3v1_tag(TagLib::MPEG::File* mpeg) {
+inline bool strip_mpeg_id3v1_tag(TagLib::MPEG::File* mpeg) {
     using namespace tag_removal_detail;
     const TagLib::ByteVector block = mpeg->hasID3v1Tag()
                                          ? trailing_id3v1_block(mpeg)
                                          : TagLib::ByteVector();
     const TagLib::PropertyMap before = read_properties(mpeg);
     mpeg->strip(TagLib::MPEG::File::ID3v1);
-    if (block.isEmpty()) return;
+    if (block.isEmpty()) return false;
     const TagLib::PropertyMap stored = id3v1_block_fields(block);
     TagLib::PropertyMap lost;
     for (const auto& [field, values] : lost_fields(before, read_properties(mpeg))) {
         if (stored.value(field) == values) lost[field] = values;
     }
     if (!lost.isEmpty()) give_fields(mpeg->ID3v2Tag(true), lost, before);
+    return !lost.isEmpty();
 }
 
 }  // namespace taglib_wasm

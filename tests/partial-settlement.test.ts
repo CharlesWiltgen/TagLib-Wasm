@@ -16,6 +16,7 @@ function fakeHandle(outcome: RenderOutcome) {
   let invalidated = false;
   const handle = {
     isValid: () => !invalidated,
+    isEdited: () => true,
     invalidate: () => {
       invalidated = true;
     },

@@ -654,7 +654,7 @@ describe("MPEG duplicate policy", () => {
       },
     ];
     for (const hidden of HIDDEN_ID3V1) {
-      it(`[${backend}] a no-op save keeps an ID3v1 ${hidden.name}`, async () => {
+      it(`[${backend}] an unrelated edit keeps an ID3v1 ${hidden.name}`, async () => {
         const seed = await mp3With({
           id3v2: [textFrame("TIT2", "Song"), ...hidden.id3v2],
           id3v1: { title: "Song", ...hidden.id3v1 },
@@ -663,6 +663,7 @@ describe("MPEG duplicate policy", () => {
         const file = await tl.open(seed);
         let saved: Uint8Array;
         try {
+          file.setProperty("composer", "Edited");
           expect(file.save(), `${backend}: save`).toStrictEqual(true);
           saved = file.getFileBuffer();
         } finally {
@@ -681,7 +682,7 @@ describe("MPEG duplicate policy", () => {
 
     // In ID3v1.0 a 29- or 30-byte comment holds the track byte's place, so
     // filling ID3v1's track from TRCK cut the comment to 28 bytes.
-    it(`[${backend}] a no-op save fills no track over a 30-byte ID3v1.0 comment`, async () => {
+    it(`[${backend}] an unrelated edit fills no track over a 30-byte ID3v1.0 comment`, async () => {
       const comment30 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
       const seed = await mp3With({
         id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "5")],
@@ -691,6 +692,7 @@ describe("MPEG duplicate policy", () => {
       const file = await tl.open(seed);
       let saved: Uint8Array;
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -759,13 +761,16 @@ describe("MPEG duplicate policy", () => {
       },
     ];
     for (const fill of TRACK_FILLS) {
-      it(`[${backend}] a no-op save fills ID3v1's track beside ${fill.name}`, async () => {
+      it(`[${backend}] id3v1: "write" fills ID3v1's track beside ${fill.name}`, async () => {
         const seed = await mp3With(fill.seed);
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const file = await tl.open(seed);
         let saved: Uint8Array;
         try {
-          expect(file.save(), `${backend}: save`).toStrictEqual(true);
+          expect(
+            file.save({ id3v1: "write" }),
+            `${backend}: save`,
+          ).toStrictEqual(true);
           saved = file.getFileBuffer();
         } finally {
           file.dispose();
@@ -802,7 +807,7 @@ describe("MPEG duplicate policy", () => {
     });
 
     // TagLib's fill overwrote a TRCK it could not read with ID3v1's track.
-    it(`[${backend}] a no-op save keeps TRCK "A1" beside ID3v1 track 3`, async () => {
+    it(`[${backend}] an unrelated edit keeps TRCK "A1" beside ID3v1 track 3`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TIT2", "Song"), textFrame("TRCK", "A1")],
         id3v1: { title: "Song", track: 3 },
@@ -811,6 +816,7 @@ describe("MPEG duplicate policy", () => {
       const file = await tl.open(seed);
       let saved: Uint8Array;
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -836,7 +842,7 @@ describe("MPEG duplicate policy", () => {
       ["TALB", "ALBUM", "RealAlbum"],
     ];
     for (const [frameId, key, value] of EMPTY_FIRST) {
-      it(`[${backend}] a no-op save keeps a ${frameId} behind an empty ${frameId} frame`, async () => {
+      it(`[${backend}] an unrelated edit keeps a ${frameId} behind an empty ${frameId} frame`, async () => {
         const seed = await mp3With({
           id3v2: [
             ...(frameId === "TIT2" ? [] : [textFrame("TIT2", "Song")]),
@@ -850,6 +856,7 @@ describe("MPEG duplicate policy", () => {
         let saved: Uint8Array;
         try {
           before = file.getProperty(key);
+          file.setProperty("composer", "Edited");
           expect(file.save(), `${backend}: save`).toStrictEqual(true);
           saved = file.getFileBuffer();
         } finally {
@@ -906,7 +913,7 @@ describe("MPEG duplicate policy", () => {
     // TagUnion::properties() returns the first non-empty tag's whole map. The
     // no-op save copies ID3v1's album into a new ID3v2 tag, so properties()
     // switches from APEv2's map to ID3v2's; the 2b projection must keep it.
-    it(`[${backend}] a no-op save leaves properties() unchanged over APEv2 + ID3v1`, async () => {
+    it(`[${backend}] an unrelated edit leaves properties() unchanged over APEv2 + ID3v1`, async () => {
       const seed = await mp3With({
         ape: [apeText("TITLE", "ApeTitle"), apeText("ARTIST", "ApeArtist")],
         id3v1: { album: "V1Album" },
@@ -917,6 +924,7 @@ describe("MPEG duplicate policy", () => {
       let saved: Uint8Array;
       try {
         before = file.properties();
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -925,14 +933,14 @@ describe("MPEG duplicate policy", () => {
       const reopened = await tl.open(saved);
       try {
         expect(reopened.properties(), `${backend}: properties()`).toStrictEqual(
-          before,
+          { ...before, composer: ["Edited"] },
         );
       } finally {
         reopened.dispose();
       }
     });
 
-    it(`[${backend}] a no-op save copies no ID3v1 value over a field APEv2 carries`, async () => {
+    it(`[${backend}] an unrelated edit copies no ID3v1 value over a field APEv2 carries`, async () => {
       const seed = await mp3With({
         id3v2: [textFrame("TIT2", "Song")],
         ape: [apeText("ARTIST", "ApeArtist")],
@@ -942,6 +950,7 @@ describe("MPEG duplicate policy", () => {
       const file = await tl.open(seed);
       let saved: Uint8Array;
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {

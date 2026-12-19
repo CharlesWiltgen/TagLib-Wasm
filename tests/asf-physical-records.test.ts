@@ -351,12 +351,14 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
           propertyValues(file, "X-CUSTOM-TAG"),
           `${backend}: seed logical order`,
         ).toStrictEqual(["Alice", "Bob", "Carol"]);
+        file.setProperty("composer", "One");
         expect(file.save()).toStrictEqual(true);
         once = file.getFileBuffer();
         expect(
           propertyValues(file, "X-CUSTOM-TAG"),
           `${backend}: order after first save`,
         ).toStrictEqual(["Alice", "Bob", "Carol"]);
+        file.setProperty("composer", "Two");
         expect(file.save()).toStrictEqual(true);
         twice = file.getFileBuffer();
         expect(
@@ -415,6 +417,7 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
           `${backend}: seed logical order`,
         ).toStrictEqual(["Alice", "Bob"]);
         savedBefore = file.getFileBuffer();
+        file.setProperty("composer", "Edited");
         expectThrows(
           () => file.save(),
           FileOperationError,

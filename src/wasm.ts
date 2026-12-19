@@ -164,6 +164,8 @@ export interface FileHandle {
   ): boolean;
   isValid(): boolean;
   save(options?: SaveOptions): RenderOutcome;
+  /** Whether an edit since the last save changed anything. */
+  isEdited(): boolean;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
   setProperties(props: PropertyInput): void;

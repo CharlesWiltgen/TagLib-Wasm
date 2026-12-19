@@ -8,55 +8,36 @@ result whichever backend runs and whatever else the file carries.
 Each entry says what TagLib does, what TagLib-Wasm does instead, and which test
 guards it.
 
-## MP3: a save deletes track, date and genre values TagLib cannot read
+## A save rewrites tags nobody changed
 
-**TagLib.** Every MP3 save runs a "duplicate" pass that copies missing fields
-between the ID3v1 and ID3v2 tags. It decides a field is missing by reading it
-as a number or a known genre, so a present value that is not a plain number
-reads as missing:
+**TagLib.** Every save renders the tags again, also when nothing was edited. An MP3
+save does more:
 
-| Tag    | Value                                                 | TagLib reads it as |
-| ------ | ----------------------------------------------------- | ------------------ |
-| `TRCK` | `A1`, `B2`, `Side A`, `0`                             | track 0            |
-| `TDRC` | `unknown`, `n/a`                                      | year 0             |
-| `TCON` | `200`, `255`, any number outside the ID3v1 genre list | no genre           |
-| ID3v1  | year `????`                                           | year 0             |
-| ID3v1  | genre byte outside the genre list (such as `250`)     | no genre           |
+- It makes an ID3v1 tag when there is none, and fills gaps between ID3v1 and ID3v2 in
+  both directions. A value it cannot read as a number or a known genre (a `TRCK` of
+  `A1`, a `TDRC` of `unknown`, a genre of `200`) looks missing, and is overwritten or
+  deleted.
+- It converts the tag to ID3v2.4, and deletes the older fields `RVAD`, `EQUA`, `TRDA`
+  and `TSIZ`, which ID3v2.4 no longer defines.
 
-The pass then "fills" the field from the other tag. If that tag has a value,
-it overwrites the one it could not read (a `TRCK` of `A1` beside ID3v1 track 3
-became `3`). If it has none, the ID3v2 setter deletes the frame, and the
-ID3v1 field is cleared. An open and save that changed nothing removed vinyl
-track numbers such as `A1`, and the same values could not be written at all.
-The same pass replaced an empty ID3v1 comment with an iTunes payload such as
-`iTunNORM`.
+**TagLib-Wasm.** A save writes what you asked for:
 
-The pass also looks for each field in one kind of frame only. TagLib stores a
-list of comments as a `TXXX:COMMENT` frame, so the comment looked missing and
-the ID3v1 comment was added to the list: `["a", "b"]` was saved as
-`["a", "b", "a"]`.
+| Call                        | Result                                           |
+| --------------------------- | ------------------------------------------------ |
+| `save()` without an edit    | The file keeps its bytes, in every format        |
+| `save()` with an edit       | ID3v2 is written as 2.4, the recommended version |
+| `save({ id3v2Version: 4 })` | Upgrades to ID3v2.4, also without an edit        |
+| `save({ id3v2Version: 3 })` | Writes ID3v2.3, for an older device              |
+| `save({ id3v1: "write" })`  | Writes an ID3v1 tag, and makes one if needed     |
 
-**TagLib-Wasm.** MP3 saves run the same pass, minus the steps that lose data:
+- An edit updates the ID3v1 tag of a file that has one. Nothing is copied between tags.
+- An upgrade converts the fields that have a new form, such as the dates, and keeps
+  the others as they are. An ID3v2.2 field without a newer name, such as `CRM`,
+  cannot be written: the save throws `FileOperationError` and writes nothing.
+- `id3v1: "write"` alone leaves the ID3v2 tag as it is. So does `"remove"`, unless
+  ID3v1 alone holds a value: that moves to ID3v2, which is then written as 2.4.
 
-- A value that is present in either tag is never treated as missing, whichever
-  ID3v2 frame holds it.
-- An empty ID3v1 comment never clears ID3v2's comment frames.
-- A described comment (`iTunNORM`, `iTunSMPB`) is never copied into ID3v1.
-- An ID3v1 value is not copied into ID3v2 when APEv2 already carries that
-  field, because APEv2 outranks ID3v1 when the tags are read.
-
-A genuinely absent field is still filled from the other tag, as TagLib does
-it. With `id3v1: "write"` (the default) both directions run and ID3v1 is
-written. With `"keep"` only ID3v1's values fill ID3v2, and the ID3v1 block
-stays as it is on disk. With `"remove"`, what only ID3v1 holds moves to ID3v2
-(see [removing a tag](#removing-a-tag-drops-the-values-only-it-holds)).
-
-`id3v2Version: 3` converts some values as well; see the next entry.
-
-**Tests.** `tests/property-raw-values.test.ts` ("an MPEG save keeps a
-TRCK/TDRC that narrows to 0", "an MPEG save adds no ID3v1 copy of a field ID3v2
-holds in another frame"), `tests/live-round10-fixes.test.ts` ("MPEG duplicate
-policy") and `tests/live-handle-preservation.test.ts`.
+**Tests.** `tests/live-edit-model.test.ts` ("a save writes only what was asked for").
 
 ## MP3: an ID3v2.3 save cuts dates and genres and drops mood
 
@@ -118,9 +99,9 @@ genre and MusicBrainz IDs.
   holds, such as a picture or a link, stays with the chapter.
 - Everything else in the later tags stays as it is, byte for byte. Frames TagLib
   cannot represent, such as encrypted ones, are not shown, and no edit changes or
-  removes them. The exception is an edit of a field in a
-  later ID3v2.2 tag: TagLib rewrites that tag as ID3v2.4, without the frames
-  that version has no name for.
+  removes them. An edit of a field in a later ID3v2.2 tag rewrites that tag as
+  ID3v2.4. When it holds a frame that version has no name for, `save()` throws a
+  `FileOperationError` and writes nothing.
 - When an edit changes a field in a later tag that is damaged (junk in the
   padding, wrong frame sizes), `save()` throws a `FileOperationError` and writes
   nothing, because the part TagLib cannot read would be lost. That includes

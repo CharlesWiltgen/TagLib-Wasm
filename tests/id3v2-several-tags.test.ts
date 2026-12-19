@@ -14,6 +14,8 @@ import { deflateSync } from "node:zlib";
 import type { Chapter } from "../src/index.ts";
 import { clearTags } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
+import { FileOperationError } from "../src/errors.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -401,20 +403,16 @@ describe("a file that starts with several ID3v2 tags", () => {
 
     it(`[${backend}] a later ID3v2.2 tag opens, reads and survives`, async () => {
       const tl = await init();
-      const second = id3v2(
-        [
-          latin1("TAL", "Album"),
-          latin1("TYE", "1986"),
-          // No ID3v2.4 equivalent: TagLib keeps their three-letter IDs.
-          latin1("TDA", "2503"),
-          latin1("TIM", "1020"),
-          latin1("TSI", "12345"),
-          ["RVA", Uint8Array.of(3, 16, 1, 2, 3, 4)],
-          ["XYZ", enc.encode("unknown")],
-        ],
-        0,
-        2,
-      );
+      const known: Frame[] = [
+        latin1("TAL", "Album"),
+        latin1("TYE", "1986"),
+        latin1("TDA", "2503"),
+        latin1("TIM", "1020"),
+        latin1("TSI", "12345"),
+        ["RVA", Uint8Array.of(3, 16, 1, 2, 3, 4)],
+      ];
+      // ID3v2.4 has no name for the last one.
+      const second = id3v2([...known, ["XYZ", enc.encode("unknown")]], 0, 2);
       for (const format of FORMATS) {
         const source = cat(id3v2(FIRST), second, await audioOf(format));
         const file = await tl.open(source.slice());
@@ -425,13 +423,25 @@ describe("a file that starts with several ID3v2 tags", () => {
         const saved = Buffer.from(await edited(tl, source));
         expect(saved.includes(Buffer.from(second)), format).toBe(true);
       }
+      const setAlbum = (file: AudioFile) => file.setProperty("album", "New");
+      const audio = await audioOf("mp3");
       const bytes = await edited(
         tl,
-        cat(id3v2(FIRST), second, await audioOf("mp3")),
-        (file) => file.setProperty("album", "New"),
-        { id3v1: "remove" },
+        cat(id3v2(FIRST), id3v2(known, 0, 2), audio),
+        setAlbum,
       );
       expect(tagsOf(bytes)[1]).toContain("TALB=New");
+      for (const kept of ["RVAD", "TSIZ", "1986-03-25T10:20"]) {
+        expect(Buffer.from(bytes).includes(kept), kept).toBe(true);
+      }
+      const refused = await tl.open(cat(id3v2(FIRST), second, audio));
+      setAlbum(refused);
+      expectThrows(
+        () => refused.save(),
+        FileOperationError,
+        "second ID3v2 tag",
+      );
+      refused.dispose();
     });
 
     it(`[${backend}] a later ID3v2.3 date reads as one date and does not spread`, async () => {
@@ -1725,7 +1735,9 @@ describe("a file that starts with several ID3v2 tags", () => {
           ),
         ];
       };
-      const echo = (f: AudioFile) => f.setProperties(f.properties());
+      // With an edit of another field, or nothing would be written.
+      const echo = (f: AudioFile) =>
+        f.setProperties({ ...f.properties(), composer: ["Edited"] });
       expect({
         firstWins: await about([number("3/12")], [total("14")]),
         echoed: await about([total("16")], [number("9/14")], echo),
@@ -1761,7 +1773,8 @@ describe("a file that starts with several ID3v2 tags", () => {
         inNumber: ["3/18", "TRCK=3", "TRCK=03/18"],
         ofAnother: ["3/", "TRCK=3", "TRCK=2/18"],
         numberGone: ["0/12", "TRCK=0/12", "TRCK=0/14"],
-        emptyNumber: ["/12", "TXXX=TRACKTOTAL|12", ""],
+        // The empty number is no field of the edit, and stays.
+        emptyNumber: ["/12", "TRCK= TXXX=TRACKTOTAL|12", ""],
         emptyTotal: ["3/12", "TRCK=3/12 TXXX=TOTALTRACKS|", "TRCK=5/14"],
         zeroTotal: ["3/0", "TRCK=3/0 TXXX=TRACKTOTAL|0", ""],
         zeroNumber: ["0/14", "TRCK=0/14", "TRCK=0/14"],

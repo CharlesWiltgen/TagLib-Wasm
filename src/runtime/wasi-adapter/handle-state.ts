@@ -47,6 +47,8 @@ export interface HandleState {
   sourceBytes?: number;
   /** The project cache predates the live object; refresh before the next read. */
   stale: boolean;
+  /** An edit since the last save changed the live object. */
+  edited: boolean;
   /** A partial handle holds only its header/footer window stream. */
   partial: boolean;
   /** The path backing was copied into private memory (save flow); once adopted
@@ -63,6 +65,7 @@ export function createHandleState(wasi: WasiModule): HandleState {
     tagData: null,
     rawProperties: null,
     stale: true,
+    edited: false,
     partial: false,
     detached: false,
   };
@@ -119,6 +122,12 @@ export function ensureFresh(state: HandleState): Record<string, unknown> {
 
 export function invalidate(state: HandleState): void {
   state.stale = true;
+}
+
+/** The same after an edit, which a save then has to write. */
+export function markEdited(state: HandleState): void {
+  invalidate(state);
+  state.edited = true;
 }
 
 /** Close the current live handle (used by reload and destroy). */
@@ -280,6 +289,7 @@ export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
       state.live,
       options,
       state.filePath !== null,
+      state.edited,
     );
   } catch (error) {
     settleFailedSave(state);
@@ -289,6 +299,7 @@ export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
     // Native settlement is complete; decode the projection lazily on the next
     // read so a presentation-only decode cannot fail a successful save.
     invalidate(state);
+    state.edited = false;
     return result;
   }
   settleFailedSave(state);

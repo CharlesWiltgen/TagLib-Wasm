@@ -408,6 +408,8 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setLyrics(lyrics: UnsyncedLyrics[]): void {
+    const texts = (list: UnsyncedLyrics[]) => list.map(({ text }) => text);
+    if (isWriteBack(texts(lyrics), () => texts(this.getLyrics()))) return;
     for (const lyric of lyrics) {
       assertStorableString(lyric.text, "lyrics text");
       if (lyric.description !== undefined) {
@@ -464,7 +466,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   removeId3v2Frames(id: string): void {
     assertId3v2Format(this.getFormat());
-    assertFrameId(id, "write");
+    assertFrameId(id, "remove");
     this.handle.removeId3v2Frames(id);
   }
 

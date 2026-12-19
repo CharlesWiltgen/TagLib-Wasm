@@ -84,7 +84,7 @@ public:
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 
     /** Apply a property patch to the live map through file->setProperties(). */
-    tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack);
+    tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack, bool* changed);
 
     /** FLAC ID3v1/v2 strip; inert on every other format. */
     bool stripId3Tags(bool v1, bool v2);

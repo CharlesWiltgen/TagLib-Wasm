@@ -255,6 +255,8 @@ private:
     std::unique_ptr<TagLib::FileRef> fileRef;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
+    // Whether the last setProperties() changed anything.
+    bool propertiesChanged_ = false;
     // A pre-write save refusal, read by JS after save() returns false.
     std::string lastSaveError_;
     // Filename hint for selection (taglib_select.h); a reparse or settle keeps
@@ -446,7 +448,7 @@ public:
         format = TL_FORMAT_AUTO;
     }
 
-    bool save() { return save_with_id3_options(4, 0); }
+    bool save() { return save_with_id3_options(4, 3); }
 
     bool saveWithId3Options(int version, int id3v1Mode) {
         return save_with_id3_options(version, id3v1Mode);
@@ -458,9 +460,8 @@ public:
         lastSaveError_.clear();
         if (!fileRef || partial || !stream) return false;
         taglib_live::SaveOptions options;
-        options.id3v2Version = version == 3 ? 3 : 4;
-        options.id3v1Mode =
-            id3v1Mode >= 0 && id3v1Mode <= 2 ? id3v1Mode : 0;
+        options.id3v2Version = version;
+        options.id3v1Mode = id3v1Mode;
         const taglib_live::LiveSaveOutcome outcome =
             taglib_live::save_live_file(
                 fileRef, options,
@@ -529,12 +530,15 @@ public:
                     edits) != TL_SUCCESS) {
                 return false;
             }
-            taglib_wasm::apply_property_patch(fileRef->file(), edits);
+            propertiesChanged_ =
+                taglib_wasm::apply_property_patch(fileRef->file(), edits);
         } catch (const std::exception&) {
             return false;
         }
         return true;
     }
+
+    bool propertiesChanged() const { return propertiesChanged_; }
 
     std::string getProperty(const std::string& key) const {
         requireValid();
@@ -1130,7 +1134,6 @@ public:
     val getId3v2Frames(const std::string& idFilter) const {
         requireValid();
         val frames = val::array();
-        if (!idFilter.empty() && idFilter.size() != 4) return frames;
         const TagLib::ByteVector filter(
             idFilter.data(), static_cast<unsigned int>(idFilter.size()));
         for (const auto* frame :
@@ -1149,7 +1152,7 @@ public:
 
     bool setId3v2Frames(const std::string& id, const val& bodies) {
         requireValid();
-        if (id.size() != 4) return false;
+        if (id.size() < 3 || id.size() > 4) return false;
         TagLib::File* file = fileRef->file();
         if (!taglib_wasm::file_carries_id3v2(file)) return false;
 
@@ -1159,7 +1162,8 @@ public:
             frames.push_back(uint8ArrayToByteVector(bodies[i]));
         }
         return taglib_wasm::set_raw_id3v2_frames(
-            file, TagLib::ByteVector(id.data(), 4), frames);
+            file, TagLib::ByteVector(id.data(), static_cast<unsigned int>(id.size())),
+            frames);
     }
 
     bool removeId3v2Frames(const std::string& id) {
@@ -1198,6 +1202,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setProperties", &FileHandle::setProperties)
+        .function("propertiesChanged", &FileHandle::propertiesChanged)
         .function("getProperty", &FileHandle::getProperty)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)

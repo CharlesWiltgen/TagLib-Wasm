@@ -118,7 +118,7 @@ int main() {
         tag.addFrame(text("TCON", "200"));
         check(tag.track() == 0 && tag.year() == 0 && tag.genre().isEmpty(),
               "reads a TRCK, TDRC or TCON that is no number or name as missing",
-              "the hidden-value guards in src/capi/taglib_id3_duplicate.h");
+              "the ID3v1 rules in src/capi/taglib_id3_duplicate.h");
         check(tag.properties()["GENRE"] == TagLib::StringList(TagLib::String()),
               "gives a genre number outside the list as an empty property",
               "the TCON half of genre_text (src/capi/taglib_property_read.h)");
