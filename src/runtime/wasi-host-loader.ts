@@ -5,6 +5,7 @@
  * implementations, enabling efficient seek-based file I/O.
  */
 
+import { withWasiPropertySpellings } from "./property-spellings.ts";
 import {
   createWasiImports,
   type WasiHostConfig,
@@ -115,7 +116,9 @@ export async function loadWasiHost(
     importObject,
     memoryProxy,
   );
-  return createWasiModuleFromInstance(instance, memory, wasiImports, preopens);
+  return withWasiPropertySpellings(
+    createWasiModuleFromInstance(instance, memory, wasiImports, preopens),
+  );
 }
 
 async function loadWasmBinary(
@@ -189,6 +192,7 @@ type LiveOps = Pick<
   | "tl_live_is_mp4"
   | "tl_live_dispose"
   | "tl_live_handle_count"
+  | "tl_set_property_spellings"
   | "tl_live_get_state"
   | "tl_live_apply_write"
   | "tl_live_set_properties"
@@ -288,6 +292,11 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       liveExport<(h: number) => void>(exports, "tl_live_dispose")(handle),
     tl_live_handle_count: () =>
       liveExport<() => number>(exports, "tl_live_handle_count")(),
+    tl_set_property_spellings: (dataPtr, len) =>
+      liveExport<(d: number, l: number) => number>(
+        exports,
+        "tl_set_property_spellings",
+      )(dataPtr, len),
     tl_live_get_state: (handle, outSizePtr) =>
       liveExport<(h: number, o: number) => number>(
         exports,

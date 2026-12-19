@@ -990,10 +990,11 @@ function createMockWasiModule(): WasiModule {
       applyWriteMap(entry.snapshot, data);
       return 0;
     },
+    tl_set_property_spellings: () => 0,
     tl_live_set_properties: (handle: number, dataPtr: number, len: number) => {
       const entry = handles.get(handle);
       if (entry === undefined) return -1;
-      // A patch is {edits, spellings}; an edit value is the values array,
+      // A patch is {edits}; an edit value is the values array,
       // or {values, mp4Atom} naming the atom.
       const { edits } = decode(
         new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),

@@ -7,6 +7,7 @@ import { errorMessage } from "../../errors/classes.ts";
 import { fileUrlToPath } from "../../utils/path.ts";
 import { getNodeFsSync } from "../../utils/node-fs.ts";
 import { configureEmscriptenModule } from "../instantiate-wasm.ts";
+import { withPropertySpellings } from "../property-spellings.ts";
 
 function isWindows(): boolean {
   if (isDeno()) return Deno.build.os === "windows";
@@ -146,8 +147,7 @@ async function loadEmscriptenModule(
       () => new URL("../../../build/taglib-web.wasm", import.meta.url),
     );
 
-    const module = await createModule(moduleConfig);
-    return module;
+    return withPropertySpellings(await createModule(moduleConfig));
   } catch (error) {
     throw new ModuleLoadError(
       `Failed to load Emscripten module: ${errorMessage(error)}`,

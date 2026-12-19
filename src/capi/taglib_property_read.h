@@ -12,7 +12,9 @@
  *
  * TagLib-Wasm reports, for every key, the value of the first tag in the
  * union's own order (TagUnion::tag(index), TagLib's read precedence) that
- * holds a non-empty value; a key only present empty keeps that projection.
+ * holds a non-empty value; a key only present empty keeps that projection. A
+ * field counts as held under any of its spellings (taglib_property_spellings.h),
+ * so the first tag's ALBUM ARTIST is not replaced by a lower one's ALBUMARTIST.
  * Formats without a union report File::properties(), plus MP4's native rtng
  * advisory (taglib_mp4_properties.h) and ASF's text attributes outside
  * TagLib's table (taglib_asf_properties.h).
@@ -27,6 +29,7 @@
 #include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_mp4_properties.h"
+#include "taglib_property_spellings.h"
 
 #include <id3v2tag.h>
 #include <tagunion.h>
@@ -44,11 +47,7 @@ inline constexpr int kUnionSlots = 3;
 inline bool has_value(const TagLib::PropertyMap& props,
                       const TagLib::String& key) {
     const auto it = props.find(key);
-    if (it == props.end()) return false;
-    for (const auto& value : it->second) {
-        if (!value.isEmpty()) return true;
-    }
-    return false;
+    return it != props.end() && has_text_value(it->second);
 }
 
 /** Whether \a tag holds a TCON whose projection narrows to an empty GENRE. */
@@ -59,13 +58,24 @@ inline bool hides_genre(const TagLib::Tag* tag,
            !has_value(props, "GENRE");
 }
 
-/** Fill \a out with \a source's keys that no earlier tag gave a value. */
+/** Fill \a out with \a source's keys whose field no earlier tag gave a value. */
 inline void merge_lower(TagLib::PropertyMap& out,
                         const TagLib::PropertyMap& source, bool genrePinned) {
+    const TagLib::PropertyMap higher = by_field(out);
     for (const auto& [key, values] : source) {
-        if (has_value(out, key)) continue;
+        if (has_value(higher, canonical_spelling(key))) continue;
         if (genrePinned && key == "GENRE") continue;
-        if (has_value(source, key) || !out.contains(key)) out[key] = values;
+        if (!has_value(source, key)) {
+            if (!out.contains(key)) out[key] = values;
+            continue;
+        }
+        // An empty spelling of a higher tag would hide this value.
+        if (const auto* field = spellings_of(property_spellings(), key)) {
+            for (const auto& spelling : *field) {
+                if (!has_value(out, spelling)) out.erase(spelling);
+            }
+        }
+        out[key] = values;
     }
 }
 

@@ -217,13 +217,12 @@ tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
     std::vector<taglib_wasm::PropertyEdit> edits;
-    taglib_wasm::PropertySpellings spellings;
     if (const tl_error_code rc = taglib_wasm::decode_property_patch(
-            data.data(), data.size(), edits, spellings);
+            data.data(), data.size(), edits);
         rc != TL_SUCCESS) {
         return rc;
     }
-    taglib_wasm::apply_property_patch(file, edits, spellings);
+    taglib_wasm::apply_property_patch(file, edits);
     return TL_SUCCESS;
 }
 

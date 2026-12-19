@@ -244,6 +244,12 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
   /** @internal Create a new (raw) file handle for audio file operations */
   createFileHandle(): FileHandle;
 
+  /**
+   * @internal Embind function: take the table of each property's spellings
+   * (src/runtime/property-spellings.ts). False when it is malformed.
+   */
+  setPropertySpellings?(table: Uint8Array): boolean;
+
   /** @internal Embind function: returns TagLib version (e.g. "2.2.1") */
   getVersion?(): string;
 

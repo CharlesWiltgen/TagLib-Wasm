@@ -105,11 +105,14 @@ genre and MusicBrainz IDs.
 
 **TagLib-Wasm.** All the tags are kept:
 
-- The first tag's value is shown. Fields and pictures it lacks come from the
-  next tag that has them.
+- Fields and pictures of all the tags are shown. Where two tags disagree, the
+  first one's value is, whichever name a program gave the field: an album artist
+  can be `TPE2` or a custom `ALBUM ARTIST` frame.
 - An edit changes the field in every tag that holds it. Players disagree about
   which tag to show, so a value left in one of them would still appear
   somewhere.
+- Changing a chapter changes it in every tag that has it, and keeps the picture
+  or link only one of them holds.
 - Everything else in the later tags stays as it is, byte for byte, frames
   TagLib cannot represent included. The exception is an edit of a field in a
   later ID3v2.2 tag: TagLib rewrites that tag as ID3v2.4, without the frames
@@ -375,7 +378,8 @@ fall back to it field by field.
 
 **TagLib-Wasm.** `properties()` reports, for each key, the value of the first
 tag in TagLib's read order that holds one, so every stored value is visible
-and `clearTags()` can name it. One value is not filled from a lower tag: an
+and `clearTags()` can name it. Names that programs use for the same field, such
+as `ALBUM ARTIST` and `ALBUMARTIST`, count as one key here. One value is not filled from a lower tag: an
 ID3v2 genre stored as a number outside the ID3v1 genre list (such as `200`)
 reads as an empty genre, and the ID3v1 genre is not reported in its place.
 Writing back an empty value a read reported (for example `genre: [""]` from

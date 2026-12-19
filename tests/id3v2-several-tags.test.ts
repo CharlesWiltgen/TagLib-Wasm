@@ -11,6 +11,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
+import type { Chapter } from "../src/index.ts";
 import { clearTags } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -834,6 +835,217 @@ describe("a file that starts with several ID3v2 tags", () => {
       expect(
         tagsOf(await edited(tl, source, (f) => f.stripId3Tags())),
       ).toStrictEqual([]);
+    });
+
+    it(`[${backend}] a chapter edit keeps what only the second tag's chapter holds`, async () => {
+      const tl = await init();
+      const chapter = (
+        id: string,
+        start: number,
+        ...frames: Frame[]
+      ): Frame => [
+        "CHAP",
+        cat(
+          enc.encode(`${id}\0`),
+          ...[start, start + 1000, 0xffffffff, 0xffffffff].map((n) =>
+            Uint8Array.from(
+              [24, 16, 8, 0].map((shift) => (n >>> shift) & 0xff),
+            ),
+          ),
+          id3v2(frames).subarray(10),
+        ),
+      ];
+      const source = cat(
+        id3v2([
+          text("TIT2", "T"),
+          chapter("c1", 0, text("TIT2", "One"), cover(3, "first")),
+          chapter("c2", 1000, text("TIT2", "Two")),
+        ]),
+        id3v2([
+          chapter("c1", 0, text("TIT2", "Old"), text("TIT3", "only here")),
+          chapter("c2", 1000, text("TIT2", "Two"), cover(3, "second")),
+        ]),
+        await audioOf("mp3"),
+      );
+      /** Each tag's chapters as "ID title" and the marks they hold. */
+      const chapters = async (edit: (file: AudioFile) => void) =>
+        tagsOf(await edited(tl, source, edit)).map((frames) =>
+          frames
+            .filter((f) => f.startsWith("CHAP"))
+            .map((f) =>
+              [
+                // tagsOf leaves out the first character.
+                f.slice(5, f.indexOf("|")),
+                ...["One", "Old", "Two", "New", "Third"].filter((t) =>
+                  f.includes(`\u0003${t}`),
+                ),
+                ...["PNGfirst", "PNGsecond", "only here"].filter((t) =>
+                  f.includes(t),
+                ),
+              ].join(" "),
+            ),
+        );
+      const about = (edit: (all: Chapter[]) => Chapter[]) =>
+        chapters((f) => f.setChapters(edit(f.getChapters())));
+      expect({
+        renamed: await about(([one, two]) => [one, { ...two, title: "New" }]),
+        removed: await about(([, two]) => [two]),
+        added: await about((all) => [
+          ...all,
+          { startTimeMs: 2000, endTimeMs: 3000, title: "Third" },
+        ]),
+        cleared: await about(() => []),
+      }).toStrictEqual({
+        renamed: [
+          ["1 One PNGfirst", "2 New"],
+          ["1 Old only here", "2 New PNGsecond"],
+        ],
+        removed: [["2 Two"], ["2 Two PNGsecond"]],
+        added: [
+          ["1 One PNGfirst", "2 Two", "hap2 Third"],
+          ["1 Old only here", "2 Two PNGsecond", "hap2 Third"],
+        ],
+        // The second tag held nothing else.
+        cleared: [[]],
+      });
+    });
+
+    // Programs name some fields differently: the album artist is TPE2 or a
+    // TXXX frame called "ALBUM ARTIST". It is one field all the same.
+    const named = text("TXXX", "ALBUM ARTIST\0First");
+    const standard = text("TPE2", "Second");
+
+    it(`[${backend}] the first tag's value is shown whichever name it uses`, async () => {
+      const tl = await init();
+      const shown: unknown[] = [];
+      for (const format of FORMATS) {
+        const audio = await audioOf(format);
+        const read = async (...tags: Frame[][]) => {
+          const file = await tl.open(
+            cat(...tags.map((frames) => id3v2(frames)), audio),
+          );
+          try {
+            return [
+              file.getProperty("albumArtist"),
+              file.properties().albumArtist,
+            ];
+          } finally {
+            file.dispose();
+          }
+        };
+        const title = text("TIT2", "T");
+        shown.push([
+          format,
+          await read([title, named], [standard]),
+          await read(
+            [title, text("TPE2", "First")],
+            [text("TXXX", "ALBUM ARTIST\0Second")],
+          ),
+          // An empty value hides nothing.
+          await read([title, text("TXXX", "ALBUM ARTIST\0")], [standard]),
+          await read(
+            [title, text("TPE2", "")],
+            [text("TXXX", "ALBUM ARTIST\0Second")],
+          ),
+          await read([title], [standard]),
+        ]);
+      }
+      expect(shown).toStrictEqual(
+        FORMATS.map((format) => [
+          format,
+          ...["First", "First", "Second", "Second", "Second"].map((value) => [
+            [value],
+            [value],
+          ]),
+        ]),
+      );
+    });
+
+    it(`[${backend}] writing back what was read changes neither tag's value`, async () => {
+      const tl = await init();
+      const source = cat(
+        id3v2([text("TIT2", "T"), named]),
+        id3v2([standard, text("TALB", "Album")]),
+        await audioOf("mp3"),
+      );
+      const values = async (edit: (file: AudioFile) => void) =>
+        tagsOf(await edited(tl, source, edit)).map((frames) =>
+          frames
+            .filter((f) => /ALBUM ARTIST|TPE2/.test(f))
+            .map((f) => f.replace(/.*[|=]/, "")),
+        );
+      expect([
+        await values(() => {}),
+        await values((f) => f.tag().setTitle("New")),
+        await values((f) => f.setProperties(f.properties())),
+      ]).toStrictEqual([
+        [["First"], ["Second"]],
+        [["First"], ["Second"]],
+        [["First"], ["Second"]],
+      ]);
+    });
+
+    it(`[${backend}] writing back a value only the second tag has does not copy it`, async () => {
+      const tl = await init();
+      const second = id3v2([named, text("TALB", "Album")]);
+      const bytes = await edited(
+        tl,
+        cat(id3v2([text("TIT2", "T")]), second, await audioOf("mp3")),
+        (f) => f.setProperties(f.properties()),
+      );
+      expect(tagsOf(bytes)).toStrictEqual([
+        ["TIT2=T"],
+        ["TXXX=ALBUM ARTIST|First", "TALB=Album"],
+      ]);
+    });
+
+    it(`[${backend}] an edit reaches both tags whichever name each uses`, async () => {
+      const tl = await init();
+      const source = cat(
+        id3v2([text("TIT2", "T"), named]),
+        id3v2([standard, text("TALB", "Album")]),
+        await audioOf("mp3"),
+      );
+      const about = async (values: string[]) =>
+        tagsOf(
+          await edited(tl, source, (f) =>
+            f.setProperties({ albumArtist: values }),
+          ),
+        ).map((frames) =>
+          frames.filter((f) => /ALBUM ARTIST|TPE2/.test(f)).sort(),
+        );
+      expect([await about(["New"]), await about([])]).toStrictEqual([
+        [["TPE2=New"], ["TPE2=New"]],
+        [[], []],
+      ]);
+    });
+
+    it(`[${backend}] an APEv2 tag's standard name does not replace the ID3v2 value`, async () => {
+      const tl = await init();
+      const u32 = (n: number) =>
+        Uint8Array.from([0, 8, 16, 24].map((shift) => (n >> shift) & 0xff));
+      const value = enc.encode("Second");
+      const body = cat(
+        u32(value.length),
+        u32(0),
+        enc.encode("Album Artist\0"),
+        value,
+      );
+      const ape = cat(
+        body,
+        enc.encode("APETAGEX"),
+        u32(2000),
+        u32(body.length + 32),
+        u32(1),
+        new Uint8Array(12),
+      );
+      const audio = await audioOf("mp3");
+      const file = await tl.open(
+        cat(id3v2([text("TIT2", "T"), named]), audio, ape),
+      );
+      const read = file.getProperty("albumArtist");
+      file.dispose();
+      expect(read).toStrictEqual(["First"]);
     });
 
     it(`[${backend}] an edit of a later tag unpacks no more than its limit`, async () => {

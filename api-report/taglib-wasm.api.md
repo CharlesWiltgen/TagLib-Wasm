@@ -1157,6 +1157,7 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
     // Warning: (ae-forgotten-export) The symbol "FileIdentity" needs to be exported by the entry point index.d.ts
     // Warning: (ae-forgotten-export) The symbol "AudioPathOpenResult" needs to be exported by the entry point index.d.ts
     loadAudioPath?(wasiPath: string, displayPath: string, expectedIdentity?: FileIdentity): Promise<AudioPathOpenResult>;
+    setPropertySpellings?(table: Uint8Array): boolean;
     version?(): string;
 }
 

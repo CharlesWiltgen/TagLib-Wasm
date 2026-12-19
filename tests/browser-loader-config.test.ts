@@ -13,6 +13,7 @@
  * cheap, deterministic guard for the loader's own mapping logic.
  */
 
+import { decode } from "@msgpack/msgpack";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { loadTagLibModule } from "../src/runtime/module-loader-browser.ts";
 
@@ -24,9 +25,30 @@ const { factory } = vi.hoisted(() => ({
 // absolute module so no Emscripten build is required for this contract test.
 vi.mock("../build/taglib-wrapper.js", () => ({ default: factory }));
 
+const setPropertySpellings = vi.fn<(table: Uint8Array) => boolean>();
+
+/** What the factory resolves to: the one call the loader makes on it. */
+function loadedModule() {
+  setPropertySpellings.mockReset().mockReturnValue(true);
+  return { setPropertySpellings };
+}
+
 describe("browser module loader", () => {
+  it("gives the module the property spellings, or refuses it", async () => {
+    factory.mockResolvedValueOnce(loadedModule());
+    await loadTagLibModule();
+    const [table] = setPropertySpellings.mock.calls[0];
+    const fields = decode(table) as string[][];
+    expect(fields.find(([name]) => name === "ALBUMARTIST")).toContain(
+      "ALBUM ARTIST",
+    );
+
+    factory.mockResolvedValueOnce({});
+    await expect(loadTagLibModule()).rejects.toThrow(/property spellings/);
+  });
+
   it("maps .wasm requests to wasmUrl and leaves other files alone", async () => {
-    factory.mockResolvedValueOnce({ mocked: true });
+    factory.mockResolvedValueOnce(loadedModule());
     const wasmUrl = "https://cdn.example.test/taglib-web.wasm";
 
     await loadTagLibModule({ wasmUrl });
@@ -40,7 +62,7 @@ describe("browser module loader", () => {
   });
 
   it("passes wasmBinary through without installing a URL mapping", async () => {
-    factory.mockResolvedValueOnce({ mocked: true });
+    factory.mockResolvedValueOnce(loadedModule());
     const wasmBinary = new Uint8Array([0x00, 0x61, 0x73, 0x6d]);
 
     await loadTagLibModule({ wasmBinary });
@@ -54,7 +76,7 @@ describe("browser module loader", () => {
   });
 
   it("resolves the default wasm URL next to the browser bundle", async () => {
-    factory.mockResolvedValueOnce({ mocked: true });
+    factory.mockResolvedValueOnce(loadedModule());
 
     await loadTagLibModule();
 
@@ -81,7 +103,7 @@ describe("browser module loader", () => {
     const spy = vi
       .spyOn(WebAssembly, "instantiate")
       .mockImplementation(instantiate);
-    factory.mockResolvedValueOnce({ mocked: true });
+    factory.mockResolvedValueOnce(loadedModule());
 
     try {
       await loadTagLibModule({ wasmModule });

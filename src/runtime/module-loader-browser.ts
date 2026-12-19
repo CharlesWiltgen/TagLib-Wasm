@@ -9,6 +9,7 @@ import type { LoadTagLibOptions } from "./loader-types.ts";
 import type { TagLibModule } from "../wasm.ts";
 import { TagLibInitializationError } from "../errors/classes.ts";
 import { configureEmscriptenModule } from "./instantiate-wasm.ts";
+import { withPropertySpellings } from "./property-spellings.ts";
 
 /**
  * Load the TagLib Wasm module using Emscripten only.
@@ -56,5 +57,5 @@ export async function loadTagLibModule(
   );
 
   const module = (await createTagLibModule(moduleConfig)) as TagLibModule;
-  return module;
+  return withPropertySpellings(module);
 }

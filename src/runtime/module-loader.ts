@@ -16,6 +16,7 @@ import {
 import { isDenoCompiled } from "./deno-detect.ts";
 import { checkNodeVersion } from "./detector.ts";
 import { configureEmscriptenModule } from "./instantiate-wasm.ts";
+import { withPropertySpellings } from "./property-spellings.ts";
 
 /** Validate backend/version preconditions before loading. */
 function validateLoadPreconditions(options?: LoadTagLibOptions): void {
@@ -204,7 +205,7 @@ async function loadBufferModeTagLibModule(
   );
 
   const module = await createTagLibModule(moduleConfig);
-  return module as TagLibModule;
+  return withPropertySpellings(module as TagLibModule);
 }
 
 /** @internal Try to load embedded Wasm from the default path. */

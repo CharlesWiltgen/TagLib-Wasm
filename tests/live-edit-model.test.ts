@@ -515,14 +515,13 @@ it("a FLAC's ID3v2 holding only TXXX:TRACKTOTAL takes a new total on both backen
 
 // Both bindings take a property patch as the same MessagePack bytes and
 // decode it with the same C++ (src/capi/taglib_property_patch_decode.h): a
-// patch is exactly {edits, spellings}, and anything else is rejected whole.
+// patch is exactly {edits}, and anything else is rejected whole.
 describe("native property patch decoding agrees on both bindings", () => {
   const good = toNativePropertyPatch({ TITLE: ["T"] });
   const shapes: Array<[string, unknown, boolean]> = [
     ["a well-formed patch", good, true],
     ["a flat map", { TITLE: ["T"] }, false],
-    ["no spellings", { edits: good.edits }, false],
-    ["no edits", { spellings: good.spellings }, false],
+    ["no edits", {}, false],
     ["an unknown field", { ...good, extra: {} }, false],
     ["a non-list value", { ...good, edits: { TITLE: "T" } }, false],
     [
@@ -553,7 +552,6 @@ describe("native property patch decoding agrees on both bindings", () => {
       false,
     ],
     ["edits as bytes", { ...good, edits: new Uint8Array(0) }, false],
-    ["spellings as bytes", { ...good, spellings: new Uint8Array(0) }, false],
   ];
   /** A patch whose one key is not UTF-8 (FF FF FF FF on the wire). */
   const nonUtf8Key = (() => {

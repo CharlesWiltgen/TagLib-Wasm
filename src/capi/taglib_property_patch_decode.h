@@ -1,9 +1,9 @@
 /**
  * @fileoverview Decode a native property patch, for both bindings.
  *
- * A patch is MessagePack `{edits: {key: values, ...}, spellings: {field:
- * [spelling, ...], ...}}` (src/taglib/property-merge.ts NativePropertyPatch,
- * encoded by src/msgpack/encoder.ts). The WASI export tl_live_set_properties
+ * A patch is MessagePack `{edits: {key: values, ...}}`
+ * (src/taglib/property-merge.ts NativePropertyPatch, encoded by
+ * src/msgpack/encoder.ts). The WASI export tl_live_set_properties
  * and the Embind FileHandle::setProperties both take those bytes and decode
  * them here, so the two backends accept exactly the same shapes.
  */
@@ -163,71 +163,68 @@ inline tl_error_code read_patch_edits(
                                                    : TL_ERROR_PARSE_FAILED;
 }
 
-/*! Read the `spellings` map: field identity to its spellings. */
-inline tl_error_code read_patch_spellings(
-    mpack_reader_t& reader, taglib_wasm::PropertySpellings& spellings) {
-    const uint32_t count = mpack_expect_map(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    for (uint32_t i = 0; i < count; i++) {
-        std::string identity;
-        if (const tl_error_code rc = read_plain_string(reader, identity);
-            rc != TL_SUCCESS) {
-            return rc;
-        }
-        TagLib::StringList field;
-        if (const tl_error_code rc = read_string_list(reader, field);
-            rc != TL_SUCCESS) {
-            return rc;
-        }
-        spellings.push_back(std::move(field));
-    }
-    mpack_done_map(&reader);
-    return mpack_reader_error(&reader) == mpack_ok ? TL_SUCCESS
-                                                   : TL_ERROR_PARSE_FAILED;
-}
-
 /*!
- * Decode a property patch, `{edits: {key: values, ...}, spellings: {field:
- * [spelling, ...], ...}}` (src/taglib/property-merge.ts NativePropertyPatch).
- * Both fields are required and nothing else is accepted. This is the one
- * decoder: both bindings pass it the bytes src/msgpack/encoder.ts produces.
+ * Decode a property patch, `{edits: {key: values, ...}}`
+ * (src/taglib/property-merge.ts NativePropertyPatch). The field is required and
+ * nothing else is accepted. This is the one decoder: both bindings pass it the
+ * bytes src/msgpack/encoder.ts produces. Refused before the module has the
+ * spellings table, without which an edit would leave other spellings behind.
  */
 inline tl_error_code decode_property_patch(
     const uint8_t* data, size_t len,
-    std::vector<taglib_wasm::PropertyEdit>& edits,
-    taglib_wasm::PropertySpellings& spellings) {
+    std::vector<taglib_wasm::PropertyEdit>& edits) {
+    if (data == nullptr || len == 0 || property_spellings().empty()) {
+        return TL_ERROR_INVALID_INPUT;
+    }
     mpack_reader_t reader;
-    if (data == nullptr || len == 0) return TL_ERROR_INVALID_INPUT;
     mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
     const uint32_t count = mpack_expect_map(&reader);
     tl_error_code rc = mpack_reader_error(&reader) == mpack_ok
                            ? TL_SUCCESS
                            : TL_ERROR_PARSE_FAILED;
-    bool sawEdits = false;
-    bool sawSpellings = false;
-    for (uint32_t i = 0; rc == TL_SUCCESS && i < count; i++) {
-        std::string field;
-        rc = read_plain_string(reader, field);
-        if (rc != TL_SUCCESS) break;
-        if (field == "edits" && !sawEdits) {
-            rc = read_patch_edits(reader, edits);
-            sawEdits = true;
-        } else if (field == "spellings" && !sawSpellings) {
-            rc = read_patch_spellings(reader, spellings);
-            sawSpellings = true;
-        } else {
-            rc = TL_ERROR_INVALID_INPUT;
-        }
+    if (rc == TL_SUCCESS && count != 1) rc = TL_ERROR_INVALID_INPUT;
+    std::string field;
+    if (rc == TL_SUCCESS) rc = read_plain_string(reader, field);
+    if (rc == TL_SUCCESS) {
+        rc = field == "edits" ? read_patch_edits(reader, edits)
+                              : TL_ERROR_INVALID_INPUT;
     }
-    if (rc == TL_SUCCESS && !(sawEdits && sawSpellings)) rc = TL_ERROR_INVALID_INPUT;
     if (rc == TL_SUCCESS) mpack_done_map(&reader);
     const mpack_error_t error = mpack_reader_destroy(&reader);
     if (rc != TL_SUCCESS) return rc;
     return error == mpack_ok ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
 }
 
+/*!
+ * Take the module's spellings table, a list of each field's spellings,
+ * canonical first (src/constants/properties.ts PROPERTY_SPELLINGS).
+ */
+inline tl_error_code set_property_spellings(const uint8_t* data, size_t len) {
+    if (data == nullptr || len == 0) return TL_ERROR_INVALID_INPUT;
+    mpack_reader_t reader;
+    mpack_reader_init_data(&reader, reinterpret_cast<const char*>(data), len);
+    const uint32_t count = mpack_expect_array(&reader);
+    tl_error_code rc = mpack_reader_error(&reader) == mpack_ok
+                           ? TL_SUCCESS
+                           : TL_ERROR_PARSE_FAILED;
+    PropertySpellings table;
+    for (uint32_t i = 0; rc == TL_SUCCESS && i < count; i++) {
+        TagLib::StringList field;
+        rc = read_string_list(reader, field);
+        if (rc == TL_SUCCESS && field.size() < 2) rc = TL_ERROR_INVALID_INPUT;
+        table.push_back(field);
+    }
+    if (rc == TL_SUCCESS) mpack_done_array(&reader);
+    const mpack_error_t error = mpack_reader_destroy(&reader);
+    if (rc != TL_SUCCESS) return rc;
+    if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    property_spellings() = std::move(table);
+    return TL_SUCCESS;
+}
+
 }  // namespace property_patch_decode
 
 using property_patch_decode::decode_property_patch;
+using property_patch_decode::set_property_spellings;
 
 }  // namespace taglib_wasm

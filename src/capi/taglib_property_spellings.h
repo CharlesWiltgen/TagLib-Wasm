@@ -1,12 +1,16 @@
 /**
- * @fileoverview A field's spellings, as a property patch carries them.
+ * @fileoverview The spellings of a field, one table for reads and writes.
  *
- * Some fields have more than one native spelling: TRACKTOTAL and TOTALTRACKS,
- * BARCODE and UPC. TypeScript owns that table (src/constants/properties.ts
- * PROPERTY_SPELLINGS) and sends it with every patch; this layer applies it.
- * An edit of a field removes its other spellings from each tag the edit
- * reaches, whether the caller named the field or the patch layer edits it
- * itself (a total the pair owner folds or removes, taglib_pair_totals.h).
+ * Programs name some fields differently: an album artist is ALBUMARTIST or
+ * ALBUM ARTIST, a track total TRACKTOTAL or TOTALTRACKS. TypeScript owns the
+ * table (src/constants/properties.ts PROPERTY_SPELLINGS) and hands it over once,
+ * when the module is loaded; this layer applies it.
+ *   - A read of a file with several tags takes a field from the first tag that
+ *     has it, under any spelling (taglib_property_read.h, and for several ID3v2
+ *     tags taglib_later_id3v2.h).
+ *   - An edit of a field removes its other spellings from each tag the edit
+ *     reaches, whether the caller named the field or the patch layer edits it
+ *     itself (a total the pair owner folds or removes, taglib_pair_totals.h).
  */
 #pragma once
 
@@ -14,6 +18,7 @@
 #include <tstring.h>
 #include <tstringlist.h>
 
+#include <algorithm>
 #include <vector>
 
 namespace taglib_wasm {
@@ -21,15 +26,11 @@ namespace taglib_wasm {
 /** Each field with several spellings: its spellings, canonical first. */
 using PropertySpellings = std::vector<TagLib::StringList>;
 
-/**
- * A file that applies property edits again when it is saved
- * (taglib_later_id3v2.h) and needs the spellings its last edit came with.
- */
-class HoldsPropertySpellings {
-public:
-    virtual ~HoldsPropertySpellings() = default;
-    PropertySpellings spellings;
-};
+/** The table this module was given; empty until then. */
+inline PropertySpellings& property_spellings() {
+    static PropertySpellings table;
+    return table;
+}
 
 /** The spellings of \a key's field, or nullptr when it has only one. */
 inline const TagLib::StringList* spellings_of(const PropertySpellings& spellings,
@@ -38,6 +39,40 @@ inline const TagLib::StringList* spellings_of(const PropertySpellings& spellings
         if (field.contains(key)) return &field;
     }
     return nullptr;
+}
+
+/** \a key's field by its canonical spelling; \a key itself when it has one. */
+inline TagLib::String canonical_spelling(const TagLib::String& key) {
+    const TagLib::StringList* field = spellings_of(property_spellings(), key);
+    return field == nullptr ? key : field->front();
+}
+
+/** Whether one of \a values is not empty. */
+inline bool has_text_value(const TagLib::StringList& values) {
+    return std::any_of(values.begin(), values.end(),
+                       [](const auto& value) { return !value.isEmpty(); });
+}
+
+/** \a props by canonical spelling: of several, the first that has a value. */
+inline TagLib::PropertyMap by_field(const TagLib::PropertyMap& props) {
+    TagLib::PropertyMap out;
+    for (const auto& [key, _] : props) {
+        const TagLib::StringList* field = spellings_of(property_spellings(), key);
+        if (field == nullptr) {
+            out[key] = props[key];
+            continue;
+        }
+        if (out.contains(field->front())) continue;
+        TagLib::StringList values = props[key];
+        for (const auto& spelling : *field) {
+            if (props.contains(spelling) && has_text_value(props[spelling])) {
+                values = props[spelling];
+                break;
+            }
+        }
+        out[field->front()] = values;
+    }
+    return out;
 }
 
 /** The first non-empty values \a held stores for \a key's field, in spelling order. */

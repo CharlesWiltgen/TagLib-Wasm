@@ -43,6 +43,11 @@ struct ChapterEntry {
     std::uint64_t startTimeMs = 0;
     std::uint64_t endTimeMs = 0;
     TagLib::String title;
+
+    bool operator==(const ChapterEntry& other) const {
+        return id == other.id && startTimeMs == other.startTimeMs &&
+               endTimeMs == other.endTimeMs && title == other.title;
+    }
 };
 
 enum class Mp4ChapterStyle { QuickTime, Nero, Both };
@@ -103,12 +108,22 @@ inline ChapterFrame* take_chapter(ChaptersById& old, const ChapterEntry& entry,
     return chapter;
 }
 
-inline void set_title(ChapterFrame* chapter, const TagLib::String& title) {
+/** The frame stating \a chapter's title, or nullptr. */
+inline TextIdentificationFrame* title_frame(const ChapterFrame* chapter) {
     const auto& titles = chapter->embeddedFrameList("TIT2");
-    auto* first = titles.isEmpty()
-                      ? nullptr
-                      : dynamic_cast<TextIdentificationFrame*>(titles.front());
-    if ((first != nullptr ? first->toString() : TagLib::String()) == title) return;
+    return titles.isEmpty()
+               ? nullptr
+               : dynamic_cast<TextIdentificationFrame*>(titles.front());
+}
+
+inline TagLib::String title_of(const ChapterFrame* chapter) {
+    const auto* frame = title_frame(chapter);
+    return frame == nullptr ? TagLib::String() : frame->toString();
+}
+
+inline void set_title(ChapterFrame* chapter, const TagLib::String& title) {
+    if (title_of(chapter) == title) return;
+    auto* first = title_frame(chapter);
     if (first != nullptr && !title.isEmpty()) {
         first->setText(title);
         return;
@@ -384,6 +399,22 @@ inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
         for (auto* chapter : removed) delete chapter;
     }
     update_tables(tag, tables, chapters, isNew, wereStale);
+}
+
+/** The chapters \a tag holds, in time order, as a list would state them. */
+inline std::vector<ChapterEntry> read_id3v2_chapters(const TagLib::ID3v2::Tag* tag) {
+    using namespace chapter_edit_detail;
+    std::vector<ChapterEntry> entries;
+    for (const auto* chapter : frames_as<ChapterFrame>(tag, "CHAP")) {
+        entries.push_back({chapter_id_text(chapter->elementID()),
+                           chapter->startTime(), chapter->endTime(),
+                           title_of(chapter)});
+    }
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const auto& a, const auto& b) {
+                         return a.startTimeMs < b.startTimeMs;
+                     });
+    return entries;
 }
 
 /** Make \a entries the chapters of \a mp4, in the structures \a style names. */

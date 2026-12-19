@@ -8,6 +8,7 @@
  */
 
 #include "taglib_live.h"
+#include "taglib_property_patch_decode.h"
 #include "taglib_select.h"
 
 #include "core/taglib_core.h"
@@ -216,6 +217,12 @@ void tl_live_dispose(int handle) {
     if (handle <= 0 || static_cast<size_t>(handle) > g_liveHandles.size())
         return;
     g_liveHandles[static_cast<size_t>(handle) - 1].reset();
+}
+
+/** The table of each field's spellings, handed over when the module loads. */
+int tl_set_property_spellings(const uint8_t* data, size_t len) {
+    const tl_error_code rc = taglib_wasm::set_property_spellings(data, len);
+    return rc == TL_SUCCESS ? 0 : fail(rc, "property spellings: malformed table");
 }
 
 int tl_live_handle_count() {

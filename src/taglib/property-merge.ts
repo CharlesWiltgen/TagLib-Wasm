@@ -11,7 +11,6 @@ import {
   asciiUpper,
   canonicalPropertyKey,
   mp4FreeformAtomFor,
-  PROPERTY_SPELLINGS,
   propertyKeyIdentity,
   propertySpellingRank,
   toTagLibKey,
@@ -52,13 +51,11 @@ export type NativePropertyValue =
 
 /**
  * A native property patch: the edits (canonical wire key to values; an empty
- * list removes) and every field's spellings (PROPERTY_SPELLINGS), with which
- * the native layer removes a field's other spellings from each tag it edits
- * (src/capi/taglib_property_spellings.h).
+ * list removes). The native layer also removes a field's other spellings from
+ * each tag it edits (src/capi/taglib_property_spellings.h).
  */
 export type NativePropertyPatch = {
   edits: Record<string, NativePropertyValue>;
-  spellings: Readonly<Record<string, readonly string[]>>;
 };
 
 function setOwnValue(
@@ -102,7 +99,7 @@ function settleFieldEdit(
 
 /**
  * Convert a caller's partial property update into the native patch payload:
- * canonical wire keys (an empty list removes) and the spellings table. Native
+ * canonical wire keys (an empty list removes). Native
  * C++ applies only these keys, tag by tag, and removes each edited field's
  * other spellings (src/capi/taglib_property_patch.h), so untouched native
  * fields (even valid `----:` keys) are never rewritten.
@@ -127,7 +124,7 @@ export function toNativePropertyPatch(
       mp4Atom === undefined ? [...values] : { values: [...values], mp4Atom },
     );
   }
-  return { edits, spellings: PROPERTY_SPELLINGS };
+  return { edits };
 }
 
 /**

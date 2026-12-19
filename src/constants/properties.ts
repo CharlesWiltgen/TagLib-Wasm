@@ -216,10 +216,10 @@ export function propertyKeyAliases(key: string): string[] {
 
 /**
  * Every field with more than one native spelling, each list starting with the
- * canonical wire key ({@link propertySpellingRank} order). A property patch
- * carries it so the native layer finds and removes a field under any of its
- * spellings, including fields it edits itself (a track total the pair owner
- * folds, src/capi/taglib_pair_totals.h).
+ * canonical wire key ({@link propertySpellingRank} order). A loaded module is
+ * given it (src/runtime/property-spellings.ts), so that the native layer finds
+ * a field under any of its spellings when it compares a file's tags and when it
+ * edits them.
  */
 export const PROPERTY_SPELLINGS: Readonly<Record<string, readonly string[]>> =
   Object.freeze(

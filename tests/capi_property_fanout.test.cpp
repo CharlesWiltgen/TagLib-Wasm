@@ -118,7 +118,7 @@ bool title_everywhere(const Case& c, TagLib::File* file,
 
 bool check_patch(const Case& c, TagLib::File* file) {
     c.seed(file);
-    taglib_wasm::apply_property_patch(file, {{"ARTIST", TagLib::StringList("A")}}, {});
+    taglib_wasm::apply_property_patch(file, {{"ARTIST", TagLib::StringList("A")}});
     const TagLib::PropertyMap read = taglib_wasm::read_properties(file);
     const TagLib::String unionTitle = file->tag()->title();
     const TagLib::String readTitle =
@@ -129,12 +129,12 @@ bool check_patch(const Case& c, TagLib::File* file) {
                   << "' but TagUnion reports '" << unionTitle.to8Bit(true) << "'\n";
         return false;
     }
-    taglib_wasm::apply_property_patch(file, {{"TITLE", TagLib::StringList("NEW")}}, {});
+    taglib_wasm::apply_property_patch(file, {{"TITLE", TagLib::StringList("NEW")}});
     if (!title_everywhere(c, file, "NEW")) {
         std::cout << "FAIL " << c.name << ": a tag kept a stale title\n";
         return false;
     }
-    taglib_wasm::apply_property_patch(file, {{"TITLE", TagLib::StringList()}}, {});
+    taglib_wasm::apply_property_patch(file, {{"TITLE", TagLib::StringList()}});
     if (!title_everywhere(c, file, "")) {
         std::cout << "FAIL " << c.name << ": a tag kept a removed title\n";
         return false;

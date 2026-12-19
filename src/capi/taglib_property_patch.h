@@ -417,18 +417,14 @@ inline bool is_empty_echo(const TagLib::PropertyMap& current,
  * in every other tag holding it, a removed key leaves every tag, and nothing
  * else changes.
  * TagLib::PropertyMap upper-cases each key (String::upper), so the caller's
- * canonical wire spellings arrive as one map; \a spellings (the caller's
- * PROPERTY_SPELLINGS) names each field's other spellings, which every tag the
- * edit reaches loses.
+ * canonical wire spellings arrive as one map; every tag the edit reaches loses
+ * a field's other spellings (taglib_property_spellings.h).
  */
 inline void apply_property_patch(TagLib::File* file,
-                                 const std::vector<PropertyEdit>& edits,
-                                 const PropertySpellings& spellings) {
+                                 const std::vector<PropertyEdit>& edits) {
     using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return;
-    if (auto* holder = dynamic_cast<HoldsPropertySpellings*>(file)) {
-        holder->spellings = spellings;
-    }
+    const PropertySpellings& spellings = property_spellings();
     const TagLib::PropertyMap current = read_properties(file);
     TagLib::PropertyMap delta;
     Mp4AtomNames mp4Atoms;

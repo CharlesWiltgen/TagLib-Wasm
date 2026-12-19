@@ -229,6 +229,17 @@ static std::string mp4_freeform_val_to_bytes(const val& value) {
                        bytes.size());
 }
 
+/** Bulk-copy a JS Uint8Array into an owned std::vector<char>. */
+static std::vector<char> copyJsBytes(const val& jsBuffer) {
+    const unsigned int length = jsBuffer["length"].as<unsigned int>();
+    std::vector<char> buf(length, '\0');
+    if (length == 0) return buf;
+    val memoryView = val(emscripten::typed_memory_view(
+        length, reinterpret_cast<uint8_t*>(buf.data())));
+    memoryView.call<void>("set", jsBuffer);
+    return buf;
+}
+
 // Helper class to manage stream lifetime
 class FileHandle {
 private:
@@ -256,17 +267,6 @@ private:
     /** Reject every later verb once a failed save dropped the parsed file. */
     void requireValid() const {
         if (!isValid()) throw_invalid_live_handle();
-    }
-
-    /** Bulk-copy a JS Uint8Array into an owned std::vector<char>. */
-    static std::vector<char> copyJsBytes(const val& jsBuffer) {
-        const unsigned int length = jsBuffer["length"].as<unsigned int>();
-        std::vector<char> buf(length, '\0');
-        if (length == 0) return buf;
-        val memoryView = val(emscripten::typed_memory_view(
-            length, reinterpret_cast<uint8_t*>(buf.data())));
-        memoryView.call<void>("set", jsBuffer);
-        return buf;
     }
 
     /**
@@ -523,13 +523,12 @@ public:
         try {
             const std::vector<char> bytes = copyJsBytes(patchBytes);
             std::vector<taglib_wasm::PropertyEdit> edits;
-            taglib_wasm::PropertySpellings spellings;
             if (taglib_wasm::decode_property_patch(
                     reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
-                    edits, spellings) != TL_SUCCESS) {
+                    edits) != TL_SUCCESS) {
                 return false;
             }
-            taglib_wasm::apply_property_patch(fileRef->file(), edits, spellings);
+            taglib_wasm::apply_property_patch(fileRef->file(), edits);
         } catch (const std::exception&) {
             return false;
         }
@@ -1348,6 +1347,14 @@ EMSCRIPTEN_BINDINGS(taglib) {
     function("createFileHandle", +[]() -> FileHandle* {
         return new FileHandle();
     }, allow_raw_pointers());
+
+    // The table of each field's spellings, as tl_set_property_spellings takes it.
+    function("setPropertySpellings", +[](const val& table) -> bool {
+        const std::vector<char> bytes = copyJsBytes(table);
+        return taglib_wasm::set_property_spellings(
+                   reinterpret_cast<const uint8_t*>(bytes.data()),
+                   bytes.size()) == TL_SUCCESS;
+    });
 
     // Version information
     function("getVersion", +[]() -> std::string {
