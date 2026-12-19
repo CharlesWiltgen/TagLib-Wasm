@@ -80,9 +80,15 @@ Object.values(PROPERTIES).forEach((prop) => {
   containers through TagLib, so untouched fields are not promised byte-identical;
   `setProperties()` changes only the fields it names, on every format: every
   other field keeps its bytes, including MP4 typed or binary freeform atoms
-  such as an integer `BARCODE`. A field that is stored without text, such
-  as that `BARCODE` or an iTunes podcast flag, reads as `[""]`, unless the file
-  has a value for it under another name, which is then shown.
+  such as an integer `BARCODE`.
+- **Every value is text, and none is empty.** `properties()` returns every
+  property that has a text value, and `getProperty()` always agrees with it. A
+  yes or no reads as `"1"` or `"0"` (an iTunes podcast flag is `"1"`), and a genre
+  number that has no name as the number (`"200"`), unless another tag of the file
+  has a genre with a name. A field that is empty, encrypted or not text doesn't
+  appear. For MP3, use `getId3v2Frames()` to find it; for MP4,
+  `getMP4FreeformItems()`. Pictures, ratings, lyrics and chapters have calls of
+  their own.
 - **Writing back what you read changes nothing.** Read a file, change one field
   and write the whole map back: only that field is edited. This matters because a
   file can store a field more than once, such as a FLAC title beside an ID3v2
@@ -95,12 +101,11 @@ Object.values(PROPERTIES).forEach((prop) => {
 - **What you write is in the format's own tag.** When only another tag holds the
   field, its value is copied there, so `stripId3Tags()` afterwards loses nothing
   you wrote.
-- **Empty lists remove; empty strings are values.** `setProperties({ key: [] })`,
-  `setProperty(key, "")` and `removeProperty(key)` remove the projected key.
-  An empty string inside a value array (`{ key: [""] }`) is a value, not a
-  deletion; per-format storage decides whether it survives. `properties()` reports
-  a stored field without text as `[""]`, never as `[]`, so a map written back as
-  it was read removes nothing.
+- **Empty removes.** `setProperties({ key: [] })`, `{ key: "" }`, `{ key: [""] }`,
+  `setProperty(key, "")` and `removeProperty(key)` all remove the property. An
+  empty string in a list with other values is left out. A read never returns an
+  empty value, so a map read from one file can be written to another without
+  clearing anything there.
 - **A combined pair is not split.** For a `trackNumber` of `"3/12"`,
   `properties()` reports the pair and does **not** synthesise a separate
   `totalTracks`. The typed surfaces do the narrowing instead — `readTags()`

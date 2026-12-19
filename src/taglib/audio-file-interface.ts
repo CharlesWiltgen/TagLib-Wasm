@@ -48,7 +48,9 @@ export interface AudioFile {
   audioProperties(): AudioProperties | undefined;
 
   /**
-   * Get all metadata properties. For a file with several tags (MP3's ID3v2,
+   * Get every property that has a text value; no list and no value is empty.
+   * A field that is empty, encrypted or not text doesn't appear; for ID3v2,
+   * {@link getId3v2Frames} finds it. For a file with several tags (MP3's ID3v2,
    * APEv2 and ID3v1; FLAC's Xiph comment, ID3v2 and ID3v1; WAV's ID3v2 and
    * RIFF INFO; DSDIFF's ID3v2 and DIIN) each key takes the first tag in
    * TagLib's read order that holds a value, so a value held only in a
@@ -72,7 +74,8 @@ export interface AudioFile {
    * Returns ALL values as raw strings — tag reads are arrays (taglib-sip2);
    * the scalar convenience lives in the typed accessors (`tag().title`).
    * Boolean/numeric interpretation belongs to `ExtendedTag`/`readExtendedTag`.
-   * `undefined` means the key is absent. Use `?.[0]` for the first value.
+   * `undefined` means there is no text value, as in {@link properties}. Use
+   * `?.[0]` for the first value.
    */
   getProperty<K extends PropertyKey>(key: K): string[] | undefined;
 
@@ -81,7 +84,8 @@ export interface AudioFile {
    *
    * Returns ALL values for the key — tag reads are arrays (taglib-sip2); the
    * scalar convenience lives in the typed accessors (`tag().title`). `undefined`
-   * means the key is absent. Use `?.[0]` for the first value.
+   * means there is no text value, as in {@link properties}. Use `?.[0]` for the
+   * first value.
    */
   getProperty(key: string): string[] | undefined;
 

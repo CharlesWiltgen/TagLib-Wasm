@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "taglib_mp4_freeform.h"
+#include "taglib_property_spellings.h"
 
 namespace taglib_wasm {
 
@@ -243,21 +244,6 @@ inline std::string mp4_whole_part(const std::string& text) {
 }
 
 /**
- * A boolean atom's value: "true"/"false" by name, else a nonzero number.
- * DELETE when tests/capi_taglib_guards.test.cpp reports that TagLib's
- * itemFromProperty stores "true" as 1.
- */
-inline bool mp4_bool_value(const std::string& text) {
-    std::string lower;
-    for (char c : text) {
-        lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c);
-    }
-    if (lower == "true" || lower == "yes") return true;
-    if (lower == "false" || lower == "no") return false;
-    return TagLib::String(text, TagLib::String::UTF8).toInt() != 0;
-}
-
-/**
  * Construct the native item for an exact-atom edit, validated against the
  * representation the atom's handler actually serializes:
  * - Int/Gnre render via static_cast<short> (ByteVector::fromShort), so only
@@ -330,7 +316,7 @@ inline bool make_exact_mp4_item(const std::string& text, MP4HandlerKind kind,
         case MP4HandlerKind::Bool:
             // TagLib's itemFromProperty reads toInt() != 0, so "true" stored 0
             // and silently inverted the flag (taglib-6ubi.6).
-            out = TagLib::MP4::Item(mp4_bool_value(text));
+            out = TagLib::MP4::Item(flag_value(TagLib::String(text, TagLib::String::UTF8)));
             return true;
         case MP4HandlerKind::TextOrInt:
         case MP4HandlerKind::TextImplicit:

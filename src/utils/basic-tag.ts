@@ -61,9 +61,9 @@ function scalarNumber(field: "year" | "track", text: string): number {
   return Math.max(0, parsed ?? 0);
 }
 
-/** The first non-empty value of `key`, or "". */
+/** The first value of `key`, or "". */
 function firstValue(props: PropertyValues, key: string): string {
-  return props[key]?.find((value) => value !== "") ?? "";
+  return props[key]?.[0] ?? "";
 }
 
 /** The scalar fields a property map reports; see the file comment. */
@@ -108,7 +108,9 @@ function storedEdit(
   key: string,
 ): Record<string, string[]> {
   const stored = current[key];
-  return stored?.some((value) => value !== "") ? { [key]: [...stored] } : {};
+  return stored !== undefined && stored.length > 0
+    ? { [key]: [...stored] }
+    : {};
 }
 
 /**

@@ -404,9 +404,8 @@ namespace property_patch_detail {
 
 /**
  * An edit, parted by what the file shows. A field written as it was read is no
- * edit (ADR-012): another value the file stores for it stays, be it in another tag,
- * under another name, or one a read narrows to empty (a TCON of "200" reads as
- * GENRE [""]).
+ * edit (ADR-012): another value the file stores for it stays, be it in another tag
+ * or under another name.
  */
 struct PartedEdit {
     TagLib::PropertyMap changed;
@@ -475,7 +474,7 @@ inline TagLib::PropertyMap missing_fields(TagLib::File* file, const PartedEdit& 
     }
     missing = wanted;
     const auto drop_held = [&](const TagLib::Tag* tag) {
-        const TagLib::PropertyMap held = stated_fields(tag->properties());
+        const TagLib::PropertyMap held = stated_fields(text_properties(tag));
         for (const auto& [key, values] : wanted) {
             if (!has_text_value(values) || has_value(held, canonical_spelling(key))) {
                 missing.erase(key);

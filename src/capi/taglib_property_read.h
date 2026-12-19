@@ -12,23 +12,18 @@
  *
  * TagLib-Wasm reports, for every key, the value of the first tag in the
  * union's own order (TagUnion::tag(index), TagLib's read precedence) that
- * holds a non-empty value; a key only present empty keeps that projection. A
- * field counts as held under any of its spellings (taglib_property_spellings.h),
- * so the first tag's ALBUM ARTIST is not replaced by a lower one's ALBUMARTIST,
- * and a total also when it stands in the number. A file can have several ID3v2
- * tags (taglib_id3v2_tags.h); the union knows the first, and the others follow
- * right behind it.
- * A stored field without text reads as [""], never as TagLib's []: a podcast flag
- * (PCST), an empty TPE1. In a write, no values means remove, so a map written back
- * as it was read would delete it.
+ * holds a non-empty value. A field counts as held under any of its spellings
+ * (taglib_property_spellings.h), so the first tag's ALBUM ARTIST is not replaced
+ * by a lower one's ALBUMARTIST, and a total also when it stands in the number. A
+ * file can have several ID3v2 tags (taglib_id3v2_tags.h); the union knows the
+ * first, and the others follow right behind it.
+ * Each value read is text, and none is empty. TagLib gives nothing for some values
+ * that have a text form; narrowed_text() gives that. A field stored without text (an
+ * empty TPE1, a binary MP4 atom) keeps its key here with no values, so that
+ * clearTags() can name it; properties() leaves it out (audio-file-base.ts).
  * Formats without a union report File::properties(), plus MP4's native rtng
  * advisory (taglib_mp4_properties.h) and ASF's text attributes outside
  * TagLib's table (taglib_asf_properties.h).
- *
- * GENRE is the one narrowing: an ID3v2 TCON holding a number outside the
- * ID3v1 list (taglib-nvn5) projects as GENRE [""] although the frame holds a
- * value. It is never filled from a lower tag, or a read-back write would
- * replace the frame with another tag's genre.
  */
 #pragma once
 
@@ -39,8 +34,11 @@
 #include "taglib_pair_totals.h"
 #include "taglib_property_spellings.h"
 
+#include <id3v1tag.h>
 #include <id3v2tag.h>
+#include <podcastframe.h>
 #include <tagunion.h>
+#include <textidentificationframe.h>
 #include <tfile.h>
 #include <tpropertymap.h>
 
@@ -61,12 +59,56 @@ inline bool has_value(const TagLib::PropertyMap& props,
     return it != props.end() && has_text_value(it->second);
 }
 
-/** Whether \a tag holds a TCON whose projection narrows to an empty GENRE. */
-inline bool hides_genre(const TagLib::Tag* tag,
-                        const TagLib::PropertyMap& props) {
-    const auto* v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag);
-    return v2 != nullptr && id3v2_frames_carry_text(v2, "TCON") &&
-           !has_value(props, "GENRE");
+/**
+ * The text of what \a tag stores and TagLib's properties() gives as nothing:
+ *   - a podcast flag, "1" as in MP4: the PCST frame has no text
+ *     (podcastframe.cpp asProperties);
+ *   - a genre number outside the ID3v1 list, as the number: both tags look the
+ *     name up (textidentificationframe.cpp:186-194, id3v1tag.cpp:142-145);
+ *   - an ID3v1 year that is no number ("????"), as it is stored: year() reads 0.
+ */
+inline TagLib::PropertyMap narrowed_text(const TagLib::Tag* tag) {
+    using namespace TagLib;
+    PropertyMap texts;
+    if (const auto* v2 = dynamic_cast<const ID3v2::Tag*>(tag)) {
+        for (const auto* frame : v2->frameList("PCST")) {
+            if (dynamic_cast<const ID3v2::PodcastFrame*>(frame) != nullptr) {
+                texts["PODCAST"] = StringList("1");
+            }
+        }
+        StringList genres;
+        for (const auto* frame : v2->frameList("TCON")) {
+            const auto* text =
+                dynamic_cast<const ID3v2::TextIdentificationFrame*>(frame);
+            if (text == nullptr) continue;
+            for (const auto& value : text->fieldList()) {
+                if (!value.isEmpty()) genres.append(value);
+            }
+        }
+        if (!genres.isEmpty() && !has_value(v2->properties(), "GENRE")) {
+            texts["GENRE"] = genres;
+        }
+    } else if (const auto* v1 = dynamic_cast<const ID3v1::Tag*>(tag)) {
+        constexpr unsigned int kNoGenre = 255;
+        if (v1->genreNumber() != kNoGenre && v1->genre().isEmpty()) {
+            texts["GENRE"] = String::number(static_cast<int>(v1->genreNumber()));
+        }
+        const String year = id3v1_year_text(v1);
+        bool isNumber = false;
+        year.toInt(&isNumber);
+        if (!year.isEmpty() && !isNumber && v1->year() == 0) texts["DATE"] = year;
+    }
+    return texts;
+}
+
+/** Give each field \a props has no text for the first \a tags store of it. */
+inline void add_narrowed_text(TagLib::PropertyMap& props,
+                              const std::vector<const TagLib::Tag*>& tags) {
+    for (const auto* tag : tags) {
+        for (const auto& [key, values] : narrowed_text(tag)) {
+            if (!has_value(by_field(props), key)) props[key] = values;
+        }
+    }
 }
 
 /** What the tags read so far state together. */
@@ -77,7 +119,6 @@ struct MergedRead {
     TagLib::PropertyMap fields;
     /** The fields that \a shown has under a key of their own. */
     std::set<TagLib::String> keyed;
-    bool genrePinned = false;
 };
 
 /** The pair \a key is the number of, or nullptr. */
@@ -129,7 +170,6 @@ inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v
         const bool filled = has_text_value(stored);
         // As with frames, a later ID3v2 tag shows no field that is empty.
         if (!filled && (laterId3v2 || merged.shown.contains(key))) continue;
-        if (merged.genrePinned && key == "GENRE") continue;
         const TagLib::String field = canonical_spelling(key);
         if (has_value(merged.shown, key) || has_value(merged.fields, field)) {
             // A total that an earlier tag has in its number may be repeated here,
@@ -160,7 +200,6 @@ inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v
     for (const auto& [field, values] : stated_fields(added)) {
         if (!has_value(merged.fields, field)) merged.fields[field] = values;
     }
-    merged.genrePinned = merged.genrePinned || hides_genre(tag, props);
 }
 
 }  // namespace property_read_detail
@@ -176,7 +215,16 @@ inline TagLib::PropertyMap merged_properties(
         merge_tag(merged, tag, isId3v2 && seenId3v2);
         seenId3v2 = seenId3v2 || isId3v2;
     }
+    // A genre with a name, in whichever tag, counts before a number without one.
+    add_narrowed_text(merged.shown, tags);
     return merged.shown;
+}
+
+/** What \a tag holds, as a read gives it. */
+inline TagLib::PropertyMap text_properties(const TagLib::Tag* tag) {
+    TagLib::PropertyMap props = tag->properties();
+    property_read_detail::add_narrowed_text(props, {tag});
+    return props;
 }
 
 namespace property_read_detail {
@@ -192,7 +240,10 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
         return native;
     }
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
-    if (tagUnion == nullptr) return native;
+    if (tagUnion == nullptr) {
+        if (file->tag() != nullptr) add_narrowed_text(native, {file->tag()});
+        return native;
+    }
     std::vector<const TagLib::Tag*> tags;
     const auto id3v2 = id3v2_tags(file);
     for (int index = 0; index < kUnionSlots; ++index) {
@@ -214,11 +265,13 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
 inline TagLib::PropertyMap read_properties(TagLib::File* file) {
     TagLib::PropertyMap held = property_read_detail::file_properties(file);
     for (auto& [key, values] : held) {
-        for (auto& value : values) {
-            // Text that UTF-8 cannot express (half a surrogate pair) reaches the
-            // caller as "", so that is what it is compared as when written back.
-            if (value.to8Bit(true).empty()) value = TagLib::String();
+        TagLib::StringList texts;
+        for (const auto& value : values) {
+            // Text that UTF-8 cannot express (half a surrogate pair) would reach
+            // the caller as "".
+            if (!value.to8Bit(true).empty()) texts.append(value);
         }
+        values = texts;
     }
     const TagLib::PropertyMap fields = stated_fields(held);
     TagLib::PropertyMap shown;
@@ -230,9 +283,8 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file) {
             shown[key] = values;
         } else if (!property_read_detail::has_value(fields, canonical_spelling(key))) {
             // Beside a filled spelling, or a total in a number, an empty one would
-            // hide it, and clear it when written back.
-            shown[key] = values.isEmpty() ? TagLib::StringList(TagLib::String())
-                                          : values;
+            // hide it.
+            shown[key] = values;
         }
     }
     for (const auto& id : held.unsupportedData()) shown.addUnsupportedData(id);

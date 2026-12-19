@@ -9,6 +9,7 @@ import type {
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
 import { FileOperationError, MetadataError } from "../errors.ts";
 
+import { BaseAudioFileImpl } from "../taglib/audio-file-base.ts";
 import { carriesId3v2 } from "../taglib/id3v2-frames.ts";
 import { mergeTagUpdates, readExtendedTag } from "../utils/tag-mapping.ts";
 import { bindPath, resolveAbsolutePath } from "../utils/file.ts";
@@ -184,15 +185,15 @@ export async function readFormat(
  */
 export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
   return withAudioFileSave(bindPath(file), (audioFile) => {
-    // Clear every writable text property. An empty value list removes the key on
-    // both backends, whose setProperties merges (taglib-nc5). properties()
-    // already excludes audio/derived props, structured fields, and lyrics, so
-    // only user-set text metadata is touched. The basic fields are removed
-    // even when unnamed: properties() cannot name a value a typed getter
-    // narrows away (an ID3v1 genre byte of 250, a year of "????").
+    // Clear every writable property, one without text included. An empty value
+    // list removes the key on both backends, whose setProperties merges
+    // (taglib-nc5). The basic fields are removed even when unnamed: a read
+    // cannot name an encrypted title or an ID3v1 year of "0000".
     const cleared: PropertyMap = {};
     for (const { key } of Object.values(BASIC_PROPERTIES)) cleared[key] = [];
-    for (const key of Object.keys(audioFile.properties())) cleared[key] = [];
+    for (const key of BaseAudioFileImpl.storedPropertyKeys(audioFile)) {
+      cleared[key] = [];
+    }
     audioFile.setProperties(cleared);
     // A TXXX without a description states no property, so none names it.
     if (carriesId3v2(audioFile.getFormat()))

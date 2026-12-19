@@ -272,9 +272,12 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // Clearing contract: writing an EMPTY value removes the
 // property — setProperty(key, "") and removeProperty(key) are equivalent on
 // both backends. setProperties merges on both backends: keys it omits are left
-// unchanged and an empty array removes. A values array is written verbatim:
-// [""] is stored where the container can represent an empty value (MP3, MP4,
-// WAV) and dropped where it cannot (FLAC, Ogg).
+// unchanged, and an empty array, "" or [""] removes.
+
+// Read contract: properties() returns every property that has a text value, and
+// never an empty one; getProperty() always agrees. A field that is empty,
+// encrypted or not text doesn't appear (MP3: find it with getId3v2Frames()). So
+// a map read from one file never clears anything when written to another.
 
 // Write-back contract: a value written exactly as a getter returned it is NO
 // edit, for every getter/setter pair, in every format. So
@@ -283,7 +286,7 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all
-// return string[] (undefined = absent). Scalars exist only in the typed
+// return string[] (undefined = no text value). Scalars exist only in the typed
 // accessors (tag().title, several values joined with " / ", TagLib's own
 // Tag::joinTagValues convention, for every format) and the write side
 // (setProperty takes a single value; use setProperties for multi).

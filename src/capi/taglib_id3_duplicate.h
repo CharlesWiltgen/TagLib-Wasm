@@ -29,9 +29,8 @@
  * complete ID3v1. So the pass is reproduced here, skipping only the guards
  * that would destroy, and the save then runs with DoNotDuplicate.
  *
- * DELETE THE HIDDEN-VALUE GUARDS when "TagLib's typed ID3v2 getters narrow a
- * present value to missing" fails in tests/property-raw-values.test.ts: the
- * typed getters would then no longer hide a present value. On a TagLib bump,
+ * DELETE THE HIDDEN-VALUE GUARDS when tests/capi_taglib_guards.test.cpp reports
+ * that the typed getters no longer read a present value as missing. On a TagLib bump,
  * also re-read Tag::duplicate (tag.cpp) and the two halves in MPEG::File::save
  * (mpegfile.cpp): this pass mirrors them (taglib-mfmy.22 tracks a native
  * byte-for-byte drift test).

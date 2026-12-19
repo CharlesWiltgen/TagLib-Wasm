@@ -3,12 +3,15 @@
 // exists for. A failure means TagLib changed: delete the named guard (and
 // this check) rather than keep a copy of a fact TagLib now owns.
 #include <asftag.h>
+#include <id3v1tag.h>
 #include <id3v2framefactory.h>
 #include <id3v2tag.h>
 #include <mp4item.h>
 #include <mp4itemfactory.h>
 #include <mp4tag.h>
 #include <mpegfile.h>
+#include <podcastframe.h>
+#include <textidentificationframe.h>
 #include <tbytevectorstream.h>
 #include <tpropertymap.h>
 
@@ -102,6 +105,39 @@ int main() {
         check(skipped.empty(),
               "misses the frames behind an ID3v2.3 extended header", guard);
     }
+    {
+        const auto text = [](const char* id, const char* value) {
+            auto* frame = new TagLib::ID3v2::TextIdentificationFrame(
+                id, TagLib::String::Latin1);
+            frame->setText(value);
+            return frame;
+        };
+        TagLib::ID3v2::Tag tag;
+        tag.addFrame(text("TRCK", "A1"));
+        tag.addFrame(text("TDRC", "unknown"));
+        tag.addFrame(text("TCON", "200"));
+        check(tag.track() == 0 && tag.year() == 0 && tag.genre().isEmpty(),
+              "reads a TRCK, TDRC or TCON that is no number or name as missing",
+              "the hidden-value guards in src/capi/taglib_id3_duplicate.h");
+        check(tag.properties()["GENRE"] == TagLib::StringList(TagLib::String()),
+              "gives a genre number outside the list as an empty property",
+              "the TCON half of narrowed_text (src/capi/taglib_property_read.h)");
+    }
+    {
+        TagLib::ID3v2::Tag tag;
+        tag.addFrame(new TagLib::ID3v2::PodcastFrame());
+        check(tag.properties()["PODCAST"].isEmpty(),
+              "gives a podcast flag without a value",
+              "the PCST half of narrowed_text (src/capi/taglib_property_read.h)");
+    }
+    {
+        TagLib::ID3v1::Tag tag;
+        tag.setGenreNumber(250);
+        check(!tag.properties().contains("GENRE"),
+              "leaves an ID3v1 genre outside the list out of the property map",
+              "the ID3v1 half of narrowed_text "
+              "(src/capi/taglib_property_read.h)");
+    }
     const auto* factory = TagLib::MP4::ItemFactory::instance();
 
     {
@@ -132,7 +168,7 @@ int main() {
             factory->itemFromProperty("COMPILATION", TagLib::StringList("true"));
         (void)name;
         check(!item.toBool(), "stores an MP4 boolean written as \"true\" as 0",
-              "mp4_bool_value (src/capi/taglib_mp4_items.h)");
+              "flag_value (src/capi/taglib_property_spellings.h)");
     }
     {
         TagLib::ASF::Tag tag;

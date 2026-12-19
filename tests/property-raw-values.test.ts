@@ -786,45 +786,6 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
     }
   }
 
-  // Drift test for src/capi/taglib_id3_duplicate.h. Its hidden-value guards
-  // exist because TagLib's typed getters read these present frames as
-  // missing, which is what Tag::duplicate acts on. When this fails, TagLib no
-  // longer narrows them: the guards would never fire, so delete them.
-  for (const backend of BACKENDS) {
-    it(`TagLib's typed ID3v2 getters narrow a present value to missing [${backend}]`, async () => {
-      const path = await tempCopy("mp3");
-      try {
-        await seedRawFrame(path, "TRCK", "A1");
-        await seedRawFrame(path, "TDRC", "unknown");
-        await seedRawFrame(path, "TCON", "255");
-        // Without ID3v1, tag() reads ID3v2's getters alone (no union fallback).
-        const stripped = await taglibs.emscripten.open(path);
-        try {
-          stripped.save({ id3v1: "remove" });
-          await writeFile(path, stripped.getFileBuffer());
-        } finally {
-          stripped.dispose();
-        }
-        const file = await taglibs[backend].open(path);
-        try {
-          const tag = file.tag();
-          expect({
-            frames: ["TRCK", "TDRC", "TCON"].map(
-              (id) => file.getId3v2Frames(id).length,
-            ),
-            track: tag.track,
-            year: tag.year,
-            genre: tag.genre,
-          }).toStrictEqual({ frames: [1, 1, 1], track: 0, year: 0, genre: "" });
-        } finally {
-          file.dispose();
-        }
-      } finally {
-        await rm(path).catch(() => {});
-      }
-    });
-  }
-
   // TCON dies by the same chain, and the first fix missed it. ID3v2::Tag::genre()
   // maps a purely numeric field through ID3v1::genre(n) (id3v2tag.cpp:200-217),
   // which answers "" for an index outside the ID3v1 list -- so a TCON of "255"
@@ -832,9 +793,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
   // `if(target->genre().isEmpty()) target->setGenre(source->genre())` then calls
   // setGenre(""), which is defined as removeFrames("TCON").
   //
-  // Asserted on the raw frame rather than properties().genre, because the two
-  // backends disagree about how to present a numeric genre -- Emscripten reports
-  // [""], WASI reports nothing -- and the loss under test is the frame itself.
+  // Asserted on the raw frame: the loss under test is the frame itself.
   //
   // Both backends now. WASI used to lose this frame by a second route
   // (taglib-yc1x): an empty-valued property was dropped at the msgpack boundary,
@@ -998,7 +957,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
   }
 });
 
-describe("an empty value survives a save and is visible on both backends (taglib-yc1x)", () => {
+describe("an empty value survives a save on both backends (taglib-yc1x)", () => {
   // taglib-yc1x generalises past TCON: ANY ID3v2 frame whose PropertyMap
   // projection is empty was destroyed by a WASI save that changed nothing.
   // Measured on the reference library, the empty-valued keys that actually
@@ -1016,7 +975,18 @@ describe("an empty value survives a save and is visible on both backends (taglib
       it(`keeps an ${label} TXXX:BARCODE across a no-op open+save [${backend}]`, async () => {
         const path = await tempCopy("mp3");
         try {
-          await seedProperties(backend, path, { barcode: [seeded] });
+          // As a raw frame: a property write stores no empty value.
+          const seeding = await taglibs[backend].open(path);
+          try {
+            seeding.setId3v2Frames("TXXX", [
+              ...seeding.getId3v2Frames("TXXX").map((fr) => fr.data),
+              new TextEncoder().encode(`\u0003BARCODE\0${seeded}`),
+            ]);
+            seeding.save();
+            await writeFile(path, seeding.getFileBuffer());
+          } finally {
+            seeding.dispose();
+          }
 
           // Count the BARCODE frame specifically. The fixture already carries a
           // Copyright TXXX, so any assertion on TXXX *count* passes whether or
@@ -1097,61 +1067,6 @@ describe("an empty value survives a save and is visible on both backends (taglib
       }
     });
   }
-
-  // Whether an empty value can be stored AT ALL is a property of the container,
-  // not of the backend: a Xiph comment has no representation for an empty field,
-  // so FLAC and Ogg drop it while MP3/MP4/RIFF keep it. Both backends must agree
-  // per format — the fix is format-agnostic, and the previous attempt at it is
-  // recorded as having broken clearing on exactly MP4 and WAV.
-  for (const [format, retained] of [
-    ["mp3", true],
-    ["m4a", true],
-    ["wav", true],
-    ["flac", false],
-    ["ogg", false],
-  ] as const) {
-    it(`agrees across backends on whether an empty value is storable [${format}]`, async () => {
-      const seen: Record<string, string[] | undefined> = {};
-      for (const backend of BACKENDS) {
-        const path = await tempCopy(format);
-        try {
-          await seedProperties(backend, path, { barcode: [""] });
-          seen[backend] = await readProperty(backend, path, "barcode");
-        } finally {
-          await rm(path).catch(() => {});
-        }
-      }
-      expect(seen).toStrictEqual({
-        wasi: retained ? [""] : undefined,
-        emscripten: retained ? [""] : undefined,
-      });
-    });
-  }
-
-  // An empty value and an absent value are different states, and properties()
-  // must say so identically on both backends. This is the read-side half of
-  // taglib-yc1x: WASI collapsed "frame present, value empty" into undefined,
-  // which is also why clearTags() could not name the field to remove it.
-  it("reports an empty-valued property identically on both backends (taglib-yc1x)", async () => {
-    const path = await tempCopy("mp3");
-    try {
-      await seedProperties("emscripten", path, { barcode: [""] });
-      const seen: Record<string, unknown> = {};
-      for (const backend of BACKENDS) {
-        const file = await taglibs[backend].open(path);
-        try {
-          seen[backend] = (
-            file.properties() as Record<string, string[]>
-          ).barcode;
-        } finally {
-          file.dispose();
-        }
-      }
-      expect(seen).toStrictEqual({ wasi: [""], emscripten: [""] });
-    } finally {
-      await rm(path).catch(() => {});
-    }
-  });
 });
 
 describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", () => {
@@ -2502,9 +2417,9 @@ describe("comment writes leave described COMM frames alone", () => {
       }
     });
 
-    // A TCON holding a number outside the ID3v1 list reads as GENRE [""], but
-    // the frame holds a value: ID3v1's genre must not be filled over it. The
-    // empty projection used to be written BACK into ID3v1 on every
+    // TagLib projects a TCON holding a number outside the ID3v1 list as an
+    // empty GENRE, but the frame holds a value: ID3v1's genre must not be filled
+    // over it. The empty projection used to be written BACK into ID3v1 on every
     // property-map write, clearing genre 17 to 255 (taglib-nvn5).
     it(`a hidden numeric TCON survives a save beside an ID3v1 genre [${backend}]`, async () => {
       const seed = await mp3With(null, {
@@ -2531,11 +2446,9 @@ describe("comment writes leave described COMM frames alone", () => {
       }
     });
 
-    // The read projection fills a key from a lower tag only when no earlier
-    // tag holds it. A TCON of "200" holds a genre that projects as "", so
-    // ID3v1's genre must not be reported in its place: echoing it back would
-    // replace the frame.
-    it(`properties() keeps a hidden numeric TCON's genre instead of ID3v1's [${backend}]`, async () => {
+    // A genre with a name is shown before a number without one, and writing it
+    // back as it was read leaves the number in its frame (taglib-mfmy.49.10).
+    it(`properties() shows ID3v1's genre beside a numeric TCON, and an echo keeps both [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
         v1Comment: "V1C",
@@ -2545,8 +2458,8 @@ describe("comment writes leave described COMM frames alone", () => {
       try {
         expect(
           file.properties().genre,
-          `${backend}: GENRE is the TCON's own projection`,
-        ).toStrictEqual([""]);
+          `${backend}: the genre that has a name`,
+        ).toStrictEqual(["Rock"]);
         file.setProperties({ GENRE: file.properties().genre ?? [] });
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         const saved = file.getFileBuffer();
@@ -2640,8 +2553,8 @@ describe("comment writes leave described COMM frames alone", () => {
     });
 
     // The property-map projection hides EVERY parseable integer outside the
-    // ID3v1 list, while the scalar genre() only hides 0..255: "999" projects
-    // as GENRE [""] and must not be replaced from ID3v1 (taglib-nvn5 review).
+    // ID3v1 list, while the scalar genre() only hides 0..255: a frame of "999"
+    // must not be replaced from ID3v1 either (taglib-nvn5 review).
     it(`a numeric TCON above the ID3v1 range survives a no-op save [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("999")))],

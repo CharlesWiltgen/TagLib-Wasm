@@ -208,7 +208,7 @@ export class WasiFileHandle implements FileHandle {
     // A single-property write goes through the same native patch merge as a
     // multi-property edit, so alias spellings are replaced/removed against the
     // live File::properties() map rather than a projected cache.
-    return this.setProperties({ [key]: value === "" ? [] : [value] });
+    return this.setProperties({ [key]: value });
   }
 
   getMP4Item(key: string): string {

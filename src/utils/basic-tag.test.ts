@@ -33,7 +33,7 @@ describe("basicTagFromProperties", () => {
 
   it("joins multiple values the way TagLib's typed getters do", () => {
     expect(
-      basicTagFromProperties({ ARTIST: ["A1", "A2"], TITLE: [""] }),
+      basicTagFromProperties({ ARTIST: ["A1", "A2"], TITLE: [] }),
     ).toStrictEqual({
       title: "",
       artist: "A1 / A2",

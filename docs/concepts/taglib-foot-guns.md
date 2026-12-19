@@ -399,19 +399,21 @@ fall back to it field by field.
 **TagLib-Wasm.** `properties()` reports, for each key, the value of the first
 tag in TagLib's read order that holds one, so every stored value is visible
 and `clearTags()` can name it. Names that programs use for the same field, such
-as `ALBUM ARTIST` and `ALBUMARTIST`, count as one key here. One value is not filled from a lower tag: an
-ID3v2 genre stored as a number outside the ID3v1 genre list (such as `200`)
-reads as an empty genre, and the ID3v1 genre is not reported in its place.
-Writing back an empty value a read reported (`genre: [""]`) changes nothing, and
-`readTags()` leaves such a field out, so copying tags to another file clears
-nothing there. A stored field without text always reads that way.
-TagLib gives an iTunes podcast flag (`PCST`) an empty list, which in a write means
-remove, so a map written back as it was read would have deleted the flag.
+as `ALBUM ARTIST` and `ALBUMARTIST`, count as one key here.
 
-**Tests.** `tests/secondary-tag-reads.test.ts`, `tests/live-edit-model.test.ts` ("a
-stored field without text"),
-`tests/property-raw-values.test.ts` ("properties() keeps a hidden numeric
-TCON's genre"), `tests/live-round10-fixes.test.ts` and the native check in
+TagLib gives no text for some values that have a text form. An iTunes podcast flag
+(`PCST`) reads as an empty list, which in a write means remove, so a map written
+back as it was read would have deleted the flag. A genre number outside the ID3v1
+genre list (such as `200`) reads as an empty genre, and an ID3v1 year such as
+`????` as no year. TagLib-Wasm reads the flag as `"1"`, as TagLib does in MP4, and
+the other two as they are stored. A genre with a name in another tag counts before
+a number without one; writing it back as it was read keeps the number. A field
+without any text is left out, so a map copied to another file clears nothing there.
+
+**Tests.** `tests/secondary-tag-reads.test.ts`, `tests/live-edit-model.test.ts`
+("properties() gives every value as text, and nothing else"),
+`tests/property-raw-values.test.ts` ("properties() shows ID3v1's genre beside a
+numeric TCON"), `tests/live-round10-fixes.test.ts` and the native check in
 `tests/capi_property_fanout.test.cpp`.
 
 ## MP4: a property write rewrites atoms the property map cannot represent

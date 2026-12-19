@@ -11,7 +11,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyTags, readTags, setBufferMode } from "../src/simple/index.ts";
+import {
+  applyTags,
+  clearTags,
+  readTags,
+  setBufferMode,
+} from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FileOperationError, UnsupportedFormatError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
@@ -92,6 +97,7 @@ interface Id3v1Fields {
   title?: string;
   artist?: string;
   album?: string;
+  year?: string;
   comment?: string;
   genre?: number;
 }
@@ -106,6 +112,7 @@ function id3v1Tag(fields: Id3v1Fields): Uint8Array {
   put(3, 30, fields.title);
   put(33, 30, fields.artist);
   put(63, 30, fields.album);
+  put(93, 4, fields.year);
   put(97, 28, fields.comment);
   tag[127] = fields.genre ?? 255;
   return tag;
@@ -1348,35 +1355,213 @@ for (const via of VIAS) {
   });
 }
 
-describe("a stored field without text", () => {
+describe("properties() gives every value as text, and nothing else", () => {
   for (const backend of BACKENDS) {
+    const mp3 = async (...parts: Uint8Array[]) => {
+      const audio = audioOnly(new Uint8Array(await readFile(FIXTURE_PATH.mp3)));
+      const [first, ...rest] = parts;
+      return cat(first, audio, ...rest);
+    };
+    const id3 = (...frames: [string, string][]) =>
+      id3v2Tag(frames.map(([id, value]) => textFrame(id, value)));
     // iTunes marks a podcast with PCST, which holds four zero bytes.
-    it(`[${backend}] survives being written back as read, and can be removed`, async () => {
+    const podcast = frame("PCST", new Uint8Array(4));
+    const reads = async (source: Uint8Array, key: string) => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const podcast = frame("PCST", new Uint8Array(4));
-      const source = cat(
-        id3v2Tag([textFrame("TIT2", "T"), podcast]),
-        audioOnly(new Uint8Array(await readFile(FIXTURE_PATH.mp3))),
+      const file = await tl.open(source.slice());
+      try {
+        const value = file.properties()[key];
+        expect(file.getProperty(key), key).toStrictEqual(value);
+        return value;
+      } finally {
+        file.dispose();
+      }
+    };
+    const edited = async (
+      source: Uint8Array,
+      edit: (file: AudioFile) => void,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        edit(file);
+        expect(file.save()).toStrictEqual(true);
+        return file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+    };
+
+    it(`[${backend}] reads what has a text form as that text`, async () => {
+      const rock = id3v1Tag({ title: "T", genre: 17 });
+      const odd = id3v1Tag({ title: "T", genre: 250, year: "????" });
+      expect({
+        podcast: await reads(await mp3(id3v2Tag([podcast])), "PODCAST"),
+        genre: await reads(await mp3(id3(["TCON", "200"])), "genre"),
+        // A genre with a name counts before a number without one.
+        besideId3v1: await reads(
+          await mp3(id3(["TCON", "200"]), rock),
+          "genre",
+        ),
+        besideId3v2: await reads(
+          await mp3(cat(id3(["TCON", "200"]), id3(["TCON", "Rock"]))),
+          "genre",
+        ),
+        id3v1Genre: await reads(await mp3(id3(["TIT2", "T"]), odd), "genre"),
+        id3v1Year: await reads(await mp3(id3(["TIT2", "T"]), odd), "date"),
+        empty: await reads(await mp3(id3(["TIT2", ""])), "title"),
+        emptyCustom: await reads(
+          await mp3(id3(["TXXX", "BARCODE\0"])),
+          "barcode",
+        ),
+      }).toStrictEqual({
+        podcast: ["1"],
+        genre: ["200"],
+        besideId3v1: ["Rock"],
+        besideId3v2: ["Rock"],
+        id3v1Genre: ["250"],
+        id3v1Year: ["????"],
+        empty: undefined,
+        emptyCustom: undefined,
+      });
+    });
+
+    it(`[${backend}] a map written back as read changes nothing`, async () => {
+      const rock = id3v1Tag({ title: "T", genre: 17 });
+      const sources = [
+        await mp3(id3v2Tag([textFrame("TIT2", "T"), podcast])),
+        await mp3(id3(["TIT2", "T"], ["TCON", "200"])),
+        await mp3(id3(["TIT2", "T"], ["TCON", "200"]), rock),
+        await mp3(cat(id3(["TCON", "200"]), id3(["TCON", "Rock"]))),
+        await mp3(id3(["TIT2", "T"], ["TXXX", "BARCODE\0"])),
+      ];
+      for (const [i, source] of sources.entries()) {
+        const saved = await edited(source, () => {});
+        const echoed = await edited(source, (file) => {
+          file.setProperties(file.properties());
+          file.tag().setGenre(file.tag().genre);
+        });
+        expect(sameBytes(echoed, saved), `source ${i}`).toStrictEqual(true);
+      }
+    });
+
+    it(`[${backend}] a map copied to another file clears nothing there`, async () => {
+      const source = await mp3(
+        id3v2Tag([textFrame("TIT2", ""), textFrame("TCON", "200"), podcast]),
       );
-      const after = async (edit: Record<string, string[]> | undefined) => {
-        const file = await tl.open(source.slice());
-        try {
-          const read = file.properties();
-          file.setProperties(edit ?? read);
-          file.save();
-          const bytes = file.getFileBuffer();
-          return [read.PODCAST, containsBytes(bytes, podcast)];
-        } finally {
-          file.dispose();
-        }
-      };
-      expect([
-        await after(undefined),
-        await after({ PODCAST: [] }),
-      ]).toStrictEqual([
-        [[""], true],
-        [[""], false],
-      ]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const from = await tl.open(source.slice());
+      const copied = from.properties();
+      from.dispose();
+      expect(copied).toStrictEqual({ PODCAST: ["1"], genre: ["200"] });
+      for (const format of ["mp3", "flac", "m4a"] as const) {
+        const target = await edited(
+          new Uint8Array(await readFile(FIXTURE_PATH[format])),
+          (file) => file.setProperties({ title: "Keep me", genre: "Jazz" }),
+        );
+        const bytes = await edited(target, (file) =>
+          file.setProperties(copied),
+        );
+        expect(
+          [
+            await reads(bytes, "title"),
+            await reads(bytes, "genre"),
+            await reads(bytes, "PODCAST"),
+          ],
+          format,
+        ).toStrictEqual([["Keep me"], ["200"], ["1"]]);
+      }
+    });
+
+    it(`[${backend}] a podcast flag is set, cleared and removed`, async () => {
+      const without = await mp3(id3(["TIT2", "T"]));
+      const flagged = await mp3(id3v2Tag([textFrame("TIT2", "T"), podcast]));
+      const flag = async (source: Uint8Array, value: string | string[]) =>
+        containsBytes(
+          await edited(source, (f) => f.setProperties({ PODCAST: value })),
+          podcast,
+        );
+      expect({
+        set: await flag(without, "1"),
+        // The words an M4A flag takes.
+        yes: await flag(without, "true"),
+        m4a: await reads(
+          await edited(
+            new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
+            (file) => file.setProperty("PODCAST", "true"),
+          ),
+          "PODCAST",
+        ),
+        no: await flag(without, "0"),
+        cleared: await flag(flagged, "0"),
+        removed: await flag(flagged, []),
+      }).toStrictEqual({
+        set: true,
+        yes: true,
+        m4a: ["1"],
+        no: false,
+        cleared: false,
+        removed: false,
+      });
+    });
+
+    it(`[${backend}] an empty string in a write is no value, in every format`, async () => {
+      for (const format of [
+        "mp3",
+        "flac",
+        "m4a",
+        "wav",
+        "wma",
+        "mka",
+      ] as const) {
+        const source = await edited(
+          new Uint8Array(await readFile(FIXTURE_PATH[format])),
+          (file) => file.setProperties({ barcode: "1", title: "T" }),
+        );
+        const bytes = await edited(source, (file) =>
+          file.setProperties({ barcode: [""], title: ["", "A", ""] }),
+        );
+        expect(
+          [
+            await reads(bytes, "barcode"),
+            await reads(bytes, "title"),
+            containsBytes(bytes, enc.encode("BARCODE")),
+          ],
+          format,
+        ).toStrictEqual([undefined, ["A"], false]);
+      }
+    });
+
+    it(`[${backend}] clearTags() reaches what properties() leaves out, in every format that keeps it`, async () => {
+      const mark = "ZZQXJ";
+      const wide = (text: string) => enc.encode(text.replaceAll(/./g, "$&\0"));
+      for (const format of ["mp3", "wav", "m4a", "wv", "wma", "mka"] as const) {
+        const spelled = format === "wma" ? wide : (t: string) => enc.encode(t);
+        const source = await edited(
+          new Uint8Array(await readFile(FIXTURE_PATH[format])),
+          (file) => file.setProperty("barcode", mark),
+        );
+        // No write stores an empty value, so it is blanked in the bytes.
+        const value = spelled(mark);
+        const at = source.findIndex((_, start) =>
+          value.every((byte, offset) => source[start + offset] === byte),
+        );
+        source.fill(0, at, at + value.length);
+        const named = spelled(format === "wma" ? "WM/Barcode" : "BARCODE");
+        const saved = await edited(source, () => {});
+        setBufferMode(backend === "emscripten");
+        const cleared = await clearTags(source).finally(() =>
+          setBufferMode(false),
+        );
+        expect(
+          [
+            await reads(saved, "barcode"),
+            containsBytes(saved, named),
+            containsBytes(cleared, named),
+          ],
+          format,
+        ).toStrictEqual([undefined, true, false]);
+      }
     });
 
     it(`[${backend}] clears nothing when tags are copied to another file`, async () => {

@@ -143,7 +143,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     return true;
   };
   const setSingle = (key: string, value: string): boolean =>
-    applyPropertyPatch({ [key]: value === "" ? [] : [value] });
+    applyPropertyPatch({ [key]: value });
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {

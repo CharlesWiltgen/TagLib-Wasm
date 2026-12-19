@@ -15,7 +15,7 @@ import { isWriteBack } from "../utils/same-value.ts";
 import { propertyValuesFor } from "./property-merge.ts";
 import { MetadataError } from "../errors.ts";
 import type { MutableTag } from "./mutable-tag.ts";
-import type { TypedAudioFile } from "./audio-file-interface.ts";
+import type { AudioFile, TypedAudioFile } from "./audio-file-interface.ts";
 import { buildMutableTag } from "./mutable-tag-impl.ts";
 import {
   getMP4FreeformItemsFromHandle,
@@ -88,9 +88,22 @@ export abstract class BaseAudioFileImpl {
   }
 
   properties(): PropertyMap {
-    const remapped = remapKeysFromTagLib(this.handle.getProperties());
+    const texts = Object.entries(this.handle.getProperties()).filter(
+      ([, values]) => values.length > 0,
+    );
+    const remapped = remapKeysFromTagLib(Object.fromEntries(texts));
     delete (remapped as Record<string, unknown>)[LYRICS_PROPERTY_KEY];
     return remapped;
+  }
+
+  /**
+   * @internal The native key of every property `file` stores, also of one
+   * without text, which `properties()` leaves out.
+   */
+  static storedPropertyKeys(file: AudioFile): string[] {
+    return file instanceof BaseAudioFileImpl
+      ? Object.keys(file.handle.getProperties())
+      : Object.keys(file.properties());
   }
 
   setProperties(properties: PropertyInput): void {
@@ -102,11 +115,8 @@ export abstract class BaseAudioFileImpl {
   getProperty(key: string): string[] | undefined {
     // Read by the same field identity the write path uses, against the native
     // wire map so an alias spelling (ALBUM ARTIST, ORGANIZATION, ...) resolves
-    // identically on reads and removal. Empty strings are dropped throughout
-    // ("cleared" reads as absent, taglib-yc1x).
-    const values = propertyValuesFor(this.handle.getProperties(), key)?.filter(
-      (v) => v !== "",
-    );
+    // identically on reads and removal.
+    const values = propertyValuesFor(this.handle.getProperties(), key);
     return values !== undefined && values.length > 0 ? values : undefined;
   }
 

@@ -17,7 +17,7 @@ import {
   remapKeysFromTagLib,
   toTagLibKey,
 } from "../../constants/properties.ts";
-import { AUDIO_KEYS, INTERNAL_KEYS, preserveEmptyValues } from "./tag-keys.ts";
+import { AUDIO_KEYS, INTERNAL_KEYS } from "./tag-keys.ts";
 import {
   detachLiveBacking,
   openLiveBuffer,
@@ -86,7 +86,7 @@ function refresh(state: HandleState): void {
   const raw = decodeMessagePack<Record<string, unknown>>(
     readLiveState(state.wasi, state.live, state.sourceBytes),
   );
-  state.tagData = preserveEmptyValues(remapKeysFromTagLib(raw));
+  state.tagData = remapKeysFromTagLib(raw);
   const properties: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(raw)) {
     if (AUDIO_KEYS.has(key) || INTERNAL_KEYS.has(key)) continue;

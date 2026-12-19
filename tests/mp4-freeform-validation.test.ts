@@ -377,7 +377,7 @@ describe("MP4 edits keep mapped binary freeform atoms", () => {
           value: new Uint8Array([1, 2, 3, 4]),
         },
       ]);
-      expect(seeded.properties().barcode).toStrictEqual([""]);
+      expect(seeded.properties().barcode).toBeUndefined();
       expect(seeded.save()).toStrictEqual(true);
       return seeded.getFileBuffer();
     } finally {

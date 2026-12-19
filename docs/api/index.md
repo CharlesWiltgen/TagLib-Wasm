@@ -1466,8 +1466,10 @@ other field as it is. `setTrack(value, total)` with a positive total writes
 
 ##### properties()
 
-Get all metadata properties as a key-value map. Includes both standard and
-format-specific properties.
+Get every property that has a text value as a key-value map, standard and
+format-specific ones. No list is empty, and neither is any value. A field that is
+empty, encrypted or not text doesn't appear; for MP3, use
+[`getId3v2Frames()`](#getid3v2frames) to find it.
 
 ```typescript
 properties(): PropertyMap
@@ -1514,8 +1516,8 @@ setProperties(properties: PropertyInput): void
 ##### getProperty()
 
 Get all values for a property key. Tag reads are arrays of raw strings
-(taglib-sip2) — `undefined` means the key is absent; use `?.[0]` for the first
-value. Boolean/numeric interpretation lives on `ExtendedTag` /
+(taglib-sip2) — `undefined` means there is no text value, as in `properties()`;
+use `?.[0]` for the first value. Boolean/numeric interpretation lives on `ExtendedTag` /
 `readExtendedTag()`, not on this raw PropertyMap getter. The scalar convenience
 lives in the typed accessors (`tag().title`).
 
@@ -1547,11 +1549,8 @@ Remove a single property by key. Equivalent to `setProperty(key, "")` — the
 empty-string clearing contract, made explicit (taglib-qyw2): an empty write
 removes the property from the projected PropertyMap on save on both backends.
 Like `setProperty()`, it does not address an exact mixed-case MP4 freeform atom
-outside the PropertyMap (use `removeMP4Item()` there). An empty array in
-`setProperties()` is removal; an empty string inside a value array (`[""]`) is a
-value, not a deletion — whether a container stores it is TagLib's per-format
-behavior. `properties()` reports a stored field without text as `[""]`, never as
-`[]`.
+outside the PropertyMap (use `removeMP4Item()` there). In `setProperties()`, an
+empty array, an empty string and `[""]` are removal too.
 
 ```typescript
 removeProperty(key: string): void

@@ -26,7 +26,8 @@
  *     (taglib_pair_totals.h);
  *   - ITUNESADVISORY is the native rtng byte, and drops Apple's text
  *     ITUNESADVISORY atom (a foreign-mean one is another field);
- *   - a GENRE write also removes the numeric gnre atom.
+ *   - a GENRE write also removes the numeric gnre atom;
+ *   - a flag (cpil, pcst) written as "true" is yes, which the factory stores as 0.
  *
  * DELETE the rtng and gnre guards when tests/capi_taglib_guards.test.cpp
  * reports that TagLib's property map carries rtng, or that TagLib drops gnre
@@ -254,7 +255,9 @@ inline void apply_mp4_delta(TagLib::MP4::Tag* tag,
         if (!item.isValid()) continue;
         remove_text_spellings(tag, factory, field);
         remove_case_variants(tag, base, spelling, destination);
-        tag->setItem(destination, item);
+        tag->setItem(destination, item.type() == TagLib::MP4::Item::Type::Bool
+                                      ? TagLib::MP4::Item(flag_value(values.front()))
+                                      : item);
     }
     if (delta.contains("GENRE")) tag->removeItem("gnre");
 }

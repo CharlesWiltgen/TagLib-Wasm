@@ -23,6 +23,8 @@
 #ifndef TAGLIB_ID3V2_PROPERTY_DELTA_H
 #define TAGLIB_ID3V2_PROPERTY_DELTA_H
 
+#include "taglib_property_spellings.h"
+
 #include <id3v2framefactory.h>
 #include <id3v2tag.h>
 #include <mpeg/id3v2/frames/commentsframe.h>
@@ -379,6 +381,12 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
             tipl[key] = values;
         } else if (key.startsWith(Frame::instrumentPrefix)) {
             tmcl[key] = values;
+        } else if (key == "PODCAST") {
+            // PCST is the flag itself and holds no value: there for yes, absent
+            // for no.
+            const bool yes = !values.isEmpty() && flag_value(values.front());
+            if (yes && !tag->frameList("PCST").isEmpty()) continue;
+            single[key] = yes ? values : StringList();
         } else {
             single[key] = values;
         }

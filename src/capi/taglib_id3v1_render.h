@@ -105,12 +105,19 @@ inline TagLib::ByteVector trailing_id3v1_block(TagLib::File* file) {
 }
 
 /**
- * True when ID3v1 stores no year. year() narrows a stored "????" to 0, so the
- * tag's own rendering is asked instead: an empty year renders as four NULs.
+ * The year ID3v1 stores, or "". year() narrows a stored "????" to 0, so the tag's
+ * own rendering is asked instead: an empty year renders as four NULs.
  */
+inline TagLib::String id3v1_year_text(const TagLib::ID3v1::Tag* v1) {
+    const TagLib::ByteVector year =
+        v1->render().mid(kId3v1YearOffset, kId3v1YearSize);
+    const int end = year.find('\0');
+    return TagLib::String(end < 0 ? year : year.mid(0, end));
+}
+
+/** True when ID3v1 stores no year. */
 inline bool id3v1_year_is_empty(const TagLib::ID3v1::Tag* v1) {
-    return v1->render().mid(kId3v1YearOffset, kId3v1YearSize) ==
-           TagLib::ByteVector(kId3v1YearSize, '\0');
+    return id3v1_year_text(v1).isEmpty();
 }
 
 /** What the save may lose, read before it. */

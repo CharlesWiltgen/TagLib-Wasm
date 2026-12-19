@@ -28,11 +28,11 @@ export function assertValidPropertyKey(key: string): void {
   assertStorableString(key, `property key ${JSON.stringify(key)}`);
 }
 
-/** The values `given` for one field states: a string is one, and "" is none. */
+/** The values `given` for one field states: a string is one, and "" never is. */
 function propertyValueList(key: string, given: unknown): readonly string[] {
   const entries: unknown[] = Array.isArray(given) ? given : [given];
   const values: string[] = [];
-  for (const value of given === "" ? [] : entries) {
+  for (const value of entries) {
     if (typeof value !== "string") {
       throw new MetadataError(
         "write",
@@ -44,7 +44,7 @@ function propertyValueList(key: string, given: unknown): readonly string[] {
       `property value for ${JSON.stringify(key)}`,
       "write several values as separate list entries",
     );
-    values.push(value);
+    if (value !== "") values.push(value);
   }
   return values;
 }
@@ -97,10 +97,9 @@ function settleFieldEdit(
   later: FieldEdit,
 ): FieldEdit {
   if (earlier === undefined) return later;
-  const isEmpty = (edit: FieldEdit) => edit.values.every((v) => v === "");
   const keepsEarlier =
-    isEmpty(later) &&
-    !isEmpty(earlier) &&
+    later.values.length === 0 &&
+    earlier.values.length > 0 &&
     nativeSpelling(earlier.key) !== nativeSpelling(later.key);
   return keepsEarlier ? earlier : later;
 }

@@ -53,6 +53,17 @@ inline bool has_text_value(const TagLib::StringList& values) {
                        [](const auto& value) { return !value.isEmpty(); });
 }
 
+/**
+ * The yes or no a flag's text states, in every format that stores a flag as one
+ * (an MP4 boolean atom, an ID3v2 PCST): by name, else as a number.
+ * DELETE the names when tests/capi_taglib_guards.test.cpp reports that TagLib's
+ * itemFromProperty stores "true" as 1.
+ */
+inline bool flag_value(const TagLib::String& text) {
+    const TagLib::String name = text.upper();
+    return name == "TRUE" || name == "YES" || text.toInt() != 0;
+}
+
 /** \a props by canonical spelling: of several, the first that has a value. */
 inline TagLib::PropertyMap by_field(const TagLib::PropertyMap& props) {
     TagLib::PropertyMap out;
