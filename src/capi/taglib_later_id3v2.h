@@ -180,7 +180,8 @@ inline bool same_bytes(const std::vector<Frame*>& a, const std::vector<Frame*>& 
 /**
  * What a save as ID3v2.\a version writes for \a tag: its own bytes when it was
  * not edited, and nothing when an edit emptied it. No value when the edit
- * cannot be written without losing what else a damaged tag holds.
+ * cannot be written without losing what else a damaged tag holds, or changes a
+ * frame that TagLib cannot write.
  */
 inline std::optional<ByteVector> saved_bytes(const LaterId3v2Tag& tag,
                                              TagLib::ID3v2::Version version) {
@@ -214,7 +215,10 @@ inline std::optional<ByteVector> saved_bytes(const LaterId3v2Tag& tag,
     }
     std::vector<Frame*> fresh;
     for (const std::string& field : edited) {
-        for (Frame* frame : after[field]) fresh.push_back(frame);
+        for (Frame* frame : after[field]) {
+            if (is_opaque(frame)) return std::nullopt;
+            fresh.push_back(frame);
+        }
     }
     frames.append(render_frames(
         fresh, plain->version == 3 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4));

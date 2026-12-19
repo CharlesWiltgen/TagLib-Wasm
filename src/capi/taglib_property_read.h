@@ -18,6 +18,9 @@
  * and a total also when it stands in the number. A file can have several ID3v2
  * tags (taglib_id3v2_tags.h); the union knows the first, and the others follow
  * right behind it.
+ * A stored field without text reads as [""], never as TagLib's []: a podcast flag
+ * (PCST), an empty TPE1. In a write, no values means remove, so a map written back
+ * as it was read would delete it.
  * Formats without a union report File::properties(), plus MP4's native rtng
  * advisory (taglib_mp4_properties.h) and ASF's text attributes outside
  * TagLib's table (taglib_asf_properties.h).
@@ -41,6 +44,7 @@
 #include <tfile.h>
 #include <tpropertymap.h>
 
+#include <set>
 #include <vector>
 
 namespace taglib_wasm {
@@ -65,60 +69,86 @@ inline bool hides_genre(const TagLib::Tag* tag,
            !has_value(props, "GENRE");
 }
 
-/** \a values of \a key, a number, without a total that a higher tag states. */
-inline TagLib::StringList without_held_total(const TagLib::String& key,
-                                             const TagLib::StringList& values,
-                                             const TagLib::PropertyMap& higher) {
-    using namespace pair_totals_detail;
-    for (const auto& pair : kPairs) {
-        if (key == pair.numberKey && has_value(higher, pair.totalKey)) {
-            return map_with_total(values, TagLib::String(), false);
-        }
+/** What the tags read so far state together. */
+struct MergedRead {
+    /** As a read reports it: under the key, and in the form, of its tag. */
+    TagLib::PropertyMap shown;
+    /** The same by field, with a total in a number as the field it is. */
+    TagLib::PropertyMap fields;
+    /** The fields that \a shown has under a key of their own. */
+    std::set<TagLib::String> keyed;
+    bool genrePinned = false;
+};
+
+/** The pair \a key is the number of, or nullptr. */
+inline const pair_totals_detail::PairKeys* pair_of(const TagLib::String& key) {
+    for (const auto& pair : pair_totals_detail::kPairs) {
+        if (key == pair.numberKey) return &pair;
     }
-    return values;
+    return nullptr;
 }
 
 /**
- * \a props, those of a later ID3v2 tag, as they are shown behind \a higher: no
- * field that is empty, as with frames, and a total in a number that is not shown
- * stands on its own.
+ * The number \a values as shown beside the total \a merged already has: with its
+ * own when the two agree, else without. "0/14" states no number then.
  */
-inline TagLib::PropertyMap shown_behind(const TagLib::PropertyMap& higher,
-                                        const TagLib::PropertyMap& props) {
-    TagLib::PropertyMap shown;
-    for (const auto& [key, values] : props) {
-        if (has_text_value(values)) shown[key] = values;
-    }
-    const TagLib::PropertyMap held = by_field(props);
-    const TagLib::PropertyMap stated = stated_fields(props);
-    for (const auto& pair : pair_totals_detail::kPairs) {
-        if (has_value(higher, pair.numberKey) && !has_value(held, pair.totalKey) &&
-            has_value(stated, pair.totalKey)) {
-            shown[pair.totalKey] = stated[pair.totalKey];
-        }
-    }
-    return shown;
+inline TagLib::StringList number_beside_total(const MergedRead& merged,
+                                              const TagLib::String& key,
+                                              const TagLib::StringList& values) {
+    const auto* pair = pair_of(key);
+    if (pair == nullptr || !has_value(merged.fields, pair->totalKey)) return values;
+    TagLib::PropertyMap own;
+    own[key] = values;
+    own = stated_fields(own);
+    const bool agrees = own.contains(key) && own.value(pair->totalKey) ==
+                                                 merged.fields.value(pair->totalKey);
+    return agrees ? values
+                  : pair_totals_detail::map_with_total(values, TagLib::String(),
+                                                       false);
 }
 
-/** Fill \a out with \a source's keys whose field no earlier tag gave a value. */
-inline void merge_lower(TagLib::PropertyMap& out,
-                        const TagLib::PropertyMap& source, bool genrePinned) {
-    const TagLib::PropertyMap higher = stated_fields(out);
-    for (const auto& [key, stored] : source) {
+/** Add to \a merged what the next tag, \a tag, has and the earlier ones lack. */
+inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag, bool laterId3v2) {
+    const auto* v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag);
+    const TagLib::PropertyMap props = laterId3v2
+                                          ? id3v2_tags_detail::readable_properties(v2)
+                                          : tag->properties();
+    TagLib::PropertyMap added;
+    for (const auto& [key, stored] : props) {
+        const bool filled = has_text_value(stored);
+        // As with frames, a later ID3v2 tag shows no field that is empty.
+        if (!filled && (laterId3v2 || merged.shown.contains(key))) continue;
+        if (merged.genrePinned && key == "GENRE") continue;
         const TagLib::String field = canonical_spelling(key);
-        if (has_value(out, key) || has_value(higher, field)) {
-            // A total a higher tag has in its number may be repeated here, not
-            // contradicted.
-            const bool repeats = !has_value(by_field(out), field) &&
-                                 higher.value(field) == stored;
+        if (has_value(merged.shown, key) || has_value(merged.fields, field)) {
+            // A total that an earlier tag has in its number may be repeated here,
+            // not contradicted.
+            const bool repeats = !merged.keyed.contains(field) &&
+                                 merged.fields.value(field) == stored;
             if (!repeats) continue;
         }
-        if (genrePinned && key == "GENRE") continue;
-        if (!has_value(source, key) && out.contains(key)) continue;
-        const TagLib::StringList values = without_held_total(key, stored, higher);
-        // "0/14" states no number beside a total that is held.
-        if (!values.isEmpty() || stored.isEmpty()) out[key] = values;
+        const TagLib::StringList values = number_beside_total(merged, key, stored);
+        if (!values.isEmpty() || stored.isEmpty()) added[key] = values;
     }
+    if (laterId3v2) {
+        // A total in a number that is not shown stands on its own.
+        const TagLib::PropertyMap stated = stated_fields(props);
+        for (const auto& pair : pair_totals_detail::kPairs) {
+            if (has_value(stated, pair.totalKey) &&
+                !has_value(merged.fields, pair.totalKey) &&
+                !has_value(stated_fields(added), pair.totalKey)) {
+                added[pair.totalKey] = stated[pair.totalKey];
+            }
+        }
+    }
+    for (const auto& [key, values] : added) {
+        merged.shown[key] = values;
+        if (has_text_value(values)) merged.keyed.insert(canonical_spelling(key));
+    }
+    for (const auto& [field, values] : stated_fields(added)) {
+        if (!has_value(merged.fields, field)) merged.fields[field] = values;
+    }
+    merged.genrePinned = merged.genrePinned || hides_genre(tag, props);
 }
 
 }  // namespace property_read_detail
@@ -127,30 +157,28 @@ inline void merge_lower(TagLib::PropertyMap& out,
 inline TagLib::PropertyMap merged_properties(
     const std::vector<const TagLib::Tag*>& tags) {
     using namespace property_read_detail;
-    TagLib::PropertyMap merged;
-    bool genrePinned = false;
+    MergedRead merged;
     bool seenId3v2 = false;
     for (const TagLib::Tag* tag : tags) {
-        TagLib::PropertyMap props = tag->properties();
         const bool isId3v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag) != nullptr;
-        if (isId3v2 && seenId3v2) props = shown_behind(stated_fields(merged), props);
+        merge_tag(merged, tag, isId3v2 && seenId3v2);
         seenId3v2 = seenId3v2 || isId3v2;
-        merge_lower(merged, props, genrePinned);
-        genrePinned = genrePinned || hides_genre(tag, props);
     }
-    // An empty spelling of a field hides no filled one, of any tag.
-    const TagLib::PropertyMap fields = by_field(merged);
-    for (const auto& [key, _] : TagLib::PropertyMap(merged)) {
-        if (!has_value(merged, key) && has_value(fields, canonical_spelling(key))) {
-            merged.erase(key);
+    // An empty spelling of a field is not shown beside a filled one, be that of
+    // another tag or the total in a number: written back, it would clear it.
+    TagLib::PropertyMap shown;
+    for (const auto& [key, values] : merged.shown) {
+        if (has_text_value(values) ||
+            !has_value(merged.fields, canonical_spelling(key))) {
+            shown[key] = values;
         }
     }
-    return merged;
+    return shown;
 }
 
-/** The property map a read of \a file reports; see the file comment. */
-inline TagLib::PropertyMap read_properties(TagLib::File* file) {
-    using namespace property_read_detail;
+namespace property_read_detail {
+
+inline TagLib::PropertyMap file_properties(TagLib::File* file) {
     TagLib::PropertyMap native = file->properties();
     if (const auto* mp4 = dynamic_cast<const TagLib::MP4::Tag*>(file->tag())) {
         merge_mp4_advisory(mp4, native);
@@ -175,6 +203,17 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file) {
     TagLib::PropertyMap merged = merged_properties(tags);
     for (const auto& id : native.unsupportedData()) merged.addUnsupportedData(id);
     return merged;
+}
+
+}  // namespace property_read_detail
+
+/** The property map a read of \a file reports; see the file comment. */
+inline TagLib::PropertyMap read_properties(TagLib::File* file) {
+    TagLib::PropertyMap properties = property_read_detail::file_properties(file);
+    for (auto& [key, values] : properties) {
+        if (values.isEmpty()) values.append(TagLib::String());
+    }
+    return properties;
 }
 
 }  // namespace taglib_wasm

@@ -107,15 +107,17 @@ genre and MusicBrainz IDs.
 
 - Fields and pictures of all the tags are shown. Where two tags disagree, the
   first one's value is, whichever name a program gave the field: an album artist
-  can be `TPE2` or a custom `ALBUM ARTIST` frame.
+  can be `TPE2` or a custom `ALBUM ARTIST` frame. In a FLAC file the pictures are
+  FLAC's own, as with one tag.
 - An edit changes the field in every tag that holds it. Players disagree about
   which tag to show, so a value left in one of them would still appear
-  somewhere.
+  somewhere. A picture that is added joins those each tag has.
 - A new title or time for a chapter changes it in every tag that has the
   chapter, and removing a chapter removes it there. What only one of the tags
   holds, such as a picture or a link, stays with the chapter.
-- Everything else in the later tags stays as it is, byte for byte, frames
-  TagLib cannot represent included. The exception is an edit of a field in a
+- Everything else in the later tags stays as it is, byte for byte. Frames TagLib
+  cannot represent, such as encrypted ones, are not shown, and only removing their
+  field removes them. The exception is an edit of a field in a
   later ID3v2.2 tag: TagLib rewrites that tag as ID3v2.4, without the frames
   that version has no name for.
 - When an edit changes a field in a later tag that is damaged (junk in the
@@ -384,9 +386,12 @@ as `ALBUM ARTIST` and `ALBUMARTIST`, count as one key here. One value is not fil
 ID3v2 genre stored as a number outside the ID3v1 genre list (such as `200`)
 reads as an empty genre, and the ID3v1 genre is not reported in its place.
 Writing back an empty value a read reported (for example `genre: [""]` from
-`readTags()`) changes nothing.
+`readTags()`) changes nothing. A stored field without text always reads that way.
+TagLib gives an iTunes podcast flag (`PCST`) an empty list, which in a write means
+remove, so a map written back as it was read would have deleted the flag.
 
-**Tests.** `tests/secondary-tag-reads.test.ts`,
+**Tests.** `tests/secondary-tag-reads.test.ts`, `tests/live-edit-model.test.ts` ("a
+stored field without text"),
 `tests/property-raw-values.test.ts` ("properties() keeps a hidden numeric
 TCON's genre"), `tests/live-round10-fixes.test.ts` and the native check in
 `tests/capi_property_fanout.test.cpp`.

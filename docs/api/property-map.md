@@ -79,16 +79,15 @@ Object.values(PROPERTIES).forEach((prop) => {
   containers through TagLib, so untouched fields are not promised byte-identical;
   `setProperties()` changes only the fields it names, on every format: every
   other field keeps its bytes, including MP4 typed or binary freeform atoms
-  such as an integer `BARCODE`. Native entries cross losslessly, including an
-  empty value list:
-  the canonical spelling wins over a read alias even when its list is empty, so
-  `properties().barcode` can be `[]` while `getProperty("barcode")` is
-  `undefined`.
+  such as an integer `BARCODE`. A field that is stored without text, such
+  as that `BARCODE` or an iTunes podcast flag, reads as `[""]`, and the canonical
+  spelling wins over a read alias even then.
 - **Empty lists remove; empty strings are values.** `setProperties({ key: [] })`,
   `setProperty(key, "")` and `removeProperty(key)` remove the projected key.
   An empty string inside a value array (`{ key: [""] }`) is a value, not a
-  deletion; per-format storage decides whether it survives, and `properties()`
-  reports TagLib's projection (`[]` or `[""]`).
+  deletion; per-format storage decides whether it survives. `properties()` reports
+  a stored field without text as `[""]`, never as `[]`, so a map written back as
+  it was read removes nothing.
 - **A combined pair is not split.** For a `trackNumber` of `"3/12"`,
   `properties()` reports the pair and does **not** synthesise a separate
   `totalTracks`. The typed surfaces do the narrowing instead — `readTags()`

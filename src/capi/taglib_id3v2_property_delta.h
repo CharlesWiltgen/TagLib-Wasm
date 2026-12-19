@@ -36,25 +36,29 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace taglib_wasm {
 
 /**
- * A scratch tag holding one frame, to ask TagLib about that frame alone. The
- * frame is lent, never owned: removeFrame(frame, false) returns it before the
- * scratch tag is destroyed.
+ * A scratch tag holding some frames, to ask TagLib about those alone. They are
+ * lent, never owned: removeFrame(frame, false) returns each before the scratch
+ * tag is destroyed.
  */
-struct LentId3v2Frame {
+struct LentId3v2Frames {
     TagLib::ID3v2::Tag scratch;
-    TagLib::ID3v2::Frame* frame;
+    const std::vector<TagLib::ID3v2::Frame*> frames;
 
-    explicit LentId3v2Frame(TagLib::ID3v2::Frame* f) : frame(f) {
-        scratch.addFrame(f);
+    explicit LentId3v2Frames(std::vector<TagLib::ID3v2::Frame*> lent)
+        : frames(std::move(lent)) {
+        for (auto* frame : frames) scratch.addFrame(frame);
     }
-    ~LentId3v2Frame() { scratch.removeFrame(frame, false); }
-    LentId3v2Frame(const LentId3v2Frame&) = delete;
-    LentId3v2Frame& operator=(const LentId3v2Frame&) = delete;
+    ~LentId3v2Frames() {
+        for (auto* frame : frames) scratch.removeFrame(frame, false);
+    }
+    LentId3v2Frames(const LentId3v2Frames&) = delete;
+    LentId3v2Frames& operator=(const LentId3v2Frames&) = delete;
 };
 
 /**
@@ -64,7 +68,7 @@ struct LentId3v2Frame {
  */
 inline TagLib::PropertyMap id3v2_frame_properties(TagLib::ID3v2::Frame* frame) {
     if (frame == nullptr) return {};
-    const LentId3v2Frame lent(frame);
+    const LentId3v2Frames lent({frame});
     return lent.scratch.properties();
 }
 
@@ -72,7 +76,7 @@ inline TagLib::PropertyMap id3v2_frame_properties(TagLib::ID3v2::Frame* frame) {
 inline TagLib::List<TagLib::VariantMap> id3v2_frame_pictures(
     TagLib::ID3v2::Frame* frame) {
     if (frame == nullptr) return {};
-    const LentId3v2Frame lent(frame);
+    const LentId3v2Frames lent({frame});
     return lent.scratch.complexProperties("PICTURE");
 }
 

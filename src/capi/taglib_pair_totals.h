@@ -18,9 +18,10 @@
  *   - Combined-form tags fold the total into the number (a total with no
  *     number is "0/<total>") and lose any separate total spelling.
  *   - Separate-form tags store the total as its own key; a pair written as
- *     "n/t" carries its own total, so a separate one is removed. A tag
- *     outside TagLib's fan-out that holds a separate total and no number
- *     keeps that spelling, and takes the new total.
+ *     "n/t" carries its own total, so a separate one is removed.
+ *   - A tag outside TagLib's fan-out keeps the form it has: one that holds a
+ *     separate total and no number takes the new total there, and one that
+ *     holds "n/t" (an APEv2 "7/12") takes it in the number.
  *   - A pair and a different total in one edit: the one that differs from
  *     the file's read wins, the total when both do; decided once per edit
  *     (resolve_pair_conflicts), so every tag agrees.
@@ -174,7 +175,12 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
     if (!hasNumber && !hasTotal) return;
     const TagLib::StringList current = current_numbers(tag, held, pair);
     // A holder with no number to fold into stores the total as its own key.
-    const bool combined = is_combined(tag) && (fanOut || !current.isEmpty());
+    const TagLib::String currentTotal = stated(stated_total(current));
+    const bool combined =
+        is_combined(tag)
+            ? fanOut || !current.isEmpty()
+            : !fanOut && !currentTotal.isEmpty() &&
+                  first_non_empty(held.value(totalKey)).isEmpty();
     const TagLib::String total =
         hasTotal ? stated(first_non_empty(delta[totalKey])) : TagLib::String();
     if (hasTotal && total.isEmpty()) delta[totalKey] = TagLib::StringList();
@@ -205,7 +211,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
             return;
         }
         if (combined) {
-            TagLib::String kept = hasTotal ? total : stated_total(current);
+            TagLib::String kept = hasTotal ? total : currentTotal;
             if (!hasTotal && kept.isEmpty()) kept = first_non_empty(held.value(totalKey));
             delta[numberKey] = map_with_total(numbers, kept, false);
             delta[totalKey] = TagLib::StringList();

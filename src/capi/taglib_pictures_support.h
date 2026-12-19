@@ -25,6 +25,7 @@
 
 #include "taglib_id3v2_property_delta.h"
 #include "taglib_id3v2_tags.h"
+#include "taglib_picture_mime.h"
 
 #include <apefile.h>
 #include <apetag.h>
@@ -62,26 +63,6 @@
 #include <vector>
 
 namespace taglib_wasm {
-
-/** Canonical MIME spelling for a picture write.
- *
- * MIME types are case-insensitive, so the value is trimmed and lower-cased;
- * `image/jpg` is folded to the canonical `image/jpeg`. MP4 stores four exact
- * strings as an enum (`image/jpeg`, png, gif, bmp) and maps everything else to
- * `Unknown`, which reads back as `"image/"`; the alias fold is what keeps the
- * common spelling representable. Matroska replaces a MIME that does not start
- * with lower-case `image/` by one guessed from the bytes, so lower-casing also
- * preserves an upper-case `IMAGE/PNG` there.
- */
-inline TagLib::String normalize_picture_mime(const TagLib::String& mime) {
-    std::string lower = mime.stripWhiteSpace().to8Bit(true);
-    std::transform(
-        lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-    if (lower == "image/jpg") return "image/jpeg";
-    return TagLib::String(lower, TagLib::String::UTF8);
-}
 
 /** Create the modern tag a picture can live in, for the tag-union formats.
  * The tag union's accessor inserts the new tag into the union, so a following
@@ -292,22 +273,20 @@ inline void append_matroska_picture(TagLib::Matroska::File* file,
 } // namespace picture_append_detail
 
 /**
- * The ID3v2 picture frames of \a file, when it has several ID3v2 tags that can
- * hold its pictures; TagLib's own accessors know the first of them only.
+ * Whether \a file holds its pictures in several ID3v2 tags. TagLib's own
+ * accessors know the first of them only.
  */
-inline std::optional<std::vector<TagLib::ID3v2::Frame*>> several_tags_pictures(
-    TagLib::File* file) {
+inline bool has_pictures_in_several_tags(TagLib::File* file) {
     const bool inId3v2 = dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
                          dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr;
-    if (!inId3v2 || id3v2_tags(file).size() < 2) return std::nullopt;
-    return shown_id3v2_frames(file, "APIC");
+    return inId3v2 && id3v2_tags(file).size() > 1;
 }
 
 /** The pictures of \a file, as TagLib's "PICTURE" property describes each. */
 inline TagLib::List<TagLib::VariantMap> read_pictures(TagLib::File* file) {
     TagLib::List<TagLib::VariantMap> pictures;
-    if (const auto frames = several_tags_pictures(file)) {
-        for (auto* frame : *frames) {
+    if (has_pictures_in_several_tags(file)) {
+        for (auto* frame : shown_id3v2_frames(file, "APIC")) {
             for (const auto& picture : id3v2_frame_pictures(frame)) {
                 pictures.append(picture);
             }
@@ -315,28 +294,6 @@ inline TagLib::List<TagLib::VariantMap> read_pictures(TagLib::File* file) {
     }
     // Another tag, APEv2, can hold them where no ID3v2 tag does.
     return pictures.isEmpty() ? file->complexProperties("PICTURE") : pictures;
-}
-
-/**
- * Write \a picture to a file with several ID3v2 tags beside \a held, its frames
- * now, without those of its type when it \a replaces them.
- */
-inline void write_several_tags_picture(
-    TagLib::File* file, const std::vector<TagLib::ID3v2::Frame*>& held,
-    const TagLib::VariantMap& picture, bool replaces) {
-    using PictureFrame = TagLib::ID3v2::AttachedPictureFrame;
-    std::unique_ptr<PictureFrame> fresh(
-        picture_append_detail::id3v2_picture_frame(picture));
-    OwnedId3v2Frames frames;
-    for (auto* frame : held) {
-        const auto* other = dynamic_cast<const PictureFrame*>(frame);
-        if (replaces && other != nullptr && other->type() == fresh->type()) continue;
-        if (auto* clone = id3v2_tags_detail::clone_frame(frame)) {
-            frames.emplace_back(clone);
-        }
-    }
-    frames.push_back(std::move(fresh));
-    set_id3v2_frames(file, "APIC", std::move(frames));
 }
 
 /** Replace all pictures on \a file. An empty list clears them.
@@ -359,12 +316,17 @@ inline bool set_pictures(
         return file->setComplexProperties("PICTURE", pictures);
     }
 
-    if (several_tags_pictures(file)) {
+    if (has_pictures_in_several_tags(file)) {
         OwnedId3v2Frames frames;
         for (const auto& picture : pictures) {
             frames.emplace_back(picture_append_detail::id3v2_picture_frame(picture));
         }
         set_id3v2_frames(file, "APIC", std::move(frames));
+        // As TagUnion::setComplexProperties does, to the tag beside them.
+        auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+        if (mpeg != nullptr && mpeg->APETag() != nullptr) {
+            mpeg->APETag()->setComplexProperties("PICTURE", pictures);
+        }
         return true;
     }
 
@@ -382,8 +344,9 @@ inline bool set_pictures(
 inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
     using namespace picture_append_detail;
     if (!file) return false;
-    if (const auto held = several_tags_pictures(file)) {
-        write_several_tags_picture(file, *held, picture, false);
+    if (has_pictures_in_several_tags(file)) {
+        add_id3v2_frame(file, std::unique_ptr<TagLib::ID3v2::Frame>(
+                                  id3v2_picture_frame(picture)));
         return true;
     }
 
@@ -459,8 +422,9 @@ inline bool replace_picture_by_type(TagLib::File* file,
     using namespace picture_append_detail;
     if (!file) return false;
     const TagLib::String typeName = variant_string(picture, "pictureType");
-    if (const auto held = several_tags_pictures(file)) {
-        write_several_tags_picture(file, *held, picture, true);
+    if (has_pictures_in_several_tags(file)) {
+        replace_id3v2_field(file, std::unique_ptr<TagLib::ID3v2::Frame>(
+                                      id3v2_picture_frame(picture)));
         return true;
     }
 

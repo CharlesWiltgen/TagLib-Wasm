@@ -1548,8 +1548,8 @@ Like `setProperty()`, it does not address an exact mixed-case MP4 freeform atom
 outside the PropertyMap (use `removeMP4Item()` there). An empty array in
 `setProperties()` is removal; an empty string inside a value array (`[""]`) is a
 value, not a deletion — whether a container stores it is TagLib's per-format
-behavior, and `properties()` reports the resulting projection (for example `[]`
-or `[""]`).
+behavior. `properties()` reports a stored field without text as `[""]`, never as
+`[]`.
 
 ```typescript
 removeProperty(key: string): void

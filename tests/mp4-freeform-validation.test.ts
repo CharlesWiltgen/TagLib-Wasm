@@ -377,7 +377,7 @@ describe("MP4 edits keep mapped binary freeform atoms", () => {
           value: new Uint8Array([1, 2, 3, 4]),
         },
       ]);
-      expect(seeded.properties().barcode).toStrictEqual([]);
+      expect(seeded.properties().barcode).toStrictEqual([""]);
       expect(seeded.save()).toStrictEqual(true);
       return seeded.getFileBuffer();
     } finally {
@@ -410,6 +410,10 @@ describe("MP4 edits keep mapped binary freeform atoms", () => {
   for (const backend of BACKENDS) {
     const edits: Array<[string, (file: AudioFile) => void, string?]> = [
       ["setProperties", (file) => file.setProperties({ title: ["New"] })],
+      [
+        "writing back what was read",
+        (file) => file.setProperties({ ...file.properties(), title: ["New"] }),
+      ],
       ["a scalar tag write", (file) => file.tag().setTitle("New")],
       ["an exact-item write", (file) => file.setMP4Item("©nam", "New")],
     ];

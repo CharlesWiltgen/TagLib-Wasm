@@ -1345,3 +1345,36 @@ for (const via of VIAS) {
     }
   });
 }
+
+describe("a stored field without text", () => {
+  for (const backend of BACKENDS) {
+    // iTunes marks a podcast with PCST, which holds four zero bytes.
+    it(`[${backend}] survives being written back as read, and can be removed`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const podcast = frame("PCST", new Uint8Array(4));
+      const source = cat(
+        id3v2Tag([textFrame("TIT2", "T"), podcast]),
+        audioOnly(new Uint8Array(await readFile(FIXTURE_PATH.mp3))),
+      );
+      const after = async (edit: Record<string, string[]> | undefined) => {
+        const file = await tl.open(source.slice());
+        try {
+          const read = file.properties();
+          file.setProperties(edit ?? read);
+          file.save();
+          const bytes = file.getFileBuffer();
+          return [read.PODCAST, containsBytes(bytes, podcast)];
+        } finally {
+          file.dispose();
+        }
+      };
+      expect([
+        await after(undefined),
+        await after({ PODCAST: [] }),
+      ]).toStrictEqual([
+        [[""], true],
+        [[""], false],
+      ]);
+    });
+  }
+});

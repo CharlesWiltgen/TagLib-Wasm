@@ -490,6 +490,14 @@ inline void carry_chapters(TagLib::ID3v2::Tag* tag, const Chapters& before,
         write_id3v2_chapters(tag, after);
         return;
     }
+    // TagLib cannot write a chapter with, say, an encrypted picture again. It can
+    // go, but not change.
+    std::set<std::string> locked;
+    for (auto* chapter : frames_as<ChapterFrame>(tag, "CHAP")) {
+        if (id3v2_tags_detail::is_opaque(chapter)) {
+            locked.insert(chapter_id_text(chapter->elementID()));
+        }
+    }
     Chapters entries;
     std::set<std::string> listed;
     const auto matches = counterparts(own, before);
@@ -515,7 +523,7 @@ inline void carry_chapters(TagLib::ID3v2::Tag* tag, const Chapters& before,
             kept = fresh->second;
         }
         kept.id = entry.id;
-        entries.push_back(kept);
+        entries.push_back(locked.contains(*entry.id) ? entry : kept);
     }
     for (const auto& entry : after) {
         if (!then.contains(*entry.id) && !listed.contains(*entry.id)) {
@@ -531,15 +539,6 @@ inline void carry_chapters(TagLib::ID3v2::Tag* tag, const Chapters& before,
 
 inline bool has_chapters(const TagLib::ID3v2::Tag* tag) {
     return !frames_as<ChapterFrame>(tag, "CHAP").empty();
-}
-
-inline bool has_opaque_chapters(const TagLib::ID3v2::Tag* tag) {
-    for (const char* id : {"CHAP", "CTOC"}) {
-        for (const auto* frame : tag->frameList(id)) {
-            if (!opaque_id3v2_frame(frame).isEmpty()) return true;
-        }
-    }
-    return false;
 }
 
 /** The IDs the chapters and tables of contents of \a tags have. */
@@ -582,6 +581,8 @@ inline void set_id3v2_chapters(TagLib::File* file,
         // The first tag takes an edit, so it needs what the edit leaves as is.
         for (const char* id : {"CHAP", "CTOC"}) {
             for (auto* frame : (*owner)->frameList(id)) {
+                // A copy of what TagLib cannot represent would be garbage.
+                if (id3v2_tags_detail::is_opaque(frame)) continue;
                 if (auto* clone = id3v2_tags_detail::clone_frame(frame)) {
                     first->addFrame(clone);
                 }
@@ -591,10 +592,7 @@ inline void set_id3v2_chapters(TagLib::File* file,
     write_id3v2_chapters(first, entries, chapter_ids(tags));
     const Chapters after = read_id3v2_chapters(first);
     for (size_t i = 1; i < tags.size(); ++i) {
-        // One with chapters a save cannot write again keeps its bytes.
-        if (has_chapters(tags[i]) && !has_opaque_chapters(tags[i])) {
-            carry_chapters(tags[i], before, after);
-        }
+        if (has_chapters(tags[i])) carry_chapters(tags[i], before, after);
     }
 }
 

@@ -183,13 +183,12 @@ inline bool tag_holds(TagLib::Tag* tag, const TagLib::PropertyMap& held,
 inline TagLib::PropertyMap delta_for_holder(TagLib::Tag* tag,
                                             const TagLib::PropertyMap& delta,
                                             const PropertySpellings& spellings) {
-    const TagLib::PropertyMap held = tag->properties();
-    // A total in the number ("7/10") is held as much as one of its own.
-    const TagLib::PropertyMap stated = stated_fields(held);
+    const auto* v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag);
+    const TagLib::PropertyMap held =
+        v2 == nullptr ? tag->properties() : id3v2_tags_detail::readable_properties(v2);
     TagLib::PropertyMap result;
     for (const auto& [key, values] : delta) {
-        if (values.isEmpty() || tag_holds(tag, held, key, spellings) ||
-            stated.contains(canonical_spelling(key))) {
+        if (values.isEmpty() || tag_holds(tag, held, key, spellings)) {
             result[key] = values;
         }
     }
@@ -401,8 +400,8 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
 }
 
 /**
- * Whether \a values is an empty value ([""], ...) that the read already
- * reports for the key: a round-trip echo, not an edit (ADR-006 R1). Writing it
+ * Whether \a values is an empty value ([""], ...) that the read, \a current by
+ * field, already reports: a round-trip echo, not an edit (ADR-006 R1). Writing it
  * would clear what the projection narrows to empty: a TCON of "200" reads as
  * GENRE [""], and ID3v1 would take "" as "no genre".
  */
@@ -413,30 +412,82 @@ inline bool is_empty_echo(const TagLib::PropertyMap& current,
     for (const auto& value : values) {
         if (!value.isEmpty()) return false;
     }
-    return current.contains(key) && current[key] == values;
+    const TagLib::String field = canonical_spelling(key);
+    return current.contains(field) && current[field] == values;
 }
 
 }  // namespace property_patch_detail
 
+namespace property_patch_detail {
+
 /**
- * \a delta without what \a tags, a file's several ID3v2 tags, already show: a
- * value written back as it was read is no edit of them. A file with one ID3v2
- * tag takes such a write, as TagLib does: it can move a value ID3v1 alone holds
- * there, and one field's other spelling to the standard one.
+ * An edit of a file with several ID3v2 tags, parted by what those tags show: a
+ * field written back as it was read is no edit of them. A file with one ID3v2 tag
+ * takes such a write, as TagLib does: it can move a value ID3v1 alone holds there,
+ * and one field's other spelling to the standard one.
  */
-inline TagLib::PropertyMap without_shown(
-    const TagLib::PropertyMap& delta,
-    const std::vector<TagLib::ID3v2::Tag*>& tags) {
+struct Id3v2Edit {
+    TagLib::PropertyMap changed;
+    TagLib::PropertyMap asShown;
+};
+
+inline Id3v2Edit id3v2_edit(const TagLib::PropertyMap& delta,
+                            const std::vector<TagLib::ID3v2::Tag*>& tags) {
+    using pair_totals_detail::first_non_empty;
     const TagLib::PropertyMap shown =
         stated_fields(merged_properties({tags.begin(), tags.end()}));
-    TagLib::PropertyMap edits;
-    for (const auto& [key, values] : stated_fields(delta)) {
+    Id3v2Edit edit;
+    const auto part = [&](const TagLib::String& key, const TagLib::StringList& values) {
         // No values is a removal, which every tag takes.
-        if (!values.isEmpty() && shown.value(key) == values) continue;
-        edits[key] = values;
+        const bool same = !values.isEmpty() && shown.value(key) == values;
+        (same ? edit.asShown : edit.changed)[key] = values;
+    };
+    for (const auto& [key, values] : delta) {
+        const auto* pair = property_read_detail::pair_of(key);
+        if (pair == nullptr || pair_totals_detail::stated_total(values).isEmpty()) {
+            part(key, values);
+            continue;
+        }
+        // "n/t": each half is a field, and may be the only one that changes.
+        TagLib::PropertyMap stated;
+        stated[key] = values;
+        stated = stated_fields(stated);
+        const TagLib::StringList number = stated.value(key);
+        const TagLib::StringList total = stated.value(pair->totalKey);
+        const bool sameNumber = number == shown.value(key);
+        // "3/0" states no total, and neither does a separate "0".
+        const bool sameTotal =
+            first_non_empty(total) ==
+            pair_totals_detail::stated(first_non_empty(shown.value(pair->totalKey)));
+        if (!sameNumber && (!sameTotal || values.size() > 1)) {
+            edit.changed[key] = values;
+            continue;
+        }
+        (sameNumber ? edit.asShown : edit.changed)[key] = number;
+        (sameTotal ? edit.asShown : edit.changed)[pair->totalKey] = total;
     }
-    return edits;
+    return edit;
 }
+
+/** What \a tag, one of several, takes of \a edit. */
+inline TagLib::PropertyMap id3v2_delta(const TagLib::ID3v2::Tag* tag,
+                                       const Id3v2Edit& edit) {
+    TagLib::PropertyMap delta = edit.changed;
+    const TagLib::PropertyMap own = stated_fields(tag->properties());
+    for (const auto& pair : pair_totals_detail::kPairs) {
+        // A number that goes takes its total with it, unless the edit states
+        // one. Stated as it was read, that is the tag's own.
+        const bool numberGoes = delta.contains(pair.numberKey) &&
+                                !has_text_value(delta[pair.numberKey]);
+        if (numberGoes && property_read_detail::has_value(edit.asShown, pair.totalKey) &&
+            property_read_detail::has_value(own, pair.totalKey)) {
+            delta[pair.totalKey] = own[pair.totalKey];
+        }
+    }
+    return delta;
+}
+
+}  // namespace property_patch_detail
 
 /**
  * Apply \a edits to \a file: each named key changes in TagLib's fan-out and
@@ -452,12 +503,13 @@ inline void apply_property_patch(TagLib::File* file,
     if (file == nullptr || edits.empty()) return;
     const PropertySpellings& spellings = property_spellings();
     const TagLib::PropertyMap current = read_properties(file);
+    const TagLib::PropertyMap currentFields = by_field(current);
     TagLib::PropertyMap delta;
     Mp4AtomNames mp4Atoms;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
         const TagLib::String key(edit.key, TagLib::String::UTF8);
-        if (is_empty_echo(current, key, edit.values)) continue;
+        if (is_empty_echo(currentFields, key, edit.values)) continue;
         delta[key] = edit.values;
         if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
     }
@@ -466,14 +518,13 @@ inline void apply_property_patch(TagLib::File* file,
     const PropertyTargets targets = property_targets(file);
     const std::vector<TagLib::ID3v2::Tag*> id3v2 = id3v2_tags(file);
     const bool several = id3v2.size() > 1;
-    const TagLib::PropertyMap id3v2Delta =
-        several ? without_shown(delta, id3v2) : delta;
+    const Id3v2Edit edit = several ? id3v2_edit(delta, id3v2) : Id3v2Edit();
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
-        const bool isId3v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag) != nullptr;
+        const auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag);
+        const TagLib::PropertyMap own =
+            several && v2 != nullptr ? id3v2_delta(v2, edit) : delta;
         return with_spellings_removed(
-            reconcile_pair_totals(tag, isId3v2 ? id3v2Delta : delta, current,
-                                  fanOut, spellings),
-            spellings);
+            reconcile_pair_totals(tag, own, current, fanOut, spellings), spellings);
     };
     for (TagLib::Tag* tag : targets.fanOut) {
         apply_tag_delta(tag, tag_delta(tag, true), current, mp4Atoms);

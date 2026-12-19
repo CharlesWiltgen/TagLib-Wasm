@@ -15,7 +15,9 @@ const BACKENDS = ["wasi", "emscripten"] as const;
 
 function expectCanonicalEmptyBarcode(file: AudioFile): void {
   const props = file.properties() as Record<string, string[]>;
-  expect(props.barcode, "canonical empty list must win").toStrictEqual([]);
+  expect(props.barcode, "the canonical empty value must win").toStrictEqual([
+    "",
+  ]);
   expect(file.getProperty("barcode")).toBeUndefined();
 }
 

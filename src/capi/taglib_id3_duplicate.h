@@ -52,6 +52,8 @@
 #include <tpropertymap.h>
 #include <tstring.h>
 
+#include <algorithm>
+
 namespace taglib_wasm {
 
 /** True when \a props carries at least one non-empty value for \a key. */
@@ -104,14 +106,26 @@ inline bool id3v2_has_described_comment(const TagLib::ID3v2::Tag* tag) {
  * the target is empty" rule but never acting on a hidden value, nor on a field
  * ID3v2 projects from another frame (TXXX:COMMENT, TXXX:TITLE). A field APEv2
  * carries is not copied either: APEv2 outranks ID3v1 in MPEG's tag union, so
- * the copy would change what tag() reports. Nor is one that \a laterFields, the
- * properties of further ID3v2 tags, state.
+ * the copy would change what tag() reports. Nor is one that a further ID3v2 tag
+ * of the file states.
  */
-inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg,
-                                       const TagLib::PropertyMap& laterFields) {
+inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg) {
     TagLib::ID3v1::Tag const* v1 = mpeg->ID3v1Tag();
     if (v1 == nullptr) return;
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(true);
+    const auto tags = id3v2_tags(mpeg);
+    TagLib::PropertyMap laterFields;
+    for (size_t i = 1; i < tags.size(); ++i) {
+        const auto properties = id3v2_tags_detail::readable_properties(tags[i]);
+        for (const auto& [key, values] : by_field(properties)) {
+            if (has_text_value(values)) laterFields[key] = values;
+        }
+    }
+    const auto carriesText = [&](const char* frameId) {
+        return std::any_of(tags.begin(), tags.end(), [&](const auto* tag) {
+            return id3v2_frames_carry_text(tag, frameId);
+        });
+    };
     const TagLib::PropertyMap ape =
         mpeg->APETag() ? mpeg->APETag()->properties() : TagLib::PropertyMap();
     const TagLib::PropertyMap held = v2->properties();
@@ -121,15 +135,15 @@ inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg,
     };
     // Every fill also requires that no frame of the ID carries text: the
     // getters read the first frame only, and the setters replace them all.
-    if (v2->title().isEmpty() && !id3v2_frames_carry_text(v2, "TIT2") &&
+    if (v2->title().isEmpty() && !carriesText("TIT2") &&
         !hasField("TITLE")) {
         v2->setTitle(v1->title());
     }
-    if (v2->artist().isEmpty() && !id3v2_frames_carry_text(v2, "TPE1") &&
+    if (v2->artist().isEmpty() && !carriesText("TPE1") &&
         !hasField("ARTIST")) {
         v2->setArtist(v1->artist());
     }
-    if (v2->album().isEmpty() && !id3v2_frames_carry_text(v2, "TALB") &&
+    if (v2->album().isEmpty() && !carriesText("TALB") &&
         !hasField("ALBUM")) {
         v2->setAlbum(v1->album());
     }
@@ -139,15 +153,15 @@ inline void duplicate_id3v1_into_id3v2(TagLib::MPEG::File* mpeg,
         !hasField("COMMENT")) {
         v2->setComment(v1->comment());
     }
-    if (v2->genre().isEmpty() && !id3v2_frames_carry_text(v2, "TCON") &&
+    if (v2->genre().isEmpty() && !carriesText("TCON") &&
         !hasField("GENRE")) {
         v2->setGenre(v1->genre());
     }
-    if (v2->year() == 0 && !id3v2_frames_carry_text(v2, "TDRC") &&
+    if (v2->year() == 0 && !carriesText("TDRC") &&
         !hasField("DATE")) {
         v2->setYear(v1->year());
     }
-    if (v2->track() == 0 && !id3v2_frames_carry_text(v2, "TRCK") &&
+    if (v2->track() == 0 && !carriesText("TRCK") &&
         !hasField("TRACKNUMBER")) {
         v2->setTrack(v1->track());
     }
@@ -190,18 +204,17 @@ inline void duplicate_id3_tags_losslessly(TagLib::MPEG::File* mpeg, int tags,
     using TagLib::MPEG::File;
     const bool othersKept = strip != TagLib::File::StripOthers;
     if ((tags & File::ID3v2) && (othersKept || (tags & File::ID3v1))) {
-        TagLib::PropertyMap laterFields;
-        const auto id3v2 = id3v2_tags(mpeg);
-        for (size_t i = 1; i < id3v2.size(); ++i) {
-            for (const auto& [key, values] : by_field(id3v2[i]->properties())) {
-                if (has_text_value(values)) laterFields[key] = values;
-            }
-        }
-        duplicate_id3v1_into_id3v2(mpeg, laterFields);
+        duplicate_id3v1_into_id3v2(mpeg);
     }
     if ((tags & File::ID3v1) && (othersKept || (tags & File::ID3v2))) {
-        for (const auto* v2 : id3v2_tags(mpeg)) {
-            duplicate_id3v2_into_id3v1(v2, mpeg, keepComment30);
+        const auto id3v2 = id3v2_tags(mpeg);
+        for (const auto* v2 : id3v2) {
+            if (v2 == id3v2.front()) {
+                duplicate_id3v2_into_id3v1(v2, mpeg, keepComment30);
+                continue;
+            }
+            const LentId3v2Frames shown(id3v2_tags_detail::readable_frames(v2));
+            duplicate_id3v2_into_id3v1(&shown.scratch, mpeg, keepComment30);
         }
     }
 }

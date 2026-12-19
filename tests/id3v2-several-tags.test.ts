@@ -1,7 +1,7 @@
 /**
  * @fileoverview Files that start with several ID3v2 tags (taglib-mfmy.36).
- * TagLib reads the first and overwrites the rest on every save. Here the first
- * tag wins, later ones fill in what it lacks, an edit reaches every tag that
+ * TagLib reads the first and overwrites the rest on every save. Here all are
+ * kept: the first that holds a field is the one shown for it, an edit reaches every tag that
  * holds the field, and everything else in a later tag keeps its bytes (owner
  * decision 2026-12-18). Expectations are read from the saved bytes.
  */
@@ -1146,6 +1146,237 @@ describe("a file that starts with several ID3v2 tags", () => {
       expect([startTimeMs, endTimeMs, kept]).toStrictEqual([500, 1500, "Own"]);
     });
 
+    it(`[${backend}] an empty field written back hides no value of a later tag`, async () => {
+      const tl = await init();
+      const kept = async (first: Frame, second: Frame) => {
+        const later = id3v2([second, text("TALB", "Album")]);
+        const saved = await edited(
+          tl,
+          cat(id3v2([text("TPE1", "A"), first]), later, await audioOf("mp3")),
+          (f) => f.setProperties(f.properties()),
+        );
+        return Buffer.from(saved).includes(Buffer.from(later));
+      };
+      expect([
+        // A genre number outside the list reads as no genre.
+        await kept(text("TCON", ""), text("TCON", "200")),
+        await kept(text("TIT2", ""), ["TIT2", enc.encode("\u0001secret"), 4]),
+      ]).toStrictEqual([true, true]);
+    });
+
+    it(`[${backend}] a later tag's protected frame is not shown as text`, async () => {
+      const tl = await init();
+      const second = id3v2([["TIT2", enc.encode("\u0007\u0003Grouped"), 0x40]]);
+      const source = cat(
+        id3v2([text("TPE1", "A")]),
+        second,
+        await audioOf("mp3"),
+      );
+      const file = await tl.open(source.slice());
+      const shown = file.properties();
+      file.dispose();
+      const saved = Buffer.from(
+        await edited(tl, source, () => {}, { id3v1: "write" }),
+      );
+      expect([
+        shown,
+        saved.includes(Buffer.from(second)),
+        saved.subarray(-125, -95).toString("latin1").replaceAll("\0", ""),
+      ]).toStrictEqual([{ artist: ["A"] }, true, ""]);
+    });
+
+    it(`[${backend}] a genre number only a later tag holds gets no rival from ID3v1`, async () => {
+      const tl = await init();
+      const v1 = new Uint8Array(128);
+      v1.set(enc.encode("TAGT"));
+      v1[127] = 17;
+      const audio = (await audioOf("mp3")).slice(0, 40_000);
+      const saved = await edited(
+        tl,
+        cat(id3v2([title]), id3v2([text("TCON", "200")]), audio, v1),
+        (f) => f.setProperty("artist", "New"),
+        { id3v1: "write" },
+      );
+      expect(tagsOf(saved)).toStrictEqual([
+        ["TIT2=T", "TPE1=New"],
+        ["TCON=200"],
+      ]);
+    });
+
+    const picture = (mark: string, type: "FrontCover" | "BackCover") => ({
+      mimeType: "image/png",
+      data: enc.encode(`\u0089PNG${mark}`),
+      type,
+      description: "",
+    });
+    const secret: Frame = ["APIC", enc.encode("\u0001secretsecretsecret"), 4];
+
+    it(`[${backend}] an added picture leaves every other picture alone`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const second = id3v2([secret, cover(3, "two")]);
+      const marks = (bytes: Uint8Array) =>
+        tagsOf(bytes).map((frames) =>
+          frames
+            .filter((f) => f.startsWith("APIC"))
+            .map((f) => /secret$|PNG.*$/.exec(f)?.[0] ?? f)
+            .sort((x, y) => x.localeCompare(y)),
+        );
+      const source = cat(id3v2([title, cover(3, "one")]), second, audio);
+      const back = await edited(tl, source, (f) =>
+        f.addPicture(picture("new", "BackCover")),
+      );
+      const front = await edited(tl, source, (f) =>
+        f.addPicture(picture("new", "FrontCover")),
+      );
+      expect([
+        Buffer.from(back).includes(Buffer.from(second)),
+        marks(back),
+        marks(front),
+      ]).toStrictEqual([
+        true,
+        [
+          ["PNGnew", "PNGone"],
+          ["PNGtwo", "secret"],
+        ],
+        [
+          ["PNGnew", "PNGone"],
+          ["PNGnew", "PNGtwo", "secret"],
+        ],
+      ]);
+      const file = await tl.open(cat(id3v2([title, secret]), second, audio));
+      try {
+        file.addPicture(picture("new", "BackCover"));
+        expect(() => file.save()).toThrow(/APIC/);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] pictures written back as read change nothing`, async () => {
+      const tl = await init();
+      const jpg = (mime: string): Frame => [
+        "APIC",
+        cat(enc.encode(`\0${mime}\0\u0003\0`), enc.encode("one")),
+      ];
+      const second = id3v2([cover(3, "two")]);
+      const kept = await Promise.all(
+        ["image/jpg", "image/jpeg ", "IMAGE/JPEG"].map(async (mime) => {
+          const saved = await edited(
+            tl,
+            cat(id3v2([title, jpg(mime)]), second, await audioOf("mp3")),
+            (f) => f.setPictures(f.getPictures()),
+          );
+          return Buffer.from(saved).includes(Buffer.from(second));
+        }),
+      );
+      expect(kept).toStrictEqual([true, true, true]);
+    });
+
+    it(`[${backend}] clearing and replacing pictures reaches an APEv2 cover`, async () => {
+      const tl = await init();
+      const u32 = (n: number) =>
+        Uint8Array.from([0, 8, 16, 24].map((shift) => (n >>> shift) & 0xff));
+      const value = enc.encode("c.png\0PNGape");
+      const body = cat(
+        u32(value.length),
+        u32(2),
+        enc.encode("Cover Art (Front)\0"),
+        value,
+      );
+      const frame = (flags: number) =>
+        cat(
+          enc.encode("APETAGEX"),
+          u32(2000),
+          u32(body.length + 32),
+          u32(1),
+          u32(flags),
+          new Uint8Array(8),
+        );
+      const source = cat(
+        id3v2([title, cover(3, "one")]),
+        id3v2([cover(3, "two")]),
+        await audioOf("mp3"),
+        frame(0xa0000000),
+        body,
+        frame(0x80000000),
+      );
+      const left = async (edit: (f: AudioFile) => void) => {
+        const saved = Buffer.from(await edited(tl, source, edit));
+        return ["one", "two", "ape", "new"].filter((mark) =>
+          saved.includes(`PNG${mark}`),
+        );
+      };
+      expect([
+        await left((f) => f.removePictures()),
+        await left((f) => f.setPictures([picture("new", "FrontCover")])),
+      ]).toStrictEqual([[], ["new"]]);
+    });
+
+    it(`[${backend}] chapters change beside a protected one in a later tag`, async () => {
+      const tl = await init();
+      const times = (start: number) =>
+        Uint8Array.from([0, 0, start, 0, 0, 0, start + 1, 0]);
+      const chapter = (
+        id: string,
+        start: number,
+        name: string,
+        flags = 0,
+        ...more: Frame[]
+      ): Frame => [
+        "CHAP",
+        cat(
+          enc.encode(`${id}\0`),
+          times(start),
+          new Uint8Array(8).fill(0xff),
+          id3v2([text("TIT2", name), ...more]).subarray(10),
+        ),
+        flags,
+      ];
+      const later = [
+        chapter("ac0", 0, "One"),
+        chapter("ac1", 4, "Locked", 4),
+        chapter("ac2", 8, "Two", 0, secret),
+      ];
+      const marks = ["One", "New", "Locked", "Two", "secret"];
+      const about = async (edit: (all: Chapter[]) => Chapter[]) =>
+        tagsOf(
+          await edited(
+            tl,
+            cat(id3v2([title]), id3v2(later), await audioOf("mp3")),
+            (f) => f.setChapters(edit(f.getChapters())),
+          ),
+        ).map((frames) =>
+          marks.filter((mark) => frames.some((f) => f.includes(mark))),
+        );
+      expect({
+        renamed: await about(([one, two]) => [{ ...one, title: "New" }, two]),
+        cleared: await about(() => []),
+      }).toStrictEqual({
+        renamed: [
+          ["New", "Two"],
+          ["New", "Locked", "Two", "secret"],
+        ],
+        // What cannot be read is never shown, so it is not cleared either.
+        cleared: [[], ["Locked"]],
+      });
+    });
+
+    it(`[${backend}] tags that state the same many fields read in good time`, async () => {
+      const tl = await init();
+      const many = (count: number) =>
+        id3v2(
+          Array.from({ length: count }, (_, i) => text("TXXX", `K${i}\0v`)),
+        );
+      const source = cat(many(10_000), many(1990), await audioOf("mp3"));
+      const start = performance.now();
+      const file = await tl.open(source);
+      file.properties();
+      file.setProperty("title", "New");
+      file.dispose();
+      expect(performance.now() - start).toBeLessThan(2500);
+    });
+
     it(`[${backend}] a raw frame write reaches the first tag`, async () => {
       const tl = await init();
       const about = async (second: Frame[], edit: (f: AudioFile) => void) =>
@@ -1397,6 +1628,20 @@ describe("a file that starts with several ID3v2 tags", () => {
         noNumber: await about([total("14")], [number("0/14")], echo),
         // Only the second tag states a total, in a number that is not shown.
         inNumber: await about([number("3")], [number("2/18")], echo),
+        // The number goes; the edit states the total it read.
+        numberGone: await about([number("3/12")], [number("3/14")], (f) =>
+          f.setProperties({ trackNumber: [], totalTracks: ["12"] }),
+        ),
+        emptyNumber: await about([number(""), total("12")], [], echo),
+        emptyTotal: await about(
+          [number("3/12"), text("TXXX", "TOTALTRACKS\0")],
+          [number("5/14")],
+          echo,
+        ),
+        zeroTotal: await about([number("3/0"), total("0")], [], echo),
+        zeroNumber: await about([number("3/12")], [number("3/12")], (f) =>
+          f.setProperty("trackNumber", "0/14"),
+        ),
         renumbered: await about([number("3/12")], [number("3/14")], (f) =>
           f.setProperty("trackNumber", "4"),
         ),
@@ -1406,6 +1651,11 @@ describe("a file that starts with several ID3v2 tags", () => {
         changed: ["3/15", "TRCK=3/15", "TXXX=TRACKTOTAL|15"],
         noNumber: ["/14", "TXXX=TRACKTOTAL|14", "TRCK=0/14"],
         inNumber: ["3/18", "TRCK=3", "TRCK=2/18"],
+        numberGone: ["0/12", "TRCK=0/12", "TRCK=0/14"],
+        emptyNumber: ["/12", "TXXX=TRACKTOTAL|12", ""],
+        emptyTotal: ["3/12", "TRCK=3/12 TXXX=TOTALTRACKS|", "TRCK=5/14"],
+        zeroTotal: ["3/0", "TRCK=3/0 TXXX=TRACKTOTAL|0", ""],
+        zeroNumber: ["0/14", "TRCK=0/14", "TRCK=0/14"],
         renumbered: ["4/12", "TRCK=4/12", "TRCK=4/14"],
       });
     });

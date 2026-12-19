@@ -8,11 +8,12 @@
  * TagLib-Wasm keeps them all (owner decision, 2026-12-18). Each is a live tag
  * of its own; nothing is copied between them:
  *   - A read takes a field from the first tag that holds it: frames through
- *     shown_id3v2_frames, properties through read_properties.
- *   - A write that states what is shown changes nothing. Any other changes the
+ *     shown_id3v2_frames, properties through read_properties. Of a later tag it
+ *     sees readable_frames() only.
+ *   - A write of a field as it is shown is no edit of it. Any other changes the
  *     field in the first tag and in every other that holds it: frames through
- *     set_id3v2_frames, properties through apply_property_patch, chapters
- *     through set_id3v2_chapters.
+ *     set_id3v2_frames and its neighbours, properties through
+ *     apply_property_patch, chapters through set_id3v2_chapters.
  *   - Everything else in a tag stays. taglib_later_id3v2.h finds the later tags
  *     and writes them back.
  * What counts as one field is frame_field().
@@ -26,6 +27,7 @@
 #include "taglib_id3v2_property_delta.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_pair_totals.h"
+#include "taglib_picture_mime.h"
 #include "taglib_property_spellings.h"
 
 #include <id3v2tag.h>
@@ -113,6 +115,18 @@ inline bool is_renderable(const Frame* frame) {
            !frame->header()->tagAlterPreservation();
 }
 
+/**
+ * The frames of a later tag that can be shown. One that TagLib cannot represent
+ * (encrypted, grouped) or render stays as its bytes are.
+ */
+inline std::vector<Frame*> readable_frames(const Tag* tag) {
+    std::vector<Frame*> frames;
+    for (Frame* frame : frames_of(tag)) {
+        if (!is_opaque(frame) && is_renderable(frame)) frames.push_back(frame);
+    }
+    return frames;
+}
+
 /** \a frame's bytes as ID3v2.4, the form two frames are compared in. */
 inline ByteVector frame_bytes(Frame* frame) {
     frame->header()->setVersion(4);
@@ -126,6 +140,11 @@ inline Frame* clone_frame(Frame* frame) {
                                                       &header);
 }
 
+/** The properties a later tag shows. */
+inline TagLib::PropertyMap readable_properties(const Tag* tag) {
+    return LentId3v2Frames(readable_frames(tag)).scratch.properties();
+}
+
 /** The properties \a frame states, by the canonical spelling of each. */
 inline std::set<std::string> property_fields(Frame* frame) {
     std::set<std::string> fields;
@@ -135,6 +154,7 @@ inline std::set<std::string> property_fields(Frame* frame) {
     return fields;
 }
 
+inline constexpr const char* kOpaqueField = "opaque:";
 inline constexpr const char* kPropertyField = "property";
 inline constexpr const char* kChapters = "chapters";
 
@@ -144,21 +164,25 @@ inline constexpr const char* kChapters = "chapters";
  * properties it states; a picture its type; a private, identifier, rating or
  * object frame its owner; synchronized lyrics their language and description;
  * a chapter or table of contents its ID; any other frame, the lists of credits
- * included, is its frame ID.
+ * included, is its frame ID. A frame TagLib cannot represent is a field apart.
  */
 inline std::string frame_field(Frame* frame) {
     using namespace TagLib::ID3v2;
     const std::string id = to_std_string(frame->frameID());
-    if (is_opaque(frame)) return "opaque:" + id;
-    if (id == "TIPL" || id == "TMCL") return id;
+    const std::string opaque = is_opaque(frame) ? kOpaqueField : "";
     if (const auto* f = dynamic_cast<ChapterFrame*>(frame)) {
-        return "CHAP:" + to_std_string(f->elementID());
+        return opaque + "CHAP:" + to_std_string(f->elementID());
     }
     if (const auto* f = dynamic_cast<TableOfContentsFrame*>(frame)) {
-        return "CTOC:" + to_std_string(f->elementID());
+        return opaque + "CTOC:" + to_std_string(f->elementID());
     }
+    if (!opaque.empty()) return opaque + id;
+    if (id == "TIPL" || id == "TMCL") return id;
     if (const auto* f = dynamic_cast<AttachedPictureFrame*>(frame)) {
-        return "APIC:" + std::to_string(static_cast<int>(f->type()));
+        // A type without a name is shown, and written back, as another.
+        const auto type = AttachedPictureFrame::typeFromString(
+            AttachedPictureFrame::typeToString(f->type()));
+        return "APIC:" + std::to_string(static_cast<int>(type));
     }
     if (const auto* f = dynamic_cast<PopularimeterFrame*>(frame)) {
         return "POPM:" + f->email().to8Bit(true);
@@ -217,9 +241,7 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
     for (const Tag* tag : tags) {
         const bool first = tag == tags.front();
         std::set<std::string> own;
-        for (Frame* frame : frames_of(tag)) {
-            // In a later tag, these stay as they are and cannot be shown.
-            if (!first && (is_opaque(frame) || !is_renderable(frame))) continue;
+        for (Frame* frame : first ? frames_of(tag) : readable_frames(tag)) {
             const std::string field = frame_field(frame);
             const std::string list = shown_field(frame, field);
             const bool empty = is_empty_text(frame);
@@ -244,7 +266,9 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
         }
         held.merge(own);
         if (tag == tags.back()) break;
-        for (const auto& [key, values] : stated_fields(tag->properties())) {
+        const TagLib::PropertyMap properties =
+            first ? tag->properties() : readable_properties(tag);
+        for (const auto& [key, values] : stated_fields(properties)) {
             if (!has_text_value(heldProperties.value(key))) {
                 heldProperties[key] = values;
             }
@@ -253,11 +277,12 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
     return shown;
 }
 
-/** \a picture as its content, whatever text encoding and MIME case it has. */
+/** Two pictures of a type, whatever text encoding and MIME spelling they have. */
 inline bool same_picture(const TagLib::ID3v2::AttachedPictureFrame* a,
                          const TagLib::ID3v2::AttachedPictureFrame* b) {
-    return a->type() == b->type() && a->description() == b->description() &&
-           a->mimeType().upper() == b->mimeType().upper() &&
+    return a->description() == b->description() &&
+           normalize_picture_mime(a->mimeType()) ==
+               normalize_picture_mime(b->mimeType()) &&
            a->picture() == b->picture();
 }
 
@@ -274,7 +299,7 @@ inline bool same_lyrics(const TagLib::ID3v2::SynchronizedLyricsFrame* a,
                       });
 }
 
-/** Whether \a a and \a b state the same. */
+/** Whether \a a and \a b, of one field, state the same. */
 inline bool same_frame(Frame* a, Frame* b) {
     using namespace TagLib::ID3v2;
     const auto* picture = dynamic_cast<AttachedPictureFrame*>(a);
@@ -296,6 +321,34 @@ inline FramesByField frames_by_field(const Tag* tag) {
     FramesByField fields;
     for (Frame* frame : frames_of(tag)) fields[frame_field(frame)].push_back(frame);
     return fields;
+}
+
+/**
+ * Make the frames of each of \a fields those in \a fresh, in the first tag and
+ * in each other that holds the field.
+ */
+inline void write_fields(const std::vector<Tag*>& tags, const ByteVector& id,
+                         const std::set<std::string>& fields, FramesByField& fresh) {
+    for (Tag* tag : tags) {
+        const bool first = tag == tags.front();
+        const FramesByField own = frames_by_field(tag);
+        for (const std::string& field : fields) {
+            const auto held = own.find(field);
+            // What a later tag does not show, no write can be about.
+            const bool takes = held != own.end() && !field.starts_with(kOpaqueField);
+            if (!first && !takes) continue;
+            if (held != own.end()) {
+                for (Frame* frame : held->second) {
+                    // The first tag takes the write as it is. Another may state
+                    // the field in a frame of another kind.
+                    if (!first || frame->frameID() == id) tag->removeFrame(frame);
+                }
+            }
+            for (Frame* frame : fresh[field]) {
+                if (Frame* clone = clone_frame(frame)) tag->addFrame(clone);
+            }
+        }
+    }
 }
 
 }  // namespace id3v2_tags_detail
@@ -354,24 +407,43 @@ inline void set_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& id,
     for (const auto& [field, _] : after) {
         if (!before.contains(field)) changed.insert(field);
     }
+    write_fields(tags, id, changed, after);
+}
+
+/**
+ * Add \a fresh to a \a file with several ID3v2 tags: to the first, and to each
+ * other that holds its field, beside what they hold.
+ */
+inline void add_id3v2_frame(TagLib::File* file,
+                            std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
+    using namespace id3v2_tags_detail;
+    const std::vector<Tag*> tags = id3v2_tags(file);
+    const std::string field = frame_field(fresh.get());
+    std::vector<Frame*> shown;
+    for (const auto& frame : shown_frames(tags, fresh->frameID())) {
+        if (frame.field == field) shown.push_back(frame.frame);
+    }
     for (Tag* tag : tags) {
         const bool first = tag == tags.front();
-        const FramesByField own = frames_by_field(tag);
-        for (const std::string& field : changed) {
-            const auto held = own.find(field);
-            if (held == own.end() && !first) continue;
-            if (held != own.end()) {
-                for (Frame* frame : held->second) {
-                    // The first tag takes the write as it is. Another may state
-                    // the field in a frame of another kind.
-                    if (!first || frame->frameID() == id) tag->removeFrame(frame);
-                }
-            }
-            for (Frame* frame : after[field]) {
+        const bool holds = frames_by_field(tag).contains(field);
+        if (!first && !holds) continue;
+        // Alone in the first tag, the new one would hide those of a later tag.
+        if (!holds) {
+            for (Frame* frame : shown) {
                 if (Frame* clone = clone_frame(frame)) tag->addFrame(clone);
             }
         }
+        if (Frame* clone = clone_frame(fresh.get())) tag->addFrame(clone);
     }
+}
+
+/** Make \a fresh all that a \a file with several ID3v2 tags has of its field. */
+inline void replace_id3v2_field(TagLib::File* file,
+                                std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
+    using namespace id3v2_tags_detail;
+    const std::string field = frame_field(fresh.get());
+    FramesByField frames{{field, {fresh.get()}}};
+    write_fields(id3v2_tags(file), fresh->frameID(), {field}, frames);
 }
 
 /**
