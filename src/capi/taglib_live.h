@@ -89,6 +89,9 @@ public:
     /** FLAC ID3v1/v2 strip; inert on every other format. */
     bool stripId3Tags(bool v1, bool v2);
 
+    /** taglib_holds.h; the file must be valid. */
+    bool holds(const char* what) const;
+
     /** Raw ID3v2 frames as msgpack [{id, data, flags}] (MP3 only). */
     tl_error_code readId3v2Frames(const char* id,
                                   uint8_t** outBuf,

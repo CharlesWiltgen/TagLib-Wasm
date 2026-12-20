@@ -343,6 +343,17 @@ inline bool set_pictures(
     return file->setComplexProperties("PICTURE", pictures) || pictures.isEmpty();
 }
 
+/** Whether set_pictures() with an empty list finds a picture to remove. */
+inline bool holds_pictures(TagLib::File* file) {
+    if (!has_id3v2_pictures(file)) {
+        return file->complexPropertyKeys().contains("PICTURE");
+    }
+    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
+    return !shown_id3v2_frames(file, "APIC").empty() ||
+           (mpeg != nullptr && mpeg->APETag() != nullptr &&
+            mpeg->APETag()->complexPropertyKeys().contains("PICTURE"));
+}
+
 /** Append one picture to the physical picture-owning tag, without replacing
  * any existing typed or raw records on that tag or any other tag. */
 inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& given) {

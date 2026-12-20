@@ -144,7 +144,8 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setPictures(pictures: Picture[]): void {
     // An empty list is a clear, not a storage request: every format accepts it.
-    if (pictures.length > 0) assertPicturesSupported(this.getFormat());
+    if (pictures.length === 0) return this.removePictures();
+    assertPicturesSupported(this.getFormat());
     for (const picture of pictures) {
       assertStorableString(picture.mimeType, "picture mime type");
       if (picture.description !== undefined) {
@@ -195,7 +196,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   removePictures(): void {
-    this.handle.removePictures();
+    if (this.handle.holds("pictures")) this.handle.removePictures();
   }
 
   getChapters(): Chapter[] {
@@ -298,6 +299,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void {
     assertMp3(this.getFormat(), "setSynchronizedLyrics");
+    if (lyrics.length === 0) return this.removeId3v2Frames("SYLT");
     for (const entry of lyrics) {
       assertWellFormedString(entry.language, "synchronized lyrics language");
       if (entry.description !== undefined) {
@@ -322,15 +324,11 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setEventTimingCodes(codes: EventTimingCodes | null): void {
     assertMp3(this.getFormat(), "setEventTimingCodes");
-    if (
-      codes !== null &&
-      isWriteBack(codes, () => this.getEventTimingCodes() ?? undefined)
-    ) {
+    if (codes === null) return this.removeId3v2Frames("ETCO");
+    if (isWriteBack(codes, () => this.getEventTimingCodes() ?? undefined)) {
       return;
     }
-    this.handle.setEventTimingCodes(
-      codes === null ? null : toRawEventTimingCodes(codes),
-    );
+    this.handle.setEventTimingCodes(toRawEventTimingCodes(codes));
   }
 
   getBext(): BroadcastAudioExtension | undefined {
@@ -388,9 +386,11 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         );
       }
     }
-    // A rating such as "3/5" is no rating to show, and one to remove.
-    const unread = ratings.length === 0 && this.getProperty("RATING");
-    if (!unread && isWriteBack(ratings, () => this.getRatings())) return;
+    const unchanged =
+      ratings.length === 0
+        ? !this.handle.holds("ratings")
+        : isWriteBack(ratings, () => this.getRatings());
+    if (unchanged) return;
     this.handle.setRatings(
       ratings.map((r) => ({
         rating: sanitizeRatingValue(r.rating),
@@ -411,7 +411,12 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setLyrics(lyrics: UnsyncedLyrics[]): void {
     const texts = (list: UnsyncedLyrics[]) => list.map(({ text }) => text);
-    if (isWriteBack(texts(lyrics), () => texts(this.getLyrics()))) return;
+    if (
+      lyrics.length > 0 &&
+      isWriteBack(texts(lyrics), () => texts(this.getLyrics()))
+    ) {
+      return;
+    }
     for (const lyric of lyrics) {
       assertStorableString(lyric.text, "lyrics text");
       if (lyric.description !== undefined) {
@@ -461,6 +466,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     assertId3v2Format(this.getFormat());
     assertFrameId(id, "write");
     assertFrameBodies(id, data);
+    if (data.length === 0) return this.removeId3v2Frames(id);
     const shown = () => this.getId3v2Frames(id).map((frame) => frame.data);
     if (isWriteBack(data, shown)) return;
     this.handle.setId3v2Frames(id, data);
@@ -469,6 +475,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   removeId3v2Frames(id: string): void {
     assertId3v2Format(this.getFormat());
     assertFrameId(id, "remove");
+    if (this.handle.getId3v2Frames(id).length === 0) return;
     this.handle.removeId3v2Frames(id);
   }
 
@@ -477,10 +484,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   stripId3Tags(opts?: { v1?: boolean; v2?: boolean }): void {
-    this.handle.stripId3Tags({
-      v1: opts?.v1 ?? true,
-      v2: opts?.v2 ?? true,
-    });
+    const held = this.hasId3Tags();
+    const v1 = held.v1 && (opts?.v1 ?? true);
+    const v2 = held.v2 && (opts?.v2 ?? true);
+    if (v1 || v2) this.handle.stripId3Tags({ v1, v2 });
   }
 }
 

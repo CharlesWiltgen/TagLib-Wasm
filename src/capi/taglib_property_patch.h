@@ -547,6 +547,45 @@ inline TagLib::PropertyMap without_odd_year(TagLib::PropertyMap current,
     return current;
 }
 
+/**
+ * All that a removal can take from a tag: the properties it shows and, for what it
+ * does not, the number of its items, or the bytes of an ID3v1 tag.
+ */
+struct TagContent {
+    TagLib::PropertyMap properties;
+    size_t items = 0;
+    TagLib::ByteVector id3v1;
+
+    explicit TagContent(const TagLib::Tag* tag) : properties(tag->properties()) {
+        if (const auto* v2 = dynamic_cast<const TagLib::ID3v2::Tag*>(tag)) {
+            items = v2->frameList().size();
+        } else if (const auto* v1 = dynamic_cast<const TagLib::ID3v1::Tag*>(tag)) {
+            id3v1 = v1->render();
+        } else if (const auto* mp4 = dynamic_cast<const TagLib::MP4::Tag*>(tag)) {
+            items = mp4->itemMap().size();
+        } else if (const auto* asf = dynamic_cast<const TagLib::ASF::Tag*>(tag)) {
+            items = asf->attributeListMap().size();
+        } else if (const auto* ape = dynamic_cast<const TagLib::APE::Tag*>(tag)) {
+            items = ape->itemListMap().size();
+        } else if (const auto* mkv =
+                       dynamic_cast<const TagLib::Matroska::Tag*>(tag)) {
+            items = mkv->simpleTagsList().size();
+        }
+    }
+    bool operator==(const TagContent& other) const {
+        return properties == other.properties && items == other.items &&
+               id3v1 == other.id3v1;
+    }
+};
+
+/** What the tags \a targets names hold. */
+inline std::vector<TagContent> contents_of(const PropertyTargets& targets) {
+    std::vector<TagContent> contents;
+    for (const auto* tag : targets.fanOut) contents.emplace_back(tag);
+    for (const auto* tag : targets.others) contents.emplace_back(tag);
+    return contents;
+}
+
 }  // namespace property_patch_detail
 
 /**
@@ -557,7 +596,7 @@ inline TagLib::PropertyMap without_odd_year(TagLib::PropertyMap current,
  * canonical wire spellings arrive as one map; every tag the edit reaches loses
  * a field's other spellings (taglib_property_spellings.h).
  *
- * \returns whether \a edits changed anything.
+ * \returns whether \a edits changed anything: a removal alone may find nothing.
  */
 inline bool apply_property_patch(TagLib::File* file,
                                  const std::vector<PropertyEdit>& edits) {
@@ -577,6 +616,11 @@ inline bool apply_property_patch(TagLib::File* file,
     const PartedEdit edit = part_edit(delta, current);
     if (edit.changed.isEmpty()) return false;
     const PropertyTargets targets = property_targets(file);
+    const bool onlyRemoves =
+        std::all_of(edit.changed.begin(), edit.changed.end(),
+                    [](const auto& field) { return !has_text_value(field.second); });
+    const auto before =
+        onlyRemoves ? contents_of(targets) : std::vector<TagContent>();
     const TagLib::PropertyMap missing = missing_totals(file, edit, current, targets);
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
         return with_spellings_removed(
@@ -592,7 +636,7 @@ inline bool apply_property_patch(TagLib::File* file,
         apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false), spellings),
                         dated, mp4Atoms);
     }
-    return true;
+    return !onlyRemoves || contents_of(targets) != before;
 }
 
 }  // namespace taglib_wasm

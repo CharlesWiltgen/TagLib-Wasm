@@ -226,7 +226,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       // they are never named here and the save cannot delete them. The whole
       // vector crosses as ONE native operation (validate all, then apply).
       const edits = freeformAtomEdits(raw.getMP4FreeformItems(), items);
-      if (edits.length === 0) return true;
+      if (edits.length === 0) {
+        unchanged = true;
+        return true;
+      }
       const applied = raw.applyMP4AtomEdits(
         edits.map((edit) => [edit.atom, edit.type, edit.values]),
       );

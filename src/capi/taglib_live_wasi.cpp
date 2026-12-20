@@ -303,6 +303,13 @@ uint8_t* tl_live_get_id3v2_frames(int handle, const char* id,
     return out;
 }
 
+int tl_live_holds(int handle, const char* what) {
+    const auto* file = liveHandle(handle);
+    if (file == nullptr || !file->isValid() || what == nullptr)
+        return fail(TL_ERROR_INVALID_INPUT, "live holds: bad handle");
+    return file->holds(what) ? 1 : 0;
+}
+
 int tl_live_strip_id3(int handle, int stripV1, int stripV2) {
     auto* file = liveHandle(handle);
     if (file == nullptr)

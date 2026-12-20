@@ -81,6 +81,7 @@ type NonEditHandleMethod =
   | "getLyrics"
   | "getId3v2Frames"
   | "hasId3Tags"
+  | "holds"
   | "destroy"
   | "invalidate";
 

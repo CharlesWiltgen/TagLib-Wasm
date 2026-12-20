@@ -68,6 +68,7 @@
 #include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_chapter_edit.h"
 #include "../src/capi/taglib_rating_core.h"
+#include "../src/capi/taglib_holds.h"
 #include "../src/capi/taglib_live_save.h"
 #include "../src/capi/taglib_id3v2_frames.h"
 #include "../src/capi/taglib_id3v2_tags.h"
@@ -1062,6 +1063,12 @@ public:
         return obj;
     }
 
+    // taglib_holds.h
+    bool holds(const std::string& what) const {
+        requireValid();
+        return taglib_wasm::file_holds(fileRef->file(), what);
+    }
+
     // Strip spurious ID3 tags from a FLAC file. Caller passes {v1, v2}
     // booleans. No-op on non-FLAC files. The change takes effect on save().
     void stripId3Tags(const val& opts) {
@@ -1233,6 +1240,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("setId3v2Frames", &FileHandle::setId3v2Frames)
         .function("removeId3v2Frames", &FileHandle::removeId3v2Frames)
         .function("hasId3Tags", &FileHandle::hasId3Tags)
+        .function("holds", &FileHandle::holds)
         .function("stripId3Tags", &FileHandle::stripId3Tags)
         .function("destroy", &FileHandle::destroy);
     

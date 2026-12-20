@@ -322,11 +322,16 @@ again replaces the values it never saw.
 nothing in any tag. This holds for every getter with a setter: properties, the
 `tag()` fields, `readTags()` with `applyTags()`, pictures, ratings, lyrics,
 chapters, timed lyrics, event times and raw frames. A property value that differs
-is an edit and replaces every copy. An empty list is a removal: `setRatings([])` also
-deletes a rating that cannot be read as a number, such as `3/5`.
+is an edit and replaces every copy.
+
+An empty list, `null` or an empty text is a removal. It also takes what cannot be
+read: `setRatings([])` deletes a rating such as `3/5`, and `removePictures()` an
+encrypted picture. Chapters are the exception: one that cannot be read stays. A removal that finds nothing is no edit, so `stripId3Tags()` on a
+file without ID3 tags leaves every byte as it is.
 
 **Tests.** `tests/live-edit-model.test.ts` ("writing back what was read saves the
-same bytes as no edit", "values written back as they were read change no tag").
+same bytes as no edit", "values written back as they were read change no tag") and
+`tests/no-op-removals.test.ts`.
 
 ## Property writes: an edit to one field rewrites every tag
 

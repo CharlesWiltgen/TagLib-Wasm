@@ -103,20 +103,15 @@ export function setMP4ItemOnHandle(
     // rtng is the native advisory byte: validate its range, then use the same
     // exact-atom write as every other item.
     assertAdvisoryValue(value);
-    if (value === "") handle.removeMP4Item(key);
-    else handle.setMP4Item(key, value);
-    return;
+  } else {
+    assertItemKeyForm(key);
   }
-  assertItemKeyForm(key);
   // Every atom goes to the item API. The C++ primitive picks the item
   // TagLib's own factory builds for a mapped 4CC and stores it under the
   // caller's exact key, so a standard atom no longer edits its whole field
   // (ADR-010 decision 3). An empty value is the documented clear.
-  if (value === "") {
-    handle.removeMP4Item(key);
-    return;
-  }
-  handle.setMP4Item(key, value);
+  if (value === "") removeMP4ItemFromHandle(handle, format, key);
+  else handle.setMP4Item(key, value);
 }
 
 export function removeMP4ItemFromHandle(
@@ -127,12 +122,8 @@ export function removeMP4ItemFromHandle(
   assertMp4(handle, format);
   assertItemKey(key, "write");
   assertStorableString(key, "MP4 atom key");
-  if (key === "rtng") {
-    handle.removeMP4Item(key);
-    return;
-  }
-  assertItemKeyForm(key);
-  handle.removeMP4Item(key);
+  if (key !== "rtng") assertItemKeyForm(key);
+  if (handle.holds(`mp4:${key}`)) handle.removeMP4Item(key);
 }
 
 export function getMP4FreeformItemsFromHandle(

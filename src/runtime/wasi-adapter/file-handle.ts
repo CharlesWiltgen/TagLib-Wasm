@@ -1,6 +1,7 @@
 /** Live WASI FileHandle: one parsed TagLib file per handle. */
 
 import type {
+  HeldMetadata,
   FileHandle,
   RawChapter,
   RawEventTimingCodes,
@@ -40,6 +41,7 @@ import * as fields from "./structured-fields.ts";
 import * as mp4 from "./mp4-live-reads.ts";
 import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
 import {
+  liveHolds,
   applyLiveStructuredWrite,
   readLiveId3v2Frames,
   setLiveProperties,
@@ -341,6 +343,11 @@ export class WasiFileHandle implements FileHandle {
   hasId3Tags(): { v1: boolean; v2: boolean } {
     this.checkNotDestroyed();
     return fields.hasId3Tags(this.data);
+  }
+
+  holds(what: HeldMetadata): boolean {
+    this.checkNotDestroyed();
+    return liveHolds(this.state.wasi, this.live, what);
   }
 
   stripId3Tags(opts: { v1: boolean; v2: boolean }): boolean {

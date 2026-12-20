@@ -370,19 +370,14 @@ for (const backend of ["wasi", "emscripten"] as const) {
           `${label}: nothing staged by the rejected calls`,
         ).toStrictEqual([]);
 
-        // An empty list has nothing to store and is not an error. SHN has no
-        // writable tag at all, so its bare save fails for a reason unrelated
-        // to pictures; the picture channel is still a no-op there.
+        // Nothing to remove is no edit and no error, also in SHN, which has no
+        // writable tag: the save has nothing to write.
         file.removePictures();
         expect(
           () => file.setPictures([]),
           `${label}: empty setPictures`,
         ).not.toThrow();
-        if (label === "SHN") {
-          expect(file.save(), `${label}: clear (no writable tag)`).toBe(false);
-        } else {
-          expect(file.save(), `${label}: clear`).toStrictEqual(true);
-        }
+        expect(file.save(), `${label}: clear`).toStrictEqual(true);
       } finally {
         file.dispose();
       }

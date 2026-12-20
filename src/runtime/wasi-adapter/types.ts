@@ -69,6 +69,8 @@ export interface WasiModule {
     idPtr: number,
     outSizePtr: number,
   ): number;
+  /** 1 or 0; negative for a bad handle. */
+  tl_live_holds(handle: number, whatPtr: number): number;
   tl_live_strip_id3(handle: number, stripV1: number, stripV2: number): number;
   tl_live_save(handle: number, version: number, id3v1Mode: number): number;
   tl_live_buffer_size(handle: number): number;

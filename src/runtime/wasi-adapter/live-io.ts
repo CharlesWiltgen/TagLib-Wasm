@@ -276,6 +276,23 @@ export function readLiveId3v2Frames(
   );
 }
 
+export function liveHolds(
+  wasi: WasiModule,
+  handle: number,
+  what: string,
+): boolean {
+  using arena = new WasmArena(wasi);
+  const result = wasi.tl_live_holds(handle, arena.allocString(what).ptr);
+  if (result < 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "read tags",
+      " (live handle)",
+    );
+  }
+  return result === 1;
+}
+
 export function stripLiveId3Tags(
   wasi: WasiModule,
   handle: number,

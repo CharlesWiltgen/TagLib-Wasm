@@ -218,22 +218,39 @@ inline void apply_mp4_ratings(TagLib::MP4::File* file,
     tag->setItem(kMp4RatingKey, TagLib::MP4::Item(list));
 }
 
+/** The comment that holds \a file's ratings, or nullptr. */
+inline TagLib::Ogg::XiphComment* ratings_comment(TagLib::File* file, bool create) {
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        return flac->xiphComment(create);
+    }
+    if (auto* vorbis = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
+        return vorbis->tag();
+    }
+    auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file);
+    return opus != nullptr ? opus->tag() : nullptr;
+}
+
+/** Whether apply_ratings_to_file() without entries finds one to remove. */
+inline bool holds_ratings(TagLib::File* file) {
+    if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr) {
+        return !shown_id3v2_frames(file, "POPM").empty();
+    }
+    if (const auto* xiph = ratings_comment(file, false)) {
+        return xiph->contains("RATING");
+    }
+    const auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    return mp4 != nullptr && mp4->tag() != nullptr &&
+           std::any_of(std::begin(kMp4RatingKeys), std::end(kMp4RatingKeys),
+                       [&](const char* atom) { return mp4->tag()->contains(atom); });
+}
+
 inline void apply_ratings_to_file(TagLib::File* file,
                                   const std::vector<RatingEntry>& entries) {
     if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
         apply_mpeg_ratings(mpeg, entries);
         return;
     }
-    TagLib::Ogg::XiphComment* xiph = nullptr;
-    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
-        xiph = flac->xiphComment(true);
-    } else if (auto* vorbis =
-                   dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
-        xiph = vorbis->tag();
-    } else if (auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
-        xiph = opus->tag();
-    }
-    if (xiph != nullptr) {
+    if (auto* xiph = ratings_comment(file, true)) {
         apply_xiph_ratings(xiph, entries);
         return;
     }

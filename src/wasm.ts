@@ -108,6 +108,14 @@ export interface EmscriptenModule {
   onRuntimeInitialized?: () => void;
 }
 
+/** What FileHandle.holds() can tell (src/capi/taglib_holds.h). */
+export type HeldMetadata =
+  | "pictures"
+  | "ratings"
+  | "bext"
+  | "ixml"
+  | `mp4:${string}`;
+
 /**
  * Native save result: a completed render, a refusal that wrote nothing (the
  * handle stays valid), or a failed render.
@@ -211,6 +219,8 @@ export interface FileHandle {
   /** Remove all frames with this ID. */
   removeId3v2Frames(id: string): void;
   hasId3Tags(): { v1: boolean; v2: boolean };
+  /** Whether a removal would find this, also where no getter shows it. */
+  holds(what: HeldMetadata): boolean;
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
   destroy(): void;
   /** Drop the parsed file: only a failed save settles the handle this way. */

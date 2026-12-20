@@ -10,6 +10,7 @@
 
 #include "core/switchable_stream.h"
 #include "core/vector_stream.h"
+#include "taglib_holds.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_live_bridge.h"
 #include "taglib_select.h"
@@ -256,6 +257,10 @@ bool LiveFile::stripId3Tags(bool v1, bool v2) {
     if (!isValid()) return false;
     taglib_wasm::strip_flac_id3_tags(ref_->file(), v1, v2);
     return true;
+}
+
+bool LiveFile::holds(const char* what) const {
+    return taglib_wasm::file_holds(ref_->file(), what);
 }
 
 tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
