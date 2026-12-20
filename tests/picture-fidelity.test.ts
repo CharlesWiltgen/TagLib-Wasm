@@ -27,6 +27,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vite-plus/test";
 import { UnsupportedFormatError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
+import { replaceAudioFilePictureByType } from "../src/taglib/audio-file-surface.ts";
 import type { Picture } from "../src/types.ts";
 import { readFileData } from "../src/utils/file.ts";
 import { BLUE_JPEG, RED_PNG, TEST_PICTURES } from "./test-utils.ts";
@@ -64,24 +65,39 @@ function u32le(value: number): Uint8Array {
   return out;
 }
 
-/** Append an APEv2 tag with one binary front-cover item. */
-function withApeFrontCover(bytes: Uint8Array, data: Uint8Array): Uint8Array {
-  const value = cat(enc.encode("Ape Front"), new Uint8Array([0]), data);
-  const key = enc.encode("Cover Art (Front)");
-  const item = cat(
-    u32le(value.length),
-    u32le(2), // binary item
-    key,
-    new Uint8Array([0]),
-    value,
+/** Append an APEv2 tag of binary items, each a key and its value. */
+function withApeItems(
+  bytes: Uint8Array,
+  items: [string, Uint8Array][],
+): Uint8Array {
+  const body = cat(
+    ...items.map(([key, value]) =>
+      cat(
+        u32le(value.length),
+        u32le(2), // binary item
+        enc.encode(key),
+        new Uint8Array([0]),
+        value,
+      ),
+    ),
   );
   const footer = new Uint8Array(32);
   footer.set(enc.encode("APETAGEX"), 0);
   const view = new DataView(footer.buffer);
   view.setUint32(8, 2000, true);
-  view.setUint32(12, item.length + footer.length, true);
-  view.setUint32(16, 1, true);
-  return cat(bytes, item, footer);
+  view.setUint32(12, body.length + footer.length, true);
+  view.setUint32(16, items.length, true);
+  return cat(bytes, body, footer);
+}
+
+/** Append an APEv2 tag with one binary front-cover item. */
+function withApeFrontCover(bytes: Uint8Array, data: Uint8Array): Uint8Array {
+  return withApeItems(bytes, [
+    [
+      "Cover Art (Front)",
+      cat(enc.encode("Ape Front"), new Uint8Array([0]), data),
+    ],
+  ]);
 }
 
 /** The binary payload of the APEv2 "Cover Art (Front)" item, if present. */
@@ -616,6 +632,8 @@ for (const backend of ["wasi", "emscripten"] as const) {
     }
   });
 
+  // taglib-mfmy.49.1: a picture type is one field across tags, as text is. The
+  // APEv2 front cover stays shown beside the new ID3v2 back cover.
   it(`[${backend}] addPicture on MPEG with APE-only artwork writes ID3v2 for keep and remove`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const base = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
@@ -652,8 +670,8 @@ for (const backend of ["wasi", "emscripten"] as const) {
         const pictures = reopened.getPictures();
         expect(
           pictures.map((picture) => picture.description),
-          `${backend} ${id3v1}: saved picture`,
-        ).toStrictEqual([TEST_PICTURES.backCover.description]);
+          `${backend} ${id3v1}: saved picture, then the APEv2 one`,
+        ).toStrictEqual([TEST_PICTURES.backCover.description, "Ape Front"]);
         expect(
           pictures[0]?.data,
           `${backend} ${id3v1}: picture bytes`,
@@ -664,13 +682,18 @@ for (const backend of ["wasi", "emscripten"] as const) {
     }
   });
 
+  // taglib-mfmy.49.1: the front cover is one field across ID3v2 and APEv2. The
+  // ID3v2 tag takes the shown APEv2 cover and the new one; APEv2, which has one
+  // front slot, keeps the first of them, its own.
   it(`[${backend}] addPicture(FrontCover) on MPEG writes ID3v2 and keeps the APE slot`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const base = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
     const apeArt = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 4, 3, 2, 1, 0]);
     const seed = withApeFrontCover(base, apeArt);
-    const apeBefore = apeFrontCoverBinary(seed);
-    expect(apeBefore, `${backend}: seed APE item`).toBeDefined();
+    expect(
+      apeFrontCoverBinary(seed),
+      `${backend}: seed APE item`,
+    ).toBeDefined();
 
     const file = await taglib.open(seed.slice());
     let saved: Uint8Array;
@@ -684,27 +707,91 @@ for (const backend of ["wasi", "emscripten"] as const) {
     expect(
       sameBytes(
         apeFrontCoverBinary(saved) ?? new Uint8Array(),
-        apeBefore ?? new Uint8Array(),
+        apeFrontCoverBinary(seed) ?? new Uint8Array(),
       ),
       `${backend}: APE front-cover slot untouched`,
     ).toBe(true);
     const reopened = await taglib.open(saved.slice());
     try {
       expect(
-        reopened.getId3v2Frames("APIC").length,
-        `${backend}: ID3v2 APIC written`,
-      ).toStrictEqual(1);
-      const pictures = reopened.getPictures();
+        reopened
+          .getPictures()
+          .map((picture) => [picture.type, picture.description, picture.data]),
+        `${backend}: the APEv2 cover, then the new one, from ID3v2`,
+      ).toStrictEqual([
+        ["FrontCover", "Ape Front", apeArt],
+        ["FrontCover", TEST_PICTURES.frontCover.description, RED_PNG],
+      ]);
       expect(
-        pictures.map((picture) => picture.description),
-        `${backend}: new front kept`,
-      ).toStrictEqual([TEST_PICTURES.frontCover.description]);
-      expect(pictures[0]?.data, `${backend}: new front bytes`).toStrictEqual(
-        RED_PNG,
-      );
+        reopened.getId3v2Frames("APIC").length,
+        `${backend}: both in ID3v2`,
+      ).toStrictEqual(2);
     } finally {
       reopened.dispose();
     }
+  });
+
+  // taglib-mfmy.49.1 review: an APEv2 slot that holds the image shown already
+  // keeps its bytes, the file name some taggers put before it included.
+  it(`[${backend}] an APEv2 copy of the shown cover keeps its file name`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const base = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
+    const file = await taglib.open(base);
+    let withId3: Uint8Array;
+    try {
+      file.setPictures([{ ...TEST_PICTURES.frontCover, description: "" }]);
+      expect(file.save()).toStrictEqual(true);
+      withId3 = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    const named = cat(enc.encode("cover.png\0"), TEST_PICTURES.frontCover.data);
+    const seed = withApeItems(withId3, [["Cover Art (Front)", named]]);
+    const edited = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      edited.addPicture({ ...TEST_PICTURES.backCover, type: "FrontCover" });
+      expect(edited.save(), `${backend}: save`).toStrictEqual(true);
+      saved = edited.getFileBuffer();
+    } finally {
+      edited.dispose();
+    }
+    expect(
+      apeFrontCoverBinary(saved),
+      `${backend}: APEv2 front item`,
+    ).toStrictEqual(named);
+  });
+
+  // taglib-mfmy.49.1 review: an edit of one APEv2 slot rewrote the other through
+  // TagLib's reader, which takes the bytes up to a NUL for a description unless
+  // they start like a JPEG or PNG, so a GIF lost its header.
+  it(`[${backend}] an edit of one APEv2 slot keeps the other's bytes`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const base = await readFileData("tests/test-files/mp3/kiss-snippet.mp3");
+    // Before its first NUL, bytes that are no UTF-8 text.
+    const gif = cat(
+      enc.encode("GIF89a"),
+      Uint8Array.of(0x90, 0x01, 0x2c, 0x01, 0xf7, 0x00, 0x00),
+      enc.encode("GIFBODY"),
+    );
+    const seed = withApeItems(base, [
+      ["Cover Art (Front)", gif],
+      ["Cover Art (Back)", cat(enc.encode("b\0"), BLUE_JPEG)],
+    ]);
+    const before = apeFrontCoverBinary(seed);
+    expect(before, `${backend}: seed front item`).toStrictEqual(gif);
+    const file = await taglib.open(seed.slice());
+    let saved: Uint8Array;
+    try {
+      replaceAudioFilePictureByType(file, TEST_PICTURES.backCover);
+      expect(file.save(), `${backend}: save`).toStrictEqual(true);
+      saved = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    expect(apeFrontCoverBinary(saved), `${backend}: front item`).toStrictEqual(
+      gif,
+    );
   });
 
   it(`[${backend}] Matroska addPicture preserves every picture`, async () => {

@@ -445,6 +445,27 @@ inline void replace_id3v2_field(TagLib::File* file,
 }
 
 /**
+ * Where an ID3v2 tag of \a file holds the field of \a probe, make \a fresh,
+ * frames of that field, all that the tags have of it: in the first tag and in
+ * each other that holds it. Where none holds it, none gains it: the ID3v2 tags
+ * hold a copy of another tag's field (a FLAC's).
+ */
+inline void set_held_id3v2_field(TagLib::File* file, TagLib::ID3v2::Frame* probe,
+                                 const OwnedId3v2Frames& fresh) {
+    using namespace id3v2_tags_detail;
+    const std::string field = frame_field(probe);
+    const std::vector<Tag*> tags = id3v2_tags(file);
+    if (std::none_of(tags.begin(), tags.end(), [&](const Tag* tag) {
+            return frames_by_field(tag).contains(field);
+        })) {
+        return;
+    }
+    FramesByField frames{{field, {}}};
+    for (const auto& frame : fresh) frames[field].push_back(frame.get());
+    write_fields(tags, probe->frameID(), {field}, frames);
+}
+
+/**
  * As set_id3v2_frames, with frames of the given \a bodies. False, and nothing
  * written, when one cannot be made or \a file has no ID3v2 tag to write to.
  */

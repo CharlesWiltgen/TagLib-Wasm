@@ -118,8 +118,8 @@ genre and MusicBrainz IDs.
 
 - Fields and pictures of all the tags are shown. Where two tags disagree, the
   first one's value is, whichever name a program gave the field: an album artist
-  can be `TPE2` or a custom `ALBUM ARTIST` frame. In a FLAC file the pictures are
-  FLAC's own, as with one tag.
+  can be `TPE2` or a custom `ALBUM ARTIST` frame. In a FLAC file, FLAC's own
+  pictures come first (see "Pictures and ratings in a second tag" below).
 - An edit changes the field in every tag that holds it. Players disagree about
   which tag to show, so a value left in one of them would still appear
   somewhere. A picture that is added joins those each tag has.
@@ -439,6 +439,32 @@ without any text is left out, so a map copied to another file clears nothing the
 numeric TCON"), `tests/live-round10-fixes.test.ts` and the native check in
 `tests/capi_property_fanout.test.cpp`.
 
+## Pictures and ratings in a second tag are invisible, and edits leave them
+
+**TagLib.** A file's pictures can stand in more than one tag: a FLAC file's in
+its picture blocks, its Vorbis comment and an ID3v2 tag, an MP3's in ID3v2 and
+APEv2. TagLib reads one of them. A FLAC file whose cover is only in its ID3v2
+tag or its Vorbis comment shows no cover, and `removePictures()` and
+`clearTags()` leave it in the file. A FLAC file's POPM rating in an ID3v2 tag
+is not read either, and in WAV, AIFF, TrueAudio, DSF and DSDIFF, whose tag is
+ID3v2, `setRating()` stored nothing at all.
+
+**TagLib-Wasm.** Each picture type is one field, as a text field is:
+
+- Of each type, the pictures of the first tag that holds it are shown: the
+  format's own (FLAC's picture blocks, an MP3's ID3v2 tag), then the others in
+  TagLib's read order.
+- An edit of a type changes the format's own pictures and every other tag that
+  holds that type. A tag that holds no picture of that type gains none. A
+  removal reaches every tag.
+- Ratings are one field: a FLAC file's Vorbis comment, or, where it has none,
+  its ID3v2 tag. An edit or a removal reaches both, but an ID3v2 tag without a
+  rating gains none. Every format whose tag is ID3v2 stores ratings as POPM.
+
+**Tests.** `tests/secondary-tag-reads.test.ts` ("pictures and ratings that only
+a FLAC's ID3v2 tag holds", "a rating in a format whose tag is ID3v2") and
+`tests/picture-fidelity.test.ts` (an MP3's APEv2 cover).
+
 ## Removing a tag drops the values only it holds
 
 **TagLib.** `strip()` removes a tag with everything in it. A read shows the fields of
@@ -447,7 +473,8 @@ MP3's ID3v1 tag has, was shown, and gone after the removal.
 
 **TagLib-Wasm.** `stripId3Tags()` on a FLAC and `save({ id3v1: "remove" })` on an MP3
 first move every property and the lyrics that only the removed tag holds to the
-format's own tag: FLAC's, or the MP3's ID3v2 tag. A file shows the same values
+format's own tag: FLAC's, or the MP3's ID3v2 tag. A FLAC file's pictures and
+ratings move the same way, to its picture blocks and its Vorbis comment. A file shows the same values
 before and after; a total may change its form, between `"3/12"` and a `totalTracks`
 of its own. No other tag changes. A field you removed first stays gone.
 

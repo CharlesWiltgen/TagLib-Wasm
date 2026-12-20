@@ -40,6 +40,16 @@ inline bool file_carries_id3v2(TagLib::File* file) {
 }
 
 /**
+ * Whether the ID3v2 tags of \a file hold its own pictures and ratings, where a
+ * new one goes. A FLAC's ID3v2 tag stands beside its own: its picture blocks (RFC
+ * 9639, 8.8) and its Vorbis comment.
+ */
+inline bool id3v2_is_own_tag(TagLib::File* file) {
+    return file_carries_id3v2(file) &&
+           dynamic_cast<TagLib::FLAC::File*>(file) == nullptr;
+}
+
+/**
  * The live ID3v2 tag of \a file (MPEG, FLAC, WAV, TrueAudio, DSDIFF, and AIFF
  * and DSF, whose only tag is ID3v2), created when \a create and the format
  * allows it; nullptr when there is none. The live tag, not hasID3v2Tag():

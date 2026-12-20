@@ -1,8 +1,8 @@
 # Working with Track Ratings
 
 TagLib-Wasm provides one API for reading and writing track ratings, normalized to
-a 0.0-1.0 scale: MP3 (ID3v2 POPM) and FLAC/OGG (Vorbis `RATING`) convert
-losslessly at the five star values, while MP4/M4A support varies by player and
+a 0.0-1.0 scale: MP3, WAV, AIFF, TrueAudio, DSF and DSDIFF (ID3v2 POPM) and
+FLAC/OGG (Vorbis `RATING`) convert losslessly at the five star values, while MP4/M4A support varies by player and
 tagger — see [Format-Specific Notes](#format-specific-notes).
 
 ## Quick Start
@@ -43,11 +43,11 @@ This normalized representation allows consistent handling across formats that us
 
 ### Format Storage
 
-| Format            | Storage Location | Native Scale |
-| ----------------- | ---------------- | ------------ |
-| MP3 (ID3v2)       | POPM frame       | 0-255 (POPM) |
-| FLAC/OGG (Vorbis) | RATING comment   | 0.0-1.0      |
-| MP4/M4A           | Custom atom      | Varies       |
+| Format                                         | Storage Location | Native Scale |
+| ---------------------------------------------- | ---------------- | ------------ |
+| MP3, WAV, AIFF, TrueAudio, DSF, DSDIFF (ID3v2) | POPM frame       | 0-255 (POPM) |
+| FLAC/OGG (Vorbis)                              | RATING comment   | 0.0-1.0      |
+| MP4/M4A                                        | Custom atom      | Varies       |
 
 TagLib-Wasm automatically converts between these formats.
 
@@ -236,6 +236,9 @@ for (let i = 0; i < files.length; i++) {
 
 - Rating stored in `RATING` comment field
 - Uses native 0.0-1.0 scale (no conversion needed)
+- A FLAC can also hold POPM ratings in an ID3v2 tag that another program added.
+  They are shown when the Vorbis comment has none. An edit or a removal reaches
+  them too; a FLAC whose ID3v2 tag holds no rating gains none there.
 
 ### MP4/M4A
 

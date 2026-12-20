@@ -13,10 +13,21 @@
  *   `covr` atom instead of removing it. Removing the item keeps
  *   `removePictures()` / `clearTags()` from leaving residue in the file.
  *
- * `add_picture` appends to one physical picture owner (never the tag union):
- * Xiph/FLAC/APE/Matroska/ASF/MP4 append through their own representation. An
- * unrelated union member (e.g. APEv2 artwork beside ID3v2) is never rewritten.
- * ID3v2 pictures are written through taglib_id3v2_tags.h, in one tag or several.
+ * THE TAGLIB BEHAVIOR. A file's pictures can stand in more than one tag: a FLAC's
+ * in its picture blocks, its Vorbis comment and its ID3v2 tag, an MP3's in ID3v2
+ * and APEv2. TagLib reads and writes one of them (FLAC::File::complexProperties
+ * gives the blocks alone), so a cover in another was not shown, and an edit or a
+ * removal left it in the file.
+ *
+ * TagLib-Wasm treats each picture type as one field, as it treats a text field
+ * (taglib-mfmy.49.1, owner decision 2026-12-19). The file's own pictures, where
+ * TagLib's picture write puts them, come first; the other tags hold copies.
+ *   - A read shows, of each type, the pictures of the first that holds it.
+ *   - An edit of a type reaches the file's own pictures and every copy that holds
+ *     that type. A copy that holds none gains none. A removal reaches every tag.
+ *   - Within the file's own pictures, `add_picture` appends to the format's own
+ *     representation (Xiph/FLAC/APE/Matroska/ASF/MP4), and ID3v2 pictures are
+ *     written through taglib_id3v2_tags.h, in one tag or several.
  */
 
 #ifndef TAGLIB_WASM_PICTURES_SUPPORT_H
@@ -25,6 +36,7 @@
 #include "taglib_id3v2_property_delta.h"
 #include "taglib_id3v2_tags.h"
 #include "taglib_picture_mime.h"
+#include "taglib_property_read.h"
 
 #include <apefile.h>
 #include <apetag.h>
@@ -45,6 +57,7 @@
 #include <mpegfile.h>
 #include <tfile.h>
 #include <tpicturetype.h>
+#include <tagunion.h>
 #include <tlist.h>
 #include <tstring.h>
 #include <tvariant.h>
@@ -52,7 +65,10 @@
 #include <xiphcomment.h>
 
 #include <algorithm>
+#include <iterator>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -212,24 +228,56 @@ inline void append_matroska_picture(TagLib::Matroska::File* file,
 
 } // namespace picture_append_detail
 
-/** Whether \a file's pictures are in its ID3v2 tags, of which it can have several. */
-inline bool has_id3v2_pictures(TagLib::File* file) {
-    return file_carries_id3v2(file) &&
-           dynamic_cast<TagLib::FLAC::File*>(file) == nullptr;
-}
-
-/** The pictures of \a file, as TagLib's "PICTURE" property describes each. */
-inline TagLib::List<TagLib::VariantMap> read_pictures(TagLib::File* file) {
+/** The pictures in \a file's ID3v2 tags, as TagLib's "PICTURE" property describes each. */
+inline TagLib::List<TagLib::VariantMap> id3v2_pictures(TagLib::File* file) {
     TagLib::List<TagLib::VariantMap> pictures;
-    if (has_id3v2_pictures(file)) {
-        for (auto* frame : shown_id3v2_frames(file, "APIC")) {
-            for (const auto& picture : id3v2_frame_pictures(frame)) {
-                pictures.append(picture);
-            }
+    for (auto* frame : shown_id3v2_frames(file, "APIC")) {
+        for (const auto& picture : id3v2_frame_pictures(frame)) {
+            pictures.append(picture);
         }
     }
-    // Another tag, APEv2, can hold them where no ID3v2 tag does.
-    return pictures.isEmpty() ? file->complexProperties("PICTURE") : pictures;
+    return pictures;
+}
+
+/** \a file's own pictures. */
+inline TagLib::List<TagLib::VariantMap> own_pictures(TagLib::File* file) {
+    return id3v2_is_own_tag(file) ? id3v2_pictures(file)
+                                     : file->complexProperties("PICTURE");
+}
+
+/**
+ * Where beside \a file's own pictures copies of them can stand: its ID3v2 tags
+ * (a FLAC's), or another tag, a FLAC's Vorbis comment or an MP3's APEv2 tag.
+ */
+struct PictureCopy {
+    bool id3v2 = false;
+    TagLib::Tag* tag = nullptr;
+};
+
+/**
+ * The places of \a file that can hold copies of its pictures, in TagLib's order
+ * of reading its tags (TagUnion::tag(index)). Only a file that carries ID3v2 has
+ * its own pictures apart from them: in its ID3v2 tags, or a FLAC's blocks.
+ */
+inline std::vector<PictureCopy> picture_copies(TagLib::File* file) {
+    const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
+    std::vector<PictureCopy> copies;
+    if (tagUnion == nullptr || !file_carries_id3v2(file)) return copies;
+    for (int index = 0; index < property_read_detail::kUnionSlots; ++index) {
+        TagLib::Tag* tag = tagUnion->tag(index);
+        if (tag == nullptr) continue;
+        if (dynamic_cast<TagLib::ID3v2::Tag*>(tag) == nullptr) {
+            copies.push_back({false, tag});
+        } else if (!id3v2_is_own_tag(file)) {
+            copies.push_back({true, nullptr});
+        }
+    }
+    return copies;
+}
+
+inline TagLib::List<TagLib::VariantMap> copy_pictures(TagLib::File* file,
+                                                      const PictureCopy& copy) {
+    return copy.id3v2 ? id3v2_pictures(file) : copy.tag->complexProperties("PICTURE");
 }
 
 /** A picture as a read shows it, and all that TagLib states about it. */
@@ -239,33 +287,72 @@ struct ShownPicture {
     TagLib::String description;
     TagLib::ByteVector data;
     TagLib::VariantMap stored;
+    /** Whether the file's own pictures hold it, not a copy. */
+    bool own = false;
 };
 
-/** The pictures \a file shows. */
+namespace picture_append_detail {
+
+/** The type of a \a picture to be stored, as a number. */
+inline int picture_type(const TagLib::VariantMap& picture) {
+    return TagLib::Utils::pictureTypeFromString(variant_string(picture, "pictureType"));
+}
+
+/** \a picture as a read shows it; \a untyped is the type of one that has none. */
+inline ShownPicture shown_picture(const TagLib::VariantMap& picture,
+                                  const TagLib::String& untyped) {
+    ShownPicture entry;
+    entry.mimeType = picture.contains("mimeType")
+                         ? variant_string(picture, "mimeType")
+                         : TagLib::String("application/octet-stream");
+    entry.type = TagLib::Utils::pictureTypeFromString(
+        picture.contains("pictureType") ? variant_string(picture, "pictureType")
+                                        : untyped);
+    entry.description = variant_string(picture, "description");
+    entry.data = variant_data(picture);
+    // What the tag leaves out is stated when the picture goes to another.
+    entry.stored = picture;
+    entry.stored["mimeType"] = entry.mimeType;
+    entry.stored["pictureType"] = TagLib::Utils::pictureTypeToString(entry.type);
+    return entry;
+}
+
+/** Whether a caller's \a picture is the one \a shown, by all that a read shows. */
+inline bool same_picture(const ShownPicture& shown, const TagLib::VariantMap& picture) {
+    return shown.mimeType == variant_string(picture, "mimeType") &&
+           shown.type == picture_type(picture) &&
+           shown.description == variant_string(picture, "description") &&
+           shown.data == variant_data(picture);
+}
+
+}  // namespace picture_append_detail
+
+/**
+ * The pictures \a file shows: its own, then from each copy, in turn, those of a
+ * type not shown yet. Of one type, the first that holds it is shown, as for a
+ * text field (taglib_property_read.h).
+ */
 inline std::vector<ShownPicture> shown_pictures(TagLib::File* file) {
     using namespace picture_append_detail;
     // An MP4 cover has no type, and is album art by definition.
     const bool isMp4 = dynamic_cast<TagLib::MP4::File*>(file) != nullptr;
     const TagLib::String untyped = isMp4 ? "Front Cover" : "Other";
     std::vector<ShownPicture> shown;
-    for (const auto& picture : read_pictures(file)) {
-        if (!picture.contains("data")) continue;
-        ShownPicture entry;
-        entry.mimeType = picture.contains("mimeType")
-                             ? variant_string(picture, "mimeType")
-                             : TagLib::String("application/octet-stream");
-        entry.type = TagLib::Utils::pictureTypeFromString(
-            picture.contains("pictureType") ? variant_string(picture, "pictureType")
-                                            : untyped);
-        entry.description = variant_string(picture, "description");
-        entry.data = variant_data(picture);
-        // What the tag leaves out is stated when the picture goes to another.
-        entry.stored = picture;
-        entry.stored["mimeType"] = entry.mimeType;
-        entry.stored["pictureType"] =
-            TagLib::Utils::pictureTypeToString(entry.type);
-        shown.push_back(std::move(entry));
-    }
+    std::set<int> types;
+    const auto show = [&](const TagLib::List<TagLib::VariantMap>& pictures, bool own) {
+        std::set<int> held;
+        for (const auto& picture : pictures) {
+            if (!picture.contains("data")) continue;
+            ShownPicture entry = shown_picture(picture, untyped);
+            if (types.contains(entry.type)) continue;
+            entry.own = own;
+            held.insert(entry.type);
+            shown.push_back(std::move(entry));
+        }
+        types.merge(held);
+    };
+    show(own_pictures(file), true);
+    for (const auto& copy : picture_copies(file)) show(copy_pictures(file, copy), false);
     return shown;
 }
 
@@ -277,22 +364,17 @@ inline TagLib::VariantMap normalized_picture(TagLib::VariantMap picture) {
 }
 
 /**
- * The caller's \a pictures as they are to be stored in \a file. One the file shows
- * already keeps what else is stored with it (ADR-012): a Matroska attachment its
- * name, a FLAC picture its size.
+ * The caller's \a pictures as they are to be stored. One the file shows already,
+ * of those \a shown, keeps what else is stored with it (ADR-012): a Matroska
+ * attachment its name, a FLAC picture its size.
  */
 inline TagLib::List<TagLib::VariantMap> pictures_to_store(
-    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& pictures) {
+    std::vector<ShownPicture> shown, const TagLib::List<TagLib::VariantMap>& pictures) {
     using namespace picture_append_detail;
-    auto shown = shown_pictures(file);
     TagLib::List<TagLib::VariantMap> out;
     for (const auto& picture : pictures) {
         const auto same = std::find_if(shown.begin(), shown.end(), [&](const auto& s) {
-            return s.mimeType == variant_string(picture, "mimeType") &&
-                   s.type == TagLib::Utils::pictureTypeFromString(
-                                 variant_string(picture, "pictureType")) &&
-                   s.description == variant_string(picture, "description") &&
-                   s.data == variant_data(picture);
+            return same_picture(s, picture);
         });
         if (same == shown.end()) {
             out.append(normalized_picture(picture));
@@ -304,7 +386,125 @@ inline TagLib::List<TagLib::VariantMap> pictures_to_store(
     return out;
 }
 
-/** Replace all pictures on \a file. An empty list clears them.
+/**
+ * Make \a fresh the pictures of \a type in \a xiph; every other picture keeps its
+ * object. With \a heldOnly, a comment that holds none of that type gains none.
+ */
+inline void set_xiph_pictures(TagLib::Ogg::XiphComment* xiph, int type,
+                              const TagLib::List<TagLib::VariantMap>& fresh,
+                              bool heldOnly) {
+    // pictureList() returns an implicitly shared copy whose internal list owns
+    // the pictures (autoDelete). Collect pointers into an independent non-owning
+    // vector and destroy that shared copy BEFORE any mutation: otherwise its
+    // destructor deletes removed/untouched pictures still owned by the tag (or
+    // the removed pointer again).
+    std::vector<TagLib::FLAC::Picture*> matching;
+    {
+        const TagLib::List<TagLib::FLAC::Picture*> pictures = xiph->pictureList();
+        for (auto* existing : pictures) {
+            // A type without a name is shown as another (shown_picture).
+            if (TagLib::Utils::pictureTypeFromString(TagLib::FLAC::Picture::typeToString(
+                    existing->type())) == type) {
+                matching.push_back(existing);
+            }
+        }
+    }
+    if (heldOnly && matching.empty()) return;
+    for (auto* existing : matching) xiph->removePicture(existing, true);
+    for (const auto& picture : fresh) {
+        xiph->addPicture(picture_append_detail::flac_picture_from_variant(picture));
+    }
+}
+
+/**
+ * Make the first of \a fresh the picture of \a type in \a tag, an APEv2 tag beside
+ * the file's own pictures, where it holds one and not that image already. The tag
+ * has one front and one back slot (APE::Tag::complexProperties); the other slot is
+ * not touched.
+ */
+inline void set_ape_copy_slot(TagLib::APE::Tag* tag, int type,
+                              const TagLib::List<TagLib::VariantMap>& fresh) {
+    using namespace picture_append_detail;
+    const bool back = type == TagLib::FLAC::Picture::BackCover;
+    if (!back && type != TagLib::FLAC::Picture::FrontCover) return;
+    const TagLib::String key = back ? "COVER ART (BACK)" : "COVER ART (FRONT)";
+    TagLib::List<TagLib::VariantMap> held;
+    for (const auto& picture : tag->complexProperties("PICTURE")) {
+        if (picture_type(picture) == type) held.append(picture);
+    }
+    if (held.isEmpty()) return;
+    if (fresh.isEmpty()) {
+        tag->removeItem(key);
+        return;
+    }
+    // The same image stays as it is, with the file name some taggers put
+    // before it, which TagLib reads as a description.
+    if (variant_data(held.front()) == variant_data(fresh.front())) return;
+    set_ape_cover(tag, key, fresh.front());
+}
+
+/**
+ * Make \a fresh what \a copy holds of the pictures of \a type, through the tag's
+ * own API, so that what else it holds keeps its bytes. A copy that holds none of
+ * that type gains none.
+ */
+inline void set_copy_pictures(TagLib::File* file, const PictureCopy& copy, int type,
+                              const TagLib::List<TagLib::VariantMap>& fresh) {
+    using namespace picture_append_detail;
+    if (copy.id3v2) {
+        TagLib::VariantMap ofType;
+        ofType["pictureType"] = TagLib::Utils::pictureTypeToString(type);
+        const std::unique_ptr<TagLib::ID3v2::Frame> probe(id3v2_picture_frame(ofType));
+        OwnedId3v2Frames frames;
+        for (const auto& picture : fresh) {
+            frames.emplace_back(id3v2_picture_frame(picture));
+        }
+        set_held_id3v2_field(file, probe.get(), frames);
+    } else if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(copy.tag)) {
+        set_xiph_pictures(xiph, type, fresh, true);
+    } else if (auto* ape = dynamic_cast<TagLib::APE::Tag*>(copy.tag)) {
+        set_ape_copy_slot(ape, type, fresh);
+    }
+}
+
+/** Remove every picture \a copy holds. */
+inline void clear_copy_pictures(TagLib::File* file, const PictureCopy& copy) {
+    if (copy.id3v2) {
+        set_id3v2_frames(file, "APIC", {});
+    } else {
+        copy.tag->setComplexProperties("PICTURE", {});
+    }
+}
+
+/** Replace all of \a file's own pictures with \a pictures; see set_pictures(). */
+inline bool set_own_pictures(TagLib::File* file,
+                             const TagLib::List<TagLib::VariantMap>& pictures) {
+    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+        if (pictures.isEmpty()) {
+            if (auto* tag = mp4->tag()) tag->removeItem("covr");
+            return true;
+        }
+        return file->setComplexProperties("PICTURE", pictures);
+    }
+
+    if (id3v2_is_own_tag(file)) {
+        OwnedId3v2Frames frames;
+        for (const auto& picture : pictures) {
+            frames.emplace_back(picture_append_detail::id3v2_picture_frame(picture));
+        }
+        set_id3v2_frames(file, "APIC", std::move(frames));
+        return true;
+    }
+
+    if (!pictures.isEmpty()) ensure_picture_tag(file);
+    return file->setComplexProperties("PICTURE", pictures) || pictures.isEmpty();
+}
+
+/** Replace all pictures on \a file. An empty list clears them, in every tag.
+ *
+ * A copy takes the types whose pictures change, where it holds that type. The
+ * file's own pictures take those types and keep the others they hold, in the
+ * caller's order (taglib-mfmy.49.1).
  *
  * An empty list always succeeds: there is nothing to store, so a format with no
  * picture-capable tag has no work to fail. A non-empty list returns false when
@@ -315,52 +515,76 @@ inline TagLib::List<TagLib::VariantMap> pictures_to_store(
  * \returns whether the write found a tag that can store pictures. */
 inline bool set_pictures(
     TagLib::File* file, const TagLib::List<TagLib::VariantMap>& given) {
+    using namespace picture_append_detail;
     if (!file) return false;
-    const auto pictures = pictures_to_store(file, given);
-    if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
-        if (pictures.isEmpty()) {
-            if (auto* tag = mp4->tag()) tag->removeItem("covr");
-            return true;
-        }
-        return file->setComplexProperties("PICTURE", pictures);
+    const auto shown = shown_pictures(file);
+    const auto pictures = pictures_to_store(shown, given);
+    const auto copies = picture_copies(file);
+    if (pictures.isEmpty()) {
+        for (const auto& copy : copies) clear_copy_pictures(file, copy);
+        return set_own_pictures(file, pictures);
     }
-
-    if (has_id3v2_pictures(file)) {
-        OwnedId3v2Frames frames;
-        for (const auto& picture : pictures) {
-            frames.emplace_back(picture_append_detail::id3v2_picture_frame(picture));
-        }
-        set_id3v2_frames(file, "APIC", std::move(frames));
-        // As TagUnion::setComplexProperties does, to the tag beside them.
-        auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-        if (mpeg != nullptr && mpeg->APETag() != nullptr) {
-            mpeg->APETag()->setComplexProperties("PICTURE", pictures);
-        }
-        return true;
+    std::map<int, std::vector<ShownPicture>> before;
+    std::map<int, TagLib::List<TagLib::VariantMap>> after;
+    std::set<int> own;
+    for (const auto& entry : shown) {
+        before[entry.type].push_back(entry);
+        if (entry.own) own.insert(entry.type);
     }
-
-    if (!pictures.isEmpty()) ensure_picture_tag(file);
-    return file->setComplexProperties("PICTURE", pictures) || pictures.isEmpty();
+    for (const auto& picture : pictures) after[picture_type(picture)].append(picture);
+    std::set<int> changed;
+    for (const auto& [type, list] : before) {
+        if (!after.contains(type)) changed.insert(type);
+    }
+    for (const auto& [type, list] : after) {
+        const auto was = before.find(type);
+        if (was == before.end() || was->second.size() != list.size() ||
+            !std::equal(list.begin(), list.end(), was->second.begin(),
+                        [](const auto& picture, const auto& entry) {
+                            return same_picture(entry, picture);
+                        })) {
+            changed.insert(type);
+        }
+    }
+    TagLib::List<TagLib::VariantMap> ownPictures;
+    for (const auto& picture : pictures) {
+        const int type = picture_type(picture);
+        if (changed.contains(type) || own.contains(type)) ownPictures.append(picture);
+    }
+    for (const auto& copy : copies) {
+        for (const int type : changed) set_copy_pictures(file, copy, type, after[type]);
+    }
+    // The file's own pictures change also when only their order does.
+    std::vector<ShownPicture> shownOwn;
+    std::copy_if(shown.begin(), shown.end(), std::back_inserter(shownOwn),
+                 [](const auto& entry) { return entry.own; });
+    const bool ownChanges =
+        ownPictures.size() != shownOwn.size() ||
+        !std::equal(ownPictures.begin(), ownPictures.end(), shownOwn.begin(),
+                    [](const auto& picture, const auto& entry) {
+                        return same_picture(entry, picture);
+                    });
+    return !ownChanges || set_own_pictures(file, ownPictures);
 }
 
 /** Whether set_pictures() with an empty list finds a picture to remove. */
 inline bool holds_pictures(TagLib::File* file) {
-    if (!has_id3v2_pictures(file)) {
-        return file->complexPropertyKeys().contains("PICTURE");
-    }
-    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
-    return !shown_id3v2_frames(file, "APIC").empty() ||
-           (mpeg != nullptr && mpeg->APETag() != nullptr &&
-            mpeg->APETag()->complexPropertyKeys().contains("PICTURE"));
+    const auto holds = [&](const PictureCopy& copy) {
+        return copy.id3v2 ? !shown_id3v2_frames(file, "APIC").empty()
+                          : copy.tag->complexPropertyKeys().contains("PICTURE");
+    };
+    const auto copies = picture_copies(file);
+    const bool own = id3v2_is_own_tag(file)
+                         ? !shown_id3v2_frames(file, "APIC").empty()
+                         : file->complexPropertyKeys().contains("PICTURE");
+    return own || std::any_of(copies.begin(), copies.end(), holds);
 }
 
-/** Append one picture to the physical picture-owning tag, without replacing
- * any existing typed or raw records on that tag or any other tag. */
-inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& given) {
+/** Append one \a picture to \a file's own pictures, without replacing any
+ * existing typed or raw records there. */
+inline bool add_own_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
     using namespace picture_append_detail;
-    if (!file) return false;
-    const TagLib::VariantMap picture = normalized_picture(given);
-    if (has_id3v2_pictures(file)) {
+    if (id3v2_is_own_tag(file)) {
         add_id3v2_frame(file, std::unique_ptr<TagLib::ID3v2::Frame>(
                                   id3v2_picture_frame(picture)));
         return true;
@@ -394,16 +618,13 @@ inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& given) {
     return false;
 }
 
-/** Replace every picture of the requested type in the physical picture-owning
- * tag, leaving all other native picture entries untouched (FLAC/Xiph geometry
- * and palette fields stay on their existing objects). */
-inline bool replace_picture_by_type(TagLib::File* file,
-                                    const TagLib::VariantMap& given) {
+/** Replace every picture of \a picture's type in \a file's own pictures,
+ * leaving all other native picture entries untouched (FLAC/Xiph geometry and
+ * palette fields stay on their existing objects). */
+inline bool replace_own_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
     using namespace picture_append_detail;
-    if (!file) return false;
-    const TagLib::VariantMap picture = normalized_picture(given);
     const TagLib::String typeName = variant_string(picture, "pictureType");
-    if (has_id3v2_pictures(file)) {
+    if (id3v2_is_own_tag(file)) {
         replace_id3v2_field(file, std::unique_ptr<TagLib::ID3v2::Frame>(
                                       id3v2_picture_frame(picture)));
         return true;
@@ -464,30 +685,52 @@ inline bool replace_picture_by_type(TagLib::File* file,
     }
 
     if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag())) {
-        const auto targetType =
-            TagLib::FLAC::Picture::typeFromString(typeName);
-        // pictureList() returns an implicitly shared copy whose internal list
-        // owns the pictures (autoDelete). Collect pointers into an independent
-        // non-owning vector and destroy that shared copy BEFORE any mutation:
-        // otherwise its destructor deletes removed/untouched pictures still
-        // owned by the tag (or the removed pointer again).
-        std::vector<TagLib::FLAC::Picture*> matching;
-        {
-            const TagLib::List<TagLib::FLAC::Picture*> pictures =
-                xiph->pictureList();
-            for (auto* existing : pictures) {
-                if (existing->type() == targetType) {
-                    matching.push_back(existing);
-                }
-            }
-        }
-        for (auto* existing : matching) {
-            xiph->removePicture(existing, true);
-        }
-        xiph->addPicture(flac_picture_from_variant(picture));
+        set_xiph_pictures(xiph, picture_type(picture), {picture}, false);
         return true;
     }
     return false;
+}
+
+/**
+ * Append \a given to the pictures of its type: in \a file's own pictures, and in
+ * each copy that holds that type. Where only a copy holds it, the file's own
+ * pictures take the copy's first, or the new one would hide them.
+ */
+inline bool add_picture(TagLib::File* file, const TagLib::VariantMap& given) {
+    using namespace picture_append_detail;
+    if (!file) return false;
+    const TagLib::VariantMap picture = normalized_picture(given);
+    const int type = picture_type(picture);
+    TagLib::List<TagLib::VariantMap> ofType;
+    bool own = false;
+    for (const auto& entry : shown_pictures(file)) {
+        if (entry.type != type) continue;
+        ofType.append(entry.stored);
+        own = own || entry.own;
+    }
+    if (!own) {
+        for (const auto& shown : ofType) add_own_picture(file, shown);
+    }
+    ofType.append(picture);
+    for (const auto& copy : picture_copies(file)) {
+        set_copy_pictures(file, copy, type, ofType);
+    }
+    return add_own_picture(file, picture);
+}
+
+/**
+ * Make \a given the one picture of its type: in \a file's own pictures, and in
+ * each copy that holds that type.
+ */
+inline bool replace_picture_by_type(TagLib::File* file,
+                                    const TagLib::VariantMap& given) {
+    using namespace picture_append_detail;
+    if (!file) return false;
+    const TagLib::VariantMap picture = normalized_picture(given);
+    for (const auto& copy : picture_copies(file)) {
+        set_copy_pictures(file, copy, picture_type(picture), {picture});
+    }
+    return replace_own_picture(file, picture);
 }
 
 } // namespace taglib_wasm

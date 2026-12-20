@@ -3176,10 +3176,16 @@ describe("an edit that differs little from what was read is made", () => {
         await mp3With({ id3v2: [textFrame("TIT2", "T")], ape: [cover] }),
       );
       try {
-        file.setPictures([
-          ...file.getPictures(),
-          { mimeType: "image/png", data: enc.encode("New"), type: "BackCover" },
-        ]);
+        // A second front cover: ID3v2 takes the shown APEv2 one first
+        // (taglib-mfmy.49.1).
+        file.addPicture({
+          mimeType: "image/png",
+          data: enc.encode("New"),
+          type: "FrontCover",
+        });
+        expect(file.getId3v2Frames("APIC").length, "both covers in ID3v2").toBe(
+          2,
+        );
         expect(file.getPictures().map((p) => p.mimeType)).toStrictEqual([
           "application/octet-stream",
           "image/png",

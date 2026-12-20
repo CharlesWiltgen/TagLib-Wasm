@@ -296,10 +296,19 @@ describe("a correct APEv2 footer is believed with odd items in the tag", () => {
             // An MP3's MOOD reaches APEv2 only when TagLib can read it there.
             const source = cat(audio, build(header));
             if (!header && needHeader.has(name)) {
-              await expect(
-                saved(tl, source, (file) => file.setPictures([COVER])),
-                label,
-              ).rejects.toThrow("APEv2");
+              const edit = saved(tl, source, (file) =>
+                file.setPictures([COVER]),
+              );
+              if (format === "MP3") {
+                // Its pictures go to ID3v2, and the APEv2 tag, which holds
+                // none, gains none (taglib-mfmy.49.1): it stays as it is.
+                expect(
+                  endsWith(withoutId3v1(await edit), build(header)),
+                  label,
+                ).toBe(true);
+              } else {
+                await expect(edit, label).rejects.toThrow("APEv2");
+              }
               continue;
             }
             const bytes = await saved(tl, source, (file) =>
@@ -453,10 +462,19 @@ describe("an edit of an APEv2 tag with a wrong footer keeps the audio", () => {
           const source = cat(audio, broken);
           const file = await tl.open(source.slice());
           try {
-            // A cover reaches the APEv2 tag on every format, MP3 included.
             file.setPictures([COVER]);
-            expect(() => file.save(), name).toThrow("APEv2");
-            expect(same(file.getFileBuffer(), source), name).toBe(true);
+            if (format === "MP3") {
+              // Its pictures go to ID3v2, and the APEv2 tag, which holds none,
+              // gains none (taglib-mfmy.49.1): it stays as it is.
+              expect(file.save(), name).toBe(true);
+              expect(
+                endsWith(withoutId3v1(file.getFileBuffer()), broken),
+                name,
+              ).toBe(true);
+            } else {
+              expect(() => file.save(), name).toThrow("APEv2");
+              expect(same(file.getFileBuffer(), source), name).toBe(true);
+            }
           } finally {
             file.dispose();
           }
@@ -559,7 +577,25 @@ describe("an APEv2 tag with a wrong footer keeps all its items", () => {
           try {
             file.setPictures([COVER]);
             file.setProperty("title", "New");
-            expect(() => file.save(), name).toThrow(/APEv2 tag's start/);
+            if (format === "MP3") {
+              // Its pictures go to ID3v2, and the APEv2 tag, which holds none,
+              // gains none (taglib-mfmy.49.1). The title reaches the tag where
+              // TagLib reads one there, and the save is refused; elsewhere the
+              // tag stays as it is.
+              let refused = false;
+              try {
+                file.save();
+              } catch (error) {
+                refused = /APEv2 tag's start/.test(String(error));
+                if (!refused) throw error;
+              }
+              expect(
+                refused || endsWith(withoutId3v1(file.getFileBuffer()), tag),
+                name,
+              ).toBe(true);
+            } else {
+              expect(() => file.save(), name).toThrow(/APEv2 tag's start/);
+            }
           } finally {
             file.dispose();
           }

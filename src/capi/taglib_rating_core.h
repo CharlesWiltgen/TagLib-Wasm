@@ -90,8 +90,8 @@ inline double mp4_int_rating(int value) {
     return value > 100 ? value / 255.0 : value / 100.0;
 }
 
-inline void collect_mpeg_ratings(TagLib::MPEG::File* file,
-                                 std::vector<RatingEntry>& out) {
+inline void collect_id3v2_ratings(TagLib::File* file,
+                                  std::vector<RatingEntry>& out) {
     for (const auto* frame : shown_id3v2_frames(file, "POPM")) {
         auto const* popm =
             dynamic_cast<const TagLib::ID3v2::PopularimeterFrame*>(frame);
@@ -153,32 +153,47 @@ inline void collect_mp4_ratings(TagLib::MP4::File* file,
     }
 }
 
+/** The Vorbis comment that holds \a file's own ratings, or nullptr. */
+inline TagLib::Ogg::XiphComment* ratings_comment(TagLib::File* file, bool create) {
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
+        return flac->xiphComment(create);
+    }
+    if (auto* vorbis = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
+        return vorbis->tag();
+    }
+    auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file);
+    return opus != nullptr ? opus->tag() : nullptr;
+}
+
+/**
+ * Whether \a file's ID3v2 tags hold copies of its ratings, beside its own (a
+ * FLAC's, taglib-mfmy.49.1). A copy is shown where the file's own holds none.
+ */
+inline bool id3v2_copies_ratings(TagLib::File* file) {
+    return file_carries_id3v2(file) && !id3v2_is_own_tag(file);
+}
+
+/**
+ * The ratings \a file shows. They are one field: the file's own, or, where it
+ * holds none, a copy's. In every format whose own tag is ID3v2 they are its POPM
+ * frames (taglib-mfmy.77).
+ */
 inline void collect_ratings(TagLib::File* file,
                             std::vector<RatingEntry>& out) {
     if (file == nullptr) return;
-    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
-        collect_mpeg_ratings(mpeg, out);
-        return;
-    }
-    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
-        collect_xiph_ratings(flac->xiphComment(), out);
-        return;
-    }
-    if (auto* vorbis = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
-        collect_xiph_ratings(vorbis->tag(), out);
-        return;
-    }
-    if (auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
-        collect_xiph_ratings(opus->tag(), out);
+    if (id3v2_is_own_tag(file)) {
+        collect_id3v2_ratings(file, out);
         return;
     }
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         collect_mp4_ratings(mp4, out);
+        return;
     }
+    collect_xiph_ratings(ratings_comment(file, false), out);
+    if (out.empty() && id3v2_copies_ratings(file)) collect_id3v2_ratings(file, out);
 }
 
-inline void apply_mpeg_ratings(TagLib::MPEG::File* file,
-                               const std::vector<RatingEntry>& entries) {
+inline OwnedId3v2Frames popm_frames(const std::vector<RatingEntry>& entries) {
     OwnedId3v2Frames frames;
     for (const auto& entry : entries) {
         auto popm = std::make_unique<TagLib::ID3v2::PopularimeterFrame>();
@@ -189,7 +204,17 @@ inline void apply_mpeg_ratings(TagLib::MPEG::File* file,
         popm->setCounter(entry.counter);
         frames.push_back(std::move(popm));
     }
-    set_id3v2_frames(file, "POPM", std::move(frames));
+    return frames;
+}
+
+/**
+ * Make \a entries the ratings that \a file's ID3v2 tags hold as a copy, where they
+ * hold one, as an MP3's are written. Where they hold none, none is added.
+ */
+inline void apply_copied_id3v2_ratings(TagLib::File* file,
+                                       const std::vector<RatingEntry>& entries) {
+    if (shown_id3v2_frames(file, "POPM").empty()) return;
+    set_id3v2_frames(file, "POPM", popm_frames(entries));
 }
 
 inline void apply_xiph_ratings(TagLib::Ogg::XiphComment* xiph,
@@ -218,45 +243,33 @@ inline void apply_mp4_ratings(TagLib::MP4::File* file,
     tag->setItem(kMp4RatingKey, TagLib::MP4::Item(list));
 }
 
-/** The comment that holds \a file's ratings, or nullptr. */
-inline TagLib::Ogg::XiphComment* ratings_comment(TagLib::File* file, bool create) {
-    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(file)) {
-        return flac->xiphComment(create);
-    }
-    if (auto* vorbis = dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
-        return vorbis->tag();
-    }
-    auto* opus = dynamic_cast<TagLib::Ogg::Opus::File*>(file);
-    return opus != nullptr ? opus->tag() : nullptr;
-}
-
 /** Whether apply_ratings_to_file() without entries finds one to remove. */
 inline bool holds_ratings(TagLib::File* file) {
-    if (dynamic_cast<TagLib::MPEG::File*>(file) != nullptr) {
-        return !shown_id3v2_frames(file, "POPM").empty();
+    const bool id3v2 = !shown_id3v2_frames(file, "POPM").empty();
+    if (id3v2_is_own_tag(file)) return id3v2;
+    if (const auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
+        return mp4->tag() != nullptr &&
+               std::any_of(std::begin(kMp4RatingKeys), std::end(kMp4RatingKeys),
+                           [&](const char* atom) { return mp4->tag()->contains(atom); });
     }
-    if (const auto* xiph = ratings_comment(file, false)) {
-        return xiph->contains("RATING");
-    }
-    const auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
-    return mp4 != nullptr && mp4->tag() != nullptr &&
-           std::any_of(std::begin(kMp4RatingKeys), std::end(kMp4RatingKeys),
-                       [&](const char* atom) { return mp4->tag()->contains(atom); });
+    const auto* xiph = ratings_comment(file, false);
+    return (xiph != nullptr && xiph->contains("RATING")) ||
+           (id3v2 && id3v2_copies_ratings(file));
 }
 
+/** Make \a entries \a file's ratings: its own, and each copy's (collect_ratings()). */
 inline void apply_ratings_to_file(TagLib::File* file,
                                   const std::vector<RatingEntry>& entries) {
-    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file)) {
-        apply_mpeg_ratings(mpeg, entries);
-        return;
-    }
-    if (auto* xiph = ratings_comment(file, true)) {
-        apply_xiph_ratings(xiph, entries);
+    if (id3v2_is_own_tag(file)) {
+        set_id3v2_frames(file, "POPM", popm_frames(entries));
         return;
     }
     if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         apply_mp4_ratings(mp4, entries);
+        return;
     }
+    if (id3v2_copies_ratings(file)) apply_copied_id3v2_ratings(file, entries);
+    if (auto* xiph = ratings_comment(file, true)) apply_xiph_ratings(xiph, entries);
 }
 
 }  // namespace taglib_wasm

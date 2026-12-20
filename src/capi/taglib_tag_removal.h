@@ -9,8 +9,8 @@
  *
  * TagLib-Wasm compares what the file shows before and after the removal, and gives
  * what would be gone to the format's own tag: FLAC's Xiph comment, an MP3's first
- * ID3v2 tag. No other tag changes. Pictures and ratings are no properties, and
- * those of a FLAC's ID3v2 tag are not shown yet (taglib-mfmy.49.1).
+ * ID3v2 tag. No other tag changes. A FLAC's pictures and ratings go the same way,
+ * to its picture blocks and its Vorbis comment (taglib-mfmy.49.1).
  */
 #ifndef TAGLIB_TAG_REMOVAL_H
 #define TAGLIB_TAG_REMOVAL_H
@@ -18,8 +18,10 @@
 #include "taglib_id3v1_render.h"
 #include "taglib_later_id3v2.h"
 #include "taglib_pair_totals.h"
+#include "taglib_pictures_support.h"
 #include "taglib_property_patch.h"
 #include "taglib_property_read.h"
+#include "taglib_rating_core.h"
 
 #include <flacfile.h>
 #include <mpegfile.h>
@@ -77,6 +79,22 @@ inline TagLib::PropertyMap id3v1_block_fields(const TagLib::ByteVector& block) {
                           : stated_fields(text_properties(tag));
 }
 
+/** Give \a file's own pictures those of \a before of a type it no longer shows. */
+inline void give_pictures(TagLib::File* file, const std::vector<ShownPicture>& before) {
+    std::set<int> left;
+    for (const auto& picture : shown_pictures(file)) left.insert(picture.type);
+    for (const auto& picture : before) {
+        if (!left.contains(picture.type)) add_own_picture(file, picture.stored);
+    }
+}
+
+/** Give \a file's own ratings \a before, where it no longer shows one. */
+inline void give_ratings(TagLib::File* file, const std::vector<RatingEntry>& before) {
+    std::vector<RatingEntry> left;
+    collect_ratings(file, left);
+    if (left.empty() && !before.empty()) apply_ratings_to_file(file, before);
+}
+
 }  // namespace tag_removal_detail
 
 /** FLAC: remove the ID3v1 tag, or every ID3v2 tag, at the next save. */
@@ -85,6 +103,9 @@ inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
     auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
     if (flac == nullptr || (!v1 && !v2)) return;
     const TagLib::PropertyMap before = read_properties(file);
+    const std::vector<ShownPicture> pictures = shown_pictures(file);
+    std::vector<RatingEntry> ratings;
+    collect_ratings(file, ratings);
     flac->strip((v1 ? TagLib::FLAC::File::ID3v1 : 0) |
                 (v2 ? TagLib::FLAC::File::ID3v2 : 0));
     if (auto* later = dynamic_cast<LaterId3v2Tags*>(file); v2 && later != nullptr) {
@@ -93,6 +114,8 @@ inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
     }
     const auto lost = lost_fields(before, read_properties(file));
     if (!lost.isEmpty()) give_fields(flac->xiphComment(true), lost, before);
+    give_pictures(file, pictures);
+    give_ratings(file, ratings);
 }
 
 /**
