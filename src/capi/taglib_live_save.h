@@ -10,6 +10,8 @@
  *     (taglib_later_id3v2.h, taglib_mp4_ilst.h);
  *   - the ID3v1 rendering of every format drops a v1.0 comment's last two bytes
  *     and a footer TagLib reads as empty (taglib_id3v1_render.h);
+ *   - in a fragmented MP4, every fragment but the first keeps stating where its
+ *     audio was before (taglib_mp4_fragments.h);
  *   - the APEv2 tag is written over whatever size its footer claims
  *     (taglib_ape_tag.h).
  *
@@ -27,6 +29,7 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
 #include "taglib_tag_removal.h"
 
@@ -184,6 +187,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     }
     const taglib_wasm::Id3v1Capture id3v1 =
         taglib_wasm::capture_id3v1(established);
+    const taglib_wasm::Mp4Positions positions =
+        taglib_wasm::mp4_positions(established);
     Kept kept;
     if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty(), version,
                            kept)) {
@@ -203,6 +208,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     // A metadata edit must never change the native class that owns the
     // writer: an ambiguous reparse is a failed save, not a silent switch.
     if (typeid(*reparsed) != establishedClass) return outcome;
+    if (!taglib_wasm::settle_mp4_positions(reparsed, positions)) return outcome;
     outcome.status = LiveSaveStatus::Saved;
     return outcome;
 }

@@ -528,6 +528,20 @@ shown.
 **Tests.** `tests/mp4-untouched-atoms.test.ts` and
 `tests/mp4-genre-precedence.test.ts`.
 
+## MP4: a tag breaks the audio of a fragmented file
+
+**TagLib.** Some MP4 files, often made for streaming, are a row of fragments. Each can
+state where its audio starts, counted from the beginning of the file. A new or longer
+tag moves them all, and TagLib corrects that in the first fragment only. Players then
+read the audio of every other one from the wrong place. The save reports success. The
+index that players use to skip to a point in time is not corrected either.
+
+**TagLib-Wasm.** After a save, every such position moves by as much as the part of the
+file that it lies in. Ordinary M4A files have no fragments and were not affected.
+
+**Tests.** `tests/mp4-fragments.test.ts` reads the audio from where the file says that it
+is, as a player does.
+
 ## Track and disc totals: a number edit drops the total
 
 **TagLib.** Each key is written as named. ID3v2 and MP4 keep the total inside
