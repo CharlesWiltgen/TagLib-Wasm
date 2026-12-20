@@ -469,6 +469,21 @@ ID3v2, `setRating()` stored nothing at all.
 a FLAC's ID3v2 tag holds", "a rating in a format whose tag is ID3v2") and
 `tests/picture-fidelity.test.ts` (an MP3's APEv2 cover).
 
+## Vorbis comment: a legacy cover loses its image type
+
+**TagLib.** Before `METADATA_BLOCK_PICTURE`, Ogg and FLAC programs stored a
+cover as `COVERART`, with its type in `COVERARTMIME`. TagLib reads such a cover
+as type `image/` and keeps `COVERARTMIME` as a text field. Its next save writes
+the cover in the modern form, still as `image/`, and `removePictures()` leaves
+`COVERARTMIME` behind.
+
+**TagLib-Wasm.** The cover takes its type from `COVERARTMIME`, or, where there
+is none, from its bytes (PNG or JPEG), and `COVERARTMIME` goes once its type
+has moved into the cover.
+
+**Tests.** `tests/picture-fidelity.test.ts` ("a legacy COVERART picture keeps
+its MIME type").
+
 ## Removing a tag drops the values only it holds
 
 **TagLib.** `strip()` removes a tag with everything in it. A read shows the fields of

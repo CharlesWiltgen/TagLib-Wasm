@@ -213,13 +213,23 @@ inline TagLib::String matroska_file_name(const TagLib::String& mime) {
     return "attachment." + ext;
 }
 
+/** The MIME type \a data shows by its signature, or "" for none of these. */
+inline TagLib::String image_mime_of(const TagLib::ByteVector& data) {
+    if (data.startsWith("\x89PNG\x0d\x0a\x1a\x0a")) return "image/png";
+    if (data.startsWith("\xff\xd8\xff")) return "image/jpeg";
+    if (data.startsWith("GIF8")) return "image/gif";
+    if (data.startsWith("BM")) return "image/bmp";
+    if (data.startsWith("RIFF") && data.containsAt("WEBP", 8)) return "image/webp";
+    return "";
+}
+
 inline void append_matroska_picture(TagLib::Matroska::File* file,
                                     const TagLib::VariantMap& picture) {
     TagLib::String mime = variant_string(picture, "mimeType");
     const TagLib::ByteVector data = variant_data(picture);
     if (!mime.startsWith("image/")) {
-        mime = data.startsWith("\x89PNG\x0d\x0a\x1a\x0a") ? "image/png"
-                                                          : "image/jpeg";
+        const TagLib::String shown = image_mime_of(data);
+        mime = shown.isEmpty() ? TagLib::String("image/jpeg") : shown;
     }
     file->attachments(true)->addAttachedFile(TagLib::Matroska::AttachedFile(
         data, matroska_file_name(mime), mime, 0,
@@ -756,6 +766,39 @@ inline bool replace_picture_by_type(TagLib::File* file,
         set_copy_pictures(file, copy, picture_type(picture), {picture});
     }
     return replace_own_picture(file, picture);
+}
+
+/**
+ * Give the pictures that TagLib reads from legacy COVERART fields of \a file's
+ * Vorbis comment their MIME type (taglib-mfmy.79). TagLib reads each as
+ * "image/" and keeps COVERARTMIME as text (xiphcomment.cpp:518-527); its next
+ * save writes them as METADATA_BLOCK_PICTURE. The k-th COVERARTMIME names the
+ * k-th such picture; one without, or with an empty one, is named by its bytes
+ * where they show a known type, and keeps "image/" where not. Where every
+ * COVERARTMIME has found its picture, the field goes: its fact has moved.
+ */
+inline void settle_legacy_cover_art(TagLib::File* file) {
+    auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
+    auto* xiph = flac != nullptr ? flac->xiphComment(false)
+                                 : dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag());
+    if (xiph == nullptr) return;
+    std::vector<TagLib::FLAC::Picture*> legacy;
+    {
+        // An independent copy of the pointers; see set_xiph_pictures.
+        const TagLib::List<TagLib::FLAC::Picture*> pictures = xiph->pictureList();
+        for (auto* picture : pictures) {
+            if (picture->mimeType() == "image/") legacy.push_back(picture);
+        }
+    }
+    if (legacy.empty()) return;
+    const TagLib::StringList named = xiph->fieldListMap().value("COVERARTMIME");
+    for (size_t i = 0; i < legacy.size(); ++i) {
+        TagLib::String mime =
+            i < named.size() ? named[static_cast<unsigned int>(i)] : TagLib::String();
+        if (mime.isEmpty()) mime = picture_append_detail::image_mime_of(legacy[i]->data());
+        if (!mime.isEmpty()) legacy[i]->setMimeType(mime);
+    }
+    if (named.size() <= legacy.size()) xiph->removeFields("COVERARTMIME");
 }
 
 } // namespace taglib_wasm

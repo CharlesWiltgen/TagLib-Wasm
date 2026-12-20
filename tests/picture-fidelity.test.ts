@@ -794,6 +794,60 @@ for (const backend of ["wasi", "emscripten"] as const) {
     );
   });
 
+  // taglib-mfmy.79: TagLib reads a legacy COVERART picture as "image/" and keeps
+  // COVERARTMIME as text. Its type moves into the picture.
+  it(`[${backend}] a legacy COVERART picture keeps its MIME type`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const legacy = async (
+      path: string,
+      mime?: string,
+      data: Uint8Array = RED_PNG,
+    ) => {
+      const file = await taglib.open(await readFileData(path));
+      try {
+        file.removePictures();
+        file.setProperty("COVERART", Buffer.from(data).toString("base64"));
+        if (mime !== undefined) file.setProperty("COVERARTMIME", mime);
+        expect(file.save()).toStrictEqual(true);
+        return file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+    };
+    const FLAC = "tests/test-files/flac/kiss-snippet.flac";
+    const OGG = "tests/test-files/ogg/kiss-snippet.ogg";
+    const cases: [string, string | undefined, Uint8Array][] = [
+      [FLAC, "image/x-test", RED_PNG],
+      [FLAC, undefined, RED_PNG],
+      [OGG, "image/x-test", RED_PNG],
+      [OGG, undefined, RED_PNG],
+      [FLAC, undefined, enc.encode("GIF89a-body")],
+      [FLAC, undefined, enc.encode("no known signature")],
+    ];
+    const results: unknown[] = [];
+    for (const [path, mime, data] of cases) {
+      const file = await taglib.open(await legacy(path, mime, data));
+      try {
+        const read = file.getPictures().map((p) => p.mimeType);
+        file.removePictures();
+        expect(file.save()).toStrictEqual(true);
+        const left = Buffer.from(file.getFileBuffer()).includes("COVERART");
+        results.push([read, left]);
+      } finally {
+        file.dispose();
+      }
+    }
+    // With COVERARTMIME its type; without, the one its bytes show, if any.
+    expect(results).toStrictEqual([
+      [["image/x-test"], false],
+      [["image/png"], false],
+      [["image/x-test"], false],
+      [["image/png"], false],
+      [["image/gif"], false],
+      [["image/"], false],
+    ]);
+  });
+
   it(`[${backend}] Matroska addPicture preserves every picture`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const seeded = await seedPictures(

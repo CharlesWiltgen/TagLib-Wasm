@@ -18,6 +18,7 @@
 #include "taglib_id3v2_file.h"
 #include "taglib_later_id3v2.h"
 #include "taglib_mp4_ilst.h"
+#include "taglib_pictures_support.h"
 #include "taglib_shim_common.h"
 
 #include <apefile.h>
@@ -199,6 +200,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     taglib_wasm::read_whole_id3v2_tag(file.get());
     taglib_wasm::restore_id3v23_text(file.get());
     taglib_wasm::read_later_id3v2_tags(file.get());
+    taglib_wasm::settle_legacy_cover_art(file.get());
     SelectedFile out;
     out.format = format;
     out.ref = std::make_unique<TagLib::FileRef>(file.release());
