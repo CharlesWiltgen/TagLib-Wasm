@@ -16,7 +16,8 @@
  *     (taglib_ape_tag.h).
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
- * start cannot be proven (taglib_ape_tag.h), or when an ID3v2 frame would have
+ * start cannot be proven (taglib_ape_tag.h), when TagLib does not find all parts of an
+ * MP4 file (taglib_mp4_fragments.h), or when an ID3v2 frame would have
  * to be written anew that carries a header flag TagLib's renderer cannot
  * reproduce (opaque_id3v2_frame in taglib_id3v2_frames.h): the tag changes
  * version, or cannot be divided into frames. A compressed frame is inflated then,
@@ -174,6 +175,14 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             "Cannot save: The edit changes a field in a second ID3v2 tag that "
             "is damaged or has an unusual form, so rewriting that tag could "
             "lose data. Nothing was written";
+        return outcome;
+    }
+    if (taglib_wasm::hides_mp4_parts(established)) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "Cannot save: The MP4 file has tracks or tags that cannot be read, as "
+            "behind user data that ends in zeros, which QuickTime writes. A save "
+            "could damage the audio. Nothing was written";
         return outcome;
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);

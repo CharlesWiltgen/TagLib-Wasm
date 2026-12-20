@@ -14,11 +14,14 @@
  * atoms are listed here: TagLib stops at 50,000, and takes four zeros at the end of
  * user data, as QuickTime writes them, for an atom that hides all behind it.
  *
- * DELETE THIS when tests/mp4-fragments.test.ts passes without it.
+ * DELETE mp4_positions() and settle_mp4_positions() when tests/mp4-fragments.test.ts
+ * passes without them, and hides_mp4_parts() when tests/mp4-hidden-tracks.test.ts says
+ * so.
  */
 #ifndef TAGLIB_MP4_FRAGMENTS_H
 #define TAGLIB_MP4_FRAGMENTS_H
 
+#include <mp4atom.h>
 #include <mp4file.h>
 #include <tbytevector.h>
 #include <tfile.h>
@@ -145,6 +148,60 @@ inline void add_index(TagLib::File* file, const Atom& mfra,
 }
 
 }  // namespace mp4_fragments_detail
+
+namespace mp4_fragments_detail {
+
+/** The atoms that a save has to correct or replace: positions of audio, and tags. */
+inline bool is_written(unsigned int name) {
+    return name == named("stco") || name == named("co64") || name == named("ilst");
+}
+
+/**
+ * How many of those the \a parent holds, \a depth levels down at most. In a moov, they
+ * stand four levels down: trak, mdia, minf, stbl.
+ */
+inline size_t count_written(TagLib::File* file, const Atom& parent, int depth) {
+    offset_t body = parent.body;
+    if (parent.name == named("meta")) {
+        // Version and flags stand in front of its atoms, but not in QuickTime's form.
+        const ByteVector first = read(file, body, 8);
+        if (first.size() == 8 && first.toUInt(4U) != named("hdlr")) body += 4;
+    }
+    size_t count = 0;
+    for (const Atom& atom : atoms_in(file, body, parent.end)) {
+        if (is_written(atom.name)) ++count;
+        const bool holds_atoms =
+            atom.name == named("trak") || atom.name == named("mdia") ||
+            atom.name == named("minf") || atom.name == named("stbl") ||
+            atom.name == named("udta") || atom.name == named("meta");
+        if (holds_atoms && depth > 0) count += count_written(file, atom, depth - 1);
+    }
+    return count;
+}
+
+}  // namespace mp4_fragments_detail
+
+/**
+ * Whether the moov of \a file holds audio positions or a tag that TagLib does not find
+ * (taglib-mfmy.74). It takes the four zeros that can end user data, as QuickTime
+ * writes it, for an atom up to the end of the file, which hides what follows. A save
+ * would leave the positions as they are and lose that audio.
+ */
+inline bool hides_mp4_parts(TagLib::File* file) {
+    using namespace mp4_fragments_detail;
+    if (dynamic_cast<TagLib::MP4::File*>(file) == nullptr) return false;
+    const TagLib::MP4::Atoms seen(file);
+    const auto* moov = seen.find("moov");
+    if (moov == nullptr) return false;
+    size_t found = 0;
+    for (const char* name : {"stco", "co64", "ilst"}) {
+        found += moov->findall(name, true).size();
+    }
+    for (const Atom& atom : atoms_in(file, 0, file->length())) {
+        if (atom.start == moov->offset()) return count_written(file, atom, 4) > found;
+    }
+    return false;
+}
 
 /** The atoms of a fragmented MP4 file and the positions it states, in their order. */
 struct Mp4Positions {

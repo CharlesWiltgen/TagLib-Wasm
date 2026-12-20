@@ -542,6 +542,20 @@ file that it lies in. Ordinary M4A files have no fragments and were not affected
 **Tests.** `tests/mp4-fragments.test.ts` reads the audio from where the file says that it
 is, as a player does.
 
+## MP4: QuickTime user data hides tracks, and a save breaks their audio
+
+**TagLib.** The user data of a track can end in four zeros, as QuickTime writes it.
+TagLib takes them for an atom up to the end of the file and sees neither the tracks nor
+the tag behind it. Such a file usually shows no tags. When a save moves the audio, the positions
+of the hidden tracks are not corrected: their audio is lost, and the save reports success.
+
+**TagLib-Wasm.** A save that would change such a file throws `FileOperationError` and
+writes nothing. Reading it has to be solved in TagLib. Until then, a tag that is not shown
+cannot be removed either: `clearTags()` finds nothing to clear, and returns the file as it
+is.
+
+**Tests.** `tests/mp4-hidden-tracks.test.ts`.
+
 ## Track and disc totals: a number edit drops the total
 
 **TagLib.** Each key is written as named. ID3v2 and MP4 keep the total inside
