@@ -15,6 +15,7 @@ import type { Chapter } from "../src/index.ts";
 import { clearTags } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
+import { replaceAudioFilePictureByType } from "../src/taglib/audio-file-surface.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -1325,6 +1326,44 @@ describe("a file that starts with several ID3v2 tags", () => {
         await left((f) => f.removePictures()),
         await left((f) => f.setPictures([picture("new", "FrontCover")])),
       ]).toStrictEqual([[], ["new"]]);
+    });
+
+    // taglib-mfmy.49.7 (Charles, 2026-12-19: keep): each picture type is one
+    // field, so a front cover in a later tag goes with the shown one, also when
+    // it differs; an edit of another type leaves it.
+    it(`[${backend}] a later tag's front cover goes with the shown one`, async () => {
+      const tl = await init();
+      const source = cat(
+        id3v2([title, cover(3, "one"), cover(4, "back")]),
+        id3v2([cover(3, "two")]),
+        await audioOf("mp3"),
+      );
+      const covers = (bytes: Uint8Array) =>
+        tagsOf(bytes).map((frames) =>
+          frames
+            .filter((f) => f.startsWith("APIC"))
+            .map((f) => /PNG.*$/.exec(f)?.[0] ?? f)
+            .sort((x, y) => x.localeCompare(y)),
+        );
+      const replaced = await edited(tl, source, (f) =>
+        replaceAudioFilePictureByType(f, picture("new", "FrontCover")),
+      );
+      const otherType = await edited(tl, source, (f) =>
+        f.setPictures(f.getPictures().filter((p) => p.type !== "BackCover")),
+      );
+      const removed = await edited(tl, source, (f) =>
+        f.setPictures(f.getPictures().filter((p) => p.type !== "FrontCover")),
+      );
+      expect([
+        covers(replaced),
+        covers(otherType),
+        covers(removed),
+      ]).toStrictEqual([
+        [["PNGback", "PNGnew"], ["PNGnew"]],
+        [["PNGone"], ["PNGtwo"]],
+        // The second tag, left with nothing, is not written back.
+        [["PNGback"]],
+      ]);
     });
 
     it(`[${backend}] chapters change beside a protected one in a later tag`, async () => {

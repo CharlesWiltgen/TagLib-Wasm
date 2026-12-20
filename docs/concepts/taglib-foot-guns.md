@@ -122,7 +122,11 @@ genre and MusicBrainz IDs.
   pictures come first (see "Pictures and ratings in a second tag" below).
 - An edit changes the field in every tag that holds it. Players disagree about
   which tag to show, so a value left in one of them would still appear
-  somewhere. A picture that is added joins those each tag has.
+  somewhere. A picture that is added joins those each tag has. Each picture
+  type (front cover, back cover, artist and so on) is one field. Removing or
+  replacing the front cover changes it in every tag, even a different front
+  cover in a later tag that was never shown. Pictures of other types are not
+  touched.
 - A new title or time for a chapter changes it in every tag that has the
   chapter, and removing a chapter removes it there. What only one of the tags
   holds, such as a picture or a link, stays with the chapter.
