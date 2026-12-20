@@ -513,13 +513,29 @@ inline bool holds_pictures(TagLib::File* file) {
     return own || std::any_of(copies.begin(), copies.end(), holds);
 }
 
+/**
+ * Everything \a file stores of its pictures, as TagLib reports each, every field
+ * included (a FLAC picture's size, a Matroska attachment's UID): its own, then
+ * each copy's. More than a caller can set, so where it is the same after a write,
+ * the write changed nothing a caller asked for (taglib-mfmy.81).
+ */
+inline std::vector<TagLib::List<TagLib::VariantMap>> stored_pictures(
+    TagLib::File* file) {
+    std::vector<TagLib::List<TagLib::VariantMap>> stored{own_pictures(file)};
+    for (const auto& copy : picture_copies(file)) {
+        stored.push_back(copy_pictures(file, copy));
+    }
+    return stored;
+}
+
 /** Replace all pictures on \a file. An empty list clears them, in every tag.
  *
  * A copy takes the types whose pictures change, where it holds that type. The
  * file's own pictures take those types and keep the others they hold, in the
  * caller's order (taglib-mfmy.49.1). \a changed, if given, tells whether that
- * changed the file: a list that only reorders pictures across tags does not,
- * since the file's own are shown first (taglib-mfmy.80).
+ * changed what the file stores (stored_pictures()): a list that only reorders
+ * pictures across tags does not, since the file's own are shown first
+ * (taglib-mfmy.80), nor one the format stores as it was (taglib-mfmy.81).
  *
  * An empty list always succeeds: there is nothing to store, so a format with no
  * picture-capable tag has no work to fail. A non-empty list returns false when
@@ -541,6 +557,8 @@ inline bool set_pictures(TagLib::File* file,
         for (const auto& copy : copies) clear_copy_pictures(file, copy);
         return set_own_pictures(file, pictures);
     }
+    const auto stored = changed != nullptr ? stored_pictures(file)
+                                           : std::vector<TagLib::List<TagLib::VariantMap>>();
     std::map<int, std::vector<ShownPicture>> before;
     std::map<int, TagLib::List<TagLib::VariantMap>> after;
     std::set<int> own;
@@ -581,8 +599,9 @@ inline bool set_pictures(TagLib::File* file,
                     [](const auto& picture, const auto& entry) {
                         return same_picture(entry, picture);
                     });
-    if (changed != nullptr) *changed = ownChanges || !changedTypes.empty();
-    return !ownChanges || set_own_pictures(file, ownPictures);
+    const bool written = !ownChanges || set_own_pictures(file, ownPictures);
+    if (changed != nullptr) *changed = stored_pictures(file) != stored;
+    return written;
 }
 
 

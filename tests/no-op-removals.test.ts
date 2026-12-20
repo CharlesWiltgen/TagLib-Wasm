@@ -156,6 +156,50 @@ describe("a call that removes nothing is no edit", () => {
   }
 });
 
+// taglib-mfmy.81: a list the format stores as it was is no edit. WavPack's
+// APEv2 tag has one front and one back slot; an MP4 cover has no type.
+describe("a picture list the file stores as it was", () => {
+  const png = (mark: string) =>
+    Uint8Array.from([0x89, 0x50, 0x4e, 0x47, ...Buffer.from(mark, "latin1")]);
+  for (const backend of BACKENDS) {
+    it(`[${backend}] is no edit`, async () => {
+      const counted: Record<string, boolean> = {};
+      const cases: [string, Edit][] = [
+        [
+          "wv/kiss-snippet.wv",
+          (f) => f.setPictures([...f.getPictures()].reverse()),
+        ],
+        [
+          "mp4/kiss-snippet.m4a",
+          (f) =>
+            f.setPictures(
+              f.getPictures().map((p) => ({ ...p, type: "BackCover" })),
+            ),
+        ],
+      ];
+      for (const [path, edit] of cases) {
+        const { bytes } = await edited(backend, await fixture(path), (f) => {
+          f.addPicture({
+            type: "FrontCover",
+            mimeType: "image/png",
+            data: png("F"),
+          });
+          f.addPicture({
+            type: "BackCover",
+            mimeType: "image/png",
+            data: png("B"),
+          });
+        });
+        counted[path] = (await edited(backend, bytes, edit)).counted;
+      }
+      expect(counted).toStrictEqual({
+        "wv/kiss-snippet.wv": false,
+        "mp4/kiss-snippet.m4a": false,
+      });
+    });
+  }
+});
+
 describe("MP4 items in another order", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] are no edit`, async () => {
