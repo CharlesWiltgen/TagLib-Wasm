@@ -52,11 +52,6 @@ inline bool split_mp4_freeform_atom(const std::string& atom,
            name.find(':') == std::string::npos;
 }
 
-inline std::string make_mp4_freeform_atom(const std::string& mean,
-                                          const std::string& name) {
-    return "----:" + mean + ":" + name;
-}
-
 /**
  * All freeform values on \a file, one entry per data value. UTF-8 items are
  * emitted as their UTF-8 bytes; every other type as raw bytes. Mixed-type

@@ -2,7 +2,7 @@
  * Round-10 ownership regressions:
  *
  *  1. An encrypted/unknown ID3v2 frame is never silently degraded: an
- *     unrelated save is refused before writing, while an explicit typed write
+ *     unrelated save keeps its bytes, while an explicit typed write
  *     replaces the unreadable frame.
  *  2. WASI rating transport keeps every entry and a long email, rejects a
  *     negative counter atomically, and parses invalid RATING text identically
@@ -253,7 +253,7 @@ describe("encrypted ID3v2 frames", () => {
     const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
     const encrypted = frame("TIT2", encryptedBody, [0x00, 0x04]);
 
-    it(`[${backend}] an unrelated COMPOSER edit cannot preserve an encrypted TIT2 and refuses the save`, async () => {
+    it(`[${backend}] an unrelated COMPOSER edit keeps an encrypted TIT2, flags included`, async () => {
       const seed = await mp3With({ id3v2: [encrypted] });
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);
@@ -267,21 +267,14 @@ describe("encrypted ID3v2 frames", () => {
           [...file.getId3v2Frames("TIT2")[0].data],
           `${backend}: live payload bytes must be preserved`,
         ).toStrictEqual([...encryptedBody]);
-        // TagLib's render blanks frame header flags, so keeping the ciphertext
-        // would turn it into an ordinary text frame on reopen. The save must be
-        // refused before writing instead of claiming preservation.
-        expectThrows(
-          () => file.save(),
-          FileOperationError,
-          "cannot be preserved",
-        );
-        expect(file.isValid(), `${backend}: handle stays valid`).toStrictEqual(
-          true,
-        );
+        // TagLib's render blanks frame header flags, which would turn the
+        // ciphertext into an ordinary text frame on reopen.
+        expect(file.save()).toStrictEqual(true);
         expect(
-          containsBytes(file.getFileBuffer(), encryptedBody),
-          `${backend}: refused save wrote nothing`,
+          containsBytes(file.getFileBuffer(), encrypted),
+          `${backend}: the frame keeps its header and bytes`,
         ).toStrictEqual(true);
+        expect(file.getProperty("COMPOSER")).toStrictEqual(["Comp"]);
       } finally {
         file.dispose();
       }

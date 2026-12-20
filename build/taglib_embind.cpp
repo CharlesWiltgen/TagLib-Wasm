@@ -64,7 +64,6 @@
 #include <mp4chapter.h>
 #include <xiphcomment.h>
 #include "../src/capi/formats/taglib_lame.h"
-#include "../src/capi/taglib_mp4_atoms.h"
 #include "../src/capi/taglib_mp4_freeform.h"
 #include "../src/capi/taglib_mp4_items.h"
 #include "../src/capi/taglib_chapter_edit.h"
@@ -76,7 +75,7 @@
 #include "../src/capi/taglib_property_patch_decode.h"
 #include "../src/capi/taglib_property_read.h"
 #include "../src/capi/taglib_audio_props.h"
-#include "../src/capi/taglib_mp4_genre.h"
+#include "../src/capi/taglib_mp4_ilst.h"
 #include "../src/capi/taglib_pictures_support.h"
 #include "../src/capi/taglib_file_type.h"
 #include "../src/capi/taglib_select.h"

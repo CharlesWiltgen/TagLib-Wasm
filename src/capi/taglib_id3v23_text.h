@@ -28,7 +28,7 @@
 #ifndef TAGLIB_ID3V23_TEXT_H
 #define TAGLIB_ID3V23_TEXT_H
 
-#include "taglib_id3v2_factory.h"
+#include "taglib_id3v2_frames.h"
 #include "taglib_id3v2_property_delta.h"
 
 #include <id3v2header.h>
@@ -127,8 +127,9 @@ inline StringList converted(const char* id, const StringList& values) {
     TagLib::ID3v2::Tag tag;
     set_text_frame(&tag, id, before_render(id, values));
     TagLib::ByteVectorStream stream(tag.render(TagLib::ID3v2::v3));
+    Id3v2FrameFactory factory;
     TagLib::MPEG::File file(&stream, false, TagLib::AudioProperties::Average,
-                            Id3v2FrameFactory::instance());
+                            &factory);
     const TagLib::ID3v2::Tag* reread = file.ID3v2Tag();
     return reread == nullptr ? StringList() : text_of(reread, id);
 }
@@ -166,13 +167,14 @@ inline void join_credits(TagLib::ID3v2::Tag* tag, const char* id) {
     set_text_frame(tag, id, pairs);
 }
 
-/** The TXXX frames named exactly \a description. */
+/** The TXXX frames named exactly \a description, without protected ones. */
 inline std::vector<UserTextFrame*> user_frames(TagLib::ID3v2::Tag* tag,
                                                const char* description) {
     std::vector<UserTextFrame*> found;
     for (auto* frame : tag->frameList("TXXX")) {
         auto* user = dynamic_cast<UserTextFrame*>(frame);
-        if (user != nullptr && user->description() == description) {
+        if (user != nullptr && user->description() == description &&
+            opaque_id3v2_frame(user).isEmpty()) {
             found.push_back(user);
         }
     }

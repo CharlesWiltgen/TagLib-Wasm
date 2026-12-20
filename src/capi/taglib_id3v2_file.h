@@ -16,6 +16,7 @@
 #include "taglib_id3v2_factory.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v2_layout.h"
+#include "taglib_id3v23_text.h"
 
 #include <id3v2header.h>
 #include <id3v2tag.h>
@@ -59,13 +60,16 @@ inline TagLib::ByteVector read_at(TagLib::File* file, TagLib::offset_t at,
 
 /** A parse of one tag's bytes, on a file of its own. */
 struct ParsedId3v2Tag {
+    Id3v2FrameFactory factory;
     TagLib::ByteVectorStream stream;
     TagLib::MPEG::File file;
 
     explicit ParsedId3v2Tag(const TagLib::ByteVector& raw)
         : stream(id3v2_layout::readable_form(raw)),
           file(&stream, false, TagLib::AudioProperties::Average,
-               Id3v2FrameFactory::instance()) {}
+               &factory) {
+        restore_id3v23_text(&file);
+    }
     TagLib::ID3v2::Tag* tag() { return file.ID3v2Tag(); }
 };
 

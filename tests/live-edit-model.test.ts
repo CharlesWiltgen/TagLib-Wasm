@@ -1968,12 +1968,10 @@ describe("a save writes only what was asked for", () => {
           body,
         );
       };
-      const one = cat(
-        id3v2Tag([packed("RVAD", enc.encode("adjustment"))]),
-        await audio(),
-      );
+      const adjustment = packed("RVAD", enc.encode("adjustment"));
+      const one = cat(id3v2Tag([adjustment]), await audio());
       const bytes = await saved(one, (f) => f.tag().setTitle("New"));
-      expect(containsBytes(bytes, enc.encode("adjustment"))).toBe(true);
+      expect(containsBytes(bytes, adjustment)).toBe(true);
 
       // 1.2 GB when each is inflated.
       const bomb = packed("RVAD", new Uint8Array(60 * 1024 * 1024));

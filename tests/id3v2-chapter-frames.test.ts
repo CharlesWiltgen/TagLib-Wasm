@@ -108,6 +108,9 @@ function unsynchronise(data: Uint8Array): Uint8Array {
   return Uint8Array.from(out);
 }
 
+const synchronise = (data: Uint8Array) =>
+  data.filter((byte, i) => byte !== 0 || data[i - 1] !== 0xff);
+
 async function mp3With(
   version: Version,
   frames: [string, Uint8Array][],
@@ -139,9 +142,11 @@ function framesOf(body: Uint8Array): [string, Uint8Array][] {
   let at = 0;
   while (at + 10 <= body.length && body[at] !== 0) {
     const size = readSyncsafe(body, at + 4);
+    const data = body.subarray(at + 10, at + 10 + size);
+    const unsynchronised = (body[at + 9] & 0x02) !== 0;
     frames.push([
       latin1(body.subarray(at, at + 4)),
-      body.subarray(at + 10, at + 10 + size),
+      unsynchronised ? synchronise(data) : data,
     ]);
     at += 10 + size;
   }
@@ -334,6 +339,20 @@ describe("the frames inside an ID3v2 chapter", () => {
           expect(
             await edited(backend, source, (f) => f.tag().setTitle("New")),
           ).toStrictEqual(expected);
+          if (version === 3) return;
+          // An ID3v2.4 tag also keeps the form they are stored in.
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          const file = await tl.open(source);
+          file.setProperty("composer", "Edited");
+          file.save();
+          const out = Buffer.from(file.getFileBuffer());
+          file.dispose();
+          const stored = twoChapters(version).map(([, data]) =>
+            unsynchronised ? unsynchronise(data) : data,
+          );
+          expect(
+            stored.map((data) => out.includes(Buffer.from(data))),
+          ).toStrictEqual(stored.map(() => true));
         });
       }
 
@@ -608,7 +627,10 @@ describe("the frames inside an ID3v2 chapter", () => {
         file.setChapters(
           file.getChapters().map((c) => ({ ...c, title: "New" })),
         );
-        expect(() => file.save()).toThrow(/CHAP/);
+        expect(file.save()).toBe(true);
+        const out = Buffer.from(file.getFileBuffer());
+        expect(out.includes(Buffer.from(secret))).toBe(true);
+        expect(file.getChapters().map((c) => c.title)).toStrictEqual(["New"]);
       } finally {
         file.dispose();
       }
@@ -712,14 +734,26 @@ describe("the frames inside an ID3v2 chapter", () => {
       }
     });
 
-    it(`[${backend}] a grouped frame inside a chapter refuses the save`, async () => {
+    it(`[${backend}] a chapter with a grouped frame inside keeps its bytes`, async () => {
       const grouped = cat(
         enc.encode("c1\0"),
         ...[0, 1000, NO_OFFSET, NO_OFFSET].map(u32),
         frame(4, "TIT3", enc.encode("\u0007\0text"), 0x40),
       );
       const source = await mp3With(4, [["CHAP", grouped]]);
-      await expect(edited(backend, source)).rejects.toThrow(/TIT3/);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      try {
+        file.setProperty("composer", "Edited");
+        expect(file.save()).toBe(true);
+        expect(
+          Buffer.from(file.getFileBuffer()).includes(
+            Buffer.from(frame(4, "CHAP", grouped)),
+          ),
+        ).toBe(true);
+      } finally {
+        file.dispose();
+      }
     });
   }
 });

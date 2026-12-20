@@ -1257,7 +1257,11 @@ describe("a file that starts with several ID3v2 tags", () => {
       const file = await tl.open(cat(id3v2([title, secret]), second, audio));
       try {
         file.addPicture(picture("new", "BackCover"));
-        expect(() => file.save()).toThrow(/APIC/);
+        expect(file.save()).toBe(true);
+        expect(marks(file.getFileBuffer())).toStrictEqual([
+          ["PNGnew", "secret"],
+          ["PNGtwo", "secret"],
+        ]);
       } finally {
         file.dispose();
       }

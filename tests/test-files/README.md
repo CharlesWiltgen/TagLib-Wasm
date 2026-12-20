@@ -63,7 +63,7 @@ writes the APIC type as 0 ("Other"), which the test pins.
 side of a differing string `©gen` ("Rock & Roll"), dropped (`omit`, the control
 that proves `©gen` parses on its own), or left as the only genre (`only`, the
 fallback arm). Whichever atom TagLib parses first wins, which is the fidelity
-loss `src/capi/taglib_mp4_genre.h` resolves; all four are consumed by
+loss `src/capi/taglib_mp4_ilst.h` resolves; all four are consumed by
 `tests/mp4-genre-precedence.test.ts`. Generate them with the committed
 reproducer — never by hand:
 

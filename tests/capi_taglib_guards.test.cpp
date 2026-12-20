@@ -153,17 +153,6 @@ int main() {
               "(src/capi/taglib_mp4_properties.h)");
     }
     {
-        TagLib::MP4::Tag tag;
-        tag.setItem("gnre", TagLib::MP4::Item(17));
-        const auto [name, item] =
-            factory->itemFromProperty("GENRE", TagLib::StringList("Rock"));
-        tag.setItem(name, item);
-        check(tag.contains("gnre"),
-              "keeps a gnre item beside a GENRE write",
-              "the gnre removal in apply_mp4_delta "
-              "(src/capi/taglib_mp4_properties.h)");
-    }
-    {
         const auto [name, item] =
             factory->itemFromProperty("COMPILATION", TagLib::StringList("true"));
         (void)name;

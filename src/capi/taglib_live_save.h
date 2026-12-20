@@ -2,20 +2,23 @@
  * @fileoverview Save support for the live TagLib handle.
  *
  * A save calls TagLib's own File::save() (or, for MPEG, the TagLib save mask
- * selected by SaveOptions) and reparses the rendered bytes so the handle
- * reflects what a reopen would read. It runs only for a file that was edited, or
- * when a change was asked for (runRender, src/taglib/persistence.ts). TagLib
- * behaviors that lose data are corrected: the ID3v1 rendering of every format drops a v1.0 comment's last two bytes and
- * a footer TagLib reads as empty, which taglib_id3v1_render.h settles; and
- * the APEv2 tag is rewritten over whatever size its footer claims, which
- * taglib_ape_tag.h settles. ID3v2 tags behind the first are kept by
- * taglib_later_id3v2.h.
+ * selected by SaveOptions), puts back the bytes of what was not edited, and
+ * reparses the result so the handle reflects what a reopen would read. It runs
+ * only for a file that was edited, or when a change was asked for (runRender,
+ * src/taglib/persistence.ts). TagLib behaviors that lose data are corrected:
+ *   - ID3v2 frames and MP4 atoms are written anew from what TagLib has read
+ *     (taglib_later_id3v2.h, taglib_mp4_ilst.h);
+ *   - the ID3v1 rendering of every format drops a v1.0 comment's last two bytes
+ *     and a footer TagLib reads as empty (taglib_id3v1_render.h);
+ *   - the APEv2 tag is written over whatever size its footer claims
+ *     (taglib_ape_tag.h).
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
- * start cannot be proven (taglib_ape_tag.h), or when an ID3v2 frame carries
- * a header flag TagLib's renderer cannot reproduce (opaque_id3v2_frame in
- * taglib_id3v2_frames.h). A compressed frame is inflated when it is read and
- * written plain, so only one that cannot be inflated is refused.
+ * start cannot be proven (taglib_ape_tag.h), or when an ID3v2 frame would have
+ * to be written anew that carries a header flag TagLib's renderer cannot
+ * reproduce (opaque_id3v2_frame in taglib_id3v2_frames.h): the tag changes
+ * version, or cannot be divided into frames. A compressed frame is inflated then,
+ * so only one that cannot be inflated is refused.
  */
 #pragma once
 
@@ -24,6 +27,7 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_mp4_ilst.h"
 #include "taglib_tag_removal.h"
 
 #include <fileref.h>
@@ -32,6 +36,7 @@
 #include <tfile.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <typeinfo>
 
@@ -58,6 +63,19 @@ struct LiveSaveOutcome {
     std::string message;
 };
 
+/**
+ * The entries a file is to hold, where TagLib cannot write them itself: the frames
+ * of its first ID3v2 tag, or the atoms of an MP4 file.
+ */
+using Kept = std::optional<TagLib::ByteVector>;
+
+/** Write \a kept to \a file, which TagLib has saved with room for them. */
+inline bool settle_kept(TagLib::File* file, const TagLib::ByteVector& kept) {
+    auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+    return mp4 != nullptr ? taglib_wasm::settle_mp4_atoms(mp4, kept)
+                          : taglib_wasm::settle_id3v2_frames(file, kept);
+}
+
 /** The ID of the first frame in \a tag that a save cannot preserve, or "". */
 inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
     if (tag == nullptr) return {};
@@ -76,7 +94,8 @@ inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
  * taglib-mfmy.32).
  */
 inline bool save_mpeg(TagLib::MPEG::File& mpeg, SaveOptions& options,
-                      bool keepComment30) {
+                      bool keepComment30, TagLib::ID3v2::Version version,
+                      Kept& kept) {
     using TagLib::MPEG::File;
     int tags = 0;
     if (options.id3v1Mode == 2) {
@@ -87,32 +106,34 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, SaveOptions& options,
         tags = File::ID3v1;
     }
     if (options.id3v1Mode == 0) taglib_wasm::fill_id3v1(&mpeg, keepComment30);
-    const bool asV23 = options.id3v2Version == 3;
     if (options.id3v2Version != 0) {
         tags |= File::ID3v2;
         taglib_wasm::exclude_later_id3v2_size(&mpeg);
-        if (asV23) taglib_wasm::keep_id3v23_text(mpeg.ID3v2Tag());
+        kept = taglib_wasm::hold_id3v2_frames(&mpeg, version);
     }
     return tags == 0 ||
-           mpeg.save(tags, File::StripNone,
-                     asV23 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4,
-                     File::DoNotDuplicate);
+           mpeg.save(tags, File::StripNone, version, File::DoNotDuplicate);
 }
 
 /**
  * Save through TagLib, mapping SaveOptions onto MPEG::File::save().
- * \a keepComment30 is capture_id3v1's verdict for this save.
+ * \a keepComment30 is capture_id3v1's verdict for this save, and \a kept is set
+ * to what settle_kept takes.
  */
 inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
-                              bool keepComment30) {
+                              bool keepComment30, TagLib::ID3v2::Version version,
+                              Kept& kept) {
     TagLib::File* file = ref.file();
     if (file == nullptr) return false;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpeg == nullptr) {
         taglib_wasm::exclude_later_id3v2_size(file);
+        auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
+        kept = mp4 != nullptr ? taglib_wasm::hold_mp4_atoms(mp4)
+                              : taglib_wasm::hold_id3v2_frames(file, version);
         return ref.save();
     }
-    return save_mpeg(*mpeg, options, keepComment30);
+    return save_mpeg(*mpeg, options, keepComment30, version, kept);
 }
 
 /**
@@ -126,10 +147,15 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     TagLib::File* established = ref->file();
     if (established == nullptr) return outcome;
     const std::type_info& establishedClass = typeid(*established);
+    const bool asV23 =
+        options.id3v2Version == 3 &&
+        dynamic_cast<TagLib::MPEG::File*>(established) != nullptr;
+    const auto version = asV23 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4;
     if (const std::string opaque =
             unpreservable_id3v2_frame(
                 taglib_wasm::file_id3v2_tag(established, false));
-        !opaque.empty()) {
+        !opaque.empty() &&
+        !taglib_wasm::first_id3v2_frames(established, version)) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "Cannot save: ID3v2 frame " + opaque +
@@ -138,11 +164,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             "Remove it with removeId3v2Frames() or replace it before saving";
         return outcome;
     }
-    const bool asV23 =
-        options.id3v2Version == 3 &&
-        dynamic_cast<TagLib::MPEG::File*>(established) != nullptr;
-    const auto later = taglib_wasm::later_id3v2_bytes(
-        established, asV23 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4);
+    const auto later = taglib_wasm::later_id3v2_bytes(established, version);
     if (!later) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
@@ -162,7 +184,9 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     }
     const taglib_wasm::Id3v1Capture id3v1 =
         taglib_wasm::capture_id3v1(established);
-    if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty())) {
+    Kept kept;
+    if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty(), version,
+                           kept)) {
         return outcome;
     }
     if (options.id3v2Version != 0) {
@@ -170,8 +194,10 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     }
     taglib_wasm::settle_ape_tag(established, ape);
     taglib_wasm::settle_id3v1(established, id3v1);
-    if (!reparse()) return outcome;
-    if (ref == nullptr) return outcome;
+    if (!reparse() || ref == nullptr) return outcome;
+    if (kept && !(settle_kept(ref->file(), *kept) && reparse())) {
+        return outcome;
+    }
     TagLib::File* reparsed = ref->file();
     if (reparsed == nullptr || !reparsed->isValid()) return outcome;
     // A metadata edit must never change the native class that owns the

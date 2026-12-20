@@ -46,6 +46,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace taglib_wasm {
@@ -81,7 +82,6 @@ public:
     explicit LaterId3v2Tag(const TagLib::ByteVector& bytes)
         : raw(bytes), parsed_(bytes) {
         using namespace id3v2_tags_detail;
-        restore_id3v23_text(&parsed_.file);
         for (Frame* frame : frames_of(parsed_.tag())) {
             hasOpaque = hasOpaque || is_opaque(frame);
             if (is_opaque(frame) || !is_renderable(frame)) {
@@ -136,8 +136,15 @@ inline ByteVector frame_bytes(Frame* frame) {
 inline Frame* clone_frame(Frame* frame) {
     TagLib::ID3v2::Header header;
     header.setMajorVersion(4);
-    return Id3v2FrameFactory::instance()->createFrame(frame_bytes(frame),
-                                                      &header);
+    Frame* clone =
+        Id3v2FrameFactory().createFrame(frame_bytes(frame), &header);
+    // Read from its bytes, the text "(17)Rock" refers to a genre.
+    const auto* text = dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(frame);
+    auto* copy = dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(clone);
+    if (text != nullptr && copy != nullptr && frame->frameID() == "TCON") {
+        copy->setText(text->fieldList());
+    }
+    return clone;
 }
 
 /** The properties \a frame states, by the canonical spelling of each. */
@@ -158,12 +165,12 @@ inline constexpr const char* kChapters = "chapters";
  * properties it states; a picture its type; a private, identifier, rating or
  * object frame its owner; synchronized lyrics their language and description;
  * a chapter or table of contents its ID; any other frame, the lists of credits
- * included, is its frame ID. A frame TagLib cannot represent is a field apart.
+ * included, is its frame ID. Each frame TagLib cannot represent is a field apart.
  */
 inline std::string frame_field(Frame* frame) {
     using namespace TagLib::ID3v2;
     const std::string id = to_std_string(frame->frameID());
-    if (is_opaque(frame)) return "opaque:" + id;
+    if (is_opaque(frame)) return "opaque:" + id + to_std_string(frame_bytes(frame));
     if (const auto* f = dynamic_cast<ChapterFrame*>(frame)) {
         return "CHAP:" + to_std_string(f->elementID());
     }
@@ -268,49 +275,32 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
     return shown;
 }
 
-/** Two pictures of a type, whatever text encoding they have. */
-inline bool same_picture(const TagLib::ID3v2::AttachedPictureFrame* a,
-                         const TagLib::ID3v2::AttachedPictureFrame* b) {
-    return a->description() == b->description() &&
-           a->mimeType() == b->mimeType() &&
-           a->picture() == b->picture();
-}
-
-inline bool same_lyrics(const TagLib::ID3v2::SynchronizedLyricsFrame* a,
-                        const TagLib::ID3v2::SynchronizedLyricsFrame* b) {
-    const auto left = a->synchedText();
-    const auto right = b->synchedText();
-    return a->language() == b->language() && a->description() == b->description() &&
-           a->type() == b->type() && a->timestampFormat() == b->timestampFormat() &&
-           left.size() == right.size() &&
-           std::equal(left.begin(), left.end(), right.begin(),
-                      [](const auto& x, const auto& y) {
-                          return x.time == y.time && x.text == y.text;
-                      });
-}
-
-/** Whether \a a and \a b, of one field, state the same. */
-inline bool same_frame(Frame* a, Frame* b) {
+/**
+ * What \a frame states, as bytes: those of a picture or of synchronized lyrics in
+ * one text encoding, and of a picture type without a name as the one it is shown as.
+ */
+inline ByteVector stated_bytes(Frame* frame) {
     using namespace TagLib::ID3v2;
-    const auto* picture = dynamic_cast<AttachedPictureFrame*>(a);
-    const auto* otherPicture = dynamic_cast<AttachedPictureFrame*>(b);
-    if (picture != nullptr && otherPicture != nullptr) {
-        return same_picture(picture, otherPicture);
+    const auto in_utf8 = [](auto* f) {
+        const auto encoding = f->textEncoding();
+        f->setTextEncoding(TagLib::String::UTF8);
+        const ByteVector bytes = frame_bytes(f);
+        f->setTextEncoding(encoding);
+        return bytes;
+    };
+    if (auto* picture = dynamic_cast<AttachedPictureFrame*>(frame)) {
+        const auto type = picture->type();
+        picture->setType(AttachedPictureFrame::typeFromString(
+            AttachedPictureFrame::typeToString(type)));
+        const ByteVector bytes = in_utf8(picture);
+        picture->setType(type);
+        return bytes;
     }
-    const auto* lyrics = dynamic_cast<SynchronizedLyricsFrame*>(a);
-    const auto* otherLyrics = dynamic_cast<SynchronizedLyricsFrame*>(b);
-    if (lyrics != nullptr && otherLyrics != nullptr) {
-        return same_lyrics(lyrics, otherLyrics);
-    }
-    return frame_bytes(a) == frame_bytes(b);
+    auto* lyrics = dynamic_cast<SynchronizedLyricsFrame*>(frame);
+    return lyrics != nullptr ? in_utf8(lyrics) : frame_bytes(frame);
 }
 
-/** Whether \a a and \a b are the same to a caller who sees a frame's bytes. */
-inline bool same_frame_bytes(Frame* a, Frame* b) {
-    return frame_bytes(a) == frame_bytes(b);
-}
-
-using SameFrame = bool (*)(Frame*, Frame*);
+using FrameBytes = ByteVector (*)(Frame*);
 using FramesByField = std::map<std::string, std::vector<Frame*>>;
 
 inline FramesByField frames_by_field(const Tag* tag) {
@@ -367,19 +357,28 @@ using OwnedId3v2Frames = std::vector<std::unique_ptr<TagLib::ID3v2::Frame>>;
 
 /**
  * Make \a fresh the frames with \a id that \a file shows. In a file with one
- * ID3v2 tag they replace that tag's. With several, only the fields that change
- * do, as \a same tells: in the first tag, and in each other that holds the field.
+ * ID3v2 tag they replace that tag's, in this order, where one that is there already,
+ * with the same \a bytes, stays itself. With several, only the fields that change
+ * are written: in the first tag, and in each other that holds the field.
  */
 inline void set_id3v2_frames(
     TagLib::File* file, const TagLib::ByteVector& id, OwnedId3v2Frames fresh,
-    id3v2_tags_detail::SameFrame same = id3v2_tags_detail::same_frame) {
+    id3v2_tags_detail::FrameBytes bytes = id3v2_tags_detail::stated_bytes) {
     using namespace id3v2_tags_detail;
     if (!fresh.empty()) file_id3v2_tag(file, true);
     const std::vector<Tag*> tags = id3v2_tags(file);
     if (tags.empty()) return;
     if (tags.size() == 1) {
-        tags.front()->removeFrames(id);
-        for (auto& frame : fresh) tags.front()->addFrame(frame.release());
+        std::multimap<ByteVector, Frame*> old;
+        for (Frame* frame : shown_id3v2_frames(file, id)) {
+            tags.front()->removeFrame(frame, false);
+            old.emplace(bytes(frame), frame);
+        }
+        for (auto& frame : fresh) {
+            const auto held = old.extract(bytes(frame.get()));
+            tags.front()->addFrame(held ? held.mapped() : frame.release());
+        }
+        for (const auto& [_, frame] : old) delete frame;
         return;
     }
     FramesByField before;
@@ -395,7 +394,9 @@ inline void set_id3v2_frames(
         const auto now = after.find(field);
         if (now == after.end() ||
             !std::equal(frames.begin(), frames.end(), now->second.begin(),
-                        now->second.end(), same)) {
+                        now->second.end(), [&](Frame* a, Frame* b) {
+                            return bytes(a) == bytes(b);
+                        })) {
             changed.insert(field);
         }
     }
@@ -406,12 +407,13 @@ inline void set_id3v2_frames(
 }
 
 /**
- * Add \a fresh to a \a file with several ID3v2 tags: to the first, and to each
- * other that holds its field, beside what they hold.
+ * Add \a fresh to \a file: to its first ID3v2 tag, and to each other that holds
+ * its field, beside what they hold.
  */
 inline void add_id3v2_frame(TagLib::File* file,
                             std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
     using namespace id3v2_tags_detail;
+    file_id3v2_tag(file, true);
     const std::vector<Tag*> tags = id3v2_tags(file);
     const std::string field = frame_field(fresh.get());
     std::vector<Frame*> shown;
@@ -432,10 +434,11 @@ inline void add_id3v2_frame(TagLib::File* file,
     }
 }
 
-/** Make \a fresh all that a \a file with several ID3v2 tags has of its field. */
+/** Make \a fresh all that the ID3v2 tags of \a file have of its field. */
 inline void replace_id3v2_field(TagLib::File* file,
                                 std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
     using namespace id3v2_tags_detail;
+    file_id3v2_tag(file, true);
     const std::string field = frame_field(fresh.get());
     FramesByField frames{{field, {fresh.get()}}};
     write_fields(id3v2_tags(file), fresh->frameID(), {field}, frames);
@@ -455,7 +458,7 @@ inline bool set_raw_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& i
     }
     if (!bodies.empty() && file_id3v2_tag(file, true) == nullptr) return false;
     set_id3v2_frames(file, id, std::move(frames),
-                     id3v2_tags_detail::same_frame_bytes);
+                     id3v2_tags_detail::frame_bytes);
     return true;
 }
 

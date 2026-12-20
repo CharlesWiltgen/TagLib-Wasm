@@ -7,12 +7,12 @@
 #include "taglib_shim_common.h"
 #include "taglib_id3v2_file.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_mp4_ilst.h"
 
 #include <cstring>
 
 #include <mpegfile.h>
 #include <flacfile.h>
-#include <mp4file.h>
 #include <oggfile.h>
 #include <vorbisfile.h>
 #include <wavfile.h>
@@ -40,7 +40,9 @@ TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream)
             TagLib::MPEG::File>(stream);
         case TL_FORMAT_FLAC:     return new taglib_wasm::WithLaterId3v2Tags<
             TagLib::FLAC::File>(stream);
-        case TL_FORMAT_M4A:      return new TagLib::MP4::File(stream);
+        case TL_FORMAT_M4A:      return new TagLib::MP4::File(
+            stream, true, TagLib::AudioProperties::Average,
+            taglib_wasm::Mp4ItemFactory::instance());
         case TL_FORMAT_OGG:      return new TagLib::Ogg::Vorbis::File(stream);
         case TL_FORMAT_WAV:      return new taglib_wasm::Id3v2File<
             TagLib::RIFF::WAV::File>(stream);

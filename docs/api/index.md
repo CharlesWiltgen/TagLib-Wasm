@@ -1921,9 +1921,10 @@ file.save();
 Escape hatch for reading/writing raw ID3v2 frame bodies by frame ID — for vendor
 or unmodeled frames (`RGAD`, `NCON`, `SYTC`, custom `TXXX`, …) that have no
 dedicated `AudioFile` method. Available on every format with an ID3v2 tag:
-MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UnsupportedFormatError`. A save
-refuses a file that holds an encrypted or grouped frame (TagLib would write it
-back as plain text); remove it with `removeId3v2Frames()` or replace it first.
+MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UnsupportedFormatError`. An
+encrypted or grouped frame of an ID3v2.4 tag keeps its bytes. When an older tag
+that holds one is saved as ID3v2.4, `save()` throws a `FileOperationError`; remove
+the frame with `removeId3v2Frames()` or replace it first.
 
 ##### getId3v2Frames()
 

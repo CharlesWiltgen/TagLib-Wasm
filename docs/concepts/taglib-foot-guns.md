@@ -139,13 +139,17 @@ deleted, and one it read in part is cut, even when nothing was edited:
 
 **TagLib-Wasm.** All of these frames are read and kept. Of the two ways to read
 a frame's size, the one that leads to the next frames is used. The request to be
-dropped is ignored, and is not written back. In a damaged tag, frames are read
-up to the damage, as TagLib does, and a save writes only those.
+dropped is ignored. In a damaged tag, frames are read up to the damage, as TagLib
+does, and a save writes only those.
 
-Compressed frames are saved uncompressed, as TagLib saves them. The frames of
-one tag may unpack to 64 MB together, so that a small file cannot fill the
-memory. A save is refused when a frame is damaged or too large to unpack, as for
-encrypted frames below.
+In an ID3v2.4 tag, an edit changes the frames of the edited field only. All others
+keep their bytes: their text encoding, flags and compression, and whatever TagLib
+would not read or would write differently. A tag of an older version is written
+anew as ID3v2.4, with the same contents, and its compressed frames uncompressed.
+
+The frames of one tag may unpack to 64 MB together, so that a small file cannot
+fill the memory. A frame that is damaged or too large to unpack is treated like an
+encrypted one, [below](#id3v2-a-save-turns-encrypted-or-grouped-frames-into-ordinary-text).
 
 **Tests.** `tests/id3v2-unread-frames.test.ts`.
 
@@ -179,8 +183,8 @@ and times means building new chapters, without anything else the old ones held.
 for genres and sizes as elsewhere. `setChapters()` changes the chapters whose
 `id` is in the list in place and keeps their other frames. New chapters are
 added to the file's table of contents, and removed ones taken out of it. A table
-holds at most 255 entries, so further chapters are left out of it. A save is
-refused when a chapter or a frame in it is encrypted or grouped, as below.
+holds at most 255 entries, so further chapters are left out of it. A chapter that
+is encrypted or grouped, or holds such a frame, is kept as it is, as below.
 
 **Tests.** `tests/id3v2-chapter-frames.test.ts`.
 
@@ -454,6 +458,26 @@ TagLib's own item factory, and leaves every other atom as it is:
 `tests/mp4-freeform-validation.test.ts`, `tests/advisory.test.ts` and
 `tests/read-aliases.test.ts`.
 
+## MP4: an edit rewrites every other atom
+
+**TagLib.** A save writes the whole list of tag atoms anew from what TagLib has read.
+Editing a title also changed or deleted atoms nobody touched:
+
+- a numeric genre (`gnre`) without a name in the ID3v1 list was deleted, and one
+  with a name became text;
+- an atom whose data has a type TagLib does not expect was deleted, and so was the
+  second of two atoms with one name;
+- a custom atom with values of several types got one type for all;
+- numbers got another width, languages were cleared, and all atoms were sorted.
+
+**TagLib-Wasm.** An atom that was not edited keeps its bytes and its place in the
+list. An edited one is written behind them, and replaces every atom of that name. An
+edit of the genre replaces the numeric one too. Where a file has both, the text is
+shown.
+
+**Tests.** `tests/mp4-untouched-atoms.test.ts` and
+`tests/mp4-genre-precedence.test.ts`.
+
 ## Track and disc totals: a number edit drops the total
 
 **TagLib.** Each key is written as named. ID3v2 and MP4 keep the total inside
@@ -575,10 +599,14 @@ cannot decompress as raw bytes. When it saves, it writes every frame with its
 flags cleared, so the encrypted or compressed bytes, or a frame's grouping
 byte, come back as the frame's text, and their meaning changes.
 
-**TagLib-Wasm.** A save of a file carrying such a frame is refused with a
-`FileOperationError` before anything is written, and the file stays open.
-Replace the frame (for example by writing that field) or remove it with
-`removeId3v2Frames()`, then save.
+**TagLib-Wasm.** In an ID3v2.4 tag, such a frame keeps its bytes, flags included,
+while other fields are edited. Writing its field replaces it, and
+`removeId3v2Frames()` removes it.
+
+Where the frame itself would have to be written anew, `save()` throws a
+`FileOperationError` before anything is written, and the file stays open. That is
+so when an older tag becomes ID3v2.4, and for a chapter that holds such a frame
+and is edited. Replace or remove the frame, then save.
 
 **Tests.** `tests/live-round10-fixes.test.ts` and
 `tests/live-round11-fixes.test.ts` ("encrypted ID3v2 frames").

@@ -8,7 +8,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
-import { TagLib } from "../src/taglib.ts";
+import fc from "fast-check";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
+import type { Picture, SaveOptions } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -105,6 +107,8 @@ interface Case {
   tag: Uint8Array;
   album?: string;
   picture?: Uint8Array;
+  /** The picture's bytes in the file, where they are not its own. */
+  stored?: Uint8Array;
   title?: string;
 }
 
@@ -241,6 +245,7 @@ const CASES: readonly Case[] = [
         behind,
       ),
       picture: FLAT,
+      stored: deflateSync(picture(FLAT)),
     },
     {
       // ID3v2.3 states the size as a plain number; TagLib reads a syncsafe one.
@@ -507,7 +512,9 @@ describe("ID3v2 frames TagLib passes over are read and kept", () => {
             second: second.result,
             pictureKept:
               c.picture === undefined ||
-              Buffer.from(second.saved).includes(Buffer.from(c.picture)),
+              Buffer.from(second.saved).includes(
+                Buffer.from(c.stored ?? c.picture),
+              ),
           }).toStrictEqual({
             first: expected,
             second: expected,
@@ -539,7 +546,7 @@ function zeroRunTag(count: number, zeros: number): Uint8Array {
   return tag(4, 0, body);
 }
 
-/** Compressed frames that a save cannot write back as they were. */
+/** A compressed frame. */
 const PACKED = frame(
   4,
   "APIC",
@@ -554,15 +561,19 @@ const damagedZlib = () => {
 
 describe("a compressed frame that cannot be unpacked", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] refuses the save instead of being emptied`, async () => {
+    it(`[${backend}] keeps its bytes instead of being emptied`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const source = await FILES.mp3(tag(4, 0, title(4), damagedZlib()));
       const file = await tl.open(source.slice());
       try {
         file.setProperty("title", "New");
-        expect(() => file.save()).toThrow(/APIC/);
+        const holdsIt = () =>
+          Buffer.from(file.getFileBuffer()).includes(
+            Buffer.from(damagedZlib()),
+          );
+        expect([file.save(), holdsIt()]).toStrictEqual([true, true]);
         file.removeId3v2Frames("APIC");
-        expect(file.save()).toBe(true);
+        expect([file.save(), holdsIt()]).toStrictEqual([true, false]);
       } finally {
         file.dispose();
       }
@@ -632,6 +643,361 @@ describe("a tag made to be slow to read", () => {
       );
       expect(await open(single)).toBeLessThan(500);
       expect(await open(later)).toBeLessThan(500);
+    });
+  }
+});
+
+// --- what an edit leaves alone ----------------------------------------------
+
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+
+/** Each frame of the one ID3v2 tag in \a file, as hex. */
+function framesIn(file: Uint8Array, version = 4): string[] {
+  const at = Buffer.from(file).indexOf(
+    Buffer.from(cat(enc.encode("ID3"), Uint8Array.of(version, 0))),
+  );
+  const [a, b, c, d] = file.subarray(at + 6, at + 10);
+  const end = at + 10 + ((a << 21) | (b << 14) | (c << 7) | d);
+  const frames: string[] = [];
+  for (let i = at + 10; i + 10 < end && file[i] !== 0;) {
+    const [e, f, g, h] = file.subarray(i + 4, i + 8);
+    const next = i + 10 + ((e << 21) | (f << 14) | (g << 7) | h);
+    frames.push(hex(file.subarray(i, next)));
+    i = next;
+  }
+  return frames;
+}
+
+const others = (frames: readonly string[], id = "TALB") =>
+  frames.filter((f) => !f.startsWith(hex(enc.encode(id))));
+
+const V24_GROUPED = 0x40;
+const V24_ENCRYPTED = 0x04;
+const V24_UNSYNCHRONISED = 0x02;
+const V24_READ_ONLY = 0x10;
+
+/** Frames whose bytes TagLib would not write again, whatever they mean. */
+const UNTOUCHED: readonly Uint8Array[] = [
+  frame(4, "TIT2", enc.encode("\0T\0")),
+  frame(4, "TPE1", enc.encode("\u0007\0Grouped"), { format: V24_GROUPED }),
+  frame(4, "TCOP", enc.encode("\u0001cipher"), { format: V24_ENCRYPTED }),
+  frame(4, "TPE2", enc.encode("\0Kept"), {
+    status: V24_DISCARD | V24_READ_ONLY,
+  }),
+  frame(4, "TIT3", Uint8Array.of(1, 0xff, 0, 0xfe, 0x41, 0), {
+    format: V24_UNSYNCHRONISED,
+  }),
+  frame(4, "TSOP", cat(syncsafe(2), enc.encode("\0S")), { format: V24_LENGTH }),
+  frame(4, "TCON", enc.encode("\0(17)Rock")),
+  frame(4, "COMM", enc.encode("\0engd\0first\0second")),
+  frame(4, "TYER", enc.encode("\x001999")),
+  frame(4, "XYZW", enc.encode("unknown")),
+  frame(4, "APIC", cat(enc.encode("\0JPG\0\u0003front\0"), noise)),
+  frame(4, "APIC", cat(syncsafe(20_013), deflateSync(picture(FLAT))), {
+    format: V24_COMPRESSED,
+  }),
+];
+
+describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
+  for (const backend of BACKENDS) {
+    const saved = async (
+      source: Uint8Array,
+      edit: (file: AudioFile) => unknown,
+      options?: SaveOptions,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        edit(file);
+        expect(file.save(options)).toStrictEqual(true);
+        return file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+    };
+    const setAlbum = (file: AudioFile) => file.setProperty("album", "New");
+    const album = text(4, "TALB", "Old");
+
+    for (const [format, build] of Object.entries(FILES)) {
+      it(`[${backend}] ${format}: whatever TagLib makes of them`, async () => {
+        const source = await build(tag(4, 0, album, ...UNTOUCHED, padding));
+        const once = await saved(source, setAlbum);
+        const twice = await saved(once, (f) => f.setProperty("album", "Newer"));
+        const frames = framesIn(twice);
+        expect(others(frames)).toStrictEqual(UNTOUCHED.map(hex));
+        expect(frames.length).toStrictEqual(UNTOUCHED.length + 1);
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(twice);
+        expect(
+          file.getId3v2Frames("TALB").map((f) => hex(f.data.subarray(1))),
+        ).toStrictEqual([hex(enc.encode("Newer"))]);
+        file.dispose();
+      });
+    }
+
+    it(`[${backend}] also in a tag that only a version was asked for`, async () => {
+      const source = await FILES.mp3(tag(4, 0, ...UNTOUCHED, padding));
+      const out = await saved(source, () => {}, { id3v2Version: 4 });
+      expect(framesIn(out)).toStrictEqual(UNTOUCHED.map(hex));
+    });
+
+    it(`[${backend}] a second picture leaves the first one's bytes`, async () => {
+      // UTF-16, which TagLib-Wasm does not write.
+      const front = frame(
+        4,
+        "APIC",
+        cat(
+          enc.encode("\u0001image/png\0\u0003"),
+          Uint8Array.of(0xff, 0xfe, 0x46, 0, 0, 0),
+          noise,
+        ),
+      );
+      const source = await FILES.mp3(tag(4, 0, front, padding));
+      const out = await saved(source, (file) =>
+        file.setPictures([
+          ...file.getPictures(),
+          { mimeType: "image/png", type: "BackCover", data: noise },
+        ]),
+      );
+      const frames = framesIn(out);
+      expect(frames.length).toStrictEqual(2);
+      expect(frames).toContain(hex(front));
+    });
+
+    it(`[${backend}] a second picture of one type joins behind the others`, async () => {
+      for (const version of [3, 4] as const) {
+        const cover = (type: number, mark: string) =>
+          frame(
+            version,
+            "APIC",
+            enc.encode(`\0image/png\0${String.fromCharCode(type)}\0${mark}`),
+          );
+        const source = await FILES.mp3(
+          tag(version, 0, cover(4, "back"), cover(3, "front"), padding),
+        );
+        const out = await saved(
+          source,
+          (file) =>
+            file.addPicture({
+              mimeType: "image/png",
+              type: "BackCover",
+              data: enc.encode("new"),
+            }),
+          { id3v2Version: version },
+        );
+        // These sizes are the same in ID3v2.3.
+        expect(framesIn(out, version), `ID3v2.${version}`).toStrictEqual(
+          [cover(4, "back"), cover(3, "front"), cover(4, "new")].map(hex),
+        );
+      }
+    });
+
+    it(`[${backend}] the type of a picture counts, and its order`, async () => {
+      const cover = (type: number) =>
+        frame(
+          4,
+          "APIC",
+          enc.encode(`\0image/png\0${String.fromCharCode(type)}\0same`),
+        );
+      const [other, front, back] = [0, 3, 4].map(cover);
+      const write = async (
+        stored: Uint8Array[],
+        edit: (all: Picture[]) => Picture[],
+      ) =>
+        framesIn(
+          await saved(await FILES.mp3(tag(4, 0, ...stored, padding)), (file) =>
+            file.setPictures(edit(file.getPictures())),
+          ),
+        );
+      expect([
+        await write([other], ([p]) => [{ ...p, type: "FrontCover" }]),
+        await write([front, back], ([, p]) => [p]),
+        await write([front, back], (all) => all.reverse()),
+      ]).toStrictEqual(
+        [[front], [back], [back, front]].map((all) => all.map(hex)),
+      );
+    });
+
+    it(`[${backend}] each protected picture stands for itself`, async () => {
+      const locked = (mark: string) =>
+        frame(4, "APIC", enc.encode(`\u0007\0image/png\0\u0003\0${mark}`), {
+          format: V24_GROUPED,
+        });
+      const [one, two] = [locked("one"), locked("two")];
+      const source = await FILES.mp3(tag(4, 0, one, two, padding));
+      const write = async (edit: (all: Picture[]) => Picture[]) =>
+        framesIn(
+          await saved(source, (f) => f.setPictures(edit(f.getPictures()))),
+        );
+      expect([
+        await write((all) => all.reverse()),
+        await write((all) => all.slice(1)),
+      ]).toStrictEqual([[two, one].map(hex), [two].map(hex)]);
+    });
+
+    it(`[${backend}] a tag made to be slow is saved in good time`, async () => {
+      const timed = async (
+        source: Uint8Array,
+        edit: (file: AudioFile) => unknown,
+      ) => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(source);
+        const start = performance.now();
+        edit(file);
+        file.save();
+        file.dispose();
+        return performance.now() - start;
+      };
+      // 10 s when each frame was looked for among all others.
+      const many = await FILES.mp3(
+        tag(
+          4,
+          0,
+          ...Array.from({ length: 4000 }, (_, i) =>
+            frame(4, "PRIV", enc.encode(`o${i}\0x`)),
+          ),
+        ),
+      );
+      const reversed = (file: AudioFile) =>
+        file.setId3v2Frames(
+          "PRIV",
+          file
+            .getId3v2Frames("PRIV")
+            .map((f) => f.data)
+            .reverse(),
+        );
+      // 6 GB when a frame that cannot be read lifted the limit on inflating.
+      const packed = cat(
+        syncsafe(30_000_000),
+        deflateSync(new Uint8Array(30_000_000)),
+      );
+      const bombs = await FILES.mp3(
+        tag(
+          4,
+          0,
+          album,
+          ...Array.from({ length: 200 }, () =>
+            cat(
+              frame(4, "TIT3", cat()),
+              frame(4, "PRIV", packed, { format: V24_COMPRESSED }),
+            ),
+          ),
+        ),
+      );
+      expect(await timed(bombs, setAlbum)).toBeLessThan(3000);
+      expect(await timed(many, reversed)).toBeLessThan(1000);
+    });
+
+    it(`[${backend}] a genre edit keeps parentheses in an ID3v2.3 tag`, async () => {
+      const source = await FILES.mp3(tag(3, 0, title(3), padding));
+      const edit = (file: AudioFile) => file.setProperty("genre", "(17)Rock");
+      const out = await saved(source, edit, { id3v2Version: 3 });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(out);
+      expect(file.getProperty("genre")).toStrictEqual(["(17)Rock"]);
+      file.dispose();
+    });
+
+    it(`[${backend}] a protected ID3v2.3 text is not taken for the mood`, async () => {
+      const grouped = frame(3, "TXXX", enc.encode("\u0003mood\0A"), {
+        format: 0x20,
+      });
+      const source = await FILES.mp3(tag(3, 0, title(3), grouped, padding));
+      const out = await saved(source, setAlbum, { id3v2Version: 3 });
+      expect(framesIn(out, 3)).toContain(hex(grouped));
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      expect(file.getId3v2Frames("TMOO")).toStrictEqual([]);
+      file.dispose();
+    });
+
+    it(`[${backend}] a DSDIFF file with two tags is not mixed up`, async () => {
+      // TagLib reads the last one and writes the first.
+      const one = tag(4, 0, title(4), text(4, "TALB", "First"), padding);
+      const two = tag(4, 0, title(4), text(4, "TALB", "Second"), padding);
+      const first = await FILES.dff(one);
+      const source = cat(
+        first,
+        enc.encode("ID3 "),
+        u64(two.length, false),
+        even(two),
+      );
+      source.set(u64(source.length - 12, false), 4);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      file.setProperty("title", "New");
+      expect(file.save()).toStrictEqual(false);
+      file.dispose();
+    });
+
+    it(`[${backend}] a raw date edit in an ID3v2.3 tag leaves one date`, async () => {
+      const source = await FILES.mp3(
+        tag(
+          3,
+          0,
+          text(3, "TYER", "1999"),
+          text(3, "TDAT", "0302"),
+          text(3, "TIME", "1230"),
+          padding,
+        ),
+      );
+      const date = async (edit: (file: AudioFile) => unknown) => {
+        const out = await saved(source, edit, { id3v2Version: 3 });
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(out);
+        const shown = file.getProperty("date");
+        file.dispose();
+        const ids = framesIn(out, 3).map((f) =>
+          Buffer.from(f.slice(0, 8), "hex").toString(),
+        );
+        return { shown, ids };
+      };
+      expect([
+        await date((f) =>
+          f.setId3v2Frames("TDRC", [enc.encode("\x002005-06-07")]),
+        ),
+        await date((f) => f.removeId3v2Frames("TDAT")),
+      ]).toStrictEqual([
+        { shown: ["2005-06-07"], ids: ["TYER", "TDAT"] },
+        { shown: ["1999-02-03 12:30"], ids: ["TYER", "TDAT", "TIME"] },
+      ]);
+    });
+
+    it(`[${backend}] a protected frame goes when it is removed or replaced`, async () => {
+      const source = await FILES.mp3(tag(4, 0, ...UNTOUCHED, padding));
+      const out = await saved(source, (file) => {
+        file.removeId3v2Frames("TCOP");
+        file.setProperty("artist", "New");
+      });
+      expect(others(others(framesIn(out), "TPE1"))).toStrictEqual(
+        UNTOUCHED.filter((_, i) => i !== 1 && i !== 2).map(hex),
+      );
+    });
+
+    it(`[${backend}] for any frames`, async () => {
+      const ids =
+        "TIT2 TPE1 TCON TXXX COMM USLT APIC PRIV GEOB WOAF UFID POPM TDRC TRCK CHAP CTOC TYER TDAT TIPL RVA2 SYLT ETCO XYZW";
+      const anyFrame = fc
+        .record({
+          id: fc.constantFrom(...ids.split(" ")),
+          status: fc.constantFrom(0, 0, V24_DISCARD, V24_READ_ONLY),
+          format: fc.constantFrom(0, 0, 0, 1, 2, 4, 8, 9, 0x40),
+          body: fc.uint8Array({ minLength: 1, maxLength: 300 }),
+        })
+        .map(({ id, body, ...flags }) => frame(4, id, body, flags));
+      await fc.assert(
+        fc.asyncProperty(
+          fc.array(anyFrame, { maxLength: 12 }),
+          async (frames) => {
+            const source = await FILES.mp3(tag(4, 0, ...frames, album));
+            expect(
+              others(framesIn(await saved(source, setAlbum))),
+            ).toStrictEqual(frames.map(hex));
+          },
+        ),
+        // Data integrity, but each run opens and saves a file.
+        { numRuns: 200 },
+      );
     });
   }
 });

@@ -29,12 +29,6 @@ typedef enum {
     TL_ERROR_NOT_IMPLEMENTED = -99
 } tl_error_code;
 
-// Memory pool handle
-typedef struct tl_pool* tl_pool_t;
-
-// Stream handle for large file processing
-typedef struct tl_stream* tl_stream_t;
-
 // Format hint for optimized paths
 typedef enum {
     TL_FORMAT_AUTO = 0,
@@ -62,19 +56,9 @@ typedef enum {
     TL_FORMAT_MATROSKA
 } tl_format;
 
-// Core memory management functions
-tl_pool_t tl_pool_create(size_t initial_size);
-void* tl_pool_alloc(tl_pool_t pool, size_t size);
-void tl_pool_reset(tl_pool_t pool);
-void tl_pool_destroy(tl_pool_t pool);
-
-// Global memory management (for simple cases)
+// Global memory management
 void* tl_malloc(size_t size);
 void tl_free(void* ptr);
-
-// Safe memory operations with bounds checking
-void* tl_safe_memcpy(void* dest, const void* src, size_t n);
-void* tl_safe_memset(void* s, int c, size_t n);
 
 // Error handling
 const char* tl_get_last_error(void);

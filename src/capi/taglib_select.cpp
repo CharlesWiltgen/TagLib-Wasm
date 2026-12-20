@@ -17,7 +17,7 @@
 #include "taglib_id3v23_text.h"
 #include "taglib_id3v2_file.h"
 #include "taglib_later_id3v2.h"
-#include "taglib_mp4_genre.h"
+#include "taglib_mp4_ilst.h"
 #include "taglib_shim_common.h"
 
 #include <apefile.h>

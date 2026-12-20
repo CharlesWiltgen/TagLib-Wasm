@@ -166,26 +166,17 @@ public:
         : stream_(stream) {}
     ~Id3v2FrameFactory() = default;
 
-    static Id3v2FrameFactory* instance() {
-        static Id3v2FrameFactory factory;
-        return &factory;
-    }
-
     TagLib::ID3v2::Frame* createFrame(
         const TagLib::ByteVector& data,
         const TagLib::ID3v2::Header* tagHeader) const override {
         note_place(tagHeader);
-        TagLib::ID3v2::Frame* frame = FrameFactory::createFrame(
+        return FrameFactory::createFrame(
             without_discard_flag(data, tagHeader->majorVersion()), tagHeader);
-        // TagLib gives up on a tag at a frame it cannot make.
-        if (frame == nullptr) budget_ = kMaxInflated;
-        return frame;
     }
 
     /** TagLib calls this after the last frame, and also when it read none. */
     void rebuildAggregateFrames(TagLib::ID3v2::Tag* tag) const override {
         note_place(tag->header());
-        budget_ = kMaxInflated;
         FrameFactory::rebuildAggregateFrames(tag);
         if (tag->header()->majorVersion() >= 4) return;
         // What the date took in is not written beside it. The rest stays.
@@ -378,7 +369,9 @@ private:
             data.mid(header->size(), header->frameSize());
         const unsigned int start = embedded_start(fields, isChapter);
         const unsigned int version = tagHeader->majorVersion();
-        TagLib::ByteVector own = data.mid(0, header->size() + start);
+        // Not into the next frame, when this one is cut short.
+        TagLib::ByteVector own =
+            data.mid(0, header->size() + std::min(start, fields.size()));
         // TagLib wants 18 bytes, and an empty ID leaves 17. Too few of these
         // to be taken for a frame.
         if (start <= fields.size()) own.append(TagLib::ByteVector(3, '\0'));
@@ -403,8 +396,10 @@ private:
     }
 
     void note_place(const TagLib::ID3v2::Header* header) const {
-        if (stream_ == nullptr) return;
+        // Another tag. The limit on inflating is for the frames of one.
+        if (header != header_) budget_ = kMaxInflated;
         header_ = header;
+        if (stream_ == nullptr) return;
         place_.size = header->tagSize();
         place_.location =
             stream_->tell() - place_.size - TagLib::ID3v2::Header::size();

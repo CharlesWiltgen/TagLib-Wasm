@@ -8,8 +8,9 @@
  *  3. Raw DATE writes leave an omitted YEAR field untouched; typed date edits
  *     canonicalize the legacy fallback (Xiph YEAR, ID3v2 TXXX:YEAR).
  *  4. An opaque/encrypted ID3v2 frame cannot be preserved by TagLib's render:
- *     saving is refused before writing, and an unreadable COMM is never
- *     deleted by a write that cannot identify its description.
+ *     an ID3v2.4 tag keeps its bytes, the upgrade of an ID3v2.3 tag is refused
+ *     before writing, and an unreadable COMM is never deleted by a write that
+ *     cannot identify its description.
  *  5. MP4 partial eligibility requires the whole top-level atom walk to be
  *     observable through the windows.
  *  6. MP4 rating collection and replacement share one representation set and
@@ -536,35 +537,29 @@ describe("typed date edits canonicalize the legacy YEAR fallback", () => {
 
 describe("opaque ID3v2 frames are never silently degraded", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] a grouped frame refuses the save`, async () => {
+    it(`[${backend}] a grouped frame keeps its group and bytes`, async () => {
       // v2.4 grouping flag; the group byte (0x07) precedes the text, and
       // TagLib reads it as content, so a render would make it part of TIT2.
       const grouped = cat(new Uint8Array([0x07, 0x03]), enc.encode("Grouped"));
-      const seed = await mp3With({
-        id3v2: [frame("TIT2", grouped, [0x00, 0x40])],
-      });
+      const stored = frame("TIT2", grouped, [0x00, 0x40]);
+      const seed = await mp3With({ id3v2: [stored] });
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);
       try {
         file.setProperty("album", "Edited");
-        expectThrows(
-          () => file.save(),
-          FileOperationError,
-          "cannot be preserved",
-        );
-        expect(
-          containsBytes(file.getFileBuffer(), grouped),
-          `${backend}: refused save wrote nothing`,
-        ).toStrictEqual(true);
+        expect(file.save()).toStrictEqual(true);
+        expect(containsBytes(file.getFileBuffer(), stored)).toStrictEqual(true);
+        expect(file.getProperty("album")).toStrictEqual(["Edited"]);
       } finally {
         file.dispose();
       }
     });
 
-    it(`[${backend}] WAV: an encrypted frame refuses the save until it is removed`, async () => {
+    it(`[${backend}] WAV: an encrypted frame keeps its bytes until it is removed`, async () => {
       const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
+      const encrypted = frame("TIT2", encryptedBody, [0x00, 0x04]);
       const seed = await wavWithId3v2([
-        frame("TIT2", encryptedBody, [0x00, 0x04]),
+        encrypted,
         fieldsFrame("TCOM", ["Comp"]),
       ]);
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -572,10 +567,9 @@ describe("opaque ID3v2 frames are never silently degraded", () => {
       let saved: Uint8Array;
       try {
         file.setProperty("album", "Edited");
-        expectThrows(
-          () => file.save(),
-          FileOperationError,
-          "cannot be preserved",
+        expect(file.save()).toStrictEqual(true);
+        expect(containsBytes(file.getFileBuffer(), encrypted)).toStrictEqual(
+          true,
         );
         file.removeId3v2Frames("TIT2");
         expect(file.save(), `${backend}: save after removal`).toStrictEqual(
@@ -599,11 +593,13 @@ describe("opaque ID3v2 frames are never silently degraded", () => {
       }
     });
 
-    it(`[${backend}] an unrelated save with an encrypted frame is refused`, async () => {
+    it(`[${backend}] an upgrade to ID3v2.4 with an encrypted frame is refused`, async () => {
       const encryptedBody = new Uint8Array([0x01, 0xaa, 0xbb]);
       const seed = await mp3With({
-        id3v2: [frame("TIT2", encryptedBody, [0x00, 0x04])],
+        id3v2: [frame("TIT2", encryptedBody, [0x00, 0x40])],
       });
+      // These sizes are the same in ID3v2.3.
+      seed[3] = 3;
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(seed);
       try {
