@@ -1925,6 +1925,21 @@ describe("a save writes only what was asked for", () => {
       ]);
     });
 
+    it(`[${backend}] a date edit leaves no protected part of the old date behind`, async () => {
+      const day = textFrame("TDAT", "0302");
+      day[9] = 0x20; // ID3v2.3: grouped, so its bytes are kept.
+      const bytes = await saved(
+        cat(asVersion(id3v2Tag([day]), 3), await audio()),
+        (file) => file.setProperty("date", "2010"),
+        { id3v2Version: 3 },
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(bytes);
+      const shown = file.getProperty("date");
+      file.dispose();
+      expect(shown).toStrictEqual(["2010"]);
+    });
+
     it(`[${backend}] an unrelated edit keeps what did not get into the date`, async () => {
       const kept = async (fields: Record<string, string>, left: string) => {
         const tag = id3v2Tag(
@@ -1941,6 +1956,201 @@ describe("a save writes only what was asked for", () => {
         await kept({ TYER: "1999", TDAT: "0302", TIME: "15:30" }, "15:30"),
         await kept({ TYER: "2003-05", TDAT: "0607" }, "0607"),
       ]).toStrictEqual([true, true]);
+    });
+
+    it(`[${backend}] a save as ID3v2.3 reads as before, whatever older fields the tag holds`, async () => {
+      type Body = string | Uint8Array;
+      type Fields = [string, Body][];
+      const raw = (body: Body) =>
+        typeof body === "string" ? enc.encode(`\u0003${body}`) : body;
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const older = async (
+        version: 3 | 4,
+        fields: Fields,
+        edit: (file: AudioFile) => void = (f) => f.tag().setTitle("New"),
+      ) => {
+        const tag = id3v2Tag(fields.map(([id, body]) => frame(id, raw(body))));
+        const bytes = await saved(
+          cat(version === 3 ? asVersion(tag, 3) : tag, await audio()),
+          edit,
+          { id3v2Version: 3 },
+        );
+        const file = await tl.open(bytes);
+        const { title: _, ...shown } = file.properties();
+        file.dispose();
+        return { shown, bytes };
+      };
+      const full = "2003-05-06T10:20";
+      const shownFull = { date: ["2003-05-06 10:20"] };
+      const bare = Uint8Array.of(1, 0x30, 0, 0x33, 0, 0x30, 0, 0x32, 0);
+      const invalid = Uint8Array.of(3, 0xff, 0xfe, 0x30, 0x33);
+      // What the tag holds, what it shows, and the older fields moved aside.
+      const cases: [Fields, Record<string, string[]>, Body[]][] = [
+        // The day and time are not those of the date.
+        [
+          [
+            ["TDRC", full],
+            ["TDAT", "0102"],
+            ["TIME", "1530"],
+          ],
+          shownFull,
+          ["0102", "1530"],
+        ],
+        [
+          [
+            ["TDRC", "1999"],
+            ["TDAT", "0302"],
+          ],
+          { date: ["1999"] },
+          ["0302"],
+        ],
+        [
+          [
+            ["TYER", "1999"],
+            ["TDAT", "0302"],
+          ],
+          { date: ["1999"] },
+          ["0302"],
+        ],
+        [
+          [
+            ["TDRC", "1999-02-03"],
+            ["TIME", "1530"],
+          ],
+          { date: ["1999-02-03"] },
+          ["1530"],
+        ],
+        // Text that cannot be decoded keeps its bytes.
+        [
+          [
+            ["TDRC", full],
+            ["TDAT", bare],
+          ],
+          shownFull,
+          [bare],
+        ],
+        [
+          [
+            ["TDRC", full],
+            ["TDAT", invalid],
+          ],
+          shownFull,
+          [invalid],
+        ],
+        // Also when they say the same, or there is nothing to join.
+        [
+          [
+            ["TDRC", full],
+            ["TDAT", "0605"],
+            ["TIME", "1020"],
+          ],
+          shownFull,
+          ["0605", "1020"],
+        ],
+        [
+          [
+            ["TDRC", "1999"],
+            ["TIME", "1530"],
+          ],
+          { date: ["1999"] },
+          ["1530"],
+        ],
+        // ID3v2.4 reads a TYER as one more date.
+        [
+          [
+            ["TDRC", "2003-05-06"],
+            ["TYER", "1999"],
+          ],
+          { date: ["2003-05-06", "1999"] },
+          [],
+        ],
+        [
+          [
+            ["TYER", "1999"],
+            ["TDRC", "2003-05-06"],
+          ],
+          { date: ["1999", "2003-05-06"] },
+          [],
+        ],
+        [
+          [
+            ["TYER", "1999"],
+            ["TXXX", "DATE\x002003-05"],
+          ],
+          { date: ["1999", "2003-05"] },
+          [],
+        ],
+        // The same for the original date and the credits.
+        [
+          [
+            ["TORY", "1999"],
+            ["TDOR", "2003"],
+          ],
+          { originalDate: ["2003"] },
+          ["1999"],
+        ],
+        [
+          [
+            ["TORY", "1999"],
+            ["TDOR", "unknown"],
+          ],
+          { originalDate: ["unknown"] },
+          ["1999"],
+        ],
+        [[["TORY", "1999"]], {}, ["1999"]],
+        [
+          [
+            ["IPLS", "producer\0Quincy"],
+            ["TIPL", "producer\0P"],
+          ],
+          { producer: ["P"] },
+          ["producer\0Quincy"],
+        ],
+        [
+          [
+            ["IPLS", "producer\0Quincy"],
+            ["TXXX", "PRODUCER\0P"],
+          ],
+          { producer: ["P"] },
+          ["producer\0Quincy"],
+        ],
+      ];
+      for (const [fields, shown, aside] of cases) {
+        for (const edit of [undefined, () => {}]) {
+          const out = await older(4, fields, edit);
+          const moved = fields
+            .filter(([id, body]) =>
+              containsBytes(
+                out.bytes,
+                cat(enc.encode(`taglib-wasm:${id}\0`), raw(body)),
+              ),
+            )
+            .map(([, body]) => body);
+          expect(
+            { shown: out.shown, aside: moved },
+            JSON.stringify(fields),
+          ).toStrictEqual({ shown, aside });
+        }
+      }
+      // A date written past the properties takes in no older day either.
+      const month: Fields = [
+        ["TYER", "1999-02"],
+        ["TDAT", "0607"],
+      ];
+      const rewritten = await older(3, month, (f) =>
+        f.setId3v2Frames("TDRC", [enc.encode("\x002005")]),
+      );
+      expect(rewritten.shown).toStrictEqual({ date: ["2005"] });
+      // A cleared value does not come back as an older one.
+      const cleared = await older(
+        4,
+        [
+          ["TORY", "1999"],
+          ["TDOR", "2003"],
+        ],
+        (f) => f.setProperty("originalDate", ""),
+      );
+      expect(cleared.shown).toStrictEqual({});
     });
 
     it(`[${backend}] an edit keeps the older date fields of an ID3v2.4 tag`, async () => {

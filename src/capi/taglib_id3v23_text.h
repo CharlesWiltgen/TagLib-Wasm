@@ -21,6 +21,12 @@
  * standard frame is exactly what this conversion leaves (missing, or holding
  * the shortened value), and the ID3v2.4 frame would read the same.
  *
+ * OLDER FIELDS (taglib-mfmy.65). An ID3v2.3 tag gets its date, original date and
+ * credits from the ID3v2.4 frames, and from nothing else. TagLib also writes the
+ * TDAT, TIME, TORY and IPLS an ID3v2.4 tag still holds from an older version,
+ * and readers join them to the new ones. They are not shown, so they go to a
+ * PRIV frame. A TYER is shown, as one more date, and is one.
+ *
  * What survives a conversion is asked of TagLib (converted), never copied
  * from its rules. The frames it discards that are not text (RVA2, EQU2, ASPI,
  * SEEK, SIGN) are still lost.
@@ -33,6 +39,7 @@
 
 #include <id3v2header.h>
 #include <id3v2tag.h>
+#include <mpeg/id3v2/frames/privateframe.h>
 #include <mpeg/id3v2/frames/textidentificationframe.h>
 #include <mpegfile.h>
 #include <tbytevectorstream.h>
@@ -188,6 +195,39 @@ inline StringList user_values(const UserTextFrame* frame) {
     return values;
 }
 
+/** Make a TYER beside a TDRC one too, in the order ID3v2.4 shows them. */
+inline void join_years(TagLib::ID3v2::Tag* tag) {
+    if (tag->frameList("TYER").isEmpty() || tag->frameList("TDRC").isEmpty()) {
+        return;
+    }
+    std::vector<TagLib::ID3v2::Frame*> dates;
+    for (auto* frame : tag->frameList()) {
+        const TagLib::ByteVector id = frame->frameID();
+        if (id == "TDRC" || id == "TYER") dates.push_back(frame);
+    }
+    for (auto* frame : dates) {
+        tag->removeFrame(frame, false);
+        frame->header()->setFrameID("TDRC");
+        tag->addFrame(frame);
+    }
+}
+
+/** Keep the older fields TagLib makes itself in PRIV frames. */
+inline void set_older_fields_apart(TagLib::ID3v2::Tag* tag) {
+    for (const char* id : {"TDAT", "TIME", "TORY", "IPLS"}) {
+        for (auto* frame : tag->frameList(id)) {
+            // TagLib does not write a part that the date took in.
+            if (frame->header()->tagAlterPreservation()) continue;
+            frame->header()->setVersion(4);
+            auto* kept = new TagLib::ID3v2::PrivateFrame;
+            kept->setOwner(TagLib::String("taglib-wasm:") + id);
+            kept->setData(frame->render().mid(frame->headerSize()));
+            tag->addFrame(kept);
+        }
+        tag->removeFrames(id);
+    }
+}
+
 }  // namespace id3v23_text_detail
 
 /**
@@ -199,6 +239,8 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
     if (tag == nullptr) return;
     join_credits(tag, "TMCL");
     join_credits(tag, "TIPL");
+    join_years(tag);
+    set_older_fields_apart(tag);
     for (const KeptFrame& kept : kKeptFrames) {
         StringList values = text_of(tag, kept.id);
         if (!has_text(values)) continue;

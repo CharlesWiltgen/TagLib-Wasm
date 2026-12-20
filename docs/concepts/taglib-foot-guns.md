@@ -74,6 +74,35 @@ Frames that are not text and do not exist in ID3v2.3 (`RVA2`, `EQU2`, `ASPI`,
 **Tests.** `tests/id3-save-options.test.ts` ("an ID3v2.3 save keeps text its own
 frames cannot hold").
 
+## MP3: an ID3v2.3 save mixes older fields into the date
+
+**TagLib.** ID3v2.3 splits a date over three frames, a year (`TYER`), a day
+(`TDAT`) and a time (`TIME`), and readers join them. An ID3v2.4 tag has the whole
+date in `TDRC`, but can still hold the three from an older version.
+`save({ id3v2Version: 3 })` makes new ones from `TDRC` and writes the old ones
+beside them, which changes the date:
+
+| The ID3v2.4 tag holds          | Date after the save |
+| ------------------------------ | ------------------- |
+| `TDRC` 1999, `TDAT` 0302       | `1999-02-03`        |
+| `TDRC` 2003-05-06, `TDAT` 0102 | `2003`              |
+| `TDRC` 2003-05-06, `TYER` 2003 | `2003` twice        |
+
+An old `TORY` beside the original date (`TDOR`), and an old `IPLS` beside the
+credits (`TIPL`, `TMCL`), were doubled in the same way.
+
+**TagLib-Wasm.** The date, original date and credits of an ID3v2.3 file are made
+from the ID3v2.4 frames and from nothing else, so they read as before. A `TYER` is
+shown as one more date and converted with the others. A `TDAT`, `TIME`, `TORY` or
+`IPLS` that ID3v2.4 does not show moves to a private frame (`PRIV`).
+Its owner is `taglib-wasm:` and the old name, such as `taglib-wasm:TDAT`, and
+`getId3v2Frames("PRIV")` returns it. This includes one written with
+`setId3v2Frames()`: set the `date` or `originalDate` property instead. An edit of
+the date deletes an old `TDAT` and `TIME`, which are parts of it.
+
+**Tests.** `tests/live-edit-model.test.ts` ("a save as ID3v2.3 reads as before,
+whatever older fields the tag holds").
+
 ## ID3v2: a second tag at the start of the file is deleted
 
 This applies to MP3, TrueAudio and FLAC files.
