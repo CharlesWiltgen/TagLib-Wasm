@@ -741,6 +741,25 @@ describe(FLAC_ID3V2, () => {
       expect(counted).toBe(false);
     });
 
+    // taglib-mfmy.80: FLAC's own pictures are shown first, so this order cannot
+    // be stored; the C++ finds nothing to write, and the call is no edit.
+    it(`[${backend}] in a new order across tags are no edit`, async () => {
+      const own = await saved(await bare(), (f) =>
+        f.addPicture({
+          type: "FrontCover",
+          mimeType: "image/png",
+          data: latin1Bytes(`${PNG}OWNCOVER`),
+        }),
+      );
+      const source = cat2(id3v2Tag([["APIC", apic(4, "ID3BACK")]]), own);
+      const counted = await read(source, (f) => {
+        f.setPictures([...f.getPictures()].reverse());
+        const { handle } = f as unknown as { handle: { isEdited(): boolean } };
+        return handle.isEdited();
+      });
+      expect(counted).toBe(false);
+    });
+
     it(`[${backend}] survive stripId3Tags() in FLAC's own`, async () => {
       const stripped = await saved(await seed([COVER, RATING]), (f) =>
         f.stripId3Tags({ v2: true }),

@@ -86,6 +86,9 @@ public:
     /** Apply a property patch to the live map through file->setProperties(). */
     tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack, bool* changed);
 
+    /** Replace the pictures ({pictures: [...]}); \a changed as set_pictures gives it. */
+    tl_error_code setPicturesMap(std::span<const uint8_t> msgpack, bool* changed);
+
     /** FLAC ID3v1/v2 strip; inert on every other format. */
     bool stripId3Tags(bool v1, bool v2);
 

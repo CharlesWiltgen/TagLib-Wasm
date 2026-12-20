@@ -990,6 +990,15 @@ function createMockWasiModule(): WasiModule {
       applyWriteMap(entry.snapshot, data);
       return 0;
     },
+    tl_live_set_pictures: (handle: number, dataPtr: number, len: number) => {
+      const entry = handles.get(handle);
+      if (entry === undefined) return -1;
+      const data = decode(
+        new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + len),
+      ) as Record<string, unknown>;
+      applyWriteMap(entry.snapshot, data);
+      return 0;
+    },
     tl_set_property_spellings: () => 0,
     tl_live_set_properties: (handle: number, dataPtr: number, len: number) => {
       const entry = handles.get(handle);

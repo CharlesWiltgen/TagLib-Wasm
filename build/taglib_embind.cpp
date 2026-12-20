@@ -255,8 +255,8 @@ private:
     std::unique_ptr<TagLib::FileRef> fileRef;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
-    // Whether the last setProperties() changed anything.
-    bool propertiesChanged_ = false;
+    // Whether the last setProperties() or setPictures() changed anything.
+    bool lastWriteChanged_ = false;
     // A pre-write save refusal, read by JS after save() returns false.
     std::string lastSaveError_;
     // Filename hint for selection (taglib_select.h); a reparse or settle keeps
@@ -530,7 +530,7 @@ public:
                     edits) != TL_SUCCESS) {
                 return false;
             }
-            propertiesChanged_ =
+            lastWriteChanged_ =
                 taglib_wasm::apply_property_patch(fileRef->file(), edits);
         } catch (const std::exception&) {
             return false;
@@ -538,7 +538,7 @@ public:
         return true;
     }
 
-    bool propertiesChanged() const { return propertiesChanged_; }
+    bool lastWriteChanged() const { return lastWriteChanged_; }
 
     std::string getProperty(const std::string& key) const {
         requireValid();
@@ -742,6 +742,7 @@ public:
     // this call (UnsupportedFormatError), so the boundary does not report it.
     bool setPictures(const val& pictures) {
         requireValid();
+        lastWriteChanged_ = false;
         if (!pictures.isArray()) return false;
 
         TagLib::List<TagLib::VariantMap> entries;
@@ -751,7 +752,8 @@ public:
             entries.append(pictureEntryFromVal(pictures[i]));
         }
 
-        return taglib_wasm::set_pictures(fileRef->file(), entries);
+        return taglib_wasm::set_pictures(fileRef->file(), entries,
+                                         &lastWriteChanged_);
     }
 
     // Append one picture through the native picture collection, preserving
@@ -1208,7 +1210,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setProperties", &FileHandle::setProperties)
-        .function("propertiesChanged", &FileHandle::propertiesChanged)
+        .function("lastWriteChanged", &FileHandle::lastWriteChanged)
         .function("getProperty", &FileHandle::getProperty)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)

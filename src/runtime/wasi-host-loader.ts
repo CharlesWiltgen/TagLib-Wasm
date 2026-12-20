@@ -196,6 +196,7 @@ type LiveOps = Pick<
   | "tl_live_get_state"
   | "tl_live_apply_write"
   | "tl_live_set_properties"
+  | "tl_live_set_pictures"
   | "tl_live_get_id3v2_frames"
   | "tl_live_holds"
   | "tl_live_strip_id3"
@@ -312,6 +313,11 @@ function createLiveOps(exports: WebAssembly.Exports): LiveOps {
       liveExport<(h: number, d: number, l: number) => number>(
         exports,
         "tl_live_set_properties",
+      )(handle, dataPtr, len),
+    tl_live_set_pictures: (handle, dataPtr, len) =>
+      liveExport<(h: number, d: number, l: number) => number>(
+        exports,
+        "tl_live_set_pictures",
       )(handle, dataPtr, len),
     tl_live_get_id3v2_frames: (handle, idPtr, outSizePtr) =>
       liveExport<(h: number, i: number, o: number) => number>(

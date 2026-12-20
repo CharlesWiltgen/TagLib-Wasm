@@ -11,6 +11,7 @@ import type {
   FileHandle,
   RawChapter,
   RawLyrics,
+  RawPicture,
   RenderOutcome,
   WasmFileHandle,
 } from "../wasm.ts";
@@ -113,12 +114,14 @@ export interface EmbindFileHandle {
   [key: string]: unknown;
 }
 
-/** Embind's raw PropertyMap accessors; setProperties sends a delta. */
+/** Embind's raw writes that tell whether they changed anything; setProperties sends a delta. */
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
   setProperties(patch: Uint8Array): boolean;
-  /** Whether the last patch changed anything. */
-  propertiesChanged(): boolean;
+  setPictures(pictures: RawPicture[]): boolean;
+  removePictures(): boolean;
+  /** Whether the last setProperties() or setPictures() changed anything. */
+  lastWriteChanged(): boolean;
   isMP4(): boolean;
 };
 
@@ -149,7 +152,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         "Property write failed: the patch was malformed or could not be applied (Emscripten binding)",
       );
     }
-    unchanged = !rawProperties.propertiesChanged();
+    unchanged = !rawProperties.lastWriteChanged();
     return true;
   };
   const setSingle = (key: string, value: string): boolean =>
@@ -208,6 +211,17 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     },
     setProperty(key: string, value: string): boolean {
       return setSingle(key, value);
+    },
+    // The C++ tells whether the pictures changed (taglib-mfmy.80).
+    setPictures(pictures: RawPicture[]): boolean {
+      const stored = rawProperties.setPictures(pictures);
+      unchanged = !rawProperties.lastWriteChanged();
+      return stored;
+    },
+    removePictures(): boolean {
+      const stored = rawProperties.removePictures();
+      unchanged = !rawProperties.lastWriteChanged();
+      return stored;
     },
     setMP4Item(key: string, value: string): boolean {
       const edited = raw.setMP4Item(key, value);

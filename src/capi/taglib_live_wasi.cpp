@@ -287,6 +287,22 @@ int tl_live_set_properties(int handle, const uint8_t* data, size_t len) {
     }
 }
 
+int tl_live_set_pictures(int handle, const uint8_t* data, size_t len) {
+    auto* file = liveHandle(handle);
+    if (file == nullptr)
+        return fail(TL_ERROR_INVALID_INPUT, "live pictures: bad handle");
+    try {
+        bool changed = true;
+        const tl_error_code rc = file->setPicturesMap(
+            std::span<const uint8_t>(data, len), &changed);
+        if (rc != TL_SUCCESS)
+            return fail(rc, "live pictures: malformed picture list");
+        return changed ? 0 : 1;
+    } catch (const std::exception&) {
+        return fail(TL_ERROR_PARSE_FAILED, "live pictures: apply threw");
+    }
+}
+
 uint8_t* tl_live_get_id3v2_frames(int handle, const char* id,
                                   size_t* outSize) {
     const auto* file = liveHandle(handle);

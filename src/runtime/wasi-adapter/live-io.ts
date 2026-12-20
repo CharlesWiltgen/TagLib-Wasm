@@ -224,6 +224,29 @@ export function applyLiveStructuredWrite(
 }
 
 /**
+ * Replace the live file's pictures. Returns whether that changed anything
+ * (taglib-mfmy.80).
+ */
+export function setLivePictures(
+  wasi: WasiModule,
+  handle: number,
+  pictures: unknown[],
+): boolean {
+  const bytes = encodeStructuredWrite({ pictures });
+  using arena = new WasmArena(wasi);
+  const payload = arena.allocBuffer(bytes);
+  const result = wasi.tl_live_set_pictures(handle, payload.ptr, payload.size);
+  if (result < 0) {
+    throwForErrorCode(
+      wasi.tl_get_last_error_code(),
+      "write pictures",
+      " (live handle)",
+    );
+  }
+  return result === 0;
+}
+
+/**
  * Apply a property patch to the live file: the bytes encodeNativePropertyPatch
  * builds. Canonical keys with values replace the field, empty lists remove
  * it, and the native side applies only these keys, tag by tag

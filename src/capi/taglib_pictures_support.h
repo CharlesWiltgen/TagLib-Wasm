@@ -500,73 +500,6 @@ inline bool set_own_pictures(TagLib::File* file,
     return file->setComplexProperties("PICTURE", pictures) || pictures.isEmpty();
 }
 
-/** Replace all pictures on \a file. An empty list clears them, in every tag.
- *
- * A copy takes the types whose pictures change, where it holds that type. The
- * file's own pictures take those types and keep the others they hold, in the
- * caller's order (taglib-mfmy.49.1).
- *
- * An empty list always succeeds: there is nothing to store, so a format with no
- * picture-capable tag has no work to fail. A non-empty list returns false when
- * no tag accepted it. The public surface rejects those formats with
- * `UnsupportedFormatError` before either backend calls this, so the return is a
- * backstop rather than the user-facing contract.
- *
- * \returns whether the write found a tag that can store pictures. */
-inline bool set_pictures(
-    TagLib::File* file, const TagLib::List<TagLib::VariantMap>& given) {
-    using namespace picture_append_detail;
-    if (!file) return false;
-    const auto shown = shown_pictures(file);
-    const auto pictures = pictures_to_store(shown, given);
-    const auto copies = picture_copies(file);
-    if (pictures.isEmpty()) {
-        for (const auto& copy : copies) clear_copy_pictures(file, copy);
-        return set_own_pictures(file, pictures);
-    }
-    std::map<int, std::vector<ShownPicture>> before;
-    std::map<int, TagLib::List<TagLib::VariantMap>> after;
-    std::set<int> own;
-    for (const auto& entry : shown) {
-        before[entry.type].push_back(entry);
-        if (entry.own) own.insert(entry.type);
-    }
-    for (const auto& picture : pictures) after[picture_type(picture)].append(picture);
-    std::set<int> changed;
-    for (const auto& [type, list] : before) {
-        if (!after.contains(type)) changed.insert(type);
-    }
-    for (const auto& [type, list] : after) {
-        const auto was = before.find(type);
-        if (was == before.end() || was->second.size() != list.size() ||
-            !std::equal(list.begin(), list.end(), was->second.begin(),
-                        [](const auto& picture, const auto& entry) {
-                            return same_picture(entry, picture);
-                        })) {
-            changed.insert(type);
-        }
-    }
-    TagLib::List<TagLib::VariantMap> ownPictures;
-    for (const auto& picture : pictures) {
-        const int type = picture_type(picture);
-        if (changed.contains(type) || own.contains(type)) ownPictures.append(picture);
-    }
-    for (const auto& copy : copies) {
-        for (const int type : changed) set_copy_pictures(file, copy, type, after[type]);
-    }
-    // The file's own pictures change also when only their order does.
-    std::vector<ShownPicture> shownOwn;
-    std::copy_if(shown.begin(), shown.end(), std::back_inserter(shownOwn),
-                 [](const auto& entry) { return entry.own; });
-    const bool ownChanges =
-        ownPictures.size() != shownOwn.size() ||
-        !std::equal(ownPictures.begin(), ownPictures.end(), shownOwn.begin(),
-                    [](const auto& picture, const auto& entry) {
-                        return same_picture(entry, picture);
-                    });
-    return !ownChanges || set_own_pictures(file, ownPictures);
-}
-
 /** Whether set_pictures() with an empty list finds a picture to remove. */
 inline bool holds_pictures(TagLib::File* file) {
     const auto holds = [&](const PictureCopy& copy) {
@@ -579,6 +512,79 @@ inline bool holds_pictures(TagLib::File* file) {
                          : file->complexPropertyKeys().contains("PICTURE");
     return own || std::any_of(copies.begin(), copies.end(), holds);
 }
+
+/** Replace all pictures on \a file. An empty list clears them, in every tag.
+ *
+ * A copy takes the types whose pictures change, where it holds that type. The
+ * file's own pictures take those types and keep the others they hold, in the
+ * caller's order (taglib-mfmy.49.1). \a changed, if given, tells whether that
+ * changed the file: a list that only reorders pictures across tags does not,
+ * since the file's own are shown first (taglib-mfmy.80).
+ *
+ * An empty list always succeeds: there is nothing to store, so a format with no
+ * picture-capable tag has no work to fail. A non-empty list returns false when
+ * no tag accepted it. The public surface rejects those formats with
+ * `UnsupportedFormatError` before either backend calls this, so the return is a
+ * backstop rather than the user-facing contract.
+ *
+ * \returns whether the write found a tag that can store pictures. */
+inline bool set_pictures(TagLib::File* file,
+                         const TagLib::List<TagLib::VariantMap>& given,
+                         bool* changed = nullptr) {
+    using namespace picture_append_detail;
+    if (!file) return false;
+    const auto shown = shown_pictures(file);
+    const auto pictures = pictures_to_store(shown, given);
+    const auto copies = picture_copies(file);
+    if (pictures.isEmpty()) {
+        if (changed != nullptr) *changed = holds_pictures(file);
+        for (const auto& copy : copies) clear_copy_pictures(file, copy);
+        return set_own_pictures(file, pictures);
+    }
+    std::map<int, std::vector<ShownPicture>> before;
+    std::map<int, TagLib::List<TagLib::VariantMap>> after;
+    std::set<int> own;
+    for (const auto& entry : shown) {
+        before[entry.type].push_back(entry);
+        if (entry.own) own.insert(entry.type);
+    }
+    for (const auto& picture : pictures) after[picture_type(picture)].append(picture);
+    std::set<int> changedTypes;
+    for (const auto& [type, list] : before) {
+        if (!after.contains(type)) changedTypes.insert(type);
+    }
+    for (const auto& [type, list] : after) {
+        const auto was = before.find(type);
+        if (was == before.end() || was->second.size() != list.size() ||
+            !std::equal(list.begin(), list.end(), was->second.begin(),
+                        [](const auto& picture, const auto& entry) {
+                            return same_picture(entry, picture);
+                        })) {
+            changedTypes.insert(type);
+        }
+    }
+    TagLib::List<TagLib::VariantMap> ownPictures;
+    for (const auto& picture : pictures) {
+        const int type = picture_type(picture);
+        if (changedTypes.contains(type) || own.contains(type)) ownPictures.append(picture);
+    }
+    for (const auto& copy : copies) {
+        for (const int type : changedTypes) set_copy_pictures(file, copy, type, after[type]);
+    }
+    // The file's own pictures change also when only their order does.
+    std::vector<ShownPicture> shownOwn;
+    std::copy_if(shown.begin(), shown.end(), std::back_inserter(shownOwn),
+                 [](const auto& entry) { return entry.own; });
+    const bool ownChanges =
+        ownPictures.size() != shownOwn.size() ||
+        !std::equal(ownPictures.begin(), ownPictures.end(), shownOwn.begin(),
+                    [](const auto& picture, const auto& entry) {
+                        return same_picture(entry, picture);
+                    });
+    if (changed != nullptr) *changed = ownChanges || !changedTypes.empty();
+    return !ownChanges || set_own_pictures(file, ownPictures);
+}
+
 
 /** Append one \a picture to \a file's own pictures, without replacing any
  * existing typed or raw records there. */

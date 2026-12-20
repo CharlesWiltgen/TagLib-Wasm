@@ -192,7 +192,7 @@ static tl_error_code parse_replace_picture(mpack_reader_t* reader,
 }
 
 static tl_error_code parse_picture_array(mpack_reader_t* reader,
-                                        TagLib::File* file) {
+                                        TagLib::File* file, bool* changed) {
     uint32_t count = mpack_expect_array(reader);
     TagLib::List<TagLib::VariantMap> pictures;
 
@@ -218,13 +218,19 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
     }
 
     mpack_done_array(reader);
-    taglib_wasm::set_pictures(file, pictures);
+    taglib_wasm::set_pictures(file, pictures, changed);
     return TL_SUCCESS;
 }
 
 tl_error_code apply_pictures_from_msgpack(
-    TagLib::File* file, std::span<const uint8_t> data)
+    TagLib::File* file, std::span<const uint8_t> data, bool* changed)
 {
+    // Whatever fails to say otherwise changed the file: an add or a replace
+    // always does, a list as set_pictures tells.
+    bool unused = true;
+    if (changed == nullptr) changed = &unused;
+    *changed = true;
+    bool any = false;
     mpack_reader_t reader;
     mpack_reader_init_data(
         &reader, reinterpret_cast<const char*>(data.data()), data.size());
@@ -250,6 +256,7 @@ tl_error_code apply_pictures_from_msgpack(
 
         if (std::strcmp(key.data(), "_addPicture") == 0) {
             found = true;
+            any = true;
             if (tl_error_code result = parse_add_picture(&reader, file);
                 result != TL_SUCCESS) {
                 mpack_reader_destroy(&reader);
@@ -259,6 +266,7 @@ tl_error_code apply_pictures_from_msgpack(
         }
         if (std::strcmp(key.data(), "_replacePictureByType") == 0) {
             found = true;
+            any = true;
             if (tl_error_code result = parse_replace_picture(&reader, file);
                 result != TL_SUCCESS) {
                 mpack_reader_destroy(&reader);
@@ -278,16 +286,20 @@ tl_error_code apply_pictures_from_msgpack(
             continue;
         }
 
-        if (tl_error_code result = parse_picture_array(&reader, file);
+        bool listed = true;
+        if (tl_error_code result = parse_picture_array(&reader, file, &listed);
             result != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return result;
         }
+        any = any || listed;
     }
 
     mpack_done_map(&reader);
     mpack_error_t error = mpack_reader_destroy(&reader);
 
     if (!found) return TL_SUCCESS;
-    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+    if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    *changed = any;
+    return TL_SUCCESS;
 }

@@ -64,6 +64,7 @@ export interface WasiModule {
   tl_live_get_state(handle: number, outSizePtr: number): number;
   tl_live_apply_write(handle: number, dataPtr: number, len: number): number;
   tl_live_set_properties(handle: number, dataPtr: number, len: number): number;
+  tl_live_set_pictures(handle: number, dataPtr: number, len: number): number;
   tl_live_get_id3v2_frames(
     handle: number,
     idPtr: number,

@@ -12,6 +12,7 @@
 #include "core/vector_stream.h"
 #include "taglib_holds.h"
 #include "taglib_id3v2_frames.h"
+#include "taglib_pictures.h"
 #include "taglib_live_bridge.h"
 #include "taglib_select.h"
 
@@ -251,6 +252,12 @@ tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack,
                                          bool* changed) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
     return taglib_wasm::apply_live_property_map(ref_->file(), msgpack, changed);
+}
+
+tl_error_code LiveFile::setPicturesMap(std::span<const uint8_t> msgpack,
+                                       bool* changed) {
+    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    return apply_pictures_from_msgpack(ref_->file(), msgpack, changed);
 }
 
 bool LiveFile::stripId3Tags(bool v1, bool v2) {

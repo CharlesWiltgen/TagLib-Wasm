@@ -44,6 +44,7 @@ import {
   liveHolds,
   applyLiveStructuredWrite,
   readLiveId3v2Frames,
+  setLivePictures,
   setLiveProperties,
   stripLiveId3Tags,
 } from "./live-io.ts";
@@ -265,7 +266,12 @@ export class WasiFileHandle implements FileHandle {
 
   setPictures(pictures: RawPicture[]): boolean {
     this.checkNotDestroyed();
-    return this.applyStructured({ pictures });
+    invalidate(this.state);
+    // The C++ tells whether the pictures changed (taglib-mfmy.80).
+    if (setLivePictures(this.state.wasi, this.live, pictures)) {
+      markEdited(this.state);
+    }
+    return true;
   }
 
   addPicture(picture: RawPicture): boolean {

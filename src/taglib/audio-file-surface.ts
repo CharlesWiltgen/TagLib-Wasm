@@ -152,7 +152,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         assertStorableString(picture.description, "picture description");
       }
     }
-    if (isWriteBack(pictures, () => this.getPictures())) return;
+    // The C++ decides whether this is an edit (taglib-mfmy.80).
     this.handle.setPictures(
       pictures.map((pic) => ({
         mimeType: pic.mimeType,
@@ -196,7 +196,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   removePictures(): void {
-    if (this.handle.holds("pictures")) this.handle.removePictures();
+    this.handle.removePictures();
   }
 
   getChapters(): Chapter[] {

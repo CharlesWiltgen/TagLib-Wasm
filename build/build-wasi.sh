@@ -333,6 +333,7 @@ done
     -Wl,--export=tl_live_get_state \
     -Wl,--export=tl_live_apply_write \
     -Wl,--export=tl_live_set_properties \
+    -Wl,--export=tl_live_set_pictures \
     -Wl,--export=tl_live_get_id3v2_frames \
     -Wl,--export=tl_live_holds \
     -Wl,--export=tl_live_strip_id3 \

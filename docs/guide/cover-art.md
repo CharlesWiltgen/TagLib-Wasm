@@ -146,7 +146,10 @@ Different audio formats have varying levels of picture support:
   shown too, after FLAC's own; of each picture type, the first tag that holds it
   is shown. An edit of a picture type also reaches every other tag that holds
   that type, and a removal reaches every tag. A tag that holds no picture of a
-  type gains none. MP3 does the same with pictures in an APEv2 tag beside ID3v2.
+  type gains none. FLAC's own pictures are always shown first, so a
+  `setPictures()` that only puts another tag's picture before them changes
+  nothing and is no edit. MP3 does the same with pictures in an APEv2 tag
+  beside ID3v2.
 - **MP4/M4A**: Multiple `covr` atoms allowed, but the atom carries no picture
   type or description, so every picture reads back as `"FrontCover"` with no
   description (matching the other formats' convention); BackCover/Media
