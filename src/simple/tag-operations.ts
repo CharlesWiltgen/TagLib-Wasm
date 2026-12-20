@@ -166,16 +166,31 @@ export async function readFormat(
 }
 
 /**
- * Removes all metadata tags and pictures from an audio file and returns the stripped content.
+ * Data that the audio needs to play as it should is a property of the audio, not
+ * metadata (owner decision, 2026-12-20): the silence to skip for gapless playback,
+ * which Apple stores as text or in an ID3v2 comment, and the speaker layout that the
+ * FLAC tools store.
+ */
+const INTRINSIC_PROPERTIES: readonly string[] = [
+  "ITUNSMPB",
+  "COMMENT:ITUNSMPB",
+  "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
+];
+
+/** A text frame with the name of Apple's gapless information, also in UTF-16. */
+const ITUNSMPB = /^.(?:ÿþ|þÿ)?\0?i\0?T\0?u\0?n\0?S\0?M\0?P\0?B/is;
+
+/**
+ * Removes the metadata this library handles from an audio file and returns the
+ * stripped content. Data that the audio needs to play as it should stays: Apple's
+ * gapless information (`iTunSMPB`) and a FLAC's speaker layout.
  *
  * The input is read, never written: a path is only where the bytes come from,
  * so the file on disk is left untouched.
  *
- * The sweep names the projected properties and modeled structured fields. A
- * pre-existing mixed-case MP4 freeform atom (for example Apple Sound Check's
- * `iTunNORM`, which `appleSoundCheck` projects as the uppercase `ITUNNORM`
- * atom) is outside that property key and can survive; clear it with
- * `removeMP4Item("----:com.apple.iTunes:iTunNORM")` or `setMP4FreeformItems`.
+ * Fields that only other programs understand, and what cannot be read, can stay;
+ * remove those with `removeId3v2Frames()`, `removeMP4Item()` or
+ * `setMP4FreeformItems()`.
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Modified audio file contents with all tags and pictures cleared
@@ -192,12 +207,19 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     const cleared: PropertyMap = {};
     for (const { key } of Object.values(BASIC_PROPERTIES)) cleared[key] = [];
     for (const key of BaseAudioFileImpl.storedPropertyKeys(audioFile)) {
-      cleared[key] = [];
+      if (!INTRINSIC_PROPERTIES.includes(key)) cleared[key] = [];
     }
     audioFile.setProperties(cleared);
     // A TXXX without a description states no property, so none names it.
-    if (carriesId3v2(audioFile.getFormat()))
-      audioFile.removeId3v2Frames("TXXX");
+    if (carriesId3v2(audioFile.getFormat())) {
+      const gapless = audioFile
+        .getId3v2Frames("TXXX")
+        .map(({ data }) => data)
+        .filter((data) =>
+          ITUNSMPB.test(new TextDecoder("latin1").decode(data)),
+        );
+      audioFile.setId3v2Frames("TXXX", gapless);
+    }
 
     // Structured fields each have a dedicated accessor and never ride the text
     // PropertyMap. removePictures/setLyrics/setRatings are safe on any format;

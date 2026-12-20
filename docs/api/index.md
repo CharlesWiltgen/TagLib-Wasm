@@ -278,12 +278,12 @@ surfaces — for example raw/unmodeled ID3v2 frames, unmapped MP4 atoms, or MP4
 freeform items the `PropertyMap` does not represent — are not named by this
 sweep and may remain; clear those through their exact accessors
 (`setMP4FreeformItems([])`, `removeMP4Item()`, `removeId3v2Frames()`, ...).
-The same applies to a pre-existing mixed-case MP4 freeform atom: Apple Sound
-Check's `iTunNORM` projects as `appleSoundCheck` through the uppercase
-`ITUNNORM` property key, so the mixed-case atom can survive `clearTags()`;
-remove it with `removeMP4Item("----:com.apple.iTunes:iTunNORM")` or
-`setMP4FreeformItems()`. The input file is not modified — a path is read, not
+The input file is not modified — a path is read, not
 written.
+
+Data that the audio needs to play as it should is a property of the audio, not
+metadata, and stays: Apple's gapless information (`iTunSMPB`), without which albums
+that run together get short gaps, the speaker layout of a FLAC, and a FLAC's cue sheet.
 
 ```typescript
 function clearTags(file: AudioFileInput): Promise<Uint8Array>;

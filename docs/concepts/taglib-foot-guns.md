@@ -457,6 +457,19 @@ characters outside plain ASCII, or a `=` or `~`, such as a custom `Größe`.
 **Tests.** `tests/live-edit-model.test.ts` ("removing a tag loses no value that was
 shown").
 
+## Clearing tags: gaps between songs
+
+**TagLib.** Apple stores how much silence to skip at the start and end of a song among
+its tags (`iTunSMPB`), and the FLAC tools store an unusual speaker layout there
+(`WAVEFORMATEXTENSIBLE_CHANNEL_MASK`). To TagLib these are fields like any other. When
+tags are cleared they go too: albums that run together then get short gaps, and sound
+can come from the wrong speakers.
+
+**TagLib-Wasm.** Such data is a property of the audio, not metadata. `clearTags()`
+keeps it, and a FLAC's cue sheet.
+
+**Tests.** `tests/clear-tags-intrinsic.test.ts`.
+
 ## MP4: a property write rewrites atoms the property map cannot represent
 
 **TagLib.** `MP4::Tag::setProperties()` replaces the whole map, recreating
