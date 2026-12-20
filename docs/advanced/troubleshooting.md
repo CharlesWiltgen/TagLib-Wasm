@@ -345,20 +345,9 @@ if (file.getFormat() === "MP3") {
   const tags = file.tag(); // Merged ID3v1 + ID3v2
 }
 
-// 3. Clean up malformed tags
-async function cleanMP3Tags(buffer: Uint8Array): Promise<Uint8Array> {
-  // This is handled internally by TagLib
-  const taglib = await TagLib.initialize();
-  using file = await taglib.open(buffer);
-
-  if (file.isValid()) {
-    // Re-save to clean up
-    file.save();
-    return file.getFileBuffer();
-  }
-
-  return buffer;
-}
+// 3. Write a damaged tag anew. A save without an edit changes nothing, so ask
+// for the version. Only the frames before the damage are kept.
+file.save({ id3v2Version: 4 });
 ```
 
 ### M4A/MP4 Atom Issues

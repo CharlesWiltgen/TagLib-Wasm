@@ -285,7 +285,8 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // Write-back contract: a value written exactly as a getter returned it is NO
 // edit, for every getter/setter pair, in every format. So
 // setProperties({ ...audioFile.properties(), title: ["New"] }) edits the title
-// alone. A value that differs replaces every copy of the field in the file.
+// alone. A value that differs replaces every copy of the field in the file. An
+// empty list removes: setRatings([]) also deletes a rating such as "3/5".
 // Removing a tag (stripId3Tags(), save({ id3v1: "remove" })) loses no property
 // that was shown: what only that tag holds moves to the format's own tag first.
 
@@ -383,7 +384,7 @@ audioFile.removeId3v2Frames("NCON"); // = setId3v2Frames("NCON", [])
 // normalize the bytes. Raw and typed writes act on the same live tag, so for
 // the same ID the later write wins. setId3v2Frames replaces every frame with
 // that ID ([] removes them). flags is reserved for forward compat and is never
-// populated on read (TagLib blanks header flags at render).
+// populated on read. A save keeps the flags of untouched ID3v2.4 frames.
 ```
 
 ### RatingUtils

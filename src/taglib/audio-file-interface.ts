@@ -364,8 +364,9 @@ export interface AudioFile {
    * stays an unknown frame and its bytes round-trip verbatim. Raw and typed
    * writes operate on the same live tag, so for the same frame ID the later
    * write wins. Frames with compression/encryption flags are not supported for
-   * write. A save refuses a file holding an encrypted or grouped frame;
-   * remove or replace it first.
+   * write. An encrypted or grouped frame keeps its bytes. A save throws only when
+   * that frame would have to be written anew, for example when the tag changes
+   * version.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 

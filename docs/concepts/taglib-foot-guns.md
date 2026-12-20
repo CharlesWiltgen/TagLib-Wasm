@@ -106,7 +106,7 @@ genre and MusicBrainz IDs.
   padding, wrong frame sizes), `save()` throws a `FileOperationError` and writes
   nothing, because the part TagLib cannot read would be lost. That includes
   clearing the file. Edits of other fields still save.
-- An edit of a later tag drops its extended header, as every save does for the
+- An edit of a later tag drops its extended header, as an edit does for the
   first tag: its checksum would no longer match.
 - Up to 16 later tags, with 2,000 frames in all, are read and edited. Any more
   are kept but not shown.
@@ -142,10 +142,12 @@ a frame's size, the one that leads to the next frames is used. The request to be
 dropped is ignored. In a damaged tag, frames are read up to the damage, as TagLib
 does, and a save writes only those.
 
-In an ID3v2.4 tag, an edit changes the frames of the edited field only. All others
+In an undamaged tag that keeps its version (ID3v2.4, or ID3v2.3 with
+`id3v2Version: 3`), an edit changes the frames of the edited field only. All others
 keep their bytes: their text encoding, flags and compression, and whatever TagLib
-would not read or would write differently. A tag of an older version is written
-anew as ID3v2.4, with the same contents, and its compressed frames uncompressed.
+would not read or would write differently. A tag that changes version is written
+anew with the same contents, and its compressed frames uncompressed. So is a damaged
+one, up to the damage.
 
 The frames of one tag may unpack to 64 MB together, so that a small file cannot
 fill the memory. A frame that is damaged or too large to unpack is treated like an
@@ -291,7 +293,8 @@ again replaces the values it never saw.
 nothing in any tag. This holds for every getter with a setter: properties, the
 `tag()` fields, `readTags()` with `applyTags()`, pictures, ratings, lyrics,
 chapters, timed lyrics, event times and raw frames. A property value that differs
-is an edit and replaces every copy.
+is an edit and replaces every copy. An empty list is a removal: `setRatings([])` also
+deletes a rating that cannot be read as a number, such as `3/5`.
 
 **Tests.** `tests/live-edit-model.test.ts` ("writing back what was read saves the
 same bytes as no edit", "values written back as they were read change no tag").
@@ -463,8 +466,8 @@ TagLib's own item factory, and leaves every other atom as it is:
 **TagLib.** A save writes the whole list of tag atoms anew from what TagLib has read.
 Editing a title also changed or deleted atoms nobody touched:
 
-- a numeric genre (`gnre`) without a name in the ID3v1 list was deleted, and one
-  with a name became text;
+- a numeric genre (`gnre`) became text, and an empty one when the ID3v1 list has no
+  name for the number;
 - an atom whose data has a type TagLib does not expect was deleted, and so was the
   second of two atoms with one name;
 - a custom atom with values of several types got one type for all;
@@ -529,9 +532,7 @@ number. Writing the read back through the matching setter stores that result:
 - `setTrack(track())` cleared a `TRACKNUMBER` of `"A1"`, which reads as 0.
 
 **TagLib-Wasm.** Writing back what `tag()` reads changes nothing that is
-stored. When the read joined values or narrowed a date or track, the write is
-skipped; when the read is the stored value, it is written again (so a value
-read from ID3v1 alone reaches ID3v2). A year reads as the date's leading
+stored. It is no edit, and a value that only ID3v1 holds stays there. A year reads as the date's leading
 digits, at most four, so a compact `"19751031"` is 1975.
 
 **Tests.** `tests/property-raw-values.test.ts` ("comment and basic-field
@@ -600,13 +601,17 @@ flags cleared, so the encrypted or compressed bytes, or a frame's grouping
 byte, come back as the frame's text, and their meaning changes.
 
 **TagLib-Wasm.** In an ID3v2.4 tag, such a frame keeps its bytes, flags included,
-while other fields are edited. Writing its field replaces it, and
-`removeId3v2Frames()` removes it.
+while other fields are edited. `removeId3v2Frames()` removes it. Writing the field
+replaces a protected text frame such as the title, a picture, a rating or timed
+lyrics. A protected comment, lyrics, custom text, identifier, web link or credits
+frame cannot be matched to a field, so it can stay beside the new one. Remove it with
+`removeId3v2Frames()`.
 
 Where the frame itself would have to be written anew, `save()` throws a
-`FileOperationError` before anything is written, and the file stays open. That is
-so when an older tag becomes ID3v2.4, and for a chapter that holds such a frame
-and is edited. Replace or remove the frame, then save.
+`FileOperationError` before anything is written, and the file stays open. That is so
+when the tag changes version (ID3v2.2 or 2.3 to 2.4, or 2.4 to 2.3), when the tag is
+damaged, and when the edited chapter or credits frame itself is protected. Replace or
+remove the frame, then save.
 
 **Tests.** `tests/live-round10-fixes.test.ts` and
 `tests/live-round11-fixes.test.ts` ("encrypted ID3v2 frames").

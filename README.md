@@ -449,8 +449,8 @@ current frames, including typed edits made before save. Raw and typed writes
 operate on the same live TagLib tag, so for the same frame ID the later write
 wins. `setId3v2Frames()` replaces every frame with that ID (an empty array
 removes them); `removeId3v2Frames()` is the same as `setId3v2Frames(id, [])`.
-`flags` exists on the returned frames for forward compatibility, but TagLib
-renders zero frame header flags, so reads normally omit it. Frames with
+`flags` exists on the returned frames for forward compatibility and is not filled in
+on read. A save keeps the flags of untouched ID3v2.4 frames. Frames with
 compression/encryption flags are not supported for write.
 
 ### Container Format and Codec Detection

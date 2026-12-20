@@ -1922,9 +1922,9 @@ Escape hatch for reading/writing raw ID3v2 frame bodies by frame ID — for vend
 or unmodeled frames (`RGAD`, `NCON`, `SYTC`, custom `TXXX`, …) that have no
 dedicated `AudioFile` method. Available on every format with an ID3v2 tag:
 MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UnsupportedFormatError`. An
-encrypted or grouped frame of an ID3v2.4 tag keeps its bytes. When an older tag
-that holds one is saved as ID3v2.4, `save()` throws a `FileOperationError`; remove
-the frame with `removeId3v2Frames()` or replace it first.
+encrypted or grouped frame of an ID3v2.4 tag keeps its bytes. When it would have to be
+written anew, as when the tag changes version, `save()` throws a `FileOperationError`;
+remove the frame with `removeId3v2Frames()` or replace it first.
 
 ##### getId3v2Frames()
 
@@ -1962,8 +1962,8 @@ frames, including typed edits made before save. Raw and typed writes operate on
 the same live TagLib tag, so for the same frame ID the later write wins.
 `setId3v2Frames()` replaces every frame with that ID (an empty array removes
 them); `removeId3v2Frames()` is the same as `setId3v2Frames(id, [])`.
-`Id3v2Frame.flags` exists for forward compatibility, but TagLib renders zero
-frame header flags, so reads normally omit it. Frames with compression or
+`Id3v2Frame.flags` exists for forward compatibility and is not filled in on read. A
+save keeps the flags of untouched ID3v2.4 frames. Frames with compression or
 encryption flags are not supported for write.
 
 ```typescript

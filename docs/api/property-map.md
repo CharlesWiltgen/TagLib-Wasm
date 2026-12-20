@@ -76,10 +76,11 @@ Object.values(PROPERTIES).forEach((prop) => {
 - **Text surface, not a byte view.** `properties()` reports TagLib's decoded
   `PropertyMap` strings: plain text fields such as `trackNumber` `"03"` or
   `"3/12"` round-trip where the container stores text, while MP4 `trkn` is a
-  binary int pair and normalizes `"03"` to `"3"`. A save re-renders tag
-  containers through TagLib, so untouched fields are not promised byte-identical;
-  `setProperties()` changes only the fields it names, on every format: every
-  other field keeps its bytes, including MP4 typed or binary freeform atoms
+  binary int pair and normalizes `"03"` to `"3"`. A save
+  keeps the bytes of untouched fields in ID3v2.4 and M4A tags; an older ID3v2 tag is
+  written anew as 2.4, with the same contents.
+  `setProperties()` changes only the fields it names, on every format, and leaves the
+  others as they are, including MP4 typed or binary freeform atoms
   such as an integer `BARCODE`.
 - **Every value is text, and none is empty.** `properties()` returns every
   property that has a text value, and `getProperty()` always agrees with it. A
@@ -96,7 +97,8 @@ Object.values(PROPERTIES).forEach((prop) => {
   until you write a _different_ value, which then replaces both. Every other
   getter with a setter treats an unchanged value the same way, in every format:
   `readTags()` with `applyTags()` or `writeTagsBatch()`, `tag()`, pictures,
-  ratings, lyrics, chapters. To
+  ratings, lyrics, chapters. An empty list is a removal: `setRatings([])` also deletes
+  a rating that cannot be read as a number. To
   keep only the value you already see, remove the field first and then write it.
 - **Removing a tag loses no value you were shown.** What only that tag holds moves
   to the format's own tag first, with `stripId3Tags()` on a FLAC and with
