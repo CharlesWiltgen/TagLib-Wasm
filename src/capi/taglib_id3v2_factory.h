@@ -27,6 +27,12 @@
  * only states its content's size. One that cannot be inflated keeps its
  * compression flag, and a save refuses to write it (opaque_id3v2_frame).
  *
+ * A FRAME'S OWN BYTES (taglib-mfmy.88). TagLib makes a frame from the rest of
+ * the tag, and an unreadable one keeps what its length field states: where a
+ * group or encryption byte stands in front of that field, the rest of the tag.
+ * Read once more, the frame held other bytes, so a save took it for edited and
+ * refused to write it. Each frame of a tag gets only its own bytes here.
+ *
  * FRAMES IN A CHAPTER (taglib-mfmy.35). TagLib parses the frames inside a CHAP
  * or CTOC with its default factory, so all of the above is lost there, and it
  * stops at a frame it has no class for: that one and all behind it, the
@@ -170,8 +176,14 @@ public:
         const TagLib::ByteVector& data,
         const TagLib::ID3v2::Header* tagHeader) const override {
         note_place(tagHeader);
-        return FrameFactory::createFrame(
-            without_discard_flag(data, tagHeader->majorVersion()), tagHeader);
+        // As FrameFactory::createFrame, with the frame's own bytes only.
+        TagLib::ByteVector bytes =
+            without_discard_flag(data, tagHeader->majorVersion());
+        auto [header, readable] = prepareFrameHeader(bytes, tagHeader);
+        if (header == nullptr) return nullptr;
+        bytes = bytes.mid(0, header->size() + header->frameSize());
+        return readable ? createFrame(bytes, header, tagHeader)
+                        : create_opaque_frame(bytes, header, tagHeader);
     }
 
     /** TagLib calls this after the last frame, and also when it read none. */

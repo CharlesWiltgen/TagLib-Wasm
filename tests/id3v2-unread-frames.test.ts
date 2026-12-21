@@ -974,6 +974,38 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       );
     });
 
+    it(`[${backend}] an unreadable frame that states its length keeps it`, async () => {
+      // TagLib read the rest of the tag into such a frame, so an edit was
+      // refused for it (taglib-mfmy.88).
+      const stated = enc.encode("\u0001\0\0\0\u0008\u0003Locked!");
+      const artist = text(4, "TPE1", "A");
+      const frames = [
+        frame(4, "TIT2", stated, { format: V24_ENCRYPTED | V24_LENGTH }),
+        frame(4, "XYZW", stated, { format: V24_GROUPED | V24_LENGTH }),
+      ];
+      const kept = [];
+      for (const locked of frames) {
+        const source = await FILES.mp3(
+          tag(4, 0, title(4), locked, artist, padding),
+        );
+        const file = await (
+          await TagLib.initialize({ forceWasmType: backend })
+        ).open(source);
+        file.setProperty("album", "New");
+        try {
+          file.save();
+          kept.push(others(framesIn(file.getFileBuffer()), "TALB"));
+        } catch (error) {
+          kept.push(String(error));
+        } finally {
+          file.dispose();
+        }
+      }
+      expect(kept).toStrictEqual(
+        frames.map((locked) => [title(4), locked, artist].map(hex)),
+      );
+    });
+
     it(`[${backend}] for any frames`, async () => {
       const ids =
         "TIT2 TPE1 TCON TXXX COMM USLT APIC PRIV GEOB WOAF UFID POPM TDRC TRCK CHAP CTOC TYER TDAT TIPL RVA2 SYLT ETCO XYZW";
@@ -981,7 +1013,11 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
         .record({
           id: fc.constantFrom(...ids.split(" ")),
           status: fc.constantFrom(0, 0, V24_DISCARD, V24_READ_ONLY),
-          format: fc.constantFrom(0, 0, 0, 1, 2, 4, 8, 9, 0x40),
+          // Every mix of the format flags: grouping 0x40, compression 8,
+          // encryption 4, unsynchronisation 2, a stated length 1.
+          format: fc
+            .integer({ min: 0, max: 31 })
+            .map((m) => (m & 16 ? 0x40 : 0) | (m & 0x0f)),
           body: fc.uint8Array({ minLength: 1, maxLength: 300 }),
         })
         .map(({ id, body, ...flags }) => frame(4, id, body, flags));
