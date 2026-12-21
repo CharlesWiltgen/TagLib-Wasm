@@ -3032,24 +3032,49 @@ describe("an edit that differs little from what was read is made", () => {
 
     it(`[${backend}] a total of another track number is not this track's`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const read = async (ape: string) => {
+      const read = async (...ape: Uint8Array[]) => {
         const file = await tl.open(
           await mp3With({
-            id3v2: [textFrame("TRCK", "3")],
-            ape: [apeText("Track", ape)],
+            id3v2: [textFrame("TRCK", "3"), textFrame("TPOS", "1")],
+            ape,
           }),
         );
         try {
-          const { trackNumber, totalTracks } = file.properties();
-          return [trackNumber, totalTracks];
+          const { trackNumber, totalTracks, discNumber, totalDiscs } =
+            file.properties();
+          return [trackNumber, totalTracks, discNumber, totalDiscs];
         } finally {
           file.dispose();
         }
       };
-      expect([await read("7/98"), await read("03/98")]).toStrictEqual([
-        [["3"], undefined],
-        [["3"], ["98"]],
-      ]);
+      // taglib-mfmy.49.9: a total is shown only beside the number it belongs
+      // to, also when it is stored on its own.
+      expect({
+        inNumber: await read(apeText("Track", "7/98")),
+        sameNumber: await read(apeText("Track", "03/98")),
+        apart: await read(apeText("Track", "7"), apeText("TRACKTOTAL", "98")),
+        apartSame: await read(
+          apeText("Track", "03"),
+          apeText("TRACKTOTAL", "98"),
+        ),
+        noNumber: await read(apeText("TRACKTOTAL", "98")),
+        // A number of 0 states none, as "0/98" does.
+        zeroNumber: await read(
+          apeText("Track", "0"),
+          apeText("TRACKTOTAL", "98"),
+        ),
+        disc: await read(apeText("Disc", "2"), apeText("DISCTOTAL", "3")),
+        discSame: await read(apeText("Disc", "1"), apeText("DISCTOTAL", "3")),
+      }).toStrictEqual({
+        inNumber: [["3"], undefined, ["1"], undefined],
+        sameNumber: [["3"], ["98"], ["1"], undefined],
+        apart: [["3"], undefined, ["1"], undefined],
+        apartSame: [["3"], ["98"], ["1"], undefined],
+        noNumber: [["3"], ["98"], ["1"], undefined],
+        zeroNumber: [["3"], ["98"], ["1"], undefined],
+        disc: [["3"], undefined, ["1"], undefined],
+        discSame: [["3"], undefined, ["1"], ["3"]],
+      });
     });
 
     it(`[${backend}] a tag that states two totals keeps the one it shows`, async () => {
@@ -3475,6 +3500,21 @@ describe("an edit that differs little from what was read is made", () => {
         ],
         ["TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"],
       );
+      setBufferMode(backend === "emscripten");
+      const cleared = await clearTags(source).finally(() =>
+        setBufferMode(false),
+      );
+      expect(containsBytes(cleared, enc.encode("TRACKTOTAL"))).toStrictEqual(
+        false,
+      );
+    });
+
+    it(`[${backend}] clearTags() takes a total that belongs to another number`, async () => {
+      // taglib-mfmy.49.9: not shown, but stored, so cleared.
+      const source = await mp3With({
+        id3v2: [textFrame("TRCK", "3")],
+        ape: [apeText("Track", "7"), apeText("TRACKTOTAL", "98")],
+      });
       setBufferMode(backend === "emscripten");
       const cleared = await clearTags(source).finally(() =>
         setBufferMode(false),

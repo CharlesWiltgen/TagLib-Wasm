@@ -651,6 +651,11 @@ the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
   an edit keeps that one: `tag().setTrack(4)` gives track 4 of 14, and the
   12 is gone. Setting the total to 12 is an edit too. Writing back a value as
   it was read, `"3/12"` included, changes nothing, so both totals stay.
+- In a file with several tags, a total that one tag holds is shown only
+  beside its own number: track `3` beside an APEv2 `7/98`, or `Track` `7` with
+  `TRACKTOTAL` `98`, reads as track 3 with no total. A total in a tag without
+  a number (or a number of 0), or beside the same number (`03/98`), is shown.
+  The other total stays in the file.
 - A total of 0 is not set, as TagLib reads a track or year of 0: no
   specification gives it a meaning. `"3/0"` reads as track 3 with no total, a
   separate `TOTALTRACKS` of `0` is left out of `properties()`, and in a file

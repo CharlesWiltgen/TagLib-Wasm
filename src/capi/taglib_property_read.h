@@ -194,13 +194,25 @@ inline TagLib::StringList number_beside_total(const MergedRead& merged,
                                                        false);
 }
 
-/** Whether \a own, a tag's number, is the \a shown one ("03" and "3") or none. */
+/** The pair \a field is the total of, or nullptr. */
+inline const pair_totals_detail::PairKeys* total_pair_of(const TagLib::String& field) {
+    for (const auto& pair : pair_totals_detail::kPairs) {
+        if (field == pair.totalKey) return &pair;
+    }
+    return nullptr;
+}
+
+/**
+ * Whether \a own, a tag's number, is the \a shown one ("03" and "3"), or
+ * either is none. A number of 0 is none, as TagLib's track() reads it.
+ */
 inline bool same_number(const TagLib::StringList& own,
                         const TagLib::StringList& shown) {
     using pair_totals_detail::first_non_empty;
+    using pair_totals_detail::is_zero;
     const TagLib::String a = first_non_empty(own);
     const TagLib::String b = first_non_empty(shown);
-    if (a.isEmpty() || a == b) return true;
+    if (a.isEmpty() || is_zero(a) || b.isEmpty() || is_zero(b) || a == b) return true;
     bool aIsInt = false;
     bool bIsInt = false;
     const int first = a.toInt(&aIsInt);
@@ -211,12 +223,25 @@ inline bool same_number(const TagLib::StringList& own,
 /** Add to \a merged what the next tag, \a tag, has and the earlier ones lack. */
 inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag) {
     const TagLib::PropertyMap props = tag_properties(tag);
+    const TagLib::PropertyMap stated = stated_fields(props);
+    // A total of this tag is shown only beside its own number: when it states
+    // none, or the one shown (taglib-mfmy.49.9).
+    const auto belongs = [&](const pair_totals_detail::PairKeys& pair) {
+        return same_number(stated.value(pair.numberKey),
+                           merged.fields.value(pair.numberKey));
+    };
     TagLib::PropertyMap added;
     for (const auto& [key, stored] : props) {
         // A total of 0 is not set: it fills nothing, and hides no later tag's.
         const bool filled = has_text_value(stored) && !is_zero_total(key, stored);
         if (!filled && merged.shown.contains(key)) continue;
         const TagLib::String field = canonical_spelling(key);
+        if (const auto* total = total_pair_of(field);
+            total != nullptr && !belongs(*total)) {
+            // Not shown, but stored: its key stays, so clearTags() names it.
+            if (!merged.shown.contains(key)) added[key] = TagLib::StringList();
+            continue;
+        }
         const bool shown = has_value(merged.shown, key) &&
                            !is_zero_total(key, merged.shown.value(key));
         if (shown || has_value(merged.fields, field)) {
@@ -231,13 +256,10 @@ inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag) {
     }
     // A total in a number that is not shown stands on its own, if it belongs to
     // the number that is.
-    const TagLib::PropertyMap stated = stated_fields(props);
     for (const auto& pair : pair_totals_detail::kPairs) {
         if (has_value(stated, pair.totalKey) &&
             !has_value(merged.fields, pair.totalKey) &&
-            !has_value(stated_fields(added), pair.totalKey) &&
-            same_number(stated.value(pair.numberKey),
-                        merged.fields.value(pair.numberKey))) {
+            !has_value(stated_fields(added), pair.totalKey) && belongs(pair)) {
             added[pair.totalKey] = stated[pair.totalKey];
         }
     }

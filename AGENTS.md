@@ -552,6 +552,8 @@ not a spelling of `label`.
 the number (`"3/12"` and `TOTALTRACKS` `14`) shows its own (14), and an edit
 of the number keeps it. A total of 0 is not set, as in TagLib: `"3/0"` reads
 as track 3 with no total, and another tag's total for the same track shows.
+Another tag's total beside a different number (`7/98`, or `7` with
+`TRACKTOTAL` `98`, next to track 3) is not shown.
 **Content advisory**: typed `advisory: "explicit" | "clean" | "unspecified"`
 on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". Stored
 as the `ITUNESADVISORY` property on every format (TagLib maps it per format;
