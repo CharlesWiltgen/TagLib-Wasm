@@ -1521,6 +1521,41 @@ describe("a file that starts with several ID3v2 tags", () => {
       });
     });
 
+    // taglib-mfmy.49.2: in a later tag that holds copies, too.
+    it(`[${backend}] a chapter moved past another of its ID keeps its frames in a later tag`, async () => {
+      const tl = await init();
+      const chapter = (start: number, name: string, mark: string): Frame => [
+        "CHAP",
+        cat(
+          enc.encode("same\0"),
+          Uint8Array.from([0, 0, start, 0, 0, 0, start + 1, 0]),
+          new Uint8Array(8).fill(0xff),
+          id3v2([text("TIT2", name), text("TPE1", mark)]).subarray(10),
+        ),
+      ];
+      const both = [chapter(0, "Alpha", "early"), chapter(4, "Beta", "late")];
+      const saved = await edited(
+        tl,
+        cat(id3v2(both), id3v2([title, ...both]), await audioOf("mp3")),
+        (f) =>
+          f.setChapters(
+            f
+              .getChapters()
+              .map((c, i) =>
+                i === 0 ? { ...c, startTimeMs: 20_000, endTimeMs: 21_000 } : c,
+              ),
+          ),
+      );
+      const pairs = tagsOf(saved).map((frames) =>
+        frames
+          .filter((f) => f.startsWith("CHAP"))
+          .map((f) => [f.includes("Alpha"), f.includes("early")]),
+      );
+      // Each chapter keeps its own title and mark, in both tags.
+      expect(pairs.flat().every(([a, b]) => a === b)).toBe(true);
+      expect(pairs.map((chapters) => chapters.length)).toStrictEqual([2, 2]);
+    });
+
     it(`[${backend}] tags that state the same many fields read in good time`, async () => {
       const tl = await init();
       const many = (count: number) =>

@@ -118,6 +118,12 @@ file.setChapters(
 );
 ```
 
+Some files give several chapters the same `id`. These are told apart by their
+times and titles: moving one leaves the others as they were, and so does moving
+all of them by the same amount. Two that also share a title, or have none, can
+still trade their pictures and links when several of them change at once, or
+when one moves to exactly where moving all of them would put it.
+
 A chapter without an `id` is a new one and gets an ID of its own. If the file
 has a table of contents (`CTOC`), new chapters are added to it, up to its limit
 of 255 entries, and removed ones taken out.

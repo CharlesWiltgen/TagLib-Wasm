@@ -598,6 +598,52 @@ describe("the frames inside an ID3v2 chapter", () => {
       ]);
     });
 
+    // taglib-mfmy.49.2 (Charles, 2026-12-19): moving one chapter must not change
+    // another of its ID, titled or not.
+    it(`[${backend}] a chapter moved past another of its ID keeps its frames`, async () => {
+      const shared = (start: number, mark: string, title: string) =>
+        cat(
+          enc.encode("same\0"),
+          ...[start, start + 1000, NO_OFFSET, NO_OFFSET].map(u32),
+          ...(title === "" ? [] : [frame(4, "TIT2", enc.encode(`\0${title}`))]),
+          frame(4, "WXXX", enc.encode(`\0d\0http://${mark}`)),
+        );
+      const results: unknown[] = [];
+      for (const [first, second] of [
+        ["A", "B"],
+        ["", ""],
+      ]) {
+        const source = await mp3With(4, [
+          ["CHAP", shared(0, "first", first)],
+          ["CHAP", shared(1000, "second", second)],
+        ]);
+        const { chapters } = await edited(backend, source, (file) =>
+          file.setChapters(
+            file
+              .getChapters()
+              .map((c) =>
+                c.startTimeMs === 0
+                  ? { ...c, startTimeMs: 3000, endTimeMs: 4000 }
+                  : c,
+              ),
+          ),
+        );
+        results.push(
+          chapters
+            .map(({ times, rest }) => [
+              times[0],
+              rest.find(([id]) => id === "WXXX")?.[1],
+            ])
+            .sort((x, y) => Number(x[0]) - Number(y[0])),
+        );
+      }
+      const moved = [
+        [1000, "\0d\0http://second"],
+        [3000, "\0d\0http://first"],
+      ];
+      expect(results).toStrictEqual([moved, moved]);
+    });
+
     it(`[${backend}] a chapter inside a chapter keeps its frames`, async () => {
       const inner = chapter(4, "in", [0, 500], "Inner");
       const source = await mp3With(4, [

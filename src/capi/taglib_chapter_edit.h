@@ -33,7 +33,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <deque>
 #include <map>
 #include <optional>
 #include <set>
@@ -87,31 +86,76 @@ std::vector<Frame*> frames_as(const Tag* tag, const char* id) {
     return frames;
 }
 
-/** The chapters of a tag by what their ID is shown as, each in time order. */
-using ChaptersById = std::map<std::string, std::deque<ChapterFrame*>>;
-
 /**
- * Take the chapter \a entry names out of \a old. Chapters can share an ID: when
- * as many are listed as there were, \a sameNumber, their order tells them
- * apart, as all may have moved; else the start time does, where it can.
+ * For each chapter of \a after, the one of \a before, in time order, that it is,
+ * or nothing for a new one. The ID tells them apart, but chapters can share one,
+ * and moving one must not change another (taglib-mfmy.49.2, Charles,
+ * 2026-12-19). Of those that share an ID: where all have moved by the same
+ * amount, each keeping its length and title, a shift, they pair in order; else
+ * one that is unchanged pairs first, then one of the same title where no other
+ * of them has that title, and order pairs what is left.
  */
-inline ChapterFrame* take_chapter(ChaptersById& old, const ChapterEntry& entry,
-                                  bool sameNumber) {
-    if (!entry.id) return nullptr;
-    const auto named = old.find(*entry.id);
-    if (named == old.end() || named->second.empty()) return nullptr;
-    auto& chapters = named->second;
-    auto found = chapters.begin();
-    if (!sameNumber) {
-        const auto exact =
-            std::find_if(chapters.begin(), chapters.end(), [&](const auto* c) {
-                return c->startTime() == entry.startTimeMs;
-            });
-        if (exact != chapters.end()) found = exact;
+inline std::vector<std::optional<size_t>> pair_chapters(
+    const std::vector<ChapterEntry>& before, const std::vector<ChapterEntry>& after) {
+    std::vector<std::optional<size_t>> paired(after.size());
+    std::map<std::string, std::vector<size_t>> was;
+    std::map<std::string, std::vector<size_t>> is;
+    for (size_t j = 0; j < before.size(); ++j) {
+        if (before[j].id) was[*before[j].id].push_back(j);
     }
-    ChapterFrame* chapter = *found;
-    chapters.erase(found);
-    return chapter;
+    for (size_t i = 0; i < after.size(); ++i) {
+        if (after[i].id) is[*after[i].id].push_back(i);
+    }
+    for (const auto& [id, news] : is) {
+        const auto found = was.find(id);
+        if (found == was.end()) continue;
+        const std::vector<size_t>& olds = found->second;
+        const auto by = [](std::uint64_t to, std::uint64_t from) {
+            return static_cast<std::int64_t>(to) - static_cast<std::int64_t>(from);
+        };
+        const auto moved = [&](size_t k) {
+            return by(after[news[k]].startTimeMs, before[olds[k]].startTimeMs);
+        };
+        const auto kept = [&](size_t k) {
+            const ChapterEntry& was = before[olds[k]];
+            const ChapterEntry& is = after[news[k]];
+            return by(is.endTimeMs, was.endTimeMs) == moved(k) && is.title == was.title;
+        };
+        bool shift = olds.size() == news.size();
+        for (size_t k = 0; shift && k < news.size(); ++k) {
+            shift = moved(k) == moved(0) && kept(k);
+        }
+        std::vector<bool> taken(olds.size(), false);
+        const auto pass = [&](const auto& same) {
+            for (size_t k = 0; k < news.size(); ++k) {
+                if (paired[news[k]]) continue;
+                for (size_t o = 0; o < olds.size(); ++o) {
+                    if (taken[o] || !same(before[olds[o]], after[news[k]], k, o)) continue;
+                    paired[news[k]] = olds[o];
+                    taken[o] = true;
+                    break;
+                }
+            }
+        };
+        if (shift) {
+            pass([](const auto&, const auto&, size_t k, size_t o) { return k == o; });
+            continue;
+        }
+        pass([](const auto& a, const auto& b, size_t, size_t) { return a == b; });
+        // A title that several of them have, or none, tells them not apart.
+        const auto alone = [&](const TagLib::String& title) {
+            const auto count = [&](const std::vector<size_t>& at, const auto& list) {
+                return std::count_if(at.begin(), at.end(),
+                                     [&](size_t i) { return list[i].title == title; });
+            };
+            return count(olds, before) == 1 && count(news, after) == 1;
+        };
+        pass([&](const auto& a, const auto& b, size_t, size_t) {
+            return a.title == b.title && alone(a.title);
+        });
+        pass([](const auto&, const auto&, size_t, size_t) { return true; });
+    }
+    return paired;
 }
 
 /** The frame stating \a chapter's title, or nullptr. */
@@ -335,6 +379,12 @@ inline std::string chapter_id_text(const TagLib::ByteVector& id) {
     return TagLib::String(id, TagLib::String::Latin1).to8Bit(true);
 }
 
+/** \a chapter as a list states it. */
+inline ChapterEntry chapter_entry(const TagLib::ID3v2::ChapterFrame* chapter) {
+    return {chapter_id_text(chapter->elementID()), chapter->startTime(),
+            chapter->endTime(), chapter_edit_detail::title_of(chapter)};
+}
+
 /**
  * Make \a entries, in their order, the chapters of \a tag. A new chapter gets
  * an ID that is not among \a reserved, those of the file's other tags.
@@ -369,26 +419,20 @@ inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
         }
     }
 
-    ChaptersById byId;
     for (auto* chapter : inTagOrder) tag->removeFrame(chapter, false);
-    for (auto* chapter : old) {
-        byId[chapter_id_text(chapter->elementID())].push_back(chapter);
-    }
-    std::map<std::string, size_t> had;
-    for (const auto& [id, chapters] : byId) had[id] = chapters.size();
-    std::map<std::string, size_t> listed;
-    for (const auto& entry : entries) {
-        if (entry.id) ++listed[*entry.id];
-    }
+    std::vector<ChapterEntry> was;
+    for (const auto* chapter : old) was.push_back(chapter_entry(chapter));
+    const auto pairs = pair_chapters(was, entries);
+    std::vector<bool> kept(old.size(), false);
 
     std::vector<ChapterFrame*> chapters;
     std::vector<bool> isNew;
-    for (const ChapterEntry& entry : entries) {
-        const bool sameNumber = entry.id && had[*entry.id] == listed[*entry.id];
-        ChapterFrame* chapter = take_chapter(byId, entry, sameNumber);
+    for (size_t i = 0; i < entries.size(); ++i) {
+        ChapterFrame* chapter = pairs[i] ? old[*pairs[i]] : nullptr;
+        if (pairs[i]) kept[*pairs[i]] = true;
         chapters.push_back(chapter);
         isNew.push_back(chapter == nullptr);
-        if (entry.id) used.insert(*entry.id);
+        if (entries[i].id) used.insert(*entries[i].id);
     }
     size_t next = 0;
     for (size_t i = 0; i < entries.size(); ++i) {
@@ -406,8 +450,8 @@ inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
         update_chapter(chapters[i], entry);
         tag->addFrame(chapters[i]);
     }
-    for (const auto& [id, removed] : byId) {
-        for (auto* chapter : removed) delete chapter;
+    for (size_t j = 0; j < old.size(); ++j) {
+        if (!kept[j]) delete old[j];
     }
     update_tables(tag, tables, chapters, isNew, wereStale);
 }
@@ -417,9 +461,7 @@ inline std::vector<ChapterEntry> read_id3v2_chapters(const TagLib::ID3v2::Tag* t
     using namespace chapter_edit_detail;
     std::vector<ChapterEntry> entries;
     for (const auto* chapter : frames_as<ChapterFrame>(tag, "CHAP")) {
-        entries.push_back({chapter_id_text(chapter->elementID()),
-                           chapter->startTime(), chapter->endTime(),
-                           title_of(chapter)});
+        entries.push_back(chapter_entry(chapter));
     }
     std::stable_sort(entries.begin(), entries.end(),
                      [](const auto& a, const auto& b) {
@@ -434,33 +476,14 @@ using Chapters = std::vector<ChapterEntry>;
 
 /**
  * For each chapter of \a before, what it is in \a after, or nullptr when it is
- * gone. Chapters can share an ID; take_chapter() says how they are told apart.
+ * gone, as pair_chapters() tells.
  */
 inline std::vector<const ChapterEntry*> successors(const Chapters& before,
                                                    const Chapters& after) {
-    std::map<std::string, std::vector<size_t>> was;
-    std::map<std::string, std::vector<const ChapterEntry*>> is;
-    for (size_t i = 0; i < before.size(); ++i) was[*before[i].id].push_back(i);
-    for (const auto& entry : after) is[*entry.id].push_back(&entry);
     std::vector<const ChapterEntry*> found(before.size(), nullptr);
-    for (const auto& [id, places] : was) {
-        auto& left = is[id];
-        if (left.size() != places.size()) {
-            for (const size_t place : places) {
-                const auto same =
-                    std::find_if(left.begin(), left.end(), [&](const auto* entry) {
-                        return entry->startTimeMs == before[place].startTimeMs;
-                    });
-                if (same == left.end()) continue;
-                found[place] = *same;
-                left.erase(same);
-            }
-        }
-        for (const size_t place : places) {
-            if (found[place] != nullptr || left.empty()) continue;
-            found[place] = left.front();
-            left.erase(left.begin());
-        }
+    const auto pairs = pair_chapters(before, after);
+    for (size_t i = 0; i < after.size(); ++i) {
+        if (pairs[i]) found[*pairs[i]] = &after[i];
     }
     return found;
 }
