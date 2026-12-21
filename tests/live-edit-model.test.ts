@@ -3385,6 +3385,39 @@ describe("an edit that differs little from what was read is made", () => {
       });
     });
 
+    it(`[${backend}] a Matroska tag of 127 bytes keeps the one after it`, async () => {
+      // taglib-mfmy.83: TagLib 2.3.2 wrote a size of 0x7F as 0xFF, "unknown
+      // size", so the album's Tag was read as part of the track's.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      let bytes = new Uint8Array(await readFile(FIXTURE_PATH.mkv));
+      for (const edit of [
+        (file: AudioFile) =>
+          file.setProperties({ title: ["T"], artist: ["A"] }),
+        (file: AudioFile) => file.setProperties({ trackNumber: ["3/12"] }),
+        (file: AudioFile) => file.setProperty("totalTracks", ""),
+      ]) {
+        const file = await tl.open(bytes);
+        try {
+          edit(file);
+          file.save();
+          bytes = file.getFileBuffer().slice();
+        } finally {
+          file.dispose();
+        }
+      }
+      const file = await tl.open(bytes);
+      try {
+        const { album, title, trackNumber } = file.properties();
+        expect({ album, title, trackNumber }).toStrictEqual({
+          album: ["Parade"],
+          title: ["T"],
+          trackNumber: ["3"],
+        });
+      } finally {
+        file.dispose();
+      }
+    });
+
     it(`[${backend}] clearTags() takes a total of 0 that a read leaves out`, async () => {
       const source = patchFlacComments(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),

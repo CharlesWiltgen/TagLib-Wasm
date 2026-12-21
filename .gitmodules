@@ -1,6 +1,7 @@
 [submodule "lib/taglib"]
 	path = lib/taglib
-	url = https://github.com/taglib/taglib.git
+	url = https://github.com/CharlesWiltgen/taglib.git
+	branch = taglib-wasm-2.3.2
 [submodule "lib/mpack"]
 	path = lib/mpack
 	url = https://github.com/ludocode/mpack.git

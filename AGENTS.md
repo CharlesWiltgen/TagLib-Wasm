@@ -846,7 +846,8 @@ pins the file set a publish ships).
 ### Architecture
 
 Two Wasm backends: **Emscripten** (browsers) and **WASI** (Node.js/Bun/Deno).
-Auto-selected at runtime. Both wrap TagLib 2.3.2 C++ via a C boundary layer.
+Auto-selected at runtime. Both wrap TagLib 2.3.2 C++ (plus upstream commit ab3526af, a
+Matroska size fix not yet in a release) via a C boundary layer.
 
 Key files: `build/taglib_embind.cpp` (Emscripten), `src/capi/taglib_read.cpp` +
 `src/capi/taglib_write.cpp` (WASI halves, shared `taglib_shim_common.cpp`),

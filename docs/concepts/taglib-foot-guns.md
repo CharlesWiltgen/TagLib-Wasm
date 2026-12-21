@@ -602,6 +602,22 @@ is.
 
 **Tests.** `tests/mp4-hidden-tracks.test.ts`.
 
+## Matroska: an edit that leaves a tag 127 bytes long hides the next one
+
+**TagLib.** In TagLib 2.3.2, a Matroska element whose size is exactly 127 bytes (or
+16,383, and so on) gets a size field with every bit set. The format reserves that
+value for "unknown size", so a reader takes the elements that follow into this one.
+After an edit that leaves the track's tag at that size, the album's tag behind it is
+read as part of the track's: the album is no longer shown, though it is still in the
+file. The save reports success.
+
+**TagLib-Wasm.** Built with TagLib's own fix (TagLib commit ab3526af, #1469), which
+writes such a size in one more byte. That fix is in no TagLib release yet, so TagLib-Wasm
+uses TagLib 2.3.2 with this one commit added, until the next release includes it.
+
+**Tests.** `tests/live-edit-model.test.ts` ("a Matroska tag of 127 bytes keeps the one
+after it").
+
 ## Track and disc totals: a number edit drops the total
 
 **TagLib.** Each key is written as named. ID3v2 and MP4 keep the total inside
