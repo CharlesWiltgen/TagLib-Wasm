@@ -199,7 +199,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     taglib_wasm::recover_ape_items(file.get());
     taglib_wasm::read_whole_id3v2_tag(file.get());
     taglib_wasm::restore_id3v23_text(file.get());
-    taglib_wasm::read_later_id3v2_tags(file.get());
+    taglib_wasm::fold_later_id3v2_tags(file.get());
     taglib_wasm::settle_legacy_cover_art(file.get());
     SelectedFile out;
     out.format = format;

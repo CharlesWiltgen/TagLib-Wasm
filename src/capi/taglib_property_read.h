@@ -14,9 +14,10 @@
  * union's own order (TagUnion::tag(index), TagLib's read precedence) that
  * holds a non-empty value. A field counts as held under any of its spellings
  * (taglib_property_spellings.h), so the first tag's ALBUM ARTIST is not replaced
- * by a lower one's ALBUMARTIST, and a total also when it stands in the number. A
- * file can have several ID3v2 tags (taglib_id3v2_tags.h); the union knows the
- * first, and the others follow right behind it.
+ * by a lower one's ALBUMARTIST, and a total also when it stands in the number.
+ * Stacked ID3v2 tags are folded into one at open (taglib_later_id3v2.h); while
+ * the fold reads them, the union knows the first, and the others follow right
+ * behind it.
  * Each value read is text, and none is empty. TagLib gives nothing for some values
  * that have a text form; tag_properties() and add_unread_text() give that. A field stored without text (an
  * empty TPE1, a binary MP4 atom) keeps its key here with no values, so that
@@ -295,7 +296,8 @@ inline TagLib::PropertyMap text_properties(const TagLib::Tag* tag) {
 
 namespace property_read_detail {
 
-inline TagLib::PropertyMap file_properties(TagLib::File* file) {
+inline TagLib::PropertyMap file_properties(TagLib::File* file,
+                                           const TagLib::Tag* without) {
     TagLib::PropertyMap native = file->properties();
     if (const auto* mp4 = dynamic_cast<const TagLib::MP4::Tag*>(file->tag())) {
         merge_mp4_advisory(mp4, native);
@@ -315,7 +317,7 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
     const auto id3v2 = id3v2_tags(file);
     for (int index = 0; index < kUnionSlots; ++index) {
         const TagLib::Tag* tag = tagUnion->tag(index);
-        if (tag == nullptr) continue;
+        if (tag == nullptr || tag == without) continue;
         tags.push_back(tag);
         if (!id3v2.empty() && tag == id3v2.front()) {
             tags.insert(tags.end(), id3v2.begin() + 1, id3v2.end());
@@ -328,9 +330,13 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
 
 }  // namespace property_read_detail
 
-/** The property map a read of \a file reports; see the file comment. */
-inline TagLib::PropertyMap read_properties(TagLib::File* file) {
-    TagLib::PropertyMap held = property_read_detail::file_properties(file);
+/**
+ * The property map a read of \a file reports; see the file comment. With \a
+ * without, one of the tags it unites, the read is as it would be without it.
+ */
+inline TagLib::PropertyMap read_properties(TagLib::File* file,
+                                           const TagLib::Tag* without = nullptr) {
+    TagLib::PropertyMap held = property_read_detail::file_properties(file, without);
     for (auto& [key, values] : held) {
         TagLib::StringList texts;
         for (const auto& value : values) {

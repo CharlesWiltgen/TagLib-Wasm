@@ -61,13 +61,29 @@ inline void duplicate_id3v2_into_id3v1(const TagLib::ID3v2::Tag* v2,
 }
 
 /**
- * Write \a mpeg's ID3v1 tag, made when there is none, from what its ID3v2 tags
- * state. A field ID3v1 has already stays.
+ * Write \a mpeg's ID3v1 tag, made when there is none, from what its ID3v2 tag
+ * states. A field ID3v1 has already stays. TagLib's getters say what a field is;
+ * they read the first frame of an ID, which can be one that cannot be read, so
+ * they are given only the frames that can.
  */
 inline void fill_id3v1(TagLib::MPEG::File* mpeg, bool keepComment30) {
-    for (const auto* v2 : id3v2_tags(mpeg)) {
+    using namespace id3v2_tags_detail;
+    const auto* v2 = file_id3v2_tag(mpeg, false);
+    if (v2 == nullptr) return;
+    const auto frames = frames_of(v2);
+    if (std::none_of(frames.begin(), frames.end(), is_opaque)) {
         duplicate_id3v2_into_id3v1(v2, mpeg, keepComment30);
+        return;
     }
+    TagLib::ID3v2::Tag readable;
+    for (Frame* frame : frames) {
+        const ByteVector id = frame->frameID();
+        const bool read = id == "TIT2" || id == "TPE1" || id == "TALB" || id == "COMM" ||
+                          id == "TCON" || id == "TDRC" || id == "TRCK";
+        if (!read || is_opaque(frame)) continue;
+        if (Frame* clone = clone_frame(frame)) readable.addFrame(clone);
+    }
+    duplicate_id3v2_into_id3v1(&readable, mpeg, keepComment30);
 }
 
 }  // namespace taglib_wasm

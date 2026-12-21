@@ -16,7 +16,7 @@
 #define TAGLIB_TAG_REMOVAL_H
 
 #include "taglib_id3v1_render.h"
-#include "taglib_later_id3v2.h"
+#include "taglib_id3v2_tags.h"
 #include "taglib_pair_totals.h"
 #include "taglib_pictures_support.h"
 #include "taglib_property_patch.h"
@@ -108,9 +108,9 @@ inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
     collect_ratings(file, ratings);
     flac->strip((v1 ? TagLib::FLAC::File::ID3v1 : 0) |
                 (v2 ? TagLib::FLAC::File::ID3v2 : 0));
-    if (auto* later = dynamic_cast<LaterId3v2Tags*>(file); v2 && later != nullptr) {
-        later->tags.clear();
-        later->rest.clear();
+    // The tags go whole, those the fold did not read as well.
+    if (auto* stack = dynamic_cast<StackedId3v2Tags*>(file); v2 && stack != nullptr) {
+        *stack = StackedId3v2Tags();
     }
     const auto lost = lost_fields(before, read_properties(file));
     if (!lost.isEmpty()) give_fields(flac->xiphComment(true), lost, before);
@@ -118,29 +118,56 @@ inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
     give_ratings(file, ratings);
 }
 
+/** What only an MPEG file's ID3v1 tag shows, and the read it is taken from. */
+struct Id3v1OnlyFields {
+    TagLib::PropertyMap before;
+    TagLib::PropertyMap fields;
+};
+
 /**
- * MPEG: remove the ID3v1 tag. Only what its block on disk states is kept: an edit
- * of this session went to ID3v2 as well, so what is in ID3v1 alone by now was
- * removed there on purpose (removeId3v2Frames). strip() keeps the tag in memory when
- * none is on disk (mpegfile.cpp:361-367).
- *
- * \returns whether a value moved to ID3v2.
+ * MPEG, before its ID3v1 tag is removed: what only ID3v1 shows, which the removal
+ * gives its first ID3v2 tag (give_id3v1_only_fields). Only what its block on disk
+ * states counts: an edit of this session went to ID3v2 as well, so what is in
+ * ID3v1 alone by now was removed there on purpose (removeId3v2Frames). Nothing
+ * is changed.
  */
-inline bool strip_mpeg_id3v1_tag(TagLib::MPEG::File* mpeg) {
+inline Id3v1OnlyFields id3v1_only_fields(TagLib::MPEG::File* mpeg) {
     using namespace tag_removal_detail;
-    const TagLib::ByteVector block = mpeg->hasID3v1Tag()
-                                         ? trailing_id3v1_block(mpeg)
-                                         : TagLib::ByteVector();
-    const TagLib::PropertyMap before = read_properties(mpeg);
-    mpeg->strip(TagLib::MPEG::File::ID3v1);
-    if (block.isEmpty()) return false;
+    Id3v1OnlyFields only;
+    if (!mpeg->hasID3v1Tag()) return only;
+    const TagLib::ByteVector block = trailing_id3v1_block(mpeg);
+    if (block.isEmpty()) return only;
+    only.before = read_properties(mpeg);
     const TagLib::PropertyMap stored = id3v1_block_fields(block);
-    TagLib::PropertyMap lost;
-    for (const auto& [field, values] : lost_fields(before, read_properties(mpeg))) {
-        if (stored.value(field) == values) lost[field] = values;
+    for (const auto& [field, values] :
+         lost_fields(only.before, read_properties(mpeg, mpeg->ID3v1Tag()))) {
+        if (stored.value(field) == values) only.fields[field] = values;
     }
-    if (!lost.isEmpty()) give_fields(mpeg->ID3v2Tag(true), lost, before);
-    return !lost.isEmpty();
+    return only;
+}
+
+/**
+ * The ID of a frame of \a mpeg's ID3v2 tag that cannot be read, of a field of
+ * \a only: giving the field would write over it. "" for none.
+ */
+inline std::string id3v1_only_conflict(TagLib::MPEG::File* mpeg, const Id3v1OnlyFields& only) {
+    const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(false);
+    if (v2 == nullptr) return {};
+    for (const auto& [field, _] : only.fields) {
+        const TagLib::ByteVector id = TagLib::ID3v2::Frame::keyToFrameID(field);
+        if (id.isEmpty()) continue;
+        for (const auto* frame : v2->frameList(id)) {
+            if (id3v2_tags_detail::is_opaque(frame)) return {id.data(), id.size()};
+        }
+    }
+    return {};
+}
+
+/** Give \a mpeg's first ID3v2 tag the fields of \a only. \returns whether it has any. */
+inline bool give_id3v1_only_fields(TagLib::MPEG::File* mpeg, const Id3v1OnlyFields& only) {
+    if (only.fields.isEmpty()) return false;
+    tag_removal_detail::give_fields(mpeg->ID3v2Tag(true), only.fields, only.before);
+    return true;
 }
 
 }  // namespace taglib_wasm

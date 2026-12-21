@@ -683,35 +683,38 @@ describe("the frames inside an ID3v2 chapter", () => {
     });
 
     it(`[${backend}] a grouped frame in a later tag's chapter keeps its bytes`, async () => {
-      const grouped = cat(
-        bare("c1", 0),
-        frame(4, "TIT3", enc.encode("\u0007\0text"), 0x40),
-      );
+      const subtitle = frame(4, "TIT3", enc.encode("\u0007\0text"), 0x40);
       const only = async (frames: [string, Uint8Array][]) => {
         const file = await mp3With(4, frames);
         return file.subarray(0, 10 + readSyncsafe(file, 6));
       };
-      const second = await only([["CHAP", grouped]]);
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(
-        cat(
-          await only([["CHAP", chapter(4, "c1", [0, 1000], "One")]]),
-          second,
-          new Uint8Array(await readFile(FIXTURE_PATH.mp3)).subarray(-40_000),
-        ),
+      const source = cat(
+        await only([["CHAP", chapter(4, "c1", [0, 1000], "One")]]),
+        await only([["CHAP", cat(bare("c1", 0), subtitle)]]),
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)).subarray(-40_000),
       );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      // The copies of c1 are one chapter in the folded tag (taglib-mfmy.85).
+      // An edit beside it keeps the frame; one of the chapter refuses, as in a
+      // file with one tag, for TagLib would write the frame anew.
+      const file = await tl.open(source.slice());
+      const renamed = await tl.open(source.slice());
       try {
-        file.setChapters(
-          file.getChapters().map((c) => ({ ...c, title: "New" })),
-        );
+        file.setProperty("composer", "Edited");
         expect(file.save()).toBe(true);
-        expect(
-          Buffer.from(file.getFileBuffer()).includes(
-            Buffer.from(frame(4, "CHAP", grouped)),
-          ),
-        ).toBe(true);
+        const saved = file.getFileBuffer();
+        renamed.setChapters(
+          renamed.getChapters().map((c) => ({ ...c, title: "New" })),
+        );
+        expect({
+          tags: Buffer.from(saved.subarray(10)).includes(Buffer.from("ID3")),
+          kept: Buffer.from(saved).includes(Buffer.from(subtitle)),
+          titles: file.getChapters().map((c) => c.title),
+        }).toStrictEqual({ tags: false, kept: true, titles: ["One"] });
+        expect(() => renamed.save()).toThrow(/TIT3.*removeId3v2Frames/);
       } finally {
         file.dispose();
+        renamed.dispose();
       }
     });
 

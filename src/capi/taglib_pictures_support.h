@@ -27,7 +27,7 @@
  *     that type. A copy that holds none gains none. A removal reaches every tag.
  *   - Within the file's own pictures, `add_picture` appends to the format's own
  *     representation (Xiph/FLAC/APE/Matroska/ASF/MP4), and ID3v2 pictures are
- *     written through taglib_id3v2_tags.h, in one tag or several.
+ *     written through taglib_id3v2_tags.h.
  */
 
 #ifndef TAGLIB_WASM_PICTURES_SUPPORT_H

@@ -141,8 +141,6 @@ inline PropertyTargets property_targets(TagLib::File* file) {
     } else {
         add_tag(t.fanOut, file->tag());
     }
-    const auto id3v2 = id3v2_tags(file);
-    for (size_t i = 1; i < id3v2.size(); ++i) t.others.push_back(id3v2[i]);
     return t;
 }
 
@@ -493,11 +491,7 @@ inline TagLib::PropertyMap missing_totals(TagLib::File* file, const PartedEdit& 
         }
     };
     for (const auto* tag : targets.fanOut) {
-        if (dynamic_cast<const TagLib::ID3v2::Tag*>(tag) != nullptr) {
-            for (const auto* each : id3v2_tags(file)) drop_held(each);
-        } else if (dynamic_cast<const TagLib::ID3v1::Tag*>(tag) == nullptr) {
-            drop_held(tag);
-        }
+        if (dynamic_cast<const TagLib::ID3v1::Tag*>(tag) == nullptr) drop_held(tag);
     }
     return missing;
 }

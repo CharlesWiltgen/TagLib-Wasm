@@ -1,9 +1,10 @@
 /**
- * @fileoverview Files that start with several ID3v2 tags (taglib-mfmy.36).
- * TagLib reads the first and overwrites the rest on every save. Here all are
- * kept: the first that holds a field is the one shown for it, an edit reaches every tag that
- * holds the field, and everything else in a later tag keeps its bytes (owner
- * decision 2026-12-18). Expectations are read from the saved bytes.
+ * @fileoverview Files that start with several ID3v2 tags (taglib-mfmy.36,
+ * taglib-mfmy.85). TagLib reads the first and overwrites the rest on every save.
+ * Here they are folded into the first at open: the first that holds a field is
+ * the one shown for it, a save without a change to the ID3v2 content writes the
+ * tags back as they were, and one with a change writes one tag (owner rulings
+ * 2026-12-21). Expectations are read from the saved bytes.
  */
 
 import { describe, expect, it } from "vite-plus/test";
@@ -204,7 +205,7 @@ describe("a file that starts with several ID3v2 tags", () => {
         expect(sizes[2], "no growth from save to save").toBe(sizes[1]);
       });
 
-      it(`[${backend}] ${format}: an edit reaches every tag holding the field`, async () => {
+      it(`[${backend}] ${format}: an edit leaves one tag holding every value`, async () => {
         const tl = await init();
         const bytes = await edited(
           tl,
@@ -216,25 +217,23 @@ describe("a file that starts with several ID3v2 tags", () => {
               genre: [],
             }),
         );
-        const [first, second] = tagsOf(bytes);
-        expect({
-          first: [...first].sort(),
-          second: [...second].sort(),
-        }).toStrictEqual({
-          first: ["TIT2=New", "TPE1=Other"],
-          // No TPE1: a tag that never held the field does not gain one.
-          second: [
-            "APIC=image/png|\u0003|\u00c2\u0089PNGfront",
-            "PRIV=wner|\u0001\u0002data",
-            "TALB=Album",
-            "TIT2=New",
-            "TXXX=Custom|Value",
+        // The second tag folds into the first (taglib-mfmy.85).
+        expect(tagsOf(bytes).map((frames) => [...frames].sort())).toStrictEqual(
+          [
+            [
+              "APIC=image/png|\u0003|\u00c2\u0089PNGfront",
+              "PRIV=wner|\u0001\u0002data",
+              "TALB=Album",
+              "TIT2=New",
+              "TPE1=Other",
+              "TXXX=Custom|Value",
+            ],
           ],
-        });
+        );
       });
     }
 
-    it(`[${backend}] an edit of a field only the second tag holds updates it there`, async () => {
+    it(`[${backend}] an edit of a field only the second tag holds changes it`, async () => {
       const tl = await init();
       const bytes = await edited(
         tl,
@@ -242,17 +241,17 @@ describe("a file that starts with several ID3v2 tags", () => {
         (file) => file.setProperty("album", "New Album"),
         { id3v1: "remove" },
       );
-      const [first, second] = tagsOf(bytes);
-      expect(first).toContain("TALB=New Album");
-      expect(second.filter((line) => line.startsWith("TALB"))).toStrictEqual([
-        "TALB=New Album",
-      ]);
+      expect(
+        tagsOf(bytes).map((frames) =>
+          frames.filter((f) => f.startsWith("TALB")),
+        ),
+      ).toStrictEqual([["TALB=New Album"]]);
       const reopened = await tl.open(bytes);
       expect(reopened.getProperty("album")).toStrictEqual(["New Album"]);
       reopened.dispose();
     });
 
-    it(`[${backend}] pictures, ratings and chapters work across the tags`, async () => {
+    it(`[${backend}] pictures, ratings and chapters of every tag are read and written`, async () => {
       const tl = await init();
       const source = cat(
         id3v2([...FIRST, cover(4, "back")]),
@@ -301,20 +300,18 @@ describe("a file that starts with several ID3v2 tags", () => {
       } finally {
         file.dispose();
       }
-      const [first, second] = tagsOf(saved);
+      const tags = tagsOf(saved);
       const covers = (tag: string[]) =>
         tag
           .filter((line) => line.startsWith("APIC"))
           .map((line) => /(NEWFRONT|front|back)$/.exec(line)?.[1] ?? "")
           .sort();
       expect({
-        first: covers(first),
-        second: covers(second),
-        chapters: [...first, ...second].filter((l) => l.startsWith("CHAP")),
-        ratings: second.filter((l) => l.startsWith("POPM")).length,
+        covers: tags.map(covers),
+        chapters: tags.flat().filter((l) => l.startsWith("CHAP")),
+        ratings: tags.flat().filter((l) => l.startsWith("POPM")).length,
       }).toStrictEqual({
-        first: ["NEWFRONT", "back"],
-        second: ["NEWFRONT"],
+        covers: [["NEWFRONT", "back"]],
         chapters: [],
         ratings: 1,
       });
@@ -343,23 +340,34 @@ describe("a file that starts with several ID3v2 tags", () => {
       ]);
     });
 
-    it(`[${backend}] every save mode keeps the second tag`, async () => {
+    it(`[${backend}] a save that leaves ID3v2 alone keeps the second tag`, async () => {
       const tl = await init();
       const source = cat(id3v2(FIRST), id3v2(SECOND), await audioOf("mp3"));
-      for (const options of [
-        { id3v1: "keep" },
-        { id3v1: "remove" },
-        { id3v2Version: 3 },
-      ] as const) {
+      for (const options of [{ id3v1: "keep" }, { id3v1: "remove" }] as const) {
         const bytes = await edited(tl, source, () => {}, options);
         expect(
           Buffer.from(bytes).includes(Buffer.from(id3v2(SECOND))),
           JSON.stringify(options),
         ).toBe(true);
       }
+      // A save as ID3v2.3 writes the tag anew: one tag, every value.
+      const older = await edited(tl, source, () => {}, { id3v2Version: 3 });
+      const file = await tl.open(older);
+      const read = [
+        older[3],
+        file.getProperty("album"),
+        file.getPictures().length,
+      ];
+      file.dispose();
+      expect([tagsOf(older).length, ...read]).toStrictEqual([
+        1,
+        3,
+        ["Album"],
+        1,
+      ]);
     });
 
-    it(`[${backend}] an edit of a later tag keeps its other frames' bytes`, async () => {
+    it(`[${backend}] an edit of a later tag's field keeps its other frames`, async () => {
       const tl = await init();
       const second: Record<3 | 4, Frame[]> = {
         4: [
@@ -390,14 +398,24 @@ describe("a file that starts with several ID3v2 tags", () => {
             { id3v1: "remove" },
           ),
         );
+        // A tag of another version than the first is written in the first's;
+        // its date becomes one frame there (taglib-mfmy.85).
         for (const frame of second[version]) {
           const raw = Buffer.from(id3v2([frame], 0, version).subarray(10));
           expect(bytes.includes(raw), `v2.${version} ${frame[0]}`).toBe(
-            frame[0] !== "TALB",
+            frame[0] !== "TALB" && frame[0] !== "TYER" && frame[0] !== "TDAT",
           );
         }
         const reopened = await tl.open(new Uint8Array(bytes));
-        expect(reopened.getProperty("album")).toStrictEqual(["New"]);
+        expect([
+          tagsOf(new Uint8Array(bytes)).length,
+          reopened.getProperty("album"),
+          reopened.getProperty("date"),
+        ]).toStrictEqual([
+          1,
+          ["New"],
+          version === 3 ? ["1986-03-25"] : undefined,
+        ]);
         reopened.dispose();
       }
     });
@@ -431,21 +449,21 @@ describe("a file that starts with several ID3v2 tags", () => {
         cat(id3v2(FIRST), id3v2(known, 0, 2), audio),
         setAlbum,
       );
-      expect(tagsOf(bytes)[1]).toContain("TALB=New");
+      expect(
+        tagsOf(bytes).map((frames) => frames.includes("TALB=New")),
+      ).toStrictEqual([true]);
       for (const kept of ["RVAD", "TSIZ", "1986-03-25T10:20"]) {
         expect(Buffer.from(bytes).includes(kept), kept).toBe(true);
       }
+      // A frame no other version can state is not written in the first tag's
+      // version: the save is refused, naming it (taglib-mfmy.85, ruling 3).
       const refused = await tl.open(cat(id3v2(FIRST), second, audio));
       setAlbum(refused);
-      expectThrows(
-        () => refused.save(),
-        FileOperationError,
-        "second ID3v2 tag",
-      );
+      expectThrows(() => refused.save(), FileOperationError, "frame XYZ");
       refused.dispose();
     });
 
-    it(`[${backend}] a later ID3v2.3 date reads as one date and does not spread`, async () => {
+    it(`[${backend}] a later ID3v2.3 date reads as one date and goes as older`, async () => {
       const tl = await init();
       const second = id3v2(
         [
@@ -484,13 +502,13 @@ describe("a file that starts with several ID3v2 tags", () => {
         (file) => file.setProperty("date", "2001-02-03"),
         { id3v1: "remove" },
       );
+      // The first tag's date wins; the later one goes when the tags fold.
       expect(tagsOf(changed)).toStrictEqual([
         ["TIT2=First", "TPE1=Artist", "TDRC=2001-02-03"],
-        ["TYER=2001", "TDAT=0302"],
       ]);
     });
 
-    it(`[${backend}] an edit of one credit or number leaves the others in a later tag`, async () => {
+    it(`[${backend}] an edit of one credit or number leaves the others a later tag held`, async () => {
       const tl = await init();
       const source = cat(
         id3v2([text("TIPL", "producer\0P"), text("TRCK", "3")]),
@@ -521,13 +539,15 @@ describe("a file that starts with several ID3v2 tags", () => {
           }),
         { id3v1: "remove" },
       );
-      expect(new Set(tagsOf(bytes)[1])).toStrictEqual(
+      // The roles only the second tag held are given to the first as an edit
+      // writes credits (taglib-mfmy.85).
+      expect(tagsOf(bytes).map((frames) => new Set(frames))).toStrictEqual([
         new Set([
-          "TIPL=producer|P2|mix|M|arranger|AR",
+          "TIPL=producer|P2|ARRANGER|AR|MIX|M",
           "TMCL=guitar|G2|bass|B",
           "TRCK=4/12",
         ]),
-      );
+      ]);
     });
 
     it(`[${backend}] synchronized lyrics of one language leave another's alone`, async () => {
@@ -550,12 +570,13 @@ describe("a file that starts with several ID3v2 tags", () => {
         lyrics[0].lines = [{ timeMs: 5, text: "new" }];
         file.setSynchronizedLyrics(lyrics);
       });
-      const [first, second] = tagsOf(bytes);
-      expect([
-        first.some((line) => line.includes("new")),
-        second.length,
-        second[0].includes("ligne"),
-      ]).toStrictEqual([true, 1, true]);
+      expect(
+        tagsOf(bytes).map((frames) =>
+          ["new", "ligne"].map(
+            (t) => frames.filter((f) => f.includes(t)).length,
+          ),
+        ),
+      ).toStrictEqual([[1, 1]]);
     });
 
     it(`[${backend}] a damaged frame in a later tag does not spread`, async () => {
@@ -585,12 +606,12 @@ describe("a file that starts with several ID3v2 tags", () => {
       const bytes = await edited(tl, source, (f) =>
         f.setProperty("album", "New"),
       );
-      expect(new Set(tagsOf(bytes)[1])).toStrictEqual(
-        new Set(["TALB=New", "TCOM=Composer"]),
-      );
+      expect(tagsOf(bytes).map((frames) => new Set(frames))).toStrictEqual([
+        new Set(["TIT2=First", "TPE1=Artist", "TALB=New", "TCOM=Composer"]),
+      ]);
     });
 
-    it(`[${backend}] unusual forms of a later tag are edited in place`, async () => {
+    it(`[${backend}] unusual forms of a later tag fold into the first`, async () => {
       const tl = await init();
       const frames = [
         text("TALB", "Album"),
@@ -620,37 +641,58 @@ describe("a file that starts with several ID3v2 tags", () => {
           ),
         );
         const tags = tagsOf(new Uint8Array(bytes));
-        expect(tags[1], name).toContain("TALB=New");
-        expect(tags[1], name).toContain("TCOM=secret");
-        expect(tags[1], name).toContain("PRIV=|\u0001");
+        expect(tags.length, name).toBe(1);
+        expect(tags[0], name).toContain("TALB=New");
+        expect(tags[0], name).toContain("TCOM=secret");
+        expect(tags[0], name).toContain("PRIV=|\u0001");
         expect(bytes.includes(Buffer.from("Album")), name).toBe(false);
       }
     });
 
-    it(`[${backend}] an edit of a later tag with unread bytes is refused, and only that`, async () => {
+    it(`[${backend}] bytes of a later tag that cannot be read stay behind the first`, async () => {
       const tl = await init();
       const junk = id3v2([text("TALB", "Album")], 40);
       junk.set(enc.encode("not padding"), junk.length - 20);
       // A last frame that states more bytes than the tag has.
       const cutOff = id3v2([text("TALB", "Album"), text("TCOM", "Composer")]);
       cutOff[Buffer.from(cutOff).indexOf("TCOM") + 7] += 5;
+      const unread: Record<string, Uint8Array> = {
+        junk: junk.subarray(10 + 10 + 6),
+        cutOff: cutOff.subarray(Buffer.from(cutOff).indexOf("TCOM")),
+      };
       for (const [name, second] of Object.entries({ junk, cutOff })) {
         const source = cat(id3v2(FIRST), second, await audioOf("mp3"));
-        const kept = await edited(tl, source, (file) =>
-          file.setProperty("artist", "New"),
-        );
-        expect(Buffer.from(kept).includes(Buffer.from(second)), name).toBe(
-          true,
-        );
-        const file = await tl.open(source.slice());
-        file.setProperty("album", "New");
-        expect(() => file.save(), name).toThrow("second ID3v2 tag");
-        expect(Buffer.compare(file.getFileBuffer(), source), name).toBe(0);
-        file.dispose();
+        for (const [field, value] of [
+          ["artist", "New"],
+          ["album", "New"],
+        ] as const) {
+          const bytes = await edited(tl, source, (file) =>
+            file.setProperty(field, value),
+          );
+          const file = await tl.open(bytes);
+          const read = [file.getProperty("album"), file.getProperty(field)];
+          file.dispose();
+          // What was read is in the one tag; the rest stays right behind it
+          // (taglib-mfmy.85, ruling 5).
+          const end = 10 + readSyncsafe(bytes, 6);
+          expect(
+            [
+              read,
+              Buffer.compare(
+                bytes.subarray(end, end + unread[name].length),
+                unread[name],
+              ),
+            ],
+            `${name} ${field}`,
+          ).toStrictEqual([
+            [[field === "album" ? "New" : "Album"], [value]],
+            0,
+          ]);
+        }
       }
     });
 
-    it(`[${backend}] an edit reaches a later tag's other spelling of the field`, async () => {
+    it(`[${backend}] a later tag's other spelling of a field goes as older`, async () => {
       const tl = await init();
       const bytes = await edited(
         tl,
@@ -662,9 +704,9 @@ describe("a file that starts with several ID3v2 tags", () => {
         (file) => file.setProperty("albumArtist", "New"),
         { id3v1: "remove" },
       );
-      expect(new Set(tagsOf(bytes)[1])).toStrictEqual(
-        new Set(["TPE2=New", "TALB=Album"]),
-      );
+      expect(tagsOf(bytes)).toStrictEqual([
+        ["TIT2=First", "TPE1=Artist", "TALB=Album", "TPE2=New"],
+      ]);
     });
 
     it(`[${backend}] an ID3v1 tag does not edit the later tags`, async () => {
@@ -782,7 +824,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       file.dispose();
     });
 
-    it(`[${backend}] clearing one field never drops a damaged later tag`, async () => {
+    it(`[${backend}] clearing fields never drops what a damaged later tag holds`, async () => {
       const tl = await init();
       const audio = await audioOf("mp3");
       // A bad ID stops TagLib before the cover.
@@ -794,20 +836,27 @@ describe("a file that starts with several ID3v2 tags", () => {
       // A size that reaches into the audio.
       const overrun = id3v2([text("TALB", "Album")]);
       overrun.set(syncsafe(readSyncsafe(overrun, 6) + 5000), 6);
-      for (const [name, second] of Object.entries({ hidden, overrun })) {
-        const source = cat(id3v2(FIRST), second, audio);
-        const file = await tl.open(source.slice());
-        file.setProperties({ album: [] });
-        expect(() => file.save(), name).toThrow("second ID3v2 tag");
-        expect(Buffer.compare(file.getFileBuffer(), source), name).toBe(0);
-        file.dispose();
+      const unread = hidden.subarray(Buffer.from(hidden).indexOf("bad!"));
+      const kept = (bytes: Uint8Array, behind: Uint8Array) =>
+        Buffer.from(bytes).includes(Buffer.from(cat(behind, audio)));
+      // What was read folds into the first tag and is cleared there; the bytes
+      // not read stay, and so does the audio (taglib-mfmy.85, ruling 5).
+      for (const [name, second, behind] of [
+        ["hidden", hidden, unread],
+        ["overrun", overrun, new Uint8Array()],
+      ] as const) {
+        const bytes = await edited(tl, cat(id3v2(FIRST), second, audio), (f) =>
+          f.setProperties({ album: [] }),
+        );
+        expect(kept(bytes, behind), name).toBe(true);
       }
-      // Nor does a clear that leaves nothing TagLib can read.
       for (const first of [FIRST, []]) {
-        const all = await tl.open(cat(id3v2(first, 20), hidden, audio));
-        all.setProperties({ title: [], artist: [], album: [] });
-        expect(() => all.save()).toThrow("second ID3v2 tag");
-        all.dispose();
+        const bytes = await edited(
+          tl,
+          cat(id3v2(first, 20), hidden, audio),
+          (f) => f.setProperties({ title: [], artist: [], album: [] }),
+        );
+        expect(kept(bytes, unread), JSON.stringify(first)).toBe(true);
       }
     });
 
@@ -848,7 +897,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       ).toStrictEqual([]);
     });
 
-    it(`[${backend}] a chapter edit keeps what only the second tag's chapter holds`, async () => {
+    it(`[${backend}] a chapter edit keeps what only the second tag's copy held`, async () => {
       const tl = await init();
       const chapter = (
         id: string,
@@ -907,16 +956,11 @@ describe("a file that starts with several ID3v2 tags", () => {
         ]),
         cleared: await about(() => []),
       }).toStrictEqual({
-        renamed: [
-          ["1 One PNGfirst", "2 New"],
-          ["1 Old only here", "2 New PNGsecond"],
-        ],
-        removed: [["2 Two"], ["2 Two PNGsecond"]],
-        added: [
-          ["1 One PNGfirst", "2 Two", "hap2 Third"],
-          ["1 Old only here", "2 Two PNGsecond", "hap2 Third"],
-        ],
-        // The second tag held nothing else.
+        // The copies of each chapter merge: the first copy's title wins, and
+        // what only the second holds moves in (taglib-mfmy.85, ruling 4).
+        renamed: [["1 One PNGfirst only here", "2 New PNGsecond"]],
+        removed: [["2 Two PNGsecond"]],
+        added: [["1 One PNGfirst only here", "2 Two PNGsecond", "hap2 Third"]],
         cleared: [[]],
       });
     });
@@ -972,7 +1016,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       );
     });
 
-    it(`[${backend}] writing back what was read changes neither tag's value`, async () => {
+    it(`[${backend}] writing back what was read is no edit; another edit folds the tags`, async () => {
       const tl = await init();
       const source = cat(
         id3v2([text("TIT2", "T"), named]),
@@ -991,7 +1035,8 @@ describe("a file that starts with several ID3v2 tags", () => {
         await values((f) => f.setProperties(f.properties())),
       ]).toStrictEqual([
         [["First"], ["Second"]],
-        [["First"], ["Second"]],
+        // The first tag's spelling wins; the second's goes as older.
+        [["First"]],
         [["First"], ["Second"]],
       ]);
     });
@@ -1086,7 +1131,10 @@ describe("a file that starts with several ID3v2 tags", () => {
           // A total may move into the number; its digits stay.
           value.filter((v) => !saved.toString("latin1").includes(v)),
         ]);
-        expected.push([name, value, true, []]);
+        // Folded, a total and the later number that agrees with it read as one
+        // number with its total, "9/14" (taglib-mfmy.85, ruling 2).
+        const together = name === "a total of its own, and one in the number";
+        expected.push([name, together ? undefined : value, true, []]);
       }
       expect(results).toStrictEqual(expected);
     });
@@ -1121,7 +1169,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       expect(saved.includes(Buffer.from(second))).toBe(true);
     });
 
-    it(`[${backend}] a moved chapter keeps the title a second tag gives it`, async () => {
+    it(`[${backend}] a later tag's chapters go where the first tag has chapters`, async () => {
       const tl = await init();
       const chapter = (id: string, ...frames: Frame[]): Frame => [
         "CHAP",
@@ -1149,12 +1197,16 @@ describe("a file that starts with several ID3v2 tags", () => {
             })),
           ),
       );
-      const [, , , , , , a, b, c, d] = saved;
-      const size = 10 + ((a << 21) | (b << 14) | (c << 7) | d);
-      const file = await tl.open(saved.slice(size));
-      const [{ startTimeMs, endTimeMs, title: kept }] = file.getChapters();
+      const file = await tl.open(saved);
+      const read = file
+        .getChapters()
+        .map((c) => [c.startTimeMs, c.endTimeMs, c.title]);
       file.dispose();
-      expect([startTimeMs, endTimeMs, kept]).toStrictEqual([500, 1500, "Own"]);
+      // The first tag with chapters owns the list (taglib-mfmy.85, ruling 4).
+      expect([tagsOf(saved).length, read]).toStrictEqual([
+        1,
+        [[500, 1500, "One"]],
+      ]);
     });
 
     it(`[${backend}] an empty field written back hides no value of a later tag`, async () => {
@@ -1208,9 +1260,10 @@ describe("a file that starts with several ID3v2 tags", () => {
         (f) => f.setProperty("artist", "New"),
         { id3v1: "write" },
       );
-      expect(tagsOf(saved)).toStrictEqual([
-        ["TIT2=T", "TPE1=New"],
-        ["TCON=200"],
+      // "200" names no genre, so it shows nothing and goes when the tags fold.
+      expect([tagsOf(saved), saved[saved.length - 1]]).toStrictEqual([
+        [["TIT2=T", "TPE1=New"]],
+        17,
       ]);
     });
 
@@ -1240,28 +1293,18 @@ describe("a file that starts with several ID3v2 tags", () => {
       const front = await edited(tl, source, (f) =>
         f.addPicture(picture("new", "FrontCover")),
       );
-      expect([
-        Buffer.from(back).includes(Buffer.from(second)),
-        marks(back),
-        marks(front),
-      ]).toStrictEqual([
-        true,
-        [
-          ["PNGnew", "PNGone"],
-          ["PNGtwo", "secret"],
-        ],
-        [
-          ["PNGnew", "PNGone"],
-          ["PNGnew", "PNGtwo", "secret"],
-        ],
+      // The protected picture moves into the one tag; the front cover the
+      // first tag has wins over the second's (taglib-mfmy.85).
+      expect([marks(back), marks(front)]).toStrictEqual([
+        [["PNGnew", "PNGone", "secret"]],
+        [["PNGnew", "PNGone", "secret"]],
       ]);
       const file = await tl.open(cat(id3v2([title, secret]), second, audio));
       try {
         file.addPicture(picture("new", "BackCover"));
         expect(file.save()).toBe(true);
         expect(marks(file.getFileBuffer())).toStrictEqual([
-          ["PNGnew", "secret"],
-          ["PNGtwo", "secret"],
+          ["PNGnew", "PNGtwo", "secret"],
         ]);
       } finally {
         file.dispose();
@@ -1331,7 +1374,7 @@ describe("a file that starts with several ID3v2 tags", () => {
     // taglib-mfmy.49.7 (Charles, 2026-12-19: keep): each picture type is one
     // field, so a front cover in a later tag goes with the shown one, also when
     // it differs; an edit of another type leaves it.
-    it(`[${backend}] a later tag's front cover goes with the shown one`, async () => {
+    it(`[${backend}] a later tag's front cover goes as older than the shown one`, async () => {
       const tl = await init();
       const source = cat(
         id3v2([title, cover(3, "one"), cover(4, "back")]),
@@ -1359,14 +1402,14 @@ describe("a file that starts with several ID3v2 tags", () => {
         covers(otherType),
         covers(removed),
       ]).toStrictEqual([
-        [["PNGback", "PNGnew"], ["PNGnew"]],
-        [["PNGone"], ["PNGtwo"]],
-        // The second tag, left with nothing, is not written back.
+        // The first tag's front cover wins; the second's goes as older.
+        [["PNGback", "PNGnew"]],
+        [["PNGone"]],
         [["PNGback"]],
       ]);
     });
 
-    it(`[${backend}] chapters change beside a protected one in a later tag`, async () => {
+    it(`[${backend}] chapters change beside a protected one a later tag held`, async () => {
       const tl = await init();
       const times = (start: number) =>
         Uint8Array.from([0, 0, start, 0, 0, 0, start + 1, 0]);
@@ -1409,9 +1452,11 @@ describe("a file that starts with several ID3v2 tags", () => {
         ]),
         cleared: await about(() => []),
       }).toStrictEqual({
-        renamed: [["New"], ["New", "Locked", "Two", "secret"]],
-        // What cannot be read is never shown, so it is not cleared either.
-        cleared: [[], ["Locked", "Two", "secret"]],
+        renamed: [["New", "Locked", "Two", "secret"]],
+        // A chapter that cannot be read is never shown, so it is not cleared
+        // either. One that is shown goes whole, the picture inside it too, as
+        // a removal does (taglib-mfmy.66).
+        cleared: [["Locked"]],
       });
     });
 
@@ -1462,13 +1507,15 @@ describe("a file that starts with several ID3v2 tags", () => {
         ),
       }).toStrictEqual({
         genre: ["Jazz", ["Jazz", "PGroup"]],
-        number: [undefined, ["PGroup", "98765"]],
-        title: [undefined, ["Psecret"]],
+        // In the one tag, writing the field replaces a protected frame of it,
+        // as in any file (foot-guns: encrypted or grouped frames).
+        number: [undefined, ["98765"]],
+        title: [undefined, []],
         performer: [undefined, ["PGroup", "Performer"]],
       });
     });
 
-    it(`[${backend}] chapters that share an ID in a later tag survive an edit of another`, async () => {
+    it(`[${backend}] chapters a later tag holds where the first has chapters go as older`, async () => {
       const tl = await init();
       const chapter = (id: string, start: number, name: string): Frame => [
         "CHAP",
@@ -1509,20 +1556,16 @@ describe("a file that starts with several ID3v2 tags", () => {
           { ...c, startTimeMs: 3000, endTimeMs: 4000, title: "New" },
         ]),
       }).toStrictEqual({
-        hidden: [["New"], ["Two", "Three", "New"]],
-        shown: [
-          ["One", "Two"],
-          ["One", "Two"],
-        ],
-        added: [
-          ["One", "New"],
-          ["One", "Two", "Three", "New"],
-        ],
+        // The first tag with chapters owns the list (taglib-mfmy.85, ruling 4).
+        hidden: [["New"]],
+        shown: [["One", "Two"]],
+        added: [["One", "New"]],
       });
     });
 
-    // taglib-mfmy.49.2: in a later tag that holds copies, too.
-    it(`[${backend}] a chapter moved past another of its ID keeps its frames in a later tag`, async () => {
+    // taglib-mfmy.49.2: copies in a later tag merge into the chapter in the
+    // same place among those of their ID.
+    it(`[${backend}] a chapter moved past another of its ID keeps its frames when tags fold`, async () => {
       const tl = await init();
       const chapter = (start: number, name: string, mark: string): Frame => [
         "CHAP",
@@ -1551,9 +1594,9 @@ describe("a file that starts with several ID3v2 tags", () => {
           .filter((f) => f.startsWith("CHAP"))
           .map((f) => [f.includes("Alpha"), f.includes("early")]),
       );
-      // Each chapter keeps its own title and mark, in both tags.
+      // Each chapter keeps its own title and mark.
       expect(pairs.flat().every(([a, b]) => a === b)).toBe(true);
-      expect(pairs.map((chapters) => chapters.length)).toStrictEqual([2, 2]);
+      expect(pairs.map((chapters) => chapters.length)).toStrictEqual([2]);
     });
 
     it(`[${backend}] tags that state the same many fields read in good time`, async () => {
@@ -1572,7 +1615,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       expect(performance.now() - start).toBeLessThan(10_000);
     });
 
-    it(`[${backend}] a raw frame write reaches the first tag`, async () => {
+    it(`[${backend}] a raw frame write replaces the frames of its ID`, async () => {
       const tl = await init();
       const about = async (second: Frame[], edit: (f: AudioFile) => void) =>
         tagsOf(
@@ -1590,12 +1633,13 @@ describe("a file that starts with several ID3v2 tags", () => {
           f.setId3v2Frames("TPE2", [text("TPE2", "New")[1]]),
         ),
       ]).toStrictEqual([
-        [["TIT2=T", "COMM=eng|hello"], ["COMM=eng|hello"]],
-        [["TIT2=T", "TPE2=New"], ["TPE2=New"]],
+        [["TIT2=T", "COMM=eng|hello"]],
+        // As in a file with one tag: the other spelling of the field stays.
+        [["TIT2=T", "TXXX=ALBUM ARTIST|First", "TPE2=New"]],
       ]);
     });
 
-    it(`[${backend}] chapter edits reach a second tag that names them otherwise`, async () => {
+    it(`[${backend}] chapter edits follow the first tag's chapters, whatever the second names`, async () => {
       const tl = await init();
       const chapter = (
         id: string,
@@ -1700,28 +1744,16 @@ describe("a file that starts with several ID3v2 tags", () => {
           ],
         ),
       }).toStrictEqual({
-        renamed: [
-          ["ch0 New", "ch1 Two"],
-          ["ch0 New PNGsecond", "ch1 Two"],
-        ],
-        removed: [["ch0 One"], ["ch0 One PNGsecond"]],
-        replaced: [["hap0 New"], ["hap0 New"]],
-        shifted: [
-          ["ch0 One", "ch1 New"],
-          ["ch1 One PNGsecond", "ch2 New"],
-        ],
-        twofold: [
-          ["ch0 One", "ch1 New"],
-          ["ch0 One", "ch1 New", "ch1 Own"],
-        ],
-        taken: [
-          ["ch0 One", "ch9 New"],
-          ["ch0 One", "ch9 New"],
-        ],
-        added: [
-          ["hap0 One", "hap2 New"],
-          ["hap0 One", "hap1 Own PNGsecond", "hap2 New"],
-        ],
+        // The first tag owns the list; a later chapter of another ID goes as
+        // older, and one of the same ID is the same chapter, whatever its time:
+        // what only it holds moves in (taglib-mfmy.85, ruling 4).
+        renamed: [["ch0 New", "ch1 Two"]],
+        removed: [["ch0 One"]],
+        replaced: [["hap0 New"]],
+        shifted: [["ch0 One", "ch1 New PNGsecond"]],
+        twofold: [["ch0 One", "ch1 New"]],
+        taken: [["ch0 One", "ch9 New"]],
+        added: [["hap0 One", "hap1 New"]],
       });
     });
 
@@ -1789,7 +1821,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       }
     });
 
-    it(`[${backend}] totals the tags store differently read and change as one`, async () => {
+    it(`[${backend}] totals the tags store differently read and change as one, and fold`, async () => {
       const tl = await init();
       const about = async (
         first: Frame[],
@@ -1844,19 +1876,23 @@ describe("a file that starts with several ID3v2 tags", () => {
           f.setProperty("trackNumber", "4"),
         ),
       }).toStrictEqual({
+        // Without an edit both tags stay. An edit folds them: what a read
+        // showed is in the one tag, and the rest goes as older (taglib-mfmy.85).
         firstWins: ["3/12", "TRCK=3/12", "TXXX=TRACKTOTAL|14"],
-        echoed: ["9/16", "TXXX=TRACKTOTAL|16", "TRCK=9/14"],
-        changed: ["3/15", "TRCK=3/15", "TXXX=TRACKTOTAL|15"],
-        noNumber: ["/14", "TXXX=TRACKTOTAL|14", "TRCK=0/14"],
-        inNumber: ["3/18", "TRCK=3", "TRCK=03/18"],
-        ofAnother: ["3/", "TRCK=3", "TRCK=2/18"],
-        numberGone: ["0/12", "TRCK=0/12", "TRCK=0/14"],
+        // The first tag holds the pair: the later number is given to it, with
+        // the total the read shows.
+        echoed: ["9/16", "TRCK=9/16"],
+        changed: ["3/15", "TRCK=3/15"],
+        noNumber: ["/14", "TXXX=TRACKTOTAL|14"],
+        inNumber: ["3/18", "TRCK=3/18"],
+        ofAnother: ["3/", "TRCK=3"],
+        numberGone: ["0/12", "TRCK=0/12"],
         // The empty number is no field of the edit, and stays.
-        emptyNumber: ["/12", "TRCK= TXXX=TRACKTOTAL|12", ""],
-        emptyTotal: ["3/12", "TRCK=3/12 TXXX=TOTALTRACKS|", "TRCK=5/14"],
-        zeroTotal: ["3/0", "TRCK=3/0 TXXX=TRACKTOTAL|0", ""],
-        zeroNumber: ["0/14", "TRCK=0/14", "TRCK=0/14"],
-        renumbered: ["4/12", "TRCK=4/12", "TRCK=4/14"],
+        emptyNumber: ["/12", "TRCK= TXXX=TRACKTOTAL|12"],
+        emptyTotal: ["3/12", "TRCK=3/12 TXXX=TOTALTRACKS|"],
+        zeroTotal: ["3/0", "TRCK=3/0 TXXX=TRACKTOTAL|0"],
+        zeroNumber: ["0/14", "TRCK=0/14"],
+        renumbered: ["4/12", "TRCK=4/12"],
       });
     });
 
@@ -1880,7 +1916,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       }
     });
 
-    it(`[${backend}] an edit reaches both tags whichever name each uses`, async () => {
+    it(`[${backend}] an edit replaces the field whichever name the first tag uses`, async () => {
       const tl = await init();
       const source = cat(
         id3v2([text("TIT2", "T"), named]),
@@ -1895,9 +1931,10 @@ describe("a file that starts with several ID3v2 tags", () => {
         ).map((frames) =>
           frames.filter((f) => /ALBUM ARTIST|TPE2/.test(f)).sort(),
         );
+      // The second tag's TPE2 goes as older when the tags fold.
       expect([await about(["New"]), await about([])]).toStrictEqual([
-        [["TPE2=New"], ["TPE2=New"]],
-        [[], []],
+        [["TPE2=New"]],
+        [[]],
       ]);
     });
 
@@ -1982,7 +2019,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       }
     });
 
-    it(`[${backend}] a later tag with an extended header is shown and edited`, async () => {
+    it(`[${backend}] a later tag with an extended header is shown and folded`, async () => {
       const tl = await init();
       // Its size counts itself in ID3v2.4, and does not in ID3v2.3.
       const headers = {
@@ -2009,12 +2046,12 @@ describe("a file that starts with several ID3v2 tags", () => {
           expect(file.getProperty("composer")).toStrictEqual(["Composer"]);
           file.setProperty("album", "New");
         });
-        // The edited album is the first tag's own now, beside the later one's.
+        // The later tag folds into the first (taglib-mfmy.85).
         expect(
           tagsOf(bytes).map((frames) =>
             frames.filter((f) => /TALB|TCOM/.test(f)).sort(),
           ),
-        ).toStrictEqual([["TALB=New"], ["TALB=New", "TCOM=Composer"]]);
+        ).toStrictEqual([["TALB=New", "TCOM=Composer"]]);
       }
     });
 
@@ -2062,6 +2099,619 @@ describe("a file that starts with several ID3v2 tags", () => {
       } finally {
         await rm(dir, { recursive: true });
       }
+    });
+  }
+});
+
+/**
+ * The fold (taglib-mfmy.85, owner rulings 2026-12-21): tags stacked at the start
+ * are folded into the first at open. A save without an edit writes nothing; an
+ * edited save that changes the ID3v2 content writes one tag holding every value
+ * the file showed. Bytes the fold did not read stay behind it.
+ */
+describe("stacked ID3v2 tags fold into the first", () => {
+  const chapter = (id: string, ...frames: Frame[]): Frame => [
+    "CHAP",
+    cat(
+      enc.encode(`${id}\0`),
+      ...[0, 1000, 0xffffffff, 0xffffffff].map((n) =>
+        Uint8Array.from([24, 16, 8, 0].map((shift) => (n >>> shift) & 0xff)),
+      ),
+      id3v2(frames).subarray(10),
+    ),
+  ];
+  const third = id3v2([text("TALB", "Third"), text("TCOM", "Composer")]);
+  const has = (bytes: Uint8Array, part: Uint8Array) =>
+    Buffer.from(bytes).includes(Buffer.from(part));
+
+  for (const backend of BACKENDS) {
+    const init = () => TagLib.initialize({ forceWasmType: backend });
+
+    for (const format of FORMATS) {
+      it(`[${backend}] ${format}: an edited save writes one tag with every shown value`, async () => {
+        const tl = await init();
+        const audio = await audioOf(format);
+        const bytes = await edited(
+          tl,
+          cat(id3v2(FIRST), id3v2(SECOND), third, audio),
+          (file) => file.setProperty("artist", "New"),
+        );
+        expect({
+          tags: tagsOf(bytes).map((frames) => [...frames].sort()),
+          audio: has(bytes, audio.subarray(-4096, -200)),
+        }).toStrictEqual({
+          tags: [
+            [
+              "APIC=image/png|\u0003|\u00c2\u0089PNGfront",
+              "PRIV=wner|\u0001\u0002data",
+              "TALB=Album",
+              "TCOM=Composer",
+              "TCON=Jazz",
+              "TIT2=First",
+              "TPE1=New",
+              "TXXX=Custom|Value",
+            ],
+          ],
+          audio: true,
+        });
+      });
+
+      it(`[${backend}] ${format}: a save without an edit keeps every byte`, async () => {
+        const tl = await init();
+        const source = cat(
+          id3v2(FIRST),
+          id3v2(SECOND, 64),
+          third,
+          await audioOf(format),
+        );
+        const file = await tl.open(source.slice());
+        try {
+          file.save();
+          expect(Buffer.compare(file.getFileBuffer(), source)).toBe(0);
+        } finally {
+          file.dispose();
+        }
+      });
+    }
+
+    it(`[${backend}] TagLib's own sample keeps every value in one tag`, async () => {
+      const tl = await init();
+      const source = new Uint8Array(
+        await readFile("lib/taglib/tests/data/duplicate_id3v2.mp3"),
+      );
+      const reads = async (bytes: Uint8Array) => {
+        const file = await tl.open(bytes);
+        const p = { ...file.properties(), artist: undefined };
+        const pictures = file.getPictures().length;
+        file.dispose();
+        return { p, pictures };
+      };
+      const before = await reads(source);
+      const bytes = await edited(tl, source, (f) =>
+        f.setProperty("artist", "New"),
+      );
+      expect({
+        tags: tagsOf(bytes).length,
+        ...(await reads(bytes)),
+      }).toStrictEqual({
+        tags: 1,
+        ...before,
+      });
+    });
+
+    it(`[${backend}] a number in one tag and its total in another keep both`, async () => {
+      const tl = await init();
+      const source = cat(
+        id3v2([text("TIT2", "T"), text("TRCK", "3")]),
+        id3v2([text("TRCK", "3/12")]),
+        await audioOf("mp3"),
+      );
+      const bytes = await edited(tl, source, (f) =>
+        f.setProperty("artist", "New"),
+      );
+      const file = await tl.open(bytes);
+      const read = [file.tag().track, file.properties().trackNumber];
+      file.dispose();
+      expect({ tags: tagsOf(bytes), read }).toStrictEqual({
+        tags: [["TIT2=T", "TRCK=3/12", "TPE1=New"]],
+        read: [3, ["3/12"]],
+      });
+    });
+
+    it(`[${backend}] a FLAC edit of its own comment keeps the ID3v2 tags' bytes`, async () => {
+      const tl = await init();
+      const region = cat(id3v2(FIRST), id3v2(SECOND, 64), third);
+      const bytes = await edited(tl, cat(region, await audioOf("flac")), (f) =>
+        f.setProperty("conductor", "C"),
+      );
+      expect(Buffer.compare(bytes.subarray(0, region.length), region)).toBe(0);
+      const file = await tl.open(bytes);
+      expect(file.getProperty("conductor")).toStrictEqual(["C"]);
+      file.dispose();
+    });
+
+    it(`[${backend}] bytes of a damaged later tag the fold did not read stay, and the audio`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const later = [
+        text("TIT2", "Second"),
+        text("TALB", "Album"),
+        text("TCON", "Jazz"),
+      ];
+      const intoAudio = id3v2(later);
+      intoAudio.set(syncsafe(readSyncsafe(intoAudio, 6) + 3000), 6);
+      const cut = id3v2([...later, text("TCOM", "Composer cut")]);
+      const tcom = Buffer.from(cut).indexOf("TCOM");
+      cut.set(syncsafe(500), tcom + 4);
+      const junk = Uint8Array.from({ length: 64 }, (_, i) => i + 1);
+      const limit = Array.from({ length: 16 }, (_, i) =>
+        id3v2([text("TXXX", `N\0${i}`)]),
+      );
+      const beyond = id3v2([text("TCOM", "Composer beyond")]);
+      const cases = {
+        intoAudio: { tags: [intoAudio], kept: audio, album: ["Album"] },
+        cut: {
+          tags: [cut],
+          kept: cat(cut.subarray(tcom), audio),
+          album: ["Album"],
+        },
+        junk: {
+          tags: [junk, id3v2(later)],
+          kept: cat(junk, id3v2(later), audio),
+          album: undefined,
+        },
+        limit: {
+          tags: [...limit, beyond],
+          kept: cat(beyond, audio),
+          album: undefined,
+        },
+      };
+      for (const [name, { tags, kept, album }] of Object.entries(cases)) {
+        const bytes = await edited(tl, cat(id3v2(FIRST), ...tags, audio), (f) =>
+          f.setProperty("artist", "New"),
+        );
+        const tagSize = 10 + readSyncsafe(bytes, 6);
+        const file = await tl.open(bytes);
+        const read = [
+          file.getProperty("album")?.[0],
+          file.getProperty("artist"),
+        ];
+        file.dispose();
+        expect(
+          {
+            kept: Buffer.compare(bytes.subarray(tagSize), kept),
+            read,
+          },
+          name,
+        ).toStrictEqual({ kept: 0, read: [album?.[0], ["New"]] });
+      }
+    });
+
+    it(`[${backend}] an unreadable later frame keeps its bytes, or refuses a rewrite`, async () => {
+      const tl = await init();
+      const secret = (flags: number): Frame => [
+        "TCOM",
+        enc.encode("\u0003secret"),
+        flags,
+      ];
+      const same = id3v2([text("TALB", "Album"), secret(0x04)]);
+      const frame = same.subarray(
+        10 + Buffer.from(same.subarray(10)).indexOf("TCOM"),
+      );
+      const saved = await edited(
+        tl,
+        cat(id3v2(FIRST), same, await audioOf("mp3")),
+        (f) => f.setProperty("artist", "New"),
+      );
+      expect([tagsOf(saved).length, has(saved, frame)]).toStrictEqual([
+        1,
+        true,
+      ]);
+
+      const older = id3v2([text("TALB", "Album"), secret(0x40)], 0, 3);
+      for (const format of ["mp3", "flac"] as const) {
+        const source = cat(id3v2(FIRST), older, await audioOf(format));
+        const file = await tl.open(source.slice());
+        try {
+          file.setProperty("artist", "New");
+          expect(() => file.save(), format).toThrow(/TCOM.*removeId3v2Frames/);
+          expect(Buffer.compare(file.getFileBuffer(), source), format).toBe(0);
+        } finally {
+          file.dispose();
+        }
+      }
+      const region = cat(id3v2(FIRST), older);
+      const flac = await edited(tl, cat(region, await audioOf("flac")), (f) =>
+        f.setProperty("conductor", "C"),
+      );
+      expect(Buffer.compare(flac.subarray(0, region.length), region)).toBe(0);
+    });
+
+    it(`[${backend}] copies of one chapter merge inside it, the first copy winning`, async () => {
+      const tl = await init();
+      const source = cat(
+        id3v2([text("TIT2", "T"), chapter("c1", text("TIT2", "One"))]),
+        id3v2([
+          chapter(
+            "c1",
+            text("TIT2", "Old"),
+            text("TIT3", "only here"),
+            cover(3, "late"),
+          ),
+          chapter("c9", text("TIT2", "Other")),
+        ]),
+        await audioOf("mp3"),
+      );
+      const bytes = await edited(tl, source, (f) =>
+        f.setProperty("artist", "New"),
+      );
+      const chapters = tagsOf(bytes).map((frames) =>
+        frames
+          .filter((f) => f.startsWith("CHAP"))
+          .map((f) =>
+            ["One", "Old", "only here", "PNGlate", "Other"].filter((t) =>
+              f.includes(t),
+            ),
+          ),
+      );
+      expect(chapters).toStrictEqual([[["One", "only here", "PNGlate"]]]);
+    });
+
+    it(`[${backend}] a number and its total are read as the tag that holds them first`, async () => {
+      const tl = await init();
+      const about = async (...tags: Frame[][]) => {
+        const source = cat(
+          ...tags.map((frames) => id3v2(frames)),
+          await audioOf("mp3"),
+        );
+        const bytes = await edited(tl, source, (f) =>
+          f.setProperty("artist", "New"),
+        );
+        const file = await tl.open(bytes);
+        const p = file.properties();
+        file.dispose();
+        return [
+          tagsOf(bytes).length,
+          p.discNumber,
+          p.totalDiscs,
+          p.trackNumber,
+          p.totalTracks,
+        ];
+      };
+      expect({
+        // A later tag that holds the pair alone: its frames, as they are.
+        alone: await about(
+          [text("TIT2", "T")],
+          [text("TRCK", "3/12"), text("TXXX", "TOTALTRACKS\u0000abc")],
+        ),
+        // The total of a later tag's other number is not shown (taglib-mfmy.49.9).
+        another: await about(
+          [text("TPOS", "1")],
+          [text("TPOS", "2/3"), text("TXXX", "DISCTOTAL\u00003")],
+        ),
+      }).toStrictEqual({
+        alone: [1, undefined, undefined, ["3/12"], ["abc"]],
+        another: [1, ["1"], undefined, undefined, undefined],
+      });
+    });
+
+    it(`[${backend}] a later total of 0, which holds nothing, opens and goes`, async () => {
+      const tl = await init();
+      const zero = text("TXXX", "DISCTOTAL\u00000");
+      const source = cat(
+        id3v2([text("TPE2", "")]),
+        id3v2([zero]),
+        await audioOf("mp3"),
+      );
+      const bytes = await edited(tl, source, (f) =>
+        f.setProperty("artist", "New"),
+      );
+      // A total of 0 is not set: like an empty value, it goes when the tags fold.
+      expect(tagsOf(bytes)).toStrictEqual([["TPE2=", "TPE1=New"]]);
+    });
+
+    it(`[${backend}] a later tag that flags a footer it lacks keeps the audio behind it`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const later = id3v2([text("TALB", "Album")]);
+      later[5] = 0x10;
+      const bytes = await edited(tl, cat(id3v2(FIRST), later, audio), (f) =>
+        f.setProperty("artist", "New"),
+      );
+      const end = 10 + readSyncsafe(bytes, 6);
+      expect(Buffer.compare(bytes.subarray(end), audio)).toBe(0);
+    });
+
+    it(`[${backend}] removing ID3v1 refuses to write a frame only TagLib's render could`, async () => {
+      const tl = await init();
+      const v1 = new Uint8Array(128);
+      v1.set(enc.encode("TAG"));
+      v1.set(enc.encode("1999"), 93);
+      v1[127] = 255;
+      // A grouped frame of a later ID3v2.3 tag cannot be written in ID3v2.4.
+      const grouped: Frame = [
+        "TCOM",
+        cat(Uint8Array.of(7), enc.encode("\0secret")),
+        0x20,
+      ];
+      const source = cat(
+        id3v2(FIRST),
+        id3v2([text("TALB", "Album"), grouped], 0, 3),
+        await audioOf("mp3"),
+        v1,
+      );
+      const file = await tl.open(source.slice());
+      try {
+        expect(() => file.save({ id3v1: "remove" })).toThrow(
+          /TCOM.*removeId3v2Frames/,
+        );
+        expect(Buffer.compare(file.getFileBuffer(), source)).toBe(0);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] chapters and tables of contents fold by kind and ID`, async () => {
+      const tl = await init();
+      const be32 = (n: number) =>
+        Uint8Array.from([24, 16, 8, 0].map((shift) => (n >>> shift) & 0xff));
+      const chap = (id: string, start: number, ...frames: Frame[]): Frame => [
+        "CHAP",
+        cat(
+          enc.encode(`${id}\0`),
+          ...[start, start + 1000, 0xffffffff, 0xffffffff].map(be32),
+          id3v2(frames).subarray(10),
+        ),
+      ];
+      const toc = (
+        id: string,
+        entries: string[],
+        ...frames: Frame[]
+      ): Frame => [
+        "CTOC",
+        cat(
+          enc.encode(`${id}\0`),
+          Uint8Array.of(3, entries.length),
+          ...entries.map((entry) => enc.encode(`${entry}\0`)),
+          id3v2(frames).subarray(10),
+        ),
+      ];
+      const about = async (...tags: Frame[][]) => {
+        const source = cat(
+          ...tags.map((frames) => id3v2(frames)),
+          await audioOf("mp3"),
+        );
+        const bytes = await edited(tl, source, (f) =>
+          f.setProperty("artist", "New"),
+        );
+        const file = await tl.open(bytes);
+        const chapters = file.getChapters().map((c) => [c.id, c.title]);
+        const tables = file.getId3v2Frames("CTOC").map((f) =>
+          Buffer.from(f.data)
+            .toString("latin1")
+            .replace(/[^\x20-\x7e]+/g, " "),
+        );
+        file.dispose();
+        return { tags: tagsOf(bytes).length, chapters, tables };
+      };
+      expect({
+        // A table of contents is no copy of a chapter of its ID.
+        kinds: await about(
+          [text("TIT2", "T"), toc("ch1", [])],
+          [toc("toc", ["ch1"]), chap("ch1", 0, text("TIT2", "Intro"))],
+        ),
+        // The tag with chapters states their table; the first tag's, without
+        // chapters, gives it only what it lacks (ADR-012).
+        table: await about(
+          [text("TIT2", "T"), toc("toc", ["gone"], text("TIT3", "Sub"))],
+          [
+            toc("toc", ["c1", "c2"], text("TIT2", "Contents")),
+            chap("c1", 0, text("TIT2", "One")),
+            chap("c2", 1000, text("TIT2", "Two")),
+          ],
+        ),
+      }).toStrictEqual({
+        kinds: {
+          tags: 1,
+          chapters: [["ch1", "Intro"]],
+          tables: ["ch1 ", "toc ch1 "],
+        },
+        table: {
+          tags: 1,
+          chapters: [
+            ["c1", "One"],
+            ["c2", "Two"],
+          ],
+          tables: ["toc c1 c2 TIT2 ContentsTIT3 Sub"],
+        },
+      });
+    });
+
+    it(`[${backend}] frames of one ID that name themselves apart are kept apart`, async () => {
+      const tl = await init();
+      const rva2 = (ident: string, adjust: number): Frame => [
+        "RVA2",
+        cat(
+          enc.encode(`${ident}\0`),
+          Uint8Array.of(1, (adjust >> 8) & 0xff, adjust & 0xff, 0),
+        ),
+      ];
+      const source = cat(
+        id3v2([text("TIT2", "T"), rva2("track", 0x0200)]),
+        id3v2([rva2("album", 0x0100), rva2("track", 0x0300)]),
+        await audioOf("mp3"),
+      );
+      const bytes = await edited(tl, source, (f) =>
+        f.setProperty("artist", "New"),
+      );
+      // The later "track" adjustment is older than the first's, and goes.
+      expect(
+        tagsOf(bytes).map((frames) =>
+          frames
+            .filter((f) => f.startsWith("RVA2"))
+            .map((f) => f.slice(5, f.indexOf("|"))),
+        ),
+      ).toStrictEqual([["rack", "lbum"]]);
+    });
+
+    it(`[${backend}] a protected frame in a later copy of a chapter keeps its bytes`, async () => {
+      const tl = await init();
+      const be32 = (n: number) =>
+        Uint8Array.from([24, 16, 8, 0].map((shift) => (n >>> shift) & 0xff));
+      const chap = (end: number, ...frames: Frame[]): Frame => [
+        "CHAP",
+        cat(
+          enc.encode("c1\0"),
+          ...[0, end, 0xffffffff, 0xffffffff].map(be32),
+          id3v2(frames).subarray(10),
+        ),
+      ];
+      const secret: Frame = ["TIT3", enc.encode("\u0003secret"), 0x04];
+      const locked = id3v2([secret]).subarray(10);
+      // The later copy states other times: the first copy's win.
+      const bytes = await edited(
+        tl,
+        cat(
+          id3v2([text("TIT2", "T"), chap(1000, text("TIT2", "One"))]),
+          id3v2([chap(2000, text("TIT2", "Old"), secret)]),
+          await audioOf("mp3"),
+        ),
+        (f) => f.setProperty("artist", "New"),
+      );
+      expect([tagsOf(bytes).length, has(bytes, locked)]).toStrictEqual([
+        1,
+        true,
+      ]);
+    });
+
+    it(`[${backend}] header flags that state nothing do not hide a later tag`, async () => {
+      const tl = await init();
+      // A flag no version defines, and an extended header that is not there:
+      // TagLib reads such a tag from its first frame.
+      const undefinedFlag = id3v2([text("TALB", "Album")], 0, 4);
+      undefinedFlag[5] = 0x01;
+      const noExtended = id3v2([text("TCOM", "Composer")]);
+      noExtended[5] = 0x40;
+      const file = await tl.open(
+        cat(id3v2(FIRST), undefinedFlag, noExtended, await audioOf("mp3")),
+      );
+      const read = [file.getProperty("album"), file.getProperty("composer")];
+      file.dispose();
+      expect(read).toStrictEqual([["Album"], ["Composer"]]);
+    });
+
+    it(`[${backend}] a later tag the fold cannot read leaves those behind it readable`, async () => {
+      const tl = await init();
+      const odd = id3v2([text("TCON", "Jazz")]);
+      odd[5] = 0x01;
+      const file = await tl.open(
+        cat(
+          id3v2(FIRST),
+          odd,
+          id3v2([text("TCOM", "Composer")]),
+          await audioOf("mp3"),
+        ),
+      );
+      const composer = file.getProperty("composer");
+      file.dispose();
+      expect(composer).toStrictEqual(["Composer"]);
+    });
+
+    it(`[${backend}] a frame too short for the length it states hides no later frame`, async () => {
+      const tl = await init();
+      const short: Frame = ["XXXX", enc.encode("ab"), 0x01];
+      const bytes = await edited(
+        tl,
+        cat(
+          id3v2(FIRST),
+          id3v2([text("TALB", "Album"), short, text("TCOM", "Composer")]),
+          await audioOf("mp3"),
+        ),
+        (f) => f.setProperty("artist", "New"),
+      );
+      expect(
+        tagsOf(bytes).map((frames) => frames.map((f) => f.slice(0, 4)).sort()),
+      ).toStrictEqual([["TALB", "TCOM", "TIT2", "TPE1", "XXXX"]]);
+    });
+
+    it(`[${backend}] a later tag whose size TagLib reads as 0 keeps its bytes`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const later = id3v2([text("TALB", "Album2"), text("TCOM", "Comp2")]);
+      // A plain size with the top bit set is no syncsafe size.
+      later.set(Uint8Array.of(0, 0, 0, 0x80 | (later.length - 10)), 6);
+      const bytes = await edited(tl, cat(id3v2(FIRST), later, audio), (f) =>
+        f.setProperty("artist", "New"),
+      );
+      expect(has(bytes, cat(later, audio))).toBe(true);
+    });
+
+    it(`[${backend}] an ID3v2.3 first tag lists its frames as it does alone`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const first = id3v2(
+        [
+          ["TPE1", enc.encode("\u0003\u00c4rtist")],
+          ["COMM", enc.encode("\u0003eng\u0000\u00c7omment")],
+        ],
+        0,
+        3,
+      );
+      const listed = async (bytes: Uint8Array) => {
+        const file = await tl.open(bytes);
+        const frames = file
+          .getId3v2Frames()
+          .map((f) => `${f.id}:${Buffer.from(f.data).toString("hex")}`);
+        file.dispose();
+        return frames;
+      };
+      const alone = await listed(cat(first, audio));
+      const stacked = (
+        await listed(cat(first, id3v2([text("TALB", "Al")]), audio))
+      ).filter((f) => !f.startsWith("TALB"));
+      expect(stacked).toStrictEqual(alone);
+    });
+
+    it(`[${backend}] ID3v1 is filled from the frames that can be read`, async () => {
+      const tl = await init();
+      const grouped: Frame = [
+        "TIT2",
+        cat(Uint8Array.of(9), enc.encode("\u0003Hidden")),
+        0x40,
+      ];
+      const bytes = await edited(
+        tl,
+        cat(
+          id3v2([text("TPE1", "A")]),
+          id3v2([grouped]),
+          id3v2([text("TIT2", "Plain")]),
+          await audioOf("mp3"),
+        ),
+        (f) => f.setProperty("artist", "New"),
+        { id3v1: "write" },
+      );
+      expect(
+        Buffer.from(bytes.subarray(-125, -95))
+          .toString("latin1")
+          .replaceAll("\0", ""),
+      ).toBe("Plain");
+    });
+
+    it(`[${backend}] a genre number no genre has gives way to a later genre in ID3v1`, async () => {
+      const tl = await init();
+      const bytes = await edited(
+        tl,
+        cat(
+          id3v2([text("TIT2", "T"), text("TCON", "200")]),
+          id3v2([text("TCON", "Jazz")]),
+          await audioOf("mp3"),
+        ),
+        (f) => f.setProperty("artist", "New"),
+        { id3v1: "write" },
+      );
+      expect([tagsOf(bytes).length, bytes[bytes.length - 1]]).toStrictEqual([
+        1, 8,
+      ]);
     });
   }
 });

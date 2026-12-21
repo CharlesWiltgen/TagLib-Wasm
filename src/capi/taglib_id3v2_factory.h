@@ -60,6 +60,7 @@
 #include <toolkit/tzlib.h>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -159,6 +160,29 @@ inline std::optional<TagLib::ByteVector> unpacked_content(
     return fits ? std::optional(inflated) : std::nullopt;
 }
 
+/**
+ * Where the frames inside the CHAP or CTOC with these \a fields start: behind
+ * the ID and its NUL and, in a CHAP, two times and two offsets, in a CTOC,
+ * flags, the number of entries and their IDs.
+ */
+inline unsigned int embedded_start(const TagLib::ByteVector& fields,
+                                   bool chapter) {
+    const auto behind_id = [&](unsigned int at) {
+        const int nul = fields.find('\0', at);
+        return nul < 0 ? fields.size() : static_cast<unsigned int>(nul) + 1;
+    };
+    unsigned int at = behind_id(0);
+    if (chapter) return at + 4 * 4;
+    if (at + 2 > fields.size()) return fields.size();
+    const auto entries =
+        static_cast<unsigned char>(fields[static_cast<int>(at) + 1]);
+    at += 2;
+    for (unsigned int i = 0; i < entries && at < fields.size(); ++i) {
+        at = behind_id(at);
+    }
+    return at;
+}
+
 /** Where in a file TagLib read a tag, and the size its own header states. */
 struct Id3v2TagPlace {
     TagLib::offset_t location = 0;
@@ -185,7 +209,7 @@ public:
         TagLib::ByteVector bytes =
             without_discard_flag(data, tagHeader->majorVersion());
         auto [header, readable] = prepareFrameHeader(bytes, tagHeader);
-        if (header == nullptr) return nullptr;
+        if (header == nullptr) return frame_without_content(bytes, tagHeader);
         bytes = bytes.mid(0, header->size() + header->frameSize());
         return readable ? createFrame(bytes, header, tagHeader)
                         : create_opaque_frame(bytes, header, tagHeader);
@@ -261,6 +285,35 @@ protected:
     }
 
 private:
+    /**
+     * TagLib makes no frame, and so reads none behind it, of one that states the
+     * length of its content in fewer bytes than that takes. Such a frame is taken
+     * for one of unknown content: the frames behind it are read, and a save keeps
+     * its bytes or refuses to write it anew. Nothing for any other frame.
+     */
+    TagLib::ID3v2::Frame* frame_without_content(const TagLib::ByteVector& data,
+                                                const TagLib::ID3v2::Header* tagHeader) const {
+        constexpr unsigned int kLengthField = 4;
+        const unsigned int version = tagHeader->majorVersion();
+        if (version < 4 || data.size() < 10) return nullptr;
+        auto header = std::make_unique<TagLib::ID3v2::Frame::Header>(data, version);
+        const TagLib::ByteVector id = header->frameID();
+        const bool named = std::all_of(id.begin(), id.end(), [](char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        });
+        const unsigned int size = header->frameSize();
+        if (!named || !header->dataLengthIndicator() || size >= kLengthField ||
+            size > data.size() - header->size()) {
+            return nullptr;
+        }
+        // The flag says that the content is not known, as for a chapter too deep.
+        TagLib::ByteVector flagged = data.mid(0, header->size() + size);
+        flagged[9] = static_cast<char>(flagged[9] | '\x08');
+        header->setData(flagged, version);
+        header->setFrameSize(size);
+        return create_opaque_frame(flagged, header.release(), tagHeader);
+    }
+
     /** Whether ID3v2.4 defines \a id, as far as TagLib's conversion knows. */
     bool is_current(const TagLib::ByteVector& id) const {
         TagLib::ID3v2::Frame::Header probe(id + TagLib::ByteVector(6, '\0'), 3U);
@@ -305,29 +358,6 @@ private:
                                             tagHeader->majorVersion() < 4));
         }
         return frame;
-    }
-
-    /**
-     * Where the frames inside the CHAP or CTOC with these \a fields start: behind
-     * the ID and its NUL and, in a CHAP, two times and two offsets, in a CTOC,
-     * flags, the number of entries and their IDs.
-     */
-    static unsigned int embedded_start(const TagLib::ByteVector& fields,
-                                       bool chapter) {
-        const auto behind_id = [&](unsigned int at) {
-            const int nul = fields.find('\0', at);
-            return nul < 0 ? fields.size() : static_cast<unsigned int>(nul) + 1;
-        };
-        unsigned int at = behind_id(0);
-        if (chapter) return at + 4 * 4;
-        if (at + 2 > fields.size()) return fields.size();
-        const auto entries =
-            static_cast<unsigned char>(fields[static_cast<int>(at) + 1]);
-        at += 2;
-        for (unsigned int i = 0; i < entries && at < fields.size(); ++i) {
-            at = behind_id(at);
-        }
-        return at;
     }
 
     /** Read the frames in \a body, of an ID3v2.\a version tag, into \a holder. */

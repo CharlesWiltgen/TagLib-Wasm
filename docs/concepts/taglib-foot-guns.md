@@ -114,35 +114,47 @@ save overwrites them, even one that changes nothing. The second tag can be the
 fuller one. In TagLib's own sample file it holds the cover art, track number,
 genre and MusicBrainz IDs.
 
-**TagLib-Wasm.** All the tags are kept:
+**TagLib-Wasm.** The tags are folded into the first when the file is opened:
 
-- Fields and pictures of all the tags are shown. Where two tags disagree, the
-  first one's value is, whichever name a program gave the field: an album artist
-  can be `TPE2` or a custom `ALBUM ARTIST` frame. In a FLAC file, FLAC's own
-  pictures come first (see "Pictures and ratings in a second tag" below).
-- An edit changes the field in every tag that holds it. Players disagree about
-  which tag to show, so a value left in one of them would still appear
-  somewhere. A picture that is added joins those each tag has. Each picture
-  type (front cover, back cover, artist and so on) is one field. Removing or
-  replacing the front cover changes it in every tag, even a different front
-  cover in a later tag that was never shown. Pictures of other types are not
-  touched.
-- A new title or time for a chapter changes it in every tag that has the
-  chapter, and removing a chapter removes it there. What only one of the tags
-  holds, such as a picture or a link, stays with the chapter.
-- Everything else in the later tags stays as it is, byte for byte. Frames TagLib
-  cannot represent, such as encrypted ones, are not shown, and no edit changes or
-  removes them. An edit of a field in a later ID3v2.2 tag rewrites that tag as
-  ID3v2.4. When it holds a frame that version has no name for, `save()` throws a
-  `FileOperationError` and writes nothing.
-- When an edit changes a field in a later tag that is damaged (junk in the
-  padding, wrong frame sizes), `save()` throws a `FileOperationError` and writes
-  nothing, because the part TagLib cannot read would be lost. That includes
-  clearing the file. Edits of other fields still save.
-- An edit of a later tag drops its extended header, as an edit does for the
-  first tag: its checksum would no longer match.
-- Up to 16 later tags, with 2,000 frames in all, are read and edited. Any more
-  are kept but not shown.
+- The first tag takes every field and picture a read shows. Where two tags
+  disagree, the first one's value wins, whichever name a program gave the field:
+  an album artist can be `TPE2` or a custom `ALBUM ARTIST` frame. A value made of
+  parts in two tags, a track number in one and its total in the other, is kept
+  whole, though it can read in another form (`trackNumber` "3/12" rather than "3"
+  with a separate total). In a FLAC file, FLAC's own pictures come first (see
+  "Pictures and ratings in a second tag" below).
+- The first tag that has chapters owns the chapter list. A later copy of one of
+  its chapters, told by ID, is the same chapter: what only the copy holds, such as
+  a subtitle, a picture or a link, moves into it.
+- A save without an edit writes nothing. A save that does not change what the
+  folded tag holds, an edit of only a FLAC file's own comment say, writes the tags
+  back as they were, byte for byte, when the first tag is of the version the save
+  writes (ID3v2.4, unless ID3v2.3 is asked for). Otherwise the one tag is written
+  in that version, as a single tag of another version is.
+- Once an edit changes it, one tag is written, and values the read did not show
+  (an older title, a later tag's front cover behind the first tag's) are gone.
+  Frames the standard allows several of, told apart by an identification (volume
+  adjustments, `RVA2`, and the like), are each a field of their own.
+  This follows FFmpeg, which keeps the first tag's values, and Picard and Mutagen,
+  which edit only the first tag. A frame TagLib cannot represent, such as an
+  encrypted one, moves into the one tag and keeps its bytes. In a later tag of
+  another version than the first, it cannot be written there, so `save()` throws
+  a `FileOperationError` that names it, and writes nothing; remove it with
+  `removeId3v2Frames()`.
+- Of a damaged later tag (a cut-off frame, junk in the padding, a size that runs
+  into the audio, a footer its header flags but that is not there), what TagLib
+  reads is folded, and the bytes it does not read stay right behind the one tag,
+  so no audio is overwritten. A TrueAudio file needs its audio right behind its
+  tags, so there a damaged later tag stays whole and is not read. So does a later
+  tag of which nothing can be told: an ID3v2.2 tag that states it is compressed,
+  which the standard asks to pass over, or a damaged one unsynchronised as a
+  whole. Header flags that state nothing (one no version defines, an extended
+  header that is not there) are passed over, as TagLib does.
+- Up to 16 later tags, with 2,000 frames in all, are folded. Any more stay behind
+  the one tag, and are not read. Bytes left behind the one tag can be tags of
+  their own; once a save has folded those in front of them, they stand right
+  behind it, and the next open reads them.
+- ID3v2 tags at the end of a file are not read, as in TagLib.
 
 There is no standard for this. ID3v2.4 says a later tag replaces or updates an
 earlier one, but most software shows the first: Mutagen, eyeD3, Kid3 and
@@ -169,10 +181,14 @@ deleted, and one it read in part is cut, even when nothing was edited:
   was cut when it unpacks to 128 bytes or more.
 - A frame that asks to be dropped when a program that does not know it changes
   the tag was shown, and then dropped by every save.
+- A frame that states the length of its content in fewer bytes than that takes
+  stopped the reading: it and every frame behind it were not read.
 
 **TagLib-Wasm.** All of these frames are read and kept. Of the two ways to read
 a frame's size, the one that leads to the next frames is used. The request to be
-dropped is ignored. In a damaged tag, frames are read up to the damage, as TagLib
+dropped is ignored. A frame too short for the length it states is kept as one of
+unknown content, and the frames behind it are read. Header flags that no version
+defines are passed over, as TagLib does. In a damaged tag, frames are read up to the damage, as TagLib
 does, and a save writes only those.
 
 In an undamaged tag that keeps its version (ID3v2.4, or ID3v2.3 with
@@ -767,7 +783,9 @@ frame cannot be matched to a field, so it can stay beside the new one. Remove it
 `removeId3v2Frames()`.
 
 Where the frame itself would have to be written anew, `save()` throws a
-`FileOperationError` before anything is written, and the file stays open. That is so
+`FileOperationError` before anything is written, and the file stays open, as it
+was. So it does where `save({ id3v1: "remove" })` would give ID3v2 a value only
+ID3v1 shows, a title say, in place of such a frame of that field. That is so
 when the tag changes version (ID3v2.2 or 2.3 to 2.4, or 2.4 to 2.3), when the tag is
 damaged, and when the edited chapter or credits frame itself is protected. Replace or
 remove the frame, then save.

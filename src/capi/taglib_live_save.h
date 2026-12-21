@@ -8,6 +8,9 @@
  * src/taglib/persistence.ts). TagLib behaviors that lose data are corrected:
  *   - ID3v2 frames and MP4 atoms are written anew from what TagLib has read
  *     (taglib_later_id3v2.h, taglib_mp4_ilst.h);
+ *   - stacked ID3v2 tags, which TagLib overwrites, go back as they were while
+ *     what the folded tag holds is unchanged, and the bytes the fold did not
+ *     read stay behind it otherwise (taglib_later_id3v2.h);
  *   - the ID3v1 rendering of every format drops a v1.0 comment's last two bytes
  *     and a footer TagLib reads as empty (taglib_id3v1_render.h);
  *   - in a fragmented MP4, every fragment but the first keeps stating where its
@@ -99,12 +102,12 @@ inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
  */
 inline bool save_mpeg(TagLib::MPEG::File& mpeg, SaveOptions& options,
                       bool keepComment30, TagLib::ID3v2::Version version,
-                      Kept& kept) {
+                      Kept& kept, taglib_wasm::StackedId3v2Save& stacked) {
     using TagLib::MPEG::File;
     int tags = 0;
     if (options.id3v1Mode == 2) {
-        const bool moved = taglib_wasm::strip_mpeg_id3v1_tag(&mpeg);
-        if (moved && options.id3v2Version == 0) options.id3v2Version = 4;
+        // What only ID3v1 showed went to ID3v2 already (save_live_file).
+        mpeg.strip(File::ID3v1);
     } else if (options.id3v1Mode == 0 ||
                (options.id3v1Mode == 3 && mpeg.hasID3v1Tag())) {
         tags = File::ID3v1;
@@ -112,8 +115,8 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, SaveOptions& options,
     if (options.id3v1Mode == 0) taglib_wasm::fill_id3v1(&mpeg, keepComment30);
     if (options.id3v2Version != 0) {
         tags |= File::ID3v2;
-        taglib_wasm::exclude_later_id3v2_size(&mpeg);
-        kept = taglib_wasm::hold_id3v2_frames(&mpeg, version);
+        stacked = taglib_wasm::prepare_stacked_id3v2(&mpeg, version);
+        if (!stacked.whole) kept = taglib_wasm::hold_id3v2_frames(&mpeg, version);
     }
     return tags == 0 ||
            mpeg.save(tags, File::StripNone, version, File::DoNotDuplicate);
@@ -126,18 +129,21 @@ inline bool save_mpeg(TagLib::MPEG::File& mpeg, SaveOptions& options,
  */
 inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
                               bool keepComment30, TagLib::ID3v2::Version version,
-                              Kept& kept) {
+                              Kept& kept, taglib_wasm::StackedId3v2Save& stacked) {
     TagLib::File* file = ref.file();
     if (file == nullptr) return false;
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (mpeg == nullptr) {
-        taglib_wasm::exclude_later_id3v2_size(file);
+        stacked = taglib_wasm::prepare_stacked_id3v2(file, version);
         auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
-        kept = mp4 != nullptr ? taglib_wasm::hold_mp4_atoms(mp4)
-                              : taglib_wasm::hold_id3v2_frames(file, version);
+        if (mp4 != nullptr) {
+            kept = taglib_wasm::hold_mp4_atoms(mp4);
+        } else if (!stacked.whole) {
+            kept = taglib_wasm::hold_id3v2_frames(file, version);
+        }
         return ref.save();
     }
-    return save_mpeg(*mpeg, options, keepComment30, version, kept);
+    return save_mpeg(*mpeg, options, keepComment30, version, kept, stacked);
 }
 
 /**
@@ -155,10 +161,30 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         options.id3v2Version == 3 &&
         dynamic_cast<TagLib::MPEG::File*>(established) != nullptr;
     const auto version = asV23 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4;
+    // What removing ID3v1 gives ID3v2 is known before anything is decided, and is
+    // given once nothing is refused: the checks see the tags as they will be
+    // written, and a refused save changes nothing.
+    auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(established);
+    const taglib_wasm::Id3v1OnlyFields removal =
+        mpeg != nullptr && options.id3v1Mode == 2 ? taglib_wasm::id3v1_only_fields(mpeg)
+                                                  : taglib_wasm::Id3v1OnlyFields();
+    if (const std::string over =
+            mpeg != nullptr ? taglib_wasm::id3v1_only_conflict(mpeg, removal) : "";
+        !over.empty()) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "Cannot save: Removing the ID3v1 tag gives ID3v2 a value it shows, "
+            "which would replace ID3v2 frame " + over +
+            " that cannot be preserved. Remove it with removeId3v2Frames() or "
+            "replace it before saving";
+        return outcome;
+    }
+    const bool keeps = removal.fields.isEmpty() &&
+                       taglib_wasm::keeps_stacked_id3v2(established, version);
     if (const std::string opaque =
             unpreservable_id3v2_frame(
                 taglib_wasm::file_id3v2_tag(established, false));
-        !opaque.empty() &&
+        !opaque.empty() && !keeps &&
         !taglib_wasm::first_id3v2_frames(established, version)) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
@@ -166,15 +192,6 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             " cannot be preserved (encrypted, grouped, damaged and "
             "compressed, or from ID3v2.2 without a newer name). "
             "Remove it with removeId3v2Frames() or replace it before saving";
-        return outcome;
-    }
-    const auto later = taglib_wasm::later_id3v2_bytes(established, version);
-    if (!later) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "Cannot save: The edit changes a field in a second ID3v2 tag that "
-            "is damaged or has an unusual form, so rewriting that tag could "
-            "lose data. Nothing was written";
         return outcome;
     }
     if (taglib_wasm::hides_mp4_parts(established)) {
@@ -198,14 +215,17 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         taglib_wasm::capture_id3v1(established);
     const taglib_wasm::Mp4Positions positions =
         taglib_wasm::mp4_positions(established);
+    if (mpeg != nullptr && taglib_wasm::give_id3v1_only_fields(mpeg, removal) &&
+        options.id3v2Version == 0) {
+        options.id3v2Version = 4;
+    }
     Kept kept;
+    taglib_wasm::StackedId3v2Save stacked;
     if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty(), version,
-                           kept)) {
+                           kept, stacked)) {
         return outcome;
     }
-    if (options.id3v2Version != 0) {
-        taglib_wasm::append_later_id3v2_bytes(established, *later);
-    }
+    taglib_wasm::settle_stacked_id3v2(established, stacked);
     taglib_wasm::settle_ape_tag(established, ape);
     taglib_wasm::settle_id3v1(established, id3v1);
     if (!reparse() || ref == nullptr) return outcome;

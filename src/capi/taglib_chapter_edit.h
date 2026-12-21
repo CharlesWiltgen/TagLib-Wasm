@@ -10,9 +10,8 @@
  * a table that was in the order of time stays so, and everything else in them
  * stays.
  *
- * A file can have several ID3v2 tags (taglib_id3v2_tags.h). The first with
- * chapters is the one shown, and a change of one chapter changes it in every tag
- * that has it (set_id3v2_chapters).
+ * Stacked ID3v2 tags are folded into one at open (taglib_later_id3v2.h), so the
+ * chapters are those of the file's one ID3v2 tag.
  *
  * An ID is bytes. It is shown as UTF-8 where it is that, else as the Latin-1
  * the standard asks for, and a chapter is found again by what was shown.
@@ -385,13 +384,9 @@ inline ChapterEntry chapter_entry(const TagLib::ID3v2::ChapterFrame* chapter) {
             chapter->endTime(), chapter_edit_detail::title_of(chapter)};
 }
 
-/**
- * Make \a entries, in their order, the chapters of \a tag. A new chapter gets
- * an ID that is not among \a reserved, those of the file's other tags.
- */
+/** Make \a entries, in their order, the chapters of \a tag. */
 inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
-                                 const std::vector<ChapterEntry>& entries,
-                                 const std::set<std::string>& reserved = {}) {
+                                 const std::vector<ChapterEntry>& entries) {
     using namespace chapter_edit_detail;
     // A CHAP of another class is encrypted or damaged. It stays, and a save
     // refuses to write it, rather than being dropped without a word.
@@ -406,8 +401,7 @@ inline void write_id3v2_chapters(TagLib::ID3v2::Tag* tag,
     const std::set<std::string> tableIds = table_ids(tag);
     // A new chapter gets none of these IDs: an entry naming a removed chapter
     // would name the new one.
-    std::set<std::string> used = reserved;
-    used.insert(tableIds.begin(), tableIds.end());
+    std::set<std::string> used = tableIds;
     for (const auto& [id, _] : before) used.insert(id);
     bool wereStale = false;
     for (const auto& table : tables) {
@@ -472,162 +466,24 @@ inline std::vector<ChapterEntry> read_id3v2_chapters(const TagLib::ID3v2::Tag* t
 
 namespace chapter_edit_detail {
 
-using Chapters = std::vector<ChapterEntry>;
-
-/**
- * For each chapter of \a before, what it is in \a after, or nullptr when it is
- * gone, as pair_chapters() tells.
- */
-inline std::vector<const ChapterEntry*> successors(const Chapters& before,
-                                                   const Chapters& after) {
-    std::vector<const ChapterEntry*> found(before.size(), nullptr);
-    const auto pairs = pair_chapters(before, after);
-    for (size_t i = 0; i < after.size(); ++i) {
-        if (pairs[i]) found[*pairs[i]] = &after[i];
-    }
-    return found;
-}
-
-/**
- * For each chapter of \a own, another tag's, the one of \a shown it is a copy
- * of, or nullptr. Programs name the same chapters differently, so a chapter that
- * starts with it counts before one that only has its ID. Each is matched once.
- */
-inline std::vector<const ChapterEntry*> counterparts(const Chapters& own,
-                                                     const Chapters& shown) {
-    std::vector<const ChapterEntry*> matches(own.size(), nullptr);
-    std::set<const ChapterEntry*> taken;
-    const auto match = [&](const auto& same) {
-        for (size_t i = 0; i < own.size(); ++i) {
-            for (const auto& entry : shown) {
-                if (matches[i] != nullptr) break;
-                if (taken.contains(&entry) || !same(own[i], entry)) continue;
-                matches[i] = &entry;
-                taken.insert(&entry);
-            }
-        }
-    };
-    const auto sameStart = [](const ChapterEntry& a, const ChapterEntry& b) {
-        return a.startTimeMs == b.startTimeMs;
-    };
-    const auto sameId = [](const ChapterEntry& a, const ChapterEntry& b) {
-        return a.id == b.id;
-    };
-    match([&](const auto& a, const auto& b) { return sameStart(a, b) && sameId(a, b); });
-    match(sameStart);
-    match(sameId);
-    return matches;
-}
-
-/**
- * Carry what changed between \a before and \a after, the file's chapters, into
- * the chapters of \a tag, another tag: a changed title or time changes there too,
- * a removed chapter goes and a new one comes, and the others, and what else a
- * changed one holds, stay. \a after is taken over where no old chapter is left.
- */
-inline void carry_chapters(TagLib::ID3v2::Tag* tag, const Chapters& before,
-                           const Chapters& after) {
-    const auto now = successors(before, after);
-    std::set<const ChapterEntry*> carried(now.begin(), now.end());
-    if (carried.empty() || (carried.size() == 1 && carried.contains(nullptr))) {
-        write_id3v2_chapters(tag, after);
-        return;
-    }
-    const Chapters own = read_id3v2_chapters(tag);
-    const auto matches = counterparts(own, before);
-    Chapters entries;
-    for (size_t i = 0; i < own.size(); ++i) {
-        ChapterEntry kept = own[i];
-        if (matches[i] != nullptr) {
-            const ChapterEntry& was = *matches[i];
-            const ChapterEntry* is = now[&was - before.data()];
-            if (is == nullptr) continue;
-            if (is->startTimeMs != was.startTimeMs || is->endTimeMs != was.endTimeMs) {
-                kept.startTimeMs = is->startTimeMs;
-                kept.endTimeMs = is->endTimeMs;
-            }
-            if (is->title != was.title) kept.title = is->title;
-        } else {
-            // Not shown before, as the shown tag has other chapters: it stays,
-            // unless the caller gives a new chapter an ID only it has.
-            const auto fresh =
-                std::find_if(after.begin(), after.end(), [&](const auto& entry) {
-                    return entry.id == kept.id && !carried.contains(&entry);
-                });
-            const bool known =
-                std::any_of(before.begin(), before.end(),
-                            [&](const auto& entry) { return entry.id == kept.id; });
-            if (fresh != after.end() && !known) {
-                carried.insert(&*fresh);
-                kept = *fresh;
-            }
-        }
-        entries.push_back(kept);
-    }
-    for (const auto& entry : after) {
-        if (!carried.contains(&entry)) entries.push_back(entry);
-    }
-    std::stable_sort(entries.begin(), entries.end(),
-                     [](const auto& a, const auto& b) {
-                         return a.startTimeMs < b.startTimeMs;
-                     });
-    write_id3v2_chapters(tag, entries);
-}
-
 inline bool has_chapters(const TagLib::ID3v2::Tag* tag) {
     return !frames_as<ChapterFrame>(tag, "CHAP").empty();
 }
 
-/** The IDs the chapters and tables of contents of \a tags have. */
-inline std::set<std::string> chapter_ids(
-    const std::vector<TagLib::ID3v2::Tag*>& tags) {
-    std::set<std::string> ids;
-    for (const auto* tag : tags) {
-        ids.merge(table_ids(tag));
-        for (const auto* chapter : frames_as<ChapterFrame>(tag, "CHAP")) {
-            ids.insert(id_bytes(chapter->elementID()));
-        }
-    }
-    return ids;
-}
-
 }  // namespace chapter_edit_detail
 
-/** The chapters \a file shows in ID3v2: those of the first tag that has any. */
+/** The chapters \a file shows in ID3v2, those of its ID3v2 tag. */
 inline std::vector<ChapterEntry> shown_id3v2_chapters(TagLib::File* file) {
-    for (const auto* tag : id3v2_tags(file)) {
-        if (chapter_edit_detail::has_chapters(tag)) return read_id3v2_chapters(tag);
-    }
-    return {};
+    const auto* tag = file_id3v2_tag(file, false);
+    return tag != nullptr && chapter_edit_detail::has_chapters(tag)
+               ? read_id3v2_chapters(tag)
+               : std::vector<ChapterEntry>();
 }
 
 /** Make \a entries, in their order, the chapters \a file shows in ID3v2. */
 inline void set_id3v2_chapters(TagLib::File* file,
                                const std::vector<ChapterEntry>& entries) {
-    using namespace chapter_edit_detail;
-    TagLib::ID3v2::Tag* first = file_id3v2_tag(file, true);
-    const auto tags = id3v2_tags(file);
-    const auto owner = std::find_if(tags.begin(), tags.end(), has_chapters);
-    if (tags.size() < 2 || owner == tags.end()) {
-        write_id3v2_chapters(first, entries);
-        return;
-    }
-    const Chapters before = read_id3v2_chapters(*owner);
-    if (*owner != first) {
-        // The first tag takes an edit, so it needs what the edit leaves as is.
-        for (const char* id : {"CHAP", "CTOC"}) {
-            for (auto* frame : (*owner)->frameList(id)) {
-                if (auto* clone = id3v2_tags_detail::clone_frame(frame)) {
-                    first->addFrame(clone);
-                }
-            }
-        }
-    }
-    write_id3v2_chapters(first, entries, chapter_ids(tags));
-    const Chapters after = read_id3v2_chapters(first);
-    for (size_t i = 1; i < tags.size(); ++i) {
-        if (has_chapters(tags[i])) carry_chapters(tags[i], before, after);
-    }
+    write_id3v2_chapters(file_id3v2_tag(file, true), entries);
 }
 
 /** The chapters an MP4 file shows, and the structure they are from. */

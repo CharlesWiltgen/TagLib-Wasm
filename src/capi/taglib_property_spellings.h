@@ -7,7 +7,7 @@
  * when the module is loaded; this layer applies it.
  *   - A read of a file with several tags takes a field from the first tag that
  *     has it, under any spelling (taglib_property_read.h, and for the frames of
- *     several ID3v2 tags taglib_id3v2_tags.h).
+ *     stacked ID3v2 tags, which fold into one, taglib_id3v2_tags.h).
  *   - An edit of a field removes its other spellings from each tag the edit
  *     reaches, whether the caller named the field or the patch layer edits it
  *     itself (a total the pair owner folds or removes, taglib_pair_totals.h).

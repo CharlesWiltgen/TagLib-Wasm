@@ -1059,6 +1059,137 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       }
     });
 
+    it(`[${backend}] a damaged ID3v2.3 tag behind an extended header keeps its frames`, async () => {
+      // The standard size field, 6, leads TagLib onto the padding size; the
+      // frames are read again where they start (taglib-mfmy.38).
+      const extended = cat(plain(6), Uint8Array.of(0, 0), plain(0));
+      const source = await FILES.mp3(
+        tag(
+          3,
+          EXTENDED,
+          extended,
+          title(3),
+          enc.encode("junk!junk!"),
+          new Uint8Array(30),
+        ),
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const read = async (bytes: Uint8Array) => {
+        const file = await tl.open(bytes);
+        const shown = file.getProperty("title");
+        file.dispose();
+        return shown;
+      };
+      const out = await saved(source, setAlbum, { id3v2Version: 3 });
+      expect([await read(source), await read(out)]).toStrictEqual([
+        ["T"],
+        ["T"],
+      ]);
+    });
+
+    it(`[${backend}] behind an extended header of either form, a damaged tag keeps its first frame`, async () => {
+      // The size field counts itself here, against ID3v2.3; the frame behind the
+      // first is damaged, so neither reading leads to a second. A flag no version
+      // defines (0x04) changes nothing.
+      const extended = cat(plain(10), Uint8Array.of(0, 0), plain(0));
+      const genre = frame(3, "TCON", enc.encode("\u0000Jazz"));
+      const source = await FILES.mp3(
+        tag(
+          3,
+          EXTENDED | 0x04,
+          extended,
+          genre,
+          enc.encode("garbage!!"),
+          padding,
+        ),
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      const shown = file.getProperty("genre");
+      file.dispose();
+      expect(shown).toStrictEqual(["Jazz"]);
+    });
+
+    it(`[${backend}] a frame too short for the length it states stops no reading`, async () => {
+      // TagLib makes no frame of it, and read none behind it (taglib-mfmy.85).
+      const short = frame(4, "XXXX", enc.encode("ab"), { format: V24_LENGTH });
+      const composer = text(4, "TCOM", "Composer");
+      const source = await FILES.mp3(
+        tag(4, 0, title(4), short, composer, padding),
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      const shown = file.getProperty("composer");
+      file.dispose();
+      const out = framesIn(await saved(source, setAlbum));
+      expect([
+        shown,
+        out.includes(hex(short)),
+        out.includes(hex(composer)),
+      ]).toStrictEqual([["Composer"], true, true]);
+    });
+
+    it(`[${backend}] removing ID3v1 writes no value over a frame that cannot be read`, async () => {
+      const v1 = new Uint8Array(128);
+      v1.set(enc.encode("TAG"));
+      v1.set(enc.encode("V1Title"), 3);
+      v1[127] = 255;
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const [version, flag] of [
+        [4, V24_ENCRYPTED],
+        [3, 0x40],
+      ] as const) {
+        const locked = frame(
+          version,
+          "TIT2",
+          enc.encode("\u0081\u0003secret"),
+          { format: flag },
+        );
+        const source = cat(
+          (
+            await FILES.mp3(
+              tag(version, 0, text(version, "TALB", "Al"), locked, padding),
+            )
+          ).slice(),
+          v1,
+        );
+        const file = await tl.open(source.slice());
+        try {
+          const ids = () => file.getId3v2Frames().map((f) => f.id);
+          const before = ids();
+          expect(() => file.save({ id3v1: "remove" }), `v2.${version}`).toThrow(
+            /TIT2/,
+          );
+          // A refused save changes nothing, in the file or in the handle.
+          expect(
+            [Buffer.compare(file.getFileBuffer(), source), ids()],
+            `v2.${version}`,
+          ).toStrictEqual([0, before]);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] ID3v1 takes one genre a TCON names twice`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const genres: number[] = [];
+      for (const values of ["17\u0000Rock", "Rock\u0000Rock"]) {
+        const source = await FILES.mp3(
+          tag(
+            4,
+            0,
+            title(4),
+            frame(4, "TCON", enc.encode(`\u0000${values}`)),
+            padding,
+          ),
+        );
+        const out = await saved(source, setAlbum, { id3v1: "write" });
+        genres.push(out[out.length - 1]);
+      }
+      expect(genres).toStrictEqual([17, 17]);
+    });
+
     it(`[${backend}] for any frames`, async () => {
       const ids =
         "TIT2 TPE1 TCON TXXX COMM USLT APIC PRIV GEOB WOAF UFID POPM TDRC TRCK CHAP CTOC TYER TDAT TIPL RVA2 SYLT ETCO XYZW";

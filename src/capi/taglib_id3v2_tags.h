@@ -1,22 +1,14 @@
 /**
- * @fileoverview The ID3v2 tags of a file: usually one, but MP3, TrueAudio and
- * FLAC files can start with several (taglib-mfmy.36).
+ * @fileoverview The ID3v2 tag of a file, and what counts as one field of it.
  *
- * THE TAGLIB BEHAVIOR. TagLib reads the first and counts the others as its
- * padding, so they are never shown and every save overwrites them.
+ * MP3, TrueAudio and FLAC files can start with several ID3v2 tags. They are
+ * folded into the first at open (taglib_later_id3v2.h), so every read and write
+ * here meets one tag. While the fold reads them, id3v2_tags() lists them all, and
+ * shown_frames() picks what the folded tag takes: from the first tag that holds a
+ * field.
  *
- * TagLib-Wasm keeps them all (owner decision, 2026-12-18). Each is a live tag
- * of its own; nothing is copied between them:
- *   - A read takes a field from the first tag that holds it: frames through
- *     shown_id3v2_frames, properties through read_properties.
- *   - A write of a field as it is shown is no edit of it (ADR-012). Any other changes the
- *     field in the first tag and in every other that holds it: frames through
- *     set_id3v2_frames and its neighbours, properties through
- *     apply_property_patch, chapters through set_id3v2_chapters.
- *   - Everything else in a tag stays. taglib_later_id3v2.h finds the later tags
- *     and writes them back. A frame of theirs that TagLib cannot represent is
- *     not in the live tag at all, so no read or write meets it.
- * What counts as one field is frame_field().
+ * What counts as one field is frame_field(). A frame TagLib cannot represent is
+ * a field of its own.
  */
 #ifndef TAGLIB_ID3V2_TAGS_H
 #define TAGLIB_ID3V2_TAGS_H
@@ -35,9 +27,11 @@
 #include <mpeg/id3v2/frames/generalencapsulatedobjectframe.h>
 #include <mpeg/id3v2/frames/popularimeterframe.h>
 #include <mpeg/id3v2/frames/privateframe.h>
+#include <mpeg/id3v2/frames/relativevolumeframe.h>
 #include <mpeg/id3v2/frames/synchronizedlyricsframe.h>
 #include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpeg/id3v2/frames/uniquefileidentifierframe.h>
+#include <mpeg/id3v2/frames/unknownframe.h>
 #include <tfile.h>
 #include <tstring.h>
 
@@ -69,54 +63,42 @@ inline bool is_renderable(const Frame* frame) {
 }  // namespace id3v2_tags_detail
 
 /**
- * An ID3v2 tag behind a file's first: its bytes, and the live tag in them. The
- * live tag has the frames TagLib can read and write again. Others, encrypted or
- * grouped ones say, are in the bytes only, where a save keeps them.
+ * What the fold of a file's stacked ID3v2 tags found (taglib_later_id3v2.h). A
+ * file that can have them holds one; it is empty while the file has one tag.
  */
-class LaterId3v2Tag {
+class StackedId3v2Tags {
 public:
-    const TagLib::ByteVector raw;
-    /** Whether \a raw holds a frame that TagLib cannot write again. */
-    bool hasOpaque = false;
+    virtual ~StackedId3v2Tags() = default;
 
-    explicit LaterId3v2Tag(const TagLib::ByteVector& bytes)
-        : raw(bytes), parsed_(bytes) {
-        using namespace id3v2_tags_detail;
-        for (Frame* frame : frames_of(parsed_.tag())) {
-            hasOpaque = hasOpaque || is_opaque(frame);
-            if (is_opaque(frame) || !is_renderable(frame)) {
-                parsed_.tag()->removeFrame(frame);
-            }
-        }
-    }
-    TagLib::ID3v2::Tag* tag() const { return parsed_.tag(); }
-
-private:
-    /** TagLib's accessor of a file's tag is not const. */
-    mutable ParsedId3v2Tag parsed_;
-};
-
-/** The later ID3v2 tags of a file that can have them. */
-class LaterId3v2Tags {
-public:
-    virtual ~LaterId3v2Tags() = default;
-
-    std::vector<std::unique_ptr<LaterId3v2Tag>> tags;
-    /** Further tags past the limits, kept as bytes and not read. */
-    TagLib::ByteVector rest;
-    /** Where the first tag starts, and the size its own header states. */
+    /** The later tags, only while they are folded into the first. */
+    std::vector<TagLib::ID3v2::Tag*> folding;
+    /** Whether the file starts with more than one tag. */
+    bool stacked = false;
+    /** Where the first tag starts, and its version. */
     TagLib::offset_t location = 0;
-    unsigned int firstTagSize = 0;
+    unsigned int version = 0;
+    /** How many bytes of the tags the fold read, and where TagLib counts them to end. */
+    TagLib::offset_t readSize = 0;
+    TagLib::offset_t end = 0;
+    /** The parts of the tags the fold did not read, from and to, in the file's order. */
+    std::vector<std::pair<TagLib::offset_t, TagLib::offset_t>> unread;
+    /** The folded tag in the form its bytes are kept in; empty when none can be. */
+    TagLib::ByteVector stored;
+    /** What the folded tag held right after the fold. */
+    TagLib::ByteVector content;
 };
 
-/** \a file's live ID3v2 tags, in the file's order; none when it has none. */
+/**
+ * \a file's live ID3v2 tags, in the file's order; none when it has none. More
+ * than one only while the fold reads them (StackedId3v2Tags::folding).
+ */
 inline std::vector<TagLib::ID3v2::Tag*> id3v2_tags(TagLib::File* file) {
     std::vector<TagLib::ID3v2::Tag*> tags;
     auto* first = file == nullptr ? nullptr : file_id3v2_tag(file, false);
     if (first == nullptr) return tags;
     tags.push_back(first);
-    if (const auto* later = dynamic_cast<const LaterId3v2Tags*>(file)) {
-        for (const auto& tag : later->tags) tags.push_back(tag->tag());
+    if (const auto* stack = dynamic_cast<const StackedId3v2Tags*>(file)) {
+        tags.insert(tags.end(), stack->folding.begin(), stack->folding.end());
     }
     return tags;
 }
@@ -129,8 +111,11 @@ inline std::string to_std_string(const ByteVector& bytes) {
 
 /** \a frame's bytes as ID3v2.4, the form two frames are compared in. */
 inline ByteVector frame_bytes(Frame* frame) {
+    const unsigned int version = frame->header()->version();
     frame->header()->setVersion(4);
-    return frame->render();
+    ByteVector bytes = frame->render();
+    frame->header()->setVersion(version);
+    return bytes;
 }
 
 inline Frame* clone_frame(Frame* frame) {
@@ -160,11 +145,31 @@ inline constexpr const char* kPropertyField = "property";
 inline constexpr const char* kChapters = "chapters";
 
 /**
+ * What tells apart frames of \a id, of which a tag can hold several (ID3v2.4
+ * 4.11-4.13, 4.20-4.22, 4.25, 4.28), in \a data, those of one TagLib has no class
+ * for: an identification, an owner, a linked frame, a language or a group.
+ * Nothing for other frames.
+ */
+inline std::optional<ByteVector> frame_identity(const ByteVector& id, const ByteVector& data) {
+    const auto through_nul = [&](unsigned int from) {
+        const int nul = data.find('\0', from);
+        return data.mid(from, nul < 0 ? data.size() - from : nul - from);
+    };
+    if (id == "EQU2") return through_nul(1);
+    if (id == "AENC" || id == "ENCR" || id == "GRID") return through_nul(0);
+    if (id == "LINK") return data.mid(0, 4) + through_nul(4);
+    if (id == "USER") return data.mid(1, 3);
+    if (id == "SIGN") return data.mid(0, 1);
+    return std::nullopt;
+}
+
+/**
  * The field a frame states a value of: frames of one field replace each other.
  * A text, comment or lyrics frame, and a MusicBrainz identifier, is the
  * properties it states; a picture its type; a private, identifier, rating or
  * object frame its owner; synchronized lyrics their language and description;
- * a chapter or table of contents its ID; any other frame, the lists of credits
+ * a chapter or table of contents its ID; a volume adjustment, and the like, its
+ * identification (frame_identity); any other frame, the lists of credits
  * included, is its frame ID. Each frame TagLib cannot represent is a field apart.
  */
 inline std::string frame_field(Frame* frame) {
@@ -203,6 +208,14 @@ inline std::string frame_field(Frame* frame) {
     if (const auto* f = dynamic_cast<UniqueFileIdentifierFrame*>(frame)) {
         return "UFID:" + f->owner().to8Bit(true);
     }
+    if (const auto* f = dynamic_cast<RelativeVolumeFrame*>(frame)) {
+        return "RVA2:" + f->identification().to8Bit(true);
+    }
+    if (const auto* f = dynamic_cast<UnknownFrame*>(frame)) {
+        if (const auto identity = frame_identity(frame->frameID(), f->data())) {
+            return id + ":" + to_std_string(*identity);
+        }
+    }
     return id;
 }
 
@@ -211,18 +224,25 @@ inline std::string frame_field(Frame* frame) {
  * tag's chapters and tables of contents are one list.
  */
 inline std::string shown_field(const Frame* frame, const std::string& field) {
-    const ByteVector id = frame->frameID();
-    const bool chapter = (id == "CHAP" || id == "CTOC") && !is_opaque(frame);
+    // One that cannot be read itself is no chapter; one with such a frame inside is.
+    const bool chapter =
+        dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame) != nullptr ||
+        dynamic_cast<const TagLib::ID3v2::TableOfContentsFrame*>(frame) != nullptr;
     return chapter ? kChapters : field;
 }
 
-/** Whether \a frame states a property without a value. It hides nothing. */
-inline bool is_empty_text(Frame* frame) {
-    if (is_opaque(frame)) return false;
-    const TagLib::PropertyMap properties = id3v2_frame_properties(frame);
-    return !properties.isEmpty() &&
-           std::none_of(properties.begin(), properties.end(), [](const auto& entry) {
-               return has_text_value(entry.second);
+/**
+ * Whether \a frame states a value. One that states a property without, or a total
+ * of 0, which is not set (taglib_pair_totals.h), holds nothing: it hides no other
+ * tag's value, and a frame of its field takes its place.
+ */
+inline bool holds_value(Frame* frame) {
+    if (is_opaque(frame)) return true;
+    const TagLib::PropertyMap stated = id3v2_frame_properties(frame);
+    return stated.isEmpty() ||
+           std::any_of(stated.begin(), stated.end(), [](const auto& entry) {
+               return has_text_value(entry.second) &&
+                      !is_zero_total(entry.first, entry.second);
            });
 }
 
@@ -232,7 +252,7 @@ struct ShownFrame {
     std::string field;
 };
 
-/** The frames of \a file with \a id, or all, as it shows them. */
+/** The frames of \a tags with \a id, or all, that a read of them shows: what the fold takes. */
 inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
                                             const ByteVector& id) {
     std::vector<ShownFrame> shown;
@@ -241,11 +261,17 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
     for (const Tag* tag : tags) {
         const bool first = tag == tags.front();
         std::set<std::string> own;
+        // A table of contents without chapters hides none (ADR-012).
+        const auto chapters = frames_of(tag);
+        const bool hasChapters =
+            std::any_of(chapters.begin(), chapters.end(), [](const Frame* frame) {
+                return dynamic_cast<const TagLib::ID3v2::ChapterFrame*>(frame) != nullptr;
+            });
         for (Frame* frame : frames_of(tag)) {
             const std::string field = frame_field(frame);
             const std::string list = shown_field(frame, field);
-            const bool empty = is_empty_text(frame);
-            if (!empty) own.insert(list);
+            const bool empty = !holds_value(frame);
+            if (!empty && (list != kChapters || hasChapters)) own.insert(list);
             if (!first) {
                 if (empty || held.contains(list)) continue;
                 // One property can stand in frames of two kinds, a producer in
@@ -310,159 +336,89 @@ inline FramesByField frames_by_field(const Tag* tag) {
 }
 
 /**
- * Make the frames of each of \a fields those in \a fresh, in the first tag and
- * in each other that holds the field.
+ * Make \a fresh the frames with \a id of \a tag's \a field. A frame of another ID
+ * that states the field, a TXXX beside a TPE2 say, stays.
  */
-inline void write_fields(const std::vector<Tag*>& tags, const ByteVector& id,
-                         const std::set<std::string>& fields, FramesByField& fresh) {
-    for (Tag* tag : tags) {
-        const bool first = tag == tags.front();
-        const FramesByField own = frames_by_field(tag);
-        for (const std::string& field : fields) {
-            const auto held = own.find(field);
-            if (held == own.end() && !first) continue;
-            if (held != own.end()) {
-                for (Frame* frame : held->second) {
-                    // The first tag takes the write as it is. Another may state
-                    // the field in a frame of another kind.
-                    if (!first || frame->frameID() == id) tag->removeFrame(frame);
-                }
-            }
-            for (Frame* frame : fresh[field]) {
-                if (Frame* clone = clone_frame(frame)) tag->addFrame(clone);
-            }
+inline void write_field(Tag* tag, const ByteVector& id, const std::string& field,
+                        const std::vector<Frame*>& fresh) {
+    const FramesByField own = frames_by_field(tag);
+    if (const auto held = own.find(field); held != own.end()) {
+        for (Frame* frame : held->second) {
+            if (frame->frameID() == id) tag->removeFrame(frame);
         }
+    }
+    for (Frame* frame : fresh) {
+        if (Frame* clone = clone_frame(frame)) tag->addFrame(clone);
     }
 }
 
 }  // namespace id3v2_tags_detail
 
-/** The frames with \a id, or all, that \a file shows; its tags own them. */
+/** The frames with \a id, or all, of \a file's ID3v2 tag, which owns them. */
 inline std::vector<TagLib::ID3v2::Frame*> shown_id3v2_frames(
     TagLib::File* file, const TagLib::ByteVector& id = {}) {
-    using namespace id3v2_tags_detail;
-    const std::vector<Tag*> tags = id3v2_tags(file);
-    std::vector<Frame*> frames;
-    if (tags.size() == 1) {
-        for (Frame* frame : frames_of(tags.front())) {
-            if (id.isEmpty() || frame->frameID() == id) frames.push_back(frame);
-        }
-        return frames;
+    std::vector<TagLib::ID3v2::Frame*> frames;
+    const auto* tag = file == nullptr ? nullptr : file_id3v2_tag(file, false);
+    if (tag == nullptr) return frames;
+    for (auto* frame : frames_of(tag)) {
+        if (id.isEmpty() || frame->frameID() == id) frames.push_back(frame);
     }
-    for (const auto& shown : shown_frames(tags, id)) frames.push_back(shown.frame);
     return frames;
 }
 
 using OwnedId3v2Frames = std::vector<std::unique_ptr<TagLib::ID3v2::Frame>>;
 
 /**
- * Make \a fresh the frames with \a id that \a file shows. In a file with one
- * ID3v2 tag they replace that tag's, in this order, where one that is there already,
- * with the same \a bytes, stays itself. With several, only the fields that change
- * are written: in the first tag, and in each other that holds the field.
+ * Make \a fresh the frames with \a id of \a file's ID3v2 tag, in this order. One
+ * that is there already, with the same \a bytes, stays itself.
  */
 inline void set_id3v2_frames(
     TagLib::File* file, const TagLib::ByteVector& id, OwnedId3v2Frames fresh,
     id3v2_tags_detail::FrameBytes bytes = id3v2_tags_detail::stated_bytes) {
     using namespace id3v2_tags_detail;
-    if (!fresh.empty()) file_id3v2_tag(file, true);
-    const std::vector<Tag*> tags = id3v2_tags(file);
-    if (tags.empty()) return;
-    if (tags.size() == 1) {
-        std::multimap<ByteVector, Frame*> old;
-        for (Frame* frame : shown_id3v2_frames(file, id)) {
-            tags.front()->removeFrame(frame, false);
-            old.emplace(bytes(frame), frame);
-        }
-        for (auto& frame : fresh) {
-            const auto held = old.extract(bytes(frame.get()));
-            tags.front()->addFrame(held ? held.mapped() : frame.release());
-        }
-        for (const auto& [_, frame] : old) delete frame;
-        return;
+    Tag* tag = file_id3v2_tag(file, !fresh.empty());
+    if (tag == nullptr) return;
+    std::multimap<ByteVector, Frame*> old;
+    for (Frame* frame : shown_id3v2_frames(file, id)) {
+        tag->removeFrame(frame, false);
+        old.emplace(bytes(frame), frame);
     }
-    FramesByField before;
-    FramesByField after;
-    for (const auto& shown : shown_frames(tags, id)) {
-        before[shown.field].push_back(shown.frame);
+    for (auto& frame : fresh) {
+        const auto held = old.extract(bytes(frame.get()));
+        tag->addFrame(held ? held.mapped() : frame.release());
     }
-    for (const auto& frame : fresh) {
-        after[frame_field(frame.get())].push_back(frame.get());
-    }
-    std::set<std::string> changed;
-    for (const auto& [field, frames] : before) {
-        const auto now = after.find(field);
-        if (now == after.end() ||
-            !std::equal(frames.begin(), frames.end(), now->second.begin(),
-                        now->second.end(), [&](Frame* a, Frame* b) {
-                            return bytes(a) == bytes(b);
-                        })) {
-            changed.insert(field);
-        }
-    }
-    for (const auto& [field, _] : after) {
-        if (!before.contains(field)) changed.insert(field);
-    }
-    write_fields(tags, id, changed, after);
+    for (const auto& [_, frame] : old) delete frame;
 }
 
-/**
- * Add \a fresh to \a file: to its first ID3v2 tag, and to each other that holds
- * its field, beside what they hold.
- */
+/** Add \a fresh to \a file's ID3v2 tag, beside what it holds. */
 inline void add_id3v2_frame(TagLib::File* file,
                             std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
     using namespace id3v2_tags_detail;
-    file_id3v2_tag(file, true);
-    const std::vector<Tag*> tags = id3v2_tags(file);
-    const std::string field = frame_field(fresh.get());
-    std::vector<Frame*> shown;
-    for (const auto& frame : shown_frames(tags, fresh->frameID())) {
-        if (frame.field == field) shown.push_back(frame.frame);
-    }
-    for (Tag* tag : tags) {
-        const bool first = tag == tags.front();
-        const bool holds = frames_by_field(tag).contains(field);
-        if (!first && !holds) continue;
-        // Alone in the first tag, the new one would hide those of a later tag.
-        if (!holds) {
-            for (Frame* frame : shown) {
-                if (Frame* clone = clone_frame(frame)) tag->addFrame(clone);
-            }
-        }
-        if (Frame* clone = clone_frame(fresh.get())) tag->addFrame(clone);
-    }
+    if (Frame* clone = clone_frame(fresh.get())) file_id3v2_tag(file, true)->addFrame(clone);
 }
 
-/** Make \a fresh all that the ID3v2 tags of \a file have of its field. */
+/** Make \a fresh all that the ID3v2 tag of \a file has of its field. */
 inline void replace_id3v2_field(TagLib::File* file,
                                 std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
     using namespace id3v2_tags_detail;
-    file_id3v2_tag(file, true);
-    const std::string field = frame_field(fresh.get());
-    FramesByField frames{{field, {fresh.get()}}};
-    write_fields(id3v2_tags(file), fresh->frameID(), {field}, frames);
+    write_field(file_id3v2_tag(file, true), fresh->frameID(), frame_field(fresh.get()),
+                {fresh.get()});
 }
 
 /**
- * Where an ID3v2 tag of \a file holds the field of \a probe, make \a fresh,
- * frames of that field, all that the tags have of it: in the first tag and in
- * each other that holds it. Where none holds it, none gains it: the ID3v2 tags
- * hold a copy of another tag's field (a FLAC's).
+ * Where \a file's ID3v2 tag holds the field of \a probe, make \a fresh, frames of
+ * that field, all it has of it. Where it does not, it gains none: it holds a copy
+ * of another tag's field (a FLAC's).
  */
 inline void set_held_id3v2_field(TagLib::File* file, TagLib::ID3v2::Frame* probe,
                                  const OwnedId3v2Frames& fresh) {
     using namespace id3v2_tags_detail;
     const std::string field = frame_field(probe);
-    const std::vector<Tag*> tags = id3v2_tags(file);
-    if (std::none_of(tags.begin(), tags.end(), [&](const Tag* tag) {
-            return frames_by_field(tag).contains(field);
-        })) {
-        return;
-    }
-    FramesByField frames{{field, {}}};
-    for (const auto& frame : fresh) frames[field].push_back(frame.get());
-    write_fields(tags, probe->frameID(), {field}, frames);
+    Tag* tag = file_id3v2_tag(file, false);
+    if (tag == nullptr || !frames_by_field(tag).contains(field)) return;
+    std::vector<Frame*> frames;
+    for (const auto& frame : fresh) frames.push_back(frame.get());
+    write_field(tag, probe->frameID(), field, frames);
 }
 
 /**

@@ -147,9 +147,22 @@ struct TagBody {
 };
 
 /**
+ * Where TagLib reads the frames of \a data, a tag with an extended header, to
+ * start: behind the header where the size it takes for it fits, else at the start
+ * (id3v2tag.cpp, Tag::parse). It takes the size for syncsafe and counting itself
+ * in both versions.
+ */
+inline unsigned int taglib_frames_start(const ByteVector& data) {
+    const unsigned int stated = TagLib::ID3v2::SynchData::toUInt(data.mid(0, 4));
+    return stated <= data.size() ? stated : 0;
+}
+
+/**
  * Where the frames start in \a data, behind an extended header, or nothing.
  * Its size field counts itself in ID3v2.4 and does not in ID3v2.3; some may
  * have it the other way round, so the reading that leads to a frame counts.
+ * Where neither does, a frame ID tells; where the size cannot fit, the frames
+ * start where TagLib reads them.
  */
 inline std::optional<unsigned int> frames_start(const ByteVector& data,
                                                 unsigned int version) {
@@ -158,7 +171,7 @@ inline std::optional<unsigned int> frames_start(const ByteVector& data,
     const unsigned int stated = version == 4
                                     ? TagLib::ID3v2::SynchData::toUInt(field)
                                     : field.toUInt();
-    if (stated > data.size()) return std::nullopt;
+    if (stated > data.size()) return taglib_frames_start(data);
     const unsigned int with = stated + field.size();
     const unsigned int standard = version == 4 ? stated : with;
     const unsigned int other = version == 4 ? with : stated;
@@ -167,50 +180,77 @@ inline std::optional<unsigned int> frames_start(const ByteVector& data,
         if (start < field.size() + 2 || start > data.size()) continue;
         if (frame_end(FrameArea(version, data.mid(start)), 0)) return start;
     }
-    if (standard > data.size()) return std::nullopt;
-    return standard;
+    // Neither does, as in front of damage: they start where a frame stands,
+    // TagLib's reading first.
+    const unsigned int taglibs = taglib_frames_start(data);
+    for (const unsigned int start : {taglibs, standard, other}) {
+        if (start <= data.size() && is_frame_id(FrameArea(version, data.mid(start)), 0)) {
+            return start;
+        }
+    }
+    return standard > data.size() ? taglibs : standard;
+}
+
+/**
+ * The header flags of \a raw, a whole tag, that its version defines. TagLib passes
+ * over the others, as \a raw states nothing by them.
+ */
+inline char defined_flags(const ByteVector& raw) {
+    constexpr char kAllVersions = kUnsynchronised;
+    constexpr char kSince3 = kAllVersions | kExtended | kExperimental;
+    const unsigned char version = raw[3];
+    const char defined = version == 4   ? kSince3 | kFooter
+                         : version == 3 ? kSince3
+                                        : kAllVersions;
+    return static_cast<char>(raw[5] & defined);
 }
 
 /**
  * The body of \a raw, a whole tag: no header, footer or extended header, and
- * unsynchronisation undone where it spans the tag. Nothing when the header has
- * an unknown flag or \a raw is cut short.
+ * unsynchronisation undone where it spans the tag. Nothing when \a raw is cut
+ * short, or is an ID3v2.2 tag that states it is compressed, which no program can
+ * read: the standard asks to pass such a tag over.
  */
 inline std::optional<TagBody> tag_body(const ByteVector& raw) {
+    if (raw.size() < TagLib::ID3v2::Header::size()) return std::nullopt;
     const TagLib::ID3v2::Header header(raw);
     const unsigned int version = header.majorVersion();
-    TagBody body;
-    body.flags = static_cast<char>(raw[5] & kExperimental);
-    constexpr char kAllVersions = kUnsynchronised;
-    constexpr char kSince3 = kAllVersions | kExtended | kExperimental;
-    const char known = version == 4   ? kSince3 | kFooter
-                       : version == 3 ? kSince3
-                                      : kAllVersions;
-    if (version < 2 || version > 4 || (raw[5] & ~known) != 0) {
+    constexpr char kCompressed = '\x40';
+    if (version < 2 || version > 4 || (version == 2 && (raw[5] & kCompressed) != 0)) {
         return std::nullopt;
     }
+    const char flags = defined_flags(raw);
+    TagBody body;
+    body.flags = static_cast<char>(flags & kExperimental);
     ByteVector data = raw.mid(TagLib::ID3v2::Header::size(), header.tagSize());
     if (data.size() != header.tagSize()) return std::nullopt;
-    if ((raw[5] & kUnsynchronised) != 0) {
+    if ((flags & kUnsynchronised) != 0) {
         if (version == 4) {
             body.framesUnsynchronised = true;
         } else {
             data = TagLib::ID3v2::SynchData::decode(data);
         }
     }
-    if ((raw[5] & kExtended) != 0) {
+    if ((flags & kExtended) != 0) {
         const auto start = frames_start(data, version);
         if (!start) return std::nullopt;
-        // TagLib takes the field for syncsafe and counting itself in both
-        // versions. In ID3v2.3 it so starts on the padding size, and a zero
-        // there ends the tag: all is lost.
-        const unsigned int taglibs =
-            TagLib::ID3v2::SynchData::toUInt(data.mid(0, 4));
-        body.misreadByTagLib = *start != taglibs;
+        // In ID3v2.3, TagLib's reading of the field starts on the padding size,
+        // and a zero there ends the tag: all is lost.
+        body.misreadByTagLib = *start != taglib_frames_start(data);
         data = data.mid(*start);
     }
     body.frames = FrameArea(version, data);
     return body;
+}
+
+/**
+ * The size of the footer of the tag whose header is \a head and that \a behind,
+ * the bytes behind its frames, follow: 10 for an ID3v2.4 footer, else 0. TagLib
+ * counts 10 wherever the header flags one (id3v2header.cpp).
+ */
+inline unsigned int footer_size(const ByteVector& head, const ByteVector& behind) {
+    const bool flagged = (defined_flags(head) & kFooter) != 0;
+    return flagged && behind.startsWith("3DI") ? TagLib::ID3v2::Header::size() : 0;
 }
 
 /** A tag whose every byte is accounted for: header, frames, zero padding. */
@@ -254,6 +294,37 @@ inline std::optional<PlainTag> plain_form(const TagBody& body) {
 inline std::optional<PlainTag> plain_form(const ByteVector& raw) {
     const auto body = tag_body(raw);
     return body ? plain_form(*body) : std::nullopt;
+}
+
+/**
+ * How many bytes of \a raw, a whole tag as TagLib counts it, a reading of it
+ * covers: all of one that divides into frames and padding, and its footer; of a
+ * damaged one, the frames up to the damage, as TagLib reads them, which takes the
+ * frame in front of the damage where it fits. Nothing when that cannot be told
+ * in \a raw (a damaged tag unsynchronised as a whole), or the tag is not read.
+ */
+inline std::optional<unsigned int> read_size(const ByteVector& raw) {
+    using TagLib::ID3v2::Header;
+    const auto body = tag_body(raw);
+    // A tag that states no size, as TagLib reads one that is not syncsafe, holds
+    // nothing TagLib reads.
+    if (!body || Header(raw).tagSize() == 0) return std::nullopt;
+    const unsigned int whole = Header::size() + Header(raw).tagSize();
+    if (plain_form(*body)) return whole + footer_size(raw, raw.mid(whole, 3));
+    const bool decoded = body->frames.version < 4 && (defined_flags(raw) & kUnsynchronised) != 0;
+    if (decoded) return std::nullopt;
+    const FrameArea& area = body->frames;
+    unsigned int at = 0;
+    while (!area.ends(at)) {
+        const auto end = frame_end(area, at);
+        if (!end) {
+            const auto stated = stated_ends(area, at);
+            if (!stated.empty()) at = stated.front();
+            break;
+        }
+        at = *end;
+    }
+    return whole - area.size() + at;
 }
 
 /** An ID3v2.\a version tag of \a frames, \a padding zeros after them. */

@@ -3450,10 +3450,12 @@ describe("an edit that differs little from what was read is made", () => {
           shown: [14, 4, 14],
           stored: [["4/14"], undefined],
         },
+        // The tags fold into one, which holds the total the read showed
+        // (taglib-mfmy.85).
         "mp3 a 0 in a first tag beside a second tag's totals": {
           unchanged: false,
           shown: [12, 9, 12],
-          stored: [["9"], ["12"]],
+          stored: [["9/12"], undefined],
         },
       });
     });
