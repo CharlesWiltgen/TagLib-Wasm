@@ -99,8 +99,8 @@ inline std::string id3v2_property_frame_id(const TagLib::String& key,
 
 /**
  * Whether an unreadable COMM frame proves its description is \a target. Only
- * a plaintext UnknownFrame carries a parseable description; an encrypted or
- * compressed COMM cannot say which property it belongs to, so it never
+ * a plaintext UnknownFrame carries a parseable description; an encrypted,
+ * compressed or grouped COMM cannot say which property it belongs to, so it never
  * matches and a targeted write never deletes it.
  */
 inline bool unreadable_comm_matches_description(
@@ -108,7 +108,8 @@ inline bool unreadable_comm_matches_description(
     if (frame == nullptr) return false;
     if (const auto* header = frame->header();
         header != nullptr &&
-        (header->encryption() || header->compression())) {
+        (header->encryption() || header->compression() ||
+         header->groupingIdentity())) {
         return false;
     }
     const auto* unknown =

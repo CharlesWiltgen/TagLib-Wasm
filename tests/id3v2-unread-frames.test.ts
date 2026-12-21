@@ -818,21 +818,35 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       );
     });
 
-    it(`[${backend}] each protected picture stands for itself`, async () => {
+    it(`[${backend}] each protected picture keeps its bytes, and is not shown`, async () => {
       const locked = (mark: string) =>
         frame(4, "APIC", enc.encode(`\u0007\0image/png\0\u0003\0${mark}`), {
           format: V24_GROUPED,
         });
       const [one, two] = [locked("one"), locked("two")];
       const source = await FILES.mp3(tag(4, 0, one, two, padding));
-      const write = async (edit: (all: Picture[]) => Picture[]) =>
-        framesIn(
-          await saved(source, (f) => f.setPictures(edit(f.getPictures()))),
-        );
-      expect([
-        await write((all) => all.reverse()),
-        await write((all) => all.slice(1)),
-      ]).toStrictEqual([[two, one].map(hex), [two].map(hex)]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      const shown = file.getPictures();
+      file.dispose();
+      const out = framesIn(
+        await saved(source, (f) =>
+          f.addPicture({
+            mimeType: "image/png",
+            data: enc.encode("\u0089PNGnew"),
+            type: "BackCover",
+            description: "",
+          }),
+        ),
+      );
+      const named = (f: string) =>
+        f === hex(one) ? "one" : f === hex(two) ? "two" : f.slice(0, 8);
+      // A grouped frame's content is not read (taglib-mfmy.86). A removal
+      // reaches it, as it does an encrypted one (no-op-removals.test.ts).
+      expect([shown, out.map(named)]).toStrictEqual([
+        [],
+        ["one", "two", hex(enc.encode("APIC"))],
+      ]);
     });
 
     it(`[${backend}] a tag made to be slow is saved in good time`, async () => {
@@ -1004,6 +1018,45 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       expect(kept).toStrictEqual(
         frames.map((locked) => [title(4), locked, artist].map(hex)),
       );
+    });
+
+    it(`[${backend}] a grouped text frame is not read, nor copied into ID3v1`, async () => {
+      // The group byte stands in front of the text encoding (taglib-mfmy.86).
+      const body = enc.encode("\u0007\u0003Grouped");
+      // With a stated length too, behind the group byte.
+      const stated = enc.encode("\u0007\0\0\0\u0008\u0003Grouped");
+      for (const [version, flag, data] of [
+        [4, V24_GROUPED, body],
+        [4, V24_GROUPED | V24_LENGTH, stated],
+        [3, 0x20, body],
+      ] as const) {
+        const grouped = frame(version, "TIT2", data, { format: flag });
+        const source = await FILES.mp3(
+          tag(version, 0, text(version, "TPE1", "A"), grouped, padding),
+        );
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(source.slice());
+        const shown = [file.properties(), file.tag().title];
+        file.dispose();
+        const out = await saved(source, setAlbum, {
+          id3v1: "write",
+          id3v2Version: version,
+        });
+        expect(
+          {
+            shown,
+            kept: framesIn(out, version).includes(hex(grouped)),
+            id3v1: Buffer.from(out.subarray(-125, -95))
+              .toString("latin1")
+              .replaceAll("\0", ""),
+          },
+          `ID3v2.${version}, flags ${flag}`,
+        ).toStrictEqual({
+          shown: [{ artist: ["A"] }, ""],
+          kept: true,
+          id3v1: "",
+        });
+      }
     });
 
     it(`[${backend}] for any frames`, async () => {

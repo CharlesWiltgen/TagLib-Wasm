@@ -33,6 +33,11 @@
  * Read once more, the frame held other bytes, so a save took it for edited and
  * refused to write it. Each frame of a tag gets only its own bytes here.
  *
+ * GROUPED FRAMES (taglib-mfmy.86). TagLib reads the group byte in front of a
+ * grouped frame's content as part of it: a text's encoding, so a title read as
+ * garbage and was copied into ID3v1. Such a frame is read as of unknown content
+ * here, as TagLib reads an encrypted one; a save keeps its bytes.
+ *
  * FRAMES IN A CHAPTER (taglib-mfmy.35). TagLib parses the frames inside a CHAP
  * or CTOC with its default factory, so all of the above is lost there, and it
  * stops at a frame it has no class for: that one and all behind it, the
@@ -278,12 +283,11 @@ private:
     TagLib::ID3v2::Frame* create_plain_frame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const {
-        if (!is_current(header->frameID())) {
+        // TagLib reads a grouped frame's group byte as its content.
+        if (!is_current(header->frameID()) || header->groupingIdentity()) {
             return create_opaque_frame(data, header, tagHeader);
         }
-        const bool packed = header->compression() ||
-                            header->dataLengthIndicator() ||
-                            header->groupingIdentity();
+        const bool packed = header->compression() || header->dataLengthIndicator();
         if (!packed && (header->frameID() == "CHAP" || header->frameID() == "CTOC")) {
             return create_chapter_frame(data, header, tagHeader);
         }

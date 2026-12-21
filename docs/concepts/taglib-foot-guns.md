@@ -751,11 +751,16 @@ keeps its language and description") and
 **TagLib.** TagLib cannot decrypt a frame, and it keeps a compressed frame it
 cannot decompress as raw bytes. When it saves, it writes every frame with its
 flags cleared, so the encrypted or compressed bytes, or a frame's grouping
-byte, come back as the frame's text, and their meaning changes. Such a frame that
-also states its content's length holds the rest of the tag as TagLib reads it.
+byte, come back as the frame's text, and their meaning changes. It also reads a
+grouped frame's grouping byte as part of its content: a grouped title reads as
+garbage text, and an ID3v1 write copies that text into the ID3v1 title. Such a frame
+that also states its content's length holds the rest of the tag as TagLib reads it.
 
-**TagLib-Wasm.** Each frame of a tag is read from its own bytes. In an ID3v2.4 tag,
-such a frame keeps its bytes, flags included, while other fields are edited. `removeId3v2Frames()` removes it. Writing the field
+**TagLib-Wasm.** Each frame of a tag is read from its own bytes. A grouped frame
+is read as one of unknown content, as TagLib reads an encrypted one: no field shows
+it, and ID3v1 gets nothing from it. `getId3v2Frames()` lists it. In an ID3v2.4 tag,
+such a frame keeps its bytes, flags included, while other fields are edited.
+`removeId3v2Frames()` removes it. Writing the field
 replaces a protected text frame such as the title, a picture, a rating or timed
 lyrics. A protected comment, lyrics, custom text, identifier, web link or credits
 frame cannot be matched to a field, so it can stay beside the new one. Remove it with
@@ -770,4 +775,4 @@ remove the frame, then save.
 **Tests.** `tests/live-round10-fixes.test.ts` and
 `tests/live-round11-fixes.test.ts` ("encrypted ID3v2 frames"),
 `tests/id3v2-unread-frames.test.ts` ("an unreadable frame that states its length
-keeps it").
+keeps it", "a grouped text frame is not read, nor copied into ID3v1").
