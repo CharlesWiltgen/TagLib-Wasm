@@ -269,8 +269,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         } else if (!hasTotal) {
             // A number that carried a total carries the tag's own.
             delta[numberKey] = map_with_total(
-                numbers, stated_total(current).isEmpty() ? TagLib::String() : ownTotal,
-                false);
+                numbers, currentTotal.isEmpty() ? TagLib::String() : ownTotal, false);
         }
         return;
     }
@@ -357,26 +356,28 @@ inline void resolve_pair_conflict(const TagLib::PropertyMap& projected,
 }  // namespace pair_totals_detail
 
 /**
- * \a props with every total of 0 under any spelling as a field without a
- * value (stated): a read keeps its key, so clearTags() names it, and leaves
- * out its value.
+ * Whether \a values, stored under \a key, are a total of 0, which is not set
+ * (stated): a read shows no value for it, and it hides no other.
+ */
+inline bool is_zero_total(const TagLib::String& key, const TagLib::StringList& values) {
+    using namespace pair_totals_detail;
+    const TagLib::String field = canonical_spelling(key);
+    bool total = false;
+    for (const auto& pair : kPairs) total = total || field == pair.totalKey;
+    bool zero = total && has_text_value(values);
+    for (const auto& value : values) {
+        zero = zero && total_number(value) == TotalNumber::Zero;
+    }
+    return zero;
+}
+
+/**
+ * \a props with every total of 0 (is_zero_total) as a field without a value:
+ * a read keeps its key, so clearTags() names it, and leaves out its value.
  */
 inline TagLib::PropertyMap without_zero_totals(TagLib::PropertyMap props) {
-    using namespace pair_totals_detail;
-    for (const auto& pair : kPairs) {
-        const TagLib::StringList* field =
-            spellings_of(property_spellings(), pair.totalKey);
-        const TagLib::StringList keys =
-            field == nullptr ? TagLib::StringList(pair.totalKey) : *field;
-        for (const auto& key : keys) {
-            const auto it = props.find(key);
-            if (it == props.end()) continue;
-            bool zero = has_text_value(it->second);
-            for (const auto& value : it->second) {
-                zero = zero && total_number(value) == TotalNumber::Zero;
-            }
-            if (zero) it->second = TagLib::StringList();
-        }
+    for (auto& [key, values] : props) {
+        if (is_zero_total(key, values)) values = TagLib::StringList();
     }
     return props;
 }
@@ -409,17 +410,18 @@ inline TagLib::PropertyMap resolve_pair_conflicts(
 inline TagLib::PropertyMap reconcile_pair_totals(
     TagLib::Tag* tag, const TagLib::PropertyMap& read,
     const TagLib::PropertyMap& delta, const TagLib::PropertyMap& projected,
-    bool fanOut, const PropertySpellings& spellings) {
+    bool fanOut) {
     using namespace pair_totals_detail;
     if (dynamic_cast<TagLib::ID3v1::Tag*>(tag) != nullptr) return delta;
     TagLib::PropertyMap out = delta;
-    // A total of 0 is not set here either, so another spelling's can count.
+    // The tag's total under the spelling a read takes it from (by_field): a
+    // total of 0 or an empty one is not set, so another spelling's counts.
     TagLib::PropertyMap held = without_zero_totals(read);
+    const TagLib::PropertyMap fields = by_field(held);
     for (const auto& pair : kPairs) {
-        const TagLib::String totalKey(pair.totalKey);
-        if (const TagLib::StringList total = held_field(held, totalKey, spellings);
-            !total.isEmpty()) {
-            held[totalKey] = total;
+        if (const TagLib::StringList total = fields.value(pair.totalKey);
+            has_text_value(total)) {
+            held[pair.totalKey] = total;
         }
     }
     for (const auto& pair : kPairs) {

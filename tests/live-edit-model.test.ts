@@ -3274,6 +3274,39 @@ describe("an edit that differs little from what was read is made", () => {
           }),
           (file) => file.tag().setTrack(4),
         ],
+        [
+          "flac none beside a total that is no number",
+          flac("3/0", "abc"),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "mp3 an empty spelling before another",
+          await mp3With({
+            id3v2: [
+              textFrame("TRCK", "3"),
+              textFrame("TXXX", "TRACKTOTAL\u0000"),
+              textFrame("TXXX", "TOTALTRACKS\u000014"),
+            ],
+          }),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "mp3 a 0 in a first tag beside a second tag's totals",
+          cat(
+            id3v2Tag([
+              textFrame("TIT2", "T"),
+              textFrame("TXXX", "TRACKTOTAL\u00000"),
+            ]),
+            await mp3With({
+              id3v2: [
+                textFrame("TRCK", "3"),
+                textFrame("TXXX", "TRACKTOTAL\u000012"),
+                textFrame("TXXX", "TOTALTRACKS\u000014"),
+              ],
+            }),
+          ),
+          (file) => file.tag().setTrack(9),
+        ],
         // "+0" is 0 as the typed read takes it (parseLeadingInt).
         [
           "flac a total of +0",
@@ -3380,7 +3413,22 @@ describe("an edit that differs little from what was read is made", () => {
         "flac none in the number": {
           unchanged: false,
           shown: [14, 4, 14],
-          stored: [["4/14"], ["14"]],
+          stored: [["4"], ["14"]],
+        },
+        "flac none beside a total that is no number": {
+          unchanged: false,
+          shown: [undefined, 4, undefined],
+          stored: [["4"], ["abc"]],
+        },
+        "mp3 an empty spelling before another": {
+          unchanged: false,
+          shown: [14, 4, 14],
+          stored: [["4/14"], undefined],
+        },
+        "mp3 a 0 in a first tag beside a second tag's totals": {
+          unchanged: false,
+          shown: [12, 9, 12],
+          stored: [["9"], ["12"]],
         },
       });
     });

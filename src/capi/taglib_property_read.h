@@ -213,10 +213,13 @@ inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag) {
     const TagLib::PropertyMap props = tag_properties(tag);
     TagLib::PropertyMap added;
     for (const auto& [key, stored] : props) {
-        const bool filled = has_text_value(stored);
+        // A total of 0 is not set: it fills nothing, and hides no later tag's.
+        const bool filled = has_text_value(stored) && !is_zero_total(key, stored);
         if (!filled && merged.shown.contains(key)) continue;
         const TagLib::String field = canonical_spelling(key);
-        if (has_value(merged.shown, key) || has_value(merged.fields, field)) {
+        const bool shown = has_value(merged.shown, key) &&
+                           !is_zero_total(key, merged.shown.value(key));
+        if (shown || has_value(merged.fields, field)) {
             // A total that an earlier tag has in its number may be repeated here,
             // not contradicted.
             const bool repeats = !merged.keyed.contains(field) &&
@@ -240,7 +243,9 @@ inline void merge_tag(MergedRead& merged, const TagLib::Tag* tag) {
     }
     for (const auto& [key, values] : added) {
         merged.shown[key] = values;
-        if (has_text_value(values)) merged.keyed.insert(canonical_spelling(key));
+        if (has_text_value(values) && !is_zero_total(key, values)) {
+            merged.keyed.insert(canonical_spelling(key));
+        }
     }
     for (const auto& [field, values] : stated_fields(added)) {
         if (!has_value(merged.fields, field)) merged.fields[field] = values;

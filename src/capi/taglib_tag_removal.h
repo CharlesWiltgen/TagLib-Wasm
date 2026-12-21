@@ -66,7 +66,7 @@ inline void give_fields(TagLib::Tag* own, TagLib::PropertyMap lost,
     property_patch_detail::apply_tag_delta(
         own,
         with_spellings_removed(
-            reconcile_pair_totals(own, text_properties(own), lost, before, true, spellings), spellings),
+            reconcile_pair_totals(own, text_properties(own), lost, before, true), spellings),
         before, {});
 }
 

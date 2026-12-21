@@ -632,7 +632,7 @@ inline bool apply_property_patch(TagLib::File* file,
         return with_spellings_removed(
             reconcile_pair_totals(tag, text_properties(tag),
                                   delta_of(tag, fanOut, edit, missing), current,
-                                  fanOut, spellings),
+                                  fanOut),
             spellings);
     };
     const TagLib::PropertyMap dated = without_odd_year(current, targets);
