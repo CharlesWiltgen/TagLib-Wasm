@@ -131,12 +131,15 @@ function applyDerivedPairTotals(
     ["trackNumber", "totalTracks"],
     ["discNumber", "totalDiscs"],
   ] as const) {
+    // A total of 0 is not set, as TagLib reads a track or year of 0
+    // (src/capi/taglib_pair_totals.h stated()).
+    if (tag[totalField] === 0) delete tag[totalField];
     if (tag[totalField] !== undefined) continue;
     const raw = props[propKey]?.[0];
     const slash = raw?.indexOf("/") ?? -1;
     if (raw === undefined || slash === -1) continue;
     const total = parseNumeric(raw.slice(slash + 1));
-    if (total !== undefined) tag[totalField] = total;
+    if (total !== undefined && total !== 0) tag[totalField] = total;
   }
 }
 
@@ -238,8 +241,9 @@ function applyExtendedProperties(
 export function mapPropertiesToExtendedTag(props: PropertyMap): ExtendedTag {
   const tag: Record<string, unknown> = {};
   applyBasicProperties(props, tag);
-  applyDerivedPairTotals(props, tag);
   applyLegacyFallbacks(props, tag);
   applyExtendedProperties(props, tag);
+  // Last: a total of its own is the one shown, else the one in the number.
+  applyDerivedPairTotals(props, tag);
   return tag;
 }

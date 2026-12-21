@@ -11,7 +11,9 @@
  *
  * TagLib-Wasm rewrites the pair keys of an edit for each tag before that tag
  * takes it, so every representation of the pair agrees:
- *   - A bare number keeps the tag's current total; "n/t" states both.
+ *   - A bare number keeps the tag's current total; "n/t" states both. A tag
+ *     that states a total on its own and another in its number has the one
+ *     of its own, as a read shows it (own_total).
  *   - A total replaces the denominator of every slash-form number the tag
  *     holds; an empty or "0" total removes it, and a "0/t" losing its total
  *     is removed, since it states no number.
@@ -85,9 +87,37 @@ inline bool is_zero(const TagLib::String& text) {
     return true;
 }
 
-/** A stated total: "0" states none, as setTrack(n, 0) does. */
+/** What the leading whole number of a total's text is, if it has one. */
+enum class TotalNumber { None, Zero, NonZero };
+
+/**
+ * \a text's leading whole number, as the typed read takes it (parseLeadingInt,
+ * src/utils/mirror-fields.ts): "+0", "0.0" and "0abc" are 0, "abc" none.
+ */
+inline TotalNumber total_number(const TagLib::String& text) {
+    // The white space parseInt skips (ECMAScript StrWhiteSpaceChar).
+    const auto space = [](wchar_t c) {
+        return (c >= L'\t' && c <= L'\r') || c == L' ' || c == 0x00A0 || c == 0x1680 ||
+               (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
+               c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF;
+    };
+    auto c = text.begin();
+    while (c != text.end() && space(*c)) ++c;
+    if (c != text.end() && (*c == L'+' || *c == L'-')) ++c;
+    if (c == text.end() || *c < L'0' || *c > L'9') return TotalNumber::None;
+    for (; c != text.end() && *c >= L'0' && *c <= L'9'; ++c) {
+        if (*c != L'0') return TotalNumber::NonZero;
+    }
+    return TotalNumber::Zero;
+}
+
+/**
+ * A stated total. A total of 0 is not set, as TagLib's own track() and year()
+ * read 0 (tag.h), so another tag's total can show (TagUnion's numberUnion), and
+ * a write of 0 removes the total, as setTrack(n, 0) does.
+ */
 inline TagLib::String stated(const TagLib::String& total) {
-    return is_zero(total) ? TagLib::String() : total;
+    return total_number(total) == TotalNumber::Zero ? TagLib::String() : total;
 }
 
 /**
@@ -132,6 +162,29 @@ inline TagLib::String stated_total(const TagLib::StringList& numbers) {
 }
 
 /**
+ * Whether \a separate, a tag's total field, is the total a read shows: text
+ * that starts with a whole number, as the typed read takes it (parseLeadingInt,
+ * src/utils/mirror-fields.ts), and not 0 (stated). Else the read shows the
+ * total in the number.
+ */
+inline bool shows_total(const TagLib::StringList& separate) {
+    return total_number(first_non_empty(separate)) == TotalNumber::NonZero;
+}
+
+/**
+ * The total a tag with \a numbers and \a separate (its total field) states:
+ * the one a read shows (shows_total), else the one in its number, else the
+ * separate text that is no number ("abc", kept as stored); "" for none.
+ */
+inline TagLib::String own_total(const TagLib::StringList& numbers,
+                                const TagLib::StringList& separate) {
+    const TagLib::String text = stated(first_non_empty(separate));
+    if (shows_total(separate)) return text;
+    const TagLib::String inNumber = stated(stated_total(numbers));
+    return inNumber.isEmpty() ? text : inNumber;
+}
+
+/**
  * The number values the tag holds. MP4 reads the live int-pair atom, never a
  * freeform TRACKNUMBER twin, since the atom is what a combined write replaces.
  */
@@ -158,7 +211,6 @@ inline bool is_combined(TagLib::Tag* tag) {
            dynamic_cast<TagLib::MP4::Tag*>(tag) != nullptr;
 }
 
-
 /**
  * Rewrite one pair of \a delta for \a tag; see the file comment. \a fanOut
  * says the tag takes every key of the edit; any other tag takes only what it
@@ -176,6 +228,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
     const TagLib::StringList current = current_numbers(tag, held, pair);
     // A holder with no number to fold into stores the total as its own key.
     const TagLib::String currentTotal = stated(stated_total(current));
+    const TagLib::String ownTotal = own_total(current, held.value(totalKey));
     const bool combined =
         is_combined(tag)
             ? fanOut || !current.isEmpty()
@@ -211,14 +264,13 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
             return;
         }
         if (combined) {
-            TagLib::String kept = hasTotal ? total : currentTotal;
-            if (!hasTotal && kept.isEmpty()) {
-                kept = stated(first_non_empty(held.value(totalKey)));
-            }
-            delta[numberKey] = map_with_total(numbers, kept, false);
+            delta[numberKey] = map_with_total(numbers, hasTotal ? total : ownTotal, false);
             delta[totalKey] = TagLib::StringList();
         } else if (!hasTotal) {
-            delta[numberKey] = map_with_total(numbers, stated_total(current), false);
+            // A number that carried a total carries the tag's own.
+            delta[numberKey] = map_with_total(
+                numbers, stated_total(current).isEmpty() ? TagLib::String() : ownTotal,
+                false);
         }
         return;
     }
@@ -305,6 +357,31 @@ inline void resolve_pair_conflict(const TagLib::PropertyMap& projected,
 }  // namespace pair_totals_detail
 
 /**
+ * \a props with every total of 0 under any spelling as a field without a
+ * value (stated): a read keeps its key, so clearTags() names it, and leaves
+ * out its value.
+ */
+inline TagLib::PropertyMap without_zero_totals(TagLib::PropertyMap props) {
+    using namespace pair_totals_detail;
+    for (const auto& pair : kPairs) {
+        const TagLib::StringList* field =
+            spellings_of(property_spellings(), pair.totalKey);
+        const TagLib::StringList keys =
+            field == nullptr ? TagLib::StringList(pair.totalKey) : *field;
+        for (const auto& key : keys) {
+            const auto it = props.find(key);
+            if (it == props.end()) continue;
+            bool zero = has_text_value(it->second);
+            for (const auto& value : it->second) {
+                zero = zero && total_number(value) == TotalNumber::Zero;
+            }
+            if (zero) it->second = TagLib::StringList();
+        }
+    }
+    return props;
+}
+
+/**
  * \a delta with every pair conflict resolved against the file's read
  * (\a projected); see resolve_pair_conflict. Run once per edit, before each
  * tag reconciles its own copy (reconcile_pair_totals).
@@ -321,21 +398,23 @@ inline TagLib::PropertyMap resolve_pair_conflicts(
 }
 
 /**
- * \a delta with its track and disc pair keys rewritten for \a tag;
- * \a projected is the file's read projection, whose number a combined total
+ * \a delta with its track and disc pair keys rewritten for \a tag, which
+ * holds \a read (text_properties, taglib_property_read.h); \a projected is
+ * the file's read projection, whose number a combined total
  * pairs with when the tag holds none (an ID3v1-only track). \a fanOut is
  * whether the tag is in TagLib's own setProperties() fan-out. A total the tag
  * stores under another spelling (TOTALTRACKS) counts as its total; the
  * caller removes that spelling with the rest (with_spellings_removed).
  */
 inline TagLib::PropertyMap reconcile_pair_totals(
-    TagLib::Tag* tag, const TagLib::PropertyMap& delta,
-    const TagLib::PropertyMap& projected, bool fanOut,
-    const PropertySpellings& spellings) {
+    TagLib::Tag* tag, const TagLib::PropertyMap& read,
+    const TagLib::PropertyMap& delta, const TagLib::PropertyMap& projected,
+    bool fanOut, const PropertySpellings& spellings) {
     using namespace pair_totals_detail;
     if (dynamic_cast<TagLib::ID3v1::Tag*>(tag) != nullptr) return delta;
     TagLib::PropertyMap out = delta;
-    TagLib::PropertyMap held = tag->properties();
+    // A total of 0 is not set here either, so another spelling's can count.
+    TagLib::PropertyMap held = without_zero_totals(read);
     for (const auto& pair : kPairs) {
         const TagLib::String totalKey(pair.totalKey);
         if (const TagLib::StringList total = held_field(held, totalKey, spellings);
@@ -351,15 +430,19 @@ inline TagLib::PropertyMap reconcile_pair_totals(
 
 /**
  * \a props by field, with a total that stands in the number ("9/14") as the
- * field it is: one tag can store it there and another on its own.
+ * field it is: one tag can store it there and another on its own. Beside a
+ * total of its own, the tag states that one (own_total). A total of 0 has no
+ * value (stated): "3/0" states track 3 and no total.
  */
 inline TagLib::PropertyMap stated_fields(const TagLib::PropertyMap& props) {
     using namespace pair_totals_detail;
-    TagLib::PropertyMap fields = by_field(props);
+    TagLib::PropertyMap fields = by_field(without_zero_totals(props));
     for (const auto& pair : kPairs) {
         const TagLib::StringList numbers = fields.value(pair.numberKey);
+        bool slashed = false;
+        for (const auto& value : numbers) slashed = slashed || has_slash(value);
+        if (!slashed) continue;
         const TagLib::String total = stated(stated_total(numbers));
-        if (total.isEmpty()) continue;
         TagLib::StringList bare;
         for (const auto& number : numbers) {
             const TagLib::String own = numerator_of(number);
@@ -367,7 +450,9 @@ inline TagLib::PropertyMap stated_fields(const TagLib::PropertyMap& props) {
         }
         fields.erase(pair.numberKey);
         if (!bare.isEmpty()) fields[pair.numberKey] = bare;
-        fields[pair.totalKey] = TagLib::StringList(total);
+        if (!total.isEmpty() && !shows_total(fields.value(pair.totalKey))) {
+            fields[pair.totalKey] = TagLib::StringList(total);
+        }
     }
     return fields;
 }

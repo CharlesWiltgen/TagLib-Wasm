@@ -548,6 +548,10 @@ property — `ALBUM ARTIST`/`ALBUM_ARTIST`→albumArtist, `ORGANIZATION`→label
 `MUSICBRAINZ_ALBUMTYPE`→releaseType, `MUSICBRAINZ_ALBUMSTATUS`→releaseStatus,
 `CONTENTADVISORY`/`EXPLICIT`→itunesAdvisory. `PUBLISHER` is its own property,
 not a spelling of `label`.
+**Track and disc totals**: a tag that stores a total of its own beside one in
+the number (`"3/12"` and `TOTALTRACKS` `14`) shows its own (14), and an edit
+of the number keeps it. A total of 0 is not set, as in TagLib: `"3/0"` reads
+as track 3 with no total, and another tag's total for the same track shows.
 **Content advisory**: typed `advisory: "explicit" | "clean" | "unspecified"`
 on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". Stored
 as the `ITUNESADVISORY` property on every format (TagLib maps it per format;

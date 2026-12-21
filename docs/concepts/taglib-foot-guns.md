@@ -630,6 +630,17 @@ the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
 - A total stored under another spelling (`TOTALTRACKS`, a `TXXX:TOTALDISCS`)
   is the same field: it is folded or replaced with the rest, never left
   behind to win the next read.
+- A tag can state two totals, one in the number and one of its own
+  (`"3/12"` beside `TOTALTRACKS` `14`). A read shows the one of its own, and
+  an edit keeps that one: `tag().setTrack(4)` gives track 4 of 14, and the
+  12 is gone. Setting the total to 12 is an edit too. Writing back a value as
+  it was read, `"3/12"` included, changes nothing, so both totals stay.
+- A total of 0 is not set, as TagLib reads a track or year of 0: no
+  specification gives it a meaning. `"3/0"` reads as track 3 with no total, a
+  separate `TOTALTRACKS` of `0` is left out of `properties()`, and in a file
+  with several tags another tag's total for the same track shows (`"3/0"`
+  beside an APEv2 `"3/12"` reads as 3 of 12). An edit of the number drops the
+  `/0`; writing a total of 0 removes the total.
 - ID3v1, which stores only a number, is left alone by a total-only write.
 
 The same rule holds for `setProperty`, `setProperties`, `tag().setTrack` and

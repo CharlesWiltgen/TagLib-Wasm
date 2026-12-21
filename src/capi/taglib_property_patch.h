@@ -421,6 +421,12 @@ inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
     PartedEdit edit;
     for (const auto& [key, values] : delta) {
         const auto* pair = property_read_detail::pair_of(key);
+        if (pair != nullptr && !values.isEmpty() && values == current.value(key)) {
+            // A number as read ("3/12", "3/") is no edit, whichever total the
+            // tag shows beside it (own_total).
+            edit.asShown[key] = values;
+            continue;
+        }
         if (pair == nullptr || pair_totals_detail::stated_total(values).isEmpty()) {
             // No values is a removal, which every tag takes.
             const bool same =
@@ -508,7 +514,7 @@ inline TagLib::PropertyMap delta_of(TagLib::Tag* tag, bool fanOut,
     if (fanOut && dynamic_cast<const TagLib::ID3v1::Tag*>(tag) == nullptr) {
         for (const auto& [key, values] : missing) delta[key] = values;
     }
-    const TagLib::PropertyMap own = stated_fields(tag->properties());
+    const TagLib::PropertyMap own = stated_fields(text_properties(tag));
     for (const auto& pair : pair_totals_detail::kPairs) {
         // A number that goes takes its total with it, unless the edit states
         // one. Stated as it was read, that is the tag's own.
@@ -624,7 +630,8 @@ inline bool apply_property_patch(TagLib::File* file,
     const TagLib::PropertyMap missing = missing_totals(file, edit, current, targets);
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
         return with_spellings_removed(
-            reconcile_pair_totals(tag, delta_of(tag, fanOut, edit, missing), current,
+            reconcile_pair_totals(tag, text_properties(tag),
+                                  delta_of(tag, fanOut, edit, missing), current,
                                   fanOut, spellings),
             spellings);
     };

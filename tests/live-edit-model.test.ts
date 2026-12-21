@@ -22,6 +22,7 @@ import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FileOperationError, UnsupportedFormatError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
+import { patchFlacComments } from "./test-utils.ts";
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
@@ -3049,6 +3050,357 @@ describe("an edit that differs little from what was read is made", () => {
         [["3"], undefined],
         [["3"], ["98"]],
       ]);
+    });
+
+    it(`[${backend}] a tag that states two totals keeps the one it shows`, async () => {
+      // taglib-mfmy.49.3, ruling (c): the total shown is the one an edit keeps.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const total = (key: string, value: string) =>
+        textFrame("TXXX", `${key}\u0000${value}`);
+      const sources = {
+        mp3: await mp3With({
+          id3v2: [
+            textFrame("TRCK", "3/12"),
+            total("TOTALTRACKS", "14"),
+            textFrame("TPOS", "1/2"),
+            total("DISCTOTAL", "5"),
+          ],
+        }),
+        flac: patchFlacComments(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+          [
+            ["TRACKNUMBER", "3/12"],
+            ["TOTALTRACKS", "14"],
+            ["DISCNUMBER", "1/2"],
+            ["DISCTOTAL", "5"],
+          ],
+          ["TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"],
+        ),
+      };
+      const edits: Record<string, (file: AudioFile) => void> = {
+        track: (file) => file.tag().setTrack(4),
+        total: (file) => file.setProperties({ totalTracks: ["12"] }),
+        disc: (file) => file.setProperties({ discNumber: ["3"] }),
+        // The stored "3/12" written back as read.
+        same: (file) => file.tag().setTrack(3),
+      };
+      const results: Record<string, unknown> = {};
+      for (const [format, source] of Object.entries(sources)) {
+        for (const [name, edit] of Object.entries(edits)) {
+          const file = await tl.open(source.slice());
+          try {
+            edit(file);
+            file.save();
+            const saved = await tl.open(file.getFileBuffer());
+            const p = saved.properties();
+            const { track, totalTracks, discNumber, totalDiscs } =
+              readExtendedTag(saved);
+            saved.dispose();
+            results[`${format} ${name}`] = {
+              unchanged: Buffer.from(file.getFileBuffer()).equals(source),
+              shown: [track, totalTracks, discNumber, totalDiscs],
+              stored: [
+                p.trackNumber,
+                p.totalTracks,
+                p.discNumber,
+                p.totalDiscs,
+              ],
+            };
+          } finally {
+            file.dispose();
+          }
+        }
+      }
+      expect(results).toStrictEqual({
+        "mp3 track": {
+          unchanged: false,
+          shown: [4, 14, 1, 5],
+          stored: [["4/14"], undefined, ["1/2"], ["5"]],
+        },
+        "mp3 total": {
+          unchanged: false,
+          shown: [3, 12, 1, 5],
+          stored: [["3/12"], undefined, ["1/2"], ["5"]],
+        },
+        "mp3 disc": {
+          unchanged: false,
+          shown: [3, 14, 3, 5],
+          stored: [["3/12"], ["14"], ["3/5"], undefined],
+        },
+        "mp3 same": {
+          unchanged: true,
+          shown: [3, 14, 1, 5],
+          stored: [["3/12"], ["14"], ["1/2"], ["5"]],
+        },
+        "flac track": {
+          unchanged: false,
+          shown: [4, 14, 1, 5],
+          stored: [["4/14"], ["14"], ["1/2"], ["5"]],
+        },
+        "flac total": {
+          unchanged: false,
+          shown: [3, 12, 1, 5],
+          stored: [["3/12"], ["12"], ["1/2"], ["5"]],
+        },
+        "flac disc": {
+          unchanged: false,
+          shown: [3, 14, 3, 5],
+          stored: [["3/12"], ["14"], ["3/5"], ["5"]],
+        },
+        "flac same": {
+          unchanged: true,
+          shown: [3, 14, 1, 5],
+          stored: [["3/12"], ["14"], ["1/2"], ["5"]],
+        },
+      });
+    });
+
+    it(`[${backend}] the total a tag shows is the one its edits keep`, async () => {
+      // taglib-mfmy.49.3: what a read shows decides, in WMA as well, also for
+      // a total that is not a number and a number that states none ("3/0").
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const wma = async () => {
+        const file = await tl.open(
+          new Uint8Array(await readFile(FIXTURE_PATH.wma)),
+        );
+        try {
+          // TagLib-Wasm stores no contradiction; seed one under a stand-in name.
+          file.setProperties({
+            trackNumber: ["3/12"],
+            TRACKTOTAX: ["14"],
+            discNumber: [],
+            totalDiscs: [],
+          });
+          file.save();
+          const bytes = file.getFileBuffer().slice();
+          const from = Buffer.from("TRACKTOTAX", "utf16le");
+          const at = Buffer.from(bytes).indexOf(from);
+          expect(at).toBeGreaterThan(0);
+          bytes.set(Buffer.from("TRACKTOTAL", "utf16le"), at);
+          return bytes;
+        } finally {
+          file.dispose();
+        }
+      };
+      const mp3 = (...frames: Uint8Array[]) =>
+        mp3With({ id3v2: [textFrame("TRCK", "3/12"), ...frames] });
+      const plainFlac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const flac = (number: string, total: string) =>
+        patchFlacComments(
+          plainFlac.slice(),
+          total === ""
+            ? [["TRACKNUMBER", number]]
+            : [
+                ["TRACKNUMBER", number],
+                ["TOTALTRACKS", total],
+              ],
+          ["TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"],
+        );
+      const besideApe = (...frames: Uint8Array[]) =>
+        mp3With({ id3v2: frames, ape: [apeText("Track", "3/12")] });
+      const cases: [string, Uint8Array, (file: AudioFile) => void][] = [
+        // A total of 0 is not set, as TagLib reads a track of 0: another
+        // tag's total for the same track shows.
+        [
+          "mp3 none beside another tag's total",
+          await besideApe(textFrame("TRCK", "3/0")),
+          (file) => file.tag().setTrack(5),
+        ],
+        [
+          "mp3 a total of 0 beside the number's",
+          await mp3(textFrame("TXXX", "TOTALTRACKS\u00000")),
+          (file) => file.tag().setTrack(5),
+        ],
+        [
+          "mp3 a total of 0 beside another tag's",
+          await besideApe(
+            textFrame("TRCK", "3"),
+            textFrame("TXXX", "TOTALTRACKS\u00000"),
+          ),
+          (file) => file.tag().setTrack(5),
+        ],
+        ["wma track", await wma(), (file) => file.tag().setTrack(4)],
+        [
+          "wma total",
+          await wma(),
+          (file) => file.setProperties({ totalTracks: ["12"] }),
+        ],
+        [
+          "wma pair",
+          await wma(),
+          (file) => file.setProperties({ trackNumber: ["4/14"] }),
+        ],
+        ["wma same", await wma(), (file) => file.tag().setTrack(3)],
+        [
+          "mp3 not a number",
+          await mp3(textFrame("TXXX", "TOTALTRACKS\u0000abc")),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "flac not a number",
+          flac("3/12", "abc"),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "flac none in the number",
+          flac("3/0", "14"),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "mp3 a 0 before another spelling",
+          await mp3(
+            textFrame("TXXX", "TRACKTOTAL\u00000"),
+            textFrame("TXXX", "TOTALTRACKS\u000013"),
+          ),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "mp3 a total after a no-break space",
+          await mp3With({
+            id3v2: [
+              textFrame("TRCK", "3"),
+              textFrame("TXXX", "TRACKTOTAL\u0000\u00a05"),
+            ],
+          }),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "mp3 a total that is no number",
+          await mp3With({
+            id3v2: [
+              textFrame("TRCK", "3"),
+              textFrame("TXXX", "TRACKTOTAL\u0000abc"),
+            ],
+          }),
+          (file) => file.tag().setTrack(4),
+        ],
+        // "+0" is 0 as the typed read takes it (parseLeadingInt).
+        [
+          "flac a total of +0",
+          flac("3/12", "+0"),
+          (file) => file.tag().setTrack(4),
+        ],
+        [
+          "flac none, and no total of its own",
+          flac("3/0", ""),
+          (file) => file.tag().setTrack(4),
+        ],
+      ];
+      const results: Record<string, unknown> = {};
+      for (const [name, source, edit] of cases) {
+        const file = await tl.open(source.slice());
+        try {
+          const before = readExtendedTag(file).totalTracks;
+          edit(file);
+          file.save();
+          const saved = await tl.open(file.getFileBuffer());
+          const { trackNumber, totalTracks } = saved.properties();
+          const { track, totalTracks: shown } = readExtendedTag(saved);
+          saved.dispose();
+          results[name] = {
+            unchanged: Buffer.from(file.getFileBuffer()).equals(source),
+            shown: [before, track, shown],
+            stored: [trackNumber, totalTracks],
+          };
+        } finally {
+          file.dispose();
+        }
+      }
+      expect(results).toStrictEqual({
+        "wma track": {
+          unchanged: false,
+          shown: [14, 4, 14],
+          stored: [["4/14"], ["14"]],
+        },
+        "wma total": {
+          unchanged: false,
+          shown: [14, 3, 12],
+          stored: [["3/12"], ["12"]],
+        },
+        "wma pair": {
+          unchanged: false,
+          shown: [14, 4, 14],
+          stored: [["4/14"], ["14"]],
+        },
+        "wma same": {
+          unchanged: true,
+          shown: [14, 3, 14],
+          stored: [["3/12"], ["14"]],
+        },
+        "mp3 not a number": {
+          unchanged: false,
+          shown: [12, 4, 12],
+          stored: [["4/12"], undefined],
+        },
+        "flac not a number": {
+          unchanged: false,
+          shown: [12, 4, 12],
+          stored: [["4/12"], ["abc"]],
+        },
+        "mp3 a 0 before another spelling": {
+          unchanged: false,
+          shown: [13, 4, 13],
+          stored: [["4/13"], undefined],
+        },
+        "mp3 a total after a no-break space": {
+          unchanged: false,
+          shown: [5, 4, 5],
+          stored: [["4/\u00a05"], undefined],
+        },
+        "mp3 a total that is no number": {
+          unchanged: false,
+          shown: [undefined, 4, undefined],
+          stored: [["4/abc"], undefined],
+        },
+        "flac a total of +0": {
+          unchanged: false,
+          shown: [12, 4, 12],
+          stored: [["4/12"], undefined],
+        },
+        "flac none, and no total of its own": {
+          unchanged: false,
+          shown: [undefined, 4, undefined],
+          stored: [["4"], undefined],
+        },
+        "mp3 none beside another tag's total": {
+          unchanged: false,
+          shown: [12, 5, 12],
+          stored: [["5"], ["12"]],
+        },
+        "mp3 a total of 0 beside the number's": {
+          unchanged: false,
+          shown: [12, 5, 12],
+          stored: [["5/12"], undefined],
+        },
+        "mp3 a total of 0 beside another tag's": {
+          unchanged: false,
+          shown: [12, 5, 12],
+          stored: [["5"], ["12"]],
+        },
+        "flac none in the number": {
+          unchanged: false,
+          shown: [14, 4, 14],
+          stored: [["4/14"], ["14"]],
+        },
+      });
+    });
+
+    it(`[${backend}] clearTags() takes a total of 0 that a read leaves out`, async () => {
+      const source = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["TRACKNUMBER", "3/12"],
+          ["TRACKTOTAL", "0"],
+        ],
+        ["TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"],
+      );
+      setBufferMode(backend === "emscripten");
+      const cleared = await clearTags(source).finally(() =>
+        setBufferMode(false),
+      );
+      expect(containsBytes(cleared, enc.encode("TRACKTOTAL"))).toStrictEqual(
+        false,
+      );
     });
 
     it(`[${backend}] lyrics written back are in the format's own tag`, async () => {

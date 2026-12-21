@@ -62,11 +62,16 @@ inline bool has_value(const TagLib::PropertyMap& props,
 
 /**
  * What \a tag projects, with a podcast flag as "1", as in MP4: the PCST frame has
- * no text of its own (podcastframe.cpp asProperties).
+ * no text of its own (podcastframe.cpp asProperties). An ASF tag adds the text
+ * attributes TagLib names only as unsupported (taglib_asf_properties.h).
  */
 inline TagLib::PropertyMap tag_properties(const TagLib::Tag* tag) {
     using namespace TagLib;
     PropertyMap props = tag->properties();
+    if (const auto* asf = dynamic_cast<const ASF::Tag*>(tag)) {
+        merge_asf_reads(asf, props);
+        return props;
+    }
     const auto* v2 = dynamic_cast<const ID3v2::Tag*>(tag);
     if (v2 == nullptr || has_value(props, "PODCAST")) return props;
     for (const auto* frame : v2->frameList("PCST")) {
@@ -269,9 +274,8 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file) {
         merge_mp4_advisory(mp4, native);
         return native;
     }
-    if (const auto* asf = dynamic_cast<const TagLib::ASF::Tag*>(file->tag())) {
-        merge_asf_reads(asf, native);
-        return native;
+    if (dynamic_cast<const TagLib::ASF::Tag*>(file->tag()) != nullptr) {
+        return tag_properties(file->tag());
     }
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
     if (tagUnion == nullptr) {
@@ -324,7 +328,7 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file) {
         }
     }
     for (const auto& id : held.unsupportedData()) shown.addUnsupportedData(id);
-    return shown;
+    return without_zero_totals(shown);
 }
 
 }  // namespace taglib_wasm
