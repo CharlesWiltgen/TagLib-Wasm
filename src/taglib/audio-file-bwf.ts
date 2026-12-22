@@ -9,6 +9,7 @@ import type { FileHandle } from "../wasm.ts";
 import type { BroadcastAudioExtension } from "../types/bwf.ts";
 import { decodeBext, encodeBext } from "../bwf/bext.ts";
 import { isWriteBack } from "../utils/same-value.ts";
+import { givenBytes } from "./byte-input.ts";
 import { assertStorableString } from "./string-input.ts";
 
 const BWF_FORMATS = new Set(["WAV", "FLAC"]);
@@ -30,11 +31,12 @@ export function setBextData(
   data: Uint8Array | null,
 ): void {
   requireBwf(format);
-  const unchanged = data?.length
-    ? isWriteBack(data, () => getBextData(handle))
+  const bytes = data === null ? null : givenBytes(data, "bext data");
+  const unchanged = bytes?.length
+    ? isWriteBack(bytes, () => getBextData(handle))
     : !handle.holds("bext");
   if (unchanged) return;
-  handle.setBextData(data);
+  handle.setBextData(bytes);
 }
 
 export function getBext(

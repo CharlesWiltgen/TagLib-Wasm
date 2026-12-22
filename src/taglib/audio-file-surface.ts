@@ -8,7 +8,7 @@ import {
   unsupportedOperation,
   invalidArgument,
 } from "../errors/argument-error.ts";
-import type { RawChapter, RawLyrics } from "../wasm.ts";
+import type { RawChapter, RawLyrics, RawPicture } from "../wasm.ts";
 import type { Picture } from "../types.ts";
 import { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
@@ -41,6 +41,7 @@ import { SUPPORTED_FORMATS } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { isWriteBack } from "../utils/same-value.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
+import { givenBytes } from "./byte-input.ts";
 import {
   assertStorableString,
   assertWellFormedString,
@@ -107,6 +108,23 @@ function assertPicturesSupported(format: string): void {
   throw unsupportedOperation("pictures", format, PICTURE_FORMATS);
 }
 
+/** What the backends take for `picture`, once its values are found to be right. */
+function rawPicture({
+  mimeType,
+  data,
+  type,
+  description = "",
+}: Picture): RawPicture {
+  assertStorableString(mimeType, "picture mime type");
+  assertStorableString(description, "picture description");
+  return {
+    mimeType,
+    data: givenBytes(data, "picture data"),
+    type: PICTURE_TYPE_VALUES[type] ?? 0,
+    description,
+  };
+}
+
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
   getPictures(): Picture[] {
@@ -125,35 +143,13 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     // An empty list is a clear, not a storage request: every format accepts it.
     if (pictures.length === 0) return this.removePictures();
     assertPicturesSupported(this.getFormat());
-    for (const picture of pictures) {
-      assertStorableString(picture.mimeType, "picture mime type");
-      if (picture.description !== undefined) {
-        assertStorableString(picture.description, "picture description");
-      }
-    }
     // The C++ decides whether this is an edit (taglib-mfmy.80).
-    this.handle.setPictures(
-      pictures.map((pic) => ({
-        mimeType: pic.mimeType,
-        data: pic.data,
-        type: PICTURE_TYPE_VALUES[pic.type] ?? 0,
-        description: pic.description ?? "",
-      })),
-    );
+    this.handle.setPictures(pictures.map(rawPicture));
   }
 
   addPicture(picture: Picture): void {
     assertPicturesSupported(this.getFormat());
-    assertStorableString(picture.mimeType, "picture mime type");
-    if (picture.description !== undefined) {
-      assertStorableString(picture.description, "picture description");
-    }
-    this.handle.addPicture({
-      mimeType: picture.mimeType,
-      data: picture.data,
-      type: PICTURE_TYPE_VALUES[picture.type] ?? 0,
-      description: picture.description ?? "",
-    });
+    this.handle.addPicture(rawPicture(picture));
   }
 
   /**
@@ -162,16 +158,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
    */
   replacePictureByType(picture: Picture): void {
     assertPicturesSupported(this.getFormat());
-    assertStorableString(picture.mimeType, "picture mime type");
-    if (picture.description !== undefined) {
-      assertStorableString(picture.description, "picture description");
-    }
-    this.handle.replacePictureByType({
-      mimeType: picture.mimeType,
-      data: picture.data,
-      type: PICTURE_TYPE_VALUES[picture.type] ?? 0,
-      description: picture.description ?? "",
-    });
+    this.handle.replacePictureByType(rawPicture(picture));
   }
 
   removePictures(): void {
@@ -431,11 +418,12 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   setId3v2Frames(id: string, data: Uint8Array[]): void {
     assertId3v2Format(this.getFormat());
     assertFrameId(id, "write");
-    assertFrameBodies(id, data);
-    if (data.length === 0) return this.removeId3v2Frames(id);
+    const bodies = data.map((body) => givenBytes(body, "frame data"));
+    assertFrameBodies(id, bodies);
+    if (bodies.length === 0) return this.removeId3v2Frames(id);
     const shown = () => this.getId3v2Frames(id).map((frame) => frame.data);
-    if (isWriteBack(data, shown)) return;
-    this.handle.setId3v2Frames(id, data);
+    if (isWriteBack(bodies, shown)) return;
+    this.handle.setId3v2Frames(id, bodies);
   }
 
   removeId3v2Frames(id: string): void {

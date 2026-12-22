@@ -199,23 +199,12 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t fields = mpack_expect_map(reader);
-        if (mpack_reader_error(reader) != mpack_ok) {
-            taglib_wasm::set_pictures(file, pictures);
-            return TL_ERROR_INTERNAL;
-        }
+        if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
 
+        // The list replaces every picture, so it is applied whole or not at all.
         ParsedPicture parsed;
-        PictureParse result = parse_picture_entry(reader, fields, parsed);
-        if (result == Malformed) {
-            return TL_ERROR_INTERNAL;
-        }
+        if (parse_picture_entry(reader, fields, parsed) != Ok) return TL_ERROR_INTERNAL;
         append_picture(pictures, parsed);
-        if (result == ReaderError) {
-            // Match the old parser: apply the completed list plus the partial
-            // entry, then fail.
-            taglib_wasm::set_pictures(file, pictures);
-            return TL_ERROR_INTERNAL;
-        }
     }
 
     mpack_done_array(reader);
