@@ -64,7 +64,6 @@ export type BatchItem<T, E extends Error = TagLibError> = {
 
 // @public
 export interface BatchOptions {
-    // (undocumented)
     concurrency?: number;
     // (undocumented)
     continueOnError?: boolean;

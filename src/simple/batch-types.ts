@@ -4,6 +4,7 @@ import type { TagLibError } from "../errors/base.ts";
 
 /** Configuration for batch processing operations. */
 export interface BatchOptions {
+  /** How many files are worked on at the same time: 1 or more, 4 by default. */
   concurrency?: number;
   continueOnError?: boolean;
   /**

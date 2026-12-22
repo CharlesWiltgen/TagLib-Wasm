@@ -8,6 +8,7 @@ import type {
   AudioFileMetadata,
   AudioProperties,
 } from "./types.ts";
+import { inGroups } from "../utils/groups.ts";
 import { mapPropertiesToExtendedTag } from "../utils/tag-mapping.ts";
 
 export async function processBatch<Input, Result>(
@@ -17,12 +18,8 @@ export async function processBatch<Input, Result>(
 ): Promise<Result[]> {
   const results: Result[] = [];
 
-  for (let i = 0; i < files.length; i += concurrency) {
-    const chunk = files.slice(i, i + concurrency);
-    const chunkResults = await Promise.all(
-      chunk.map((file) => processor(file)),
-    );
-    results.push(...chunkResults);
+  for (const group of inGroups(files, concurrency)) {
+    results.push(...(await Promise.all(group.map((file) => processor(file)))));
   }
 
   return results;

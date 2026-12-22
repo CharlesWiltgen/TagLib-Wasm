@@ -10,6 +10,7 @@ import { isNamedAudioInput } from "../types/audio-formats.ts";
 import type { TagLibError } from "../errors/base.ts";
 import { unexpectedError } from "../errors/unexpected-error.ts";
 import { bindPath, bindPathSafely } from "../utils/file.ts";
+import { inGroups } from "../utils/groups.ts";
 import { readExtendedTag } from "../utils/tag-mapping.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -22,9 +23,10 @@ function fileNameFor(file: AudioFileInput, index: number): string {
   return `buffer-${index}`;
 }
 
-type BoundBatchFile =
-  | { readonly fileName: string; readonly file: AudioFileInput }
-  | { readonly fileName: string; readonly error: TagLibError };
+type BoundBatchFile = { readonly index: number; readonly fileName: string } & (
+  | { readonly file: AudioFileInput }
+  | { readonly error: TagLibError }
+);
 
 /** Open, validate, and process one file; the error item is the catch result. */
 async function processBatchFile<T>(
@@ -54,14 +56,8 @@ async function executeBatch<T>(
   options: BatchOptions,
   processor: (audioFile: AudioFile) => T,
 ): Promise<BatchResult<T>> {
-  if (files.length === 0) return { items: [], duration: 0 };
   const startTime = Date.now();
-  const {
-    concurrency = 4,
-    continueOnError = true,
-    onProgress,
-    signal,
-  } = options;
+  const { concurrency, continueOnError = true, onProgress, signal } = options;
   const items: BatchItem<T>[] = [];
   // Bind every string path before initialization (the first await), keeping
   // each file's original display spelling for results and progress. A binding
@@ -70,25 +66,26 @@ async function executeBatch<T>(
     const fileName = fileNameFor(file, index);
     const binding = bindPathSafely(file);
     return "error" in binding
-      ? { fileName, error: binding.error }
-      : { fileName, file: binding.bound };
+      ? { index, fileName, error: binding.error }
+      : { index, fileName, file: binding.bound };
   });
+  const groups = inGroups(bound, concurrency);
+  if (files.length === 0) return { items: [], duration: 0 };
   const taglib = await getTagLib();
   let processed = 0;
   const total = bound.length;
 
-  for (let i = 0; i < bound.length; i += concurrency) {
+  for (const group of groups) {
     signal?.throwIfAborted();
-    const chunk = bound.slice(i, i + concurrency);
     await Promise.all(
-      chunk.map(async (entry, idx) => {
+      group.map(async (entry) => {
         const item = await processBatchFile(
           entry,
           taglib,
           processor,
           continueOnError,
         );
-        items[i + idx] = item;
+        items[entry.index] = item;
         processed++;
         onProgress?.(processed, total, item.path);
       }),

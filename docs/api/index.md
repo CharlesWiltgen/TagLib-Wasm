@@ -686,7 +686,7 @@ Configuration options for batch operations:
 
 ```typescript
 interface BatchOptions {
-  /** Number of files to process concurrently (default: 4) */
+  /** Number of files to process concurrently, 1 or more (default: 4) */
   concurrency?: number;
   /** Continue processing on errors (default: true) */
   continueOnError?: boolean;

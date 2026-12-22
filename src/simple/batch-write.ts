@@ -12,6 +12,7 @@ import type {
 import type { TagLibError } from "../errors/base.ts";
 import { unexpectedError } from "../errors/unexpected-error.ts";
 import { bindPathSafely } from "../utils/file.ts";
+import { inGroups } from "../utils/groups.ts";
 import {
   captureDestinationExpectation,
   type PublishExpectation,
@@ -125,6 +126,8 @@ async function executeWriteBatch<D, E extends Error>(
       }
     },
   };
+  const { concurrency, continueOnError = true, onProgress, signal } = options;
+  const groups = inGroups(targets, concurrency);
   const total = targets.length;
   if (total === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
@@ -132,21 +135,14 @@ async function executeWriteBatch<D, E extends Error>(
   // the default continueOnError.
   await getTagLib();
   const startTime = Date.now();
-  const {
-    concurrency = 4,
-    continueOnError = true,
-    onProgress,
-    signal,
-  } = options;
   const items: BatchItem<D, TagLibError | E>[] = [];
   let processed = 0;
   let stoppedBy: { readonly error: unknown } | undefined;
 
-  for (let i = 0; i < targets.length; i += concurrency) {
+  for (const group of groups) {
     signal?.throwIfAborted();
-    const chunk = targets.slice(i, i + concurrency);
     const ended = await Promise.allSettled(
-      chunk.map(async (target) => {
+      group.map(async (target) => {
         try {
           if ("error" in target) {
             if (!continueOnError) stoppedBy ??= { error: target.error };
