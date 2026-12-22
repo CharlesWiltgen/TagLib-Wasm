@@ -25,7 +25,8 @@ function chunksOf(data: Uint8Array, isBig: boolean): Chunk[] {
     const name = bytes.toString("latin1", at, at + 4);
     let size = isBig ? bytes.readUInt32BE(at + 4) : bytes.readUInt32LE(at + 4);
     if (name === "ds64") audioSize = Number(bytes.readBigUInt64LE(at + 16));
-    if (long && name === "data" && size === 0xffffffff) size = audioSize;
+    // As ffmpeg reads it, whatever the chunk itself states.
+    if (long && name === "data") size = audioSize;
     chunks.push({ name, body: bytes.subarray(at + 8, at + 8 + size) });
     at += 8 + size + (size % 2);
   }
@@ -87,6 +88,12 @@ const aiff = (size: number) =>
     AUDIO,
   ]);
 
+/** `file` with the marker of a WAV that has 32 bits for its sizes. */
+const asPlain = (file: Buffer) =>
+  Buffer.concat([text("RIFF"), file.subarray(4)]);
+const startingLikeChunk = Buffer.from(wav(0));
+startingLikeChunk.write("LIST\x7f\x7f\x7f\x7f", 44, "latin1");
+
 const FILES: [string, Buffer][] = [
   ["a WAV from a pipe", wav(0xffffffff)],
   ["a WAV that broke off", wav(9000)],
@@ -97,6 +104,8 @@ const FILES: [string, Buffer][] = [
   ["an RF64 that broke off", rf64(0xffffffff, 90_000)],
   ["an RF64 with a small size of its own", rf64(9000, 0)],
   ["an RF64 that never got its size", rf64(0, 0)],
+  ["a WAV with the chunk ds64", asPlain(rf64(0xffffffff, 0))],
+  ["a WAV whose audio begins like a chunk", startingLikeChunk],
 ];
 
 for (const backend of ["wasi", "emscripten"] as const) {
@@ -110,7 +119,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
         const audio = chunksOf(bytes, isBig).filter(({ name }) =>
           ["data", "SSND"].includes(name),
         );
-        expect(audio.map(({ body }) => body)).toStrictEqual([AUDIO]);
+        const start = file.length - AUDIO.length;
+        expect(audio.map(({ body }) => body)).toStrictEqual([
+          file.subarray(start),
+        ]);
         expect((await readTags(bytes)).title).toStrictEqual([title]);
       }
     });
@@ -134,6 +146,53 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expect(audio.map(({ body }) => body.length)).toStrictEqual([0]);
     });
 
+    it("goes by the size in ds64 where only the audio of an RF64 states none", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const old = Buffer.concat([
+        text("LIST"),
+        u32(16),
+        text("INFOINAM"),
+        u32(4),
+        text("Old\0"),
+      ]);
+      // An odd chunk has a byte of padding behind it.
+      const file = Buffer.concat([rf64(0, AUDIO.length), Buffer.alloc(1), old]);
+      expect((await readTags(file)).title).toStrictEqual(["Old"]);
+      const { bytes } = await applyTags(file, { title: "New" });
+      expect((await readTags(bytes)).title).toStrictEqual(["New"]);
+      const audio = chunksOf(bytes, false).filter(
+        ({ name }) => name === "data",
+      );
+      expect(audio.map(({ body }) => body)).toStrictEqual([AUDIO]);
+    });
+
+    it("saves a WAV that has neither audio nor anything behind it", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const { bytes } = await applyTags(wav(0).subarray(0, -AUDIO.length), {
+        title: "T",
+      });
+      expect((await readTags(bytes)).title).toStrictEqual(["T"]);
+    });
+
+    it("keeps each of several data chunks", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const data = (body: string) =>
+        Buffer.concat([text("data"), u32(body.length), text(body)]);
+      const file = Buffer.concat([
+        wav(0).subarray(0, 36),
+        data("first one!"),
+        data("second"),
+      ]);
+      const { bytes } = await applyTags(file, { title: "T" });
+      const audio = chunksOf(bytes, false).filter(
+        ({ name }) => name === "data",
+      );
+      expect(audio.map(({ body }) => body.toString())).toStrictEqual([
+        "first one!",
+        "second",
+      ]);
+    });
+
     it("leaves the bytes of a whole file up to the tag as they are", async () => {
       await useSimpleBackend(backend === "emscripten");
       const before = await readFile(FIXTURE_PATH.wav);
@@ -148,7 +207,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
 // A file system without sparse files would have to write all of it. Emscripten has the
 // whole file in memory, which cannot hold this much.
 describe.skipIf(process.platform === "win32")(
-  "[wasi] more than 4 GB of audio",
+  "[wasi] audio of several GB",
   () => {
     const FULL = 0xffffffff;
     const AUDIO_SIZE = 2 ** 32 + 300_000;
@@ -156,6 +215,7 @@ describe.skipIf(process.platform === "win32")(
     async function inLargeFile(
       start: Buffer,
       run: (path: string, size: number) => Promise<void>,
+      audioSize = AUDIO_SIZE,
     ): Promise<void> {
       await useSimpleBackend(false);
       const dir = await mkdtemp(join(tmpdir(), "taglib-riff-"));
@@ -164,9 +224,9 @@ describe.skipIf(process.platform === "win32")(
         const head = start.subarray(0, -AUDIO.length);
         const file = await open(path, "w");
         await file.write(head, 0, head.length, 0);
-        await file.truncate(head.length + AUDIO_SIZE);
+        await file.truncate(head.length + audioSize);
         await file.close();
-        await run(path, head.length + AUDIO_SIZE);
+        await run(path, head.length + audioSize);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
@@ -181,10 +241,8 @@ describe.skipIf(process.platform === "win32")(
           await applyTagsToFile(path, { title });
           expect((await readTags(path)).title).toStrictEqual([title]);
         }
-        const file = await open(path);
-        const { buffer: head } = await file.read(Buffer.alloc(80), 0, 80, 0);
-        const { buffer: next } = await file.read(Buffer.alloc(4), 0, 4, size);
-        await file.close();
+        const head = await partOf(path, 0, 80);
+        const next = await partOf(path, size, 4);
         expect([
           head.readBigUInt64LE(28),
           head.readUInt32LE(76),
@@ -192,6 +250,51 @@ describe.skipIf(process.platform === "win32")(
         ]).toStrictEqual([BigInt(AUDIO_SIZE), FULL, "id3 "]);
       }),
     );
+
+    const partOf = async (path: string, at: number, length: number) => {
+      const file = await open(path);
+      const { buffer } = await file.read(Buffer.alloc(length), 0, length, at);
+      await file.close();
+      return buffer;
+    };
+
+    // SoX cuts the size to whole samples: 24-bit stereo gives the second one.
+    it.each([
+      ["a WAV", wav(0x7ffff000), 40],
+      ["a WAV of 24 bits", wav(0x7fffeffc), 40],
+      ["an AIFF", aiff(0x7f000008), 42],
+      ["an AIFF of 24 bits", aiff(0x7f000004), 42],
+    ])("of %s that SoX wrote to a pipe stays whole", (_, start, sizeAt) => {
+      const audioSize = 2 ** 31 + 300_000;
+      return inLargeFile(
+        start,
+        async (path, size) => {
+          await applyTagsToFile(path, { title: "T" });
+          expect((await readTags(path)).title).toStrictEqual(["T"]);
+          const stated = await partOf(path, sizeAt, 4);
+          const isBig = sizeAt === 42;
+          expect([
+            isBig ? stated.readUInt32BE() : stated.readUInt32LE(),
+            (await partOf(path, size, 4)).toString("latin1").toLowerCase(),
+          ]).toStrictEqual([audioSize, "id3 "]);
+        },
+        audioSize,
+      );
+    });
+
+    // Apple's software goes by it, and plays only the start where it has wrapped.
+    it("of a WAV that a tag takes past 4 GB: the file states the largest size", () =>
+      inLargeFile(
+        wav(FULL - 299),
+        async (path) => {
+          for (const title of ["T".repeat(1000), "Second"]) {
+            await applyTagsToFile(path, { title });
+            expect((await readTags(path)).title).toStrictEqual([title]);
+            expect((await partOf(path, 4, 4)).readUInt32LE()).toBe(FULL);
+          }
+        },
+        FULL - 299,
+      ));
 
     it.each([
       ["from a pipe", wav(FULL)],

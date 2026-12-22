@@ -2,9 +2,10 @@
  * @fileoverview The size that the audio of a WAV or AIFF file states.
  *
  * THE TAGLIB BEHAVIOR. A program that writes to a pipe (ffmpeg), or a recording that
- * broke off, leaves a size that was never filled in, 0 or 0xFFFFFFFF, or what was planned.
- *   - TagLib takes a size of 0 as it is, and 0xFFFFFFFF where the file has more than that.
- *     The chunk then ends inside the audio, and save() puts the tag there.
+ * broke off, leaves a size that was never filled in, or what was planned. The first is 0,
+ * 0xFFFFFFFF, or with SoX 0x7FFFF000 (AIFF: 0x7F000000) cut to whole samples.
+ *   - TagLib takes a size at its word where the file has as much. The chunk then ends inside
+ *     the audio, and save() puts the tag there.
  *   - Where the size is more than the file has, TagLib reads the chunk up to the end of the
  *     file (rifffile.cpp, read()), and save() adds the tag behind it. But the chunk goes on
  *     to state the old size, so the tag is part of the audio.
@@ -14,6 +15,9 @@
  * as if it stated that (read_unstated_audio), while its bytes stay as they are. A save then
  * makes the file state the size that TagLib goes by (state_riff_size). In an RF64 file, the
  * audio states 0xFFFFFFFF, and the chunk "ds64" has the size.
+ *
+ * The size of the whole file is written by TagLib, which lets it wrap where a tag takes a
+ * WAV past 4 GB. Apple's software then plays only the start. state_whole_size corrects it.
  *
  * DELETE this file when tests/riff-sizes.test.ts passes without it.
  */
@@ -42,7 +46,7 @@ struct RiffChunks : TagLib::RIFF::File {
 
     /**
      * The audio that TagLib ends too early, for its size was never filled in, and the size
-     * that it has. Audio of size 0 is empty where another whole chunk follows it.
+     * that it has. A size below 0xFFFFFFFF is a real one where another whole chunk follows.
      */
     static std::optional<Audio> unstated_audio(TagLib::RIFF::File& file) {
         const unsigned int count = (file.*&RiffChunks::chunkCount)();
@@ -52,12 +56,13 @@ struct RiffChunks : TagLib::RIFF::File {
             const Size rest = file.length() - offset_of(file, i);
             const bool isUnstated =
                 size == kUnknown ||
-                (size == 0 &&
+                (is_placeholder(size, is_big(file)) &&
                  (i + 1 == count ||
                   stated_size(file, i + 1) >
                       static_cast<Size>(file.length() - offset_of(file, i + 1))));
-            if (isUnstated && size < rest) return Audio{i, rest};
-            return {};
+            if (!isUnstated || size >= rest) return {};
+            const Size inDs64 = ds64_size(file);
+            return Audio{i, inDs64 > 0 && inDs64 < rest ? inDs64 : rest};
         }
         return {};
     }
@@ -71,9 +76,7 @@ struct RiffChunks : TagLib::RIFF::File {
             return LiveStream::Reading{
                 sizeAt, TagLib::ByteVector::fromUInt(static_cast<unsigned int>(size), isBig)};
         };
-        const Size stated = stated_size(file, audio.chunk);
-        if (is_chunk(file, 0, "ds64") && is_chunk(file, audio.chunk, "data") &&
-            (stated == kUnknown || audio.size >= kUnknown)) {
+        if (has_ds64(file) && is_chunk(file, audio.chunk, "data")) {
             // ds64: the size of the file, then that of the audio, in 8 bytes each.
             return {{offset_of(file, 0) + 8,
                      TagLib::ByteVector::fromULongLong(audio.size, false)},
@@ -94,8 +97,40 @@ struct RiffChunks : TagLib::RIFF::File {
         }
     }
 
+    /** Have a WAV of more than 4 GB state the largest size, and not what is left of it. */
+    static void state_whole_size(TagLib::RIFF::File& file) {
+        if (is_big(file) || is_long_form(file) ||
+            static_cast<Size>(file.length()) - 8 <= kUnknown) {
+            return;
+        }
+        file.insert(TagLib::ByteVector::fromUInt(static_cast<unsigned int>(kUnknown), false),
+                    4, 4);
+    }
+
 private:
     static constexpr Size kUnknown = 0xFFFFFFFF;
+
+    /** What a program states that does not know the size, apart from kUnknown. */
+    static bool is_placeholder(Size size, bool isBig) {
+        // SoX cuts it to whole samples of all channels. An SSND chunk has 8 bytes more.
+        const Size sox = isBig ? 0x7F000008 : 0x7FFFF000;
+        return size == 0 || (size <= sox && size > sox - 4096);
+    }
+    static bool is_long_form(TagLib::RIFF::File& file) {
+        file.seek(0);
+        const TagLib::ByteVector magic = file.readBlock(4);
+        return magic == "RF64" || magic == "BW64";
+    }
+
+    static bool has_ds64(TagLib::RIFF::File& file) {
+        return is_long_form(file) && is_chunk(file, 0, "ds64");
+    }
+    /** The size of the audio that "ds64" states, or 0. */
+    static Size ds64_size(TagLib::RIFF::File& file) {
+        if (!has_ds64(file)) return 0;
+        file.seek(offset_of(file, 0) + 8);
+        return file.readBlock(8).toULongLong(false);
+    }
 
     static bool is_big(const TagLib::RIFF::File& file) {
         return dynamic_cast<const TagLib::RIFF::AIFF::File*>(&file) != nullptr;
@@ -136,6 +171,13 @@ inline std::vector<LiveStream::Reading> read_unstated_audio(TagLib::File* file) 
 inline bool has_unstatable_audio(TagLib::File* file) {
     auto* riff = dynamic_cast<TagLib::RIFF::File*>(file);
     return riff != nullptr && RiffChunks::unstated_audio(*riff).has_value();
+}
+
+/** Correct the size of all of \a file, if it is a WAV that TagLib has just saved. */
+inline void state_whole_riff_size(TagLib::File* file) {
+    if (auto* riff = dynamic_cast<TagLib::RIFF::File*>(file)) {
+        RiffChunks::state_whole_size(*riff);
+    }
 }
 
 /** Make the last chunk of \a file, if it is a WAV or AIFF, state the size that it has. */

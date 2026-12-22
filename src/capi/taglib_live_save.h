@@ -277,6 +277,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     taglib_wasm::settle_ape_tag(established, ape);
     taglib_wasm::settle_id3v1(established, id3v1);
     taglib_wasm::settle_asf_values(established, asfStandIn);
+    taglib_wasm::state_whole_riff_size(established);
     if (!reparse() || ref == nullptr) return outcome;
     if (kept && !(settle_kept(ref->file(), *kept) && reparse())) {
         return outcome;

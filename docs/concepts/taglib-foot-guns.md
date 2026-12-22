@@ -625,16 +625,21 @@ picture for audio.
 ## WAV and AIFF: a tag behind audio of unknown length is lost, and played as noise
 
 **TagLib.** The audio of a WAV or AIFF file states its size. A program that writes to a pipe,
-such as ffmpeg, does not know it and states 0 or 0xFFFFFFFF, and a recording that broke off
-states 0 or what was planned. TagLib takes 0 at its word and puts the tag in front of the
-audio. With a size that is too large, it reads the audio up to the end of the file, puts the
-tag behind it and leaves the size as it was. Either way the tag is now part of the audio: a
-player plays it as noise, no other program finds it, and the save reports success.
+such as ffmpeg or SoX, does not know it and states 0, 0xFFFFFFFF or about 2 GB, and a recording
+that broke off states 0 or what was planned. Where the file has as much, TagLib takes the size
+at its word and puts the tag there, inside the audio. With a size that is too large, it reads
+the audio up to the end of the file, puts the tag behind it and leaves the size as it was.
+Either way the tag is now part of the audio: a player plays it as noise, no other program finds
+it, and the save reports success.
 
-**TagLib-Wasm.** Audio of size 0 or 0xFFFFFFFF goes to the end of the file, unless the size is
-0 and another chunk follows. A save that writes a tag states the right size. That includes
+**TagLib-Wasm.** Audio with such a size goes to the end of the file, unless another chunk
+follows it. A save that writes a tag states the right size. That includes
 RF64, the form of WAV for more than 4 GB. Any other WAV or AIFF with more than 4 GB of audio
 of unknown size cannot state it, so a save throws `SAVE_REFUSED` and changes nothing.
+
+**TagLib, WAV just under 4 GB.** A tag that takes the file past 4 GB makes the size of the
+whole file wrap to a small number. The audio is intact, but Apple's software plays only the
+start. TagLib-Wasm states the largest size there is, with which it plays all of it.
 
 **Tests.** `tests/riff-sizes.test.ts`.
 
