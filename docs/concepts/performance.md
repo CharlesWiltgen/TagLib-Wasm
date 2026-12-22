@@ -281,6 +281,9 @@ example `{ id3v2Version: 3 }`) therefore reads back normalized.
    and writes the result. `save()` and `getFileBuffer()` throw when only the
    windows are in memory, so use `{ partial: false }` when you need the bytes.
 
+4. **A save waits for the disk**: it returns once the disk has the data, which takes
+   a few milliseconds for each file on an SSD and longer on other drives.
+
 Files no larger than the windows load in full and never become partial.
 
 ### Limitations

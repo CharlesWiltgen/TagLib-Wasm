@@ -8,9 +8,9 @@
  * file gets its old length back. After that a failure, a crash or a power cut can leave
  * the file half written.
  *
- * Where a disk shares the blocks of copies (APFS, Btrfs), writing over them takes space
- * too, and a write can succeed for which there is none. Only a flush tells, but it takes
- * ten times as long as a small save, so it is done where the disk is nearly full.
+ * A write can succeed where the disk never takes the data: over blocks that a copy shares
+ * (APFS, Btrfs) on a full disk, or on a network drive. So a save waits until the disk has
+ * it all (owner decision, 2026-12-22).
  */
 import { type TagLibError, taglibError } from "../errors/base.ts";
 import {
@@ -25,10 +25,9 @@ import { savedButUnusable } from "../errors/save-error.ts";
 import {
   type FileIdentity,
   identityFromStat,
-  noteUnseenWrite,
+  noteWrite,
   sameFileIdentity,
   sameFileVersion,
-  sameMtime,
 } from "./file-identity.ts";
 import type { TargetRelation } from "./file.ts";
 import { joinHostPath, splitHostPath } from "./path.ts";
@@ -55,9 +54,6 @@ const CHUNK_SIZE = 1024 * 1024;
 
 /** Written ranges this near to each other are written as one. */
 const NEAR = 64 * 1024;
-
-/** With less space than this beside a save, the disk is nearly full. */
-const SPARE = 64 * 1024 * 1024;
 
 const OPERATION = "write";
 
@@ -165,25 +161,19 @@ const stoppedPartway = (target: string, cause: unknown): TagLibError =>
     { operation: OPERATION, path: target, cause },
   );
 
-/** Make `file`, which has `oldSize` bytes and is at `path`, hold `content`. */
+/** Make `file`, which has `oldSize` bytes, hold `content`. */
 function writeInto(
-  fs: SyncFs,
-  path: string,
   file: SyncFile,
   oldSize: number,
   content: FileContent,
   target: string,
 ): void {
-  const free = fs.freeSpace(path) ?? 0;
-  const flush = () => {
-    if (free < content.size + SPARE) file.flush();
-  };
   const write = ({ from, to }: Span) =>
     file.write(content.read(from, to - from), from);
   const { size } = content;
   try {
     for (const span of forwards(oldSize, size)) write(span);
-    if (size > oldSize) flush();
+    if (size > oldSize) file.flush();
   } catch (error) {
     try {
       file.truncate(oldSize);
@@ -192,11 +182,12 @@ function writeInto(
     }
     throw error;
   }
+  if (oldSize === 0) return;
   try {
     const end = Math.min(oldSize, size);
     for (const span of spansInOrder(content.ranges(), end)) write(span);
     if (size < oldSize) file.truncate(size);
-    flush();
+    file.flush();
   } catch (error) {
     throw stoppedPartway(target, error);
   }
@@ -300,33 +291,25 @@ export function publicationExpectation(
 const destinationChanged = (path: string): TagLibError =>
   fileChanged(path, "It changed before the save was finished", OPERATION);
 
-/** The identity of `file` after a write, or undefined where it cannot be told. */
-function writtenIdentity(
-  file: SyncFile,
-  before: FileIdentity,
-): FileIdentity | undefined {
+/** The identity of `file`, or undefined where it cannot be told. */
+function identityOf(file: SyncFile): FileIdentity | undefined {
   try {
-    const now = file.identity();
-    if (now === undefined || !sameMtime(before, now)) return now;
-    noteUnseenWrite(now);
     return file.identity();
   } catch {
     return undefined;
   }
 }
 
-/**
- * Run `write`, which gives the identity that the file had, and close `file`. Gives the
- * identity of the file that was written.
- */
-function finish(
+/** Run `write`, and close `file`. Gives the identity that it has then, if any. */
+function writeAndClose(
   file: SyncFile,
   target: string,
-  write: () => FileIdentity,
-): FileIdentity {
+  write: () => void,
+): FileIdentity | undefined {
   let identity: FileIdentity | undefined;
   try {
-    identity = writtenIdentity(file, write());
+    write();
+    identity = identityOf(file);
   } catch (error) {
     try {
       file.close();
@@ -340,12 +323,6 @@ function finish(
   } catch (error) {
     throw stoppedPartway(target, error);
   }
-  if (identity === undefined) {
-    throw savedButUnusable(
-      "the file system does not say which file it is",
-      target,
-    );
-  }
   return identity;
 }
 
@@ -354,19 +331,19 @@ function overwrite(
   target: string,
   content: FileContent,
   expected: FileIdentity,
-): FileIdentity {
+): FileIdentity | undefined {
   let file: SyncFile;
   try {
     file = fs.open(target);
   } catch (error) {
     throw isFileNotFound(error) ? destinationChanged(target) : error;
   }
-  return finish(file, target, () => {
+  return writeAndClose(file, target, () => {
     const opened = file.identity();
     if (opened === undefined) throw identityUnavailable(target, OPERATION);
     if (!sameFileVersion(expected, opened)) throw destinationChanged(target);
-    writeInto(fs, target, file, opened.size, content, target);
-    return opened;
+    noteWrite(opened);
+    writeInto(file, opened.size, content, target);
   });
 }
 
@@ -395,7 +372,7 @@ function create(
   target: string,
   resolved: string,
   content: FileContent,
-): FileIdentity {
+): FileIdentity | undefined {
   let file: SyncFile;
   try {
     file = fs.create(resolved);
@@ -404,17 +381,16 @@ function create(
   }
   let made: FileIdentity | undefined;
   try {
-    return finish(file, target, () => {
+    return writeAndClose(file, target, () => {
       made = file.identity();
       if (made === undefined) throw identityUnavailable(target, OPERATION);
       try {
-        writeInto(fs, resolved, file, 0, content, target);
+        writeInto(file, 0, content, target);
       } catch (error) {
         // On FAT, a file gets another identity with its first byte.
-        made = file.identity();
+        made = identityOf(file) ?? made;
         throw error;
       }
-      return made;
     });
   } catch (error) {
     removeUnfinished(fs, resolved, made);
@@ -433,11 +409,18 @@ export function commitContent(
 ): FileIdentity {
   const fs = syncFs();
   if (fs === undefined) throw noFileSystem(OPERATION, undefined, target);
+  let written: FileIdentity | undefined;
   try {
-    return expectation.kind === "existing"
-      ? overwrite(fs, target, content, expectation.identity)
-      : create(fs, target, expectation.resolved, content);
+    written =
+      expectation.kind === "existing"
+        ? overwrite(fs, target, content, expectation.identity)
+        : create(fs, target, expectation.resolved, content);
   } catch (error) {
     throw writeError(error, target);
   }
+  if (written !== undefined) return written;
+  throw savedButUnusable(
+    "the file system does not say which file it is",
+    target,
+  );
 }

@@ -60,9 +60,6 @@ declare global {
     removeSync(path: string | URL): void;
     realPathSync(path: string | URL): string;
     lstatSync(path: string | URL): { isSymlink: boolean };
-    permissions: {
-      querySync(descriptor: { name: "sys"; kind: "statfs" }): { state: string };
-    };
     writeFile(path: string | URL, data: Uint8Array): Promise<void>;
     writeTextFile(path: string | URL, data: string): Promise<void>;
     remove(

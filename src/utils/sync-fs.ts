@@ -16,7 +16,10 @@ export type SyncFile = {
   identity(): FileIdentity | undefined;
   write(data: Uint8Array, at: number): void;
   truncate(size: number): void;
-  /** Wait until the disk has what was written. Fails where it has no room for it. */
+  /**
+   * Wait until the disk has what was written, and fail where it does not take it. Returns
+   * at once where the file system cannot tell.
+   */
   flush(): void;
   close(): void;
 };
@@ -30,23 +33,7 @@ export type SyncFs = {
   /** Make a file, with the permissions that new files get. Fails where one is there. */
   create(path: string): SyncFile;
   unlink(path: string): void;
-  /** The free bytes on the disk of `path`, or undefined where that cannot be told. */
-  freeSpace(path: string): number | undefined;
 };
-
-type StatFs = (path: string) => {
-  bavail: number | bigint;
-  bsize: number | bigint;
-};
-
-function freeBytes(statfs: StatFs | undefined, path: string) {
-  try {
-    const disk = statfs?.(path);
-    return disk && Number(disk.bavail) * Number(disk.bsize);
-  } catch {
-    return undefined;
-  }
-}
 
 function writeAll(
   write: (part: Uint8Array, done: number) => number,
@@ -61,13 +48,29 @@ function writeAll(
   }
 }
 
+/** What a file system answers that cannot flush: EINVAL, ENOTTY, ENOTSUP, ENOSYS. */
+const CANNOT_FLUSH = ["EINVAL", "ENOTTY", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"];
+
+/** The same in Deno, which states the number of the system: 45 on macOS, 95 on Linux. */
+const CANNOT_FLUSH_IN_DENO = /\(os error (22|25|45|95)\)$/;
+
+function flushWith(sync: () => void): void {
+  try {
+    sync();
+  } catch (error) {
+    const { code, message } = error as { code?: string; message: string };
+    if (CANNOT_FLUSH.includes(code ?? "")) return;
+    if (CANNOT_FLUSH_IN_DENO.test(message)) return;
+    throw error;
+  }
+}
+
 type NodeFs = NodeFsLike & {
   lstatSync(path: string): { isSymbolicLink(): boolean };
   openSync(path: string, flags: string): number;
   fstatSync(fd: number, options: { bigint: true }): FileStatSnapshot;
   ftruncateSync(fd: number, size: number): void;
   fsyncSync(fd: number): void;
-  statfsSync?: StatFs;
   writeSync(
     fd: number,
     data: Uint8Array,
@@ -107,7 +110,7 @@ function openNodeFile(fs: NodeFs, path: string, flags: string): SyncFile {
         data,
       ),
     truncate: (size) => fs.ftruncateSync(fd, size),
-    flush: () => fs.fsyncSync(fd),
+    flush: () => flushWith(() => fs.fsyncSync(fd)),
     close: () => fs.closeSync(fd),
   };
 }
@@ -128,7 +131,6 @@ function nodeSyncFs(): SyncFs | undefined {
     open: (path) => openNodeFile(fs, path, "r+"),
     create: (path) => openNodeFile(fs, path, "wx"),
     unlink: (path) => fs.unlinkSync(path),
-    freeSpace: (path) => freeBytes(fs.statfsSync, path),
   };
 }
 
@@ -141,18 +143,11 @@ function openDenoFile(path: string, options: Deno.OpenOptions): SyncFile {
       writeAll((part) => file.writeSync(part), data);
     },
     truncate: (size) => file.truncateSync(size),
-    flush: () => file.syncSync(),
+    flush: () => flushWith(() => file.syncSync()),
     close() {
       void file.close();
     },
   };
-}
-
-/** Deno tells it with --allow-sys. Without that it would ask the user, so it is not tried. */
-function denoStatFs(): StatFs | undefined {
-  const { state } = Deno.permissions.querySync({ name: "sys", kind: "statfs" });
-  const fs = getNodeFsSync() as { statfsSync?: StatFs } | null;
-  return state === "granted" ? fs?.statfsSync : undefined;
 }
 
 function denoSyncFs(): SyncFs {
@@ -163,7 +158,6 @@ function denoSyncFs(): SyncFs {
     open: (path) => openDenoFile(path, { read: true, write: true }),
     create: (path) => openDenoFile(path, { write: true, createNew: true }),
     unlink: (path) => Deno.removeSync(path),
-    freeSpace: (path) => freeBytes(denoStatFs(), path),
   };
 }
 

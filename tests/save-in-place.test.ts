@@ -60,8 +60,8 @@ type WritingFs = {
     position: number,
   ) => number;
   fsyncSync: (fd: number) => void;
+  fstatSync: (fd: number, options: unknown) => unknown;
   futimesSync: (fd: number, atime: Date, mtime: Date) => void;
-  statfsSync: (path: string) => { bavail: number; bsize: number };
 };
 const nodeFs = getNodeFsSync() as unknown as WritingFs;
 
@@ -82,19 +82,17 @@ async function watchingWrites(
   }
 }
 
-/** Run `run` on a disk with `free` bytes left, where `flush` stands in for a flush. */
-async function onDiskWith(
-  free: number,
+/** Run `run` where `flush` stands in for asking the disk whether it has the data. */
+async function withFlush(
   flush: () => void,
   run: () => Promise<void>,
 ): Promise<void> {
-  const { statfsSync, fsyncSync } = nodeFs;
-  nodeFs.statfsSync = () => ({ bavail: free, bsize: 1 });
+  const { fsyncSync } = nodeFs;
   nodeFs.fsyncSync = flush;
   try {
     await run();
   } finally {
-    Object.assign(nodeFs, { statfsSync, fsyncSync });
+    nodeFs.fsyncSync = fsyncSync;
   }
 }
 
@@ -110,6 +108,27 @@ async function atFileTime(time: Date, run: () => Promise<void>): Promise<void> {
     await run();
   } finally {
     nodeFs.writeSync = writeSync;
+  }
+}
+
+/** Run `run` where the system does not describe an open file once it was written. */
+async function withoutIdentityAfterWrites(
+  run: () => Promise<void>,
+): Promise<void> {
+  const { fstatSync, writeSync } = nodeFs;
+  let written = false;
+  nodeFs.writeSync = (...args) => {
+    written = true;
+    return writeSync(...args);
+  };
+  nodeFs.fstatSync = (...args) => {
+    if (written) throw new Error("EIO: i/o error, fstat");
+    return fstatSync(...args);
+  };
+  try {
+    await run();
+  } finally {
+    Object.assign(nodeFs, { fstatSync, writeSync });
   }
 }
 
@@ -297,44 +316,72 @@ for (const backend of BACKENDS) {
         expect(await bytesAt(path)).toStrictEqual(bytes);
       }));
 
-    // Where a disk shares the blocks of copies (APFS, Btrfs), what is written over them
-    // needs space too, and only a flush tells that there is none.
-    it("asks a nearly full disk whether it has the save", () =>
-      inFolder(async (dir) => {
-        const path = join(dir, "song.mp3");
-        const bytes = await withRoom();
-        const save = async (title: string, free: number, flush: () => void) => {
-          await writeFile(path, bytes);
-          const file = await open(path);
-          file.tag().setTitle(title);
-          let code = "saved";
-          await onDiskWith(free, flush, async () => {
-            try {
-              await file.saveToFile();
-            } catch (error) {
-              code = (error as { code: string }).code;
-            }
-          });
-          file.dispose();
-          return code;
-        };
-        const full = () => {
-          throw diskFull();
-        };
-        const long = "Long ".repeat(100_000);
-        const grown = await save(long, 1000, full);
-        const kept = await bytesAt(path);
-        let flushes = 0;
-        const count = () => void flushes++;
-        expect([
-          grown,
-          await save("Short", 1000, full),
-          await save("Short", 1000, count),
-          flushes,
-          await save("Short", 1e12, full),
-        ]).toStrictEqual(["IO_FAILED", "SAVE_FAILED", "saved", 1, "saved"]);
-        expect(kept).toStrictEqual(bytes);
-      }));
+    // A write can succeed where the disk never takes the data: over blocks that a copy
+    // shares (APFS, Btrfs) on a full disk, or on a network drive.
+    describe("asks the disk whether it has the data", () => {
+      /** Save `title` to a file with room for a short one. Gives the code of the error. */
+      async function save(path: string, title: string, flush: () => void) {
+        await writeFile(path, await withRoom());
+        const file = await open(path);
+        file.tag().setTitle(title);
+        let code = "saved";
+        await withFlush(flush, async () => {
+          try {
+            await file.saveToFile();
+          } catch (error) {
+            code = (error as { code: string }).code;
+          }
+        });
+        file.dispose();
+        return code;
+      }
+
+      it("after the last write", () =>
+        inFolder(async (dir) => {
+          const path = join(dir, "song.mp3");
+          for (const title of ["Short", "Long ".repeat(100_000)]) {
+            const calls: string[] = [];
+            await watchingWrites(
+              () => void calls.push("write"),
+              async () => {
+                const flush = () => void calls.push("flush");
+                expect(await save(path, title, flush)).toBe("saved");
+              },
+            );
+            expect(calls).toContain("write");
+            expect(calls.at(-1)).toBe("flush");
+          }
+        }));
+
+      it("and fails where it has not", () =>
+        inFolder(async (dir) => {
+          const path = join(dir, "song.mp3");
+          const full = () => {
+            throw diskFull();
+          };
+          const long = "Long ".repeat(100_000);
+          expect(await save(path, long, full)).toBe("IO_FAILED");
+          expect(await bytesAt(path)).toStrictEqual(await withRoom());
+          expect(await save(path, "Short", full)).toBe("SAVE_FAILED");
+        }));
+
+      it("and saves where the file system cannot tell", () =>
+        inFolder(async (dir) => {
+          const path = join(dir, "song.mp3");
+          for (const error of [
+            Object.assign(new Error("EINVAL: fsync"), { code: "EINVAL" }),
+            Object.assign(new Error("ENOTSUP: fsync"), { code: "ENOTSUP" }),
+            // What Deno throws on a WebDAV drive of macOS.
+            new Error("Inappropriate ioctl for device (os error 25)"),
+          ]) {
+            const flush = () => {
+              throw error;
+            };
+            expect(await save(path, "Short", flush)).toBe("saved");
+            expect(await titleAt(path)).toBe("Short");
+          }
+        }));
+    });
 
     it("sees the save of another open file within one step of the clock", () =>
       inFolder(async (dir) => {
@@ -362,6 +409,66 @@ for (const backend of BACKENDS) {
           b.dispose();
         });
         expect(await titleAt(path)).toBe("AAA2");
+      }));
+
+    it("sees the save of another open file where the old time is put back", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        await writeFile(path, await withRoom());
+        await utimes(path, new Date(1e12), new Date(1e12));
+        const a = await open(path);
+        const b = await open(path);
+        a.tag().setTitle("AAAA");
+        b.tag().setTitle("BBBB");
+        await a.saveToFile();
+        await utimes(path, new Date(1e12), new Date(1e12));
+        await expectRejects(() => b.saveToFile(), "FILE_CHANGED");
+        a.dispose();
+        b.dispose();
+        expect(await titleAt(path)).toBe("AAAA");
+      }));
+
+    it("sees a save of another open file that stopped partway", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const time = new Date(1e12);
+        await writeFile(path, await withRoom());
+        await utimes(path, time, time);
+        const a = await open(path);
+        const b = await open(path);
+        a.tag().setTitle("AAAA");
+        b.tag().setTitle("BBBB");
+        await watchingWrites(
+          () => {
+            throw diskFull();
+          },
+          async () => {
+            await expectRejects(() => a.saveToFile(), "SAVE_FAILED");
+          },
+        );
+        await utimes(path, time, time);
+        await expectRejects(() => b.saveToFile(), "FILE_CHANGED");
+        a.dispose();
+        b.dispose();
+      }));
+
+    it("keeps a file that was written, where nothing tells which one it is", () =>
+      inFolder(async (dir) => {
+        const [old, fresh] = [join(dir, "old.mp3"), join(dir, "new.mp3")];
+        await writeFile(old, await bytesAt(MP3));
+        for (const path of [old, fresh]) {
+          const file = await open(old);
+          file.tag().setTitle(path);
+          await withoutIdentityAfterWrites(async () => {
+            const error = await expectRejects(
+              () => file.saveToFile(path),
+              "HANDLE_INVALIDATED",
+            );
+            expect(error.message).toContain("The file was saved");
+          });
+          file.dispose();
+          expect(await titleAt(path)).toBe(path);
+        }
       }));
 
     it("saves many times through one open file", () =>

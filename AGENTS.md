@@ -94,7 +94,7 @@ const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
 // Write
 await applyTagsToFile("song.mp3", { title: "New" }); // Writes to disk
 const { bytes } = await applyTags("song.mp3", { title: "New" }); // The modified file
-// Both also resolve notStored: the fields that no tag of the file can hold, by
+// Both also resolve notStored: the fields that were not stored in full, by
 // your names (["artist"] for a MOD file), [] when all is stored. A third argument
 // { strict: true } throws PROPERTY_NOT_STORED instead and writes nothing. So do
 // updateFile() and copyWithTags(); writeTagsBatch() reports data.notStored per
@@ -667,7 +667,8 @@ const tags = await readTags("song.mp3");
 await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 // Every text field, custom names ("MYCUSTOM") and lyrics go along. Pictures, ratings
 // and chapters do not: write them with setPictures(), setRatings(), setChapters().
-// Their text forms (RATING, CHAPTER001NAME) are in notStored where nothing else has them.
+// Their text forms (RATING, CHAPTER001NAME) are in notStored, unless the tags also have
+// ratings or chapters.
 // What belongs to the audio stays with it: gapless info and a FLAC's speaker layout.
 ```
 
@@ -922,7 +923,9 @@ that cache, and it is never sent back as write state.
   check and the write. The file itself is changed (owner decision, 2026-12-22):
   it is opened for writing, and the descriptor must be the version of the file
   that the save is for, else `FILE_CHANGED`. What goes beyond the old end is
-  written first; if the disk is full, the file gets its old length back. Then
+  written first; if the disk is full, the file gets its old length back. Each of
+  the two parts ends with a flush, as a write can succeed for data that the disk
+  never takes; only a file system that cannot flush goes without. Then
   the ranges that move are written in an order in which none overwrites what is
   still to be read, and last what TagLib wrote. A new file is made exclusively,
   and taken away if it cannot be finished; a dangling symlink is an error. The

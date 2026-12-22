@@ -203,6 +203,8 @@ export interface AudioFile {
    * is read and written in parts, and what has not moved is not written. A partially
    * loaded file is read whole, and its edits are made again on that.
    *
+   * A save returns once the disk has the data, where the file system can tell.
+   *
    * What makes the file longer is written first. If the disk is full, the save fails and
    * the file is as it was. After that, a failure of the system throws `SAVE_FAILED`, and
    * like a crash or a power cut it can leave the file half written.

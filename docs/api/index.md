@@ -151,8 +151,8 @@ but no artist. `notStored` is empty when everything is stored. See
 The result of `readTags()` can be given as it is. Its text fields, custom names and
 lyrics are written; pictures, ratings and chapters have methods of their own
 (`setPictures()`, `setRatings()`, `setChapters()`). Some formats state a rating or chapters
-as text, such as `RATING` or `CHAPTER001NAME`: `notStored` names these unless `tags.ratings`
-or `tags.chapters` has the same, and `setProperty()` writes them. What belongs to the audio of the file it
+as text, such as `RATING` or `CHAPTER001NAME`: `notStored` names these unless `tags` also
+has `ratings` or `chapters`, and `setProperty()` writes them. What belongs to the audio of the file it
 was read from is not written either: Apple's gapless information (`iTunSMPB`) and a FLAC's
 speaker layout. To write such a value yourself, use `setProperty()`.
 
@@ -2399,6 +2399,10 @@ other attributes; a new one gets the permissions of any new file. A save to anot
 leaves the source untouched. A file that was opened in part is read whole, and the
 accepted edits are made again on that.
 
+A save returns once the disk has the data, so it does not report success for data that a
+full disk or a network drive refused. Only a file system that cannot tell, such as a WebDAV
+drive in Deno on macOS, is not asked.
+
 What makes the file longer is written first. If the disk is full, the save fails with
 `IO_FAILED` and the file is as it was. After that, a failure of the system throws
 `SAVE_FAILED`, and like a crash or a power cut it can leave the file half written. That
@@ -2407,7 +2411,9 @@ on APFS: there, also what stays in place needs space. To be safe from all that, 
 path, rename that file yourself and reopen it.
 
 If another program changed or replaced the file since it was opened, or the target since
-`saveToFile()` was called, the save throws `FILE_CHANGED` and writes nothing. A symbolic
+`saveToFile()` was called, the save throws `FILE_CHANGED` and writes nothing. It sees this by
+the size and the time of the file, so not where another program or thread leaves both as they
+were. A save through another open file of the same thread is always seen. A symbolic
 link is followed; one to a file that does not exist throws `FILE_NOT_FOUND`.
 
 If the save fails while it renders or writes the file, the open file is no longer valid,

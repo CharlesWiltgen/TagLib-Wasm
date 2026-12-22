@@ -16,21 +16,22 @@ export type FileIdentity = {
   readonly mtimeMs: number;
   /** Exact nanosecond timestamp when the platform reports it (bigint stats). */
   readonly mtimeNs?: bigint;
-  /** How many saves of this program its time does not show (noteUnseenWrite). */
-  readonly unseenWrites: number;
+  /** How often this program has written into it. */
+  readonly writes: number;
 };
 
-const unseenWrites = new Map<string, number>();
+const writes = new Map<string, number>();
 
 const fileKey = ({ dev, ino }: Pick<FileIdentity, "dev" | "ino">): string =>
   `${dev}:${ino}`;
 
 /**
- * Count a write that left the time of the file as it was: the clock of FAT goes in steps
- * of two seconds. Without this, another open file here would not see that write.
+ * Count a write into `file`, before its first byte. Size and time need not show it to
+ * another open file here: the clock of FAT goes in steps of two seconds, and some
+ * programs put the old time back.
  */
-export function noteUnseenWrite(file: FileIdentity): void {
-  unseenWrites.set(fileKey(file), file.unseenWrites + 1);
+export function noteWrite(file: FileIdentity): void {
+  writes.set(fileKey(file), file.writes + 1);
 }
 
 export type FileStatSnapshot = {
@@ -92,7 +93,7 @@ export function identityFromStat(
     ino,
     size: Number.isFinite(size) ? size : 0,
     mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
-    unseenWrites: unseenWrites.get(fileKey({ dev, ino })) ?? 0,
+    writes: writes.get(fileKey({ dev, ino })) ?? 0,
     ...(mtimeNs !== undefined ? { mtimeNs } : {}),
   };
 }
@@ -121,7 +122,7 @@ export function sameFileIdentity(
  * Whether two snapshots describe the same unchanged file: inode, size and
  * mtime must all agree.
  */
-export function sameMtime(a: FileIdentity, b: FileIdentity): boolean {
+function sameMtime(a: FileIdentity, b: FileIdentity): boolean {
   if (a.mtimeNs !== undefined && b.mtimeNs !== undefined) {
     return a.mtimeNs === b.mtimeNs;
   }
@@ -142,7 +143,7 @@ export function sameFileVersion(
     sameFileIdentity(a, b) &&
     a.size === b.size &&
     sameMtime(a, b) &&
-    a.unseenWrites === b.unseenWrites
+    a.writes === b.writes
   );
 }
 
