@@ -874,6 +874,45 @@ for (const backend of BACKENDS) {
           ]);
         }));
 
+      it.each([
+        ["imports a cover", (path, art) => importCoverArt(path, art)],
+        [
+          "imports a picture of a type",
+          (path, art) => importPictureWithType(path, art, "BackCover"),
+        ],
+        ["copies a cover to it", (path, _, song) => copyCoverArt(song, path)],
+        ["copies its cover", (path, _, song) => copyCoverArt(path, song)],
+      ] as [
+        string,
+        (path: string, art: string, song: string) => Promise<unknown>,
+      ][])("one that %s waits for a file that is still being made", (_, edit) =>
+        inFolder(async (dir) => {
+          const [song, , art] = await start(dir);
+          await importCoverArt(song, art);
+          const made = join(dir, "made.mp3");
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          await Promise.all([
+            tl.copyWithTags(song, made, { title: "T" }),
+            edit(made, art, song),
+          ]);
+          expect(await shown(made)).toContain("title");
+        }),
+      );
+
+      it("a batch takes the list as it is when it is called", () =>
+        inFolder(async (dir) => {
+          const [song, other] = await start(dir);
+          const list = [
+            { path: song, tags: { title: "T" } },
+            { path: other, tags: { title: "T" } },
+          ];
+          const running = writeTagsBatch(list, { concurrency: 1 });
+          list.length = 0;
+          const { items } = await running;
+          expect(items.map(({ status }) => status)).toStrictEqual(["ok", "ok"]);
+          expect(await shown(other)).toStrictEqual(["title"]);
+        }));
+
       it("one that fails before its turn does not hold up the next", () =>
         inFolder(async (dir) => {
           const [song, , art] = await start(dir);

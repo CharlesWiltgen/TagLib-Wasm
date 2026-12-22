@@ -5,11 +5,7 @@ import {
   withNotedAudioFile,
 } from "../simple/with-audio-file.ts";
 import { editInTurn } from "../utils/save-destinations.ts";
-import {
-  readFileData,
-  requireFileIdentity,
-  resolveAbsolutePath,
-} from "../utils/file.ts";
+import { readFileData, resolveAbsolutePath } from "../utils/file.ts";
 import { joinDisplayPath, joinHostPath, splitHostPath } from "../utils/path.ts";
 
 /**
@@ -37,12 +33,10 @@ export async function copyCoverArt(
     copyAll?: boolean;
   } = {},
 ): Promise<number> {
-  // Bind both paths and capture BOTH generations before the first await so a
-  // source retarget while TagLib initializes cannot supply another file's art.
+  // Both are bound and noted before the first await, so neither can be swapped meanwhile.
+  // They may not be there yet: an edit asked for before can be making them.
   const boundSource = resolveAbsolutePath(sourcePath);
   const boundTarget = resolveAbsolutePath(targetPath);
-  requireFileIdentity(boundSource);
-  requireFileIdentity(boundTarget);
   return editInTurn([boundSource, boundTarget], async (source, target) => {
     // Open the source by path (filename hint preserved); anonymous buffer bytes would
     // lose extension-assisted parsing and materialize the source on WASI.

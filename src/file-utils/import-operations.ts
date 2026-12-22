@@ -103,11 +103,10 @@ async function importPicture(
   { mimeType, type, description }: PictureImport,
   apply: (audioFile: AudioFile, picture: Picture) => void,
 ): Promise<void> {
-  // Bind both paths and capture BOTH generations before the first await so
-  // neither the target nor the image source can be swapped mid-operation.
+  // Both are bound and noted before the first await, so neither can be swapped meanwhile.
+  // The audio file may not be there yet: an edit asked for before can be making it.
   const boundAudio = resolveAbsolutePath(audioPath);
   const boundImage = resolveAbsolutePath(imagePath);
-  requireFileIdentity(boundAudio);
   const imageIdentity = requireFileIdentity(boundImage);
   await editInTurn([boundAudio], async (destination) => {
     const picture: Picture = {
