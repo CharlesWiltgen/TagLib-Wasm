@@ -755,7 +755,7 @@ the old name behind.
 **TagLib-Wasm.** The first value stands in that place. What it cannot hold goes to the
 attributes `Title`, `Author`, `Description` and `Copyright`, as mutagen (Picard) writes
 them and exiftool reads them. A read lists both, and an edit replaces both. In every WMA
-field, a value that is stored twice is shown once. Programs built on ffmpeg show the last
+field that TagLib has a name for, a value that is stored twice is shown once. Programs built on ffmpeg show the last
 value of a list.
 
 **Tests.** `tests/asf-unknown-attributes.test.ts` ("the four fields of the ASF content

@@ -15,7 +15,8 @@ to the others. The rules are the same in every format and on both backends.
 2. **An edit reaches every tag that has the field.** No old value stays behind for
    another program to show. A tag that never had the field doesn't gain it, with
    these exceptions, which always get the new value: the format's own tag, in a WAV
-   file both ID3v2 and RIFF INFO, and an ID3v1 tag that the file has already.
+   file both ID3v2 and RIFF INFO, in a DSDIFF file the title and artist of its DIIN
+   chunk, and an ID3v1 tag that the file has already.
 3. **Clearing a field clears it in every tag.**
 4. **Writing back what you read changes nothing.** The other tags keep their values,
    and nothing is copied between tags.
