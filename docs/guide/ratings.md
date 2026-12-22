@@ -236,9 +236,8 @@ for (let i = 0; i < files.length; i++) {
 
 - Rating stored in `RATING` comment field
 - Uses native 0.0-1.0 scale (no conversion needed)
-- A FLAC can also hold POPM ratings in an ID3v2 tag that another program added.
-  They are shown when the Vorbis comment has none. An edit or a removal reaches
-  them too; a FLAC whose ID3v2 tag holds no rating gains none there.
+- A FLAC can also hold POPM ratings in an ID3v2 tag that another program added; see
+  [Files with multiple tags](../concepts/files-with-multiple-tags.md#pictures-and-ratings)
 
 ### MP4/M4A
 

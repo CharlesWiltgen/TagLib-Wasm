@@ -142,14 +142,9 @@ Different audio formats have varying levels of picture support:
 - **MP3 (ID3v2)**: Full support for all picture types. An MP3 carrying only an
   ID3v1 tag gets an ID3v2 tag created on the first picture write.
 - **FLAC**: Full support via PICTURE blocks. A FLAC can also hold pictures in
-  its Vorbis comment or in an ID3v2 tag that another program added. These are
-  shown too, after FLAC's own; of each picture type, the first tag that holds it
-  is shown. An edit of a picture type also reaches every other tag that holds
-  that type, and a removal reaches every tag. A tag that holds no picture of a
-  type gains none. FLAC's own pictures are always shown first, so a
-  `setPictures()` that only puts another tag's picture before them changes
-  nothing and is no edit. MP3 does the same with pictures in an APEv2 tag
-  beside ID3v2.
+  its Vorbis comment or in an ID3v2 tag that another program added, and an MP3 in an
+  APEv2 tag. These are shown and edited too; see
+  [Files with multiple tags](../concepts/files-with-multiple-tags.md#pictures-and-ratings).
 - **MP4/M4A**: Multiple `covr` atoms allowed, but the atom carries no picture
   type or description, so every picture reads back as `"FrontCover"` with no
   description (matching the other formats' convention); BackCover/Media

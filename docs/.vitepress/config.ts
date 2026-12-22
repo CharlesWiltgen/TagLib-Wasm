@@ -88,6 +88,10 @@ export default defineConfig({
             { text: "Memory Management", link: "/concepts/memory-management" },
             { text: "Performance", link: "/concepts/performance" },
             { text: "Error Handling", link: "/concepts/error-handling" },
+            {
+              text: "Files with Multiple Tags",
+              link: "/concepts/files-with-multiple-tags",
+            },
             { text: "TagLib Foot-Guns", link: "/concepts/taglib-foot-guns" },
           ],
         },
@@ -134,6 +138,10 @@ export default defineConfig({
             { text: "Memory Management", link: "/concepts/memory-management" },
             { text: "Performance", link: "/concepts/performance" },
             { text: "Error Handling", link: "/concepts/error-handling" },
+            {
+              text: "Files with Multiple Tags",
+              link: "/concepts/files-with-multiple-tags",
+            },
             { text: "TagLib Foot-Guns", link: "/concepts/taglib-foot-guns" },
           ],
         },

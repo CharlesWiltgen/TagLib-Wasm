@@ -1459,7 +1459,8 @@ not part of the chain: it is the terminal operation on the open `AudioFile`.
 Because a setter is a property edit, it updates every copy of the field the
 file holds (an MP3's ID3v2, APEv2 and ID3v1 tags; a freeform MP4 twin of a
 standard atom; a raw WMA attribute named after the field) and leaves every
-other field as it is. `setTrack(value, total)` with a positive total writes
+other field as it is (see
+[Files with multiple tags](../concepts/files-with-multiple-tags.md)). `setTrack(value, total)` with a positive total writes
 `value/total`.
 
 #### Property Map Methods

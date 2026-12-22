@@ -88,22 +88,19 @@ Object.values(PROPERTIES).forEach((prop) => {
   number that has no name as the number (`"200"`), unless another tag of the file
   has a genre with a name. A field that is empty, encrypted or not text doesn't
   appear. For MP3, use `getId3v2Frames()` to find it; for MP4,
-  `getMP4FreeformItems()`. Pictures, ratings, lyrics and chapters have calls of
+  `getMP4FreeformItems()`. Nor does a custom ID3v2 text without a name (a `TXXX`
+  frame with no description), as a property is looked up by its name;
+  `getId3v2Frames("TXXX")` shows it, and `clearTags()` removes it. Pictures, ratings, lyrics and chapters have calls of
   their own.
 - **Writing back what you read changes nothing.** Read a file, change one field
-  and write the whole map back: only that field is edited. This matters because a
-  file can store a field more than once, such as a FLAC title beside an ID3v2
-  title that differs. `properties()` shows one of them, and the other is kept
-  until you write a _different_ value, which then replaces both. Every other
-  getter with a setter treats an unchanged value the same way, in every format:
-  `readTags()` with `applyTags()` or `writeTagsBatch()`, `tag()`, pictures,
-  ratings, lyrics, chapters. An empty list is a removal: `setRatings([])` also deletes
-  a rating that cannot be read as a number. To
-  keep only the value you already see, remove the field first and then write it.
-- **Removing a tag loses no value you were shown.** What only that tag holds moves
-  to the format's own tag first, with `stripId3Tags()` on a FLAC and with
-  `save({ id3v1: "remove" })` on an MP3. To drop a value along with the tag, remove
-  the field first.
+  and write the whole map back: only that field is edited. Every other getter with a
+  setter treats an unchanged value the same way, in every format: `readTags()` with
+  `applyTags()` or `writeTagsBatch()`, `tag()`, pictures, ratings, lyrics, chapters.
+  An empty list is a removal: `setRatings([])` also deletes a rating that cannot be
+  read as a number.
+- **A file can hold a field in several tags.** You see one value, and an edit reaches
+  every tag that has the field. See
+  [Files with multiple tags](../concepts/files-with-multiple-tags.md).
 - **Empty removes.** `setProperties({ key: [] })`, `{ key: "" }`, `{ key: [""] }`,
   `setProperty(key, "")` and `removeProperty(key)` all remove the property. An
   empty string in a list with other values is left out. A read never returns an
@@ -116,8 +113,8 @@ Object.values(PROPERTIES).forEach((prop) => {
   `tag().track` answers `3`. Both backends behave identically here.
 - **A track or disc number and its total are one pair on every write
   surface.** A bare number keeps the file's total (`"5"` over `"3/12"` is
-  `"5/12"`). `"n/t"` is one value: when either half is new, every tag that
-  holds a number gets both, also where another tag had a different total. A
+  `"5/12"`). `"n/t"` is one value, also
+  [across tags](../concepts/files-with-multiple-tags.md#track-and-disc-numbers). A
   `totalTracks`/`totalDiscs` write
   replaces the denominator, and removing the total drops it. ID3v2 and MP4
   store the total inside `TRCK`/`TPOS` and `trkn`/`disk` (a total with no

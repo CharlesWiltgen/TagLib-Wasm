@@ -116,50 +116,10 @@ save overwrites them, even one that changes nothing. The second tag can be the
 fuller one. In TagLib's own sample file it holds the cover art, track number,
 genre and MusicBrainz IDs.
 
-**TagLib-Wasm.** The tags are folded into the first when the file is opened:
-
-- The first tag takes every field and picture a read shows. Where two tags
-  disagree, the first one's value wins, whichever name a program gave the field:
-  an album artist can be `TPE2` or a custom `ALBUM ARTIST` frame. A value made of
-  parts in two tags, a track number in one and its total in the other, is kept
-  whole, though it can read in another form (`trackNumber` "3/12" rather than "3"
-  with a separate total). In a FLAC file, FLAC's own pictures come first (see
-  "Pictures and ratings in a second tag" below).
-- The first tag that has chapters owns the chapter list. A later copy of one of
-  its chapters, told by ID, is the same chapter: what only the copy holds, such as
-  a subtitle, a picture or a link, moves into it.
-- A save without an edit writes nothing. A save that does not change what the
-  folded tag holds, an edit of only a FLAC file's own comment say, writes the tags
-  back as they were, byte for byte, when the first tag is of the version the save
-  writes (ID3v2.4, unless ID3v2.3 is asked for). Otherwise the one tag is written
-  in that version, as a single tag of another version is.
-- Once an edit changes it, one tag is written, and values the read did not show
-  (an older title, a later tag's front cover behind the first tag's) are gone.
-  Frames the standard allows several of, told apart by an identification (volume
-  adjustments, `RVA2`, and the like), are each a field of their own.
-  This follows FFmpeg, which keeps the first tag's values, and Picard and Mutagen,
-  which edit only the first tag. A frame TagLib cannot represent, such as an
-  encrypted one, moves into the one tag and keeps its bytes. In a later tag of
-  another version than the first, it cannot be written there, so `save()` throws
-  a `FileOperationError` that names it, and writes nothing; remove it with
-  `removeId3v2Frames()`.
-- Of a damaged later tag (a cut-off frame, junk in the padding, a size that runs
-  into the audio), what TagLib reads is folded, and the bytes it does not read stay right behind the one tag,
-  so no audio is overwritten. A TrueAudio file needs its audio right behind its
-  tags, so there a damaged later tag stays whole and is not read. So does a later
-  tag of which nothing can be told: an ID3v2.2 tag that states it is compressed,
-  which the standard asks to pass over, or a damaged one unsynchronised as a
-  whole. Header flags that state nothing (one no version defines, an extended
-  header that is not there) are passed over, as TagLib does.
-- Up to 16 later tags, with 2,000 frames in all, are folded. Any more stay behind
-  the one tag, and are not read. Bytes left behind the one tag can be tags of
-  their own; once a save has folded those in front of them, they stand right
-  behind it, and the next open reads them.
-- ID3v2 tags at the end of a file are not read, as in TagLib.
-
-There is no standard for this. ID3v2.4 says a later tag replaces or updates an
-earlier one, but most software shows the first: Mutagen, eyeD3, Kid3 and
-ExifTool show it alone, and FFmpeg fills in from the others as TagLib-Wasm does.
+**TagLib-Wasm.** All the tags are read, as one. A save without an edit writes nothing,
+and an edit of these tags writes one tag that has every field a read shows. Bytes that
+cannot be read stay in the file. The rules, and the odd cases, are in
+[Files with multiple tags](./files-with-multiple-tags.md#several-id3v2-tags).
 
 **Tests.** `tests/id3v2-several-tags.test.ts`.
 
@@ -366,10 +326,10 @@ given to every tag it manages, so a program that reads all fields and saves them
 again replaces the values it never saw.
 
 **TagLib-Wasm.** A value written exactly as it was read is no edit and changes
-nothing in any tag. This holds for every getter with a setter: properties, the
-`tag()` fields, `readTags()` with `applyTags()`, pictures, ratings, lyrics,
-chapters, timed lyrics, event times and raw frames. A property value that differs
-is an edit and replaces every copy.
+nothing in any tag; see [Files with multiple tags](./files-with-multiple-tags.md#the-rules).
+This holds for every getter with a setter: properties, the `tag()` fields, `readTags()`
+with `applyTags()`, pictures, ratings, lyrics, chapters, timed lyrics, event times and
+raw frames.
 
 An empty list, `null` or an empty text is a removal. It also takes what cannot be
 read: `setRatings([])` deletes a rating such as `3/5`, and `removePictures()` an
@@ -409,13 +369,11 @@ item, Matroska tag by tag. Frames and items for other fields keep their bytes.
 ID3v1's year and track take the number at the start of the value (`2025`,
 `3`).
 
-When you update a property, every copy of it in the file is updated, including
-tags TagLib's `setProperties()` never writes: an MP3's APEv2 tag, a FLAC
-file's ID3v2 tag or ID3v1 footer, a DSDIFF file's DIIN chunk. A stale copy is
+An edit also reaches tags TagLib's `setProperties()` never writes: an MP3's APEv2 tag, a
+FLAC file's ID3v2 tag or ID3v1 footer, a DSDIFF file's DIIN chunk. A stale copy is
 read back by other software, and even by TagLib: after a track write of `A1`
-(which TagLib reads as 0), an APEv2 `TRACK` of `5` was reported as the track.
-A tag that never held the field does not gain one, and removing a field removes
-it from every tag.
+(which TagLib reads as 0), an APEv2 `TRACK` of `5` was reported as the track. See
+[Files with multiple tags](./files-with-multiple-tags.md).
 
 **Tests.** `tests/live-edit-model.test.ts` ("a property write leaves
 multilingual COMM frames intact"), `tests/live-property-delta.test.ts`,
@@ -466,9 +424,9 @@ as a RIFF INFO copyright beside an ID3v2 title, or an APEv2 album once the MP3
 has an ID3v2 tag, is not in the map, although TagLib's own `tag()` accessors
 fall back to it field by field.
 
-**TagLib-Wasm.** `properties()` reports, for each key, the value of the first
-tag in TagLib's read order that holds one, so every stored value is visible
-and `clearTags()` can name it. Names that programs use for the same field, such
+**TagLib-Wasm.** `properties()` reports each field from the first tag that has it
+([Files with multiple tags](./files-with-multiple-tags.md#the-rules)), so every field is
+visible and `clearTags()` can name it. Names that programs use for the same field, such
 as `ALBUM ARTIST` and `ALBUMARTIST`, count as one key here.
 
 TagLib gives no text for some values that have a text form. An iTunes podcast flag
@@ -476,8 +434,7 @@ TagLib gives no text for some values that have a text form. An iTunes podcast fl
 back as it was read would have deleted the flag. A genre number outside the ID3v1
 genre list (such as `200`) reads as an empty genre, and an ID3v1 year such as
 `????` as no year. One such as `199?` reads as the year 199. TagLib-Wasm reads the flag as `"1"`, as TagLib does in MP4, and
-the others as they are stored; the numeric `tag().year` is then 0. A genre with a name in another tag counts before
-a number without one; writing it back as it was read keeps the number. A field
+the others as they are stored; the numeric `tag().year` is then 0. A field
 without any text is left out, so a map copied to another file clears nothing there.
 
 **Tests.** `tests/secondary-tag-reads.test.ts`, `tests/live-edit-model.test.ts`
@@ -496,17 +453,10 @@ tag or its Vorbis comment shows no cover, and `removePictures()` and
 is not read either, and in WAV, AIFF, TrueAudio, DSF and DSDIFF, whose tag is
 ID3v2, `setRating()` stored nothing at all.
 
-**TagLib-Wasm.** Each picture type is one field, as a text field is:
-
-- Of each type, the pictures of the first tag that holds it are shown: the
-  format's own (FLAC's picture blocks, an MP3's ID3v2 tag), then the others in
-  TagLib's read order.
-- An edit of a type changes the format's own pictures and every other tag that
-  holds that type. A tag that holds no picture of that type gains none. A
-  removal reaches every tag.
-- Ratings are one field: a FLAC file's Vorbis comment, or, where it has none,
-  its ID3v2 tag. An edit or a removal reaches both, but an ID3v2 tag without a
-  rating gains none. Every format whose tag is ID3v2 stores ratings as POPM.
+**TagLib-Wasm.** Pictures and ratings follow the rules text follows: those of every tag
+are read, and an edit or a removal reaches each tag that holds them. See
+[Files with multiple tags](./files-with-multiple-tags.md#pictures-and-ratings). Every format
+whose tag is ID3v2 stores ratings as POPM.
 
 **Tests.** `tests/secondary-tag-reads.test.ts` ("pictures and ratings that only
 a FLAC's ID3v2 tag holds", "a rating in a format whose tag is ID3v2") and
@@ -534,14 +484,8 @@ every tag, so a composer that only a FLAC's ID3v2 tag has, or an artist that onl
 MP3's ID3v1 tag has, was shown, and gone after the removal.
 
 **TagLib-Wasm.** `stripId3Tags()` on a FLAC and `save({ id3v1: "remove" })` on an MP3
-first move every property and the lyrics that only the removed tag holds to the
-format's own tag: FLAC's, or the MP3's ID3v2 tag. A FLAC file's pictures and
-ratings move the same way, to its picture blocks and its Vorbis comment. A file shows the same values
-before and after; a total may change its form, between `"3/12"` and a `totalTracks`
-of its own. No other tag changes. A field you removed first stays gone.
-
-One kind of value is still lost: a FLAC comment cannot hold a field whose name has
-characters outside plain ASCII, or a `=` or `~`, such as a custom `Größe`.
+first move what only the removed tag holds to the format's own tag. See
+[Files with multiple tags](./files-with-multiple-tags.md#remove-a-tag).
 
 **Tests.** `tests/live-edit-model.test.ts` ("removing a tag loses no value that was
 shown").
@@ -676,9 +620,7 @@ the number field (`TRCK` `"3/12"`, the `trkn` pair), so:
 **TagLib-Wasm.** A number and its total are one pair, and every tag holding
 the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
 
-- A bare number keeps the total of each tag. `"n/t"` states both as one value:
-  over `"3/12"` in one tag and `"5/14"` in another, `"4/12"` gives `"4/12"` in
-  both, and `"4"` gives `"4/12"` and `"4/14"`.
+- A bare number keeps the total. `"n/t"` states both, as one value.
 - A total replaces the denominator; removing it (or writing `0`) drops the
   denominator, and a `"0/12"` left with no total is removed.
 - When one edit states a pair and a different total, as `applyTags()` of a
@@ -696,17 +638,12 @@ the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
   an edit keeps that one: `tag().setTrack(4)` gives track 4 of 14, and the
   12 is gone. Setting the total to 12 is an edit too. Writing back a value as
   it was read, `"3/12"` included, changes nothing, so both totals stay.
-- In a file with several tags, a total that one tag holds is shown only
-  beside its own number: track `3` beside an APEv2 `7/98`, or `Track` `7` with
-  `TRACKTOTAL` `98`, reads as track 3 with no total. A total in a tag without
-  a number (or a number of 0), or beside the same number (`03/98`), is shown.
-  The other total stays in the file.
+- Which total is shown, and what an edit reaches, where several tags hold a pair is in
+  [Files with multiple tags](./files-with-multiple-tags.md#track-and-disc-numbers).
 - A total of 0 is not set, as TagLib reads a track or year of 0: no
   specification gives it a meaning. `"3/0"` reads as track 3 with no total, a
-  separate `TOTALTRACKS` of `0` is left out of `properties()`, and in a file
-  with several tags another tag's total for the same track shows (`"3/0"`
-  beside an APEv2 `"3/12"` reads as 3 of 12). An edit of the number drops the
-  `/0`; writing a total of 0 removes the total.
+  separate `TOTALTRACKS` of `0` is left out of `properties()`. An edit of the number
+  drops the `/0`; writing a total of 0 removes the total.
 - ID3v1, which stores only a number, is left alone by a total-only write.
 
 The same rule holds for `setProperty`, `setProperties`, `tag().setTrack` and

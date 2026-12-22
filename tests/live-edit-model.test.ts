@@ -2680,6 +2680,81 @@ describe("removing a tag loses no value that was shown", () => {
 describe("values written back as they were read change no tag", () => {
   const title = (value: string) => textFrame("TIT2", value);
   for (const backend of BACKENDS) {
+    // The way the docs give to make all tags agree (taglib-mfmy.49.5).
+    it(`[${backend}] a field cleared, then set, is left in one tag`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const flac = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      );
+      flac.setProperty("title", "Blue");
+      flac.save();
+      const sources = {
+        flac: cat(id3v2Tag([title("Other")]), flac.getFileBuffer()),
+        mp3: await mp3With({
+          id3v2: [title("Blue")],
+          ape: [apeText("Title", "Other")],
+          id3v1: { title: "Other" },
+        }),
+      };
+      flac.dispose();
+      const ways: ((file: AudioFile) => void)[] = [
+        (file) => {
+          const shown = file.getProperty("title") ?? [];
+          file.setProperty("title", "");
+          file.setProperties({ title: shown });
+        },
+        (file) => {
+          const shown = file.tag().title;
+          file.tag().setTitle("");
+          file.tag().setTitle(shown);
+        },
+      ];
+      for (const [name, source] of Object.entries(sources)) {
+        for (const way of ways) {
+          const file = await tl.open(source.slice());
+          expect(file.getProperty("title"), name).toStrictEqual(["Blue"]);
+          way(file);
+          file.save();
+          const bytes = file.getFileBuffer();
+          expect(
+            {
+              shown: file.getProperty("title"),
+              others: containsBytes(bytes, enc.encode("Other")),
+              frames: file.getId3v2Frames("TIT2").length,
+            },
+            name,
+          ).toStrictEqual({
+            shown: ["Blue"],
+            others: false,
+            frames: name === "mp3" ? 1 : 0,
+          });
+          file.dispose();
+        }
+      }
+    });
+
+    it(`[${backend}] a custom text without a name is no property, and clearTags() removes it`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = await mp3With({
+        id3v2: [title("Blue"), textFrame("TXXX", "\0Nameless")],
+      });
+      const about = async (bytes: Uint8Array) => {
+        const file = await tl.open(bytes.slice());
+        const shown = JSON.stringify(file.properties()).includes("Nameless");
+        const frames = file.getId3v2Frames("TXXX").length;
+        file.dispose();
+        return { shown, frames };
+      };
+      setBufferMode(backend === "emscripten");
+      const cleared = await clearTags(source).finally(() =>
+        setBufferMode(false),
+      );
+      expect([await about(source), await about(cleared)]).toStrictEqual([
+        { shown: false, frames: 1 },
+        { shown: false, frames: 0 },
+      ]);
+    });
+
     const about = async (
       source: Uint8Array,
       marks: string[],
