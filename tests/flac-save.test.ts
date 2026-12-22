@@ -121,5 +121,33 @@ for (const backend of ["wasi", "emscripten"] as const) {
       }
       expect(seen).toStrictEqual(Array(2).fill([true, true, ["Kiss"]]));
     });
+
+    it("refuses a FLAC in Ogg whose pictures do not fit, and keeps them", async () => {
+      const file = await open(
+        new Uint8Array(
+          await readFile("tests/test-files/oga/kiss-snippet-flac.oga"),
+        ),
+      );
+      const picture = (type: "FrontCover" | "BackCover", size: number) => ({
+        mimeType: "image/png",
+        data: new Uint8Array(size).fill(7),
+        type,
+      });
+      file.setPictures([picture("FrontCover", 100)]);
+      file.save();
+      file.addPicture(picture("BackCover", 13_000_000));
+      const sizes = () => file.getPictures().map(({ data }) => data.length);
+      expect(() => file.save()).toThrow("16 MB");
+      expect(sizes()).toStrictEqual([100, 13_000_000]);
+
+      file.setPictures([picture("FrontCover", 100)]);
+      file.save();
+      const saved = await open(file.getFileBuffer().slice());
+      expect(saved.getPictures().map(({ data }) => data.length)).toStrictEqual([
+        100,
+      ]);
+      saved.dispose();
+      file.dispose();
+    });
   });
 }

@@ -209,15 +209,13 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             "QuickTime writes. A save could damage the audio";
         return outcome;
     }
-    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(established)) {
-        const std::string over = taglib_wasm::oversized_flac_block(*flac);
-        if (!over.empty()) {
-            outcome.status = LiveSaveStatus::Refused;
-            outcome.message = "The " + over +
-                              " of this FLAC file would take more than the 16 MB "
-                              "that the format allows";
-            return outcome;
-        }
+    if (const std::string over = taglib_wasm::oversized_flac_block(established);
+        !over.empty()) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message = "The " + over +
+                          " of this FLAC file would take more than the 16 MB "
+                          "that the format allows";
+        return outcome;
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);
     if (ape.refused) {
