@@ -29,8 +29,13 @@ export function hasUnpairedSurrogate(value: string): boolean {
   return false;
 }
 
-/** Reject a string that cannot cross the UTF-8 boundary losslessly. */
-export function assertWellFormedString(value: string, label: string): void {
+/** Reject what is no string, or cannot cross the UTF-8 boundary losslessly. */
+export function assertWellFormedString(value: unknown, label: string): void {
+  if (typeof value !== "string") {
+    throw invalidArgument(label, `The ${label} is a string`, {
+      operation: "write",
+    });
+  }
   if (hasUnpairedSurrogate(value)) {
     throw invalidArgument(
       label,

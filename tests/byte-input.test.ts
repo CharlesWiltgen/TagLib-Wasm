@@ -57,6 +57,44 @@ describe("bytes of a wrong type", () => {
       });
     }
 
+    it(`[${backend}] an empty picture is taken only where the file has it already`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      const empty = picture(new Uint8Array(0));
+      const writes = [
+        () => file.setPictures([picture(OLD), empty]),
+        () => file.addPicture(empty),
+        () => replaceAudioFilePictureByType(file, empty),
+      ];
+      file.setPictures([picture(OLD)]);
+      for (const write of writes) {
+        expectThrows(write, "INVALID_ARGUMENT", "has no data");
+      }
+      expect(covers(file)).toStrictEqual([OLD]);
+
+      const { handle } = file as unknown as {
+        handle: { setPictures(pictures: unknown[]): void };
+      };
+      handle.setPictures([{ ...empty, type: 3 }]);
+      file.setPictures([...file.getPictures(), picture(OLD)]);
+      expect(covers(file)).toStrictEqual([empty.data, OLD]);
+    });
+
+    it(`[${backend}] a picture without a MIME type says so`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      const { mimeType: _, ...rest } = picture(OLD);
+      expectThrows(
+        () => file.setPictures([rest as Picture]),
+        "INVALID_ARGUMENT",
+        "picture mime type",
+      );
+    });
+
     it(`[${backend}] are refused in ID3v2 frames and bext data too`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       using mp3 = await tl.open(

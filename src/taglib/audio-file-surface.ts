@@ -8,7 +8,12 @@ import {
   unsupportedOperation,
   invalidArgument,
 } from "../errors/argument-error.ts";
-import type { RawChapter, RawLyrics, RawPicture } from "../wasm.ts";
+import type {
+  RawChapter,
+  RawLyrics,
+  RawPicture,
+  WasmFileHandle,
+} from "../wasm.ts";
 import type { Picture } from "../types.ts";
 import { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
@@ -125,6 +130,22 @@ function rawPicture({
   };
 }
 
+/**
+ * The same, for `handle`. A download that failed gives a picture without data, which
+ * would replace the cover with none, so it is taken only where the file has it already.
+ */
+function givenPicture(handle: WasmFileHandle, picture: Picture): RawPicture {
+  const raw = rawPicture(picture);
+  const isHeld = () =>
+    handle
+      .getPictures()
+      .some(({ type, data }) => type === raw.type && data.length === 0);
+  if (raw.data.length > 0 || isHeld()) return raw;
+  throw invalidArgument("picture data", "The picture has no data", {
+    operation: "write",
+  });
+}
+
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
   getPictures(): Picture[] {
@@ -144,12 +165,14 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     if (pictures.length === 0) return this.removePictures();
     assertPicturesSupported(this.getFormat());
     // The C++ decides whether this is an edit (taglib-mfmy.80).
-    this.handle.setPictures(pictures.map(rawPicture));
+    this.handle.setPictures(
+      pictures.map((picture) => givenPicture(this.handle, picture)),
+    );
   }
 
   addPicture(picture: Picture): void {
     assertPicturesSupported(this.getFormat());
-    this.handle.addPicture(rawPicture(picture));
+    this.handle.addPicture(givenPicture(this.handle, picture));
   }
 
   /**
@@ -158,7 +181,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
    */
   replacePictureByType(picture: Picture): void {
     assertPicturesSupported(this.getFormat());
-    this.handle.replacePictureByType(rawPicture(picture));
+    this.handle.replacePictureByType(givenPicture(this.handle, picture));
   }
 
   removePictures(): void {
@@ -322,6 +345,11 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setRatings(ratings: Rating[]): void {
     for (const r of ratings) {
+      if (typeof (r.rating as unknown) !== "number") {
+        throw invalidArgument("rating", "A rating is a number from 0 to 1", {
+          operation: "write",
+        });
+      }
       if (r.email !== undefined) {
         assertStorableString(r.email, "rating email");
       }
