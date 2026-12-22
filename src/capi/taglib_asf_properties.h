@@ -42,7 +42,10 @@
 #include <tpropertymap.h>
 #include <tstring.h>
 
+#include <charconv>
 #include <iterator>
+#include <string>
+#include <system_error>
 #include <vector>
 
 namespace taglib_wasm {
@@ -139,21 +142,34 @@ inline TagLib::ASF::AttributeListMap made_attributes(const TagLib::String& key,
     return scratch.attributeListMap();
 }
 
-/** Whether the attributes of \a key can hold \a values: a few of them are numbers. */
-inline bool holds_values(const TagLib::String& key, const TagLib::StringList& values) {
+/** Whether \a text is the whole number \a stored. */
+inline bool states_number(const TagLib::String& text, unsigned long long stored) {
+    const std::string digits = text.stripWhiteSpace().to8Bit(true);
+    unsigned long long number = 0;
+    const char* end = digits.data() + digits.size();
+    const auto [stop, error] = std::from_chars(digits.data(), end, number);
+    return error == std::errc() && stop == end && number == stored;
+}
+
+/** Whether \a attribute, made of \a value, holds it: some are a number or a GUID. */
+inline bool holds_value(const TagLib::ASF::Attribute& attribute,
+                        const TagLib::String& value) {
     using TagLib::ASF::Attribute;
+    switch (attribute.type()) {
+        case Attribute::WordType: return states_number(value, attribute.toUShort());
+        case Attribute::DWordType: return states_number(value, attribute.toUInt());
+        case Attribute::QWordType: return states_number(value, attribute.toULongLong());
+        // TagLib makes an empty one of text that is no GUID.
+        case Attribute::GuidType: return !attribute.toByteVector().isEmpty();
+        default: return true;
+    }
+}
+
+/** Whether the attributes of \a key can hold \a values. */
+inline bool holds_values(const TagLib::String& key, const TagLib::StringList& values) {
     for (const auto& [name, attributes] : made_attributes(key, values)) {
         for (unsigned int i = 0; i < attributes.size() && i < values.size(); ++i) {
-            const auto type = attributes[i].type();
-            if (type != Attribute::WordType && type != Attribute::DWordType &&
-                type != Attribute::QWordType) {
-                continue;
-            }
-            const std::string text = values[i].stripWhiteSpace().to8Bit(true);
-            if (text.empty() || text.size() > 19 ||
-                text.find_first_not_of("0123456789") != std::string::npos) {
-                return false;
-            }
+            if (!holds_value(attributes[i], values[i])) return false;
         }
     }
     return true;

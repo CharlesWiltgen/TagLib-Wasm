@@ -570,7 +570,8 @@ gets a garbled name, `COMMENT:foo` there is never written, and Japanese letters 
 title or in the web addresses of ID3v2 become others.
 
 **TagLib-Wasm.** `setProperties()` returns the keys that no tag of the file holds in
-full, and leaves such a field as it was. With `{ strict: true }` it throws `PROPERTY_NOT_STORED` before it writes anything.
+full. When none can hold any of the new value, the old one stays; otherwise as much is
+written as fits, such as the first of two titles. With `{ strict: true }` it throws `PROPERTY_NOT_STORED` before it writes anything.
 
 **Tests.** `tests/not-stored.test.ts`.
 

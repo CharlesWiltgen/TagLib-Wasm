@@ -1575,8 +1575,9 @@ several values as separate list entries.
 Not every format has a place for every field. `setProperties()` writes what the
 file can hold and returns the keys it cannot, as you wrote them: a MOD file has
 no artist, and the BPM of an MP4 file is a whole number up to 32767. Such a
-field keeps the value it had. A list of which only the first value fits is
-written that far, and returned too. The list is empty when everything is stored.
+field keeps the value it had. One of which only a part fits, such as the first of
+two titles, is written that far, and returned too. The list is empty when everything
+is stored.
 A removal is never in it. `setProperty()` and `tag()` do not report this.
 
 ```typescript

@@ -690,12 +690,20 @@ inline Fit id3v2_fit(const TagLib::String& key, const TagLib::StringList& values
         return dynamic_cast<const UrlLinkFrame*>(frame) != nullptr ||
                dynamic_cast<const UniqueFileIdentifierFrame*>(frame) != nullptr;
     };
+    // PCST is a flag, there or not, and a "T" in a date is read as a space.
+    if (key == "PODCAST") return values.size() == 1 ? Fit::All : Fit::Part;
+    TagLib::StringList readAs = values;
+    if (key == "DATE") {
+        for (auto& date : readAs) {
+            if (const int at = date.find("T"); at >= 0) date[at] = ' ';
+        }
+    }
     const auto& frames = scratch.frameList();
     if (!is_latin1(values) &&
         std::any_of(frames.begin(), frames.end(), isLatin1Frame)) {
         return Fit::None;
     }
-    return text_properties(&scratch).value(key) == values ? Fit::All : Fit::Part;
+    return text_properties(&scratch).value(key) == readAs ? Fit::All : Fit::Part;
 }
 
 /**
@@ -731,6 +739,7 @@ inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
         return scratch_fit<TagLib::RIFF::Info::Tag>(key, values);
     }
     if (dynamic_cast<const TagLib::DSDIFF::DIIN::Tag*>(tag) != nullptr) {
+        if (!is_latin1(values)) return Fit::None;
         return scratch_fit<TagLib::DSDIFF::DIIN::Tag>(key, values);
     }
     if (dynamic_cast<const TagLib::Mod::Tag*>(tag) != nullptr) {
@@ -767,48 +776,76 @@ struct TagWrite {
         if (spellings == nullptr) return;
         for (const auto& spelling : *spellings) delta.erase(spelling);
     }
+
+    /** Whether the edit gives \a field to this tag. */
+    [[nodiscard]] bool gives(const TagLib::String& field) const {
+        return property_read_detail::has_value(delta, key_of(field));
+    }
+
+    /** How much of \a values, which it is given for \a field, the tag can hold. */
+    [[nodiscard]] Fit fit(const TagLib::String& field, const TagLib::StringList& values,
+                          const TagLib::PropertyMap& current) const {
+        const TagLib::String key = key_of(field);
+        const Fit whole = fit_of(tag, key, delta, current);
+        // The pair's total is one value, however many numbers stand there.
+        if (key == field || whole == Fit::None) return whole;
+        return values.size() == 1 ? Fit::All : Fit::Part;
+    }
 };
 
+/** Where a read of \a file puts \a tag among the tags of the file; 0 comes first. */
+inline int read_rank(const TagLib::File* file, const TagLib::Tag* tag) {
+    const auto* tags = dynamic_cast<const TagLib::TagUnion*>(file->tag());
+    for (int index = 0; tags != nullptr && index < property_read_detail::kUnionSlots;
+         ++index) {
+        if (tags->tag(index) == tag) return index;
+    }
+    return 0;
+}
+
 /**
- * The fields of \a changed that no tag in \a writes stores in full. A tag that can
- * hold nothing of a field is left as it is.
+ * Decide what each of \a writes, in the order of a read, does with the fields of \a
+ * changed. A tag that can hold nothing of a new value loses the old one, which would
+ * hide the new one or contradict it; when no tag can hold any of it, all stay as they
+ * are. Returns the fields of which a read will not show the whole value.
  */
 inline TagLib::StringList settle_fits(std::vector<TagWrite>& writes,
                                       const TagLib::PropertyMap& changed,
                                       const TagLib::PropertyMap& current) {
-    using property_read_detail::has_value;
-    std::map<TagLib::String, Fit> best;
-    for (auto& write : writes) {
-        std::vector<TagLib::String> refused;
-        for (const auto& [field, values] : changed) {
-            if (!has_text_value(values)) continue;
-            // A total of 0 is no total: to write it is to remove one.
-            if (property_read_detail::total_pair_of(field) != nullptr &&
-                pair_totals_detail::stated(
-                    pair_totals_detail::first_non_empty(values)).isEmpty()) {
-                continue;
-            }
-            const TagLib::String key = write.key_of(field);
-            Fit fit = Fit::None;
-            if (has_value(write.delta, key)) {
-                fit = fit_of(write.tag, key, write.delta, current);
-                if (fit == Fit::None) refused.push_back(key);
-                // The pair's total is one value, however many numbers stand there.
-                if (key != field && fit != Fit::None) {
-                    fit = values.size() == 1 ? Fit::All : Fit::Part;
-                }
-            }
-            best[field] = std::max(best[field], fit);
+    using namespace pair_totals_detail;
+    struct Refusal {
+        TagWrite* write;
+        TagLib::String key;
+        bool elsewhere;
+    };
+    std::vector<Refusal> refusals;
+    TagLib::StringList notStored;
+    for (const auto& [field, values] : changed) {
+        if (!has_text_value(values)) continue;
+        // A total of 0 is no total: to write it is to remove one.
+        const bool isTotal = property_read_detail::total_pair_of(field) != nullptr;
+        if (isTotal && stated(first_non_empty(values)).isEmpty()) continue;
+        Fit shown = Fit::None;
+        std::vector<TagWrite*> refusing;
+        for (auto& write : writes) {
+            if (!write.gives(field)) continue;
+            const Fit fit = write.fit(field, values, current);
+            if (fit == Fit::None) refusing.push_back(&write);
+            if (shown == Fit::None) shown = fit;
         }
-        for (const auto& key : refused) {
-            write.leave(key);
-            const auto* pair = property_read_detail::pair_of(key);
-            if (pair != nullptr) write.leave(pair->totalKey);
+        if (shown != Fit::All) notStored.append(field);
+        for (TagWrite* write : refusing) {
+            refusals.push_back({write, write->key_of(field), shown != Fit::None});
         }
     }
-    TagLib::StringList notStored;
-    for (const auto& [field, fit] : best) {
-        if (fit != Fit::All) notStored.append(field);
+    for (const auto& [write, key, elsewhere] : refusals) {
+        if (elsewhere) {
+            write->delta[key] = TagLib::StringList();
+            continue;
+        }
+        write->leave(key);
+        const auto* pair = property_read_detail::pair_of(key);
+        if (pair != nullptr) write->leave(pair->totalKey);
     }
     return notStored;
 }
@@ -869,6 +906,9 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
     for (TagLib::Tag* tag : targets.others) {
         writes.push_back({tag, delta_for_holder(tag, tag_delta(tag, false), spellings)});
     }
+    std::stable_sort(writes.begin(), writes.end(), [&](const auto& a, const auto& b) {
+        return read_rank(file, a.tag) < read_rank(file, b.tag);
+    });
     PropertyOutcome outcome;
     for (const auto& field : settle_fits(writes, edit.changed, dated)) {
         const auto it = spelled.find(field);

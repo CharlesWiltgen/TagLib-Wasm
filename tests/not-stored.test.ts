@@ -213,6 +213,12 @@ for (const backend of ["wasi", "emscripten"] as const) {
         modTitle: await kept(mod, { title: ["日本"] }),
         wmaNumber: await kept(wma, { ENCODINGTIME: ["Abc"] }),
         wmaDigits: await kept(wma, { ENCODINGTIME: ["5"] }),
+        wmaLargest: await kept(wma, { ENCODINGTIME: ["18446744073709551615"] }),
+        wmaTooLarge: await kept(wma, { PEAKVALUE: ["4294967296"] }),
+        // An ISO date reads with a space, and a podcast is a flag, there or not.
+        date: await kept(mp3, { date: ["2024-05-06T07:00:00Z"] }),
+        podcast: await kept(mp3, { PODCAST: ["true"] }),
+        noPodcast: await kept(mp3, { PODCAST: ["0"] }),
       }).toStrictEqual({
         colon: [["COMMENT:foo"], [undefined]],
         nonAscii: [["Größe"], [undefined]],
@@ -229,6 +235,46 @@ for (const backend of ["wasi", "emscripten"] as const) {
         modTitle: [["title"], [["title of song"]]],
         wmaNumber: [["ENCODINGTIME"], [undefined]],
         wmaDigits: [[], [["5"]]],
+        wmaLargest: [[], [["18446744073709551615"]]],
+        wmaTooLarge: [["PEAKVALUE"], [undefined]],
+        date: [[], [["2024-05-06 07:00:00Z"]]],
+        podcast: [[], [["1"]]],
+        noPodcast: [[], [undefined]],
+      });
+    });
+
+    it("keeps a WMA identifier when the new one is none", async () => {
+      const id = "D1607DBC-E323-4BE2-86A1-48A42A28441E";
+      expect(
+        await write(
+          wma,
+          { MEDIACLASSPRIMARYID: [id] },
+          { MEDIACLASSPRIMARYID: ["Music"] },
+        ),
+      ).toStrictEqual({
+        notStored: ["MEDIACLASSPRIMARYID"],
+        shown: { MEDIACLASSPRIMARYID: [id] },
+      });
+    });
+
+    // A WAV has an ID3v2 tag, which a read asks first, and RIFF INFO.
+    it("reports what a read will show when a file has several tags", async () => {
+      const page = "ARTISTWEBPAGE";
+      expect({
+        page: await write(
+          wav,
+          { [page]: ["http://old/"] },
+          { [page]: ["http://x/日本"] },
+        ),
+        genre: await write(wav, { genre: ["17"] }),
+        arranger: await write(wav, { ARRANGER: ["Smith, John"] }),
+      }).toStrictEqual({
+        page: { notStored: [], shown: { [page]: ["http://x/日本"] } },
+        genre: { notStored: ["genre"], shown: { genre: ["Rock"] } },
+        arranger: {
+          notStored: ["ARRANGER"],
+          shown: { ARRANGER: ["Smith", " John"] },
+        },
       });
     });
 
