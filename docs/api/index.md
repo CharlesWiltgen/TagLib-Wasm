@@ -2399,8 +2399,10 @@ accepted edits are made again on that.
 
 What makes the file longer is written first. If the disk is full, the save fails with
 `IO_FAILED` and the file is as it was. After that, a failure of the system throws
-`SAVE_FAILED`, and like a crash or a power cut it can leave the file half written. To be
-safe from that, save to a new path and rename the file yourself.
+`SAVE_FAILED`, and like a crash or a power cut it can leave the file half written. That
+includes a full disk where a copy of the file shares its blocks, as Finder’s Duplicate makes
+on APFS: there, also what stays in place needs space. To be safe from all that, save to a new
+path, rename that file yourself and reopen it.
 
 If another program changed or replaced the file since it was opened, or the target since
 `saveToFile()` was called, the save throws `FILE_CHANGED` and writes nothing. A symbolic

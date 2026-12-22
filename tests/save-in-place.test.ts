@@ -4,13 +4,16 @@
  * leaves the file as it was where the disk is full.
  */
 import {
+  appendFile,
   chmod,
   mkdir,
   mkdtemp,
+  open as openFile,
   readdir,
   readFile,
   rm,
   stat,
+  truncate,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -56,6 +59,9 @@ type WritingFs = {
     length: number,
     position: number,
   ) => number;
+  fsyncSync: (fd: number) => void;
+  futimesSync: (fd: number, atime: Date, mtime: Date) => void;
+  statfsSync: (path: string) => { bavail: number; bsize: number };
 };
 const nodeFs = getNodeFsSync() as unknown as WritingFs;
 
@@ -68,6 +74,37 @@ async function watchingWrites(
   nodeFs.writeSync = (fd, data, offset, length, position) => {
     before(position, length);
     return writeSync(fd, data, offset, length, position);
+  };
+  try {
+    await run();
+  } finally {
+    nodeFs.writeSync = writeSync;
+  }
+}
+
+/** Run `run` on a disk with `free` bytes left, where `flush` stands in for a flush. */
+async function onDiskWith(
+  free: number,
+  flush: () => void,
+  run: () => Promise<void>,
+): Promise<void> {
+  const { statfsSync, fsyncSync } = nodeFs;
+  nodeFs.statfsSync = () => ({ bavail: free, bsize: 1 });
+  nodeFs.fsyncSync = flush;
+  try {
+    await run();
+  } finally {
+    Object.assign(nodeFs, { statfsSync, fsyncSync });
+  }
+}
+
+/** Run `run` where the clock of the file system stands still at `time`, as FAT's can. */
+async function atFileTime(time: Date, run: () => Promise<void>): Promise<void> {
+  const { writeSync } = nodeFs;
+  nodeFs.writeSync = (fd, ...rest) => {
+    const wrote = writeSync(fd, ...rest);
+    nodeFs.futimesSync(fd, time, time);
+    return wrote;
   };
   try {
     await run();
@@ -93,6 +130,17 @@ for (const backend of BACKENDS) {
       const { title } = file.tag();
       file.dispose();
       return title;
+    };
+
+    /** A song with room for a longer title, so that the file stays as long as it is. */
+    const withRoom = async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(await bytesAt(MP3));
+      file.tag().setTitle("Room");
+      file.save();
+      const bytes = file.getFileBuffer().slice();
+      file.dispose();
+      return bytes;
     };
 
     it.skipIf(!posix)("keeps what belongs to the file", () =>
@@ -228,6 +276,112 @@ for (const backend of BACKENDS) {
         expect(await readdir(dir)).toStrictEqual([]);
       }));
 
+    it("does not give an empty file for one that a failed save left behind", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const bytes = await withRoom();
+        await writeFile(path, bytes);
+        const file = await open(path);
+        file.tag().setTitle("Failed");
+        await watchingWrites(
+          () => {
+            throw diskFull();
+          },
+          async () => {
+            expectThrows(() => file.save(), "SAVE_FAILED");
+          },
+        );
+        expect(file.isValid()).toBe(false);
+        expectThrows(() => file.getFileBuffer(), "HANDLE_INVALIDATED");
+        file.dispose();
+        expect(await bytesAt(path)).toStrictEqual(bytes);
+      }));
+
+    // Where a disk shares the blocks of copies (APFS, Btrfs), what is written over them
+    // needs space too, and only a flush tells that there is none.
+    it("asks a nearly full disk whether it has the save", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const bytes = await withRoom();
+        const save = async (title: string, free: number, flush: () => void) => {
+          await writeFile(path, bytes);
+          const file = await open(path);
+          file.tag().setTitle(title);
+          let code = "saved";
+          await onDiskWith(free, flush, async () => {
+            try {
+              await file.saveToFile();
+            } catch (error) {
+              code = (error as { code: string }).code;
+            }
+          });
+          file.dispose();
+          return code;
+        };
+        const full = () => {
+          throw diskFull();
+        };
+        const long = "Long ".repeat(100_000);
+        const grown = await save(long, 1000, full);
+        const kept = await bytesAt(path);
+        let flushes = 0;
+        const count = () => void flushes++;
+        expect([
+          grown,
+          await save("Short", 1000, full),
+          await save("Short", 1000, count),
+          flushes,
+          await save("Short", 1e12, full),
+        ]).toStrictEqual(["IO_FAILED", "SAVE_FAILED", "saved", 1, "saved"]);
+        expect(kept).toStrictEqual(bytes);
+      }));
+
+    it("sees the save of another open file within one step of the clock", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const time = new Date(1e12);
+        await writeFile(path, await bytesAt(MP3));
+        const first = await open(path);
+        first.tag().setTitle("0000");
+        await first.saveToFile();
+        first.dispose();
+        await utimes(path, time, time);
+        await atFileTime(time, async () => {
+          const { size } = await stat(path);
+          const a = await open(path);
+          const b = await open(path);
+          a.tag().setTitle("AAAA");
+          b.tag().setArtist(b.tag().artist.toUpperCase());
+          await a.saveToFile();
+          const after = await stat(path);
+          expect([after.size, after.mtimeMs]).toStrictEqual([size, 1e12]);
+          await expectRejects(() => b.saveToFile(), "FILE_CHANGED");
+          a.tag().setTitle("AAA2");
+          await a.saveToFile();
+          a.dispose();
+          b.dispose();
+        });
+        expect(await titleAt(path)).toBe("AAA2");
+      }));
+
+    it("saves many times through one open file", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        await writeFile(path, await bytesAt(MP3));
+        const file = await open(path);
+        for (let i = 0; i < 30; i++) {
+          file.tag().setTitle(`Save ${i}`);
+          file.save();
+        }
+        const queued = [0, 1, 2].map((i) => {
+          file.tag().setTitle(`Queued ${i}`);
+          return file.saveToFile();
+        });
+        await Promise.all(queued);
+        file.dispose();
+        expect(await titleAt(path)).toBe("Queued 2");
+      }));
+
     it("says that the file may be half written when the write stops later", () =>
       inFolder(async (dir) => {
         const path = join(dir, "song.mp3");
@@ -313,6 +467,35 @@ describe("[wasi] a file that is read and written at the same time", () => {
       expect(saves[0]).toBeGreaterThan(0);
       expect(saves[0]).toBeLessThan(size / 2);
       expect(saves[1]).toBe(0);
+    }));
+});
+
+// The file is sparse, which Windows needs a flag for.
+describe.skipIf(!posix)("[wasi] a file over 2 GB", () => {
+  it("is edited where it is", () =>
+    inFolder(async (dir) => {
+      const path = join(dir, "large.flac");
+      const size = 2 ** 31 + 5_000_000;
+      const start = await bytesAt(FIXTURE_PATH.flac);
+      await writeFile(path, start);
+      await truncate(path, size);
+      await appendFile(path, "the end");
+      const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+      const file = await taglib.open(path);
+      file.tag().setTitle("Large");
+      file.save();
+      file.dispose();
+      const saved = await taglib.open(path);
+      const { title } = saved.tag();
+      saved.dispose();
+      const disk = await openFile(path);
+      const end = new Uint8Array(8);
+      await disk.read(end, 0, 8, (await disk.stat()).size - 8);
+      await disk.close();
+      expect([title, new TextDecoder().decode(end)]).toStrictEqual([
+        "Large",
+        "\0the end",
+      ]);
     }));
 });
 

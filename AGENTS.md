@@ -243,8 +243,8 @@ audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only
 // links and other attributes; with a path it writes there and leaves the source
 // alone. A partial handle re-reads the source and makes the accepted edits again.
 // FILE_CHANGED: another program changed the file since it was opened; nothing was
-// written. A full disk leaves the file as it was. After that, a failure (SAVE_FAILED),
-// a crash or a power cut can leave it half written. A save that failed while it was
+// written. A disk without room for a longer file leaves it as it was (IO_FAILED). After
+// that, a failure (SAVE_FAILED), a crash or a power cut can leave it half written. A save that failed while it was
 // written invalidates the handle, and later saves reject until it is reopened.
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws INVALID_ARGUMENT on a partial load — open with { partial: false } — and a code of the category "file" if WASI path-mode read-back fails; never returns empty on failure)
 

@@ -636,8 +636,8 @@ unless the path takes the host-buffer fallback (for example a POSIX path with
 `save()` changes the opened file, and `saveToFile()` can write to a different path and
 leaves the source alone. The file is changed where it is, so it keeps its permissions,
 dates, links and other attributes. If another program changed it since it was opened, the
-save throws `FILE_CHANGED` and writes nothing. If the disk is full, the file stays as it
-was; a crash or a power cut during the write can leave it half written. A WASI path open
+save throws `FILE_CHANGED` and writes nothing. If the disk has no room for a longer file, it
+stays as it was; a crash or a power cut during the write can leave it half written. A WASI path open
 saves in parts, so also files larger than 2 GB can be edited.
 A partially loaded handle saves with `saveToFile()`: it reads the complete source, makes
 the accepted edits again on that, and writes the result.

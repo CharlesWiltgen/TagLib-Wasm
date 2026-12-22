@@ -21,6 +21,9 @@ export interface NativeCall extends Pick<ErrorContext, "operation" | "cause"> {
 /** What the C++ code says beside the code, or "". */
 type Raise = (message: string, call: NativeCall) => TagLibError;
 
+/** TL_ERROR_DEAD_HANDLE */
+export const DEAD_HANDLE = -10;
+
 /** By tl_error_code (src/capi/core/taglib_core.h); tests/native-error.test.ts compares. */
 export const NATIVE_ERRORS: Readonly<Record<number, Raise>> = {
   // TL_ERROR_NOT_AUDIO
@@ -71,8 +74,7 @@ export const NATIVE_ERRORS: Readonly<Record<number, Raise>> = {
   // TL_ERROR_SAVE_REFUSED: the message names what a save would lose.
   [-9]: (message, context) =>
     taglibError("SAVE_REFUSED", message, { reason: "unsafe-content" }, context),
-  // TL_ERROR_DEAD_HANDLE
-  [-10]: (_, context) =>
+  [DEAD_HANDLE]: (_, context) =>
     taglibError("HANDLE_INVALIDATED", "An earlier save failed", {}, context),
 };
 

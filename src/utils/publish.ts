@@ -7,6 +7,10 @@
  * goes beyond the old end is written first: where the disk is full, that fails, and the
  * file gets its old length back. After that a failure, a crash or a power cut can leave
  * the file half written.
+ *
+ * Where a disk shares the blocks of copies (APFS, Btrfs), writing over them takes space
+ * too, and a write can succeed for which there is none. Only a flush tells, but it takes
+ * ten times as long as a small save, so it is done where the disk is nearly full.
  */
 import { type TagLibError, taglibError } from "../errors/base.ts";
 import {
@@ -21,8 +25,10 @@ import { savedButUnusable } from "../errors/save-error.ts";
 import {
   type FileIdentity,
   identityFromStat,
+  noteUnseenWrite,
   sameFileIdentity,
   sameFileVersion,
+  sameMtime,
 } from "./file-identity.ts";
 import type { TargetRelation } from "./file.ts";
 import { joinHostPath, splitHostPath } from "./path.ts";
@@ -49,6 +55,9 @@ const CHUNK_SIZE = 1024 * 1024;
 
 /** Written ranges this near to each other are written as one. */
 const NEAR = 64 * 1024;
+
+/** With less space than this beside a save, the disk is nearly full. */
+const SPARE = 64 * 1024 * 1024;
 
 const OPERATION = "write";
 
@@ -156,18 +165,25 @@ const stoppedPartway = (target: string, cause: unknown): TagLibError =>
     { operation: OPERATION, path: target, cause },
   );
 
-/** Make `file`, which has `oldSize` bytes, hold `content`. */
+/** Make `file`, which has `oldSize` bytes and is at `path`, hold `content`. */
 function writeInto(
+  fs: SyncFs,
+  path: string,
   file: SyncFile,
   oldSize: number,
   content: FileContent,
   target: string,
 ): void {
+  const free = fs.freeSpace(path) ?? 0;
+  const flush = () => {
+    if (free < content.size + SPARE) file.flush();
+  };
   const write = ({ from, to }: Span) =>
     file.write(content.read(from, to - from), from);
   const { size } = content;
   try {
     for (const span of forwards(oldSize, size)) write(span);
+    if (size > oldSize) flush();
   } catch (error) {
     try {
       file.truncate(oldSize);
@@ -180,6 +196,7 @@ function writeInto(
     const end = Math.min(oldSize, size);
     for (const span of spansInOrder(content.ranges(), end)) write(span);
     if (size < oldSize) file.truncate(size);
+    flush();
   } catch (error) {
     throw stoppedPartway(target, error);
   }
@@ -283,16 +300,33 @@ export function publicationExpectation(
 const destinationChanged = (path: string): TagLibError =>
   fileChanged(path, "It changed before the save was finished", OPERATION);
 
-/** Run `write`, and close `file`. Gives the identity of the file that was written. */
+/** The identity of `file` after a write, or undefined where it cannot be told. */
+function writtenIdentity(
+  file: SyncFile,
+  before: FileIdentity,
+): FileIdentity | undefined {
+  try {
+    const now = file.identity();
+    if (now === undefined || !sameMtime(before, now)) return now;
+    noteUnseenWrite(now);
+    return file.identity();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Run `write`, which gives the identity that the file had, and close `file`. Gives the
+ * identity of the file that was written.
+ */
 function finish(
   file: SyncFile,
   target: string,
-  write: () => void,
+  write: () => FileIdentity,
 ): FileIdentity {
   let identity: FileIdentity | undefined;
   try {
-    write();
-    identity = file.identity();
+    identity = writtenIdentity(file, write());
   } catch (error) {
     try {
       file.close();
@@ -331,7 +365,8 @@ function overwrite(
     const opened = file.identity();
     if (opened === undefined) throw identityUnavailable(target, OPERATION);
     if (!sameFileVersion(expected, opened)) throw destinationChanged(target);
-    writeInto(file, opened.size, content, target);
+    writeInto(fs, target, file, opened.size, content, target);
+    return opened;
   });
 }
 
@@ -372,7 +407,14 @@ function create(
     return finish(file, target, () => {
       made = file.identity();
       if (made === undefined) throw identityUnavailable(target, OPERATION);
-      writeInto(file, 0, content, target);
+      try {
+        writeInto(fs, resolved, file, 0, content, target);
+      } catch (error) {
+        // On FAT, a file gets another identity with its first byte.
+        made = file.identity();
+        throw error;
+      }
+      return made;
     });
   } catch (error) {
     removeUnfinished(fs, resolved, made);

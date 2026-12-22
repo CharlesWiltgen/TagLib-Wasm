@@ -9,6 +9,7 @@
  */
 
 import { taglibError } from "../../errors/base.ts";
+import { DEAD_HANDLE, nativeError } from "../native-error.ts";
 import type { WasiModule } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import type { FileIdentity } from "../../utils/file-identity.ts";
@@ -214,6 +215,8 @@ export function loadPath(
 /** The content of a handle opened by path, or undefined for any other. */
 export function pathContent(state: HandleState): FileContent | undefined {
   if (state.live === 0 || state.filePath === null) return undefined;
+  // It has none after a failed save, which must not be taken for an empty file.
+  if (!isValid(state)) throw nativeError(DEAD_HANDLE, "");
   return liveContent(state.wasi, state.live);
 }
 
