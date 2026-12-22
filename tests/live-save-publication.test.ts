@@ -343,6 +343,156 @@ describe("publication failure and retry", () => {
   }
 });
 
+type NodeCalls = {
+  openSync: (path: string, flags: string) => number;
+  closeSync: (fd: number) => void;
+  readSync: (...args: [number, Uint8Array, number, number, number]) => number;
+  writeSync: (...args: [number, Uint8Array, number, number, number]) => number;
+};
+
+/** Run `run` with some calls of the file system replaced, given the real ones. */
+async function withCalls(
+  replace: (real: NodeCalls) => Partial<NodeCalls>,
+  run: () => Promise<unknown>,
+): Promise<void> {
+  const fs = getNodeFsSync() as unknown as NodeCalls;
+  const { openSync, closeSync, readSync, writeSync } = fs;
+  const real = { openSync, closeSync, readSync, writeSync };
+  Object.assign(fs, replace(real));
+  try {
+    await run();
+  } finally {
+    Object.assign(fs, real);
+  }
+}
+
+describe("a file system that does a part, or fails late", () => {
+  for (const backend of BACKENDS) {
+    const inFolder = async (
+      run: (dir: string, src: string, tl: TagLib) => Promise<void>,
+    ) => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-calls-"));
+      const src = join(dir, "src.mp3");
+      await writeFile(src, await bytesAt(MP3));
+      try {
+        await run(
+          dir,
+          src,
+          await TagLib.initialize({ forceWasmType: backend }),
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    };
+
+    it(`[${backend}] goes on after a read or a write of only a part`, () =>
+      inFolder(async (dir, src, tl) => {
+        const [whole, inParts] = [join(dir, "whole.mp3"), join(dir, "p.mp3")];
+        const saveTwice = async (path: string) => {
+          using file = await tl.open(src);
+          for (const title of ["Part ".repeat(3000), "Short"]) {
+            file.tag().setTitle(title);
+            await file.saveToFile(path);
+          }
+        };
+        await saveTwice(whole);
+        await withCalls(
+          ({ readSync, writeSync }) => ({
+            readSync: (fd, data, offset, length, at) =>
+              readSync(fd, data, offset, Math.min(length, 1000), at),
+            writeSync: (fd, data, offset, length, at) =>
+              writeSync(fd, data, offset, Math.min(length, 1000), at),
+          }),
+          () => saveTwice(inParts),
+        );
+        expect(await bytesAt(inParts)).toStrictEqual(await bytesAt(whole));
+      }));
+
+    it(`[${backend}] does not call a save done whose file could not be closed`, () =>
+      inFolder(async (_dir, src, tl) => {
+        using file = await tl.open(src, { partial: false });
+        file.tag().setTitle("Unsure");
+        await withCalls(
+          ({ openSync, closeSync }) => {
+            let written: number | undefined;
+            return {
+              openSync(path, flags) {
+                const fd = openSync(path, flags);
+                if (flags === "r+") written = fd;
+                return fd;
+              },
+              closeSync(fd) {
+                closeSync(fd);
+                if (fd === written) throw new Error("EIO: i/o error, close");
+              },
+            };
+          },
+          () => expectRejects(() => file.saveToFile(), "SAVE_FAILED"),
+        );
+        expect(file.isValid()).toBe(false);
+      }));
+
+    it(`[${backend}] leaves a file alone that took the place of an unfinished one`, () =>
+      inFolder(async (dir, src, tl) => {
+        const target = join(dir, "new.mp3");
+        const other = enc.encode("the file of another program");
+        await writeFile(`${target}.other`, other);
+        using file = await tl.open(src);
+        await withCalls(
+          () => ({
+            writeSync() {
+              renameSync(`${target}.other`, target);
+              throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+            },
+          }),
+          () => expectRejects(() => file.saveToFile(target), "IO_FAILED"),
+        );
+        expect(await bytesAt(target)).toStrictEqual(other);
+      }));
+  }
+
+  it("compares with the whole of what the file has, also after a read of a part", async () => {
+    const path = await createTempFile(".bin");
+    const wanted = new Uint8Array(100_000);
+    await writeFile(path, wanted.slice().fill(1, 50_000));
+    await withCalls(
+      ({ readSync }) => ({
+        readSync: (fd, data, offset, length, at) =>
+          readSync(fd, data, offset, Math.min(length, 1000), at),
+      }),
+      async () =>
+        commitContent(path, () => bytesContent(wanted), {
+          expectation: captureDestinationExpectation(path),
+        }),
+    );
+    expect(Buffer.compare(await readFile(path), wanted)).toBe(0);
+  });
+
+  it("[wasi] says when the source changed while it was copied", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const src = await createTempFile(".mp3");
+    const target = await createTempFile(".mp3");
+    const original = await bytesAt(MP3);
+    await writeFile(src, original);
+    using file = await tl.open(src, { partial: false });
+    file.tag().setTitle("Mixed");
+    let changed = false;
+    await withCalls(
+      ({ writeSync }) => ({
+        writeSync(...args) {
+          const isFirst = !changed;
+          changed = true;
+          if (isFirst) writeFileSync(src, original.subarray(0, 100_000));
+          return writeSync(...args);
+        },
+      }),
+      () =>
+        expectRejects(() => file.saveToFile(target), "SAVE_FAILED", "copied"),
+    );
+    expect(changed).toBe(true);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("symlink publication", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] updates the target and preserves the symlink`, async () => {

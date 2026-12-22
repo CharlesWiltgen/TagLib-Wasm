@@ -5,10 +5,13 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { requireFileIdentity } from "../src/utils/file.ts";
-import { createPartialBacking } from "../src/taglib/persistence.ts";
+import {
+  createPartialBacking,
+  saveInMemory,
+} from "../src/taglib/persistence.ts";
 import { savePartial } from "../src/taglib/partial-save.ts";
 import type { WasmFileHandle } from "../src/wasm.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 
 function fakeHandle(save: () => void) {
@@ -74,6 +77,22 @@ describe("partial-save render outcome", () => {
     expect(result.liveInvalidated).toStrictEqual(false);
     expect(result.freshInvalidated).toStrictEqual(true);
     expect(result.targetBytes).toStrictEqual(result.sourceBytes);
+  });
+});
+
+describe("a save that leaves nothing", () => {
+  it("fails, and is not written", () => {
+    const { handle, wasInvalidated } = fakeHandle(() => {});
+    const empty = Object.assign(handle, {
+      isEdited: () => true,
+      getBufferSize: () => 0,
+    });
+    expectThrows(
+      () => saveInMemory(empty, undefined, "/a.mp3"),
+      "SAVE_FAILED",
+      "empty file",
+    );
+    expect(wasInvalidated()).toBe(true);
   });
 });
 
