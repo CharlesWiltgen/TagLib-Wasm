@@ -478,12 +478,16 @@ inline bool states_shown_totals(const TagLib::StringList& numbers,
 inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
                             const TagLib::PropertyMap& current) {
     const TagLib::PropertyMap asRead = by_field(current);
+    const TagLib::PropertyMap shown = stated_fields(current);
     PartedEdit edit;
     for (const auto& [key, values] : delta) {
         // No values is a removal, which every tag takes. A number or total as read
         // ("3/12", "3/", a total of 0) is no edit, whatever the tag shows beside it
-        // (own_total).
-        if (!values.isEmpty() && values == asRead.value(canonical_spelling(key))) {
+        // (own_total), and nor is a total that stands in the number (stated_fields).
+        const TagLib::String field = canonical_spelling(key);
+        const bool isTotal = property_read_detail::total_pair_of(field) != nullptr;
+        if (!values.isEmpty() && (values == asRead.value(field) ||
+                                  (isTotal && values == shown.value(field)))) {
             edit.asShown[key] = values;
             continue;
         }

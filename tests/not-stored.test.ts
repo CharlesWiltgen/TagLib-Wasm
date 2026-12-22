@@ -164,6 +164,31 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expect(zero.notStored).toStrictEqual([]);
     });
 
+    it("reports no total that the file shows already, in the number or beside it", async () => {
+      const both = { trackNumber: ["3"], totalTracks: ["12"], title: ["T"] };
+      const total = { totalTracks: ["12"] };
+      const seen: Record<string, unknown> = {};
+      for (const [name, path] of Object.entries({ mp3, m4a, wav, flac })) {
+        const { notStored } = await write(path, both, both);
+        const alone = await write(path, both, total);
+        const file = await open(path);
+        file.setProperties(both);
+        file.setProperties(both, { strict: true });
+        file.save();
+        const bytes = file.getFileBuffer().slice();
+        file.setProperties(total, { strict: true });
+        file.save();
+        const rewritten = Buffer.compare(file.getFileBuffer(), bytes) !== 0;
+        file.dispose();
+        seen[name] = [notStored, alone.notStored, rewritten];
+      }
+      expect(seen).toStrictEqual(
+        Object.fromEntries(
+          ["mp3", "m4a", "wav", "flac"].map((name) => [name, [[], [], false]]),
+        ),
+      );
+    });
+
     it("lists the keys once, in the caller's order", async () => {
       const file = await open(mod);
       const seen = file.setProperties({
