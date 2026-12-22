@@ -183,6 +183,20 @@ describe("queued saves adopt their predecessor's commit", () => {
       });
     });
 
+    it(`[${backend}] three queued saves to one file all apply`, async () => {
+      await withTempDir(async (dir) => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const target = join(dir, "copy.mp3");
+        const file = await tl.open(new Uint8Array(await readFile(MP3)));
+        file.setProperties({ title: ["Three"] });
+        await Promise.all([1, 2, 3].map(() => file.saveToFile(target)));
+        file.dispose();
+        const saved = await tl.open(target);
+        expect(saved.getProperty("title")).toStrictEqual(["Three"]);
+        saved.dispose();
+      });
+    });
+
     it(`[${backend}] a queued save rejects another program's change, a later call accepts it`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MP3));
