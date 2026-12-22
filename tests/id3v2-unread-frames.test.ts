@@ -1223,6 +1223,57 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       }
     });
 
+    it(`[${backend}] removing ID3v1 is refused only for a frame its value replaces`, async () => {
+      // One place decides which frames a value replaces (taglib-mfmy.93).
+      const v1 = (at: number, value: string) => {
+        const block = new Uint8Array(128);
+        block.set(enc.encode("TAG"));
+        block.set(enc.encode(value), at);
+        block[127] = 255;
+        return block;
+      };
+      const locked = (version: 3 | 4, id: string, format: number) =>
+        frame(version, id, enc.encode("\u0007\u0003engsecret"), { format });
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const outcomes: unknown[] = [];
+      for (const [version, id, format, block] of [
+        // Such a comment does not say whether it is the one ID3v1 has: it stays.
+        [4, "COMM", V24_ENCRYPTED, v1(97, "V1Comment")],
+        [4, "COMM", V24_GROUPED, v1(97, "V1Comment")],
+        // A date takes the place of the day and the time.
+        [3, "TDAT", 0x40, v1(93, "1999")],
+        [3, "TIME", 0x40, v1(93, "1999")],
+      ] as const) {
+        const kept = locked(version, id, format);
+        const source = cat(
+          await FILES.mp3(
+            tag(version, 0, text(version, "TALB", "Al"), kept, padding),
+          ),
+          block,
+        );
+        const file = await tl.open(source);
+        let outcome: unknown;
+        try {
+          outcome = file.save({ id3v1: "remove", id3v2Version: version });
+        } catch (error) {
+          outcome = /ID3v2 frame (\w+)/.exec(String(error))?.[1];
+        }
+        const out = file.getFileBuffer();
+        outcomes.push([
+          outcome,
+          framesIn(out, version).includes(hex(kept)),
+          file.getProperty("comment"),
+        ]);
+        file.dispose();
+      }
+      expect(outcomes).toStrictEqual([
+        [true, true, ["V1Comment"]],
+        [true, true, ["V1Comment"]],
+        ["TDAT", true, undefined],
+        ["TIME", true, undefined],
+      ]);
+    });
+
     it(`[${backend}] ID3v1 takes one genre a TCON names twice`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const genres: number[] = [];

@@ -130,23 +130,23 @@ inline bool unreadable_comm_matches_description(
 }
 
 /**
- * Drop frames under \a frameId that TagLib could not model (an encrypted or
- * compressed UnknownFrame under TIT2, TCOM, COMM, ...), so an explicit write
- * or clear supersedes them instead of leaving them beside the new frame. TXXX
- * is skipped: its description cannot be resolved per write. A COMM is dropped
+ * The frames under \a frameId that TagLib could not model (an encrypted or
+ * compressed UnknownFrame under TIT2, TCOM, COMM, ...), which an explicit write
+ * or clear supersedes instead of leaving them beside the new frame. TXXX
+ * is skipped: its description cannot be resolved per write. A COMM counts
  * only when its description is provably \a commDescription.
  */
-inline void drop_unreadable_id3v2_frames(
-    TagLib::ID3v2::Tag* tag, std::string_view frameId,
+inline std::vector<TagLib::ID3v2::Frame*> unreadable_id3v2_frames(
+    const TagLib::ID3v2::Tag* tag, std::string_view frameId,
     const TagLib::String* commDescription = nullptr) {
-    if (tag == nullptr || frameId.empty() || frameId == "TXXX") return;
+    std::vector<TagLib::ID3v2::Frame*> dead;
+    if (frameId.empty() || frameId == "TXXX") return dead;
     const bool textField = frameId[0] == 'T';
     const bool comment = frameId == "COMM";
-    if (!textField && !comment) return;
-    if (comment && commDescription == nullptr) return;
+    if (!textField && !comment) return dead;
+    if (comment && commDescription == nullptr) return dead;
     const TagLib::ByteVector id(frameId.data(),
                                 static_cast<unsigned int>(frameId.size()));
-    std::vector<TagLib::ID3v2::Frame*> dead;
     for (TagLib::ID3v2::Frame* frame : tag->frameList(id)) {
         if (textField &&
             dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(frame) !=
@@ -160,7 +160,7 @@ inline void drop_unreadable_id3v2_frames(
         }
         dead.push_back(frame);
     }
-    for (TagLib::ID3v2::Frame* frame : dead) tag->removeFrame(frame);
+    return dead;
 }
 
 namespace id3v2_delta_detail {
@@ -290,28 +290,31 @@ inline void apply_group(TagLib::ID3v2::Tag* tag,
     if (created != nullptr) tag->addFrame(created);
 }
 
-/** Drop unreadable frames each single-frame edit supersedes. */
-inline void drop_superseded_unreadable(TagLib::ID3v2::Tag* tag,
-                                       const TagLib::PropertyMap& single) {
-    using TagLib::ID3v2::Frame;
-    for (const auto& [key, values] : single) {
-        const std::string frameId = id3v2_property_frame_id(key, values);
-        if (frameId == "TDRC") {
-            // Kept from an older tag, a day and time would join the new date.
-            tag->removeFrames("TDAT");
-            tag->removeFrames("TIME");
-        }
-        if (frameId != "COMM") {
-            drop_unreadable_id3v2_frames(tag, frameId);
-        } else if (key == "COMMENT") {
-            const TagLib::String description;
-            drop_unreadable_id3v2_frames(tag, frameId, &description);
-        } else if (key.startsWith(Frame::commentPrefix)) {
-            const TagLib::String description =
-                key.substr(Frame::commentPrefix.size());
-            drop_unreadable_id3v2_frames(tag, frameId, &description);
+/** A delta by the way its keys are written: Frame::splitProperties' rule. */
+struct SplitDelta {
+    TagLib::PropertyMap single;
+    TagLib::PropertyMap tipl;
+    TagLib::PropertyMap tmcl;
+};
+
+inline SplitDelta split_delta(const TagLib::PropertyMap& delta) {
+    using namespace TagLib::ID3v2;
+    SplitDelta split;
+    for (const auto& [key, values] : delta) {
+        if (TextIdentificationFrame::involvedPeopleMap().contains(key)) {
+            split.tipl[key] = values;
+        } else if (key.startsWith(Frame::instrumentPrefix)) {
+            split.tmcl[key] = values;
+        } else if (key == "PODCAST") {
+            // PCST is the flag itself and holds no value: there for yes, absent
+            // for no.
+            const bool yes = !values.isEmpty() && flag_value(values.front());
+            split.single[key] = yes ? values : TagLib::StringList();
+        } else {
+            split.single[key] = values;
         }
     }
+    return split;
 }
 
 /** True when \a delta removes any key \a frameProps projects. */
@@ -368,6 +371,36 @@ inline void inherit_identity(TagLib::ID3v2::Frame* created,
 }  // namespace id3v2_delta_detail
 
 /**
+ * The frames of \a tag that apply_id3v2_delta() drops for \a delta without having
+ * read them: those that cannot be read, and the day and time a date replaces.
+ */
+inline std::set<TagLib::ID3v2::Frame*> superseded_id3v2_frames(
+    const TagLib::ID3v2::Tag* tag, const TagLib::PropertyMap& delta) {
+    using TagLib::ID3v2::Frame;
+    std::set<Frame*> superseded;
+    const auto add = [&](const auto& frames) {
+        superseded.insert(frames.begin(), frames.end());
+    };
+    for (const auto& [key, values] : id3v2_delta_detail::split_delta(delta).single) {
+        const std::string frameId = id3v2_property_frame_id(key, values);
+        if (frameId == "TDRC") {
+            // Kept from an older tag, a day and time would join the new date.
+            add(tag->frameList("TDAT"));
+            add(tag->frameList("TIME"));
+        }
+        if (frameId != "COMM") {
+            add(unreadable_id3v2_frames(tag, frameId));
+        } else if (key == "COMMENT" || key.startsWith(Frame::commentPrefix)) {
+            const TagLib::String description =
+                key == "COMMENT" ? TagLib::String()
+                                 : key.substr(Frame::commentPrefix.size());
+            add(unreadable_id3v2_frames(tag, frameId, &description));
+        }
+    }
+    return superseded;
+}
+
+/**
  * Apply \a delta (an empty list removes the key) to \a tag, touching only the
  * frames whose own projection carries an edited key.
  */
@@ -378,25 +411,8 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     using namespace id3v2_delta_detail;
     if (tag == nullptr || delta.isEmpty()) return;
 
-    // Frame::splitProperties' rule, from public data only.
-    PropertyMap single;
-    PropertyMap tipl;
-    PropertyMap tmcl;
-    for (const auto& [key, values] : delta) {
-        if (TextIdentificationFrame::involvedPeopleMap().contains(key)) {
-            tipl[key] = values;
-        } else if (key.startsWith(Frame::instrumentPrefix)) {
-            tmcl[key] = values;
-        } else if (key == "PODCAST") {
-            // PCST is the flag itself and holds no value: there for yes, absent
-            // for no.
-            const bool yes = !values.isEmpty() && flag_value(values.front());
-            single[key] = yes ? values : StringList();
-        } else {
-            single[key] = values;
-        }
-    }
-    drop_superseded_unreadable(tag, single);
+    const auto& [single, tipl, tmcl] = split_delta(delta);
+    for (Frame* frame : superseded_id3v2_frames(tag, delta)) tag->removeFrame(frame);
 
     // Never copy tag->frameList(): its List deletes the frames it holds.
     std::vector<Frame*> frames;

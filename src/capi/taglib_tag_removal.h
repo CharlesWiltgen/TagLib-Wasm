@@ -46,9 +46,9 @@ inline TagLib::PropertyMap lost_fields(const TagLib::PropertyMap& before,
     return lost;
 }
 
-/** Write the \a lost fields of the read \a before to \a own alone. */
-inline void give_fields(TagLib::Tag* own, TagLib::PropertyMap lost,
-                        const TagLib::PropertyMap& before) {
+/** The edit that writes the \a lost fields of the read \a before to \a own alone. */
+inline TagLib::PropertyMap giving_delta(TagLib::Tag* own, TagLib::PropertyMap lost,
+                                        const TagLib::PropertyMap& before) {
     using namespace pair_totals_detail;
     for (const auto& pair : kPairs) {
         if (!lost.contains(pair.numberKey) || !lost.contains(pair.totalKey)) continue;
@@ -62,12 +62,15 @@ inline void give_fields(TagLib::Tag* own, TagLib::PropertyMap lost,
             lost[pair.numberKey] = map_with_total(numbers, TagLib::String(), false);
         }
     }
-    const PropertySpellings& spellings = property_spellings();
-    property_patch_detail::apply_tag_delta(
-        own,
-        with_spellings_removed(
-            reconcile_pair_totals(own, text_properties(own), lost, before, true), spellings),
-        before, {});
+    return with_spellings_removed(
+        reconcile_pair_totals(own, text_properties(own), lost, before, true),
+        property_spellings());
+}
+
+/** Write the \a lost fields of the read \a before to \a own alone. */
+inline void give_fields(TagLib::Tag* own, const TagLib::PropertyMap& lost,
+                        const TagLib::PropertyMap& before) {
+    property_patch_detail::apply_tag_delta(own, giving_delta(own, lost, before), before, {});
 }
 
 /** What an ID3v1 \a block states, as a read gives it. */
@@ -147,18 +150,16 @@ inline Id3v1OnlyFields id3v1_only_fields(TagLib::MPEG::File* mpeg) {
 }
 
 /**
- * The ID of a frame of \a mpeg's ID3v2 tag that cannot be read, of a field of
- * \a only: giving the field would write over it. "" for none.
+ * The ID of a frame of \a mpeg's ID3v2 tag that cannot be read and that giving it
+ * the fields of \a only would drop. "" for none.
  */
 inline std::string id3v1_only_conflict(TagLib::MPEG::File* mpeg, const Id3v1OnlyFields& only) {
-    const TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(false);
-    if (v2 == nullptr) return {};
-    for (const auto& [field, _] : only.fields) {
-        const TagLib::ByteVector id = TagLib::ID3v2::Frame::keyToFrameID(field);
-        if (id.isEmpty()) continue;
-        for (const auto* frame : v2->frameList(id)) {
-            if (id3v2_tags_detail::is_opaque(frame)) return {id.data(), id.size()};
-        }
+    TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(false);
+    if (v2 == nullptr || only.fields.isEmpty()) return {};
+    const auto delta = tag_removal_detail::giving_delta(v2, only.fields, only.before);
+    for (const auto* frame : superseded_id3v2_frames(v2, delta)) {
+        if (!id3v2_tags_detail::is_opaque(frame)) continue;
+        return id3v2_tags_detail::to_std_string(frame->frameID());
     }
     return {};
 }
