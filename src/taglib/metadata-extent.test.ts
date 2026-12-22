@@ -125,20 +125,33 @@ describe("metadataFitsInHeader", () => {
         [flagged, damaged, audio],
         [flagged, flagged.subarray(0, 10), audio],
       ].map((parts) => id3v2End(concat(...parts))),
-    ).toStrictEqual([30, 40, 60, 70, 40, 40]);
+    ).toStrictEqual([30, 40, 60, 70, 30, 40]);
   });
 
-  it("knows a missing footer by whatever audio stands in its place", () => {
+  it("takes unknown bytes for a footer only where a mark stands behind them", () => {
     const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
-    const audio = ["fLaC", "TTA1", "OggS", "MAC ", "MPCK", "MP+", "wvpk"];
-    const marks = audio.concat("RIFF", "FORM", "\u00FF\u00FB", "\u00FF\u00F1");
-    marks.push("TAG", "APETAGEX");
-    const ends = marks.map((mark) =>
+    const marks = ["fLaC", "TTA1", "OggS", "MAC ", "MPCK", "MP+", "wvpk"];
+    marks.push("RIFF", "FORM", "TAG", "APETAGEX");
+    const frames = ["\u00FF\u00FB", "\u00FF\u00F1"];
+    const unknown = "0123456789";
+    const endBefore = (text: string) =>
       id3v2End(
-        concat(flagged, Buffer.from(mark, "latin1"), new Uint8Array(30)),
-      ),
-    );
-    expect(ends).toStrictEqual(marks.map(() => 30));
+        concat(flagged, Buffer.from(text, "latin1"), new Uint8Array(30)),
+      );
+    expect({
+      markBehind: marks.map((mark) => endBefore(unknown + mark)),
+      // Two bytes of any audio can look like a frame.
+      frameBehind: frames.map((frame) => endBefore(unknown + frame)),
+      inPlace: [...marks, ...frames].map((mark) => endBefore(mark)),
+      unknown: endBefore(unknown + unknown),
+      tooFewToTell: id3v2End(concat(flagged, Buffer.from(unknown))),
+    }).toStrictEqual({
+      markBehind: marks.map(() => 40),
+      frameBehind: frames.map(() => 30),
+      inPlace: [...marks, ...frames].map(() => 30),
+      unknown: 30,
+      tooFewToTell: 40,
+    });
   });
 
   it("walks FLAC metadata blocks to the last one", () => {

@@ -246,16 +246,19 @@ inline bool flags_footer(const ByteVector& head) {
     return is_tag_header(head) && TagLib::ID3v2::Header(head).footerPresent();
 }
 
-/**
- * Whether what stands behind a tag starts with \a bytes: another tag, or the audio
- * of a file that can start with one.
- */
-inline bool content_starts(const ByteVector& bytes) {
+/** Whether \a bytes start with the mark of a tag, or of a file that can hold one. */
+inline bool mark_starts(const ByteVector& bytes) {
     if (is_tag_header(bytes)) return true;
     for (const char* mark : {"fLaC", "TTA1", "OggS", "MAC ", "MPCK", "MP+", "wvpk", "RIFF",
                              "FORM", "TAG", "APETAGEX"}) {
         if (bytes.startsWith(mark)) return true;
     }
+    return false;
+}
+
+/** The same, or the start of an MPEG or AAC frame, which any bytes can look like. */
+inline bool content_starts(const ByteVector& bytes) {
+    if (mark_starts(bytes)) return true;
     // An MPEG or AAC frame, as TagLib tells one (mpegutils.h, isFrameSync).
     if (bytes.size() < 2) return false;
     const auto second = static_cast<unsigned char>(bytes[1]);
@@ -267,16 +270,18 @@ inline constexpr unsigned int kBehindFrames = 20;
 
 /**
  * Whether the footer that the header \a head flags is there, where \a behind follows
- * the tag's frames. Bytes that are neither a footer nor the start of anything else are
- * a damaged one; so is a copy of the header, where the next thing starts behind it.
+ * the tag's frames. A damaged one is known by what starts right behind it: a mark, or
+ * for a copy of the header also a frame. All other bytes can be audio of a kind that
+ * TagLib does not know (AC-3, DTS), and are not the tag's.
  * The same rule is in src/taglib/metadata-extent-id3.ts (footerAt), which has the
  * bytes before any C++ code; the test named in core/live_stream.h holds the two
  * together.
  */
 inline bool footer_follows(const ByteVector& head, const ByteVector& behind) {
-    if (!content_starts(behind)) return true;
-    const unsigned int size = TagLib::ID3v2::Header::size();
-    return behind.mid(0, size) == head && content_starts(behind.mid(size));
+    if (behind.startsWith("3DI")) return true;
+    const ByteVector next = behind.mid(TagLib::ID3v2::Header::size());
+    if (!content_starts(behind)) return mark_starts(next);
+    return behind.startsWith(head) && content_starts(next);
 }
 
 /** A tag whose every byte is accounted for: header, frames, zero padding. */

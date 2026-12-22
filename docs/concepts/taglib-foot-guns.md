@@ -224,11 +224,12 @@ another known start stands where the footer should be
 (`src/capi/core/live_stream.h`). Such a file opens as what it is, a tag behind such
 a one is read and folded like
 [any other](#id3v2-a-second-tag-at-the-start-of-the-file-is-deleted), and the audio
-keeps every byte. A footer that is there but damaged is still a footer, and goes
-with the tag. So do 10 bytes that nothing can be told from.
+keeps every byte. A footer that is there but damaged goes with the tag when a tag
+or the mark of a file (`fLaC`, `TTA1`) starts right behind it. All other bytes stay:
+they can be audio of a kind TagLib does not know, such as AC-3 or DTS.
 
 **Tests.** `tests/id3v2-several-tags.test.ts` ("whatever stands for the flagged
-footer").
+footer", "bytes of an unknown kind").
 
 ## ID3v2: a genre in parentheses is deleted
 

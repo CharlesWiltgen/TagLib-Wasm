@@ -19,9 +19,15 @@ const CONTENT_MARKS = [
   "APETAGEX",
 ] as const;
 
-/** Whether another tag, or the audio of a file that can start with one, is at `at`. */
+/** How many bytes behind a tag's frames `footerAt` asks for. */
+const BEHIND_FRAMES = 20;
+
+function markStarts(bytes: Uint8Array, at: number): boolean {
+  return CONTENT_MARKS.some((mark) => startsWith(bytes, mark, at));
+}
+
 function contentStarts(bytes: Uint8Array, at: number): boolean {
-  if (CONTENT_MARKS.some((mark) => startsWith(bytes, mark, at))) return true;
+  if (markStarts(bytes, at)) return true;
   const second = bytes[at + 1];
   return bytes[at] === 0xff && second !== 0xff && (second & 0xe0) === 0xe0;
 }
@@ -31,10 +37,14 @@ function contentStarts(bytes: Uint8Array, at: number): boolean {
  * it is needed, is footer_follows in src/capi/taglib_id3v2_layout.h: this decides
  * how much of a file is loaded, before any C++ code has it. The test "whatever
  * stands for the flagged footer" (tests/id3v2-several-tags.test.ts) holds the two
- * together.
+ * together. Where the bytes end too soon to tell, the footer counts: the larger
+ * extent is the one that loads the whole file.
  */
 function footerAt(bytes: Uint8Array, head: number, at: number): boolean {
-  if (!contentStarts(bytes, at)) return true;
+  if (startsWith(bytes, "3DI", at)) return true;
+  if (!contentStarts(bytes, at)) {
+    return bytes.length < at + BEHIND_FRAMES || markStarts(bytes, at + 10);
+  }
   const isCopy = bytes
     .subarray(head, head + 10)
     .every((byte, i) => byte === bytes[at + i]);

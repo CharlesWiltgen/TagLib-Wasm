@@ -2589,9 +2589,13 @@ describe("stacked ID3v2 tags fold into the first", () => {
             later,
           ],
         };
+        // An MPEG frame proves too little for bytes in front of it to be a footer.
+        const kept = format === "mp3" ? ["zeros", "lowercase", "other"] : [];
         for (const [name, parts] of Object.entries(fronts)) {
           const front = cat(...parts);
           const source = cat(front, audio);
+          const end = front.length - (kept.includes(name) ? 10 : 0);
+          const behind = source.subarray(end);
           const results = [];
           for (const edit of [
             (f: AudioFile) =>
@@ -2604,7 +2608,7 @@ describe("stacked ID3v2 tags fold into the first", () => {
             results.push({
               ...(await about(bytes)),
               title: undefined,
-              audio: follows(audio, bytes, id3v2End(bytes) ?? 0),
+              audio: follows(behind, bytes, id3v2End(bytes) ?? 0),
             });
           }
           const { title: _, ...opened } = await about(source);
@@ -2618,7 +2622,7 @@ describe("stacked ID3v2 tags fold into the first", () => {
             },
             name,
           ).toStrictEqual({
-            end: front.length,
+            end,
             opened: (({ title: _title, ...rest }) => rest)(plain),
             results: [1, 2].map(() => ({
               ...plain,
@@ -2630,6 +2634,21 @@ describe("stacked ID3v2 tags fold into the first", () => {
         }
       });
     }
+
+    it(`[${backend}] a save keeps bytes of an unknown kind behind a tag that lacks its flagged footer`, async () => {
+      const tl = await init();
+      // As in AC-3 and DTS, no mark that TagLib knows.
+      const audio = Uint8Array.from({ length: 5000 }, (_, i) =>
+        i === 0 ? 0x0b : i === 1 ? 0x77 : (i * 7) % 251,
+      );
+      const bytes = await edited(
+        tl,
+        cat(footless(id3v2(FIRST, 20)), audio),
+        (f) => f.setId3v2Frames("TCOM", [enc.encode("\u0003New")]),
+      );
+      const end = 10 + readSyncsafe(bytes, 6);
+      expect(Buffer.compare(bytes.subarray(end), audio)).toBe(0);
+    });
 
     it(`[${backend}] a FLAC file shows its own title behind a tag that lacks its footer`, async () => {
       const tl = await init();
