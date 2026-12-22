@@ -75,3 +75,14 @@ describe("createNodeFsProvider seekSync", () => {
     }
   });
 });
+
+describe("createNodeFsProvider openSync", () => {
+  // Node opens a folder like a file. On Windows its size is 0, so it was taken for an
+  // empty file, and the error was INVALID_FORMAT.
+  it("refuses a folder", async () => {
+    const fs = await createNodeFsProvider();
+    expect(() => fs.openSync("tests", { read: true, write: false })).toThrow(
+      expect.objectContaining({ code: "EISDIR" }),
+    );
+  });
+});

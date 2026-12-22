@@ -191,8 +191,10 @@ describe("every code", () => {
           wrong[code] = isTagLibError(error) ? error.code : error;
         }
       }
-      // The superuser may read every file.
-      if (process.getuid?.() === 0) delete wrong.PERMISSION_DENIED;
+      // The superuser may read every file, and chmod() on Windows takes no reading away.
+      if (process.getuid?.() === 0 || process.platform === "win32") {
+        delete wrong.PERMISSION_DENIED;
+      }
       expect(wrong).toStrictEqual({});
     });
   }

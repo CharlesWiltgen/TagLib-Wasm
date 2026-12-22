@@ -5,6 +5,7 @@
  * compatibility while adding WASI optimizations for server environments.
  */
 
+import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import { detectRuntime } from "../src/runtime/detector.ts";
@@ -130,7 +131,7 @@ describe("Unified loader", () => {
           wasmUrl: "/nonexistent/path.wasm",
         }),
       "INITIALIZATION",
-      "/nonexistent/path.wasm",
+      resolve("/nonexistent/path.wasm"),
     );
   });
 });
@@ -147,7 +148,7 @@ describe("Main API", () => {
           wasmUrl: "/nonexistent/taglib-wasi.wasm",
         }),
       "INITIALIZATION",
-      "/nonexistent/taglib-wasi.wasm",
+      resolve("/nonexistent/taglib-wasi.wasm"),
     );
   });
 

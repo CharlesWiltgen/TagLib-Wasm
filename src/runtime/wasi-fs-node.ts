@@ -75,6 +75,14 @@ export async function createNodeFsProvider(): Promise<FileSystemProvider> {
       const flags = mapOpenFlags(options);
       const fd = fs.openSync(path, flags);
       try {
+        if (fs.fstatSync(fd).isDirectory()) {
+          throw Object.assign(
+            new Error(`EISDIR: is a directory, open '${path}'`),
+            {
+              code: "EISDIR",
+            },
+          );
+        }
         return createNodeFileHandle(fs, fd);
       } catch (error) {
         try {
