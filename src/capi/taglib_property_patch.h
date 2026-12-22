@@ -102,7 +102,8 @@ inline void add_tag(std::vector<TagLib::Tag*>& tags, TagLib::Tag* tag) {
 
 /**
  * TagLib's per-format File::setProperties() fan-out (a tag it creates is
- * created here too), and the file's other tags, later ID3v2 tags among them.
+ * created here too), and the file's other tags. Later ID3v2 tags are not among
+ * them: they are folded into the first at open (taglib_later_id3v2.h).
  */
 inline PropertyTargets property_targets(TagLib::File* file) {
     PropertyTargets t;

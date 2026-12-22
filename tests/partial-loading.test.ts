@@ -644,9 +644,9 @@ describe("a spliced partial image never escapes as the file", () => {
   }
 });
 
-// Geometry-dependent chapter state must never be computed from the spliced
-// head+tail image: QuickTime chapter text lives at absolute offsets in an EOF
-// mdat, and MPEG duration is derived from the truncated frame chain.
+// A file is loaded partly only when its header and trailer state the duration
+// (partialGeometryAvailable), so the last chapter can end with the track. A file
+// with QuickTime chapters is loaded whole: their text lies in the mdat.
 describe("partial handles end the last chapter where the whole file does", () => {
   const BACKENDS = ["wasi", "emscripten"] as const;
   const MP3 = join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
