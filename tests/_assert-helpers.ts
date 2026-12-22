@@ -84,3 +84,9 @@ export async function expectRejects<E extends Error = TagLibError>(
 export function withCode(code: TagLibErrorCode): unknown {
   return expect.objectContaining({ name: "TagLibError", code });
 }
+
+/** The processor time of this thread in ms, in which other processes do not count. */
+export function cpuTime(): number {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+}

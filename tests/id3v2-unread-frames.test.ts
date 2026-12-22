@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
-import { expectThrows } from "./_assert-helpers.ts";
+import { cpuTime, expectThrows } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import fc from "fast-check";
@@ -608,11 +608,11 @@ describe("a compressed frame that cannot be unpacked", () => {
         cat(syncsafe(inner.length), deflateSync(inner)),
         { format: V24_COMPRESSED },
       );
-      const start = performance.now();
+      const start = cpuTime();
       const file = await tl.open(await FILES.mp3(tag(4, 0, chapter)));
       file.dispose();
       // 3.3 s and 2 GB without a limit for the whole tag.
-      expect(performance.now() - start).toBeLessThan(1500);
+      expect(cpuTime() - start).toBeLessThan(1500);
     });
   }
 });
@@ -622,9 +622,9 @@ describe("a tag made to be slow to read", () => {
     it(`[${backend}] opens in time linear in its size`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const open = async (bytes: Uint8Array) => {
-        const start = performance.now();
+        const start = cpuTime();
         (await tl.open(bytes)).dispose();
-        return performance.now() - start;
+        return cpuTime() - start;
       };
       // 3.4 s when the zeros were read again for every frame.
       const single = await FILES.mp3(zeroRunTag(2000, 1_200_000));

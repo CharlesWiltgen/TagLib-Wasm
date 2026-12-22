@@ -8,6 +8,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
+import { cpuTime } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -717,9 +718,9 @@ describe("an APEv2 tag with a wrong footer keeps all its items", () => {
         new Uint8Array(8_000_000).fill(0x55),
         apeTag([WORK, TITLE], { sizeOff: 32 }),
       );
-      const start = performance.now();
+      const start = cpuTime();
       const file = await tl.open(source);
-      const took = performance.now() - start;
+      const took = cpuTime() - start;
       const work = file.getProperty("WORK");
       file.dispose();
       expect(work).toStrictEqual(["Opus 1"]);

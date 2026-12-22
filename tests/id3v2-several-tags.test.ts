@@ -17,7 +17,7 @@ import { clearTags } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { id3v2End } from "../src/taglib/metadata-extent.ts";
 import { replaceAudioFilePictureByType } from "../src/taglib/audio-file-surface.ts";
-import { expectThrows } from "./_assert-helpers.ts";
+import { cpuTime, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -1610,13 +1610,13 @@ describe("a file that starts with several ID3v2 tags", () => {
           Array.from({ length: count }, (_, i) => text("TXXX", `K${i}\0v`)),
         );
       const source = cat(many(10_000), many(1990), await audioOf("mp3"));
-      const start = performance.now();
+      const start = cpuTime();
       const file = await tl.open(source);
       file.properties();
       file.setProperty("title", "New");
       file.dispose();
       // 27 s when the fields were listed anew for every one of them.
-      expect(performance.now() - start).toBeLessThan(10_000);
+      expect(cpuTime() - start).toBeLessThan(10_000);
     });
 
     it(`[${backend}] a raw frame write replaces the frames of its ID`, async () => {
@@ -1773,10 +1773,10 @@ describe("a file that starts with several ID3v2 tags", () => {
         id3v2(many(1900, "b")),
         await audioOf("mp3"),
       );
-      const start = performance.now();
+      const start = cpuTime();
       (await tl.open(source)).dispose();
       // 18 s when the first tag was searched for every frame of the second.
-      expect(performance.now() - start).toBeLessThan(1500);
+      expect(cpuTime() - start).toBeLessThan(1500);
     });
 
     const producer = (value: string) => text("TXXX", `PRODUCER\0${value}`);
@@ -1938,9 +1938,9 @@ describe("a file that starts with several ID3v2 tags", () => {
         ),
       );
       try {
-        const start = performance.now();
+        const start = cpuTime();
         file.setProperties(file.properties());
-        expect(performance.now() - start).toBeLessThan(500);
+        expect(cpuTime() - start).toBeLessThan(500);
       } finally {
         file.dispose();
       }
@@ -2023,10 +2023,10 @@ describe("a file that starts with several ID3v2 tags", () => {
       );
       try {
         file.setProperty("album", "New");
-        const start = performance.now();
+        const start = cpuTime();
         expect(file.save()).toBe(true);
         // 7 s when each frame had a limit of its own.
-        expect(performance.now() - start).toBeLessThan(5000);
+        expect(cpuTime() - start).toBeLessThan(5000);
       } finally {
         file.dispose();
       }

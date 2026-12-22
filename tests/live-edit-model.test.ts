@@ -21,7 +21,7 @@ import {
 } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { type TagLibError } from "../src/errors.ts";
-import { expectThrows } from "./_assert-helpers.ts";
+import { cpuTime, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
 import { encodeMessagePack } from "../src/msgpack/encoder.ts";
@@ -2299,9 +2299,9 @@ describe("a save writes only what was asked for", () => {
         await audio(),
       );
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const start = performance.now();
+      const start = cpuTime();
       const file = await tl.open(many);
-      const took = performance.now() - start;
+      const took = cpuTime() - start;
       file.dispose();
       expect(took).toBeLessThan(1500);
     });

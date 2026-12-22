@@ -6,6 +6,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
+import { cpuTime } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
@@ -798,10 +799,10 @@ describe("the frames inside an ID3v2 chapter", () => {
       ]);
       const file = await tl.open(await mp3With(4, all));
       try {
-        const start = performance.now();
+        const start = cpuTime();
         file.setChapters(fresh(8000));
         // 2 s when every new ID was looked up in a list.
-        expect(performance.now() - start).toBeLessThan(700);
+        expect(cpuTime() - start).toBeLessThan(700);
       } finally {
         file.dispose();
       }

@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
-import { expectThrows } from "./_assert-helpers.ts";
+import { cpuTime, expectThrows } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import fc from "fast-check";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
@@ -284,10 +284,10 @@ describe("an edit leaves the bytes of every other M4A atom", () => {
         cover,
         ...Array.from({ length: 9000 }, () => atom("covr")),
       ]);
-      const start = performance.now();
+      const start = cpuTime();
       await saved(source);
       // 1.9 to 6.8 s when the cover was compared for each of them.
-      expect(performance.now() - start).toBeLessThan(1000);
+      expect(cpuTime() - start).toBeLessThan(1000);
     });
 
     it(`[${backend}] in real files, with the audio where they say it is`, async () => {
