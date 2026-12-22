@@ -54,6 +54,7 @@ simulate an npm consumer in a scratch directory.
    pnpm run build:wasm            # Rebuild both Wasm backends
    pnpm run build:wasm:emscripten # Rebuild Emscripten Wasm only
    pnpm run build:wasm:wasi       # Rebuild WASI Wasm only
+   pnpm run build                 # The whole package: both backends and dist/; fails if either is missing
    ```
 
    > After changing `lib/taglib` or `src/capi/`, rebuild **both** backends.

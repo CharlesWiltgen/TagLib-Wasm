@@ -20,7 +20,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 SRC_DIR="$PROJECT_ROOT/src/capi"
 TAGLIB_DIR="$PROJECT_ROOT/lib/taglib"
 BUILD_DIR="$PROJECT_ROOT/build/wasi"
-DIST_DIR="$PROJECT_ROOT/dist/wasi"
+OUT_DIR="$BUILD_DIR/out"
 
 # Extract TagLib version from source header
 TAGLIB_HEADER="$TAGLIB_DIR/taglib/toolkit/taglib.h"
@@ -45,7 +45,7 @@ echo "Found WASI SDK: $WASI_SDK_PATH"
 
 # Create build directories
 mkdir -p "$BUILD_DIR/taglib"
-mkdir -p "$DIST_DIR"
+mkdir -p "$OUT_DIR"
 
 # Step 0.5: Build zlib for WASI (needed for compressed ID3v2 frames)
 echo ""
@@ -317,7 +317,7 @@ done
     --target=wasm32-wasip1 \
     --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
     -mexec-model=reactor \
-    -o "$DIST_DIR/taglib-wasi.wasm" \
+    -o "$OUT_DIR/taglib-wasi.wasm" \
     -Wl,--export=tl_live_open_buffer \
     -Wl,--export=tl_live_open_buffer_like \
     -Wl,--export=tl_live_open_window \
@@ -360,7 +360,7 @@ done
     -lunwind
 
 # Check results
-if [ ! -f "$DIST_DIR/taglib-wasi.wasm" ]; then
+if [ ! -f "$OUT_DIR/taglib-wasi.wasm" ]; then
     echo -e "${RED}❌ WASM module build failed${NC}"
     exit 1
 fi
@@ -376,8 +376,8 @@ if command -v wasm-opt &> /dev/null; then
     wasm-opt -Oz \
         --enable-bulk-memory \
         --enable-exception-handling \
-        "$DIST_DIR/taglib-wasi.wasm" \
-        -o "$DIST_DIR/taglib-wasi.wasm"
+        "$OUT_DIR/taglib-wasi.wasm" \
+        -o "$OUT_DIR/taglib-wasi.wasm"
     echo -e "${GREEN}✅ Optimization complete${NC}"
 else
     echo -e "${YELLOW}⚠️  wasm-opt not found, skipping optimization${NC}"
@@ -399,72 +399,13 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 if command -v wasm-opt &> /dev/null; then
     echo "Stripping debug info with wasm-opt..."
     wasm-opt --strip-debug \
-        "$DIST_DIR/taglib-wasi.wasm" \
-        -o "$DIST_DIR/taglib-wasi.wasm"
+        "$OUT_DIR/taglib-wasi.wasm" \
+        -o "$OUT_DIR/taglib-wasi.wasm"
     echo -e "${GREEN}✅ Debug info stripped${NC}"
 else
     echo -e "${YELLOW}⚠️  wasm-opt not found, skipping${NC}"
     echo "Install with: npm install -g binaryen@132.0.0"
 fi
-
-# Generate metadata file
-echo ""
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "📝 Step 5: Generating metadata"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-cat > "$DIST_DIR/taglib-wasi.json" << EOF
-{
-  "name": "taglib-wasi",
-  "version": "${TAGLIB_VER}",
-  "target": "wasm32-wasip1",
-  "exports": [
-    "tl_live_open_buffer",
-    "tl_live_open_buffer_like",
-    "tl_live_open_window",
-    "tl_live_open_window_like",
-    "tl_live_open_path",
-    "tl_live_detach",
-    "tl_live_is_valid",
-    "tl_live_invalidate",
-    "tl_live_is_mp4",
-    "tl_live_dispose",
-    "tl_live_handle_count",
-    "tl_live_get_state",
-    "tl_live_apply_write",
-    "tl_live_set_properties",
-    "tl_live_get_id3v2_frames",
-    "tl_live_holds",
-    "tl_live_strip_id3",
-    "tl_live_save",
-    "tl_live_buffer_size",
-    "tl_live_buffer_ptr",
-    "tl_free",
-    "tl_malloc",
-    "tl_version",
-    "tl_get_last_error",
-    "tl_get_last_error_code",
-    "tl_clear_error",
-    "tl_api_version",
-    "tl_has_capability",
-    "malloc",
-    "free",
-    "__heap_base",
-    "__data_end"
-  ],
-  "memory": {
-    "initial": 16777216,
-    "maximum": 2147483648
-  },
-  "features": {
-    "filesystem": true,
-    "bulk_memory": true,
-    "exception_handling": true,
-    "threads": false
-  },
-  "optimized_for": ["Node.js", "Cloudflare Workers"]
-}
-EOF
 
 # Summary
 echo ""
@@ -472,18 +413,17 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "✅ Build Summary"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-WASM_SIZE=$(ls -lh "$DIST_DIR/taglib-wasi.wasm" | awk '{print $5}')
+WASM_SIZE=$(ls -lh "$OUT_DIR/taglib-wasi.wasm" | awk '{print $5}')
 
 echo -e "${GREEN}✅ WASI SDK build successful${NC}"
 echo ""
 echo "Output files:"
-echo "  📦 WASM: $DIST_DIR/taglib-wasi.wasm ($WASM_SIZE)"
-echo "  📝 Meta: $DIST_DIR/taglib-wasi.json"
+echo "  📦 WASM: $OUT_DIR/taglib-wasi.wasm ($WASM_SIZE)"
 echo ""
 echo "Target environments: Node.js (WASI), Cloudflare Workers"
 echo "Optimizations: Size-optimized (-Oz), stripped"
 
 # Copy WASI binary to build/ for distribution
-cp "$DIST_DIR/taglib-wasi.wasm" "$PROJECT_ROOT/build/taglib-wasi.wasm"
+cp "$OUT_DIR/taglib-wasi.wasm" "$PROJECT_ROOT/build/taglib-wasi.wasm"
 echo ""
 echo "Published copy: build/taglib-wasi.wasm"

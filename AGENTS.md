@@ -745,7 +745,7 @@ barrel graph (`tests/browser-entry-surface.test.ts`), and the Vite bundle check
 are the CI gates. For a real browser, run:
 
 ```bash
-pnpm run build          # populate dist/
+pnpm run build          # populate dist/ (builds both Wasm backends; needs both SDKs)
 pnpm run smoke:browser  # prints the harness URL
 ```
 

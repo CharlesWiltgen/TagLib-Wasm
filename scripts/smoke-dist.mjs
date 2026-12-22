@@ -15,7 +15,7 @@
  * dist/taglib-web.wasm and dist/taglib-wrapper.js)
  */
 
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -27,25 +27,8 @@ const { TagLib, readTags } = await import(
 );
 
 const failures = [];
-// The WASI binary is a build product (never committed: wasi-sdk embeds the
-// builder's paths, taglib-yk7j). Without a local `pnpm run build:wasm:wasi`
-// the wasi leg cannot run; skip it loudly on a developer machine. CI always
-// stages the binary, so a missing asset there is a wiring bug and fails.
-const hasWasi = existsSync(join(rootDir, "dist/taglib-wasi.wasm"));
 
 for (const backend of ["wasi", "emscripten"]) {
-  if (backend === "wasi" && !hasWasi) {
-    if (process.env.GITHUB_ACTIONS === "true") {
-      failures.push(
-        "[wasi] dist/taglib-wasi.wasm is missing — the build artifact was not staged",
-      );
-    } else {
-      console.log(
-        "skip dist smoke [wasi] (dist/taglib-wasi.wasm not built — run pnpm run build:wasm:wasi)",
-      );
-    }
-    continue;
-  }
   const scratch = mkdtempSync(join(tmpdir(), `smoke-dist-${backend}-`));
   const workPath = join(scratch, "kiss-snippet.mp3");
   try {

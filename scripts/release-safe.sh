@@ -178,6 +178,15 @@ run_tests() {
     fi
     print_success "Type checking passed"
 
+    # Before the tests: they load build/*.wasm, and without a WASI binary the
+    # tests of that backend skip.
+    print_step "Verifying build process..."
+    if ! pnpm run build:release > /dev/null 2>&1; then
+        print_error "Build failed"
+        exit 1
+    fi
+    print_success "Build successful"
+
     # Run tests
     print_step "Running test suite..."
     if ! pnpm exec vp test; then
@@ -185,14 +194,6 @@ run_tests() {
         exit 1
     fi
     print_success "All tests passed"
-
-    # Check if build works
-    print_step "Verifying build process..."
-    if ! pnpm run build:release > /dev/null 2>&1; then
-        print_error "Build failed"
-        exit 1
-    fi
-    print_success "Build successful"
 }
 
 # Function to verify WASM binaries are fresh

@@ -65,17 +65,6 @@ const KNOWN_UNRESOLVED = [
     reason:
       "Deno-compile embed probe (import.meta.url fallback) inside a try/catch; the embedded wasm lands beside the entry module, never in the Node tree",
   },
-  // The WASI binary is a build product (never committed; wasi-sdk embeds the
-  // builder's paths, taglib-yk7j). A source checkout that has not run
-  // `pnpm run build:wasm:wasi` has no dist/taglib-wasi.wasm, so this reference
-  // is exempt *only while the asset is absent*; every CI and publish job
-  // stages it, where the reference resolves and is checked.
-  {
-    file: "runtime/wasi-host-loader.js",
-    spec: "../taglib-wasi.wasm",
-    optionalAsset: true,
-    reason: "built by `pnpm run build:wasm:wasi`; absent on a TS-only checkout",
-  },
 ];
 
 // Quote classes include the backtick: oxc re-quotes dynamic imports as
@@ -114,13 +103,7 @@ function resolveTarget(fromFile, spec) {
 
 function exempt(file, spec) {
   return KNOWN_UNRESOLVED.some(
-    (entry) =>
-      entry.file === file &&
-      entry.spec === spec &&
-      // An optional build product is exempt only when the build did not
-      // produce it. Once it exists, the reference must resolve like any other,
-      // so a wrong path still fails.
-      (!entry.optionalAsset || !existsSync(resolve(root, dirname(file), spec))),
+    (entry) => entry.file === file && entry.spec === spec,
   );
 }
 

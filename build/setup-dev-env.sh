@@ -260,7 +260,6 @@ echo "📁 Creating directory structure"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 mkdir -p "$PROJECT_ROOT/build/wasi/taglib"
-mkdir -p "$PROJECT_ROOT/dist/wasi"
 
 echo "Directory structure created:"
 echo "  build/"

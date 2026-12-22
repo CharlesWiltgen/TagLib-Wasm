@@ -4,7 +4,7 @@
 #
 # It uses taglib-wasm's OWN write path (WASI backend) for the v2 bext chunk +
 # iXML, so run it only on a known-good build and verify the committed fixtures
-# afterwards. Requires ffmpeg (for the base WAV) and a built dist/wasi binary.
+# afterwards. Requires ffmpeg (for the base WAV) and a built WASI binary.
 set -euo pipefail
 [[ "${1:-}" == "--regen" ]] || { echo "pass --regen to actually regenerate"; exit 0; }
 

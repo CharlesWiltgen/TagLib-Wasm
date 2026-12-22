@@ -332,21 +332,15 @@ jobs:
           path: build/wasi
           key: ${{ runner.os }}-wasi-${{ hashFiles('lib/taglib/**/*.cpp', 'lib/taglib/**/*.h', 'src/capi/**', 'build/build-wasi.sh') }}
 
-      - name: Build the WASI backend
+      - name: Configure the WASI build
         if: steps.check.outputs.should-publish == 'true'
         run: |
-          chmod +x build/build-wasi.sh
           # The generated env script must contain literal $WASI_SDK_PATH
           # expansions — only the %s is substituted here.
           # shellcheck disable=SC2016
           printf '#!/bin/bash\nexport WASI_SDK_PATH="%s"\nexport PATH="$WASI_SDK_PATH/bin:$PATH"\necho "WASI SDK environment configured"\n' "$WASI_SDK_PATH" > build/wasi-env.sh
-          ./build/build-wasi.sh
-          # build-wasi.sh also writes into dist/wasi/; the packaged copy is
-          # dist/taglib-wasi.wasm from build:copy-wasm. Drop the nested
-          # intermediate so the npm tarball does not carry two copies.
-          rm -rf dist/wasi
 
-      - name: Build project
+      - name: Build project (both backends)
         if: steps.check.outputs.should-publish == 'true'
         run: pnpm run build
 
@@ -358,9 +352,6 @@ jobs:
           test -f dist/index.d.ts || (echo "Missing dist/index.d.ts" && exit 1)
           test -f dist/taglib-web.wasm || (echo "Missing dist/taglib-web.wasm" && exit 1)
           test -f dist/taglib-wrapper.js || (echo "Missing dist/taglib-wrapper.js" && exit 1)
-          # The WASI binary is built from this commit above, copied into dist/
-          # by build:copy-wasm, and must be what ships — a missing one means
-          # the build step did not run or failed silently.
           test -f dist/taglib-wasi.wasm || (echo "Missing dist/taglib-wasi.wasm" && exit 1)
 
           # Check file sizes are reasonable
