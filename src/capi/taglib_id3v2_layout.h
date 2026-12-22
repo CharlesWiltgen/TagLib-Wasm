@@ -161,8 +161,9 @@ inline unsigned int taglib_frames_start(const ByteVector& data) {
  * Where the frames start in \a data, behind an extended header, or nothing.
  * Its size field counts itself in ID3v2.4 and does not in ID3v2.3; some may
  * have it the other way round, so the reading that leads to a frame counts.
- * Where neither does, a frame ID tells; where the size cannot fit, the frames
- * start where TagLib reads them.
+ * Where neither does, a frame ID tells: first behind the standard size, as
+ * TagLib starts on the CRC of an ID3v2.3 header, whose bytes can look like one.
+ * Where the size cannot fit, the frames start where TagLib reads them.
  */
 inline std::optional<unsigned int> frames_start(const ByteVector& data,
                                                 unsigned int version) {
@@ -180,10 +181,9 @@ inline std::optional<unsigned int> frames_start(const ByteVector& data,
         if (start < field.size() + 2 || start > data.size()) continue;
         if (frame_end(FrameArea(version, data.mid(start)), 0)) return start;
     }
-    // Neither does, as in front of damage: they start where a frame stands,
-    // TagLib's reading first.
+    // Neither does, as in front of damage: they start where a frame stands.
     const unsigned int taglibs = taglib_frames_start(data);
-    for (const unsigned int start : {taglibs, standard, other}) {
+    for (const unsigned int start : {standard, taglibs, other}) {
         if (start <= data.size() && is_frame_id(FrameArea(version, data.mid(start)), 0)) {
             return start;
         }

@@ -1110,6 +1110,26 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       expect(shown).toStrictEqual(["Jazz"]);
     });
 
+    it(`[${backend}] a CRC that looks like a frame ID hides no frame of a damaged tag`, async () => {
+      // TagLib starts reading at the CRC of an ID3v2.3 extended header, and with
+      // damage behind the first frame nothing leads further (taglib-mfmy.91).
+      const extended = cat(
+        plain(10),
+        Uint8Array.of(0x80, 0),
+        plain(0),
+        enc.encode("Q7ZK"),
+      );
+      const source = await FILES.mp3(
+        tag(3, EXTENDED, extended, title(3), enc.encode("junk!"), padding),
+      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      const shown = file.getProperty("title");
+      file.dispose();
+      const out = framesIn(await saved(source, setAlbum));
+      expect([shown, out.includes(hex(title(4)))]).toStrictEqual([["T"], true]);
+    });
+
     it(`[${backend}] a frame too short for the length it states stops no reading`, async () => {
       // TagLib makes no frame of it, and read none behind it (taglib-mfmy.85).
       const short = frame(4, "XXXX", enc.encode("ab"), { format: V24_LENGTH });
