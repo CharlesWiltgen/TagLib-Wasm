@@ -68,6 +68,8 @@
 #include <tpropertymap.h>
 #include <trueaudiofile.h>
 #include <tstring.h>
+#include <uniquefileidentifierframe.h>
+#include <urllinkframe.h>
 #include <wavfile.h>
 #include <wavpackfile.h>
 #include <xiphcomment.h>
@@ -656,12 +658,27 @@ inline bool is_latin1(const TagLib::StringList& values) {
                        [](const auto& value) { return value.isLatin1(); });
 }
 
-/** Whether TagLib writes \a key as an ID3v2 web address (createTextualFrame). */
-inline bool is_id3v2_url(const TagLib::String& key, const TagLib::StringList& values) {
-    using TagLib::ID3v2::Frame;
-    if (values.size() != 1) return false;
-    const TagLib::ByteVector id = Frame::keyToFrameID(key);
-    return id.isEmpty() ? key.startsWith(Frame::urlPrefix) : id[0] == 'W';
+/**
+ * The same, asked of an empty ID3v2 tag: there is a place for any text under any name,
+ * but TagLib divides a credit at its commas and reads the genre "17" as Rock.
+ */
+inline Fit id3v2_fit(const TagLib::String& key, const TagLib::StringList& values) {
+    TagLib::ID3v2::Tag scratch;
+    TagLib::PropertyMap one;
+    one[key] = values;
+    apply_id3v2_delta(&scratch, one);
+    // A web address and an identifier are Latin-1 in the file.
+    const auto isLatin1Frame = [](const TagLib::ID3v2::Frame* frame) {
+        using namespace TagLib::ID3v2;
+        return dynamic_cast<const UrlLinkFrame*>(frame) != nullptr ||
+               dynamic_cast<const UniqueFileIdentifierFrame*>(frame) != nullptr;
+    };
+    const auto& frames = scratch.frameList();
+    if (!is_latin1(values) &&
+        std::any_of(frames.begin(), frames.end(), isLatin1Frame)) {
+        return Fit::None;
+    }
+    return text_properties(&scratch).value(key) == values ? Fit::All : Fit::Part;
 }
 
 /**
@@ -709,8 +726,7 @@ inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
     if (dynamic_cast<const TagLib::ASF::Tag*>(tag) != nullptr) {
         return asf_properties_detail::holds_values(key, values) ? Fit::All : Fit::None;
     }
-    // ID3v2 has a place for any text under any name, but a web address is Latin-1.
-    return is_id3v2_url(key, values) && !is_latin1(values) ? Fit::None : Fit::All;
+    return id3v2_fit(key, values);
 }
 
 /** One tag and what an edit writes to it. */
