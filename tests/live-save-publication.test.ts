@@ -295,7 +295,7 @@ describe("publication failure and retry", () => {
           file.isValid(),
           "the live object was rendered before publication failed",
         ).toStrictEqual(false);
-        await expectRejects(() => file.saveToFile(good), FileOperationError);
+        await expectRejects(() => file.saveToFile(good), "HANDLE_INVALIDATED");
       } finally {
         file.dispose();
       }
@@ -337,8 +337,8 @@ describe("publication failure and retry", () => {
         expect(file.isValid()).toStrictEqual(false);
         await expectRejects(
           () => file.saveToFile(good),
-          FileOperationError,
-          "invalid",
+          "HANDLE_INVALIDATED",
+          "Reopen the file",
         );
         expect(file.isValid()).toStrictEqual(false);
         await expectRejects(() => stat(good), Error);
@@ -365,7 +365,7 @@ describe("publication failure and retry", () => {
         );
         const second = expectRejects(
           () => file.saveToFile(good),
-          FileOperationError,
+          "HANDLE_INVALIDATED",
         );
         await first;
         await second;
@@ -393,7 +393,7 @@ describe("publication failure and retry", () => {
           FileOperationError,
         );
         expect(file.isValid()).toStrictEqual(false);
-        await expectRejects(() => file.saveToFile(good), FileOperationError);
+        await expectRejects(() => file.saveToFile(good), "HANDLE_INVALIDATED");
       } finally {
         file.dispose();
         await rm(dir, { recursive: true, force: true });
@@ -619,8 +619,8 @@ describe.skipIf(process.platform === "win32")(
           expect(file.isValid()).toStrictEqual(false);
           await expectRejects(
             () => file.saveToFile(),
-            FileOperationError,
-            "invalid",
+            "HANDLE_INVALIDATED",
+            "Reopen the file",
           );
         } finally {
           file.dispose();

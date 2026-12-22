@@ -1,4 +1,6 @@
 import { EnvironmentError, FileOperationError } from "../errors.ts";
+import { type TagLibError, taglibError } from "../errors/base.ts";
+import { fileError, isFileNotFound } from "../errors/file-error.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { isDeno } from "../runtime/detector.ts";
 import { getNodeFsSync, nodeRealpathSync } from "./node-fs.ts";
@@ -157,9 +159,8 @@ export async function readFileAcquisition(
     try {
       return await getPlatformIO().readFile(file, expectedIdentity);
     } catch (error) {
-      if (error instanceof EnvironmentError) throw error;
       if (error instanceof FileIdentityChangedError) throw error;
-      throw new FileOperationError("read", (error as Error).message, file);
+      throw fileError(error, { operation: "read", path: file });
     }
   }
 
@@ -187,8 +188,7 @@ export async function getFileSize(path: string): Promise<number> {
     const s = await getPlatformIO().stat(path);
     return s.size;
   } catch (error) {
-    if (error instanceof EnvironmentError) throw error;
-    throw new FileOperationError("stat", (error as Error).message, path);
+    throw fileError(error, { operation: "read", path });
   }
 }
 
@@ -388,15 +388,6 @@ export type TargetRelation =
     }
   | { readonly relation: "indeterminate"; readonly reason: string };
 
-function isNotFound(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (code === "ENOENT") return true;
-  return (
-    error instanceof Error &&
-    (error.name === "NotFound" || error.name === "NotFoundError")
-  );
-}
-
 type PathProbe =
   | { readonly exists: false }
   | { readonly exists: true; readonly identity?: FileIdentity };
@@ -408,7 +399,7 @@ function probePath(path: string): PathProbe {
       ? { exists: true, identity }
       : { exists: true };
   } catch (error) {
-    if (isNotFound(error)) return { exists: false };
+    if (isFileNotFound(error)) return { exists: false };
     throw error;
   }
 }
@@ -478,6 +469,16 @@ export function changedSinceOpenedError(path: string): FileOperationError {
   );
 }
 
+/** The one error of a file that another program changed while it was opened. */
+export function changedWhileRead(path: string, cause?: unknown): TagLibError {
+  return taglibError(
+    "FILE_CHANGED",
+    "It changed while it was being read",
+    {},
+    { operation: "open", path, cause },
+  );
+}
+
 /** Header/footer bytes and total size from the same verified descriptor. */
 export type PartialFileAcquisition = {
   readonly data: Uint8Array;
@@ -504,8 +505,7 @@ export async function readPartialFileAcquisition(
   try {
     return await io.readPartial(path, headerSize, footerSize, expectedIdentity);
   } catch (error) {
-    if (error instanceof EnvironmentError) throw error;
     if (error instanceof FileIdentityChangedError) throw error;
-    throw new FileOperationError("read", (error as Error).message, path);
+    throw fileError(error, { operation: "read", path });
   }
 }

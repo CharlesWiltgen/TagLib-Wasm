@@ -9,7 +9,6 @@
  */
 
 import type { WasiModule } from "./types.ts";
-import { WasiExecutionError } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import type { RenderOutcome } from "../../wasm.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
@@ -23,6 +22,7 @@ import {
   openLiveBuffer,
   openLiveBufferLike,
   openLiveWindowLike,
+  isLiveMp4,
   openLivePath,
   openLiveWindow,
   readLiveBuffer,
@@ -40,11 +40,6 @@ export interface HandleState {
   tagData: Record<string, unknown> | null;
   /** The read projection's wire properties with their original key spellings. */
   rawProperties: Record<string, string[]> | null;
-  /**
-   * Byte length of a buffer-opened source, so a load failure reports the size
-   * the caller passed (InvalidFormatError.bufferSize). Undefined in path mode.
-   */
-  sourceBytes?: number;
   /** The project cache predates the live object; refresh before the next read. */
   stale: boolean;
   /** An edit since the last save changed the live object. */
@@ -87,7 +82,7 @@ function refresh(state: HandleState): void {
     return;
   }
   const raw = decodeMessagePack<Record<string, unknown>>(
-    readLiveState(state.wasi, state.live, state.sourceBytes),
+    readLiveState(state.wasi, state.live),
   );
   state.tagData = remapKeysFromTagLib(raw);
   const properties: Record<string, string[]> = {};
@@ -173,7 +168,6 @@ export function loadBuffer(
   state.filePath = null;
   state.partial = false;
   state.detached = false;
-  state.sourceBytes = buffer.length;
   state.live = next;
   state.stale = true;
   refreshOrRelease(state);
@@ -201,20 +195,22 @@ export function loadPartial(
   state.filePath = null;
   state.partial = true;
   state.detached = false;
-  state.sourceBytes = head.length + tail.length;
   state.live = next;
   state.stale = true;
   refreshOrRelease(state);
 }
 
 /** Read + project a path source into a fresh live handle. */
-export function loadPath(state: HandleState, path: string): void {
+export function loadPath(
+  state: HandleState,
+  path: string,
+  size: number | undefined,
+): void {
   closeLive(state);
   state.filePath = null;
   state.partial = false;
   state.detached = false;
-  delete state.sourceBytes;
-  state.live = openLivePath(state.wasi, path);
+  state.live = openLivePath(state.wasi, path, size);
   state.stale = true;
   refreshOrRelease(state);
   state.filePath = path;
@@ -222,9 +218,6 @@ export function loadPath(state: HandleState, path: string): void {
 
 /** Detach a path-backed handle into private bytes, closing the source stream. */
 export function detachBacking(state: HandleState): void {
-  if (state.live === 0) {
-    throw new WasiExecutionError("No live file to detach");
-  }
   detachLiveBacking(state.wasi, state.live);
   state.detached = true;
 }
@@ -245,7 +238,7 @@ export function isValid(state: HandleState): boolean {
 }
 
 export function isMp4(state: HandleState): boolean {
-  return state.live !== 0 && state.wasi.tl_live_is_mp4(state.live) === 1;
+  return state.live !== 0 && isLiveMp4(state.wasi, state.live);
 }
 
 /**
@@ -285,13 +278,7 @@ export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
   }
   let result: RenderOutcome;
   try {
-    result = saveLiveFile(
-      state.wasi,
-      state.live,
-      options,
-      state.filePath !== null,
-      state.edited,
-    );
+    result = saveLiveFile(state.wasi, state.live, options, state.edited);
   } catch (error) {
     settleFailedSave(state);
     return { status: "failed", error };

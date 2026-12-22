@@ -503,7 +503,7 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
         for (SelectedFile& candidate : candidates) {
             if (candidate.format == by_ext) return std::move(candidate);
         }
-        g_last_ambiguity = "Ambiguous audio content: the bytes are a valid";
+        g_last_ambiguity = "It is a valid";
         for (size_t i = 0; i < candidates.size(); i++) {
             g_last_ambiguity += i == 0 ? " "
                                 : i + 1 == candidates.size() ? " and "
@@ -511,8 +511,7 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint) {
             g_last_ambiguity += native_file_type(candidates[i].ref->file());
         }
         g_last_ambiguity +=
-            " file, and no file name extension chooses between them. Open "
-            "it as { name, data } with a name whose extension is one of them";
+            " file, and no file name extension chooses between them";
         return {};
     }
 

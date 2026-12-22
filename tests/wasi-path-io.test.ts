@@ -67,7 +67,7 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       const missing = resolve(TEST_FILES_DIR, "mp3/does-not-exist.mp3");
       await expectRejects(
         () => taglib.open(missing),
-        FileOperationError,
+        "FILE_NOT_FOUND",
         missing,
       );
     });

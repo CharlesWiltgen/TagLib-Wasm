@@ -89,7 +89,7 @@ for (const backend of [
         );
         await expectRejects(
           () => importCoverArt(audioPath, imagePath, { mimeType: "image/png" }),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed while it was being read",
         );
         expect(retargeted).toStrictEqual(true);
@@ -121,7 +121,7 @@ for (const backend of [
             importPictureWithType(audioPath, imagePath, "BackCover", {
               mimeType: "image/png",
             }),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed while it was being read",
         );
         expect(retargeted).toStrictEqual(true);
@@ -155,7 +155,7 @@ for (const backend of [
           renameSync(sourceBPath, sourcePath);
           await expectRejects(
             () => pending,
-            FileOperationError,
+            "FILE_CHANGED",
             "changed while it was being read",
           );
           expect(

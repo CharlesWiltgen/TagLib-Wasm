@@ -51,7 +51,10 @@ describe("unmapped MP4 integer atoms", () => {
       try {
         file.setMP4Item("hdvd", "32767");
         expect(file.getMP4Item("hdvd")).toStrictEqual("32767");
-        expectThrows(() => file.setMP4Item("hdvd", "32768"), MetadataError);
+        expectThrows(
+          () => file.setMP4Item("hdvd", "32768"),
+          "INVALID_ARGUMENT",
+        );
         expect(file.getMP4Item("hdvd")).toStrictEqual("32767");
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
@@ -66,7 +69,7 @@ describe("unmapped MP4 integer atoms", () => {
         expect(reopened.getMP4Item("hdvd")).toStrictEqual("-32768");
         expectThrows(
           () => reopened.setMP4Item("hdvd", "-32769"),
-          MetadataError,
+          "INVALID_ARGUMENT",
         );
         expect(reopened.getMP4Item("hdvd")).toStrictEqual("-32768");
         expect(reopened.save()).toStrictEqual(true);
@@ -95,9 +98,9 @@ describe("unmapped MP4 integer atoms", () => {
         expect(file.getMP4Item("tves")).toStrictEqual("4294967295");
         expectThrows(
           () => file.setMP4Item("tvsn", "4294967296"),
-          MetadataError,
+          "INVALID_ARGUMENT",
         );
-        expectThrows(() => file.setMP4Item("tves", "-1"), MetadataError);
+        expectThrows(() => file.setMP4Item("tves", "-1"), "INVALID_ARGUMENT");
         expect(file.getMP4Item("tvsn")).toStrictEqual("4000000000");
         expect(file.getMP4Item("tves")).toStrictEqual("4294967295");
         expect(file.save()).toStrictEqual(true);
@@ -123,13 +126,13 @@ describe("unmapped MP4 integer atoms", () => {
         file.setMP4Item("sfID", "4000000000");
         expectThrows(
           () => file.setMP4Item("sfID", "4294967296"),
-          MetadataError,
+          "INVALID_ARGUMENT",
         );
         expectThrows(
           () => file.setMP4Item("plID", "9223372036854775808"),
-          MetadataError,
+          "INVALID_ARGUMENT",
         );
-        expectThrows(() => file.setMP4Item("stik", "256"), MetadataError);
+        expectThrows(() => file.setMP4Item("stik", "256"), "INVALID_ARGUMENT");
         expect(file.getMP4Item("sfID")).toStrictEqual("4000000000");
         expect(file.getMP4Item("plID")).toBeUndefined();
       } finally {

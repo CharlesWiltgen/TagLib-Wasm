@@ -95,31 +95,39 @@ const _allHandleMethodsClassified: Exclude<
   : Exclude<keyof FileHandle, MutationMethod | NonEditHandleMethod> = true;
 void _allHandleMethodsClassified;
 
-/** Handle methods that mutate the live metadata. Order matters. */
+/**
+ * Handle methods that mutate the live metadata, each with the argument that a file can
+ * refuse, by its public name. Order matters.
+ */
 const MUTATORS = {
-  setProperties: true,
-  setProperty: true,
-  setMP4Item: true,
-  removeMP4Item: true,
-  setMP4FreeformItems: true,
-  setPictures: true,
-  addPicture: true,
-  replacePictureByType: true,
-  removePictures: true,
-  setChapters: true,
-  setSynchronizedLyrics: true,
-  setEventTimingCodes: true,
-  setBextData: true,
-  setIxml: true,
-  setRatings: true,
-  setLyrics: true,
-  setId3v2Frames: true,
-  removeId3v2Frames: true,
-  stripId3Tags: true,
-} as const satisfies { readonly [K in MutationMethod]: true };
+  setProperties: "properties",
+  setProperty: "value",
+  setMP4Item: "value",
+  removeMP4Item: "key",
+  setMP4FreeformItems: "items",
+  setPictures: "pictures",
+  addPicture: "picture",
+  replacePictureByType: "picture",
+  removePictures: "pictures",
+  setChapters: "chapters",
+  setSynchronizedLyrics: "lyrics",
+  setEventTimingCodes: "codes",
+  setBextData: "data",
+  setIxml: "data",
+  setRatings: "ratings",
+  setLyrics: "lyrics",
+  setId3v2Frames: "data",
+  removeId3v2Frames: "id",
+  stripId3Tags: "options",
+} as const satisfies { readonly [K in MutationMethod]: string };
 
 export function isMutationMethod(method: string): method is MutationMethod {
   return Object.hasOwn(MUTATORS, method);
+}
+
+/** The argument of `method` that a file can refuse. */
+export function refusableArgument(method: MutationMethod): string {
+  return MUTATORS[method];
 }
 
 type RecordingState = {

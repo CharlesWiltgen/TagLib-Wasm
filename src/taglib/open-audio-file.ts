@@ -6,8 +6,12 @@
 import type { TagLibModule } from "../wasm.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
-import { FileOperationError, InvalidFormatError } from "../errors.ts";
-import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
+import { FileOperationError } from "../errors.ts";
+import {
+  changedWhileRead,
+  resolveAbsolutePath,
+  resolveFileIdentity,
+} from "../utils/file.ts";
 import {
   FileIdentityChangedError,
   type FileIdentity,
@@ -158,12 +162,7 @@ export async function openFromBuffer(
       error instanceof FileIdentityChangedError &&
       boundSource !== undefined
     ) {
-      throw new FileOperationError(
-        "read",
-        `${boundSource} changed while it was being read`,
-        boundSource,
-        { cause: error },
-      );
+      throw changedWhileRead(boundSource, error);
     }
     throw error;
   }
@@ -175,12 +174,7 @@ export async function openFromBuffer(
     const fileHandle = createWasmFileHandle(module, createFileHandle);
     try {
       const { head, tail, totalSize } = loaded.window;
-      if (fileHandle.loadPartial?.(head, tail, totalSize, parseName) !== true) {
-        throw new InvalidFormatError(
-          "Failed to load audio file. Its metadata window may be corrupted or in an unsupported format",
-          totalSize,
-        );
-      }
+      fileHandle.loadPartial!(head, tail, totalSize, parseName);
       const backing = createPartialBacking(
         windowSourceOf(input, boundSource),
         boundSource,

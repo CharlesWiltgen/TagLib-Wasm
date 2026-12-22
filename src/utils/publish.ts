@@ -25,6 +25,7 @@
  * the documented exception to atomic publication (it truncates and rewrites
  * the shared inode through a verified descriptor).
  */
+import { isFileNotFound } from "../errors/file-error.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
 import { isDeno } from "../runtime/detector.ts";
 import {
@@ -115,15 +116,6 @@ type DenoSync = {
   removeSync(path: string): void;
   linkSync?: (existingPath: string, newPath: string) => void;
 };
-
-function isNotFound(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  return (
-    code === "ENOENT" ||
-    (error instanceof Error &&
-      (error.name === "NotFound" || error.name === "NotFoundError"))
-  );
-}
 
 function isAlreadyExists(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
@@ -647,7 +639,7 @@ function statExistingSync(fs: SyncFs, resolved: string): StatLike | undefined {
   try {
     return fs.stat(resolved);
   } catch (error) {
-    if (isNotFound(error)) return undefined;
+    if (isFileNotFound(error)) return undefined;
     throw error;
   }
 }
@@ -659,7 +651,7 @@ function lstatExistingSync(
   try {
     return fs.lstat(entriesPath);
   } catch (error) {
-    if (isNotFound(error)) return undefined;
+    if (isFileNotFound(error)) return undefined;
     throw error;
   }
 }
@@ -692,7 +684,7 @@ function resolvedTargetSync(fs: SyncFs, target: string): string {
     try {
       link = fs.lstat(target);
     } catch (statError) {
-      if (isNotFound(statError) && isNotFound(error)) {
+      if (isFileNotFound(statError) && isFileNotFound(error)) {
         return resolvedMissingTargetSync(fs, target);
       }
       throw error;

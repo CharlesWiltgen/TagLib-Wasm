@@ -10,6 +10,7 @@
 import type { RenderOutcome, WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 import { errorMessage, FileOperationError } from "../errors.ts";
+import { taglibError } from "../errors/base.ts";
 import {
   changedSinceOpenedError,
   resolveFileIdentity,
@@ -375,10 +376,11 @@ export function assertSavableHandle(
   target?: string,
 ): void {
   if (handle.isValid()) return;
-  throw new FileOperationError(
-    "save",
-    "Cannot save: the file handle is invalid after a failed save. Reopen the file",
-    target,
+  throw taglibError(
+    "HANDLE_INVALIDATED",
+    "An earlier save failed",
+    {},
+    { operation: "save", path: target },
   );
 }
 

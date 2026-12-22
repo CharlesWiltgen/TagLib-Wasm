@@ -179,7 +179,7 @@ tl_error_code apply_ratings_from_msgpack(
     const uint32_t mapCount = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
 
     bool found = false;
@@ -188,24 +188,24 @@ tl_error_code apply_ratings_from_msgpack(
         std::array<char, 256> key{};
         if (read_map_key(&reader, key) != KeyRead::Ok) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         if (std::strcmp(key.data(), "ratings") != 0) {
             if (!taglib_wasm::discard_value(&reader)) {
                 mpack_reader_destroy(&reader);
-                return TL_ERROR_PARSE_FAILED;
+                return TL_ERROR_INTERNAL;
             }
             continue;
         }
         if (mpack_reader_error(&reader) != mpack_ok) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         if (mpack_peek_tag(&reader).type != mpack_type_array) {
             // A non-array ratings value is ignored, never a clear.
             if (!taglib_wasm::discard_value(&reader)) {
                 mpack_reader_destroy(&reader);
-                return TL_ERROR_PARSE_FAILED;
+                return TL_ERROR_INTERNAL;
             }
             continue;
         }
@@ -213,13 +213,13 @@ tl_error_code apply_ratings_from_msgpack(
         entries.clear();
         if (!parse_ratings_array(&reader, entries)) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
     }
 
     mpack_done_map(&reader);
     const mpack_error_t error = mpack_reader_destroy(&reader);
-    if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (error != mpack_ok) return TL_ERROR_INTERNAL;
     if (found) {
         taglib_wasm::apply_ratings_to_file(file, entries);
     }

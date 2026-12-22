@@ -5,6 +5,7 @@
  * real temp files for seek, read, write, and truncate.
  */
 
+import { isFileNotFound } from "../src/errors/file-error.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,17 +133,11 @@ function runProviderTests(
         fs.openSync("/nonexistent/path/file.txt", { read: true, write: false });
       } catch (e) {
         threw = true;
-        expect(fs.isNotFoundError(e)).toStrictEqual(true);
+        expect(isFileNotFound(e)).toStrictEqual(true);
       }
       // Without this the case passed vacuously whenever openSync did not
       // throw: the only assertion lived inside the catch (taglib-xh2s.10).
       expect(threw).toStrictEqual(true);
-    });
-
-    it("should not misidentify other errors as not-found", async () => {
-      const fs = await getProvider();
-      expect(fs.isNotFoundError(new Error("generic"))).toStrictEqual(false);
-      expect(fs.isNotFoundError(null)).toStrictEqual(false);
     });
 
     it("should create file when create option is set", async () => {

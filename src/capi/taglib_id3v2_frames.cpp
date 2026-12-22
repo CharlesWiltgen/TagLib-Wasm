@@ -24,7 +24,7 @@ tl_error_code read_id3v2_frames_to_msgpack(
     uint8_t** out_buf, size_t* out_size)
 {
     if (file == nullptr || !taglib_wasm::file_carries_id3v2(file)) {
-        return TL_ERROR_UNSUPPORTED_FORMAT;
+        return TL_ERROR_WRONG_FORMAT;
     }
 
     const std::vector<TagLib::ID3v2::Frame*> matched =
@@ -55,7 +55,7 @@ tl_error_code read_id3v2_frames_to_msgpack(
 
     if (mpack_writer_destroy(&writer) != mpack_ok) {
         if (buf) free(buf);
-        return TL_ERROR_SERIALIZE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     *out_buf = reinterpret_cast<uint8_t*>(buf);
     *out_size = used;
@@ -68,29 +68,29 @@ static tl_error_code apply_frame_set(
 {
     return taglib_wasm::set_raw_id3v2_frames(file, id, bodies)
                ? TL_SUCCESS
-               : TL_ERROR_INVALID_INPUT;
+               : TL_ERROR_INVALID_VALUE;
 }
 
 // Reads one `{frameId: [bin, ...]}` map entry and applies it (formats that
 // carry ID3v2; for the others the entry is still fully parsed so the reader
 // stays in sync, but application is skipped, matching the silent-skip idiom
-// of other modules). Returns TL_ERROR_PARSE_FAILED on malformed input; the caller is
+// of other modules). Returns TL_ERROR_INTERNAL on malformed input; the caller is
 // responsible for destroying the reader and propagating the failure.
 static tl_error_code parse_one_frame_entry(
     mpack_reader_t* reader, TagLib::File* id3v2File)
 {
     uint32_t idlen = mpack_expect_str(reader);
     if (mpack_reader_error(reader) != mpack_ok) return TL_SUCCESS;
-    if (idlen < 3 || idlen > 4) return TL_ERROR_PARSE_FAILED;
+    if (idlen < 3 || idlen > 4) return TL_ERROR_INTERNAL;
     TagLib::ByteVector frame_id(idlen, '\0');
     mpack_read_bytes(reader, frame_id.data(), idlen);
     mpack_done_str(reader);
 
     const uint32_t body_count = mpack_expect_array(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
     if (body_count > mpack_reader_remaining(reader, nullptr)) {
         taglib_wasm::msgpack_flag_malformed(reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     std::vector<TagLib::ByteVector> bodies;
     bodies.reserve(body_count);
@@ -99,7 +99,7 @@ static tl_error_code parse_one_frame_entry(
         if (mpack_reader_error(reader) != mpack_ok) break;
         if (!taglib_wasm::msgpack_has_remaining(reader, blen)) {
             taglib_wasm::msgpack_flag_malformed(reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         std::vector<char> body(blen);
         if (blen > 0) mpack_read_bytes(reader, body.data(), blen);
@@ -115,7 +115,7 @@ static tl_error_code parse_one_frame_entry(
 // Parses the id3v2Frames value (a `{frameId: [bin, ...]}` map) and applies
 // each per-ID frame set to file. Formats without ID3v2: still parses every entry
 // below to keep the reader in sync, but skips application, matching the
-// silent-skip idiom of other modules. Returns TL_ERROR_PARSE_FAILED on
+// silent-skip idiom of other modules. Returns TL_ERROR_INTERNAL on
 // malformed input; the caller is responsible for destroying the reader.
 static tl_error_code apply_id3v2_frames_map(
     mpack_reader_t* reader, TagLib::File* file)
@@ -148,7 +148,7 @@ tl_error_code apply_id3v2_frames_from_msgpack(
     uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
 
     bool found = false;
@@ -158,7 +158,7 @@ tl_error_code apply_id3v2_frames_from_msgpack(
         std::array<char, 256> key{};
         if (klen >= key.size()) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
@@ -179,5 +179,5 @@ tl_error_code apply_id3v2_frames_from_msgpack(
     mpack_done_map(&reader);
     mpack_error_t error = mpack_reader_destroy(&reader);
     if (!found) return TL_SUCCESS;
-    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_INTERNAL;
 }

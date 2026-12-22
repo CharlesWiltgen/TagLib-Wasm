@@ -113,7 +113,7 @@ for (const backend of [
         );
         await expectRejects(
           () => importCoverArt(alias, imagePath),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed while it was being read",
         );
         expect(retargeted).toStrictEqual(true);
@@ -143,7 +143,7 @@ for (const backend of [
         );
         await expectRejects(
           () => importPictureWithType(alias, imagePath, "BackCover"),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed while it was being read",
         );
         expect(retargeted).toStrictEqual(true);
@@ -179,7 +179,7 @@ for (const backend of [
           );
           await expectRejects(
             () => copyCoverArt(sourcePath, alias, options),
-            FileOperationError,
+            "FILE_CHANGED",
             "changed while it was being read",
           );
           expect(retargeted).toStrictEqual(true);

@@ -75,7 +75,7 @@ describe("public in-place writers bind the destination before their first await"
       // generation but before the operation's first await resumes.
       unlinkSync(target);
       renameSync(other, target);
-      await expectRejects(() => pending, FileOperationError);
+      await expectRejects(() => pending, "FILE_CHANGED");
       expect(new Uint8Array(await readFile(target))).toStrictEqual(replacement);
     });
   });

@@ -2,6 +2,7 @@ import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import { FileOperationError, InvalidFormatError } from "../errors.ts";
 import {
+  changedWhileRead,
   bindPath,
   readFileAcquisition,
   resolveAbsolutePath,
@@ -87,12 +88,7 @@ export async function withAudioFileSave(
       acquired = await readFileAcquisition(bound, expectedIdentity);
     } catch (error) {
       if (error instanceof FileIdentityChangedError) {
-        throw new FileOperationError(
-          "read",
-          `${bound} changed while it was being read`,
-          bound,
-          { cause: error },
-        );
+        throw changedWhileRead(bound, error);
       }
       throw error;
     }

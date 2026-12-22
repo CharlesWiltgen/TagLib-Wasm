@@ -24,23 +24,23 @@ function makeCorruptedBuffer(size = 5000): Uint8Array {
 }
 
 describe("readTags error paths", () => {
-  it("should throw InvalidFormatError for corrupted buffer", async () => {
+  it("should throw INVALID_FORMAT for corrupted buffer", async () => {
     await expectRejects(
       () => readTags(makeCorruptedBuffer()),
-      InvalidFormatError,
+      "INVALID_FORMAT",
     );
   });
 
-  it("should throw InvalidFormatError for tiny buffer", async () => {
-    await expectRejects(() => readTags(new Uint8Array(10)), InvalidFormatError);
+  it("should throw INVALID_FORMAT for tiny buffer", async () => {
+    await expectRejects(() => readTags(new Uint8Array(10)), "INVALID_FORMAT");
   });
 });
 
 describe("applyTags", () => {
-  it("should throw InvalidFormatError for corrupted buffer", async () => {
+  it("should throw INVALID_FORMAT for corrupted buffer", async () => {
     await expectRejects(
       () => applyTags(makeCorruptedBuffer(), { title: "Test" }),
-      InvalidFormatError,
+      "INVALID_FORMAT",
     );
   });
 
@@ -158,10 +158,10 @@ describe("readTags extended fields", () => {
 });
 
 describe("readFormat edge cases", () => {
-  it("should throw InvalidFormatError for corrupted buffer", async () => {
+  it("should throw INVALID_FORMAT for corrupted buffer", async () => {
     await expectRejects(
       () => readFormat(makeCorruptedBuffer()),
-      InvalidFormatError,
+      "INVALID_FORMAT",
     );
   });
 

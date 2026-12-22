@@ -42,8 +42,8 @@ describe("EdgeCases", () => {
 
       await expectRejects(
         async () => await taglib.open(smallBuffer.buffer),
-        InvalidFormatError,
-        `${size} bytes`,
+        "INVALID_FORMAT",
+        size === 0 ? "empty" : `${size} bytes`,
       );
     }
   });
@@ -92,7 +92,7 @@ describe("EdgeCases", () => {
       if (type === "String") {
         await expectRejects(
           async () => await readTags(value as unknown as AudioFileInput),
-          FileOperationError,
+          "FILE_NOT_FOUND",
           undefined,
         );
       } else {
@@ -113,8 +113,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(emptyBuffer.buffer),
-      InvalidFormatError,
-      "0 bytes",
+      "INVALID_FORMAT",
+      "empty",
     );
 
     // Test empty ArrayBuffer
@@ -122,8 +122,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(emptyArrayBuffer),
-      InvalidFormatError,
-      "0 bytes",
+      "INVALID_FORMAT",
+      "empty",
     );
   });
 
@@ -137,8 +137,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(paddedText.buffer),
-      InvalidFormatError,
-      "Invalid audio",
+      "INVALID_FORMAT",
+      "Not an audio file",
     );
 
     // Test with definitely non-audio data (avoid random chance of matching audio signatures)
@@ -151,8 +151,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(nonAudioData.buffer),
-      InvalidFormatError,
-      "Invalid audio",
+      "INVALID_FORMAT",
+      "Not an audio file",
     );
 
     // Test with PNG signature
@@ -161,8 +161,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(pngData.buffer),
-      InvalidFormatError,
-      "Invalid audio",
+      "INVALID_FORMAT",
+      "Not an audio file",
     );
   });
 

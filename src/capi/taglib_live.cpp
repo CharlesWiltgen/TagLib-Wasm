@@ -153,14 +153,18 @@ std::unique_ptr<LiveFile> LiveFile::openWindow(std::span<const char> head,
     return live;
 }
 
-std::unique_ptr<LiveFile> LiveFile::openPath(const char* path) {
-    if (path == nullptr || path[0] == '\0') return nullptr;
+std::unique_ptr<LiveFile> LiveFile::openPath(const char* path,
+                                             tl_error_code& error) {
+    error = TL_ERROR_READ_FAILED;
     std::unique_ptr<LiveFile> live(new LiveFile());
     // The stream is caller-owned; SwitchableStream keeps the parsed object
     // stable while a save detaches the delegate into private bytes.
     live->pathStream_ = std::make_unique<taglib_wasm::SwitchableStream>(
         std::make_unique<TagLib::FileStream>(TagLib::FileName(path), true));
     if (!live->pathStream_->isOpen()) return nullptr;
+    error = TL_ERROR_NOT_AUDIO;
+    // TagLib's Musepack class takes an empty file for one of its own.
+    if (live->pathStream_->length() == 0) return nullptr;
     tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
     if (!adoptSelected(live->pathStream_.get(), path, &format, &ref)) {
@@ -244,19 +248,19 @@ bool LiveFile::reparseDetached() {
 }
 
 tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
-    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    if (!isValid()) return TL_ERROR_DEAD_HANDLE;
     return taglib_wasm::apply_live_write_map(ref_->file(), msgpack);
 }
 
 tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack,
                                          uint8_t** outBuf, size_t* outSize) {
-    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    if (!isValid()) return TL_ERROR_DEAD_HANDLE;
     return taglib_wasm::apply_live_property_map(ref_->file(), msgpack, outBuf, outSize);
 }
 
 tl_error_code LiveFile::setPicturesMap(std::span<const uint8_t> msgpack,
                                        bool* changed) {
-    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    if (!isValid()) return TL_ERROR_DEAD_HANDLE;
     return apply_pictures_from_msgpack(ref_->file(), msgpack, changed);
 }
 
@@ -272,12 +276,12 @@ bool LiveFile::holds(const char* what) const {
 
 tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
                                         size_t* outSize) const {
-    if (!isValid() || outBuf == nullptr || outSize == nullptr)
-        return TL_ERROR_INVALID_INPUT;
+    if (!isValid()) return TL_ERROR_DEAD_HANDLE;
+    if (outBuf == nullptr || outSize == nullptr) return TL_ERROR_INTERNAL;
     try {
         return read_id3v2_frames_to_msgpack(ref_->file(), id, outBuf, outSize);
-    } catch (const std::exception&) {
-        return TL_ERROR_PARSE_FAILED;
+    } catch (const std::exception& error) {
+        return taglib_wasm::exception_code(error, TL_ERROR_INTERNAL);
     }
 }
 
@@ -303,7 +307,7 @@ std::span<const char> LiveFile::buffer() const {
 }
 
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {
-    if (!isValid()) return TL_ERROR_INVALID_INPUT;
+    if (!isValid()) return TL_ERROR_DEAD_HANDLE;
     return taglib_wasm::encode_snapshot(ref_->file(), outBuf, outSize);
 }
 

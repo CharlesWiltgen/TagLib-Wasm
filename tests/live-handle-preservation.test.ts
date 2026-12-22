@@ -778,11 +778,11 @@ describe.skipIf(!supportsExnref())("live handle open errors [wasi]", () => {
     for (let i = 0; i < garbage.length; i++) garbage[i] = (i * 17 + 123) % 256;
     const error = await expectRejects(
       async () => await taglib.open(garbage),
-      InvalidFormatError,
+      "INVALID_FORMAT",
     );
     // The open's own error reaches the caller, with the input context the open
     // call attached — not a later `bad handle` from state encoding.
-    expect(error.message).toContain(`Buffer size: ${garbage.length} bytes`);
+    expect(error.message).toContain(`${garbage.length} bytes`);
     expect(error.message).not.toContain("live handle");
   });
 });

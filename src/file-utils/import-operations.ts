@@ -3,6 +3,7 @@ import { FileOperationError } from "../errors.ts";
 import { withAudioFileSave } from "../simple/with-audio-file.ts";
 import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import {
+  changedWhileRead,
   readFileData,
   requireFileIdentity,
   resolveAbsolutePath,
@@ -28,12 +29,7 @@ async function readImageSource(
     return await readFileData(path, identity);
   } catch (error) {
     if (error instanceof FileIdentityChangedError) {
-      throw new FileOperationError(
-        "read",
-        `${path} changed while it was being read`,
-        path,
-        { cause: error },
-      );
+      throw changedWhileRead(path, error);
     }
     throw error;
   }

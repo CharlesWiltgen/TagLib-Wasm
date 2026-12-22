@@ -127,11 +127,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  private clearCaches(): void {
-    this.cachedAudioProperties = null;
-    this.pathModeBuffer = null;
-  }
-
   /** In-memory full save (no path destination): false on failure. */
   private saveBufferInMemory(
     handle: WasmFileHandle,
@@ -177,7 +172,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
 
-    this.clearCaches();
+    this.pathModeBuffer = null;
     const backing = this.backing;
     const origin = backing.originPath;
     const handle = this.handle;
@@ -192,12 +187,12 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       // An in-memory save has no filesystem destination: never stat or
       // validate a bogus "(in-memory buffer)" path.
       if (!this.saveBufferInMemory(handle, options)) return false;
-      this.clearCaches();
+      this.pathModeBuffer = null;
       return true;
     }
 
     this.backing = commitFullSave(handle, backing, origin, options).backing;
-    this.clearCaches();
+    this.pathModeBuffer = null;
     return true;
   }
 
@@ -286,7 +281,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   private async performSaveToFile(entry: QueuedSave): Promise<FileIdentity> {
-    this.clearCaches();
+    this.pathModeBuffer = null;
     try {
       const outcome = await this.persistence.saveToFile(
         entry.targetPath,
@@ -296,7 +291,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       this.backing = outcome.backing;
       return outcome.committedIdentity;
     } finally {
-      this.clearCaches();
+      this.pathModeBuffer = null;
     }
   }
 

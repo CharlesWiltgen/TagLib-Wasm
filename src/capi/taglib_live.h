@@ -52,7 +52,9 @@ public:
                                                 std::span<const char> tail,
                                                 std::int64_t totalSize,
                                                 const char* filenameHint = nullptr);
-    static std::unique_ptr<LiveFile> openPath(const char* path);
+    /** Null when it cannot be read or is no audio, which \a error then tells. */
+    static std::unique_ptr<LiveFile> openPath(const char* path,
+                                              tl_error_code& error);
     /**
      * Parse complete bytes with an established native class instead of
      * running selection: a partial save's replay must keep the class its

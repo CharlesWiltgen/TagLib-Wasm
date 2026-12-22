@@ -315,7 +315,7 @@ describe("descriptor-bound source reads", () => {
     try {
       await expectRejects(
         () => openWasiPath(adapter, alias, alias),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed while it was being read",
       );
       expect(retargeted).toStrictEqual(true);

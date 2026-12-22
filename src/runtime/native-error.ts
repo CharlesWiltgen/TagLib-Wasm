@@ -1,0 +1,94 @@
+/**
+ * The public error of each native error code (ADR-011). Both backends raise a failure of
+ * the C++ code here: the WASI adapter from a returned code, the Emscripten adapter from
+ * the `nativeCode` of a thrown error.
+ */
+
+import {
+  type ErrorContext,
+  type TagLibError,
+  taglibError,
+} from "../errors/base.ts";
+
+/** What the call knows of its input beside the native code. */
+export interface NativeCall extends Pick<ErrorContext, "operation" | "cause"> {
+  /** The size of the audio that was given. */
+  readonly bufferSize?: number | undefined;
+  /** The argument whose value the C++ code may refuse. */
+  readonly argument?: string;
+}
+
+/** What the C++ code says beside the code, or "". */
+type Raise = (message: string, call: NativeCall) => TagLibError;
+
+/** By tl_error_code (src/capi/core/taglib_core.h); tests/native-error.test.ts compares. */
+export const NATIVE_ERRORS: Readonly<Record<number, Raise>> = {
+  // TL_ERROR_NOT_AUDIO
+  [-2]: (_, { bufferSize, ...context }) =>
+    taglibError(
+      "INVALID_FORMAT",
+      bufferSize === 0
+        ? "It is empty"
+        : bufferSize === undefined
+          ? "Its content fits no format, or is damaged"
+          : `Its ${bufferSize} bytes fit no format, or are damaged`,
+      bufferSize === undefined ? {} : { bufferSize },
+      context,
+    ),
+  // TL_ERROR_OUT_OF_MEMORY
+  [-3]: (_, context) =>
+    taglibError(
+      "OUT_OF_MEMORY",
+      "The Wasm module could not get more memory",
+      {},
+      context,
+    ),
+  // TL_ERROR_READ_FAILED
+  [-4]: (_, context) =>
+    taglibError("IO_FAILED", "Reading the file failed", {}, context),
+  // TL_ERROR_SAVE_FAILED
+  [-5]: (_, context) =>
+    taglibError("SAVE_FAILED", "TagLib could not write the file", {}, context),
+  // TL_ERROR_WRONG_FORMAT: the public methods check the format first.
+  [-6]: (_, context) =>
+    taglibError(
+      "INTERNAL",
+      "A method called the C++ code for a format without this data",
+      {},
+      context,
+    ),
+  // TL_ERROR_INVALID_VALUE
+  [-7]: (_, { argument = "value", ...context }) =>
+    taglibError(
+      "INVALID_ARGUMENT",
+      `The file cannot take the given ${argument}`,
+      { argument },
+      context,
+    ),
+  // TL_ERROR_AMBIGUOUS_FORMAT: the message names the formats.
+  [-8]: (message, context) =>
+    taglibError("AMBIGUOUS_FORMAT", message, {}, context),
+  // TL_ERROR_SAVE_REFUSED: the message names what a save would lose.
+  [-9]: (message, context) =>
+    taglibError("SAVE_REFUSED", message, { reason: "unsafe-content" }, context),
+  // TL_ERROR_DEAD_HANDLE
+  [-10]: (_, context) =>
+    taglibError("HANDLE_INVALIDATED", "An earlier save failed", {}, context),
+};
+
+/** The public error of a failed native call; `message` is what the C++ code says. */
+export function nativeError(
+  code: number,
+  message: string,
+  call: NativeCall = {},
+): TagLibError {
+  const raise = NATIVE_ERRORS[code];
+  if (raise !== undefined) return raise(message, call);
+  const { operation, cause } = call;
+  return taglibError(
+    "INTERNAL",
+    `The C++ code failed with code ${code}${message === "" ? "" : `, ${message}`}`,
+    {},
+    { operation, cause },
+  );
+}

@@ -36,5 +36,4 @@ export type WasiOpenOptions = {
 export type FileSystemProvider = {
   openSync(path: string, options: WasiOpenOptions): WasiFileHandle;
   readFile(path: string): Promise<Uint8Array>;
-  isNotFoundError(error: unknown): boolean;
 };

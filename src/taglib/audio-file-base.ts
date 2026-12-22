@@ -14,7 +14,7 @@ import {
 } from "../constants/properties.ts";
 import { isWriteBack } from "../utils/same-value.ts";
 import { propertyValuesFor } from "./property-merge.ts";
-import { MetadataError } from "../errors.ts";
+import { taglibError } from "../errors/base.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import type { AudioFile, TypedAudioFile } from "./audio-file-interface.ts";
 import { buildMutableTag } from "./mutable-tag-impl.ts";
@@ -40,7 +40,6 @@ const LYRICS_PROPERTY_KEY = "lyrics"; // camelCase
  */
 export abstract class BaseAudioFileImpl {
   protected fileHandle: WasmFileHandle | null;
-  protected cachedAudioProperties: AudioProperties | null = null;
   protected readonly sourcePath: string | undefined;
   protected readonly originalSource:
     | string
@@ -66,7 +65,7 @@ export abstract class BaseAudioFileImpl {
 
   protected get handle(): WasmFileHandle {
     if (!this.fileHandle) {
-      throw new MetadataError("read", "File handle has been disposed");
+      throw taglibError("HANDLE_DISPOSED", "dispose() was called", {});
     }
     return this.fileHandle;
   }
@@ -84,8 +83,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   audioProperties(): AudioProperties | undefined {
-    this.cachedAudioProperties ??= this.handle.getAudioProperties() ?? null;
-    return this.cachedAudioProperties ?? undefined;
+    return this.handle.getAudioProperties() ?? undefined;
   }
 
   properties(): PropertyMap {
@@ -177,7 +175,6 @@ export abstract class BaseAudioFileImpl {
     if (this.fileHandle) {
       this.fileHandle.destroy();
       this.fileHandle = null;
-      this.cachedAudioProperties = null;
     }
   }
 

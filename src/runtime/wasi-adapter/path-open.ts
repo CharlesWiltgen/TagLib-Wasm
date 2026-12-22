@@ -6,7 +6,7 @@
  * `LiveFile::openPath`) is the sole admission authority for both path and
  * buffer opens: it weighs content evidence and the filename (owner decision
  * D1, taglib_select.h). Host-side code only reports what the guest cannot: a path
- * outside every preopen, a zero-byte file, and the identity of the descriptor
+ * outside every preopen, an error of the system, and the identity of the descriptor
  * the host actually opened for the guest.
  */
 
@@ -17,11 +17,8 @@ import type {
 } from "../../wasm.ts";
 import type { OpenedFileIdentity } from "../wasi-fs-provider.ts";
 import type { WasiModule } from "./types.ts";
-import {
-  FileOperationError,
-  InvalidFormatError,
-} from "../../errors/classes.ts";
-import { getFileSize } from "../../utils/file.ts";
+import { taglibError } from "../../errors/base.ts";
+import { changedWhileRead, getFileSize } from "../../utils/file.ts";
 import {
   sameFileVersion,
   type FileIdentity,
@@ -50,25 +47,19 @@ export async function openAudioPath(
   const wasi = backend.hostModule;
   const hostPath = wasi.hostPathFor(wasiPath);
   if (hostPath === undefined) {
-    throw new FileOperationError(
-      "read",
-      "The path is outside the WASI preopens this host was created with",
-      displayPath,
+    throw taglibError(
+      "PATH_OUTSIDE_SANDBOX",
+      "No folder given to the backend holds it",
+      {},
+      { operation: "open", path: displayPath },
     );
   }
-  if ((await getFileSize(hostPath)) === 0) {
-    throw new InvalidFormatError(`The file is empty. Path: ${displayPath}`);
-  }
+  const size = await getFileSize(hostPath);
 
   wasi.resetOpenedFileTrace();
   const handle = backend.createFileHandle() as WasmFileHandle;
   try {
-    const loaded = handle.loadFromPath!(wasiPath);
-    if (!loaded) {
-      throw new InvalidFormatError(
-        `Failed to load audio file. Path: ${displayPath}`,
-      );
-    }
+    handle.loadFromPath!(wasiPath, size);
     const opened = wasi.takeOpenedFileIdentities();
     const descriptorIdentity = verifyOpenedIdentity(
       displayPath,
@@ -106,11 +97,7 @@ function verifyOpenedIdentity(
       entry.afterIdentity !== undefined &&
       !sameFileVersion(entry.identity, entry.afterIdentity)
     ) {
-      throw new FileOperationError(
-        "read",
-        `${displayPath} changed while it was being read`,
-        displayPath,
-      );
+      throw changedWhileRead(displayPath);
     }
     return entry.afterIdentity ?? entry.identity;
   }
@@ -122,11 +109,7 @@ function verifyOpenedIdentity(
       sameFileVersion(expectedIdentity, entry.afterIdentity),
   );
   if (entries.length === 0 || !matches) {
-    throw new FileOperationError(
-      "read",
-      `${displayPath} changed while it was being read`,
-      displayPath,
-    );
+    throw changedWhileRead(displayPath);
   }
   return entries[0].afterIdentity ?? expectedIdentity;
 }

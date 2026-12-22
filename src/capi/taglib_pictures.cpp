@@ -164,11 +164,11 @@ static tl_error_code parse_add_picture(mpack_reader_t* reader,
         return TL_SUCCESS;
     }
     const uint32_t fields = mpack_expect_map(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
 
     ParsedPicture parsed;
     if (parse_picture_entry(reader, fields, parsed) != Ok) {
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     taglib_wasm::add_picture(file, picture_variant(parsed));
     return TL_SUCCESS;
@@ -181,14 +181,15 @@ static tl_error_code parse_replace_picture(mpack_reader_t* reader,
         return TL_SUCCESS;
     }
     const uint32_t fields = mpack_expect_map(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
 
     ParsedPicture parsed;
     if (parse_picture_entry(reader, fields, parsed) != Ok) {
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
-    taglib_wasm::replace_picture_by_type(file, picture_variant(parsed));
-    return TL_SUCCESS;
+    return taglib_wasm::replace_picture_by_type(file, picture_variant(parsed))
+               ? TL_SUCCESS
+               : TL_ERROR_WRONG_FORMAT;
 }
 
 static tl_error_code parse_picture_array(mpack_reader_t* reader,
@@ -200,20 +201,20 @@ static tl_error_code parse_picture_array(mpack_reader_t* reader,
         uint32_t fields = mpack_expect_map(reader);
         if (mpack_reader_error(reader) != mpack_ok) {
             taglib_wasm::set_pictures(file, pictures);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
 
         ParsedPicture parsed;
         PictureParse result = parse_picture_entry(reader, fields, parsed);
         if (result == Malformed) {
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         append_picture(pictures, parsed);
         if (result == ReaderError) {
             // Match the old parser: apply the completed list plus the partial
             // entry, then fail.
             taglib_wasm::set_pictures(file, pictures);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
     }
 
@@ -238,7 +239,7 @@ tl_error_code apply_pictures_from_msgpack(
     uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
 
     bool found = false;
@@ -248,7 +249,7 @@ tl_error_code apply_pictures_from_msgpack(
         if (mpack_reader_error(&reader) != mpack_ok) break;
         if (klen >= key.size()) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
@@ -299,7 +300,7 @@ tl_error_code apply_pictures_from_msgpack(
     mpack_error_t error = mpack_reader_destroy(&reader);
 
     if (!found) return TL_SUCCESS;
-    if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (error != mpack_ok) return TL_ERROR_INTERNAL;
     *changed = any;
     return TL_SUCCESS;
 }

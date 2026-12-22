@@ -11,7 +11,6 @@ import {
 } from "./_assert-helpers.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
 import { readTagsFromWasm } from "./wasi-test-helpers.ts";
-import { WasmMemoryError } from "../src/runtime/wasi-memory.ts";
 import { MetadataError } from "../src/errors.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import {
@@ -269,7 +268,7 @@ describe("WasiFileHandle", () => {
 
     failNext = true;
     expect(() => fh.setProperty("myKey", "partly applied")).toThrow(
-      MetadataError,
+      /INTERNAL|Unexpected failure/,
     );
     expect(fh.getProperty("myKey")).toStrictEqual("partly applied");
   });
@@ -362,7 +361,7 @@ describe("WasiFileHandle", () => {
 
     // A null extraction is a native failure, not an empty file: returning []
     // let a save write zero bytes over an existing destination.
-    expectThrows(() => fh.getBuffer(), WasmMemoryError, "error code -3");
+    expectThrows(() => fh.getBuffer(), "OUT_OF_MEMORY");
   });
 
   it("should throw after destroy", () => {
@@ -676,18 +675,14 @@ describe("readTagsFromWasm", () => {
     expect(decoded).toStrictEqual({});
   });
 
-  it("should throw WasmMemoryError when the live state read returns 0", () => {
+  it("should name the code when the live state read returns 0", () => {
     const mock = createMockWasiModule();
     seedLiveSnapshot(mock);
     mock.tl_live_get_state = () => 0;
     mock.tl_get_last_error_code = () => 42;
 
     const buffer = new Uint8Array([0xff, 0xfb, 0, 0]);
-    expectThrows(
-      () => readTagsFromWasm(mock, buffer),
-      WasmMemoryError,
-      "error code 42",
-    );
+    expectThrows(() => readTagsFromWasm(mock, buffer), "INTERNAL", "code 42");
   });
 });
 
@@ -901,6 +896,8 @@ function createMockWasiModule(): WasiModule {
     free: (_ptr: number) => {},
     tl_version: () => "2.1.0",
     tl_get_last_error_code: () => 0,
+    tl_get_last_error: () => 0,
+    takeSystemError: () => undefined,
     tl_live_open_buffer: (bufPtr: number, len: number) => {
       const buffer = new Uint8Array(memory.buffer).slice(bufPtr, bufPtr + len);
       const id = nextHandle++;

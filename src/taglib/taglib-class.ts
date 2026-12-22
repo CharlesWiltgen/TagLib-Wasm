@@ -1,3 +1,4 @@
+import { atPath } from "../errors/base.ts";
 import type { TagLibModule, WasmModule } from "../wasm.ts";
 import type {
   AudioFileInput,
@@ -35,6 +36,19 @@ async function openWithModule(
   input: AudioFileInput,
   options: OpenOptions | undefined,
   expectedIdentity?: FileIdentity,
+): Promise<AudioFile> {
+  try {
+    return await openInput(module, input, options, expectedIdentity);
+  } catch (error) {
+    throw typeof input === "string" ? atPath(error, input) : error;
+  }
+}
+
+async function openInput(
+  module: TagLibModule,
+  input: AudioFileInput,
+  options: OpenOptions | undefined,
+  expectedIdentity: FileIdentity | undefined,
 ): Promise<AudioFile> {
   if (!module.createFileHandle) {
     throw new TagLibInitializationError(

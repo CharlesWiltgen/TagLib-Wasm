@@ -7,7 +7,7 @@
  * that brands them (taglib-0te).
  */
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
-import { FileOperationError, InvalidFormatError } from "../errors.ts";
+import { FileOperationError } from "../errors.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
 
 type CreateFileHandle = NonNullable<TagLibModule["createFileHandle"]>;
@@ -38,15 +38,10 @@ export function createFullBufferHandle(
   const fileHandle = createWasmFileHandle(module, createFileHandle);
   try {
     const nativeClass = like?.nativeClass?.();
-    const loaded =
-      nativeClass !== undefined && fileHandle.loadFromBufferLike !== undefined
-        ? fileHandle.loadFromBufferLike(bytes, nativeClass)
-        : fileHandle.loadFromBuffer(bytes, filenameHint);
-    if (loaded !== true) {
-      throw new InvalidFormatError(
-        "Failed to load audio file. File may be corrupted or in an unsupported format",
-        bytes.byteLength,
-      );
+    if (nativeClass !== undefined && fileHandle.loadFromBufferLike) {
+      fileHandle.loadFromBufferLike(bytes, nativeClass);
+    } else {
+      fileHandle.loadFromBuffer(bytes, filenameHint);
     }
     return fileHandle;
   } catch (error) {

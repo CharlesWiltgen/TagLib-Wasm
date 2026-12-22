@@ -89,8 +89,5 @@ export async function createNodeFsProvider(): Promise<FileSystemProvider> {
     async readFile(path: string): Promise<Uint8Array> {
       return new Uint8Array(await fsp.readFile(path));
     },
-    isNotFoundError(error: unknown): boolean {
-      return (error as NodeJS.ErrnoException)?.code === "ENOENT";
-    },
   };
 }

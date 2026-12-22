@@ -19,7 +19,11 @@ import {
   setBufferMode,
 } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError, UnsupportedFormatError } from "../src/errors.ts";
+import {
+  FileOperationError,
+  type TagLibError,
+  UnsupportedFormatError,
+} from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
@@ -619,6 +623,18 @@ describe("native property patch decoding agrees on both bindings", () => {
     expect(results).toStrictEqual(expected);
   });
 
+  /** The binding throws an error with the native code where the WASI one returns null. */
+  function accepts(write: () => unknown): boolean {
+    try {
+      write();
+      return true;
+    } catch (error) {
+      if ((error as { nativeCode?: unknown }).nativeCode === undefined)
+        throw error;
+      return false;
+    }
+  }
+
   it("[emscripten] rejects every malformed shape", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const module = (taglib as unknown as { module: TagLibModule }).module;
@@ -626,12 +642,12 @@ describe("native property patch decoding agrees on both bindings", () => {
     const results = shapes.map(([label, patch]) => {
       const raw = module.createFileHandle() as unknown as {
         loadFromBuffer(buffer: Uint8Array): boolean;
-        setProperties(patch: Uint8Array): Uint8Array | null;
+        setProperties(patch: Uint8Array): Uint8Array;
         destroy(): void;
       };
       try {
         expect(raw.loadFromBuffer(seed), `${label}: open`).toBe(true);
-        return [label, raw.setProperties(wire(patch)) !== null];
+        return [label, accepts(() => raw.setProperties(wire(patch)))];
       } finally {
         raw.destroy();
       }
@@ -658,15 +674,15 @@ it("a property write on an invalidated handle reports the handle on both backend
         file.setProperty("TITLE", "After");
         messages[backend] = "no error";
       } catch (error) {
-        messages[backend] = (error as Error).message;
+        messages[backend] = (error as TagLibError).code;
       }
     } finally {
       file.dispose();
     }
   }
   expect(messages).toStrictEqual({
-    wasi: "The live file handle is no longer valid",
-    emscripten: "The live file handle is no longer valid",
+    wasi: "HANDLE_INVALIDATED",
+    emscripten: "HANDLE_INVALIDATED",
   });
 });
 

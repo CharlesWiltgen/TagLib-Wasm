@@ -91,7 +91,7 @@ async function outcome(run: () => Promise<unknown>): Promise<Outcome> {
 }
 
 /** The unreadable inputs, each with the verdict every backend and every form
- * must reach. `INVALID_FORMAT` is "not audio"; `FILE_OPERATION` is "not there",
+ * must reach. `INVALID_FORMAT` is "not audio"; `FILE_NOT_FOUND` is "not there",
  * which a path reaches by the same route a buffer-mode open does: the read
  * fails before anything is asked of the decoder. */
 const UNREADABLE: Array<[string, (dir: string) => AudioFileInput, Outcome]> = [
@@ -130,7 +130,7 @@ const UNREADABLE: Array<[string, (dir: string) => AudioFileInput, Outcome]> = [
   ["junk path (.mp3)", (dir) => `${dir}/junk.mp3`, "throw:INVALID_FORMAT"],
   ["junk path (.bin)", (dir) => `${dir}/junk.bin`, "throw:INVALID_FORMAT"],
   ["junk path (.txt)", (dir) => `${dir}/junk.txt`, "throw:INVALID_FORMAT"],
-  ["missing path (.mp3)", (dir) => `${dir}/absent.mp3`, "throw:FILE_OPERATION"],
+  ["missing path (.mp3)", (dir) => `${dir}/absent.mp3`, "throw:FILE_NOT_FOUND"],
 ];
 
 /** The two backends the contract holds on. `setBufferMode(false)` is the
@@ -647,13 +647,13 @@ describe("a path outside every preopen", () => {
 
       await expectRejects(
         () => instance.open("/outside/nothing.mp3"),
-        FileOperationError,
-        "outside the WASI preopens",
+        "PATH_OUTSIDE_SANDBOX",
+        "/outside/nothing.mp3",
       );
       await expectRejects(
         () => instance.open(join(TEMP_DIR, "junk.mp3")),
-        InvalidFormatError,
-        "corrupted or in an unsupported format",
+        "INVALID_FORMAT",
+        "junk.mp3",
       );
     },
   );

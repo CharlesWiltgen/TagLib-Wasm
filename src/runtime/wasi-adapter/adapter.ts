@@ -11,8 +11,8 @@ import type {
   TagLibModule,
 } from "../../wasm.ts";
 import type { WasiModule } from "./types.ts";
-import { WasiExecutionError } from "./types.ts";
-import { MemoryError } from "../../errors/classes.ts";
+import { taglibError } from "../../errors/base.ts";
+import { outOfMemory } from "../wasi-memory.ts";
 import { UTF8_DECODER } from "../../utils/utf8.ts";
 import type { FileIdentity } from "../../utils/file-identity.ts";
 import { WasiFileHandle } from "./file-handle.ts";
@@ -29,8 +29,10 @@ export class WasiToTagLibAdapter implements TagLibModule {
 
   FileHandle = class {
     constructor() {
-      throw new WasiExecutionError(
+      throw taglibError(
+        "INTERNAL",
         "Use createFileHandle() instead of new FileHandle()",
+        {},
       );
     }
   } as unknown as new () => FileHandle;
@@ -82,7 +84,7 @@ export class WasiToTagLibAdapter implements TagLibModule {
   _realloc(ptr: number, newSize: number): number {
     const newPtr = this.wasi.malloc(newSize);
     if (!newPtr) {
-      throw new MemoryError(`realloc failed. Requested size: ${newSize} bytes`);
+      throw outOfMemory(newSize);
     }
     if (ptr) {
       const oldData = this.heap.slice(ptr, ptr + newSize);
@@ -140,16 +142,22 @@ export class WasiToTagLibAdapter implements TagLibModule {
   }
 
   addFunction(_func: any): number {
-    throw new WasiExecutionError("addFunction not supported in WASI mode");
+    throw taglibError("INTERNAL", "addFunction not supported in WASI mode", {});
   }
 
   removeFunction(_ptr: number): void {
-    throw new WasiExecutionError("removeFunction not supported in WASI mode");
+    throw taglibError(
+      "INTERNAL",
+      "removeFunction not supported in WASI mode",
+      {},
+    );
   }
 
   cwrap(_name: string, _returnType: string | null, _argTypes: string[]): any {
-    throw new WasiExecutionError(
+    throw taglibError(
+      "INTERNAL",
       "cwrap not supported in WASI mode - use direct exports",
+      {},
     );
   }
 
@@ -159,8 +167,10 @@ export class WasiToTagLibAdapter implements TagLibModule {
     _argTypes: string[],
     _args: any[],
   ): any {
-    throw new WasiExecutionError(
+    throw taglibError(
+      "INTERNAL",
       "ccall not supported in WASI mode - use direct exports",
+      {},
     );
   }
 }

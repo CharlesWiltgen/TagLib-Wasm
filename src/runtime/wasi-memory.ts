@@ -5,8 +5,7 @@
  * Each allocation has single responsibility with automatic cleanup.
  */
 
-import { MemoryError } from "../errors/classes.ts";
-import { TagLibError } from "../errors/base.ts";
+import { taglibError, type TagLibError } from "../errors/base.ts";
 
 /**
  * Minimal memory interface: only `.buffer` is used (never `.grow()`).
@@ -35,6 +34,10 @@ export const heapViews = (mem: WasmMemoryLike) => ({
   dv: new DataView(mem.buffer),
 });
 
+export function outOfMemory(size: number): TagLibError {
+  return taglibError("OUT_OF_MEMORY", `No room for ${size} bytes`, {});
+}
+
 /**
  * Single allocation = single responsibility, auto-free
  * Implements proper RAII with Symbol.dispose
@@ -48,9 +51,7 @@ export class WasmAlloc {
     this.#wasm = wasm;
     this.#ptr = wasm.malloc(size);
     if (this.#ptr === 0) {
-      throw new MemoryError(
-        `malloc returned null. Requested size: ${size} bytes`,
-      );
+      throw outOfMemory(size);
     }
     this.#size = size;
   }
@@ -67,8 +68,10 @@ export class WasmAlloc {
    */
   write(bytes: Uint8Array, offset = 0): void {
     if (offset + bytes.length > this.#size) {
-      throw new MemoryError(
+      throw taglibError(
+        "INTERNAL",
         `Write exceeds allocation bounds. Offset: ${offset}, size: ${bytes.byteLength}, allocated: ${this.#size}`,
+        {},
       );
     }
     const { u8 } = heapViews(this.#wasm.memory);
@@ -80,8 +83,10 @@ export class WasmAlloc {
    */
   read(len = this.#size, offset = 0): Uint8Array {
     if (offset + len > this.#size) {
-      throw new MemoryError(
+      throw taglibError(
+        "INTERNAL",
         `Read exceeds allocation bounds. Offset: ${offset}, size: ${len}, allocated: ${this.#size}`,
+        {},
       );
     }
     const { u8 } = heapViews(this.#wasm.memory);
@@ -96,8 +101,10 @@ export class WasmAlloc {
     const bytes =
       typeof input === "string" ? new TextEncoder().encode(input) : input;
     if (bytes.length >= this.#size) {
-      throw new MemoryError(
+      throw taglibError(
+        "INTERNAL",
         `String too long for allocation. String: ${bytes.byteLength} bytes, allocated: ${this.#size}`,
+        {},
       );
     }
     const { u8 } = heapViews(this.#wasm.memory);
@@ -122,8 +129,10 @@ export class WasmAlloc {
    */
   writeUint32(value: number, offset = 0): void {
     if (offset + 4 > this.#size) {
-      throw new MemoryError(
+      throw taglibError(
+        "INTERNAL",
         `Write exceeds allocation bounds. Offset: ${offset}, size: 4, allocated: ${this.#size}`,
+        {},
       );
     }
     const { dv } = heapViews(this.#wasm.memory);
@@ -135,8 +144,10 @@ export class WasmAlloc {
    */
   readUint32(offset = 0): number {
     if (offset + 4 > this.#size) {
-      throw new MemoryError(
+      throw taglibError(
+        "INTERNAL",
         `Read exceeds allocation bounds. Offset: ${offset}, size: 4, allocated: ${this.#size}`,
+        {},
       );
     }
     const { dv } = heapViews(this.#wasm.memory);
@@ -211,26 +222,5 @@ export class WasmArena {
       alloc[Symbol.dispose]();
     }
     this.#allocs.length = 0;
-  }
-}
-
-/**
- * Helper for common memory operations with proper error context
- */
-export class WasmMemoryError extends TagLibError {
-  constructor(
-    message: string,
-    operation: string,
-    public readonly errorCode?: number,
-  ) {
-    super(
-      "WASM_MEMORY",
-      `${operation}: ${message}${
-        errorCode === undefined ? "" : ` (code ${errorCode})`
-      }`,
-      "internal",
-      { operation },
-    );
-    this.name = "WasmMemoryError";
   }
 }

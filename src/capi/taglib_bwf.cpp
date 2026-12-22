@@ -98,10 +98,10 @@ tl_error_code apply_bext_value(mpack_reader_t* reader, TagLib::File* file) {
     }
 
     const uint32_t len = mpack_expect_bin(reader);
-    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
     if (!taglib_wasm::msgpack_has_remaining(reader, len)) {
         taglib_wasm::msgpack_flag_malformed(reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     std::vector<char> buffer(len);
     if (len > 0) mpack_read_bytes(reader, buffer.data(), len);
@@ -125,7 +125,7 @@ tl_error_code apply_ixml_value(mpack_reader_t* reader, TagLib::File* file) {
     }
 
     std::string value;
-    if (!read_msgpack_string(reader, value)) return TL_ERROR_PARSE_FAILED;
+    if (!read_msgpack_string(reader, value)) return TL_ERROR_INTERNAL;
     set_ixml(file, TagLib::String(value, TagLib::String::UTF8));
     return TL_SUCCESS;
 }
@@ -167,7 +167,7 @@ tl_error_code apply_bwf_from_msgpack(
     uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
 
     for (uint32_t i = 0; i < map_count; i++) {
@@ -175,7 +175,7 @@ tl_error_code apply_bwf_from_msgpack(
         KeyRead key_result = read_bwf_key(&reader, key);
         if (key_result == Malformed) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         if (key_result == ReaderError) break;
 
@@ -195,5 +195,5 @@ tl_error_code apply_bwf_from_msgpack(
 
     mpack_done_map(&reader);
     mpack_error_t error = mpack_reader_destroy(&reader);
-    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_INTERNAL;
 }

@@ -209,7 +209,7 @@ tl_error_code apply_chapters_from_msgpack(
     uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
 
     bool found = false;
@@ -222,20 +222,20 @@ tl_error_code apply_chapters_from_msgpack(
     }
     if (scan == Malformed) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     mpack_done_map(&reader);
     mpack_error_t error = mpack_reader_destroy(&reader);
     if (!found) return TL_SUCCESS;
-    if (error != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (error != mpack_ok) return TL_ERROR_INTERNAL;
 
     if (id3) {
         for (const auto& entry : entries) {
             if (entry.id && entry.id->find('\0') != std::string::npos)
-                return TL_ERROR_INVALID_INPUT;
+                return TL_ERROR_INVALID_VALUE;
             if (entry.startTimeMs > std::numeric_limits<unsigned int>::max() ||
                 entry.endTimeMs > std::numeric_limits<unsigned int>::max()) {
-                return TL_ERROR_INVALID_INPUT;
+                return TL_ERROR_INVALID_VALUE;
             }
         }
         taglib_wasm::set_id3v2_chapters(file, entries);
@@ -244,7 +244,7 @@ tl_error_code apply_chapters_from_msgpack(
             if (entry.startTimeMs >
                 static_cast<std::uint64_t>(
                     std::numeric_limits<long long>::max())) {
-                return TL_ERROR_INVALID_INPUT;
+                return TL_ERROR_INVALID_VALUE;
             }
         }
         taglib_wasm::write_mp4_chapters(mp4, entries, style);

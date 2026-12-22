@@ -42,8 +42,8 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint);
 /**
  * Why the last select_file call selected nothing because the content is a
  * valid file of several formats and no filename broke the tie (owner decision
- * D1), or "" when it was not a tie. The message names the formats and the
- * `{ name, data }` remedy; the bindings report it as a typed error.
+ * D1), or "" when it was not a tie. The message names the formats; the bindings
+ * report it as AMBIGUOUS_FORMAT, whose text has the remedy.
  */
 const char* last_selection_ambiguity();
 

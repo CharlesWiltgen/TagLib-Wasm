@@ -215,7 +215,7 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     mpack_finish_map(&writer);
     if (mpack_writer_error(&writer) != mpack_ok) {
         mpack_writer_destroy(&writer);
-        return TL_ERROR_SERIALIZE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     mpack_writer_destroy(&writer);
     *out_buf = reinterpret_cast<uint8_t*>(data);
@@ -228,11 +228,11 @@ namespace taglib_wasm {
 tl_error_code encode_snapshot(TagLib::File* file, uint8_t** out_buf,
                               size_t* out_size) {
     if (file == nullptr || out_buf == nullptr || out_size == nullptr)
-        return TL_ERROR_INVALID_INPUT;
+        return TL_ERROR_INTERNAL;
     try {
         return encode_file_to_msgpack(file, out_buf, out_size);
-    } catch (const std::exception&) {
-        return TL_ERROR_PARSE_FAILED;
+    } catch (const std::exception& error) {
+        return taglib_wasm::exception_code(error, TL_ERROR_INTERNAL);
     }
 }
 

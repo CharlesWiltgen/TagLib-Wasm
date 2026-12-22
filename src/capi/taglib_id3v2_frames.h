@@ -167,7 +167,7 @@ inline RenderedId3v2Frame render_id3v2_frame(
 // Serialize raw ID3v2 frames to msgpack array [{id, data, flags}].
 // id_filter: NULL or "" = all frames; else exact frame ID match.
 // Every format that carries ID3v2 (file_carries_id3v2); returns
-// TL_ERROR_UNSUPPORTED_FORMAT for the others.
+// TL_ERROR_WRONG_FORMAT for the others.
 tl_error_code read_id3v2_frames_to_msgpack(
     TagLib::File* file, const char* id_filter,
     uint8_t** out_buf, size_t* out_size);

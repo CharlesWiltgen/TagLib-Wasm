@@ -1,24 +1,8 @@
 /**
- * @fileoverview WASI module interface and error types
+ * @fileoverview WASI module interface
  */
 
-import { TagLibError } from "../../errors/base.ts";
 import type { OpenedFileIdentity } from "../wasi-fs-provider.ts";
-
-/**
- * Unsupported or invalid operation against the WASI adapter.
- *
- * Covers the Embind-only calls (`addFunction`, `removeFunction`, `cwrap`,
- * `ccall`), direct construction of a `FileHandle`, and use of a destroyed
- * handle. The public error code stays `WASM_MEMORY` for backward
- * compatibility; these internal paths never mean a memory failure.
- */
-export class WasiExecutionError extends TagLibError {
-  constructor(message: string, cause?: unknown) {
-    super("WASM_MEMORY", message, "internal", { cause });
-    this.name = "WasiExecutionError";
-  }
-}
 
 /**
  * WASI module interface matching our C API exports
@@ -56,6 +40,7 @@ export interface WasiModule {
   tl_live_detach(handle: number): number;
   tl_live_is_valid(handle: number): number;
   tl_live_invalidate(handle: number): void;
+  /** 1 or 0; negative for a bad handle. */
   tl_live_is_mp4(handle: number): number;
   tl_live_dispose(handle: number): void;
   tl_live_handle_count(): number;
@@ -89,6 +74,12 @@ export interface WasiModule {
   resetOpenedFileTrace(): void;
   /** Descriptor identities opened since the last reset. */
   takeOpenedFileIdentities(): OpenedFileIdentity[];
+
+  /**
+   * The first error of the system that a file operation of the guest met since the last
+   * call, which the guest itself only sees as a number.
+   */
+  takeSystemError(): unknown;
 
   /**
    * The host path behind a WASI path, resolved through the preopens this host

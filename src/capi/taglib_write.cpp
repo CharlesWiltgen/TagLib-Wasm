@@ -38,34 +38,34 @@
 /*! Read the `key` field of an edit. */
 static tl_error_code read_edit_key(mpack_reader_t& reader, std::string& key) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (tag.type != mpack_type_str) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (tag.type != mpack_type_str) return TL_ERROR_INTERNAL;
     const uint32_t key_len = mpack_expect_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (key_len == 0) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (key_len == 0) return TL_ERROR_INVALID_VALUE;
     if (!taglib_wasm::msgpack_has_remaining(&reader, key_len)) {
         taglib_wasm::msgpack_flag_malformed(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     key.assign(key_len, '\0');
     mpack_read_bytes(&reader, key.data(), key_len);
     mpack_done_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     return TL_SUCCESS;
 }
 
 /*! Read the `type` field of an edit. */
 static tl_error_code read_edit_type(mpack_reader_t& reader, int& type) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     if (tag.type != mpack_type_int && tag.type != mpack_type_uint) {
-        return TL_ERROR_INVALID_INPUT;
+        return TL_ERROR_INTERNAL;
     }
     type = tag.type == mpack_type_uint
                ? static_cast<int>(mpack_expect_u32(&reader))
                : static_cast<int>(mpack_expect_i32(&reader));
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (type < 0 || type > 255) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (type < 0 || type > 255) return TL_ERROR_INTERNAL;
     return TL_SUCCESS;
 }
 
@@ -73,19 +73,19 @@ static tl_error_code read_edit_type(mpack_reader_t& reader, int& type) {
 static tl_error_code read_edit_value(mpack_reader_t& reader,
                                      TagLib::ByteVector& value) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (tag.type != mpack_type_bin) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (tag.type != mpack_type_bin) return TL_ERROR_INTERNAL;
     const uint32_t len = mpack_expect_bin(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (len > taglib_wasm::kMp4ItemValueLimit) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (len > taglib_wasm::kMp4ItemValueLimit) return TL_ERROR_INVALID_VALUE;
     if (!taglib_wasm::msgpack_has_remaining(&reader, len)) {
         taglib_wasm::msgpack_flag_malformed(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     value = TagLib::ByteVector(len, 0);
     if (len > 0) mpack_read_bytes(&reader, value.data(), len);
     mpack_done_bin(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     return TL_SUCCESS;
 }
 
@@ -93,10 +93,10 @@ static tl_error_code read_edit_value(mpack_reader_t& reader,
 static tl_error_code read_edit_values(
     mpack_reader_t& reader, std::vector<TagLib::ByteVector>& values) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (tag.type != mpack_type_array) return TL_ERROR_INTERNAL;
     const uint32_t count = mpack_expect_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     for (uint32_t j = 0; j < count; j++) {
         TagLib::ByteVector value;
         const tl_error_code rc = read_edit_value(reader, value);
@@ -104,7 +104,7 @@ static tl_error_code read_edit_values(
         values.push_back(value);
     }
     mpack_done_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     return TL_SUCCESS;
 }
 
@@ -112,10 +112,10 @@ static tl_error_code read_edit_values(
 static tl_error_code read_mp4_atom_edit(mpack_reader_t& reader,
                                         taglib_wasm::MP4AtomEdit& edit) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
-    if (mpack_expect_array(&reader) != 3) return TL_ERROR_INVALID_INPUT;
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (tag.type != mpack_type_array) return TL_ERROR_INTERNAL;
+    if (mpack_expect_array(&reader) != 3) return TL_ERROR_INTERNAL;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
 
     if (const tl_error_code rc = read_edit_key(reader, edit.key);
         rc != TL_SUCCESS) {
@@ -130,24 +130,24 @@ static tl_error_code read_mp4_atom_edit(mpack_reader_t& reader,
         return rc;
     }
     mpack_done_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     return TL_SUCCESS;
 }
 
 /*! Read one map key of the `_mp4AtomEdits` payload. */
 static tl_error_code read_log_key(mpack_reader_t& reader, std::string& key) {
     const mpack_tag_t tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (tag.type != mpack_type_str) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (tag.type != mpack_type_str) return TL_ERROR_INTERNAL;
     const uint32_t klen = mpack_expect_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     if (!taglib_wasm::msgpack_has_remaining(&reader, klen)) {
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     key.assign(klen, '\0');
     mpack_read_bytes(&reader, key.data(), klen);
     mpack_done_str(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     return TL_SUCCESS;
 }
 
@@ -155,10 +155,10 @@ static tl_error_code read_log_key(mpack_reader_t& reader, std::string& key) {
 static tl_error_code read_edit_list(
     mpack_reader_t& reader, std::vector<taglib_wasm::MP4AtomEdit>& edits) {
     const mpack_tag_t value_tag = mpack_peek_tag(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
-    if (value_tag.type != mpack_type_array) return TL_ERROR_INVALID_INPUT;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (value_tag.type != mpack_type_array) return TL_ERROR_INTERNAL;
     const uint32_t count = mpack_expect_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     for (uint32_t j = 0; j < count; j++) {
         taglib_wasm::MP4AtomEdit edit;
         const tl_error_code rc = read_mp4_atom_edit(reader, edit);
@@ -166,7 +166,7 @@ static tl_error_code read_edit_list(
         edits.push_back(std::move(edit));
     }
     mpack_done_array(&reader);
-    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_PARSE_FAILED;
+    if (mpack_reader_error(&reader) != mpack_ok) return TL_ERROR_INTERNAL;
     return TL_SUCCESS;
 }
 
@@ -182,7 +182,7 @@ static tl_error_code read_mp4_atom_edits(
     const uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
     for (uint32_t i = 0; i < map_count; i++) {
         std::string key;
@@ -195,7 +195,7 @@ static tl_error_code read_mp4_atom_edits(
             taglib_wasm::discard_value(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) {
                 mpack_reader_destroy(&reader);
-                return TL_ERROR_PARSE_FAILED;
+                return TL_ERROR_INTERNAL;
             }
             continue;
         }
@@ -216,13 +216,13 @@ namespace taglib_wasm {
 tl_error_code apply_live_property_map(
     TagLib::File* file, std::span<const uint8_t> data, uint8_t** outBuf,
     size_t* outSize) {
-    if (file == nullptr) return TL_ERROR_INVALID_INPUT;
+    if (file == nullptr) return TL_ERROR_INTERNAL;
     return run_property_patch(file, data.data(), data.size(), outBuf, outSize);
 }
 
 tl_error_code apply_live_write_map(
     TagLib::File* file, std::span<const uint8_t> data) {
-    if (file == nullptr) return TL_ERROR_INVALID_INPUT;
+    if (file == nullptr) return TL_ERROR_INTERNAL;
     if (data.empty()) return TL_SUCCESS;
 
     std::vector<taglib_wasm::MP4AtomEdit> atomEdits;
@@ -250,7 +250,7 @@ tl_error_code apply_live_write_map(
 
     if (atomEdits.empty()) return TL_SUCCESS;
     const bool replayed = taglib_wasm::replay_mp4_atom_edits(file, atomEdits);
-    return replayed ? TL_SUCCESS : TL_ERROR_INVALID_INPUT;
+    return replayed ? TL_SUCCESS : TL_ERROR_INVALID_VALUE;
 }
 
 } // namespace taglib_wasm

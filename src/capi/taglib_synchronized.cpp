@@ -418,7 +418,7 @@ tl_error_code apply_synchronized_from_msgpack(
                                                etco_found, etco_clear, etco);
     if (const mpack_error_t error = mpack_reader_destroy(&reader);
         !parsed || error != mpack_ok)
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     if (!sylt_found && !etco_found) return TL_SUCCESS;
 
     // Other formats: silently skip.

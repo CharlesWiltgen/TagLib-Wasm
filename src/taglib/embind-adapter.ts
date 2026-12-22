@@ -25,7 +25,7 @@ import {
   ID3V1_UPDATE,
   type SaveOptions,
 } from "../types/save-options.ts";
-import { isMutationMethod } from "./partial-edits.ts";
+import { isMutationMethod, refusableArgument } from "./partial-edits.ts";
 import { runPropertyEdit } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
@@ -35,18 +35,39 @@ import type {
   ContainerFormat,
   MpegAudioProperties,
 } from "../types.ts";
-import { InvalidFormatError, MetadataError } from "../errors.ts";
+import { taglibError } from "../errors/base.ts";
+import { type NativeCall, nativeError } from "../runtime/native-error.ts";
 import { isBitrateMode } from "../utils/bitrate-mode.ts";
 
-/** An atom edit C++ could not represent as a string item; never silent. */
-function assertAtomEdit(edited: boolean, key: string): void {
-  if (!edited) {
-    throw new MetadataError(
-      "write",
-      `MP4 atom "${key}" cannot be represented as a string item`,
-    );
-  }
+/**
+ * The public error of what a raw call threw: the C++ code gives its failures a
+ * `nativeCode` (build/taglib_embind.cpp throw_native_error). Others pass unchanged.
+ */
+function publicError(error: unknown, call: NativeCall): unknown {
+  const code = (error as { nativeCode?: unknown } | null)?.nativeCode;
+  return typeof code === "number"
+    ? nativeError(code, (error as Error).message, call)
+    : error;
 }
+
+/** What a failed call says of its input; a load gives the size of the audio. */
+function nativeCall(method: string, args: readonly unknown[]): NativeCall {
+  if (isMutationMethod(method)) {
+    return { operation: "write", argument: refusableArgument(method) };
+  }
+  if (!method.startsWith("load")) return { operation: "read" };
+  const [head, , totalSize] = args;
+  return {
+    operation: "open",
+    bufferSize:
+      typeof totalSize === "number"
+        ? totalSize
+        : (head as Uint8Array).byteLength,
+  };
+}
+
+// TL_ERROR_SAVE_FAILED of src/capi/core/taglib_core.h.
+const SAVE_FAILED = -5;
 
 /** @internal Embind-generated AudioPropertiesWrapper — methods on C++ prototype. */
 interface EmbindAudioPropertiesWrapper {
@@ -81,11 +102,6 @@ export interface EmbindFileHandle {
   loadFromBufferNamed?(buffer: Uint8Array, filenameHint: string): boolean;
   /** Load a partial handle's header/footer windows and real file length. */
   loadPartial(head: Uint8Array, tail: Uint8Array, totalSize: number): boolean;
-  /**
-   * Why the last load selected no file class: the native tie message when
-   * the content is a valid file of several formats (owner decision D1), or "".
-   */
-  getOpenFailure?(): string;
   loadFromBufferLike?(buffer: Uint8Array, like: EmbindFileHandle): boolean;
   loadPartialLike?(
     head: Uint8Array,
@@ -105,7 +121,6 @@ export interface EmbindFileHandle {
   getBufferSize(): number;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4Item(key: string): string;
-  /** False when the atom has no string item form; the wrapper throws. */
   setMP4Item(key: string, value: string): boolean;
   removeMP4Item(key: string): boolean;
   /** Apply a complete atom-edit vector atomically (validate all, then apply). */
@@ -121,8 +136,8 @@ export interface EmbindFileHandle {
 /** Embind's raw property and picture writes; setProperties takes a patch. */
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
-  /** The encoded outcome; null when the patch did not go through. */
-  setProperties(patch: Uint8Array): Uint8Array | null;
+  /** The encoded outcome. */
+  setProperties(patch: Uint8Array): Uint8Array;
   setPictures(pictures: RawPicture[]): boolean;
   removePictures(): boolean;
   /** Whether the last setPictures() changed anything. */
@@ -133,12 +148,6 @@ type RawPropertyMapHandle = {
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
 export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
-  /** A failed load stays `false` unless the content was a genuine tie. */
-  const throwIfAmbiguous = (size: number): false => {
-    const why = raw.getOpenFailure?.() ?? "";
-    if (why !== "") throw new InvalidFormatError(why, size);
-    return false;
-  };
   // Mirrors WasiFileHandle.destroyed: destroy() is idempotent, and the flag
   // makes the released state observable for parity tests (taglib-t4sn).
   let destroyed = false;
@@ -147,9 +156,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
   // Raw setProperties takes the same MessagePack bytes as WASI and runs them
-  // with the same C++ (src/capi/taglib_property_patch_decode.h). Null
-  // means the patch was malformed (nothing applied) or the apply failed part
-  // way; reads then report whatever the live file holds.
+  // with the same C++ (src/capi/taglib_property_patch_decode.h).
   const applyPropertyPatch = (
     update: PropertyInput,
     options?: PropertyWriteOptions,
@@ -158,14 +165,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       update,
       options,
       () => rawProperties.getFormat(),
-      (patch) => {
-        const encoded = rawProperties.setProperties(patch);
-        if (encoded !== null) return encoded;
-        throw new MetadataError(
-          "write",
-          "Property write failed: the patch was malformed or could not be applied (Emscripten binding)",
-        );
-      },
+      (patch) => rawProperties.setProperties(patch),
     );
     unchanged = !outcome.changed;
     return outcome.notStored;
@@ -178,11 +178,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {
       edited = false;
-      const loaded =
-        filenameHint !== undefined && raw.loadFromBufferNamed !== undefined
-          ? raw.loadFromBufferNamed(buffer, filenameHint)
-          : raw.loadFromBuffer(buffer);
-      return loaded || throwIfAmbiguous(buffer.byteLength);
+      return filenameHint !== undefined && raw.loadFromBufferNamed !== undefined
+        ? raw.loadFromBufferNamed(buffer, filenameHint)
+        : raw.loadFromBuffer(buffer);
     },
     nativeClass(): unknown {
       return raw;
@@ -217,11 +215,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       filenameHint?: string,
     ): boolean {
       edited = false;
-      const loaded =
-        filenameHint !== undefined && raw.loadPartialNamed !== undefined
-          ? raw.loadPartialNamed(head, tail, totalSize, filenameHint)
-          : raw.loadPartial(head, tail, totalSize);
-      return loaded || throwIfAmbiguous(totalSize);
+      return filenameHint !== undefined && raw.loadPartialNamed !== undefined
+        ? raw.loadPartialNamed(head, tail, totalSize, filenameHint)
+        : raw.loadPartial(head, tail, totalSize);
     },
     setProperties(
       update: PropertyInput,
@@ -243,16 +239,6 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       unchanged = !rawProperties.lastWriteChanged();
       return stored;
     },
-    setMP4Item(key: string, value: string): boolean {
-      const edited = raw.setMP4Item(key, value);
-      assertAtomEdit(edited, key);
-      return edited;
-    },
-    removeMP4Item(key: string): boolean {
-      const edited = raw.removeMP4Item(key);
-      assertAtomEdit(edited, key);
-      return edited;
-    },
     setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): boolean {
       // Diff the live list into exact atom edits (taglib-6ubi.22): a
       // full-list write is a DIFF, never a replace-all. Atoms the reader
@@ -264,16 +250,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         unchanged = true;
         return true;
       }
-      const applied = raw.applyMP4AtomEdits(
+      return raw.applyMP4AtomEdits(
         edits.map((edit) => [edit.atom, edit.type, edit.values]),
       );
-      if (!applied) {
-        throw new MetadataError(
-          "write",
-          "MP4 freeform item list contains an atom that cannot be represented as a string item",
-        );
-      }
-      return true;
     },
     save(options?: SaveOptions): RenderOutcome {
       // No options (or an empty object) keeps the historical save path.
@@ -303,7 +282,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       }
       const message = raw.lastSaveError?.() ?? "";
       if (message !== "") return { status: "refused", message };
-      return { status: "failed", error: undefined };
+      return { status: "failed", error: nativeError(SAVE_FAILED, "") };
     },
     isEdited(): boolean {
       return edited;
@@ -472,11 +451,27 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         typeof resolved === "function" && !(prop in overrides)
           ? (resolved as (...args: unknown[]) => unknown).bind(target)
           : resolved;
-      if (typeof prop !== "string" || !isMutationMethod(prop)) return callable;
+      if (typeof prop !== "string" || typeof callable !== "function") {
+        return callable;
+      }
+      const call = callable as (...a: unknown[]) => unknown;
       return (...args: unknown[]): unknown => {
-        unchanged = false;
-        const result = (callable as (...a: unknown[]) => unknown)(...args);
-        edited ||= !unchanged;
+        if (destroyed && prop !== "destroy") {
+          throw taglibError(
+            "HANDLE_DISPOSED",
+            "The file handle is destroyed",
+            {},
+          );
+        }
+        const mutates = isMutationMethod(prop);
+        if (mutates) unchanged = false;
+        let result: unknown;
+        try {
+          result = call(...args);
+        } catch (error) {
+          throw publicError(error, nativeCall(prop, args));
+        }
+        if (mutates) edited ||= !unchanged;
         return result;
       };
     },

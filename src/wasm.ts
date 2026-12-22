@@ -150,7 +150,7 @@ export interface FileHandle {
     totalSize: number,
     nativeClass: unknown,
   ): boolean;
-  loadFromPath?(path: string): boolean;
+  loadFromPath?(path: string, size?: number): boolean;
   /**
    * WASI path-backed handles only: copy the open path stream's bytes into a
    * private in-memory vector so the stream closes before publication. Idempotent.

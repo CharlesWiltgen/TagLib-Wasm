@@ -328,8 +328,8 @@ describe("a genuine content tie (D1)", () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       await expectRejects(
         async () => tl.open(await xmS3mPolyglot()),
-        InvalidFormatError,
-        "Ambiguous audio content: the bytes are a valid S3M and XM file, and no file name extension chooses between them. Open it as { name, data }",
+        "AMBIGUOUS_FORMAT",
+        "It is a valid S3M and XM file, and no file name extension chooses between them. Open it by path, or as { name, data } with its file name.",
       );
     });
 

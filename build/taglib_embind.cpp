@@ -95,11 +95,39 @@ using taglib_wasm::WindowStream;
 class FileHandle;
 class AudioPropertiesWrapper;
 
-// An invalidated handle rejects later verbs loudly, matching the WASI
-// boundary's error return instead of a silent no-op.
-EM_JS(void, throw_invalid_live_handle, (), {
-  throw new Error("The live file handle is no longer valid");
+EM_JS_DEPS(taglib_error, "$UTF8ToString");
+
+// A failure leaves as a JavaScript error with its tl_error_code, which the adapter
+// turns into the public error (src/runtime/native-error.ts), as the WASI adapter does
+// with a returned code. Never throw it inside a C++ try block.
+EM_JS(void, throw_native_error, (int code, const char* message), {
+  const error = new Error(UTF8ToString(message));
+  error.nativeCode = code;
+  throw error;
 });
+
+[[noreturn]] static void fail(tl_error_code code, const char* message = "") {
+    throw_native_error(code, message);
+    __builtin_unreachable();
+}
+
+/**
+ * Run one load; `load` tells whether a valid file came of it. A selection tie is its
+ * own failure, whatever the load.
+ */
+template <typename Load>
+static bool load_or_fail(Load&& load) {
+    taglib_wasm::reset_selection_ambiguity();
+    tl_error_code code = TL_ERROR_NOT_AUDIO;
+    try {
+        if (load()) return true;
+    } catch (const std::exception& error) {
+        code = taglib_wasm::exception_code(error, TL_ERROR_NOT_AUDIO);
+    }
+    const char* tie = taglib_wasm::last_selection_ambiguity();
+    if (tie[0] != '\0') fail(TL_ERROR_AMBIGUOUS_FORMAT, tie);
+    fail(code);
+}
 
 // Wrapper class for AudioProperties that ensures proper lifetime management
 class AudioPropertiesWrapper {
@@ -262,34 +290,29 @@ private:
     // Filename hint for selection (taglib_select.h); a reparse or settle keeps
     // the established class instead of selecting again.
     std::string nameHint;
-    std::string openFailure;
     // The native class established at open; a save reparses with this parser.
     tl_format format = TL_FORMAT_AUTO;
 
 
     /** Reject every later verb once a failed save dropped the parsed file. */
     void requireValid() const {
-        if (!isValid()) throw_invalid_live_handle();
+        if (!isValid()) fail(TL_ERROR_DEAD_HANDLE);
     }
 
     /**
      * Parse `s` and adopt the result through the one shared native selection
-     * routine (taglib_select.h); a nameless tie is kept for getOpenFailure.
+     * routine (taglib_select.h).
      */
     bool attach(TagLib::IOStream* s) {
         taglib_wasm::SelectedFile selected = taglib_wasm::select_file(
             s, nameHint.empty() ? nullptr : nameHint.c_str());
         format = selected.format;
         fileRef = std::move(selected.ref);
-        openFailure = taglib_wasm::last_selection_ambiguity();
         return isValid();
     }
 
 public:
     FileHandle() = default;
-
-    /** The last load's selection tie message (owner decision D1), or "". */
-    std::string getOpenFailure() const { return openFailure; }
 
     /** Why the last save was refused before writing, or "". */
     std::string lastSaveError() const { return lastSaveError_; }
@@ -304,7 +327,7 @@ public:
         // A plain buffer load is never a partial image; a settle after a
         // partial save uses this route when the windows no longer fit.
         partial = false;
-        try {
+        return load_or_fail([&] {
             std::vector<char> buf = copyJsBytes(jsBuffer);
             if (buf.empty()) return false;
 
@@ -314,9 +337,7 @@ public:
             stream = std::make_unique<VectorStream>(std::move(buf));
             stream->seek(0, TagLib::IOStream::Beginning);
             return attach(stream.get());
-        } catch (...) {
-            return false;
-        }
+        });
     }
 
     /**
@@ -326,11 +347,10 @@ public:
      */
     bool loadFromBufferLike(const val& jsBuffer, const FileHandle& like) {
         partial = false;
-        openFailure.clear();
         // `like` may be this handle (a settle): read its class first.
         const tl_format established = like.format;
-        if (established == TL_FORMAT_AUTO) return false;
-        try {
+        if (established == TL_FORMAT_AUTO) fail(TL_ERROR_DEAD_HANDLE);
+        return load_or_fail([&] {
             std::vector<char> buf = copyJsBytes(jsBuffer);
             if (buf.empty()) return false;
             if (&like != this) nameHint = like.nameHint;
@@ -341,9 +361,7 @@ public:
             fileRef = taglib_wasm::reselect_file(stream.get(), established);
             format = established;
             return isValid();
-        } catch (...) {
-            return false;
-        }
+        });
     }
 
     /**
@@ -360,7 +378,7 @@ public:
     bool loadPartial(const val& jsHead, const val& jsTail,
                      double totalSize) {
         partial = false;
-        try {
+        return load_or_fail([&] {
             std::vector<char> head = copyJsBytes(jsHead);
             std::vector<char> tail = copyJsBytes(jsTail);
             if (head.empty() || !(totalSize > 0) ||
@@ -377,19 +395,16 @@ public:
             const bool loaded = attach(window.get());
             partial = loaded;
             return loaded;
-        } catch (...) {
-            return false;
-        }
+        });
     }
     
     /** loadPartial with `like`'s established native class (a settle). */
     bool loadPartialLike(const val& jsHead, const val& jsTail,
                          double totalSize, const FileHandle& like) {
         partial = false;
-        openFailure.clear();
         const tl_format established = like.format;
-        if (established == TL_FORMAT_AUTO) return false;
-        try {
+        if (established == TL_FORMAT_AUTO) fail(TL_ERROR_DEAD_HANDLE);
+        return load_or_fail([&] {
             std::vector<char> head = copyJsBytes(jsHead);
             std::vector<char> tail = copyJsBytes(jsTail);
             if (head.empty() || !(totalSize > 0) ||
@@ -407,9 +422,7 @@ public:
             format = established;
             partial = isValid();
             return partial;
-        } catch (...) {
-            return false;
-        }
+        });
     }
 
     bool isValid() const {
@@ -517,27 +530,27 @@ public:
      * Apply a property patch: the MessagePack bytes src/msgpack/encoder.ts
      * produces, run by the code both bindings share
      * (src/capi/taglib_property_patch_decode.h), and give its outcome in the same
-     * form. Null when the patch is malformed (nothing applied) or an exception
+     * form. Fails when the patch is malformed (nothing applied) or an exception
      * stops the apply (part of the edit may be applied), as
-     * tl_live_set_properties reports both.
+     * tl_live_set_properties does.
      */
     val setProperties(const val& patchBytes) {
         requireValid();
+        uint8_t* out = nullptr;
+        size_t size = 0;
+        tl_error_code code = TL_SUCCESS;
         try {
             const std::vector<char> bytes = copyJsBytes(patchBytes);
-            uint8_t* out = nullptr;
-            size_t size = 0;
-            if (taglib_wasm::run_property_patch(
-                    fileRef->file(), reinterpret_cast<const uint8_t*>(bytes.data()),
-                    bytes.size(), &out, &size) != TL_SUCCESS) {
-                return val::null();
-            }
-            const std::unique_ptr<uint8_t, decltype(&std::free)> owned(out, &std::free);
-            return val(emscripten::typed_memory_view(size, owned.get()))
-                .call<val>("slice");
-        } catch (const std::exception&) {
-            return val::null();
+            code = taglib_wasm::run_property_patch(
+                fileRef->file(), reinterpret_cast<const uint8_t*>(bytes.data()),
+                bytes.size(), &out, &size);
+        } catch (const std::exception& error) {
+            code = taglib_wasm::exception_code(error, TL_ERROR_INTERNAL);
         }
+        if (code != TL_SUCCESS) fail(code, "the property patch was refused");
+        const std::unique_ptr<uint8_t, decltype(&std::free)> owned(out, &std::free);
+        return val(emscripten::typed_memory_view(size, owned.get()))
+            .call<val>("slice");
     }
 
     bool lastWriteChanged() const { return lastWriteChanged_; }
@@ -555,7 +568,8 @@ public:
 
     // MP4-specific methods
     bool isMP4() const {
-        return fileRef && dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
+        requireValid();
+        return dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
     }
     
     std::string getMP4Item(const std::string& key) const {
@@ -582,7 +596,7 @@ public:
         requireValid();
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return false;
+        if (!mp4File || !mp4File->tag()) fail(TL_ERROR_WRONG_FORMAT);
 
         // One primitive for both item setters (ADR-010 decision 3). An empty
         // value is the documented clear; a mapped 4CC takes the item its atom
@@ -595,18 +609,24 @@ public:
             edit.values.emplace_back(value.data(),
                                      static_cast<unsigned int>(value.size()));
         }
-        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+        if (!taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit)) {
+            fail(TL_ERROR_INVALID_VALUE);
+        }
+        return true;
     }
     
     bool removeMP4Item(const std::string& key) {
         requireValid();
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return false;
+        if (!mp4File || !mp4File->tag()) fail(TL_ERROR_WRONG_FORMAT);
 
         taglib_wasm::MP4AtomEdit edit;
         edit.key = key;
-        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+        if (!taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit)) {
+            fail(TL_ERROR_INVALID_VALUE);
+        }
+        return true;
     }
 
     // A vector of exact atom edits applied atomically: every edit is validated
@@ -615,15 +635,18 @@ public:
     bool applyMP4AtomEdits(const val& edits) {
         requireValid();
         auto* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag() || !edits.isArray()) return false;
+        if (!mp4File || !mp4File->tag()) fail(TL_ERROR_WRONG_FORMAT);
+        if (!edits.isArray()) fail(TL_ERROR_INTERNAL, "no list of atom edits");
         const int count = edits["length"].as<int>();
         std::vector<taglib_wasm::MP4AtomEdit> list;
         list.reserve(static_cast<size_t>(count));
         for (int i = 0; i < count; i++) {
             val entry = edits[i];
-            if (!entry.isArray() || entry["length"].as<int>() != 3) return false;
+            if (!entry.isArray() || entry["length"].as<int>() != 3 ||
+                !entry[2].isArray()) {
+                fail(TL_ERROR_INTERNAL, "malformed atom edit");
+            }
             val values = entry[2];
-            if (!values.isArray()) return false;
             taglib_wasm::MP4AtomEdit edit;
             edit.key = entry[0].as<std::string>();
             edit.type = entry[1].as<int>();
@@ -635,7 +658,10 @@ public:
             }
             list.push_back(std::move(edit));
         }
-        return taglib_wasm::replay_mp4_atom_edits(fileRef->file(), list);
+        if (!taglib_wasm::replay_mp4_atom_edits(fileRef->file(), list)) {
+            fail(TL_ERROR_INVALID_VALUE);
+        }
+        return true;
     }
 
     // Typed freeform atoms (taglib-gja): values are raw bytes on the boundary;
@@ -745,7 +771,7 @@ public:
     bool setPictures(const val& pictures) {
         requireValid();
         lastWriteChanged_ = false;
-        if (!pictures.isArray()) return false;
+        if (!pictures.isArray()) fail(TL_ERROR_INTERNAL, "no picture list");
 
         TagLib::List<TagLib::VariantMap> entries;
         const int length = pictures["length"].as<int>();
@@ -754,8 +780,10 @@ public:
             entries.append(pictureEntryFromVal(pictures[i]));
         }
 
-        return taglib_wasm::set_pictures(fileRef->file(), entries,
-                                         &lastWriteChanged_);
+        if (!taglib_wasm::set_pictures(fileRef->file(), entries, &lastWriteChanged_)) {
+            fail(TL_ERROR_WRONG_FORMAT);
+        }
+        return true;
     }
 
     // Append one picture through the native picture collection, preserving
@@ -770,8 +798,11 @@ public:
     // collection, leaving untouched picture entries intact.
     bool replacePictureByType(const val& picture) {
         requireValid();
-        return taglib_wasm::replace_picture_by_type(
-            fileRef->file(), pictureEntryFromVal(picture));
+        if (!taglib_wasm::replace_picture_by_type(fileRef->file(),
+                                                  pictureEntryFromVal(picture))) {
+            fail(TL_ERROR_WRONG_FORMAT);
+        }
+        return true;
     }
 
     // Remove all pictures from the audio file. An empty list has nothing to
@@ -817,7 +848,7 @@ public:
     // Replace all chapters. mp4Style is "quicktime" (default) | "nero" | "both".
     bool setChapters(const val& chapters, const std::string& mp4Style) {
         requireValid();
-        if (!chapters.isArray()) return false;
+        if (!chapters.isArray()) fail(TL_ERROR_INTERNAL, "no chapter list");
         TagLib::File* f = fileRef->file();
         std::vector<taglib_wasm::ChapterEntry> entries;
         const int length = chapters["length"].as<int>();
@@ -847,7 +878,7 @@ public:
             // truncates CHAP element IDs on parse and corrupts the timings.
             for (const auto& entry : entries) {
                 if (entry.id && entry.id->find('\0') != std::string::npos) {
-                    return false;
+                    fail(TL_ERROR_INVALID_VALUE);
                 }
             }
             taglib_wasm::set_id3v2_chapters(mpegFile, entries);
@@ -891,7 +922,7 @@ public:
     // Replace every SYLT frame; [] clears them.
     bool setSynchronizedLyrics(const val& entries) {
         requireValid();
-        if (!entries.isArray()) return false;
+        if (!entries.isArray()) fail(TL_ERROR_INTERNAL, "no list of lyrics");
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
         if (!mpeg) return true;
         taglib_wasm::OwnedId3v2Frames frames;
@@ -1107,7 +1138,7 @@ public:
     // model/application shared with the WASI boundary.
     bool setRatings(const val& ratings) {
         requireValid();
-        if (!ratings.isArray()) return false;
+        if (!ratings.isArray()) fail(TL_ERROR_INTERNAL, "no rating list");
         std::vector<taglib_wasm::RatingEntry> entries;
         const int length = ratings["length"].as<int>();
         if (length > 0) entries.reserve(static_cast<size_t>(length));
@@ -1126,7 +1157,7 @@ public:
                 if (!std::isfinite(counter) || counter < 0 ||
                     counter > 4294967295.0 || std::floor(counter) != counter) {
                     // Reject the whole operation before mutating the tag.
-                    return false;
+                    fail(TL_ERROR_INVALID_VALUE);
                 }
                 entry.counter = static_cast<uint32_t>(counter);
             }
@@ -1162,18 +1193,21 @@ public:
 
     bool setId3v2Frames(const std::string& id, const val& bodies) {
         requireValid();
-        if (id.size() < 3 || id.size() > 4) return false;
+        if (id.size() < 3 || id.size() > 4) fail(TL_ERROR_INVALID_VALUE);
         TagLib::File* file = fileRef->file();
-        if (!taglib_wasm::file_carries_id3v2(file)) return false;
+        if (!taglib_wasm::file_carries_id3v2(file)) fail(TL_ERROR_WRONG_FORMAT);
 
         std::vector<TagLib::ByteVector> frames;
         const int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
         for (int i = 0; i < length; i++) {
             frames.push_back(uint8ArrayToByteVector(bodies[i]));
         }
-        return taglib_wasm::set_raw_id3v2_frames(
-            file, TagLib::ByteVector(id.data(), static_cast<unsigned int>(id.size())),
-            frames);
+        const TagLib::ByteVector frameId(id.data(),
+                                         static_cast<unsigned int>(id.size()));
+        if (!taglib_wasm::set_raw_id3v2_frames(file, frameId, frames)) {
+            fail(TL_ERROR_INVALID_VALUE);
+        }
+        return true;
     }
 
     bool removeId3v2Frames(const std::string& id) {
@@ -1203,7 +1237,6 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("loadPartialLike", &FileHandle::loadPartialLike)
         .function("loadPartial", &FileHandle::loadPartial)
         .function("loadPartialNamed", &FileHandle::loadPartialNamed)
-        .function("getOpenFailure", &FileHandle::getOpenFailure)
         .function("lastSaveError", &FileHandle::lastSaveError)
         .function("isValid", &FileHandle::isValid)
         .function("save", &FileHandle::save)

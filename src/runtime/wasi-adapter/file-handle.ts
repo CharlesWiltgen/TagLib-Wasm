@@ -18,8 +18,11 @@ import type {
 } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
-import { WasiExecutionError } from "./types.ts";
-import { InvalidFormatError, MetadataError } from "../../errors.ts";
+import { taglibError } from "../../errors/base.ts";
+import {
+  type HandleMutations,
+  refusableArgument,
+} from "../../taglib/partial-edits.ts";
 import {
   adoptDetached,
   destroy,
@@ -74,7 +77,7 @@ export class WasiFileHandle implements FileHandle {
 
   private checkNotDestroyed(): void {
     if (this.destroyed) {
-      throw new WasiExecutionError("FileHandle has been destroyed");
+      throw taglibError("HANDLE_DISPOSED", "The file handle is destroyed", {});
     }
   }
 
@@ -107,9 +110,9 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
-  loadFromPath(path: string): boolean {
+  loadFromPath(path: string, size?: number): boolean {
     this.checkNotDestroyed();
-    loadPath(this.state, path);
+    loadPath(this.state, path, size);
     return true;
   }
 
@@ -234,16 +237,16 @@ export class WasiFileHandle implements FileHandle {
 
   setMP4Item(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    return this.applyAtomEdit(
-      key,
-      1,
-      value === "" ? [] : [encoder.encode(value)],
-    );
+    return this.applyStructured("setMP4Item", {
+      _mp4AtomEdits: [[key, 1, value === "" ? [] : [encoder.encode(value)]]],
+    });
   }
 
   removeMP4Item(key: string): boolean {
     this.checkNotDestroyed();
-    return this.applyAtomEdit(key, 1, []);
+    return this.applyStructured("removeMP4Item", {
+      _mp4AtomEdits: [[key, 1, []]],
+    });
   }
 
   getMP4FreeformItems(): RawMP4FreeformItem[] {
@@ -257,15 +260,13 @@ export class WasiFileHandle implements FileHandle {
     if (edits.length === 0) return true;
     // One native operation: the decoder reads the whole edit vector and
     // replay validates every edit before applying any of them.
-    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
+    return this.applyStructured("setMP4FreeformItems", {
       _mp4AtomEdits: edits.map((edit) => [
         edit.atom,
         edit.type,
         edit.values.map((value) => new Uint8Array(value)),
       ]),
     });
-    markEdited(this.state);
-    return accepted;
   }
 
   getPictures(): RawPicture[] {
@@ -287,14 +288,16 @@ export class WasiFileHandle implements FileHandle {
     this.checkNotDestroyed();
     // Append through the native picture list, never getPictures() + replace:
     // the JS projection omits FLAC/Xiph dimensions, depth and palette fields.
-    return this.applyStructured({ _addPicture: picture });
+    return this.applyStructured("addPicture", { _addPicture: picture });
   }
 
   replacePictureByType(picture: RawPicture): boolean {
     this.checkNotDestroyed();
     // Targeted native replace keeps untouched entries (FLAC/Xiph dimensions,
     // depth and palette fields) intact.
-    return this.applyStructured({ _replacePictureByType: picture });
+    return this.applyStructured("replacePictureByType", {
+      _replacePictureByType: picture,
+    });
   }
 
   removePictures(): boolean {
@@ -309,7 +312,7 @@ export class WasiFileHandle implements FileHandle {
 
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): boolean {
     this.checkNotDestroyed();
-    return this.applyStructured({
+    return this.applyStructured("setChapters", {
       chapters,
       _mp4ChapterStyle: mp4ChapterStyle,
     });
@@ -322,7 +325,9 @@ export class WasiFileHandle implements FileHandle {
 
   setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): boolean {
     this.checkNotDestroyed();
-    return this.applyStructured({ synchronizedLyrics: entries });
+    return this.applyStructured("setSynchronizedLyrics", {
+      synchronizedLyrics: entries,
+    });
   }
 
   getEventTimingCodes(): RawEventTimingCodes | undefined {
@@ -332,7 +337,9 @@ export class WasiFileHandle implements FileHandle {
 
   setEventTimingCodes(codes: RawEventTimingCodes | null): boolean {
     this.checkNotDestroyed();
-    return this.applyStructured({ eventTimingCodes: codes });
+    return this.applyStructured("setEventTimingCodes", {
+      eventTimingCodes: codes,
+    });
   }
 
   getBextData(): Uint8Array | undefined {
@@ -342,7 +349,7 @@ export class WasiFileHandle implements FileHandle {
 
   setBextData(data: Uint8Array | null): boolean {
     this.checkNotDestroyed();
-    return this.applyStructured({ bextData: data });
+    return this.applyStructured("setBextData", { bextData: data });
   }
 
   getIxml(): string | undefined {
@@ -352,7 +359,7 @@ export class WasiFileHandle implements FileHandle {
 
   setIxml(data: string | null): boolean {
     this.checkNotDestroyed();
-    return this.applyStructured({ ixml: data });
+    return this.applyStructured("setIxml", { ixml: data });
   }
 
   hasId3Tags(): { v1: boolean; v2: boolean } {
@@ -386,11 +393,7 @@ export class WasiFileHandle implements FileHandle {
       email: entry.email ?? "",
       counter: entry.counter ?? 0,
     }));
-    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
-      ratings: normalized,
-    });
-    markEdited(this.state);
-    return accepted;
+    return this.applyStructured("setRatings", { ratings: normalized });
   }
 
   getLyrics(): RawLyrics[] {
@@ -419,11 +422,9 @@ export class WasiFileHandle implements FileHandle {
     // Apply only this ID's mutation: replaying a map of pending IDs would
     // re-apply an earlier removal after a later typed write, deleting the new
     // value.
-    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
+    return this.applyStructured("setId3v2Frames", {
       id3v2Frames: { [id]: bodies },
     });
-    markEdited(this.state);
-    return accepted;
   }
 
   removeId3v2Frames(id: string): boolean {
@@ -440,34 +441,18 @@ export class WasiFileHandle implements FileHandle {
     this.destroyed = true;
   }
 
-  /** Apply one exact atom edit to the live tag. */
-  private applyAtomEdit(
-    key: string,
-    type: number,
-    values: readonly Uint8Array[],
-  ): boolean {
-    try {
-      const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, {
-        _mp4AtomEdits: [[key, type, values.map((v) => new Uint8Array(v))]],
-      });
-      markEdited(this.state);
-      return accepted;
-    } catch (error) {
-      if (error instanceof InvalidFormatError) {
-        throw new MetadataError(
-          "write",
-          `MP4 atom "${key}" cannot be represented as a string item`,
-          key,
-        );
-      }
-      throw error;
-    }
-  }
-
   /** Apply a structured channel and invalidate the read cache. */
-  private applyStructured(data: Record<string, unknown>): boolean {
-    const accepted = applyLiveStructuredWrite(this.state.wasi, this.live, data);
+  private applyStructured(
+    method: keyof HandleMutations,
+    data: Record<string, unknown>,
+  ): boolean {
+    applyLiveStructuredWrite(
+      this.state.wasi,
+      this.live,
+      data,
+      refusableArgument(method),
+    );
     markEdited(this.state);
-    return accepted;
+    return true;
   }
 }

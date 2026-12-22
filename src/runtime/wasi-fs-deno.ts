@@ -43,8 +43,5 @@ export function createDenoFsProvider(): FileSystemProvider {
     readFile(path: string): Promise<Uint8Array> {
       return Deno.readFile(path);
     },
-    isNotFoundError(error: unknown): boolean {
-      return error instanceof Deno.errors.NotFound;
-    },
   };
 }

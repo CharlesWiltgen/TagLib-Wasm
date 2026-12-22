@@ -47,7 +47,7 @@ taglib_live::LiveFile* liveHandle(int handle) {
 }
 
 /** Action verbs: 0 is success, the negative tl_error_code is the failure. */
-int fail(tl_error_code code, const char* message) {
+int fail(tl_error_code code, const char* message = nullptr) {
     tl_set_error(code, message);
     return static_cast<int>(code);
 }
@@ -58,15 +58,21 @@ int fail(tl_error_code code, const char* message) {
  * and the original (path/buffer) error would be overwritten by a later
  * `bad handle`. The error code itself is still published for the caller.
  */
-int failOpen(tl_error_code code, const std::string& message) {
+int failOpen(tl_error_code code, const char* message = nullptr) {
     // A selection tie is its own typed failure, whatever the open verb.
     if (const char* tie = taglib_wasm::last_selection_ambiguity();
         tie[0] != '\0') {
         tl_set_error(TL_ERROR_AMBIGUOUS_FORMAT, tie);
         return 0;
     }
-    tl_set_error(code, message.c_str());
+    tl_set_error(code, message);
     return 0;
+}
+
+/** Reads: null is the failure. */
+std::nullptr_t failRead(tl_error_code code, const char* message = nullptr) {
+    tl_set_error(code, message);
+    return nullptr;
 }
 
 taglib_live::SaveOptions saveOptions(int version, int id3v1Mode) {
@@ -83,17 +89,15 @@ extern "C" {
 int tl_live_open_buffer(const uint8_t* buf, size_t len, const char* filename) {
     taglib_wasm::reset_selection_ambiguity();
     if (buf == nullptr || len == 0)
-        return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty buffer");
+        return failOpen(TL_ERROR_NOT_AUDIO);
     try {
         auto file = taglib_live::LiveFile::openBuffer(
             std::span<const char>(reinterpret_cast<const char*>(buf), len),
             filename);
-        if (file == nullptr)
-            return failOpen(TL_ERROR_PARSE_FAILED,
-                            "live open: unsupported audio");
+        if (file == nullptr) return failOpen(TL_ERROR_NOT_AUDIO);
         return storeHandle(std::move(file));
-    } catch (const std::exception&) {
-        return failOpen(TL_ERROR_PARSE_FAILED, "live open: parse threw");
+    } catch (const std::exception& error) {
+        return failOpen(taglib_wasm::exception_code(error, TL_ERROR_NOT_AUDIO));
     }
 }
 
@@ -101,20 +105,17 @@ int tl_live_open_buffer_like(const uint8_t* buf, size_t len, int like) {
     taglib_wasm::reset_selection_ambiguity();
     const auto* established = liveHandle(like);
     if (established == nullptr)
-        return failOpen(TL_ERROR_INVALID_INPUT, "live open like: bad handle");
+        return failOpen(TL_ERROR_DEAD_HANDLE);
     if (buf == nullptr || len == 0)
-        return failOpen(TL_ERROR_INVALID_INPUT, "live open like: empty buffer");
+        return failOpen(TL_ERROR_NOT_AUDIO);
     try {
         auto file = taglib_live::LiveFile::openBufferAs(
             std::span<const char>(reinterpret_cast<const char*>(buf), len),
             established->format());
-        if (file == nullptr)
-            return failOpen(TL_ERROR_PARSE_FAILED,
-                            "live open like: the bytes do not parse as the "
-                            "established class");
+        if (file == nullptr) return failOpen(TL_ERROR_NOT_AUDIO);
         return storeHandle(std::move(file));
-    } catch (const std::exception&) {
-        return failOpen(TL_ERROR_PARSE_FAILED, "live open like: parse threw");
+    } catch (const std::exception& error) {
+        return failOpen(taglib_wasm::exception_code(error, TL_ERROR_NOT_AUDIO));
     }
 }
 
@@ -124,26 +125,21 @@ int tl_live_open_window_like(const uint8_t* head, size_t headLen,
     taglib_wasm::reset_selection_ambiguity();
     const auto* established = liveHandle(like);
     if (established == nullptr)
-        return failOpen(TL_ERROR_INVALID_INPUT, "live open window like: bad handle");
+        return failOpen(TL_ERROR_DEAD_HANDLE);
     if (head == nullptr || headLen == 0 ||
         (tail == nullptr && tailLen > 0) || !std::isfinite(totalSize) ||
         totalSize <= static_cast<double>(headLen + tailLen)) {
-        return failOpen(TL_ERROR_INVALID_INPUT,
-                        "live open window like: invalid window");
+        return failOpen(TL_ERROR_INTERNAL, "invalid window");
     }
     try {
         auto file = taglib_live::LiveFile::openWindowAs(
             std::span<const char>(reinterpret_cast<const char*>(head), headLen),
             std::span<const char>(reinterpret_cast<const char*>(tail), tailLen),
             static_cast<std::int64_t>(totalSize), established->format());
-        if (file == nullptr)
-            return failOpen(TL_ERROR_PARSE_FAILED,
-                            "live open window like: the window does not parse "
-                            "as the established class");
+        if (file == nullptr) return failOpen(TL_ERROR_NOT_AUDIO);
         return storeHandle(std::move(file));
-    } catch (const std::exception&) {
-        return failOpen(TL_ERROR_PARSE_FAILED,
-                        "live open window like: parse threw");
+    } catch (const std::exception& error) {
+        return failOpen(taglib_wasm::exception_code(error, TL_ERROR_NOT_AUDIO));
     }
 }
 
@@ -154,8 +150,7 @@ int tl_live_open_window(const uint8_t* head, size_t headLen,
     if (head == nullptr || headLen == 0 ||
         (tail == nullptr && tailLen > 0) || !std::isfinite(totalSize) ||
         totalSize <= static_cast<double>(headLen + tailLen)) {
-        return failOpen(TL_ERROR_INVALID_INPUT,
-                        "live open window: invalid window");
+        return failOpen(TL_ERROR_INTERNAL, "invalid window");
     }
     try {
         auto file = taglib_live::LiveFile::openWindow(
@@ -164,38 +159,31 @@ int tl_live_open_window(const uint8_t* head, size_t headLen,
             std::span<const char>(reinterpret_cast<const char*>(tail),
                                   tailLen),
             static_cast<std::int64_t>(totalSize), filename);
-        if (file == nullptr)
-            return failOpen(TL_ERROR_PARSE_FAILED,
-                            "live open window: unsupported audio");
+        if (file == nullptr) return failOpen(TL_ERROR_NOT_AUDIO);
         return storeHandle(std::move(file));
-    } catch (const std::exception&) {
-        return failOpen(TL_ERROR_PARSE_FAILED, "live open window: parse threw");
+    } catch (const std::exception& error) {
+        return failOpen(taglib_wasm::exception_code(error, TL_ERROR_NOT_AUDIO));
     }
 }
 
 int tl_live_open_path(const char* path) {
     taglib_wasm::reset_selection_ambiguity();
     if (path == nullptr || path[0] == '\0')
-        return failOpen(TL_ERROR_INVALID_INPUT, "live open: empty path");
+        return failOpen(TL_ERROR_INTERNAL, "empty path");
     try {
-        auto file = taglib_live::LiveFile::openPath(path);
-        if (file == nullptr)
-            return failOpen(TL_ERROR_IO_READ,
-                            std::string("live open: cannot read path: ") + path);
+        tl_error_code code = TL_SUCCESS;
+        auto file = taglib_live::LiveFile::openPath(path, code);
+        if (file == nullptr) return failOpen(code);
         return storeHandle(std::move(file));
-    } catch (const std::exception&) {
-        return failOpen(TL_ERROR_PARSE_FAILED,
-                        std::string("live open: parse threw for ") + path);
+    } catch (const std::exception& error) {
+        return failOpen(taglib_wasm::exception_code(error, TL_ERROR_NOT_AUDIO));
     }
 }
 
 int tl_live_detach(int handle) {
     auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live detach: bad handle");
-    return file->detachBacking()
-               ? 0
-               : fail(TL_ERROR_IO_READ, "live detach: cannot read the source");
+    if (file == nullptr) return fail(TL_ERROR_DEAD_HANDLE);
+    return file->detachBacking() ? 0 : fail(TL_ERROR_READ_FAILED);
 }
 
 void tl_live_invalidate(int handle) {
@@ -210,7 +198,8 @@ int tl_live_is_valid(int handle) {
 
 int tl_live_is_mp4(int handle) {
     const auto* file = liveHandle(handle);
-    return file != nullptr && file->isMp4() ? 1 : 0;
+    if (file == nullptr || !file->isValid()) return fail(TL_ERROR_DEAD_HANDLE);
+    return file->isMp4() ? 1 : 0;
 }
 
 void tl_live_dispose(int handle) {
@@ -222,7 +211,7 @@ void tl_live_dispose(int handle) {
 /** The table of each field's spellings, handed over when the module loads. */
 int tl_set_property_spellings(const uint8_t* data, size_t len) {
     const tl_error_code rc = taglib_wasm::set_property_spellings(data, len);
-    return rc == TL_SUCCESS ? 0 : fail(rc, "property spellings: malformed table");
+    return rc == TL_SUCCESS ? 0 : fail(rc, "malformed spellings table");
 }
 
 int tl_live_handle_count() {
@@ -235,113 +224,86 @@ int tl_live_handle_count() {
 
 uint8_t* tl_live_get_state(int handle, size_t* outSize) {
     const auto* file = liveHandle(handle);
-    if (file == nullptr || outSize == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live state: bad handle");
-        return nullptr;
-    }
+    if (file == nullptr) return failRead(TL_ERROR_DEAD_HANDLE);
+    if (outSize == nullptr) return failRead(TL_ERROR_INTERNAL, "no place for the size");
     uint8_t* out = nullptr;
     const tl_error_code rc = file->encodeState(&out, outSize);
-    if (rc != TL_SUCCESS) {
-        // A failed encoding must publish its own error code: otherwise a stale
-        // earlier failure decides the caller's exception.
-        tl_set_error(rc, "live state: encode failed");
-        return nullptr;
-    }
-    if (out == nullptr) {
-        tl_set_error(TL_ERROR_SERIALIZE_FAILED, "live state: empty encoding");
-        return nullptr;
-    }
+    if (rc != TL_SUCCESS) return failRead(rc, "the tags could not be encoded");
+    if (out == nullptr) return failRead(TL_ERROR_INTERNAL, "empty encoding");
     return out;
 }
 
 int tl_live_apply_write(int handle, const uint8_t* data, size_t len) {
     auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live write: bad handle");
+    if (file == nullptr) return fail(TL_ERROR_DEAD_HANDLE);
     if (data == nullptr || len == 0)
-        return fail(TL_ERROR_INVALID_INPUT, "live write: empty payload");
+        return fail(TL_ERROR_INTERNAL, "empty payload");
     try {
         const tl_error_code rc = file->applyWriteMap(
             std::span<const uint8_t>(data, len));
-        if (rc != TL_SUCCESS)
-            return fail(rc, "live write: apply failed");
-        return 0;
-    } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live write: apply threw");
+        return rc == TL_SUCCESS ? 0 : fail(rc, "the edit was refused");
+    } catch (const std::exception& error) {
+        return fail(taglib_wasm::exception_code(error, TL_ERROR_INTERNAL), "the edit threw");
     }
 }
 
 uint8_t* tl_live_set_properties(int handle, const uint8_t* data, size_t len,
                                 size_t* outSize) {
     auto* file = liveHandle(handle);
-    if (file == nullptr || outSize == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live properties: bad handle");
-        return nullptr;
-    }
+    if (file == nullptr) return failRead(TL_ERROR_DEAD_HANDLE);
+    if (outSize == nullptr) return failRead(TL_ERROR_INTERNAL, "no place for the size");
     try {
         uint8_t* out = nullptr;
         const tl_error_code rc = file->setPropertiesMap(
             std::span<const uint8_t>(data, len), &out, outSize);
-        if (rc == TL_SUCCESS) return out;
-        tl_set_error(rc, "live properties: malformed property patch");
-    } catch (const std::exception&) {
-        tl_set_error(TL_ERROR_PARSE_FAILED, "live properties: apply threw");
+        return rc == TL_SUCCESS ? out : failRead(rc, "the property patch was refused");
+    } catch (const std::exception& error) {
+        return failRead(taglib_wasm::exception_code(error, TL_ERROR_INTERNAL),
+                        "the property patch threw");
     }
-    return nullptr;
 }
 
 int tl_live_set_pictures(int handle, const uint8_t* data, size_t len) {
     auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live pictures: bad handle");
+    if (file == nullptr) return fail(TL_ERROR_DEAD_HANDLE);
     try {
         bool changed = true;
         const tl_error_code rc = file->setPicturesMap(
             std::span<const uint8_t>(data, len), &changed);
-        if (rc != TL_SUCCESS)
-            return fail(rc, "live pictures: malformed picture list");
+        if (rc != TL_SUCCESS) return fail(rc, "the picture list was refused");
         return changed ? 0 : 1;
-    } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live pictures: apply threw");
+    } catch (const std::exception& error) {
+        return fail(taglib_wasm::exception_code(error, TL_ERROR_INTERNAL), "the pictures threw");
     }
 }
 
 uint8_t* tl_live_get_id3v2_frames(int handle, const char* id,
                                   size_t* outSize) {
     const auto* file = liveHandle(handle);
-    if (file == nullptr || outSize == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live frames: bad handle");
-        return nullptr;
-    }
+    if (file == nullptr) return failRead(TL_ERROR_DEAD_HANDLE);
+    if (outSize == nullptr) return failRead(TL_ERROR_INTERNAL, "no place for the size");
     uint8_t* out = nullptr;
     const tl_error_code rc = file->readId3v2Frames(id, &out, outSize);
-    if (rc != TL_SUCCESS) {
-        tl_set_error(rc, "live frames: read failed");
-        return nullptr;
-    }
-    return out;
+    return rc == TL_SUCCESS ? out : failRead(rc, "the frames could not be encoded");
 }
 
 int tl_live_holds(int handle, const char* what) {
     const auto* file = liveHandle(handle);
-    if (file == nullptr || !file->isValid() || what == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live holds: bad handle");
+    if (file == nullptr || !file->isValid()) return fail(TL_ERROR_DEAD_HANDLE);
+    if (what == nullptr) return fail(TL_ERROR_INTERNAL, "no name of what to hold");
     return file->holds(what) ? 1 : 0;
 }
 
 int tl_live_strip_id3(int handle, int stripV1, int stripV2) {
     auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live strip: bad handle");
-    return file->stripId3Tags(stripV1 != 0, stripV2 != 0)
-               ? 0
-               : fail(TL_ERROR_IO_WRITE, "live strip: failed");
+    if (file == nullptr || !file->stripId3Tags(stripV1 != 0, stripV2 != 0))
+        return fail(TL_ERROR_DEAD_HANDLE);
+    return 0;
 }
 
 int tl_live_save(int handle, int version, int id3v1Mode) {
     auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live save: bad handle");
+    if (file == nullptr || !file->isValid()) return fail(TL_ERROR_DEAD_HANDLE);
     try {
         const taglib_live::LiveSaveOutcome outcome =
             file->save(saveOptions(version, id3v1Mode));
@@ -349,9 +311,9 @@ int tl_live_save(int handle, int version, int id3v1Mode) {
         if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
             return fail(TL_ERROR_SAVE_REFUSED, outcome.message.c_str());
         }
-        return fail(TL_ERROR_IO_WRITE, "live save: save failed");
-    } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live save: threw");
+        return fail(TL_ERROR_SAVE_FAILED);
+    } catch (const std::exception& error) {
+        return fail(taglib_wasm::exception_code(error, TL_ERROR_SAVE_FAILED));
     }
 }
 
@@ -370,15 +332,9 @@ size_t tl_live_buffer_size(int handle) {
  */
 const uint8_t* tl_live_buffer_ptr(int handle) {
     const auto* file = liveHandle(handle);
-    if (file == nullptr) {
-        tl_set_error(TL_ERROR_INVALID_INPUT, "live buffer: bad handle");
-        return nullptr;
-    }
+    if (file == nullptr || !file->isValid()) return failRead(TL_ERROR_DEAD_HANDLE);
     const std::span<const char> bytes = file->buffer();
-    if (bytes.empty()) {
-        tl_set_error(TL_ERROR_IO_READ, "live buffer: empty");
-        return nullptr;
-    }
+    if (bytes.empty()) return failRead(TL_ERROR_INTERNAL, "no bytes in memory");
     return reinterpret_cast<const uint8_t*>(bytes.data());
 }
 

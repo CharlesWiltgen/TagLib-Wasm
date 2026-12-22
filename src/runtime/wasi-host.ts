@@ -6,6 +6,7 @@ import type {
 import type { FileIdentity } from "../utils/file-identity.ts";
 import { joinPath as join } from "../utils/path.ts";
 import { UTF8_DECODER } from "../utils/utf8.ts";
+import { isFileNotFound } from "../errors/file-error.ts";
 
 export interface WasiHostConfig {
   preopens: Record<string, string>;
@@ -17,6 +18,7 @@ export interface WasiHostConfig {
 const WASI_ESUCCESS = 0;
 const WASI_EBADF = 8;
 const WASI_EINVAL = 28;
+const WASI_EIO = 29;
 const WASI_ENOENT = 44;
 const WASI_ENOTCAPABLE = 76;
 const OFLAGS_CREAT = 1;
@@ -41,14 +43,12 @@ function liveIdentity(file: WasiFileHandle): FileIdentity | undefined {
   }
 }
 
-type WasiImports = Record<
-  string,
-  (...args: any[]) => number | void | OpenedFileIdentity[]
->;
+type WasiImports = Record<string, (...args: any[]) => unknown>;
 
 export type WasiImportDisposable = WasiImports & {
   resetOpenedFileTrace(): void;
   takeOpenedFileIdentities(): OpenedFileIdentity[];
+  takeSystemError(): unknown;
   [Symbol.dispose](): void;
 };
 
@@ -59,6 +59,13 @@ export function createWasiImports(
   const fds = new Map<number, FdEntry>();
   let nextFd = 3;
   const openedFiles: OpenedFileTrace[] = [];
+  let systemError: unknown;
+
+  /** Keep the first error for takeSystemError(); the guest gets the number. */
+  function failed(error: unknown, errno: number): number {
+    systemError ??= error;
+    return errno;
+  }
 
   for (const [virtualPath, realPath] of Object.entries(config.preopens)) {
     fds.set(nextFd, { type: "preopen", realPath, virtualPath });
@@ -130,8 +137,8 @@ export function createWasiImports(
       try {
         entry.file.truncateSync(Number(size));
         return WASI_ESUCCESS;
-      } catch {
-        return WASI_EINVAL;
+      } catch (error) {
+        return failed(error, WASI_EIO);
       }
     },
     fd_prestat_get: (fd: number, buf: number) => {
@@ -165,7 +172,12 @@ export function createWasiImports(
         const bufPtr = dv.getUint32(iovsPtr + i * 8, true);
         const bufLen = dv.getUint32(iovsPtr + i * 8 + 4, true);
         const target = u8.subarray(bufPtr, bufPtr + bufLen);
-        const n = entry.file.readSync(target);
+        let n: number | null;
+        try {
+          n = entry.file.readSync(target);
+        } catch (error) {
+          return failed(error, WASI_EIO);
+        }
         if (n === null) break;
         totalRead += n;
         if (n < bufLen) break;
@@ -211,7 +223,11 @@ export function createWasiImports(
         } else {
           const entry = fds.get(fd);
           if (entry?.type !== "file") return WASI_EBADF;
-          totalWritten += entry.file.writeSync(data);
+          try {
+            totalWritten += entry.file.writeSync(data);
+          } catch (error) {
+            return failed(error, WASI_EIO);
+          }
         }
       }
       dv.setUint32(nwrittenPtr, totalWritten, true);
@@ -264,8 +280,7 @@ export function createWasiImports(
             // The descriptor was already closed or never usable.
           }
         }
-        if (config.fs.isNotFoundError(e)) return WASI_ENOENT;
-        return WASI_EINVAL;
+        return failed(e, isFileNotFound(e) ? WASI_ENOENT : WASI_EIO);
       }
     },
 
@@ -304,6 +319,11 @@ export function createWasiImports(
       });
       openedFiles.length = 0;
       return entries;
+    },
+    takeSystemError: () => {
+      const error = systemError;
+      systemError = undefined;
+      return error;
     },
     [Symbol.dispose]: () => {
       for (const [fd, entry] of fds) {

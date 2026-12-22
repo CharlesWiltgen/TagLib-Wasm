@@ -255,7 +255,7 @@ describe("thin12 WASI descriptor sampling after parse", () => {
     try {
       await expectRejects(
         () => openWasiPath(adapter, sourcePath, sourcePath, expected),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed while it was being read",
       );
       expect(rewritten).toStrictEqual(true);

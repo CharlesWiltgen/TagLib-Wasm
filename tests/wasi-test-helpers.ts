@@ -6,7 +6,7 @@ import { statSync, writeFileSync } from "node:fs";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
 import { decodeTagData } from "../src/msgpack/decoder.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
-import { throwForErrorCode } from "../src/runtime/wasi-adapter/wasm-io.ts";
+import { nativeError } from "../src/runtime/native-error.ts";
 import type { ExtendedTag } from "../src/types.ts";
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
@@ -86,11 +86,7 @@ function readLiveState(wasi: WasiModule, handle: number): Uint8Array {
   const outSizePtr = arena.allocUint32();
   const resultPtr = wasi.tl_live_get_state(handle, outSizePtr.ptr);
   if (resultPtr === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read tags",
-      " (live handle)",
-    );
+    throw lastError(wasi);
   }
   const outSize = outSizePtr.readUint32();
   const u8 = new Uint8Array(wasi.memory.buffer);
@@ -107,6 +103,13 @@ function readCString(memory: WebAssembly.Memory, ptr: number): string {
   return new TextDecoder().decode(u8.slice(ptr, end));
 }
 
+function lastError(wasi: WasiModule): Error {
+  return nativeError(
+    wasi.tl_get_last_error_code(),
+    readCString(wasi.memory, wasi.tl_get_last_error()),
+  );
+}
+
 export function readTagsFromWasm(
   wasi: WasiModule,
   buffer: Uint8Array,
@@ -115,12 +118,7 @@ export function readTagsFromWasm(
   const inputBuf = arena.allocBuffer(buffer);
   const handle = wasi.tl_live_open_buffer(inputBuf.ptr, inputBuf.size, 0);
   if (handle === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read tags",
-      `. Buffer size: ${buffer.length} bytes`,
-      buffer.length,
-    );
+    throw lastError(wasi);
   }
   try {
     return readLiveState(wasi, handle);
@@ -137,8 +135,7 @@ export function readTagsViaPath(
   const pathAlloc = arena.allocString(virtualPath);
   const handle = wasi.tl_live_open_path(pathAlloc.ptr);
   if (handle === 0) {
-    const errPtr = wasi.tl_get_last_error();
-    const errMsg = readCString(wasi.memory, errPtr);
+    const errMsg = lastError(wasi).message;
     throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
   }
   try {
@@ -156,8 +153,7 @@ export function readTagsViaBuffer(
   const inputBuf = arena.allocBuffer(fileData);
   const handle = wasi.tl_live_open_buffer(inputBuf.ptr, inputBuf.size, 0);
   if (handle === 0) {
-    const errPtr = wasi.tl_get_last_error();
-    const errMsg = readCString(wasi.memory, errPtr);
+    const errMsg = lastError(wasi).message;
     throw new Error(`tl_live_open_buffer (buffer) failed: ${errMsg}`);
   }
   try {
@@ -177,7 +173,7 @@ export function writeTagsWasi(
   const pathAlloc = arena.allocString(virtualPath);
   const handle = wasi.tl_live_open_path(pathAlloc.ptr);
   if (handle === 0) {
-    const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+    const errMsg = lastError(wasi).message;
     throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
   }
   try {
@@ -194,7 +190,7 @@ export function writeTagsWasi(
         outSize.ptr,
       ) === 0
     ) {
-      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      const errMsg = lastError(wasi).message;
       throw new Error(
         `tl_live_set_properties failed for ${virtualPath}: ${errMsg}`,
       );
@@ -202,16 +198,16 @@ export function writeTagsWasi(
     // Path-backed live handles save into private bytes after detach; publish
     // the rendered bytes back to the virtual path the way the adapter does.
     if (wasi.tl_live_detach(handle) !== 0) {
-      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      const errMsg = lastError(wasi).message;
       throw new Error(`tl_live_detach failed for ${virtualPath}: ${errMsg}`);
     }
     if (wasi.tl_live_save(handle, 4, 0) !== 0) {
-      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      const errMsg = lastError(wasi).message;
       throw new Error(`tl_live_save failed for ${virtualPath}: ${errMsg}`);
     }
     const bufPtr = wasi.tl_live_buffer_ptr(handle);
     if (bufPtr === 0) {
-      const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
+      const errMsg = lastError(wasi).message;
       throw new Error(
         `tl_live_buffer_ptr failed for ${virtualPath}: ${errMsg}`,
       );

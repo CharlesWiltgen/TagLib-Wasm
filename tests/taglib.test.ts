@@ -338,7 +338,7 @@ describe("Error Handling", () => {
         throw new Error("Should throw Error for invalid data");
       }
       expect(
-        error.message.includes("Failed to load"),
+        error.message.includes("Not an audio file"),
         "Error should indicate load failure",
       ).toBeTruthy();
     }
@@ -359,7 +359,7 @@ describe("Error Handling", () => {
         throw new Error("Should throw Error for empty buffer");
       }
       expect(
-        error.message.includes("Failed to load"),
+        error.message.includes("Not an audio file"),
         "Error should indicate load failure",
       ).toBeTruthy();
     }

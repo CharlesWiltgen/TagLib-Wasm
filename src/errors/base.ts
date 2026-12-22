@@ -57,7 +57,6 @@ export type LegacyErrorCode =
   | "FILE_OPERATION"
   | "METADATA"
   | "MEMORY"
-  | "WASM_MEMORY"
   | "MODULE_LOAD"
   | "WASI_HOST";
 
@@ -254,6 +253,23 @@ export function taglibError<C extends TagLibErrorCode>(
     category,
     { ...context, details },
   ) as TagLibErrorOf<C>;
+}
+
+/**
+ * `error`, with `path` as the path of the file: open() knows how its caller wrote it,
+ * and the places below only an absolute path or none. Others pass unchanged.
+ */
+export function atPath(error: unknown, path: string): unknown {
+  if (!isTagLibError(error) || error.path === path) return error;
+  const { message, stack } = error;
+  const old = error.path === undefined ? "." : `. Path: ${error.path}`;
+  if (!message.endsWith(old)) return error;
+  const told = `${message.slice(0, -old.length)}. Path: ${path}`;
+  return Object.assign(error, {
+    path,
+    message: told,
+    ...(stack === undefined ? {} : { stack: stack.replace(message, told) }),
+  });
 }
 
 /** The error of a strict write, by the names its caller used. */

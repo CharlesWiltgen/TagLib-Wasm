@@ -12,20 +12,14 @@ import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import { ID3V1_SAVE_MODES, ID3V1_UPDATE } from "../../types/save-options.ts";
 import type { RenderOutcome } from "../../wasm.ts";
-import {
-  FileOperationError,
-  InvalidFormatError,
-  MetadataError,
-  UnsupportedFormatError,
-} from "../../errors/classes.ts";
+import type { TagLibError } from "../../errors/base.ts";
+import { fileError } from "../../errors/file-error.ts";
+import { type NativeCall, nativeError } from "../native-error.ts";
 import { WasmArena } from "../wasi-memory.ts";
-import { WasiExecutionError, type WasiModule } from "./types.ts";
-import { throwForErrorCode } from "./wasm-io.ts";
+import type { WasiModule } from "./types.ts";
 
-// The C boundary's enum, mirrored (src/capi/core/taglib_core.h:19-28).
-const TL_ERROR_UNSUPPORTED_FORMAT = -2;
-const TL_ERROR_AMBIGUOUS_FORMAT = -8;
-const TL_ERROR_SAVE_REFUSED = -9;
+// TL_ERROR_SAVE_REFUSED of src/capi/core/taglib_core.h.
+const SAVE_REFUSED = -9;
 
 /** The native last-error message (a NUL-terminated string in Wasm memory). */
 function lastErrorMessage(wasi: WasiModule): string {
@@ -38,21 +32,14 @@ function lastErrorMessage(wasi: WasiModule): string {
 }
 
 /**
- * Raise the typed error for a failed open. Content that is a valid file of
- * several formats carries the native selection's message, which names the
- * formats and the `{ name, data }` remedy (owner decision D1).
+ * The error of the call that just failed. Where the host met an error of the system
+ * meanwhile, that is what happened: the C++ code only sees a file that ends early.
  */
-function throwForOpenFailure(
-  wasi: WasiModule,
-  where: string,
-  size?: number,
-): never {
-  const code = wasi.tl_get_last_error_code();
-  if (code === TL_ERROR_AMBIGUOUS_FORMAT) {
-    // InvalidFormatError appends the size itself.
-    throw new InvalidFormatError(lastErrorMessage(wasi), size);
-  }
-  throwForErrorCode(code, "open audio file", where, size);
+function lastError(wasi: WasiModule, call: NativeCall): TagLibError {
+  const system = wasi.takeSystemError();
+  return system === undefined
+    ? nativeError(wasi.tl_get_last_error_code(), lastErrorMessage(wasi), call)
+    : fileError(system, { operation: call.operation });
 }
 
 function copyOut(wasi: WasiModule, ptr: number, size: number): Uint8Array {
@@ -78,11 +65,10 @@ export function openLiveBuffer(
     name?.ptr ?? 0,
   );
   if (handle === 0) {
-    throwForOpenFailure(
-      wasi,
-      `. Buffer size: ${buffer.length} bytes`,
-      buffer.length,
-    );
+    throw lastError(wasi, {
+      operation: "open",
+      bufferSize: buffer.length,
+    });
   }
   return handle;
 }
@@ -100,11 +86,10 @@ export function openLiveBufferLike(
   const input = arena.allocBuffer(buffer);
   const handle = wasi.tl_live_open_buffer_like(input.ptr, input.size, like);
   if (handle === 0) {
-    throwForOpenFailure(
-      wasi,
-      `. Buffer size: ${buffer.length} bytes`,
-      buffer.length,
-    );
+    throw lastError(wasi, {
+      operation: "open",
+      bufferSize: buffer.length,
+    });
   }
   return handle;
 }
@@ -129,7 +114,7 @@ export function openLiveWindowLike(
     like,
   );
   if (handle === 0) {
-    throwForOpenFailure(wasi, `. File size: ${totalSize} bytes`, totalSize);
+    throw lastError(wasi, { operation: "open", bufferSize: totalSize });
   }
   return handle;
 }
@@ -155,46 +140,47 @@ export function openLiveWindow(
     name?.ptr ?? 0,
   );
   if (handle === 0) {
-    throwForOpenFailure(wasi, `. File size: ${totalSize} bytes`, totalSize);
+    throw lastError(wasi, { operation: "open", bufferSize: totalSize });
   }
   return handle;
 }
 
 /** Copy a path-backed handle's bytes into private memory (closes the stream). */
 export function detachLiveBacking(wasi: WasiModule, handle: number): void {
+  wasi.takeSystemError();
   if (wasi.tl_live_detach(handle) !== 0) {
-    throw new FileOperationError(
-      "write",
-      "Failed to detach the path-backed live file (live handle)",
-    );
+    throw lastError(wasi, { operation: "read" });
   }
 }
 
-export function openLivePath(wasi: WasiModule, path: string): number {
+/**
+ * TagLib takes a read that fails for the end of the file, and can so open a file
+ * without part of its tags. The error of the system then refuses the open.
+ */
+export function openLivePath(
+  wasi: WasiModule,
+  path: string,
+  bufferSize: number | undefined,
+): number {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(path);
+  wasi.takeSystemError();
   const handle = wasi.tl_live_open_path(pathAlloc.ptr);
-  if (handle === 0) {
-    throwForOpenFailure(wasi, `. Path: ${path}`);
+  if (handle === 0) throw lastError(wasi, { operation: "open", bufferSize });
+  const system = wasi.takeSystemError();
+  if (system !== undefined) {
+    wasi.tl_live_dispose(handle);
+    throw fileError(system, { operation: "open" });
   }
   return handle;
 }
 
-export function readLiveState(
-  wasi: WasiModule,
-  handle: number,
-  bufferSize?: number,
-): Uint8Array {
+export function readLiveState(wasi: WasiModule, handle: number): Uint8Array {
   using arena = new WasmArena(wasi);
   const outSize = arena.allocUint32();
   const ptr = wasi.tl_live_get_state(handle, outSize.ptr);
   if (ptr === 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read tags",
-      " (live handle)",
-      bufferSize,
-    );
+    throw lastError(wasi, { operation: "read" });
   }
   return copyOut(wasi, ptr, outSize.readUint32());
 }
@@ -208,19 +194,15 @@ export function applyLiveStructuredWrite(
   wasi: WasiModule,
   handle: number,
   data: Record<string, unknown>,
-): boolean {
+  argument: string,
+): void {
   const bytes = encodeStructuredWrite(data);
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   const result = wasi.tl_live_apply_write(handle, payload.ptr, payload.size);
   if (result !== 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "write tags",
-      " (live handle)",
-    );
+    throw lastError(wasi, { operation: "write", argument });
   }
-  return true;
 }
 
 /**
@@ -237,11 +219,7 @@ export function setLivePictures(
   const payload = arena.allocBuffer(bytes);
   const result = wasi.tl_live_set_pictures(handle, payload.ptr, payload.size);
   if (result < 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "write pictures",
-      " (live handle)",
-    );
+    throw lastError(wasi, { operation: "write", argument: "pictures" });
   }
   return result === 0;
 }
@@ -267,17 +245,7 @@ export function setLiveProperties(
     outSize.ptr,
   );
   if (ptr === 0) {
-    // The same error the Emscripten binding raises for a dead handle
-    // (build/taglib_embind.cpp throw_invalid_live_handle). Until one typed
-    // error covers every live operation (taglib-mfmy.27), only property
-    // writes report it.
-    if (wasi.tl_live_is_valid(handle) !== 1) {
-      throw new Error("The live file handle is no longer valid");
-    }
-    throw new MetadataError(
-      "write",
-      `Property write rejected: ${lastErrorMessage(wasi)} (WASI live handle)`,
-    );
+    throw lastError(wasi, { operation: "write", argument: "properties" });
   }
   return copyOut(wasi, ptr, outSize.readUint32());
 }
@@ -292,17 +260,17 @@ export function readLiveId3v2Frames(
   const outSize = arena.allocUint32();
   const ptr = wasi.tl_live_get_id3v2_frames(handle, idAlloc.ptr, outSize.ptr);
   if (ptr === 0) {
-    const code = wasi.tl_get_last_error_code();
-    if (code === TL_ERROR_UNSUPPORTED_FORMAT) {
-      throw new UnsupportedFormatError("non-MP3", ["MP3"], {
-        operation: "readId3v2Frames",
-      });
-    }
-    throwForErrorCode(code, "read ID3v2 frames", " (live handle)");
+    throw lastError(wasi, { operation: "read" });
   }
   return decodeMessagePack<RawId3v2Frame[]>(
     copyOut(wasi, ptr, outSize.readUint32()),
   );
+}
+
+export function isLiveMp4(wasi: WasiModule, handle: number): boolean {
+  const result = wasi.tl_live_is_mp4(handle);
+  if (result < 0) throw lastError(wasi, { operation: "read" });
+  return result === 1;
 }
 
 export function liveHolds(
@@ -313,11 +281,7 @@ export function liveHolds(
   using arena = new WasmArena(wasi);
   const result = wasi.tl_live_holds(handle, arena.allocString(what).ptr);
   if (result < 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read tags",
-      " (live handle)",
-    );
+    throw lastError(wasi, { operation: "read" });
   }
   return result === 1;
 }
@@ -328,11 +292,7 @@ export function stripLiveId3Tags(
   opts: { v1: boolean; v2: boolean },
 ): void {
   if (wasi.tl_live_strip_id3(handle, opts.v1 ? 1 : 0, opts.v2 ? 1 : 0) !== 0) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "strip ID3 tags",
-      " (live handle)",
-    );
+    throw lastError(wasi, { operation: "write" });
   }
 }
 
@@ -350,29 +310,20 @@ function saveArgs(
   ];
 }
 
-/** Save the live file in place; `pathMode` throws on a generic failure. */
+/** Save the live file into its bytes in memory. */
 export function saveLiveFile(
   wasi: WasiModule,
   handle: number,
   options: SaveOptions | undefined,
-  pathMode: boolean,
   edited: boolean,
 ): RenderOutcome {
   const result = wasi.tl_live_save(handle, ...saveArgs(options, edited));
   if (result === 0) return { status: "saved" };
-  // A pre-write refusal leaves the native handle valid, on buffer and path
-  // saves alike, and carries its reason.
-  if (result === TL_ERROR_SAVE_REFUSED) {
+  // A refusal leaves the native handle valid and carries its reason.
+  if (result === SAVE_REFUSED) {
     return { status: "refused", message: lastErrorMessage(wasi) };
   }
-  if (pathMode) {
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "write tags",
-      " (live handle)",
-    );
-  }
-  return { status: "failed", error: undefined };
+  return { status: "failed", error: lastError(wasi, { operation: "save" }) };
 }
 
 /** Native buffer size query: no extraction to inspect the rendered bytes. */
@@ -390,11 +341,7 @@ export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
     // into an empty array would let a caller publish zero bytes and truncate
     // an existing destination. Path-backed handles never reach this call —
     // their empty sentinel is returned by handle-state's getBuffer.
-    throwForErrorCode(
-      wasi.tl_get_last_error_code(),
-      "read file bytes",
-      " (live handle)",
-    );
+    throw lastError(wasi, { operation: "read" });
   }
   const size = wasi.tl_live_buffer_size(handle);
   return new Uint8Array(new Uint8Array(wasi.memory.buffer, ptr, size));

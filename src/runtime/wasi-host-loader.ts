@@ -357,6 +357,7 @@ function createWasiModuleFromInstance(
     ...createLiveOps(exports),
     resetOpenedFileTrace: () => wasiImports.resetOpenedFileTrace(),
     takeOpenedFileIdentities: () => wasiImports.takeOpenedFileIdentities(),
+    takeSystemError: () => wasiImports.takeSystemError(),
     hostPathFor: (wasiPath) => hostPathForPreopens(wasiPath, preopens),
     memory,
     [Symbol.dispose]: () => wasiImports[Symbol.dispose](),

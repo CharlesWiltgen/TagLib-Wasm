@@ -37,7 +37,7 @@ describe("Error Handling", () => {
 
     await expectRejects(
       async () => await taglib.open(tinyBuffer.buffer),
-      InvalidFormatError,
+      "INVALID_FORMAT",
       "100 bytes",
     );
 
@@ -48,8 +48,8 @@ describe("Error Handling", () => {
 
     await expectRejects(
       async () => await taglib.open(corruptedBuffer.buffer),
-      InvalidFormatError,
-      "Buffer size: 4.9 KB",
+      "INVALID_FORMAT",
+      "5000 bytes",
     );
   });
 
@@ -82,7 +82,7 @@ describe("Error Handling", () => {
   it("file operation errors include operation context", async () => {
     await expectRejects(
       async () => await readTags("/non/existent/file.mp3"),
-      FileOperationError,
+      "FILE_NOT_FOUND",
       "/non/existent/file.mp3",
     );
 
@@ -142,13 +142,10 @@ describe("Error Handling", () => {
       await taglib.open(new Uint8Array(50).buffer);
     } catch (error) {
       expect(isTagLibError(error)).toStrictEqual(true);
-      expect(isInvalidFormatError(error)).toStrictEqual(true);
-      expect(isUnsupportedFormatError(error)).toStrictEqual(false);
-
-      if (isInvalidFormatError(error)) {
-        expect(error.bufferSize).toStrictEqual(50);
-        expect(error.code).toStrictEqual("INVALID_FORMAT");
-      }
+      expect(isTagLibError(error, "UNSUPPORTED_OPERATION")).toBe(false);
+      expect(
+        isTagLibError(error, "INVALID_FORMAT") && error.details,
+      ).toStrictEqual({ bufferSize: 50 });
     }
   });
 
