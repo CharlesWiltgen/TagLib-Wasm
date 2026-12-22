@@ -11,7 +11,8 @@
  *
  * TagLib-Wasm rewrites the pair keys of an edit for each tag before that tag
  * takes it, so every representation of the pair agrees:
- *   - A bare number keeps the tag's current total; "n/t" states both. A tag
+ *   - A bare number keeps the tag's current total; "n/t" states both, as one
+ *     value: with either half new, every holder of a number takes both. A tag
  *     that states a total on its own and another in its number has the one
  *     of its own, as a read shows it (own_total).
  *   - A total replaces the denominator of every slash-form number the tag
@@ -20,7 +21,8 @@
  *   - Combined-form tags fold the total into the number (a total with no
  *     number is "0/<total>") and lose any separate total spelling.
  *   - Separate-form tags store the total as its own key; a pair written as
- *     "n/t" carries its own total, so a separate one is removed.
+ *     "n/t" carries its own total, so a different separate one is removed. A
+ *     tag that has that total already keeps its form.
  *   - A tag outside TagLib's fan-out keeps the form it has: one that holds a
  *     separate total and no number takes the new total there, and one that
  *     holds "n/t" (an APEv2 "7/12") takes it in the number.
@@ -252,11 +254,14 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         }
         bool statesPair = false;
         for (const auto& value : numbers) statesPair = statesPair || has_slash(value);
-        if (statesPair) {
+        const TagLib::String carried = stated(stated_total(numbers));
+        // With the total a tag has on its own, a pair is a new number to that tag.
+        const bool sameTotal = !combined && numbers.size() == 1 && !carried.isEmpty() &&
+                               carried == first_non_empty(held.value(totalKey));
+        if (statesPair && !sameTotal) {
             // resolve_pair_conflicts made any total in the edit agree with
             // the pair, which now carries it. A holder that keeps a separate
             // total because it has no number to fold into takes the pair's.
-            const TagLib::String carried = stated(stated_total(numbers));
             const bool keepsSeparate = !fanOut && current.isEmpty();
             delta[totalKey] = keepsSeparate && !carried.isEmpty()
                                   ? TagLib::StringList(carried)
@@ -266,7 +271,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         if (combined) {
             delta[numberKey] = map_with_total(numbers, hasTotal ? total : ownTotal, false);
             delta[totalKey] = TagLib::StringList();
-        } else if (!hasTotal) {
+        } else if (sameTotal || !hasTotal) {
             // A number that carried a total carries the tag's own.
             delta[numberKey] = map_with_total(
                 numbers, currentTotal.isEmpty() ? TagLib::String() : ownTotal, false);

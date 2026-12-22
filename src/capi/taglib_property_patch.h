@@ -408,8 +408,6 @@ namespace property_patch_detail {
 struct PartedEdit {
     TagLib::PropertyMap changed;
     TagLib::PropertyMap asShown;
-    /** The numbers given as "n/t", whose halves are parted above. */
-    TagLib::PropertyMap pairs;
 };
 
 inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
@@ -432,24 +430,22 @@ inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
             (same ? edit.asShown : edit.changed)[key] = values;
             continue;
         }
-        // "n/t": each half is a field, and may be the only one that changes.
+        // "n/t" is one value: with either half new, every tag that holds the
+        // number takes both.
         TagLib::PropertyMap stated;
         stated[key] = values;
         stated = stated_fields(stated);
-        edit.pairs[key] = values;
         const TagLib::StringList number = stated.value(key);
         const TagLib::StringList total = stated.value(pair->totalKey);
-        const bool sameNumber = number == shown.value(key);
-        // "3/0" states no total, and neither does a separate "0".
-        const bool sameTotal =
+        if (number == shown.value(key) &&
             first_non_empty(total) ==
-            pair_totals_detail::stated(first_non_empty(shown.value(pair->totalKey)));
-        if (!sameNumber && (!sameTotal || values.size() > 1)) {
+                pair_totals_detail::stated(
+                    first_non_empty(shown.value(pair->totalKey)))) {
+            edit.asShown[key] = number;
+            edit.asShown[pair->totalKey] = total;
+        } else {
             edit.changed[key] = values;
-            continue;
         }
-        (sameNumber ? edit.asShown : edit.changed)[key] = number;
-        (sameTotal ? edit.asShown : edit.changed)[pair->totalKey] = total;
     }
     return edit;
 }
@@ -517,16 +513,6 @@ inline TagLib::PropertyMap delta_of(TagLib::Tag* tag, bool fanOut,
         if (numberGoes && has_value(edit.asShown, pair.totalKey) &&
             has_value(own, pair.totalKey)) {
             delta[pair.totalKey] = own[pair.totalKey];
-        }
-        // A tag that then has both halves takes them in the form they were given.
-        const bool hasNumber =
-            delta.contains(pair.numberKey) ||
-            (fanOut && edit.asShown.contains(pair.numberKey) &&
-             own.value(pair.numberKey) == edit.asShown[pair.numberKey]);
-        if (edit.pairs.contains(pair.numberKey) && hasNumber &&
-            delta.contains(pair.totalKey)) {
-            delta[pair.numberKey] = edit.pairs[pair.numberKey];
-            delta.erase(pair.totalKey);
         }
     }
     return delta;

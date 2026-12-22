@@ -664,7 +664,9 @@ the number field (`TRCK` `"3/12"`, the `trkn` pair), so:
 **TagLib-Wasm.** A number and its total are one pair, and every tag holding
 the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
 
-- A bare number keeps the tag's total; `"n/t"` states both.
+- A bare number keeps the total of each tag. `"n/t"` states both as one value:
+  over `"3/12"` in one tag and `"5/14"` in another, `"4/12"` gives `"4/12"` in
+  both, and `"4"` gives `"4/12"` and `"4/14"`.
 - A total replaces the denominator; removing it (or writing `0`) drops the
   denominator, and a `"0/12"` left with no total is removed.
 - When one edit states a pair and a different total, as `applyTags()` of a

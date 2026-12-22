@@ -116,13 +116,15 @@ Object.values(PROPERTIES).forEach((prop) => {
   `tag().track` answers `3`. Both backends behave identically here.
 - **A track or disc number and its total are one pair on every write
   surface.** A bare number keeps the file's total (`"5"` over `"3/12"` is
-  `"5/12"`), `"n/t"` states both, a `totalTracks`/`totalDiscs` write
+  `"5/12"`). `"n/t"` is one value: when either half is new, every tag that
+  holds a number gets both, also where another tag had a different total. A
+  `totalTracks`/`totalDiscs` write
   replaces the denominator, and removing the total drops it. ID3v2 and MP4
   store the total inside `TRCK`/`TPOS` and `trkn`/`disk` (a total with no
   number is `"0/t"`, and an alias spelling such as `TOTALTRACKS` is folded
   too); Vorbis comments and APEv2 keep a separate
   `TRACKTOTAL`/`DISCTOTAL` and update any slash-form number to match; a pair
-  written as `"n/t"` there replaces a separate total. When one edit states a
+  written as `"n/t"` there replaces a different separate total. When one edit states a
   pair and a different total (as a `readTags()` result with one field changed
   does), the one that differs from the file wins, the total if both do. See
   [TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).

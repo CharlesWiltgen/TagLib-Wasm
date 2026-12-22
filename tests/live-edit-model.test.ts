@@ -3077,6 +3077,106 @@ describe("an edit that differs little from what was read is made", () => {
       });
     });
 
+    it(`[${backend}] a pair given as "n/t" reaches every tag as one value`, async () => {
+      // taglib-mfmy.49.8, ruling (b): with either half new, each tag that holds
+      // a number takes both. A bare number keeps each tag's own total.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const frames = [textFrame("TRCK", "5/14"), textFrame("TPOS", "2/9")];
+      const flac = cat(
+        id3v2Tag(frames),
+        patchFlacComments(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+          [
+            ["TRACKNUMBER", "3/12"],
+            ["DISCNUMBER", "1/2"],
+          ],
+          ["TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"],
+        ),
+      );
+      const mp3 = await mp3With({
+        id3v2: [textFrame("TRCK", "3/12"), textFrame("TPOS", "1/2")],
+        ape: [apeText("Track", "5/14"), apeText("Disc", "2/9")],
+        id3v1: { title: "T", track: 5 },
+      });
+      /** What a read shows, then what the other tags hold. */
+      const about = async (
+        source: Uint8Array,
+        edit: (f: AudioFile) => void,
+      ) => {
+        const file = await tl.open(source.slice());
+        edit(file);
+        file.save();
+        const bytes = file.getFileBuffer().slice();
+        file.dispose();
+        const saved = await tl.open(bytes);
+        const shown = ["trackNumber", "discNumber"].map((key) =>
+          saved.getProperty(key),
+        );
+        const texts = decLatin1.decode(bytes);
+        const inApe = (key: string) =>
+          new RegExp(`${key}\\0(\\d+/\\d+)`, "i").exec(texts)?.[1];
+        const others =
+          source === mp3
+            ? [inApe("track"), inApe("disc"), String(bytes.at(-2))]
+            : ["TRCK", "TPOS"].map((id) => frameTexts(saved, id).slice(1));
+        saved.dispose();
+        return [...shown, ...others].join(" ");
+      };
+      const pair = (track: string, disc: string) => (file: AudioFile) =>
+        file.setProperties({
+          title: ["New"],
+          trackNumber: [track],
+          discNumber: [disc],
+        });
+      const results = [];
+      for (const edit of [
+        pair("4/12", "2/2"),
+        pair("3/13", "1/3"),
+        pair("4/13", "2/3"),
+        pair("3/12", "1/2"),
+        pair("4", "7"),
+        (file: AudioFile) => file.tag().setTrack(4),
+      ]) {
+        results.push([await about(flac, edit), await about(mp3, edit)]);
+      }
+      expect(results).toStrictEqual([
+        ["4/12 2/2 4/12 2/2", "4/12 2/2 4/12 2/2 4"],
+        ["3/13 1/3 3/13 1/3", "3/13 1/3 3/13 1/3 3"],
+        ["4/13 2/3 4/13 2/3", "4/13 2/3 4/13 2/3 4"],
+        ["3/12 1/2 5/14 2/9", "3/12 1/2 5/14 2/9 5"],
+        ["4/12 7/2 4/14 7/9", "4/12 7/2 4/14 7/9 4"],
+        ["4/12 1/2 4/14 2/9", "4/12 1/2 4/14 2/9 4"],
+      ]);
+    });
+
+    it(`[${backend}] a pair with the total a tag has keeps that tag's form`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["TRACKNUMBER", "3"],
+          ["TRACKTOTAL", "12"],
+        ],
+        ["TRACKNUMBER", "TRACKTOTAL"],
+      );
+      const results = [];
+      for (const pair of ["4/12", "4/13", "0/12"]) {
+        const file = await tl.open(source.slice());
+        file.setProperty("trackNumber", pair);
+        file.save();
+        const saved = await tl.open(file.getFileBuffer());
+        file.dispose();
+        const { trackNumber, totalTracks } = saved.properties();
+        results.push([trackNumber, totalTracks]);
+        saved.dispose();
+      }
+      expect(results).toStrictEqual([
+        [["4"], ["12"]],
+        [["4/13"], undefined],
+        [undefined, ["12"]],
+      ]);
+    });
+
     it(`[${backend}] a tag that states two totals keeps the one it shows`, async () => {
       // taglib-mfmy.49.3, ruling (c): the total shown is the one an edit keeps.
       const tl = await TagLib.initialize({ forceWasmType: backend });
