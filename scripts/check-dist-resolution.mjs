@@ -71,7 +71,10 @@ const KNOWN_UNRESOLVED = [
 // template literals whenever minification runs, as in
 // `import(`./taglib-wrapper.js`)`. A ["']-only class walked straight past
 // those references while the gate still reported OK (taglib-yeqp).
-const FROM_RE = /\bfrom\s*["'`]([^"'`]+)["'`]/g;
+//
+// A specifier has no space, comma or brace, so the word "from" at the end of a
+// message, with the code up to the next string behind it, is none.
+const FROM_RE = /\bfrom\s*["'`]([^"'`\s,;(){}]+)["'`]/g;
 const SIDE_RE = /\bimport\s*["'`]([^"'`]+)["'`]/g;
 const DYN_RE = /\bimport\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
 const URL_RE =
