@@ -42,15 +42,39 @@ const FORMS: {
 };
 
 /**
- * Data that the audio needs to play as it should is a property of the audio, not
- * metadata (owner decision, 2026-12-20): the silence to skip for gapless playback,
- * which Apple stores as text or in an ID3v2 comment, and the speaker layout that the
- * FLAC tools store.
+ * What a file says about its own audio is a property of the audio, not metadata (owner
+ * decision, 2026-12-20), and wrong beside other audio. So a copy of tags does not bring
+ * it, and clearTags() leaves it. Loudness (ReplayGain, Sound Check, R128) is metadata.
  */
 export const INTRINSIC_PROPERTIES: readonly string[] = [
+  // The silence to skip for gapless playback: Apple, as text or in an ID3v2 comment.
   "ITUNSMPB",
   "COMMENT:ITUNSMPB",
+  // The speaker layout: the FLAC tools.
   "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
+  // The bit rate, the volume that players go by, and what can play it: Windows Media.
+  "ISVBR",
+  "VBRPEAK",
+  "PEAKVALUE",
+  "AVERAGELEVEL",
+  "WM/WMADRCAVERAGEREFERENCE",
+  "WM/WMADRCAVERAGETARGET",
+  "WM/WMADRCPEAKREFERENCE",
+  "WM/WMADRCPEAKTARGET",
+  "DEVICECONFORMANCETEMPLATE",
+  "WMFSDKVERSION",
+  "WMFSDKNEEDED",
+  "MEDIAFOUNDATIONVERSION",
+  // How the volume of the audio itself was changed: mp3gain and aacgain, to undo it.
+  "MP3GAIN_UNDO",
+  "MP3GAIN_MINMAX",
+  "MP3GAIN_ALBUM_MINMAX",
+  "REPLAYGAIN_UNDO",
+  "REPLAYGAIN_TRACK_MINMAX",
+  "REPLAYGAIN_ALBUM_MINMAX",
+  // The length of the audio: ID3v2 TLEN. The settings of its encoder: iTunes.
+  "LENGTH",
+  "ENCODING PARAMS",
 ];
 
 /** What readTags() gives beside the TagInput fields: each has methods of its own. */

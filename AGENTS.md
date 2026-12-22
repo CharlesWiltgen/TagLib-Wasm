@@ -675,7 +675,9 @@ await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 // setPictures(), setRatings(), setChapters(), setBext(), setIxml().
 // Their text forms (RATING, CHAPTER001NAME) are in notStored, unless the tags also have
 // ratings or chapters.
-// What belongs to the audio stays with it: gapless info and a FLAC's speaker layout.
+// What a file says about its own audio stays with it, also in clearTags(): gapless info,
+// a FLAC's speaker layout, WMA's ISVBR/PEAKVALUE/..., mp3gain's undo data, TLEN. The list
+// is INTRINSIC_PROPERTIES (src/utils/tag-mapping-shared.ts). ReplayGain does go along.
 ```
 
 ### Cloudflare Worker

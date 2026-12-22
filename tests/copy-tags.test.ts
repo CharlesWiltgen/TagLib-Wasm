@@ -10,6 +10,7 @@ import { PROPERTIES } from "../src/constants.ts";
 import {
   applyTags,
   applyTagsToFile,
+  clearTags,
   readTags,
   writeTagsBatch,
 } from "../src/simple.ts";
@@ -149,6 +150,75 @@ for (const backend of ["wasi", "emscripten"] as const) {
       }
       expect(reported).toStrictEqual([true, true]);
     });
+
+    const AUDIO_DATA = {
+      wma: [
+        "ISVBR",
+        "VBRPEAK",
+        "PEAKVALUE",
+        "AVERAGELEVEL",
+        "DEVICECONFORMANCETEMPLATE",
+        "WMFSDKVERSION",
+        "WMFSDKNEEDED",
+        "MEDIAFOUNDATIONVERSION",
+        "WM/WMADRCAVERAGEREFERENCE",
+        "WM/WMADRCAVERAGETARGET",
+        "WM/WMADRCPEAKREFERENCE",
+        "WM/WMADRCPEAKTARGET",
+      ],
+      mp3: [
+        "MP3GAIN_UNDO",
+        "MP3GAIN_MINMAX",
+        "MP3GAIN_ALBUM_MINMAX",
+        "LENGTH",
+        "COMMENT:ITUNSMPB",
+      ],
+      m4a: [
+        "REPLAYGAIN_UNDO",
+        "REPLAYGAIN_TRACK_MINMAX",
+        "REPLAYGAIN_ALBUM_MINMAX",
+        "ENCODING PARAMS",
+        "appleGaplessInfo",
+      ],
+    };
+    for (const format of ["wma", "mp3", "m4a"] as const) {
+      it(`and clearTags() leave what a ${format} file says about its audio`, async () => {
+        await useSimpleBackend(backend === "emscripten");
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const path =
+          format === "wma"
+            ? "lib/taglib/tests/data/lossless.wma"
+            : FIXTURE_PATH[format];
+        const names = AUDIO_DATA[format];
+        const saying = async (value: string) => {
+          using file = await tl.open(new Uint8Array(await readFile(path)));
+          const given = Object.fromEntries(names.map((n) => [n, [value]]));
+          file.setProperties({ ...given, title: [value] }, { strict: true });
+          file.save();
+          return file.getFileBuffer();
+        };
+        const target = await saying("0");
+        const { bytes, notStored } = await applyTags(
+          target,
+          await readTags(await saying("1")),
+          { strict: true },
+        );
+        const said = async (from: Uint8Array) => {
+          using file = await tl.open(from);
+          return [
+            file.tag().title,
+            ...names.map((name) => file.getProperty(name)),
+          ];
+        };
+        const [, ...own] = await said(target);
+        expect(own).not.toContain(undefined);
+        expect([
+          notStored,
+          await said(bytes),
+          await said(await clearTags(target)),
+        ]).toStrictEqual([[], ["1", ...own], ["", ...own]]);
+      });
+    }
 
     it("name a field that Matroska reads as another", async () => {
       await useSimpleBackend(backend === "emscripten");

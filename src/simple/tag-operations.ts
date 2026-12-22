@@ -187,13 +187,18 @@ export async function readFormat(
   }
 }
 
-/** A text frame with the name of Apple's gapless information, also in UTF-16. */
-const ITUNSMPB = /^.(?:ÿþ|þÿ)?\0?i\0?T\0?u\0?n\0?S\0?M\0?P\0?B/is;
+/** The name of an ID3v2 TXXX frame: its text up to the first zero, in its encoding. */
+function userTextName(data: Uint8Array): string {
+  const isBigEndian = data[0] === 2 || (data[0] === 1 && data[1] === 0xfe);
+  const wide = isBigEndian ? "utf-16be" : "utf-16le";
+  const encoding = ["latin1", wide, wide, "utf-8"][data[0]] ?? "latin1";
+  return new TextDecoder(encoding).decode(data.subarray(1)).split("\0")[0];
+}
 
 /**
  * Removes the metadata this library handles from an audio file and returns the
- * stripped content. Data that the audio needs to play as it should stays: Apple's
- * gapless information (`iTunSMPB`) and a FLAC's speaker layout.
+ * stripped content. What the file says about its own audio stays, such as Apple's
+ * gapless information (`iTunSMPB`), a FLAC's speaker layout and the undo data of mp3gain.
  *
  * The input is read, never written: a path is only where the bytes come from,
  * so the file on disk is left untouched.
@@ -222,13 +227,13 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     audioFile.setProperties(cleared);
     // A TXXX without a description states no property, so none names it.
     if (carriesId3v2(audioFile.getFormat())) {
-      const gapless = audioFile
+      const ofTheAudio = audioFile
         .getId3v2Frames("TXXX")
         .map(({ data }) => data)
         .filter((data) =>
-          ITUNSMPB.test(new TextDecoder("latin1").decode(data)),
+          INTRINSIC_PROPERTIES.includes(userTextName(data).toUpperCase()),
         );
-      audioFile.setId3v2Frames("TXXX", gapless);
+      audioFile.setId3v2Frames("TXXX", ofTheAudio);
     }
 
     // Structured fields each have a dedicated accessor and never ride the text

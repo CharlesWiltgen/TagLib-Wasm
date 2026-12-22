@@ -168,9 +168,20 @@ lyrics are written; pictures, ratings and chapters have methods of their own
 (`setPictures()`, `setRatings()`, `setChapters()`), and so have the broadcast data of a WAV
 file (`setBext()`, `setIxml()`). Some formats state a rating or chapters
 as text, such as `RATING` or `CHAPTER001NAME`: `notStored` names these unless `tags` also
-has `ratings` or `chapters`, and `setProperty()` writes them. What belongs to the audio of the file it
-was read from is not written either: Apple's gapless information (`iTunSMPB`) and a FLAC's
-speaker layout. To write such a value yourself, use `setProperty()`.
+has `ratings` or `chapters`, and `setProperty()` writes them.
+
+What a file says about its own audio is not written either, and `notStored` does not name it,
+for it would be wrong in another file. To write such a value yourself, use `setProperty()`:
+
+| Written by          | Fields                                                                                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Apple               | `iTunSMPB` (gapless playback), `ENCODING PARAMS`                                                                                                                                  |
+| The FLAC tools      | `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` (speaker layout)                                                                                                                              |
+| Windows Media       | `ISVBR`, `VBRPEAK`, `PEAKVALUE`, `AVERAGELEVEL`, `DEVICECONFORMANCETEMPLATE`, `WMFSDKVERSION`, `WMFSDKNEEDED`, `MEDIAFOUNDATIONVERSION`, and the four that begin with `WM/WMADRC` |
+| mp3gain and aacgain | `MP3GAIN_UNDO`, `MP3GAIN_MINMAX`, `MP3GAIN_ALBUM_MINMAX`, `REPLAYGAIN_UNDO`, `REPLAYGAIN_TRACK_MINMAX`, `REPLAYGAIN_ALBUM_MINMAX`                                                 |
+| ID3v2 (`TLEN`)      | `LENGTH`                                                                                                                                                                          |
+
+ReplayGain, Sound Check and R128 values are written.
 
 #### Example
 
@@ -337,9 +348,9 @@ sweep and may remain; clear those through their exact accessors
 The input file is not modified — a path is read, not
 written.
 
-Data that the audio needs to play as it should is a property of the audio, not
-metadata, and stays: Apple's gapless information (`iTunSMPB`), without which albums
-that run together get short gaps, the speaker layout of a FLAC, and a FLAC's cue sheet.
+What the file says about its own audio is not metadata, and stays: the fields in the
+[table of `applyTags()`](#applytags), such as Apple's gapless information (`iTunSMPB`),
+without which albums that run together get short gaps, and a FLAC's cue sheet.
 
 ```typescript
 function clearTags(file: AudioFileInput): Promise<Uint8Array>;

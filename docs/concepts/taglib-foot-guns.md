@@ -499,12 +499,15 @@ shown") and `tests/strip-id3-flac.test.ts`.
 its tags (`iTunSMPB`), and the FLAC tools store an unusual speaker layout there
 (`WAVEFORMATEXTENSIBLE_CHANNEL_MASK`). To TagLib these are fields like any other. When
 tags are cleared they go too: albums that run together then get short gaps, and sound
-can come from the wrong speakers.
+can come from the wrong speakers. When tags are copied, the target gets the data of other
+audio: a WMA with a variable bit rate says that it has a constant one, and mp3gain would
+undo a change that this file never had.
 
 **TagLib-Wasm.** Such data is a property of the audio, not metadata. `clearTags()`
-keeps it, and a FLAC's cue sheet.
+keeps it, and a FLAC's cue sheet. A write of the result of `readTags()` to another file
+leaves it out. [`applyTags()`](../api/index.md#applytags) has the list.
 
-**Tests.** `tests/clear-tags-intrinsic.test.ts`.
+**Tests.** `tests/clear-tags-intrinsic.test.ts` and `tests/copy-tags.test.ts`.
 
 ## MP4: a property write rewrites atoms the property map cannot represent
 
