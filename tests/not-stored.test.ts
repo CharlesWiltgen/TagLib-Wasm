@@ -330,6 +330,32 @@ for (const backend of ["wasi", "emscripten"] as const) {
         ).toStrictEqual(refused);
       }));
 
+    it("has the names that are no tag field, but not what readTags() gives", () =>
+      withFiles([mp3], async ([path]) => {
+        const misspelled = {
+          ALBUM: "X",
+          title: "T",
+          foo: "bar",
+          nil: undefined,
+        };
+        const before = await readFile(path);
+        expect(
+          await refusal(applyTagsToFile(path, misspelled, { strict: true })),
+        ).toStrictEqual([
+          "PROPERTY_NOT_STORED",
+          { keys: ["ALBUM", "foo"], format: "MP3" },
+        ]);
+        expect(Buffer.compare(await readFile(path), before)).toBe(0);
+        expect((await applyTags(path, misspelled)).notStored).toStrictEqual([
+          "ALBUM",
+          "foo",
+        ]);
+        const read = await readTags(path);
+        expect(
+          (await applyTags(path, read, { strict: true })).notStored,
+        ).toStrictEqual([]);
+      }));
+
     it("comes from applyTagsToFile(), and a strict one leaves the file", () =>
       withFiles([mod], async ([path]) => {
         const before = await readFile(path);

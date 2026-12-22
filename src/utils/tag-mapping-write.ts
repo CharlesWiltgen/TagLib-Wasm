@@ -12,6 +12,7 @@ import { sameValue } from "./same-value.ts";
 import { mapPropertiesToExtendedTag } from "./tag-mapping-read.ts";
 import {
   BASIC_FIELDS,
+  isTagField,
   isWritableTagInputField,
   NUMERIC_FIELDS,
 } from "./tag-mapping-shared.ts";
@@ -25,6 +26,7 @@ export interface TagUpdate {
 /**
  * Write `update` as one property edit. Returns what no tag of the file can hold, by
  * the names the caller used and in that order; in strict mode it throws with them.
+ * A name that is no tag field ("ALBUM", a misspelling) is one of them.
  */
 export function writeTagUpdate(
   file: AudioFile,
@@ -43,10 +45,14 @@ export function writeTagUpdate(
       .map(([field]) => field)
       .filter((field) => {
         const key = storedKey(field);
-        return refused.has(key) && !rawKeys.has(key);
+        return !isTagField(field) || (refused.has(key) && !rawKeys.has(key));
       });
     return [...fields, ...[...rawKeys].filter((key) => refused.has(key))];
   };
+  const unknown = asWritten([]);
+  if (options?.strict === true && unknown.length > 0) {
+    throw propertyNotStored(unknown, file.getFormat());
+  }
   try {
     // Raw entries go last: the later one counts where two name one property.
     const edit = Object.fromEntries([...typed, ...raw]);
