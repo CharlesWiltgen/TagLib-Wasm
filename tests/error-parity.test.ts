@@ -126,6 +126,21 @@ describe("a value that the file cannot take", () => {
             details: { argument: "value" },
           }),
         );
+        // Text such as "undefined" is no title that anybody asked for.
+        const title = file.getProperty("title");
+        for (const value of [undefined, null, NaN, {}, ["x"]]) {
+          expect([
+            await told(() => file.setProperty("title", value as string)),
+            file.getProperty("title"),
+          ]).toStrictEqual([
+            {
+              code: "INVALID_ARGUMENT",
+              category: "argument",
+              details: { argument: "value" },
+            },
+            title,
+          ]);
+        }
       } finally {
         file.dispose();
       }

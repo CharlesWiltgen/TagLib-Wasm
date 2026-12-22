@@ -14,6 +14,7 @@ import {
 } from "../constants/properties.ts";
 import { isWriteBack } from "../utils/same-value.ts";
 import { propertyValuesFor } from "./property-merge.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
 import { taglibError } from "../errors/base.ts";
 import type { MutableTag } from "./mutable-tag.ts";
 import type { AudioFile, TypedAudioFile } from "./audio-file-interface.ts";
@@ -127,6 +128,17 @@ export abstract class BaseAudioFileImpl {
     // so a typed write converts booleans to TagLib's canonical "1"/"0" wire
     // spelling (which MP4's Bool cpil handler also reads as truthy) instead of
     // letting each backend stringify the JS value differently.
+    if (
+      typeof value !== "string" &&
+      typeof value !== "boolean" &&
+      !Number.isFinite(value)
+    ) {
+      throw invalidArgument(
+        "value",
+        `The value of ${key} must be a string, a boolean or a finite number: got ${value === null ? "null" : typeof value}`,
+        { operation: "write" },
+      );
+    }
     const wire =
       typeof value === "boolean" ? (value ? "1" : "0") : String(value);
     this.handle.setProperty(canonicalPropertyKey(key), wire);
