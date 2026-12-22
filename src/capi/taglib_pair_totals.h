@@ -97,14 +97,8 @@ enum class TotalNumber { None, Zero, NonZero };
  * src/utils/mirror-fields.ts): "+0", "0.0" and "0abc" are 0, "abc" none.
  */
 inline TotalNumber total_number(const TagLib::String& text) {
-    // The white space parseInt skips (ECMAScript StrWhiteSpaceChar).
-    const auto space = [](wchar_t c) {
-        return (c >= L'\t' && c <= L'\r') || c == L' ' || c == 0x00A0 || c == 0x1680 ||
-               (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
-               c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF;
-    };
     auto c = text.begin();
-    while (c != text.end() && space(*c)) ++c;
+    while (c != text.end() && is_white_space(*c)) ++c;
     if (c != text.end() && (*c == L'+' || *c == L'-')) ++c;
     if (c == text.end() || *c < L'0' || *c > L'9') return TotalNumber::None;
     for (; c != text.end() && *c >= L'0' && *c <= L'9'; ++c) {

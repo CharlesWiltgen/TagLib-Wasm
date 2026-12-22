@@ -23,10 +23,10 @@ export function parseLeadingInt(raw: string): number | undefined {
  * characters ("1975-10-31" and the compact "19751031" are both 1975). Fewer than
  * four digits are a year only when nothing follows: "199?" names none.
  * `undefined` when the value names no year. The same rule is date_year() in
- * src/capi/taglib_property_spellings.h, with the white space TagLib strips.
+ * src/capi/taglib_property_spellings.h.
  */
 export function parseYear(raw: string): number | undefined {
-  const digits = /^[\t\n\f\r ]*(\d{4}|\d{1,3}[\t\n\f\r ]*$)/.exec(raw)?.[1];
+  const digits = /^\s*(\d{4}|\d{1,3}\s*$)/.exec(raw)?.[1];
   return digits === undefined ? undefined : Number.parseInt(digits, 10);
 }
 

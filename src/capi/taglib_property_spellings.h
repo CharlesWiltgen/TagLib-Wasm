@@ -65,21 +65,30 @@ inline bool flag_value(const TagLib::String& text) {
     return name != "FALSE" && name != "NO" && !(isNumber && number == 0);
 }
 
+/** What JavaScript's parseInt and \\s take for white space, so that both languages agree. */
+inline bool is_white_space(wchar_t c) {
+    return (c >= L'\t' && c <= L'\r') || c == L' ' || c == 0x00A0 || c == 0x1680 ||
+           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
+           c == 0x205F || c == 0x3000 || c == 0xFEFF;
+}
+
 /**
  * The year a date names, 0 for none: its first four digits, or fewer when nothing
- * follows them. "199?" and "19xx" name none, where TagLib's year() reads 199 and 19.
- * The same rule is parseYear() in src/utils/mirror-fields.ts; the test "ID3v1 gets
- * the year that the date names, or none" holds the two together.
+ * follows them, white space aside. "199?" and "19xx" name none, where TagLib's year()
+ * reads 199 and 19. The same rule is parseYear() in src/utils/mirror-fields.ts; the
+ * test "ID3v1 gets the year that the date names, or none" holds the two together.
  */
 inline unsigned int date_year(const TagLib::String& date) {
-    const TagLib::String text = date.stripWhiteSpace();
-    unsigned int digits = 0;
-    while (digits < 4 && digits < text.size() && text[digits] >= L'0' &&
-           text[digits] <= L'9') {
-        ++digits;
+    const auto digit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
+    const auto start = std::find_if_not(date.begin(), date.end(), is_white_space);
+    unsigned int year = 0;
+    auto at = start;
+    for (; at != date.end() && at - start < 4 && digit(*at); ++at) {
+        year = year * 10 + static_cast<unsigned int>(*at - L'0');
     }
-    if (digits < 4 && digits != text.size()) return 0;
-    return static_cast<unsigned int>(text.substr(0, digits).toInt());
+    const bool complete =
+        at - start == 4 || std::all_of(at, date.end(), is_white_space);
+    return complete ? year : 0;
 }
 
 /** \a props by canonical spelling: of several, the first that has a value. */

@@ -3341,6 +3341,9 @@ describe("an edit that differs little from what was read is made", () => {
         "c1999",
         "+199",
         "\u00a01975",
+        "\ufeff1975",
+        "\v1975\u3000",
+        "199\u2003",
         "0",
         "?",
       ];
