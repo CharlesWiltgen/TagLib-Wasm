@@ -2589,13 +2589,10 @@ describe("stacked ID3v2 tags fold into the first", () => {
             later,
           ],
         };
-        // An MPEG frame proves too little for bytes in front of it to be a footer.
-        const kept = format === "mp3" ? ["zeros", "lowercase", "other"] : [];
         for (const [name, parts] of Object.entries(fronts)) {
           const front = cat(...parts);
           const source = cat(front, audio);
-          const end = front.length - (kept.includes(name) ? 10 : 0);
-          const behind = source.subarray(end);
+          const end = front.length;
           const results = [];
           for (const edit of [
             (f: AudioFile) =>
@@ -2608,7 +2605,7 @@ describe("stacked ID3v2 tags fold into the first", () => {
             results.push({
               ...(await about(bytes)),
               title: undefined,
-              audio: follows(behind, bytes, id3v2End(bytes) ?? 0),
+              audio: follows(audio, bytes, id3v2End(bytes) ?? 0),
             });
           }
           const { title: _, ...opened } = await about(source);
@@ -2641,13 +2638,20 @@ describe("stacked ID3v2 tags fold into the first", () => {
       const audio = Uint8Array.from({ length: 5000 }, (_, i) =>
         i === 0 ? 0x0b : i === 1 ? 0x77 : (i * 7) % 251,
       );
-      const bytes = await edited(
-        tl,
-        cat(footless(id3v2(FIRST, 20)), audio),
-        (f) => f.setId3v2Frames("TCOM", [enc.encode("\u0003New")]),
-      );
-      const end = 10 + readSyncsafe(bytes, 6);
-      expect(Buffer.compare(bytes.subarray(end), audio)).toBe(0);
+      // The header of an MPEG frame, and none where that frame would end.
+      const likeMpeg = audio.slice();
+      likeMpeg.set([0xff, 0xfb, 0x90, 0x64], 10);
+      for (const unknown of [audio, likeMpeg]) {
+        const source = cat(footless(id3v2(FIRST, 20)), unknown);
+        const bytes = await edited(tl, source, (f) =>
+          f.setId3v2Frames("TCOM", [enc.encode("\u0003New")]),
+        );
+        const end = 10 + readSyncsafe(bytes, 6);
+        expect({
+          kept: Buffer.compare(bytes.subarray(end), unknown),
+          end: id3v2End(source),
+        }).toStrictEqual({ kept: 0, end: source.length - unknown.length });
+      }
     });
 
     it(`[${backend}] the footer of a damaged later tag goes with its header`, async () => {

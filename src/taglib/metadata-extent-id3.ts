@@ -2,6 +2,7 @@
  * ID3v2 extent (taglib-saq6 split).
  */
 
+import { isMpegFrameSync, mpegFrameLength } from "./metadata-extent-mpeg.ts";
 import { startsWith } from "./metadata-extent-util.ts";
 
 const CONTENT_MARKS = [
@@ -19,7 +20,7 @@ const CONTENT_MARKS = [
   "APETAGEX",
 ] as const;
 
-/** How many bytes behind a tag's frames `footerAt` asks for. */
+/** How many bytes behind a tag's frames `footerAt` asks for to find a mark. */
 const BEHIND_FRAMES = 20;
 
 function markStarts(bytes: Uint8Array, at: number): boolean {
@@ -43,7 +44,12 @@ function contentStarts(bytes: Uint8Array, at: number): boolean {
 function footerAt(bytes: Uint8Array, head: number, at: number): boolean {
   if (startsWith(bytes, "3DI", at)) return true;
   if (!contentStarts(bytes, at)) {
-    return bytes.length < at + BEHIND_FRAMES || markStarts(bytes, at + 10);
+    const next = at + 10;
+    const frame = mpegFrameLength(bytes, next);
+    const isCut =
+      bytes.length < at + BEHIND_FRAMES ||
+      (frame > 0 && bytes.length < next + frame + 4);
+    return isCut || markStarts(bytes, next) || isMpegFrameSync(bytes, next);
   }
   const isCopy = bytes
     .subarray(head, head + 10)

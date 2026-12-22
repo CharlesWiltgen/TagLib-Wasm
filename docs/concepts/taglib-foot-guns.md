@@ -184,8 +184,9 @@ another known start stands where the footer should be
 (`src/capi/core/live_stream.h`). Such a file opens as what it is, a tag behind such
 a one is read and folded like
 [any other](#id3v2-a-second-tag-at-the-start-of-the-file-is-deleted), and the audio
-keeps every byte. A footer that is there but damaged goes with the tag when a tag
-or the mark of a file (`fLaC`, `TTA1`) starts right behind it. All other bytes stay:
+keeps every byte. A footer that is there but damaged goes with the tag when a tag,
+the mark of a file (`fLaC`, `TTA1`) or MPEG frames start right behind it: an MPEG
+frame counts when the header of a second one stands at its end. All other bytes stay:
 they can be audio of a kind TagLib does not know, such as AC-3 or DTS.
 
 **Tests.** `tests/id3v2-several-tags.test.ts` ("whatever stands for the flagged

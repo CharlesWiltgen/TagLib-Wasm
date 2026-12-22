@@ -128,6 +128,20 @@ describe("metadataFitsInHeader", () => {
     ).toStrictEqual([30, 40, 60, 70, 30, 40]);
   });
 
+  it("takes unknown bytes for a footer where MPEG frames start behind them", () => {
+    const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
+    // MPEG-1 layer III, 128 kbit/s at 44.1 kHz: 417 bytes.
+    const frame = new Uint8Array(417);
+    frame.set([0xff, 0xfb, 0x90, 0x64]);
+    const unknown = new TextEncoder().encode("0123456789");
+    expect({
+      two: id3v2End(concat(flagged, unknown, frame, frame)),
+      one: id3v2End(concat(flagged, unknown, frame, new Uint8Array(417))),
+      cut: id3v2End(concat(flagged, unknown, frame)),
+      inPlace: id3v2End(concat(flagged, frame, frame)),
+    }).toStrictEqual({ two: 40, one: 30, cut: 40, inPlace: 30 });
+  });
+
   it("takes unknown bytes for a footer only where a mark stands behind them", () => {
     const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
     const marks = ["fLaC", "TTA1", "OggS", "MAC ", "MPCK", "MP+", "wvpk"];
