@@ -339,7 +339,11 @@ export interface AudioFile {
   /** Get all ratings (normalized 0.0-1.0) from the audio file. */
   getRatings(): Rating[];
 
-  /** Set ratings in the audio file (replaces all existing). */
+  /**
+   * Set ratings in the audio file (replaces all existing).
+   * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the format has no ratings and one is
+   *   given: APE, ASF (WMA), Matroska, MPC, Ogg FLAC, Speex, WavPack, Shorten and modules
+   */
   setRatings(ratings: Rating[]): void;
 
   /** Get the primary rating (first one found, normalized 0.0-1.0), or undefined. */

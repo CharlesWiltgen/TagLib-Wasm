@@ -4360,7 +4360,7 @@ describe("an edit that breaks off", () => {
         () => file.setProperties({ artist: ["A"] }, { strict: true }),
         "PROPERTY_NOT_STORED",
       );
-      expectThrows(() => file.setRating(Number.NaN), "INVALID_ARGUMENT");
+      expectThrows(() => file.setRating(1), "UNSUPPORTED_OPERATION");
       expect(file.isValid()).toBe(true);
     });
   }

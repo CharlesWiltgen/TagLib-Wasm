@@ -146,6 +146,32 @@ function givenPicture(handle: WasmFileHandle, picture: Picture): RawPicture {
   });
 }
 
+/** The formats in which a file has ratings (src/capi/taglib_rating_core.h). */
+const RATING_FORMATS: readonly string[] = [
+  "MP3",
+  "AAC",
+  "MP4",
+  "FLAC",
+  "OGG",
+  "OPUS",
+  "WAV",
+  "AIFF",
+  "DSF",
+  "DSDIFF",
+  "TTA",
+];
+
+const CHAPTER_STYLES: readonly unknown[] = ["quicktime", "nero", "both"];
+
+function assertChapterStyle(style: unknown): void {
+  if (style === undefined || CHAPTER_STYLES.includes(style)) return;
+  throw invalidArgument(
+    "mp4ChapterStyle",
+    `mp4ChapterStyle is one of ${CHAPTER_STYLES.join(", ")}`,
+    { operation: "write" },
+  );
+}
+
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
   getPictures(): Picture[] {
@@ -215,6 +241,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     if (fmt !== "MP3" && fmt !== "AAC" && fmt !== "MP4") {
       throw unsupportedOperation("setChapters", fmt, ["MP3", "AAC", "MP4"]);
     }
+    assertChapterStyle(options?.mp4ChapterStyle);
     for (const chapter of chapters) {
       if (chapter.title !== undefined) {
         assertStorableString(chapter.title, "chapter title");
@@ -344,6 +371,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
   }
 
   setRatings(ratings: Rating[]): void {
+    const format = this.getFormat();
+    if (ratings.length > 0 && !RATING_FORMATS.includes(format)) {
+      throw unsupportedOperation("setRatings", format, RATING_FORMATS);
+    }
     for (const r of ratings) {
       if (typeof (r.rating as unknown) !== "number" || Number.isNaN(r.rating)) {
         throw invalidArgument("rating", "A rating is a number from 0 to 1", {

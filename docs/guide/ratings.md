@@ -97,6 +97,10 @@ Ratings are stored without an artificial entry-count or email-length cap (format
 with a single rating slot keep the first entry). A negative counter is rejected
 before the file's ratings are changed.
 
+In a format without ratings (APE, WMA, Matroska, MPC, Ogg FLAC, Speex, WavPack, Shorten and
+modules), `setRating()` and `setRatings()` throw `UNSUPPORTED_OPERATION`. An empty list is
+accepted everywhere.
+
 ## RatingUtils API Reference
 
 Import the utilities:
