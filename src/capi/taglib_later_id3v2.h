@@ -142,6 +142,7 @@ inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
         const ByteVector head = read_at(file, at, Header::size());
         if (!is_tag_header(head)) break;
         const unsigned int size = Header(head).completeTagSize();
+        const unsigned int footer = Header(head).footerPresent() ? Header::size() : 0;
         const ByteVector raw = read_at(file, at, size);
         auto extent = rest ? std::nullopt : read_size(raw);
         // Bytes left behind the one tag would stand between a TrueAudio file's
@@ -153,7 +154,11 @@ inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
             later.parsed.push_back(std::make_unique<ParsedId3v2Tag>(part));
             if (const auto plain = plain_form(part)) later.plain.push_back(*plain);
             stack.readSize += *extent;
-            if (*extent < size) stack.unread.emplace_back(at + *extent, at + size);
+            // The footer goes with the header: a damaged one can be a copy of it,
+            // which would read as a tag that takes in the audio.
+            if (*extent < size - footer) {
+                stack.unread.emplace_back(at + *extent, at + size - footer);
+            }
         } else {
             // Past the limits, every tag stays as it is.
             rest = rest || extent.has_value();

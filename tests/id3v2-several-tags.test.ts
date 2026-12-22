@@ -2650,6 +2650,39 @@ describe("stacked ID3v2 tags fold into the first", () => {
       expect(Buffer.compare(bytes.subarray(end), audio)).toBe(0);
     });
 
+    it(`[${backend}] the footer of a damaged later tag goes with its header`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const later = footless(id3v2([text("TALB", "Album")], 40));
+      later.set(enc.encode("junk!"), later.length - 20);
+      const left = later.subarray(later.length - 40);
+      const footers = {
+        whole: cat(enc.encode("3DI"), later.subarray(3, 10)),
+        // Left behind, it would read as a tag that takes in the audio.
+        copy: later.subarray(0, 10),
+      };
+      for (const [name, footer] of Object.entries(footers)) {
+        const behind = [];
+        let bytes = cat(id3v2(FIRST), later, footer, audio);
+        for (const edit of [
+          (f: AudioFile) => {
+            for (const { id } of f.getId3v2Frames()) f.removeId3v2Frames(id);
+          },
+          (f: AudioFile) => f.setProperty("composer", "One"),
+          (f: AudioFile) => f.setProperty("composer", "Two"),
+        ]) {
+          bytes = new Uint8Array(await edited(tl, bytes, edit));
+          behind.push(
+            Buffer.compare(
+              bytes.subarray(id3v2End(bytes) ?? 0),
+              cat(left, audio),
+            ),
+          );
+        }
+        expect(behind, name).toStrictEqual([0, 0, 0]);
+      }
+    });
+
     it(`[${backend}] a FLAC file shows its own title behind a tag that lacks its footer`, async () => {
       const tl = await init();
       const source = cat(footless(id3v2(FIRST)), await audioOf("flac"));
