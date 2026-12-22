@@ -3,12 +3,14 @@
  * QuickTime may end a track's user data with four zeros. TagLib takes them for an atom
  * up to the end of the file and sees nothing behind it. A tag that then moves the audio
  * leaves the positions of the hidden tracks as they were, and their audio is lost.
+ * The same goes for a compressed moov, an old QuickTime form (taglib-mfmy.76).
  *
  * When such a file can be saved with its tags and audio, TagLib has learned to read it:
  * remove hides_mp4_parts() in src/capi/taglib_mp4_fragments.h.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vite-plus/test";
 import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
@@ -97,6 +99,49 @@ const audioHidden = () =>
 const onlyPaddingHidden = () =>
   withTagInFront((parts) => [...parts.map(({ data }) => data), terminated]);
 
+/** The whole moov compressed, in front of the audio: QuickTime File Format, cmov. */
+async function compressedMoov(): Promise<Uint8Array> {
+  const file = Buffer.from(await withMoov(({ data }) => data));
+  const parts = atomsIn(file).filter((part) => part.name !== "free");
+  const front = parts.filter((part) => part.name === "ftyp");
+  const rest = parts.filter(
+    ({ name: own }) => own !== "ftyp" && own !== "moov",
+  );
+  const moov = parts.find((part) => part.name === "moov")?.data;
+  if (moov === undefined) throw new Error("the source has no moov");
+  const length = Buffer.concat(front.map(({ data }) => data)).length;
+  const before = file.indexOf(rest[0].data);
+  const wrapped = (inner: Buffer) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(inner.length);
+    // One length for any content, so that the audio's place is known beforehand.
+    const packed = Buffer.alloc(inner.length + 100);
+    deflateSync(inner).copy(packed);
+    return atom(
+      "moov",
+      atom(
+        "cmov",
+        atom("dcom", Buffer.from("zlib")),
+        atom("cmvd", size, packed),
+      ),
+    );
+  };
+  const moved = Buffer.from(moov);
+  const table = moved.indexOf("stco") + 4;
+  const by = length + wrapped(moov).length - before;
+  for (let i = 0; i < moved.readUInt32BE(table + 4); i++) {
+    const at = table + 8 + 4 * i;
+    moved.writeUInt32BE(moved.readUInt32BE(at) + by, at);
+  }
+  return new Uint8Array(
+    Buffer.concat([
+      ...front.map(({ data }) => data),
+      wrapped(moved),
+      ...rest.map(({ data }) => data),
+    ]),
+  );
+}
+
 describe("an MP4 with parts that TagLib cannot find", () => {
   for (const backend of ["wasi", "emscripten"] as const) {
     const open = async (data: Uint8Array) =>
@@ -122,6 +167,15 @@ describe("an MP4 with parts that TagLib cannot find", () => {
       const file = await open(await audioHidden());
       file.setProperty("title", "New");
       expect(() => file.save()).toThrow(FileOperationError);
+      file.dispose();
+    });
+
+    it(`[${backend}] is refused when its moov is compressed`, async () => {
+      const source = await compressedMoov();
+      const file = await open(source);
+      file.setProperty("title", "New".repeat(1000));
+      expect(() => file.save()).toThrow(/compressed/);
+      expect(Buffer.from(file.getFileBuffer()).equals(source)).toBe(true);
       file.dispose();
     });
 

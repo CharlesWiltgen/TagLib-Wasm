@@ -151,9 +151,13 @@ inline void add_index(TagLib::File* file, const Atom& mfra,
 
 namespace mp4_fragments_detail {
 
-/** The atoms that a save has to correct or replace: positions of audio, and tags. */
+/**
+ * The atoms that a save has to correct or replace: positions of audio, and tags. A
+ * cmov holds all of them, compressed, as old QuickTime files have it.
+ */
 inline bool is_written(unsigned int name) {
-    return name == named("stco") || name == named("co64") || name == named("ilst");
+    return name == named("stco") || name == named("co64") || name == named("ilst") ||
+           name == named("cmov");
 }
 
 /**
@@ -184,8 +188,9 @@ inline size_t count_written(TagLib::File* file, const Atom& parent, int depth) {
 /**
  * Whether the moov of \a file holds audio positions or a tag that TagLib does not find
  * (taglib-mfmy.74). It takes the four zeros that can end user data, as QuickTime
- * writes it, for an atom up to the end of the file, which hides what follows. A save
- * would leave the positions as they are and lose that audio.
+ * writes it, for an atom up to the end of the file, which hides what follows. Nor does
+ * it look into a compressed moov (cmov, taglib-mfmy.76). A save would leave the
+ * positions as they are and lose that audio.
  */
 inline bool hides_mp4_parts(TagLib::File* file) {
     using namespace mp4_fragments_detail;

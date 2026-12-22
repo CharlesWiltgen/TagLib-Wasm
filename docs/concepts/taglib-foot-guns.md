@@ -581,6 +581,7 @@ is, as a player does.
 TagLib takes them for an atom up to the end of the file and sees neither the tracks nor
 the tag behind it. Such a file usually shows no tags. When a save moves the audio, the positions
 of the hidden tracks are not corrected: their audio is lost, and the save reports success.
+The same happens to an old QuickTime file whose `moov` atom is compressed (`cmov`).
 
 **TagLib-Wasm.** A save that would change such a file throws `FileOperationError` and
 writes nothing. Reading it has to be solved in TagLib. Until then, a tag that is not shown

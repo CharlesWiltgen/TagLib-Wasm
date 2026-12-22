@@ -200,8 +200,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "Cannot save: The MP4 file has tracks or tags that cannot be read, as "
-            "behind user data that ends in zeros, which QuickTime writes. A save "
-            "could damage the audio. Nothing was written";
+            "in a compressed moov or behind user data that ends in zeros, which "
+            "QuickTime writes. A save could damage the audio. Nothing was written";
         return outcome;
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);
