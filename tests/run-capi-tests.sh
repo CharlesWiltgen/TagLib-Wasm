@@ -68,53 +68,57 @@ else
     exit 1
 fi
 
-# TagLib drift tests need a native TagLib build (build/taglib-native/install)
-# and lib/taglib's test data. Without them they are skipped, not passed;
-# taglib-mfmy.22 makes CI provide both.
-NATIVE_DIR="$PROJECT_ROOT/build/taglib-native"
-TAGLIB_DATA="$PROJECT_ROOT/lib/taglib/tests/data"
+# The drift tests ask TagLib itself, so they are linked against a native build of
+# lib/taglib. It is brought up to date on every run: a build kept from an older
+# revision would test a TagLib that does not ship.
+TAGLIB_DIR="$PROJECT_ROOT/lib/taglib"
+TAGLIB_BUILD="$TEST_BUILD_DIR/taglib"
+TAGLIB_LOG="$TEST_BUILD_DIR/taglib.log"
 echo ""
-if [ -f "$NATIVE_DIR/install/lib/libtag.a" ] && [ -d "$TAGLIB_DATA" ]; then
-    echo "Compiling property fan-out drift test..."
+echo -e "${YELLOW}📚 Step 3: Building TagLib for the drift tests${NC}"
+if ! {
+    cmake -S "$PROJECT_ROOT/scripts/taglib-cxx20" -B "$TAGLIB_BUILD/build" \
+        -DTAGLIB_SOURCE_DIR="$TAGLIB_DIR" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_TESTING=OFF \
+        -DWITH_ZLIB=ON \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_INSTALL_PREFIX="$TAGLIB_BUILD/install" &&
+        cmake --build "$TAGLIB_BUILD/build" --parallel 4 &&
+        cmake --install "$TAGLIB_BUILD/build"
+} > "$TAGLIB_LOG" 2>&1; then
+    tail -30 "$TAGLIB_LOG"
+    echo -e "${RED}❌ TagLib did not build (log: $TAGLIB_LOG)${NC}"
+    exit 1
+fi
+echo -e "${GREEN}✅ TagLib $(git -C "$TAGLIB_DIR" describe --tags --always)${NC}"
+
+# run_drift_test <name> <what a failure means>
+run_drift_test() {
+    echo "Compiling $1..."
     $COMPILER \
-        "$SCRIPT_DIR/capi_property_fanout.test.cpp" \
+        "$SCRIPT_DIR/$1.test.cpp" \
         -I"$SRC_DIR" \
         -I"$PROJECT_ROOT/lib/mpack/src" \
-        -I"$NATIVE_DIR/install/include/taglib" \
-        -I"$PROJECT_ROOT/lib/taglib/taglib" \
-        -I"$NATIVE_DIR/taglib" \
-        "$NATIVE_DIR/install/lib/libtag.a" \
+        -isystem "$TAGLIB_BUILD/install/include/taglib" \
+        -isystem "$TAGLIB_DIR/taglib" \
+        -isystem "$TAGLIB_BUILD/build/taglib" \
+        "$TAGLIB_BUILD/install/lib/libtag.a" \
         -lz \
         -std=c++20 \
         -O1 \
-        -o "$TEST_BUILD_DIR/capi_property_fanout_test"
-    if "$TEST_BUILD_DIR/capi_property_fanout_test" "$TAGLIB_DATA"; then
-        echo -e "${GREEN}✅ Property fan-out drift test passed${NC}"
-    else
-        echo -e "${RED}❌ Property fan-out drift test failed: TagLib's File::setProperties fan-out changed${NC}"
+        -Wall \
+        -Wextra \
+        -o "$TEST_BUILD_DIR/$1"
+    if ! "$TEST_BUILD_DIR/$1" "$TAGLIB_DIR/tests/data"; then
+        echo -e "${RED}❌ $1 failed: $2${NC}"
         exit 1
     fi
-    echo "Compiling TagLib guard drift test..."
-    $COMPILER \
-        "$SCRIPT_DIR/capi_taglib_guards.test.cpp" \
-        -I"$NATIVE_DIR/install/include/taglib" \
-        -I"$PROJECT_ROOT/lib/taglib/taglib" \
-        -I"$NATIVE_DIR/taglib" \
-        "$NATIVE_DIR/install/lib/libtag.a" \
-        -lz \
-        -std=c++20 \
-        -O1 \
-        -o "$TEST_BUILD_DIR/capi_taglib_guards_test"
-    if "$TEST_BUILD_DIR/capi_taglib_guards_test"; then
-        echo -e "${GREEN}✅ TagLib guard drift test passed${NC}"
-    else
-        echo -e "${RED}❌ TagLib guard drift test failed: a guard's TagLib behavior changed; delete that guard${NC}"
-        exit 1
-    fi
-else
-    echo -e "${YELLOW}⚠️  Skipped TagLib drift tests: no native TagLib at $NATIVE_DIR/install${NC}"
-fi
+    echo -e "${GREEN}✅ $1 passed${NC}"
+}
+run_drift_test capi_property_fanout "TagLib's File::setProperties fan-out changed"
+run_drift_test capi_taglib_guards "a guard's TagLib behavior changed; delete that guard"
 
 echo ""
 echo -e "${GREEN}✅ All C++ unit tests passed!${NC}"
-exit 0

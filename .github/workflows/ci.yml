@@ -273,6 +273,10 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install zlib
+        # The script links the drift tests against a native build of lib/taglib.
+        run: sudo apt-get install -y zlib1g-dev
+
       - name: Run C++ unit tests
         run: bash tests/run-capi-tests.sh
 

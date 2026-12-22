@@ -27,7 +27,7 @@
  *
  * Both steps act only on TagLib's lossy output, so they go inert, not wrong,
  * if TagLib changes. No TypeScript test can observe TagLib's raw rendering, so
- * the "delete this guard" test is native: taglib-mfmy.22.
+ * the "delete this guard" test is native: tests/capi_taglib_guards.test.cpp.
  */
 #ifndef TAGLIB_ID3V1_RENDER_H
 #define TAGLIB_ID3V1_RENDER_H
