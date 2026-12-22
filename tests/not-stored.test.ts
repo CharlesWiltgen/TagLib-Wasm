@@ -63,6 +63,38 @@ for (const backend of ["wasi", "emscripten"] as const) {
       });
     });
 
+    // Owner decision, 2026-12-16: where both are new, the separate total counts.
+    it("reports a number whose total differs from the total beside it", async () => {
+      const written = [];
+      for (const path of [mp3, flac, m4a, wma]) {
+        for (const total of ["12", "9"]) {
+          const track = { trackNumber: ["5/9"], totalTracks: [total] };
+          const { notStored } = await write(path, track);
+          const saved = await write(path, track, {
+            discNumber: ["2/3"],
+            totalDiscs: ["5"],
+          });
+          written.push([notStored, saved.notStored]);
+        }
+      }
+      expect(written).toStrictEqual(
+        [mp3, flac, m4a, wma].flatMap(() => [
+          [["trackNumber"], ["discNumber"]],
+          [[], ["discNumber"]],
+        ]),
+      );
+    });
+
+    it("reports no number where only one of the two totals is new", async () => {
+      const first = { trackNumber: ["5/12"], totalTracks: ["12"] };
+      const newNumber = { trackNumber: ["5/9"], totalTracks: ["12"] };
+      const newTotal = { trackNumber: ["5/12"], totalTracks: ["9"] };
+      for (const edit of [newNumber, newTotal]) {
+        const { notStored, shown } = await write(flac, first, edit);
+        expect([notStored, shown.trackNumber]).toStrictEqual([[], ["5/9"]]);
+      }
+    });
+
     it("reports an ID3v2 date in which TagLib reads a T as a space", async () => {
       const dates = ["2024-05-06T07:08:09", "The 90s", "TBD"];
       const written = [];
@@ -416,10 +448,11 @@ for (const backend of ["wasi", "emscripten"] as const) {
           { keys: ["ALBUM", "foo"], format: "MP3" },
         ]);
         expect(Buffer.compare(await readFile(path), before)).toBe(0);
-        expect((await applyTags(path, misspelled)).notStored).toStrictEqual([
-          "ALBUM",
-          "foo",
-        ]);
+        const written = await applyTags(path, misspelled);
+        expect(written.notStored).toStrictEqual(["ALBUM", "foo"]);
+        const { album, title } = await readTags(written.bytes);
+        expect(title).toStrictEqual(["T"]);
+        expect(album).toStrictEqual((await readTags(path)).album);
         // Each has a field that readTags() gives and TagInput does not have.
         for (const source of [mp3, m4a, FIXTURE_PATH.opus, wv, mod]) {
           const { bytes, notStored } = await applyTags(

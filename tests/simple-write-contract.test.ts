@@ -69,6 +69,17 @@ function runScenarios() {
     expect((await readTags(returned)).title).toStrictEqual(undefined);
   });
 
+  it("takes a year or a track of 0 for none, as setYear() and setTrack() do", async () => {
+    const path = await tempCopy("flac");
+    await applyTagsToFile(path, { year: 1999, track: 5 });
+    const { bytes, notStored } = await applyTags(path, { year: 0, track: 0 });
+    const { year, date, track, trackNumber } = await readTags(bytes);
+    expect([notStored, year, date, track, trackNumber]).toStrictEqual([
+      [],
+      ...Array.from({ length: 4 }, () => undefined),
+    ]);
+  });
+
   it("applyTagsToFile(path) is the surface that writes in place", async () => {
     const path = await tempCopy("mp3");
     const before = new Uint8Array(await readFile(path));

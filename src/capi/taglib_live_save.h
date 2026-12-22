@@ -18,6 +18,8 @@
  *   - the APEv2 tag is written over whatever size its footer claims
  *     (taglib_ape_tag.h);
  *   - the values of a WMA attribute keep their order (taglib_asf_value_order.h);
+ *   - the audio of a WAV or AIFF that states more bytes than there are does not take in
+ *     the tag behind it (taglib_riff_sizes.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags
  *     (taglib_flac_save.h).
  *
@@ -43,6 +45,7 @@
 #include "taglib_later_id3v2.h"
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
+#include "taglib_riff_sizes.h"
 #include "taglib_tag_removal.h"
 #include "taglib_xiph_fields.h"
 
@@ -150,6 +153,7 @@ inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
         } else if (!stacked.whole) {
             kept = taglib_wasm::hold_id3v2_frames(file, version);
         }
+        taglib_wasm::state_riff_size(file);
         auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
         return flac != nullptr ? taglib_wasm::save_flac(*flac) : ref.save();
     }

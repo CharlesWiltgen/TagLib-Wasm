@@ -297,11 +297,11 @@ inline void apply_mp4_delta(TagLib::MP4::Tag* tag,
         const PropertyItem made = property_item(
             key, values.isEmpty() ? TagLib::StringList("0") : values);
         const TagLib::String& base = made.atom;
-        if (base.isEmpty()) continue;
         const std::string field = ascii_upper(key.to8Bit(true));
         if (values.isEmpty()) {
+            // Also under a name that TagLib does not write (is_writable_name).
             remove_text_spellings(tag, factory, field);
-            if (!base.to8Bit(true).starts_with("----:")) tag->removeItem(base);
+            if (!base.startsWith("----:")) tag->removeItem(base);
             continue;
         }
         if (!made.item) continue;

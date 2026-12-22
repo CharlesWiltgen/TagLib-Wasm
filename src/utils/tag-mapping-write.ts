@@ -186,6 +186,10 @@ const numberValue = (field: string, value: unknown) => [
   numberText(field, value),
 ];
 
+/** 0 says that there is none, as in the setters of a year and a track. */
+const numberOrNone = (field: string, value: unknown) =>
+  value === 0 ? [] : numberValue(field, value);
+
 const r128Value = (field: string, value: unknown) =>
   Array.isArray(value) ? (value as string[]) : [r128Text(field, value)];
 
@@ -193,8 +197,8 @@ const r128Value = (field: string, value: unknown) =>
 const CONVERSIONS: Readonly<
   Record<string, (field: string, value: unknown) => string[]>
 > = {
-  year: numberValue,
-  track: numberValue,
+  year: numberOrNone,
+  track: numberOrNone,
   discNumber: numberValue,
   totalTracks: numberValue,
   totalDiscs: numberValue,

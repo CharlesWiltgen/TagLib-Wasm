@@ -91,6 +91,16 @@ describe("clearTags keeps what belongs to the audio", () => {
         frames("TXXX"),
       ],
       [
+        "the gapless information in an MP3 text field in big-endian UTF-16",
+        () => {
+          const wide = (text: string) =>
+            latin1(Buffer.from(text, "utf16le").swap16());
+          const short = GAPLESS.slice(0, 27);
+          return mp3("TXXX", `\x02${wide("iTunSMPB")}\x00\x00${wide(short)}`);
+        },
+        frames("TXXX"),
+      ],
+      [
         "the speaker layout of a FLAC",
         () =>
           edited("test-files/flac/kiss-snippet.flac", (file) =>
@@ -117,6 +127,27 @@ describe("clearTags keeps what belongs to the audio", () => {
         expect(read(after)).toStrictEqual(expected);
         expect(after.getProperty("title")).toBeUndefined();
         after.dispose();
+      });
+    }
+
+    for (const path of ["mp3/kiss-snippet.mp3", "aac/empty1s.aac"]) {
+      it(`[${backend}] the timed lyrics and events of ${path} go`, async () => {
+        setBufferMode(backend === "emscripten");
+        const lines = [{ timeMs: 5, text: "La" }];
+        const events = [{ timeMs: 5, type: 3 }];
+        const source = await edited(`test-files/${path}`, (file) => {
+          file.setSynchronizedLyrics([{ language: "eng", lines }]);
+          file.setEventTimingCodes({ events });
+        });
+        const timed = async (data: Uint8Array) => {
+          const file = await open(data);
+          const ids = ["SYLT", "ETCO", "TIT2"];
+          const counts = ids.map((id) => file.getId3v2Frames(id).length);
+          file.dispose();
+          return counts;
+        };
+        expect(await timed(source)).toStrictEqual([1, 1, 1]);
+        expect(await timed(await clearTags(source))).toStrictEqual([0, 0, 0]);
       });
     }
 

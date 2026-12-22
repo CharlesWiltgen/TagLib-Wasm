@@ -622,6 +622,19 @@ picture for audio.
 
 **Tests.** `tests/capi_id3v2_size.test.cpp`.
 
+## WAV and AIFF: a tag behind audio of unknown length is lost, and played as noise
+
+**TagLib.** The audio of a WAV or AIFF file states its size. A program that writes to a pipe,
+such as ffmpeg, does not know it and states the largest number there is, and a recording that
+broke off states what was planned. TagLib reads such audio up to the end of the file. A save
+puts the tag behind it and leaves the size as it was, so the tag is now part of the audio. It
+cannot be read, a player plays it as noise, and the save reports success.
+
+**TagLib-Wasm.** A save that writes a tag corrects the size first. That includes RF64, the form
+of WAV for more than 4 GB.
+
+**Tests.** `tests/riff-sizes.test.ts`.
+
 ## MP4: an edit rewrites every other atom
 
 **TagLib.** A save writes the whole list of tag atoms anew from what TagLib has read.
@@ -708,7 +721,7 @@ the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
 - When one edit states a pair and a different total, as `applyTags()` of a
   `readTags()` result with one of them changed does, the one that differs
   from the file wins (the total if both do), so no contradictory pair and
-  total is stored.
+  total is stored. If both do, the number is in `notStored`: its own total was lost.
 - ID3v2 and MP4 fold the total into the number field (`"0/12"` when there is
   no number) and drop any separate total spelling. Vorbis comments and APEv2
   keep a separate total and update every slash-form number to match.

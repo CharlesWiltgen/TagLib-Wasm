@@ -386,14 +386,13 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
       }
       if (
         r.counter !== undefined &&
-        (!Number.isFinite(r.counter) ||
-          !Number.isInteger(r.counter) ||
+        (!Number.isInteger(r.counter) ||
           r.counter < 0 ||
           r.counter > 0xffffffff)
       ) {
         throw invalidArgument(
           "counter",
-          `Rating counter must be a non-negative integer: got ${r.counter}`,
+          `A rating counter is a whole number from 0 to 4294967295, not ${r.counter}`,
           { operation: "write" },
         );
       }

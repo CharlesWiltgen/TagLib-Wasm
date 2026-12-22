@@ -321,35 +321,38 @@ inline bool file_states(const TagLib::PropertyMap& projected, const PairKeys& pa
  * 2026-12-16), and the edit is rewritten so the two agree. A changed number
  * is a changed pair. When neither differs, the edit echoes a file that
  * already disagrees with itself and changes neither. Decided once, so every
- * tag takes the same answer.
+ * tag takes the same answer. Returns whether the pair is new and its total lost.
  */
-inline void resolve_pair_conflict(const TagLib::PropertyMap& projected,
+inline bool resolve_pair_conflict(const TagLib::PropertyMap& projected,
                                   const PairKeys& pair,
                                   const PropertySpellings& spellings,
                                   TagLib::PropertyMap& delta) {
     const TagLib::String numberKey(pair.numberKey);
     const TagLib::String totalKey(pair.totalKey);
-    if (!delta.contains(numberKey) || !delta.contains(totalKey)) return;
+    if (!delta.contains(numberKey) || !delta.contains(totalKey)) return false;
     const TagLib::StringList numbers = delta[numberKey];
     bool statesPair = false;
     for (const auto& value : numbers) statesPair = statesPair || has_slash(value);
-    if (!statesPair) return;
+    if (!statesPair) return false;
     const TagLib::String total = stated(first_non_empty(delta[totalKey]));
     const TagLib::String pairTotal = stated(stated_total(numbers));
-    if (total == pairTotal) return;
+    if (total == pairTotal) return false;
     const bool pairChanged = numbers != projected.value(numberKey) ||
                              !file_states(projected, pair, spellings, pairTotal);
     if (!file_states(projected, pair, spellings, total)) {
         delta[numberKey] = map_with_total(numbers, total, false);
         delta[totalKey] = total.isEmpty() ? TagLib::StringList()
                                           : TagLib::StringList(total);
-    } else if (pairChanged) {
+        return pairChanged;
+    }
+    if (pairChanged) {
         delta[totalKey] = pairTotal.isEmpty() ? TagLib::StringList()
                                               : TagLib::StringList(pairTotal);
     } else {
         delta.erase(numberKey);
         delta.erase(totalKey);
     }
+    return false;
 }
 
 }  // namespace pair_totals_detail
@@ -382,19 +385,21 @@ inline TagLib::PropertyMap without_zero_totals(TagLib::PropertyMap props) {
 }
 
 /**
- * \a delta with every pair conflict resolved against the file's read
- * (\a projected); see resolve_pair_conflict. Run once per edit, before each
- * tag reconciles its own copy (reconcile_pair_totals).
+ * Resolve every pair conflict of \a delta against the file's read (\a projected); see
+ * resolve_pair_conflict. Run once per edit, before each tag reconciles its own copy
+ * (reconcile_pair_totals). Returns the numbers whose own total lost.
  */
-inline TagLib::PropertyMap resolve_pair_conflicts(
-    const TagLib::PropertyMap& delta, const TagLib::PropertyMap& projected,
-    const PropertySpellings& spellings) {
+inline TagLib::StringList resolve_pair_conflicts(TagLib::PropertyMap& delta,
+                                                 const TagLib::PropertyMap& projected,
+                                                 const PropertySpellings& spellings) {
     using namespace pair_totals_detail;
-    TagLib::PropertyMap out = delta;
+    TagLib::StringList lost;
     for (const auto& pair : kPairs) {
-        resolve_pair_conflict(projected, pair, spellings, out);
+        if (resolve_pair_conflict(projected, pair, spellings, delta)) {
+            lost.append(pair.numberKey);
+        }
     }
-    return out;
+    return lost;
 }
 
 /**

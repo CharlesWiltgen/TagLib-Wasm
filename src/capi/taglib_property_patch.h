@@ -893,7 +893,7 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
         spelled[key.upper()] = edit.key;
         if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
     }
-    delta = resolve_pair_conflicts(delta, current, spellings);
+    TagLib::StringList notStored = resolve_pair_conflicts(delta, current, spellings);
     const PartedEdit edit = part_edit(delta, current);
     if (edit.changed.isEmpty()) return {};
     const PropertyTargets targets = property_targets(file);
@@ -918,6 +918,9 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
     });
     PropertyOutcome outcome;
     for (const auto& field : settle_fits(writes, edit.changed, dated)) {
+        if (!notStored.contains(field)) notStored.append(field);
+    }
+    for (const auto& field : notStored) {
         const auto it = spelled.find(field);
         outcome.notStored.push_back(it == spelled.end() ? field.to8Bit(true)
                                                         : it->second);

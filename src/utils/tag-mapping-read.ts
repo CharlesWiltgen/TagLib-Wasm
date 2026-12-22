@@ -185,6 +185,17 @@ function setTagField(
   });
 }
 
+/** Any other text says neither, so the field is left out, as a number that is none is. */
+const COMPILATION_VALUES: Readonly<Record<string, boolean | undefined>> = {
+  __proto__: null as never,
+  1: true,
+  true: true,
+  yes: true,
+  0: false,
+  false: false,
+  no: false,
+};
+
 /** Apply one non-basic property, honoring numeric/tri-state/R128 surfaces. */
 function applyExtendedProperty(
   camelKey: string,
@@ -195,15 +206,9 @@ function applyExtendedProperty(
     const num = parseNumeric(values[0]);
     if (num !== undefined) setTagField(tag, camelKey, num);
   } else if (camelKey === "compilation") {
-    // "1" is the canonical wire value (what the typed write side emits).
-    // "true" in any case is accepted for non-canonical disk values: raw property transport
-    // is verbatim on both backends and boolean interpretation lives here on
-    // the typed surface only (taglib-c9b).
-    setTagField(
-      tag,
-      camelKey,
-      values[0] === "1" || values[0].toLowerCase() === "true",
-    );
+    // "1" and "0" are what the typed write side emits; other programs write words.
+    const flag = COMPILATION_VALUES[values[0].trim().toLowerCase()];
+    if (flag !== undefined) setTagField(tag, camelKey, flag);
   } else if (camelKey === "itunesAdvisory") {
     // Content advisory tri-state (taglib-an30), pinned contract:
     // ITUNESADVISORY "1" -> explicit, "2" -> clean, "0" -> unspecified.

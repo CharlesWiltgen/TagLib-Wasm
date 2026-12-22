@@ -28,6 +28,26 @@ const OTHER: Record<string, "wasi" | "emscripten"> = {
 };
 
 describe("COMPILATION boolean contract (taglib-c9b)", () => {
+  it("reads the words that other programs write, and no flag from any other text", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+    const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+    const read = ["yes", "TRUE", "No", "false", "maybe", "constructor"].map(
+      async (text) => {
+        using file = await taglib.open(src.slice());
+        file.setProperty("COMPILATION", text);
+        return readExtendedTag(file).compilation;
+      },
+    );
+    expect(await Promise.all(read)).toStrictEqual([
+      true,
+      true,
+      false,
+      false,
+      undefined,
+      undefined,
+    ]);
+  });
+
   for (const backend of BACKENDS) {
     for (const format of ["mp3", "flac", "m4a"] as const) {
       it(`${backend}: typed boolean and canonical '1'/'0' raw surface (${format})`, async () => {
