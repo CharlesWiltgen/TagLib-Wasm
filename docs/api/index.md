@@ -155,12 +155,13 @@ stored, and otherwise has:
 These are the fields that share a property: `year` and `date`, `track` and `trackNumber`,
 `advisory` and `itunesAdvisory`. `readTags()` gives both. After a change of one, a write to
 the same file takes the one you changed. In a write to **another** file both are new, so the
-second of each pair counts. To copy tags with another year, change `date`, and `year` with it
-or leave it out:
+second of each pair counts. To copy tags with another year, set both:
 
 ```typescript
+import { applyTagsToFile, readTags } from "taglib-wasm/simple";
+
 const tags = await readTags("song.mp3");
-await applyTagsToFile("copy.flac", { ...tags, date: "1999", year: undefined });
+await applyTagsToFile("copy.flac", { ...tags, year: 1999, date: "1999" });
 ```
 
 The result of `readTags()` can be given as it is. Its text fields, custom names and

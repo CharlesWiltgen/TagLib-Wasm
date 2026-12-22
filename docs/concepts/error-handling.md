@@ -173,16 +173,6 @@ isTagLibError(error, "INVALID_FORMAT"); // works as before
 
 ## Migrating from 2.x
 
-The error classes and their guards are replaced by codes:
-
-| 2.x                                                    | 3.0                                           |
-| ------------------------------------------------------ | --------------------------------------------- |
-| `InvalidFormatError`, `isInvalidFormatError()`         | `INVALID_FORMAT` or `AMBIGUOUS_FORMAT`        |
-| `UnsupportedFormatError`, `isUnsupportedFormatError()` | `UNSUPPORTED_OPERATION`                       |
-| `FileOperationError`, `isFileOperationError()`         | The codes of the categories `file` and `save` |
-| `MetadataError`, `isMetadataError()`                   | `INVALID_ARGUMENT`                            |
-| `MemoryError`, `isMemoryError()`                       | `OUT_OF_MEMORY`                               |
-| `EnvironmentError`, `isEnvironmentError()`             | `ENVIRONMENT`                                 |
-| `TagLibInitializationError`                            | `INITIALIZATION`                              |
-| `error.bufferSize`, `error.format`, …                  | `error.details`                               |
-| `if (!file.save())`                                    | `save()` throws                               |
+The error classes of 2.x and their guards are gone. [Migrating from 2.x to
+3.0](../guide/migrating-to-3.md#errors-have-codes-instead-of-classes) has the table from old to
+new.

@@ -3,6 +3,8 @@
 WebAssembly build of TagLib for reading/writing audio metadata in JS/TS.
 Works in Node.js, Bun, Deno, browsers, and Cloudflare Workers.
 
+Code written for 2.x: read [Migrating from 2.x to 3.0](docs/guide/migrating-to-3.md) first.
+
 ## Install
 
 ```text
@@ -670,7 +672,7 @@ import { applyTagsToFile, readTags } from "taglib-wasm/simple";
 const tags = await readTags("song.mp3");
 await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 // Every text field, custom names ("MYCUSTOM") and lyrics go along. To change the year in
-// such a copy, set date and leave year out: { ...tags, date: "1999", year: undefined }.
+// such a copy, set both fields: { ...tags, year: 1999, date: "1999" }.
 // Pictures, ratings, chapters, bext and ixml do not go along: write them with
 // setPictures(), setRatings(), setChapters(), setBext(), setIxml().
 // Their text forms (RATING, CHAPTER001NAME) are in notStored, unless the tags also have

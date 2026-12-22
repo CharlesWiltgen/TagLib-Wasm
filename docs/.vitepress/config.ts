@@ -50,6 +50,7 @@ export default defineConfig({
             { text: "Introduction", link: "/guide/" },
             { text: "Installation", link: "/guide/installation" },
             { text: "Quick Start", link: "/guide/quick-start" },
+            { text: "Migrating to 3.0", link: "/guide/migrating-to-3" },
             { text: "Platform Guide", link: "/guide/platform-examples" },
             { text: "Deno Compile", link: "/guide/deno-compile" },
           ],

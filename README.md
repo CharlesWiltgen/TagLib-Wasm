@@ -519,6 +519,7 @@ Supported formats:
 
 - [Installation Guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/installation.html)
 - [Quick Start Tutorial](https://charleswiltgen.github.io/TagLib-Wasm/guide/quick-start.html)
+- [Migrating from 2.x to 3.0](https://charleswiltgen.github.io/TagLib-Wasm/guide/migrating-to-3.html)
 - [All Examples](https://charleswiltgen.github.io/TagLib-Wasm/guide/examples.html)
 
 ### Guides
