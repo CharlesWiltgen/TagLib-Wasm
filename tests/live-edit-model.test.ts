@@ -556,6 +556,8 @@ describe("native property patch decoding agrees on both bindings", () => {
       true,
     ],
     ["an undefined top-level field", { ...good, extra: undefined }, true],
+    ["a strict patch", { ...good, strict: true }, true],
+    ["a strict that is no boolean", { ...good, strict: "yes" }, false],
     [
       "a malformed value under an empty key",
       { ...good, edits: { "": 5, TITLE: ["T"] } },
@@ -603,7 +605,12 @@ describe("native property patch decoding agrees on both bindings", () => {
         const bytes = arena.allocBuffer(wire(patch));
         return [
           label,
-          wasi.tl_live_set_properties(handle, bytes.ptr, bytes.size) === 0,
+          wasi.tl_live_set_properties(
+            handle,
+            bytes.ptr,
+            bytes.size,
+            arena.allocUint32().ptr,
+          ) !== 0,
         ];
       } finally {
         wasi.tl_live_dispose(handle);
@@ -619,12 +626,12 @@ describe("native property patch decoding agrees on both bindings", () => {
     const results = shapes.map(([label, patch]) => {
       const raw = module.createFileHandle() as unknown as {
         loadFromBuffer(buffer: Uint8Array): boolean;
-        setProperties(patch: Uint8Array): boolean;
+        setProperties(patch: Uint8Array): Uint8Array | null;
         destroy(): void;
       };
       try {
         expect(raw.loadFromBuffer(seed), `${label}: open`).toBe(true);
-        return [label, raw.setProperties(wire(patch))];
+        return [label, raw.setProperties(wire(patch)) !== null];
       } finally {
         raw.destroy();
       }

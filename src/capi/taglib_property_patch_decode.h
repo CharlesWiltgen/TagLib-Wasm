@@ -1,11 +1,13 @@
 /**
- * @fileoverview Decode a native property patch, for both bindings.
+ * @fileoverview Decode a native property patch, and encode what it did, for both
+ * bindings.
  *
- * A patch is MessagePack `{edits: {key: values, ...}}`
+ * A patch is MessagePack `{edits: {key: values, ...}, strict: boolean}`
  * (src/taglib/property-merge.ts NativePropertyPatch, encoded by
- * src/msgpack/encoder.ts). The WASI export tl_live_set_properties
- * and the Embind FileHandle::setProperties both take those bytes and decode
- * them here, so the two backends accept exactly the same shapes.
+ * src/msgpack/encoder.ts), and its outcome `{changed: boolean, notStored: [key,
+ * ...]}`. The WASI export tl_live_set_properties and the Embind
+ * FileHandle::setProperties both take and give those bytes through
+ * run_property_patch(), so the two backends accept and report the same.
  */
 #pragma once
 
@@ -164,15 +166,15 @@ inline tl_error_code read_patch_edits(
 }
 
 /*!
- * Decode a property patch, `{edits: {key: values, ...}}`
- * (src/taglib/property-merge.ts NativePropertyPatch). The field is required and
+ * Decode a property patch, `{edits: {key: values, ...}, strict: boolean}`
+ * (src/taglib/property-merge.ts NativePropertyPatch). `edits` is required and
  * nothing else is accepted. This is the one decoder: both bindings pass it the
  * bytes src/msgpack/encoder.ts produces. Refused before the module has the
  * spellings table, without which an edit would leave other spellings behind.
  */
 inline tl_error_code decode_property_patch(
     const uint8_t* data, size_t len,
-    std::vector<taglib_wasm::PropertyEdit>& edits) {
+    std::vector<taglib_wasm::PropertyEdit>& edits, bool& strict) {
     if (data == nullptr || len == 0 || property_spellings().empty()) {
         return TL_ERROR_INVALID_INPUT;
     }
@@ -182,17 +184,63 @@ inline tl_error_code decode_property_patch(
     tl_error_code rc = mpack_reader_error(&reader) == mpack_ok
                            ? TL_SUCCESS
                            : TL_ERROR_PARSE_FAILED;
-    if (rc == TL_SUCCESS && count != 1) rc = TL_ERROR_INVALID_INPUT;
-    std::string field;
-    if (rc == TL_SUCCESS) rc = read_plain_string(reader, field);
-    if (rc == TL_SUCCESS) {
-        rc = field == "edits" ? read_patch_edits(reader, edits)
-                              : TL_ERROR_INVALID_INPUT;
+    bool sawEdits = false;
+    for (uint32_t i = 0; rc == TL_SUCCESS && i < count; i++) {
+        std::string field;
+        rc = read_plain_string(reader, field);
+        if (rc != TL_SUCCESS) break;
+        if (field == "edits" && !sawEdits) {
+            sawEdits = true;
+            rc = read_patch_edits(reader, edits);
+        } else if (field == "strict") {
+            strict = mpack_expect_bool(&reader);
+            if (mpack_reader_error(&reader) != mpack_ok) rc = TL_ERROR_PARSE_FAILED;
+        } else {
+            rc = TL_ERROR_INVALID_INPUT;
+        }
     }
+    if (rc == TL_SUCCESS && !sawEdits) rc = TL_ERROR_INVALID_INPUT;
     if (rc == TL_SUCCESS) mpack_done_map(&reader);
     const mpack_error_t error = mpack_reader_destroy(&reader);
     if (rc != TL_SUCCESS) return rc;
     return error == mpack_ok ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+}
+
+/*! \a outcome as MessagePack, in a buffer the caller frees. */
+inline tl_error_code encode_property_outcome(const PropertyOutcome& outcome,
+                                             uint8_t** outBuf, size_t* outSize) {
+    char* buffer = nullptr;
+    size_t size = 0;
+    mpack_writer_t writer;
+    mpack_writer_init_growable(&writer, &buffer, &size);
+    mpack_start_map(&writer, 2);
+    mpack_write_cstr(&writer, "changed");
+    mpack_write_bool(&writer, outcome.changed);
+    mpack_write_cstr(&writer, "notStored");
+    mpack_start_array(&writer, static_cast<uint32_t>(outcome.notStored.size()));
+    for (const auto& key : outcome.notStored) {
+        mpack_write_str(&writer, key.data(), static_cast<uint32_t>(key.size()));
+    }
+    mpack_finish_array(&writer);
+    mpack_finish_map(&writer);
+    if (mpack_writer_destroy(&writer) != mpack_ok) return TL_ERROR_SERIALIZE_FAILED;
+    *outBuf = reinterpret_cast<uint8_t*>(buffer);
+    *outSize = size;
+    return TL_SUCCESS;
+}
+
+/*! Apply the patch in \a data to \a file; the outcome goes to \a outBuf. */
+inline tl_error_code run_property_patch(TagLib::File* file, const uint8_t* data,
+                                        size_t len, uint8_t** outBuf,
+                                        size_t* outSize) {
+    std::vector<PropertyEdit> edits;
+    bool strict = false;
+    if (const tl_error_code rc = decode_property_patch(data, len, edits, strict);
+        rc != TL_SUCCESS) {
+        return rc;
+    }
+    return encode_property_outcome(apply_property_patch(file, edits, strict), outBuf,
+                                   outSize);
 }
 
 /*!
@@ -224,7 +272,7 @@ inline tl_error_code set_property_spellings(const uint8_t* data, size_t len) {
 
 }  // namespace property_patch_decode
 
-using property_patch_decode::decode_property_patch;
+using property_patch_decode::run_property_patch;
 using property_patch_decode::set_property_spellings;
 
 }  // namespace taglib_wasm

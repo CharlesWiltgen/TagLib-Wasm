@@ -1512,8 +1512,28 @@ A value containing an embedded NUL throws `MetadataError` before anything
 changes, as in every method that writes text: no tag can store one. Write
 several values as separate list entries.
 
+Not every format has a place for every field. `setProperties()` writes what the
+file can hold and returns the keys it cannot, as you wrote them: a MOD file has
+no artist, and the BPM of an MP4 file is a whole number up to 32767. Such a
+field keeps the value it had. A list of which only the first value fits is
+written that far, and returned too. The list is empty when everything is stored.
+A removal is never in it. `setProperty()` and `tag()` do not report this.
+
 ```typescript
-setProperties(properties: PropertyInput): void
+const notStored = file.setProperties({ artist: ["Ann"], bpm: ["70000"] });
+if (notStored.length > 0) console.warn("Not in the file:", notStored);
+```
+
+With `{ strict: true }`, a key that would be returned throws a `TagLibError`
+with the code `PROPERTY_NOT_STORED` instead (`details.keys`, `details.format`),
+and nothing is written.
+
+```typescript
+setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[]
+
+interface PropertyWriteOptions {
+  strict?: boolean;
+}
 ```
 
 ##### getProperty()
@@ -2726,6 +2746,7 @@ type TagLibErrorCode =
   | "UNSUPPORTED_FORMAT"
   | "FILE_OPERATION"
   | "METADATA"
+  | "PROPERTY_NOT_STORED"
   | "MEMORY"
   | "ENVIRONMENT"
   | "WASM_MEMORY"

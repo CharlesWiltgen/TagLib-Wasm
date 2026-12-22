@@ -16,8 +16,10 @@ import {
   toTagLibKey,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
+import { taglibError } from "../errors/catalog.ts";
+import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodePropertyMap } from "../msgpack/encoder.ts";
-import type { PropertyInput } from "../types/tags.ts";
+import type { PropertyInput, PropertyWriteOptions } from "../types/tags.ts";
 import { assertStorableString } from "./string-input.ts";
 
 /** Reject a property key the native stores cannot represent safely. */
@@ -64,7 +66,12 @@ export type NativePropertyValue =
  */
 export type NativePropertyPatch = {
   edits: Record<string, NativePropertyValue>;
+  /** Write nothing when a key would be reported as not stored. */
+  strict?: true;
 };
+
+/** What the C++ code did with a patch (src/capi/taglib_property_patch.h). */
+type NativePropertyOutcome = { changed: boolean; notStored: string[] };
 
 function setOwnValue(
   map: Record<string, NativePropertyValue>,
@@ -104,16 +111,8 @@ function settleFieldEdit(
   return keepsEarlier ? earlier : later;
 }
 
-/**
- * Convert a caller's partial property update into the native patch payload:
- * canonical wire keys (an empty list removes). Native
- * C++ applies only these keys, tag by tag, and removes each edited field's
- * other spellings (src/capi/taglib_property_patch.h), so untouched native
- * fields (even valid `----:` keys) are never rewritten.
- */
-export function toNativePropertyPatch(
-  update: PropertyInput,
-): NativePropertyPatch {
+/** What `update` says about each field it names, by canonical wire key. */
+function settledFields(update: PropertyInput): Map<string, FieldEdit> {
   if (typeof update !== "object" || update === null || Array.isArray(update)) {
     throw new MetadataError(
       "write",
@@ -128,6 +127,13 @@ export function toNativePropertyPatch(
     const field = canonicalPropertyKey(key);
     fields.set(field, settleFieldEdit(fields.get(field), { key, values }));
   }
+  return fields;
+}
+
+function nativePatch(
+  fields: ReadonlyMap<string, FieldEdit>,
+  strict: boolean,
+): NativePropertyPatch {
   const edits: Record<string, NativePropertyValue> = {};
   for (const [target, { values }] of fields) {
     const mp4Atom = values.length > 0 ? mp4FreeformAtomFor(target) : undefined;
@@ -137,16 +143,56 @@ export function toNativePropertyPatch(
       mp4Atom === undefined ? [...values] : { values: [...values], mp4Atom },
     );
   }
-  return { edits };
+  return strict ? { edits, strict } : { edits };
 }
 
 /**
- * The bytes both bindings take for a property update: the native patch
- * (toNativePropertyPatch), MessagePack-encoded. Decoded by one C++ decoder
- * (src/capi/taglib_property_patch_decode.h) on either backend.
+ * @internal The patch without its run, for tests of the C++ boundary.
+ *
+ * Convert a caller's partial property update into the native patch payload:
+ * canonical wire keys (an empty list removes). Native
+ * C++ applies only these keys, tag by tag, and removes each edited field's
+ * other spellings (src/capi/taglib_property_patch.h), so untouched native
+ * fields (even valid `----:` keys) are never rewritten.
  */
-export function encodeNativePropertyPatch(update: PropertyInput): Uint8Array {
-  return encodePropertyMap(toNativePropertyPatch(update));
+export function toNativePropertyPatch(
+  update: PropertyInput,
+): NativePropertyPatch {
+  return nativePatch(settledFields(update), false);
+}
+
+/**
+ * Make a caller's property edit on a file of `format`. `run` hands the encoded patch
+ * to a binding and returns its outcome, encoded; one C++ function answers for both
+ * (src/capi/taglib_property_patch_decode.h, run_property_patch).
+ *
+ * `notStored` has the keys no tag of the file holds in full, as the caller wrote
+ * them and in that order. In strict mode the edit throws for one, unwritten.
+ */
+export function runPropertyEdit(
+  update: PropertyInput,
+  options: PropertyWriteOptions | undefined,
+  format: () => string,
+  run: (patch: Uint8Array) => Uint8Array,
+): NativePropertyOutcome {
+  const fields = settledFields(update);
+  const strict = options?.strict === true;
+  const { changed, notStored } = decodeMessagePack<NativePropertyOutcome>(
+    run(encodePropertyMap(nativePatch(fields, strict))),
+  );
+  const refused = new Set(notStored);
+  const keys = [...fields]
+    .filter(([field]) => refused.has(field))
+    .map(([, { key }]) => key);
+  if (strict && keys.length > 0) {
+    const file = format();
+    throw taglibError(
+      "PROPERTY_NOT_STORED",
+      `No tag of this ${file} file holds ${keys.join(", ")}`,
+      { keys, format: file },
+    );
+  }
+  return { changed, notStored: keys };
 }
 
 /**

@@ -542,6 +542,32 @@ TagLib's own item factory, and leaves every other atom as it is:
 `tests/mp4-freeform-validation.test.ts`, `tests/advisory.test.ts` and
 `tests/read-aliases.test.ts`.
 
+## MP4: a number that does not fit is stored as another number
+
+**TagLib.** Some MP4 fields are numbers of a fixed size, such as the BPM, the track
+and the disc. TagLib takes any text for them. It cut off what did not fit, and made 0 of
+what is no number: a BPM of 70000 was saved as 4464 and `"abc"` as 0, track 3 of 70000
+as 3 of 4464, and track `"A1"` as 0. A TV season above 2147483647 was read as a negative
+number.
+
+**TagLib-Wasm.** A field keeps its number when the new one does not fit, and
+`setProperties()` returns the key, or throws with `{ strict: true }`. The whole part of
+a decimal is stored: 128.5 as 128. `setMP4Item()` has the same limits and throws.
+
+**Tests.** `tests/not-stored.test.ts` ("keeps an MP4 number").
+
+## Any format: a field that the format cannot store is dropped
+
+**TagLib.** `setProperties()` returns the fields it could not store, per tag. A caller
+who does not look, or a file with several tags, gives no sign that a value is missing:
+an artist on a MOD file, a key that APEv2 or a Vorbis comment does not allow, the second
+of two titles on a MOD file.
+
+**TagLib-Wasm.** `setProperties()` returns the keys that no tag of the file holds in
+full. With `{ strict: true }` it throws `PROPERTY_NOT_STORED` before it writes anything.
+
+**Tests.** `tests/not-stored.test.ts`.
+
 ## MP4: an edit rewrites every other atom
 
 **TagLib.** A save writes the whole list of tag atoms anew from what TagLib has read.

@@ -277,6 +277,12 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // both backends. setProperties merges on both backends: keys it omits are left
 // unchanged, and an empty array, "" or [""] removes.
 
+// Not-stored contract: setProperties() returns the keys that no tag of the file
+// can hold in full, as you wrote them ([] when all is stored): an artist on a MOD
+// file, a BPM of 70000 on MP4, which keeps the number it had. The rest is written.
+// setProperties(props, { strict: true }) throws PROPERTY_NOT_STORED instead, and
+// writes nothing. setProperty() and tag() do not report.
+
 // Read contract: properties() returns every property that has a text value, and
 // never an empty one; getProperty() always agrees. A field that is empty,
 // encrypted or not text doesn't appear (MP3: find it with getId3v2Frames()). So

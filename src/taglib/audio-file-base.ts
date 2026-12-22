@@ -5,6 +5,7 @@ import type {
   MP4FreeformItem,
   PropertyInput,
   PropertyMap,
+  PropertyWriteOptions,
 } from "../types.ts";
 import {
   canonicalPropertyKey,
@@ -106,10 +107,13 @@ export abstract class BaseAudioFileImpl {
       : Object.keys(file.properties());
   }
 
-  setProperties(properties: PropertyInput): void {
+  setProperties(
+    properties: PropertyInput,
+    options?: PropertyWriteOptions,
+  ): string[] {
     // Keys go through as the caller spelled them: toNativePropertyPatch
     // resolves them, and needs every spelling to settle one named twice.
-    this.handle.setProperties(properties);
+    return this.handle.setProperties(properties, options);
   }
 
   getProperty(key: string): string[] | undefined {

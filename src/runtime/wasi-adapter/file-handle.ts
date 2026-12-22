@@ -11,7 +11,11 @@ import type {
   RawSynchronizedLyrics,
   RenderOutcome,
 } from "../../wasm.ts";
-import type { PropertyInput, RawMP4FreeformItem } from "../../types/tags.ts";
+import type {
+  PropertyInput,
+  PropertyWriteOptions,
+  RawMP4FreeformItem,
+} from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { WasiModule } from "./types.ts";
 import { WasiExecutionError } from "./types.ts";
@@ -48,7 +52,7 @@ import {
   setLiveProperties,
   stripLiveId3Tags,
 } from "./live-io.ts";
-import { encodeNativePropertyPatch } from "../../taglib/property-merge.ts";
+import { runPropertyEdit } from "../../taglib/property-merge.ts";
 
 const encoder = new TextEncoder();
 
@@ -191,18 +195,22 @@ export class WasiFileHandle implements FileHandle {
     return copy;
   }
 
-  setProperties(properties: PropertyInput): boolean {
+  setProperties(
+    properties: PropertyInput,
+    options?: PropertyWriteOptions,
+  ): string[] {
     this.checkNotDestroyed();
     // A failed apply can leave part of the edit applied, so the cached
     // projection is dropped whether or not the write is accepted.
     invalidate(this.state);
-    const changed = setLiveProperties(
-      this.state.wasi,
-      this.live,
-      encodeNativePropertyPatch(properties),
+    const { changed, notStored } = runPropertyEdit(
+      properties,
+      options,
+      () => this.getFormat(),
+      (patch) => setLiveProperties(this.state.wasi, this.live, patch),
     );
     if (changed) markEdited(this.state);
-    return true;
+    return notStored;
   }
 
   getProperty(key: string): string {
@@ -215,7 +223,8 @@ export class WasiFileHandle implements FileHandle {
     // A single-property write goes through the same native patch merge as a
     // multi-property edit, so alias spellings are replaced/removed against the
     // live File::properties() map rather than a projected cache.
-    return this.setProperties({ [key]: value });
+    this.setProperties({ [key]: value });
+    return true;
   }
 
   getMP4Item(key: string): string {
@@ -395,7 +404,8 @@ export class WasiFileHandle implements FileHandle {
     const texts = lyrics
       .map((lyric) => lyric.text)
       .filter((text) => !mp4 || text !== "");
-    return this.setProperties({ LYRICS: texts });
+    this.setProperties({ LYRICS: texts });
+    return true;
   }
 
   getId3v2Frames(id: string): RawId3v2Frame[] {

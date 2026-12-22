@@ -53,6 +53,8 @@ export type TagLibErrorCode =
   | "UNSUPPORTED_FORMAT"
   | "FILE_OPERATION"
   | "METADATA"
+  /** `strict` only: no tag of the file can store `details.keys`. */
+  | "PROPERTY_NOT_STORED"
   | "MEMORY"
   | "ENVIRONMENT"
   | "WASM_MEMORY"

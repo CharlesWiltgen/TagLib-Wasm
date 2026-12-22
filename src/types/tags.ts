@@ -360,6 +360,16 @@ export type PropertyInput = {
   readonly [key: string]: string | readonly string[] | undefined;
 };
 
+/** Options for a write of properties or tags. */
+export interface PropertyWriteOptions {
+  /**
+   * Throw an error with the code `PROPERTY_NOT_STORED`, and write nothing, when
+   * no tag of the file can hold one of the values. By default such keys are
+   * returned as `notStored` and the rest is written.
+   */
+  strict?: boolean;
+}
+
 /**
  * MP4 freeform (`----:mean:name`) data-type names exposed by TagLib-Wasm.
  *

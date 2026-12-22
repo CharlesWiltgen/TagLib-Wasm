@@ -271,20 +271,23 @@ int tl_live_apply_write(int handle, const uint8_t* data, size_t len) {
     }
 }
 
-int tl_live_set_properties(int handle, const uint8_t* data, size_t len) {
+uint8_t* tl_live_set_properties(int handle, const uint8_t* data, size_t len,
+                                size_t* outSize) {
     auto* file = liveHandle(handle);
-    if (file == nullptr)
-        return fail(TL_ERROR_INVALID_INPUT, "live properties: bad handle");
-    try {
-        bool changed = false;
-        const tl_error_code rc = file->setPropertiesMap(
-            std::span<const uint8_t>(data, len), &changed);
-        if (rc != TL_SUCCESS)
-            return fail(rc, "live properties: malformed property patch");
-        return changed ? 0 : 1;
-    } catch (const std::exception&) {
-        return fail(TL_ERROR_PARSE_FAILED, "live properties: apply threw");
+    if (file == nullptr || outSize == nullptr) {
+        tl_set_error(TL_ERROR_INVALID_INPUT, "live properties: bad handle");
+        return nullptr;
     }
+    try {
+        uint8_t* out = nullptr;
+        const tl_error_code rc = file->setPropertiesMap(
+            std::span<const uint8_t>(data, len), &out, outSize);
+        if (rc == TL_SUCCESS) return out;
+        tl_set_error(rc, "live properties: malformed property patch");
+    } catch (const std::exception&) {
+        tl_set_error(TL_ERROR_PARSE_FAILED, "live properties: apply threw");
+    }
+    return nullptr;
 }
 
 int tl_live_set_pictures(int handle, const uint8_t* data, size_t len) {

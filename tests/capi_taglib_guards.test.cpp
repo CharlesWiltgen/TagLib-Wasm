@@ -285,7 +285,7 @@ int run(const std::string& data) {
         check(!tag.properties().contains("ITUNESADVISORY") &&
                   TagLib::String(name).startsWith("----:"),
               "leaves the MP4 rtng advisory out of the property map",
-              "merge_mp4_advisory and write_advisory "
+              "merge_mp4_reads and write_advisory "
               "(src/capi/taglib_mp4_properties.h)");
     }
     {

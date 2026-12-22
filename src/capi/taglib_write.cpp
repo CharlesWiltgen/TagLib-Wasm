@@ -214,16 +214,10 @@ static tl_error_code read_mp4_atom_edits(
 namespace taglib_wasm {
 
 tl_error_code apply_live_property_map(
-    TagLib::File* file, std::span<const uint8_t> data, bool* changed) {
+    TagLib::File* file, std::span<const uint8_t> data, uint8_t** outBuf,
+    size_t* outSize) {
     if (file == nullptr) return TL_ERROR_INVALID_INPUT;
-    std::vector<taglib_wasm::PropertyEdit> edits;
-    if (const tl_error_code rc = taglib_wasm::decode_property_patch(
-            data.data(), data.size(), edits);
-        rc != TL_SUCCESS) {
-        return rc;
-    }
-    *changed = taglib_wasm::apply_property_patch(file, edits);
-    return TL_SUCCESS;
+    return run_property_patch(file, data.data(), data.size(), outBuf, outSize);
 }
 
 tl_error_code apply_live_write_map(

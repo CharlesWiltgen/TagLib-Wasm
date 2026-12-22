@@ -249,9 +249,9 @@ tl_error_code LiveFile::applyWriteMap(std::span<const uint8_t> msgpack) {
 }
 
 tl_error_code LiveFile::setPropertiesMap(std::span<const uint8_t> msgpack,
-                                         bool* changed) {
+                                         uint8_t** outBuf, size_t* outSize) {
     if (!isValid()) return TL_ERROR_INVALID_INPUT;
-    return taglib_wasm::apply_live_property_map(ref_->file(), msgpack, changed);
+    return taglib_wasm::apply_live_property_map(ref_->file(), msgpack, outBuf, outSize);
 }
 
 tl_error_code LiveFile::setPicturesMap(std::span<const uint8_t> msgpack,

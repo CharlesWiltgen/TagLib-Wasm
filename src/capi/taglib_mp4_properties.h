@@ -26,7 +26,11 @@
  *     (taglib_pair_totals.h);
  *   - ITUNESADVISORY is the native rtng byte, and drops Apple's text
  *     ITUNESADVISORY atom (a foreign-mean one is another field);
- *   - a flag (cpil, pcst) written as "true" is yes, which the factory stores as 0.
+ *   - a flag (cpil, pcst) written as "true" is yes, which the factory stores as 0;
+ *   - a number is stored by the rules of the exact-atom API (make_exact_mp4_item).
+ *     The factory reads it with String::toInt() and the atom cuts it to its width:
+ *     a BPM of 70000 became 4464, "abc" and track "A1" became 0. An atom that
+ *     cannot hold the new number stays as it is, and the edit is reported.
  *
  * A save drops a numeric gnre atom when the genre was edited (taglib_mp4_ilst.h).
  *
@@ -36,6 +40,7 @@
 #pragma once
 
 #include "taglib_mp4_freeform.h"
+#include "taglib_mp4_items.h"
 
 #include <mp4item.h>
 #include <mp4itemfactory.h>
@@ -44,7 +49,9 @@
 #include <tstring.h>
 
 #include <map>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace taglib_wasm {
@@ -207,20 +214,61 @@ inline TagLib::String first_value(const TagLib::StringList& values) {
     return {};
 }
 
+/** \a text without the white space around a number or around a pair's slash. */
+inline std::string number_text(const TagLib::String& text) {
+    const int slash = text.find("/");
+    if (slash < 0) return text.stripWhiteSpace().to8Bit(true);
+    return (text.substr(0, slash).stripWhiteSpace() + "/" +
+            text.substr(slash + 1).stripWhiteSpace()).to8Bit(true);
+}
+
+inline constexpr const char* kAdvisory = "ITUNESADVISORY";
+
+/** The atom and item that take \a values for \a key; no item where none can. */
+struct PropertyItem {
+    TagLib::String atom;
+    std::optional<TagLib::MP4::Item> item;
+    /** Whether the item is a text list, which holds every value. */
+    bool isText = false;
+};
+
+inline PropertyItem property_item(const TagLib::String& key,
+                                  const TagLib::StringList& values) {
+    static const MP4ItemTypeProbe probe;
+    PropertyItem out;
+    if (key == kAdvisory) {
+        out.atom = "rtng";
+    } else {
+        const auto [atom, item] =
+            TagLib::MP4::ItemFactory::instance()->itemFromProperty(key, values);
+        out.atom = TagLib::String(atom);
+        if (out.atom.startsWith("----:") || item.type() ==
+                                                TagLib::MP4::Item::Type::StringList) {
+            out.isText = true;
+            if (!atom.isEmpty()) out.item = item;
+            return out;
+        }
+    }
+    if (out.atom.isEmpty()) return out;
+    TagLib::MP4::Item item;
+    if (make_exact_mp4_item(number_text(first_value(values)),
+                            key == kAdvisory ? MP4HandlerKind::Byte
+                                             : probe.handlerKind(out.atom),
+                            item)) {
+        out.item = item;
+    }
+    return out;
+}
+
 /** Write or clear the native rtng advisory byte. */
 inline void write_advisory(TagLib::MP4::Tag* tag,
                            const TagLib::StringList& values) {
+    const bool removes = first_value(values).isEmpty();
+    const PropertyItem byte = property_item(kAdvisory, values);
+    if (!removes && !byte.item) return;
     tag->removeItem(TagLib::String("----:com.apple.iTunes:ITUNESADVISORY"));
-    const TagLib::String value = first_value(values);
-    if (value.isEmpty()) {
-        tag->removeItem("rtng");
-        return;
-    }
-    bool ok = false;
-    const int byte = value.toInt(&ok);
-    if (ok && byte >= 0 && byte <= 255) {
-        tag->setItem("rtng", TagLib::MP4::Item(static_cast<unsigned char>(byte)));
-    }
+    if (removes) tag->removeItem(byte.atom);
+    else tag->setItem(byte.atom, *byte.item);
 }
 
 }  // namespace mp4_properties_detail
@@ -232,41 +280,52 @@ inline void apply_mp4_delta(TagLib::MP4::Tag* tag,
     using namespace mp4_properties_detail;
     const auto* factory = TagLib::MP4::ItemFactory::instance();
     TagLib::PropertyMap props = delta;
-    if (const auto it = props.find("ITUNESADVISORY"); it != props.end()) {
+    if (const auto it = props.find(kAdvisory); it != props.end()) {
         write_advisory(tag, it->second);
-        props.erase("ITUNESADVISORY");
+        props.erase(kAdvisory);
     }
     for (const auto& [key, values] : props) {
-        TagLib::StringList probe = values;
-        if (probe.isEmpty()) probe.append(TagLib::String("x"));
-        const auto [baseBytes, item] = factory->itemFromProperty(key, probe);
-        if (baseBytes.isEmpty()) continue;
-        const TagLib::String base(baseBytes);
+        const PropertyItem made = property_item(
+            key, values.isEmpty() ? TagLib::StringList("0") : values);
+        const TagLib::String& base = made.atom;
+        if (base.isEmpty()) continue;
         const std::string field = ascii_upper(key.to8Bit(true));
         if (values.isEmpty()) {
             remove_text_spellings(tag, factory, field);
             if (!base.to8Bit(true).starts_with("----:")) tag->removeItem(base);
             continue;
         }
+        if (!made.item) continue;
         const auto namedIt = named.find(key);
         const std::string spelling =
             namedIt == named.end() ? std::string() : namedIt->second;
         const TagLib::String destination = destination_atom(tag, base, spelling);
-        if (!item.isValid()) continue;
         remove_text_spellings(tag, factory, field);
         remove_case_variants(tag, base, spelling, destination);
-        tag->setItem(destination, item.type() == TagLib::MP4::Item::Type::Bool
-                                      ? TagLib::MP4::Item(flag_value(values.front()))
-                                      : item);
+        tag->setItem(destination, *made.item);
     }
 }
 
-/** The native rtng advisory byte, reported under ITUNESADVISORY on read. */
-inline void merge_mp4_advisory(const TagLib::MP4::Tag* tag,
-                               TagLib::PropertyMap& props) {
-    if (tag == nullptr || !tag->contains("rtng")) return;
-    props["ITUNESADVISORY"] = TagLib::StringList(
-        TagLib::String::number(tag->item("rtng").toByte()));
+/**
+ * Add what TagLib's MP4 properties() leaves out, the native rtng advisory byte, and
+ * correct what it misreads: it takes an unsigned number above INT_MAX for a negative
+ * one (mp4_item_string).
+ */
+inline void merge_mp4_reads(const TagLib::MP4::Tag* tag, TagLib::PropertyMap& props) {
+    if (tag == nullptr) return;
+    const auto* factory = TagLib::MP4::ItemFactory::instance();
+    for (const auto& [atom, item] : tag->itemMap()) {
+        if (item.type() != TagLib::MP4::Item::Type::UInt) continue;
+        const TagLib::String key =
+            factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
+        if (props.contains(key)) {
+            props[key] = TagLib::StringList(TagLib::String(mp4_item_value_string(item)));
+        }
+    }
+    if (tag->contains("rtng")) {
+        props[mp4_properties_detail::kAdvisory] = TagLib::StringList(
+            TagLib::String::number(tag->item("rtng").toByte()));
+    }
 }
 
 }  // namespace taglib_wasm

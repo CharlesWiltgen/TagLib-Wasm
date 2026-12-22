@@ -83,8 +83,9 @@ public:
      */
     tl_error_code applyWriteMap(std::span<const uint8_t> msgpack);
 
-    /** Apply a property patch to the live map through file->setProperties(). */
-    tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack, bool* changed);
+    /** Apply a property patch; its outcome goes to \a outBuf (apply_live_property_map). */
+    tl_error_code setPropertiesMap(std::span<const uint8_t> msgpack, uint8_t** outBuf,
+                                   size_t* outSize);
 
     /** Replace the pictures ({pictures: [...]}); \a changed as set_pictures gives it. */
     tl_error_code setPicturesMap(std::span<const uint8_t> msgpack, bool* changed);

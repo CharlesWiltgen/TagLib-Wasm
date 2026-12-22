@@ -8,7 +8,8 @@ import { decodeTagData } from "../src/msgpack/decoder.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { throwForErrorCode } from "../src/runtime/wasi-adapter/wasm-io.ts";
 import type { ExtendedTag } from "../src/types.ts";
-import { encodeNativePropertyPatch } from "../src/taglib/property-merge.ts";
+import { encodePropertyMap } from "../src/msgpack/encoder.ts";
+import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import { normalizeTagInput } from "../src/utils/tag-mapping.ts";
 
 export const FORMAT_FILES: Record<string, { virtual: string; real: string }> = {
@@ -180,9 +181,19 @@ export function writeTagsWasi(
     throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
   }
   try {
-    const tagBytes = encodeNativePropertyPatch(normalizeTagInput(tags));
+    const tagBytes = encodePropertyMap(
+      toNativePropertyPatch(normalizeTagInput(tags)),
+    );
     const tagBuf = arena.allocBuffer(tagBytes);
-    if (wasi.tl_live_set_properties(handle, tagBuf.ptr, tagBuf.size) !== 0) {
+    const outSize = arena.allocUint32();
+    if (
+      wasi.tl_live_set_properties(
+        handle,
+        tagBuf.ptr,
+        tagBuf.size,
+        outSize.ptr,
+      ) === 0
+    ) {
       const errMsg = readCString(wasi.memory, wasi.tl_get_last_error());
       throw new Error(
         `tl_live_set_properties failed for ${virtualPath}: ${errMsg}`,

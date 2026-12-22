@@ -15,14 +15,18 @@ import type {
   RenderOutcome,
   WasmFileHandle,
 } from "../wasm.ts";
-import type { PropertyInput, RawMP4FreeformItem } from "../types/tags.ts";
+import type {
+  PropertyInput,
+  PropertyWriteOptions,
+  RawMP4FreeformItem,
+} from "../types/tags.ts";
 import {
   ID3V1_SAVE_MODES,
   ID3V1_UPDATE,
   type SaveOptions,
 } from "../types/save-options.ts";
 import { isMutationMethod } from "./partial-edits.ts";
-import { encodeNativePropertyPatch } from "./property-merge.ts";
+import { runPropertyEdit } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -114,15 +118,17 @@ export interface EmbindFileHandle {
   [key: string]: unknown;
 }
 
-/** Embind's raw writes that tell whether they changed anything; setProperties sends a delta. */
+/** Embind's raw property and picture writes; setProperties takes a patch. */
 type RawPropertyMapHandle = {
   getProperties(): Record<string, string[]>;
-  setProperties(patch: Uint8Array): boolean;
+  /** The encoded outcome; null when the patch did not go through. */
+  setProperties(patch: Uint8Array): Uint8Array | null;
   setPictures(pictures: RawPicture[]): boolean;
   removePictures(): boolean;
-  /** Whether the last setProperties() or setPictures() changed anything. */
+  /** Whether the last setPictures() changed anything. */
   lastWriteChanged(): boolean;
   isMP4(): boolean;
+  getFormat(): string;
 };
 
 /** @internal Wrap an Embind FileHandle with a Proxy for the data-oriented interface. */
@@ -140,23 +146,34 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   let unchanged = false;
 
   const rawProperties = raw as unknown as RawPropertyMapHandle;
-  // Raw setProperties takes the same MessagePack bytes as WASI and decodes
-  // them with the same C++ (src/capi/taglib_property_patch_decode.h), then
-  // applies the patch tag by tag (src/capi/taglib_property_patch.h). False
+  // Raw setProperties takes the same MessagePack bytes as WASI and runs them
+  // with the same C++ (src/capi/taglib_property_patch_decode.h). Null
   // means the patch was malformed (nothing applied) or the apply failed part
   // way; reads then report whatever the live file holds.
-  const applyPropertyPatch = (update: PropertyInput): boolean => {
-    if (!rawProperties.setProperties(encodeNativePropertyPatch(update))) {
-      throw new MetadataError(
-        "write",
-        "Property write failed: the patch was malformed or could not be applied (Emscripten binding)",
-      );
-    }
-    unchanged = !rawProperties.lastWriteChanged();
+  const applyPropertyPatch = (
+    update: PropertyInput,
+    options?: PropertyWriteOptions,
+  ): string[] => {
+    const outcome = runPropertyEdit(
+      update,
+      options,
+      () => rawProperties.getFormat(),
+      (patch) => {
+        const encoded = rawProperties.setProperties(patch);
+        if (encoded !== null) return encoded;
+        throw new MetadataError(
+          "write",
+          "Property write failed: the patch was malformed or could not be applied (Emscripten binding)",
+        );
+      },
+    );
+    unchanged = !outcome.changed;
+    return outcome.notStored;
+  };
+  const setSingle = (key: string, value: string): boolean => {
+    applyPropertyPatch({ [key]: value });
     return true;
   };
-  const setSingle = (key: string, value: string): boolean =>
-    applyPropertyPatch({ [key]: value });
 
   const overrides: Record<string, unknown> = {
     loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {
@@ -206,8 +223,11 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
           : raw.loadPartial(head, tail, totalSize);
       return loaded || throwIfAmbiguous(totalSize);
     },
-    setProperties(update: PropertyInput): boolean {
-      return applyPropertyPatch(update);
+    setProperties(
+      update: PropertyInput,
+      options?: PropertyWriteOptions,
+    ): string[] {
+      return applyPropertyPatch(update, options);
     },
     setProperty(key: string, value: string): boolean {
       return setSingle(key, value);
@@ -331,7 +351,8 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       const texts = lyrics
         .map((lyric) => lyric.text)
         .filter((text) => !mp4 || text !== "");
-      return applyPropertyPatch({ LYRICS: texts });
+      applyPropertyPatch({ LYRICS: texts });
+      return true;
     },
     // The ratings channel mirrors the RATING atom natively.
     setRatings(

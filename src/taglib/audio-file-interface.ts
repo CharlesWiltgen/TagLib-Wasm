@@ -5,6 +5,7 @@ import type {
   MP4FreeformItem,
   Picture,
   PropertyInput,
+  PropertyWriteOptions,
   PropertyMap,
 } from "../types.ts";
 import type { TypedAudioProperties } from "../types/audio-formats.ts";
@@ -65,8 +66,18 @@ export interface AudioFile {
    * (read aliases resolve to the canonical key). Each tag TagLib's own
    * `File::setProperties()` would write takes only the named keys, through
    * that tag's API; a removal also reaches the file's other tags.
+   *
+   * @returns The keys whose values no tag of the file holds, or none holds in
+   *   full, as the map spells them; empty when everything is stored. A MOD file
+   *   has no artist, and an MP4 file keeps the BPM it had when the new one is
+   *   70000. Everything else in the map is written.
+   * @throws {TagLibError} With `{ strict: true }`, code `PROPERTY_NOT_STORED` when
+   *   a key would be returned; then nothing is written.
    */
-  setProperties(properties: PropertyInput): void;
+  setProperties(
+    properties: PropertyInput,
+    options?: PropertyWriteOptions,
+  ): string[];
 
   /**
    * Get a property's values by key (typed version).

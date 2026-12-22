@@ -247,20 +247,26 @@ export function setLivePictures(
 }
 
 /**
- * Apply a property patch to the live file: the bytes encodeNativePropertyPatch
- * builds. Canonical keys with values replace the field, empty lists remove
- * it, and the native side applies only these keys, tag by tag
- * (src/capi/taglib_property_patch.h). Returns whether that changed anything.
+ * Apply a property patch to the live file: the bytes runPropertyEdit builds.
+ * Canonical keys with values replace the field, empty lists remove it, and the
+ * native side applies only these keys, tag by tag
+ * (src/capi/taglib_property_patch.h). Returns the encoded outcome.
  */
 export function setLiveProperties(
   wasi: WasiModule,
   handle: number,
   bytes: Uint8Array,
-): boolean {
+): Uint8Array {
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
-  const result = wasi.tl_live_set_properties(handle, payload.ptr, payload.size);
-  if (result < 0) {
+  const outSize = arena.allocUint32();
+  const ptr = wasi.tl_live_set_properties(
+    handle,
+    payload.ptr,
+    payload.size,
+    outSize.ptr,
+  );
+  if (ptr === 0) {
     // The same error the Emscripten binding raises for a dead handle
     // (build/taglib_embind.cpp throw_invalid_live_handle). Until one typed
     // error covers every live operation (taglib-mfmy.27), only property
@@ -273,7 +279,7 @@ export function setLiveProperties(
       `Property write rejected: ${lastErrorMessage(wasi)} (WASI live handle)`,
     );
   }
-  return result === 0;
+  return copyOut(wasi, ptr, outSize.readUint32());
 }
 
 export function readLiveId3v2Frames(

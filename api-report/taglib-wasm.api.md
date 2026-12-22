@@ -127,7 +127,7 @@ export interface AudioFile {
     setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
     setMP4Item(key: string, value: string): void;
     setPictures(pictures: Picture[]): void;
-    setProperties(properties: PropertyInput): void;
+    setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[];
     setProperty<K extends PropertyKey_2>(key: K, value: PropertyValue<K>): void;
     setProperty(key: string, value: string): void;
     setRating(rating: number, email?: string): void;
@@ -888,6 +888,11 @@ export function propertyValue(props: PropertyMap, key: string): string | undefin
 export function propertyValues(props: PropertyMap, key: string): string[];
 
 // @public
+export interface PropertyWriteOptions {
+    strict?: boolean;
+}
+
+// @public
 export interface Rating {
     counter?: number;
     email?: string;
@@ -1142,7 +1147,9 @@ export class TagLibError extends Error {
 }
 
 // @public
-export type TagLibErrorCode = "INITIALIZATION" | "INVALID_FORMAT" | "UNSUPPORTED_FORMAT" | "FILE_OPERATION" | "METADATA" | "MEMORY" | "ENVIRONMENT" | "WASM_MEMORY" | "MODULE_LOAD" | "WASI_HOST";
+export type TagLibErrorCode = "INITIALIZATION" | "INVALID_FORMAT" | "UNSUPPORTED_FORMAT" | "FILE_OPERATION" | "METADATA"
+/** `strict` only: no tag of the file can store `details.keys`. */
+| "PROPERTY_NOT_STORED" | "MEMORY" | "ENVIRONMENT" | "WASM_MEMORY" | "MODULE_LOAD" | "WASI_HOST";
 
 // @public
 export class TagLibInitializationError extends TagLibError {

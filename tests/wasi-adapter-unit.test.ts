@@ -256,9 +256,9 @@ describe("WasiFileHandle", () => {
     let failNext = false;
     // The rejection path reads the native last-error message.
     mock.tl_get_last_error = () => 0;
-    mock.tl_live_set_properties = (handle, dataPtr, len) => {
-      const applied = apply(handle, dataPtr, len);
-      return failNext ? -1 : applied;
+    mock.tl_live_set_properties = (handle, dataPtr, len, outSizePtr) => {
+      const applied = apply(handle, dataPtr, len, outSizePtr);
+      return failNext ? 0 : applied;
     };
 
     const adapter = new WasiToTagLibAdapter(mock);
@@ -1000,9 +1000,14 @@ function createMockWasiModule(): WasiModule {
       return 0;
     },
     tl_set_property_spellings: () => 0,
-    tl_live_set_properties: (handle: number, dataPtr: number, len: number) => {
+    tl_live_set_properties: (
+      handle: number,
+      dataPtr: number,
+      len: number,
+      outSizePtr: number,
+    ) => {
       const entry = handles.get(handle);
-      if (entry === undefined) return -1;
+      if (entry === undefined) return 0;
       // A patch is {edits}; an edit value is the values array,
       // or {values, mp4Atom} naming the atom.
       const { edits } = decode(
@@ -1021,7 +1026,11 @@ function createMockWasiModule(): WasiModule {
           [key]: values,
         });
       }
-      return 0;
+      return writeOut(
+        mock as unknown as WasiModule,
+        encode({ changed: true, notStored: [] }),
+        outSizePtr,
+      );
     },
     tl_live_get_id3v2_frames: (
       handle: number,

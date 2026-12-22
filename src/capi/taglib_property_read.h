@@ -300,7 +300,7 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file,
                                            const TagLib::Tag* without) {
     TagLib::PropertyMap native = file->properties();
     if (const auto* mp4 = dynamic_cast<const TagLib::MP4::Tag*>(file->tag())) {
-        merge_mp4_advisory(mp4, native);
+        merge_mp4_reads(mp4, native);
         return native;
     }
     if (dynamic_cast<const TagLib::ASF::Tag*>(file->tag()) != nullptr) {

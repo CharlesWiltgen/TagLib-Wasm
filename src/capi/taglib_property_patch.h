@@ -59,7 +59,9 @@
 #include <infotag.h>
 #include <matroskatag.h>
 #include <mpcfile.h>
+#include <modtag.h>
 #include <mpegfile.h>
+#include <shortentag.h>
 #include <tag.h>
 #include <tagunion.h>
 #include <tfile.h>
@@ -71,6 +73,8 @@
 #include <xiphcomment.h>
 
 #include <algorithm>
+#include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -86,6 +90,14 @@ struct PropertyEdit {
     std::string key;
     TagLib::StringList values;
     std::string mp4Atom;
+};
+
+/** What a property edit did. */
+struct PropertyOutcome {
+    /** Whether the file changed: a removal alone may find nothing. */
+    bool changed = false;
+    /** The keys, as the edits spell them, whose values no tag holds in full. */
+    std::vector<std::string> notStored;
 };
 
 namespace property_patch_detail {
@@ -234,6 +246,35 @@ inline TagLib::String ape_item_key(const TagLib::APE::Item& item) {
 }
 
 /**
+ * The item TagLib's APE::Tag::setProperties() makes of \a values for \a key: none
+ * for an empty list, and none for a key that APEv2 does not allow.
+ */
+inline std::optional<TagLib::APE::Item> ape_created(const TagLib::String& key,
+                                                    const TagLib::StringList& values) {
+    TagLib::APE::Tag scratch;
+    TagLib::PropertyMap one;
+    one[key] = values;
+    one.removeEmpty();
+    if (one.isEmpty() || !scratch.setProperties(one).isEmpty()) return std::nullopt;
+    const auto& items = scratch.itemListMap();
+    if (items.isEmpty()) return std::nullopt;
+    return items.begin()->second;
+}
+
+/**
+ * Whether \a item, made for a key spelled like it, belongs to another field that has
+ * a value after \a delta (apply_ape_delta).
+ */
+inline bool ape_item_is_taken(const TagLib::APE::Item& item, const TagLib::String& key,
+                              const TagLib::PropertyMap& delta,
+                              const TagLib::PropertyMap& current) {
+    const TagLib::String field = ape_item_key(item);
+    if (field == key) return false;
+    return property_read_detail::has_value(delta.contains(field) ? delta : current,
+                                           field);
+}
+
+/**
  * Apply \a delta to APEv2 item by item. APE::Tag::setProperties() rebuilds
  * every item, losing read-only flags and collapsing TRACK and TRACKNUMBER into
  * one; here only the items projecting an edited key change. The replacement
@@ -256,7 +297,7 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
     for (const auto& [mapKey, item] : tag->itemListMap()) {
         projected.emplace_back(mapKey, ape_item_key(item));
     }
-    std::vector<std::pair<String, APE::Item>> itemNamed;
+    std::vector<APE::Item> itemNamed;
     for (const auto& [key, values] : delta) {
         bool readOnly = false;
         bool flagged = false;
@@ -269,31 +310,20 @@ inline void apply_ape_delta(TagLib::APE::Tag* tag,
                 flagged = true;
             }
         }
-        APE::Tag created;
-        PropertyMap one;
-        one[key] = values;
-        one.removeEmpty();
-        if (!one.isEmpty() && !created.setProperties(one).isEmpty()) continue;
-        if (!created.isEmpty()) {
-            const APE::Item& item = created.itemListMap().begin()->second;
-            if (const String field = ape_item_key(item); field != key) {
-                itemNamed.emplace_back(field, item);
-                continue;
+        std::optional<APE::Item> created = ape_created(key, values);
+        if (!created && has_text_value(values)) continue;
+        if (created && ape_item_key(*created) != key) {
+            if (!ape_item_is_taken(*created, key, delta, current)) {
+                itemNamed.push_back(*created);
             }
+            continue;
         }
         for (const String& mapKey : removeKeys) tag->removeItem(mapKey);
-        for (const auto& [_, item] : created.itemListMap()) {
-            APE::Item copy = item;
-            copy.setReadOnly(readOnly);
-            tag->setItem(copy.key(), copy);
-        }
+        if (!created) continue;
+        created->setReadOnly(readOnly);
+        tag->setItem(created->key(), *created);
     }
-    for (const auto& [field, item] : itemNamed) {
-        const PropertyMap& after = delta.contains(field) ? delta : current;
-        if (!property_read_detail::has_value(after, field)) {
-            tag->setItem(item.key(), item);
-        }
-    }
+    for (const auto& item : itemNamed) tag->setItem(item.key(), item);
 }
 
 /** Whether TagLib's Matroska::Tag projects \a simple under \a key. */
@@ -604,6 +634,132 @@ struct TagContent {
     }
 };
 
+/** How much of a field's values a tag can hold. */
+enum class Fit { None, Part, All };
+
+/** The same, asked of an empty tag of the kind \a T. */
+template <typename T>
+Fit scratch_fit(const TagLib::String& key, const TagLib::StringList& values) {
+    T scratch;
+    TagLib::PropertyMap one;
+    one[key] = values;
+    scratch.setProperties(one);
+    const TagLib::StringList held = scratch.properties().value(key);
+    if (held == values) return Fit::All;
+    return held.isEmpty() ? Fit::None : Fit::Part;
+}
+
+/**
+ * How much of the value \a delta has for \a key fits in \a tag, by the same functions
+ * that write it (apply_tag_delta).
+ */
+inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
+                  const TagLib::PropertyMap& delta, const TagLib::PropertyMap& current) {
+    const TagLib::StringList values = delta.value(key);
+    if (dynamic_cast<const TagLib::MP4::Tag*>(tag) != nullptr) {
+        const auto made = mp4_properties_detail::property_item(key, values);
+        if (!made.item) return Fit::None;
+        return made.isText || values.size() == 1 ? Fit::All : Fit::Part;
+    }
+    if (dynamic_cast<const TagLib::APE::Tag*>(tag) != nullptr) {
+        const auto created = ape_created(key, values);
+        return created && !ape_item_is_taken(*created, key, delta, current) ? Fit::All
+                                                                           : Fit::None;
+    }
+    if (dynamic_cast<const TagLib::Matroska::Tag*>(tag) != nullptr) {
+        return matroska_created(key, values).isEmpty() ? Fit::None : Fit::All;
+    }
+    if (dynamic_cast<const TagLib::ID3v1::Tag*>(tag) != nullptr) {
+        // Its fields are cut to a fixed length, and seven keys are all it has.
+        static const TagLib::StringList fields =
+            TagLib::String("TITLE ARTIST ALBUM COMMENT GENRE DATE TRACKNUMBER").split();
+        return fields.contains(key) ? Fit::Part : Fit::None;
+    }
+    if (dynamic_cast<const TagLib::Ogg::XiphComment*>(tag) != nullptr) {
+        return scratch_fit<TagLib::Ogg::XiphComment>(key, values);
+    }
+    if (dynamic_cast<const TagLib::RIFF::Info::Tag*>(tag) != nullptr) {
+        return scratch_fit<TagLib::RIFF::Info::Tag>(key, values);
+    }
+    if (dynamic_cast<const TagLib::DSDIFF::DIIN::Tag*>(tag) != nullptr) {
+        return scratch_fit<TagLib::DSDIFF::DIIN::Tag>(key, values);
+    }
+    if (dynamic_cast<const TagLib::Mod::Tag*>(tag) != nullptr) {
+        return scratch_fit<TagLib::Mod::Tag>(key, values);
+    }
+    if (dynamic_cast<const TagLib::Shorten::Tag*>(tag) != nullptr) {
+        return scratch_fit<TagLib::Shorten::Tag>(key, values);
+    }
+    // ID3v2 and ASF have a place for any text under any name.
+    return Fit::All;
+}
+
+/** One tag and what an edit writes to it. */
+struct TagWrite {
+    TagLib::Tag* tag = nullptr;
+    TagLib::PropertyMap delta;
+
+    /** The key that \a field stands under here: a total can stand in the number. */
+    [[nodiscard]] TagLib::String key_of(const TagLib::String& field) const {
+        using property_read_detail::has_value;
+        const auto* pair = property_read_detail::total_pair_of(field);
+        const bool inNumber = pair != nullptr && !has_value(delta, field) &&
+                              has_value(delta, pair->numberKey);
+        return inNumber ? pair->numberKey : field;
+    }
+
+    /** Leave \a field as the tag has it, under all its spellings. */
+    void leave(const TagLib::String& field) {
+        delta.erase(field);
+        const TagLib::StringList* spellings = spellings_of(property_spellings(), field);
+        if (spellings == nullptr) return;
+        for (const auto& spelling : *spellings) delta.erase(spelling);
+    }
+};
+
+/**
+ * The fields of \a changed that no tag in \a writes stores in full. A tag that can
+ * hold nothing of a field is left as it is.
+ */
+inline TagLib::StringList settle_fits(std::vector<TagWrite>& writes,
+                                      const TagLib::PropertyMap& changed,
+                                      const TagLib::PropertyMap& current) {
+    using property_read_detail::has_value;
+    std::map<TagLib::String, Fit> best;
+    for (auto& write : writes) {
+        std::vector<TagLib::String> refused;
+        for (const auto& [field, values] : changed) {
+            if (!has_text_value(values)) continue;
+            // A total of 0 is no total: to write it is to remove one.
+            if (property_read_detail::total_pair_of(field) != nullptr &&
+                !pair_totals_detail::shows_total(values)) {
+                continue;
+            }
+            const TagLib::String key = write.key_of(field);
+            Fit fit = Fit::None;
+            if (has_value(write.delta, key)) {
+                fit = fit_of(write.tag, key, write.delta, current);
+                if (fit == Fit::None) refused.push_back(key);
+                // The pair's total is one value, however many numbers stand there.
+                if (key != field && fit != Fit::None) {
+                    fit = values.size() == 1 ? Fit::All : Fit::Part;
+                }
+            }
+            best[field] = std::max(best[field], fit);
+        }
+        for (const auto& key : refused) {
+            write.leave(key);
+            const auto* pair = property_read_detail::pair_of(key);
+            if (pair != nullptr) write.leave(pair->totalKey);
+        }
+    }
+    TagLib::StringList notStored;
+    for (const auto& [field, fit] : best) {
+        if (fit != Fit::All) notStored.append(field);
+    }
+    return notStored;
+}
+
 /** What the tags \a targets names hold. */
 inline std::vector<TagContent> contents_of(const PropertyTargets& targets) {
     std::vector<TagContent> contents;
@@ -620,33 +776,30 @@ inline std::vector<TagContent> contents_of(const PropertyTargets& targets) {
  * else changes. A key written as the file shows it replaces nothing (part_edit).
  * TagLib::PropertyMap upper-cases each key (String::upper), so the caller's
  * canonical wire spellings arrive as one map; every tag the edit reaches loses
- * a field's other spellings (taglib_property_spellings.h).
- *
- * \returns whether \a edits changed anything: a removal alone may find nothing.
+ * a field's other spellings (taglib_property_spellings.h). With \a strict, nothing
+ * is written when a field would be in PropertyOutcome::notStored.
  */
-inline bool apply_property_patch(TagLib::File* file,
-                                 const std::vector<PropertyEdit>& edits) {
+inline PropertyOutcome apply_property_patch(TagLib::File* file,
+                                            const std::vector<PropertyEdit>& edits,
+                                            bool strict = false) {
     using namespace property_patch_detail;
-    if (file == nullptr || edits.empty()) return false;
+    if (file == nullptr || edits.empty()) return {};
     const PropertySpellings& spellings = property_spellings();
     const TagLib::PropertyMap current = read_properties(file);
     TagLib::PropertyMap delta;
     Mp4AtomNames mp4Atoms;
+    std::map<TagLib::String, std::string> spelled;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
         const TagLib::String key(edit.key, TagLib::String::UTF8);
         delta[key] = edit.values;
+        spelled[key.upper()] = edit.key;
         if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
     }
     delta = resolve_pair_conflicts(delta, current, spellings);
     const PartedEdit edit = part_edit(delta, current);
-    if (edit.changed.isEmpty()) return false;
+    if (edit.changed.isEmpty()) return {};
     const PropertyTargets targets = property_targets(file);
-    const bool onlyRemoves =
-        std::all_of(edit.changed.begin(), edit.changed.end(),
-                    [](const auto& field) { return !has_text_value(field.second); });
-    const auto before =
-        onlyRemoves ? contents_of(targets) : std::vector<TagContent>();
     const TagLib::PropertyMap missing = missing_totals(file, edit, current, targets);
     const auto tag_delta = [&](TagLib::Tag* tag, bool fanOut) {
         return with_spellings_removed(
@@ -656,14 +809,31 @@ inline bool apply_property_patch(TagLib::File* file,
             spellings);
     };
     const TagLib::PropertyMap dated = without_odd_year(current, targets);
+    std::vector<TagWrite> writes;
     for (TagLib::Tag* tag : targets.fanOut) {
-        apply_tag_delta(tag, tag_delta(tag, true), dated, mp4Atoms);
+        writes.push_back({tag, tag_delta(tag, true)});
     }
     for (TagLib::Tag* tag : targets.others) {
-        apply_tag_delta(tag, delta_for_holder(tag, tag_delta(tag, false), spellings),
-                        dated, mp4Atoms);
+        writes.push_back({tag, delta_for_holder(tag, tag_delta(tag, false), spellings)});
     }
-    return !onlyRemoves || contents_of(targets) != before;
+    PropertyOutcome outcome;
+    for (const auto& field : settle_fits(writes, edit.changed, dated)) {
+        const auto it = spelled.find(field);
+        outcome.notStored.push_back(it == spelled.end() ? field.to8Bit(true)
+                                                        : it->second);
+    }
+    if (strict && !outcome.notStored.empty()) return outcome;
+    const bool sets = std::any_of(writes.begin(), writes.end(), [](const auto& write) {
+        return std::any_of(write.delta.begin(), write.delta.end(), [](const auto& field) {
+            return has_text_value(field.second);
+        });
+    });
+    const auto before = sets ? std::vector<TagContent>() : contents_of(targets);
+    for (const auto& [tag, tagDelta] : writes) {
+        apply_tag_delta(tag, tagDelta, dated, mp4Atoms);
+    }
+    outcome.changed = sets || contents_of(targets) != before;
+    return outcome;
 }
 
 }  // namespace taglib_wasm

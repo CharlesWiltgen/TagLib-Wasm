@@ -25,12 +25,12 @@ tl_error_code encode_snapshot(TagLib::File* file, uint8_t** outBuf,
                               size_t* outSize);
 
 /**
- * Apply a MessagePack property patch to the file's live properties map, then
- * write the full map through TagLib::File::setProperties(). Empty lists remove
- * their keys.
+ * Apply a MessagePack property patch and give its outcome
+ * (taglib_property_patch_decode.h).
  */
 tl_error_code apply_live_property_map(
-    TagLib::File* file, std::span<const uint8_t> data, bool* changed);
+    TagLib::File* file, std::span<const uint8_t> data, uint8_t** outBuf,
+    size_t* outSize);
 
 /**
  * Apply one live write map to an open file: structured channels, raw ID3v2

@@ -255,7 +255,7 @@ private:
     std::unique_ptr<TagLib::FileRef> fileRef;
     // A partial handle's bytes are the head+tail image, never the file.
     bool partial = false;
-    // Whether the last setProperties() or setPictures() changed anything.
+    // Whether the last setPictures() changed anything.
     bool lastWriteChanged_ = false;
     // A pre-write save refusal, read by JS after save() returns false.
     std::string lastSaveError_;
@@ -515,27 +515,29 @@ public:
     
     /**
      * Apply a property patch: the MessagePack bytes src/msgpack/encoder.ts
-     * produces, decoded by the one decoder both bindings share
-     * (src/capi/taglib_property_patch_decode.h). False when the patch is
-     * malformed (nothing applied) or an exception stops the apply (part of
-     * the edit may be applied), as tl_live_set_properties reports both.
+     * produces, run by the code both bindings share
+     * (src/capi/taglib_property_patch_decode.h), and give its outcome in the same
+     * form. Null when the patch is malformed (nothing applied) or an exception
+     * stops the apply (part of the edit may be applied), as
+     * tl_live_set_properties reports both.
      */
-    bool setProperties(const val& patchBytes) {
+    val setProperties(const val& patchBytes) {
         requireValid();
         try {
             const std::vector<char> bytes = copyJsBytes(patchBytes);
-            std::vector<taglib_wasm::PropertyEdit> edits;
-            if (taglib_wasm::decode_property_patch(
-                    reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
-                    edits) != TL_SUCCESS) {
-                return false;
+            uint8_t* out = nullptr;
+            size_t size = 0;
+            if (taglib_wasm::run_property_patch(
+                    fileRef->file(), reinterpret_cast<const uint8_t*>(bytes.data()),
+                    bytes.size(), &out, &size) != TL_SUCCESS) {
+                return val::null();
             }
-            lastWriteChanged_ =
-                taglib_wasm::apply_property_patch(fileRef->file(), edits);
+            const std::unique_ptr<uint8_t, decltype(&std::free)> owned(out, &std::free);
+            return val(emscripten::typed_memory_view(size, owned.get()))
+                .call<val>("slice");
         } catch (const std::exception&) {
-            return false;
+            return val::null();
         }
-        return true;
     }
 
     bool lastWriteChanged() const { return lastWriteChanged_; }
