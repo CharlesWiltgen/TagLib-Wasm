@@ -26,6 +26,7 @@ import { patchFlacComments } from "./test-utils.ts";
 import { encodePropertyMap } from "../src/msgpack/encoder.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
+import { parseYear } from "../src/utils/mirror-fields.ts";
 import { mergeTagUpdates, readExtendedTag } from "../src/utils/tag-mapping.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import type { SaveOptions } from "../src/types.ts";
@@ -3313,6 +3314,60 @@ describe("an edit that differs little from what was read is made", () => {
           ).toStrictEqual([held, edited, edited]);
         }
       }
+    });
+
+    it(`[${backend}] ID3v1 gets the year that the date names, or none`, async () => {
+      // One rule in two languages: parseYear() and date_year() in
+      // src/capi/taglib_property_spellings.h.
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dates = [
+        "1975",
+        "1975-10-31",
+        "19751031",
+        " 1975 ",
+        "199",
+        "199 ",
+        "19",
+        "199?",
+        "19xx",
+        "1 99",
+        "c1999",
+        "+199",
+        "\u00a01975",
+        "0",
+        "?",
+      ];
+      const v1Year = (bytes: Uint8Array) =>
+        decLatin1.decode(bytes.slice(-35, -31)).replace(/\0+$/, "");
+      const rows = [];
+      for (const date of dates) {
+        const edited = await tl.open(
+          await mp3With({
+            id3v2: [textFrame("TDRC", "2001")],
+            id3v1: { title: "T", year: "2001" },
+          }),
+        );
+        edited.setProperty("date", date);
+        edited.save();
+        const added = await tl.open(
+          await mp3With({ id3v2: [textFrame("TDRC", date)] }),
+        );
+        added.setProperty("title", "T");
+        added.save({ id3v1: "write" });
+        rows.push([
+          date,
+          v1Year(edited.getFileBuffer()),
+          v1Year(added.getFileBuffer()),
+        ]);
+        edited.dispose();
+        added.dispose();
+      }
+      expect(rows).toStrictEqual(
+        dates.map((date) => {
+          const year = String(parseYear(date) || "");
+          return [date, year, year];
+        }),
+      );
     });
 
     it(`[${backend}] a later number shows its own total, not the total field`, async () => {

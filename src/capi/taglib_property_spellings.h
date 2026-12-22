@@ -65,6 +65,23 @@ inline bool flag_value(const TagLib::String& text) {
     return name != "FALSE" && name != "NO" && !(isNumber && number == 0);
 }
 
+/**
+ * The year a date names, 0 for none: its first four digits, or fewer when nothing
+ * follows them. "199?" and "19xx" name none, where TagLib's year() reads 199 and 19.
+ * The same rule is parseYear() in src/utils/mirror-fields.ts; the test "ID3v1 gets
+ * the year that the date names, or none" holds the two together.
+ */
+inline unsigned int date_year(const TagLib::String& date) {
+    const TagLib::String text = date.stripWhiteSpace();
+    unsigned int digits = 0;
+    while (digits < 4 && digits < text.size() && text[digits] >= L'0' &&
+           text[digits] <= L'9') {
+        ++digits;
+    }
+    if (digits < 4 && digits != text.size()) return 0;
+    return static_cast<unsigned int>(text.substr(0, digits).toInt());
+}
+
 /** \a props by canonical spelling: of several, the first that has a value. */
 inline TagLib::PropertyMap by_field(const TagLib::PropertyMap& props) {
     TagLib::PropertyMap out;

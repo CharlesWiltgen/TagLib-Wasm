@@ -203,9 +203,9 @@ inline TagLib::String first_value(const TagLib::StringList& values) {
 /**
  * Apply the named basic keys to ID3v1 through its field setters. A whole-map
  * Tag::setProperties() would rewrite every field from typed getters that
- * narrow what is stored ("19??" -> 19, genre byte 250 -> 255). Year and track
- * are read the way the typed getters read them (leading digits), so "2025-05-01"
- * and "3/12" keep 2025 and 3 rather than clearing the field.
+ * narrow what is stored ("19??" -> 19, genre byte 250 -> 255). The year is the one
+ * the date names (date_year) and the track the number's leading digits, so
+ * "2025-05-01" and "3/12" keep 2025 and 3 rather than clearing the field.
  */
 inline void apply_id3v1_delta(TagLib::ID3v1::Tag* tag,
                               const TagLib::PropertyMap& delta) {
@@ -217,8 +217,7 @@ inline void apply_id3v1_delta(TagLib::ID3v1::Tag* tag,
         else if (key == "COMMENT") tag->setComment(value);
         else if (key == "GENRE") tag->setGenre(value);
         else if (key == "DATE") {
-            tag->setYear(static_cast<unsigned int>(
-                std::max(0, value.substr(0, 4).toInt())));
+            tag->setYear(date_year(value));
         } else if (key == "TRACKNUMBER") {
             tag->setTrack(static_cast<unsigned int>(std::max(0, value.toInt())));
         }

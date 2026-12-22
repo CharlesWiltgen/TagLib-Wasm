@@ -38,11 +38,25 @@ inline TagLib::String id3v2_bare_comment(const TagLib::ID3v2::Tag* tag) {
     return {};
 }
 
+/** The date \a tag states, as its year() finds it: in the first TDRC. */
+inline TagLib::String id3v2_date(const TagLib::ID3v2::Tag* tag) {
+    const auto& frames = tag->frameList("TDRC");
+    const auto* text = frames.isEmpty()
+        ? nullptr
+        : dynamic_cast<const TagLib::ID3v2::TextIdentificationFrame*>(frames.front());
+    if (text == nullptr) return {};
+    for (const auto& value : text->fieldList()) {
+        if (!value.isEmpty()) return value;
+    }
+    return {};
+}
+
 /**
  * ID3v2 -> ID3v1 (mpegfile.cpp:224-225): Tag::duplicate's "only if the target
  * is empty" rule, field by field, with "empty" read so that no stored ID3v1
  * value counts as missing. The typed getters hide two: a genre byte outside
- * the list (250) reads "", and a year such as "????" reads 0. A described COMM
+ * the list (250) reads "", and a year such as "????" reads 0. The year is the one
+ * the date names (date_year), not the digits year() finds in "199?". A described COMM
  * (iTunNORM) is not the comment, although comment() falls back to it. And
  * when \a keepComment30 (an unchanged v1.0 comment holds the track byte's
  * place, capture_id3v1), the track is not filled.
@@ -56,7 +70,7 @@ inline void duplicate_id3v2_into_id3v1(const TagLib::ID3v2::Tag* v2,
     if (v1->album().isEmpty()) v1->setAlbum(v2->album());
     if (v1->comment().isEmpty()) v1->setComment(id3v2_bare_comment(v2));
     if (v1->genreNumber() == 255) v1->setGenre(v2->genre());
-    if (id3v1_year_is_empty(v1)) v1->setYear(v2->year());
+    if (id3v1_year_is_empty(v1)) v1->setYear(date_year(id3v2_date(v2)));
     if (v1->track() == 0 && !keepComment30) v1->setTrack(v2->track());
 }
 

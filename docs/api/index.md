@@ -1438,7 +1438,8 @@ description (never iTunes' Sound Check data), on Xiph the `COMMENT` field
 (`DESCRIPTION` is a separate property). Reading a field and writing it back
 changes nothing: when the read joined several values or narrowed a date or
 track (`"1986-03-25"` reads as `1986`, `"A1"` as `0`), the write leaves the
-stored value alone. A `year` is the date's leading digits, at most four, and
+stored value alone. A `year` is the date's first four digits, or fewer when
+nothing follows them (`"199?"` names no year), and ID3v1 gets the same one.
 `date` falls back to a legacy `YEAR` as `year` does. An empty string or a `0`
 year or track clears the field, unless that is what the field already reads
 (a `TRACKNUMBER` of `"A1"` reads `0`, so `setTrack(0)` leaves it); use
