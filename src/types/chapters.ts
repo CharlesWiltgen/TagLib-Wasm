@@ -29,9 +29,6 @@ export interface Chapter {
    * On write it is rounded to the nearest integer millisecond, clamped to 0,
    * and bounded by the same format limits as `startTimeMs`; non-finite values
    * are rejected with `MetadataError`.
-   * On a partially loaded handle, the last chapter of an MP3/AAC write must
-   * provide `endTimeMs`: the duration cannot be inferred from the truncated
-   * header+footer windows, and omitting it throws FileOperationError.
    */
   endTimeMs?: number;
   /** Chapter title. */

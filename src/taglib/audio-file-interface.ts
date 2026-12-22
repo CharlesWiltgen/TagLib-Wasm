@@ -282,10 +282,7 @@ export interface AudioFile {
 
   /**
    * Replace all chapter markers in the file with `chapters`. Only MP3 and
-   * ADTS/raw AAC (ID3v2 CHAP) and MP4 are supported; other formats throw. On a
-   * partially loaded handle the last chapter of an ID3v2 CHAP write must pass
-   * an explicit `endTimeMs` because the track duration cannot be inferred from
-   * the header/footer windows; otherwise this throws FileOperationError. An
+   * ADTS/raw AAC (ID3v2 CHAP) and MP4 are supported; other formats throw. An
    * ID3v2 chapter whose `id` is in the list keeps what else it holds, such as
    * a picture or a link. See
    * {@link import("../types/chapters.ts").SetChaptersOptions} for MP4 options.

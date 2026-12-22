@@ -34,7 +34,6 @@ import {
   toPublicFrame,
 } from "./id3v2-frames.ts";
 import {
-  FileOperationError,
   MetadataError,
   SUPPORTED_FORMATS,
   UnsupportedFormatError,
@@ -76,21 +75,6 @@ function storedChapter(
   return isMp4 ? { startTimeMs, title } : { id, startTimeMs, endTimeMs, title };
 }
 
-function assertPartialChapterEnd(
-  sorted: readonly { startTimeMs: number; endTimeMs?: number }[],
-  partial: boolean,
-  path: string | undefined,
-): void {
-  if (!partial) return;
-  const last = sorted[sorted.length - 1];
-  if (last === undefined || last.endTimeMs !== undefined) return;
-  throw new FileOperationError(
-    "write",
-    "Cannot infer the last chapter's end time on a partially loaded file: its duration is not available from the partial window stream. Pass endTimeMs for the last chapter, or reopen with { partial: false }",
-    path,
-  );
-}
-
 function inferEndTimeMs(
   sorted: readonly { startTimeMs: number; endTimeMs?: number }[],
   index: number,
@@ -128,8 +112,6 @@ function assertPicturesSupported(format: string): void {
 
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
-  /** True when the handle holds only the partial header/footer windows. */
-  protected abstract isPartiallyLoaded(): boolean;
   getPictures(): Picture[] {
     const picturesArray = this.handle.getPictures();
     return picturesArray.map((pic) => ({
@@ -201,11 +183,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   getChapters(): Chapter[] {
     const sorted = sortChapters(this.handle.getChapters());
-    // Never infer a last-chapter end from a partial handle's audio properties:
-    // geometry derived from windows is not the complete track.
-    const trackEndMs = this.isPartiallyLoaded()
-      ? undefined
-      : this.audioProperties()?.durationMs;
+    const trackEndMs = this.audioProperties()?.durationMs;
     return sorted.map((c, i) => {
       const endTimeMs = inferEndTimeMs(sorted, i, trackEndMs);
       return {
@@ -232,7 +210,6 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
         operation: "setChapters",
       });
     }
-    const serializesEnd = fmt === "MP3" || fmt === "AAC";
     for (const chapter of chapters) {
       if (chapter.title !== undefined) {
         assertStorableString(chapter.title, "chapter title");
@@ -263,14 +240,8 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
           }
         : {}),
     }));
-    const partial = this.isPartiallyLoaded();
     const sorted = sortChapters(normalized);
-    // Only ID3v2 CHAP serializes the inferred end time. MP4 writers use only
-    // the title and start time, so a partial MP4 does not need a last end.
-    assertPartialChapterEnd(sorted, partial && serializesEnd, this.sourcePath);
-    const rawTrackEndMs = partial
-      ? undefined
-      : this.audioProperties()?.durationMs;
+    const rawTrackEndMs = this.audioProperties()?.durationMs;
     const trackEndMs =
       rawTrackEndMs === undefined
         ? undefined

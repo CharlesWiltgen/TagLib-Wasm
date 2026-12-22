@@ -1686,9 +1686,7 @@ untouched.
 Chapters are read from ID3v2 `CHAP` frames (MP3) or, for MP4, a QuickTime
 chapter track (preferred when present) or a Nero `chpl` atom. `endTimeMs` is
 inferred for MP4 chapters as the next chapter's start time, or the track
-duration (`audioProperties().durationMs`) for the last chapter; on a partially
-loaded handle the duration is unavailable, so the last chapter's `endTimeMs` is
-omitted instead of guessed.
+duration (`audioProperties().durationMs`) for the last chapter.
 
 ##### setChapters()
 
@@ -1708,11 +1706,8 @@ interface SetChaptersOptions {
 MP3 (ID3v2 CHAP), ADTS/raw AAC and MP4 are supported; other formats throw
 `UnsupportedFormatError`. `setChapters([])` clears all chapters. For MP3 and
 ADTS/raw AAC, an omitted `endTimeMs` is filled from the next chapter's start,
-and from the track duration for the last chapter — except on a partially loaded
-handle, where the duration is unavailable, so the last chapter must pass an
-explicit `endTimeMs` or the write throws `FileOperationError`. MP4 writers
-serialize only the title and start time, so partial MP4 handles do not need a
-last end time. Timestamps are rounded to the nearest integer millisecond,
+and from the track duration for the last chapter. MP4 writers serialize only the
+title and start time. Timestamps are rounded to the nearest integer millisecond,
 clamped to 0, and bounded by the requested writer (ID3v2 CHAP and MP4
 QuickTime/`"both"`: 4,294,967,295 ms; Nero `chpl`: 922,337,203,685,477 ms);
 non-finite timestamps reject the whole write before ordering/inference. Call

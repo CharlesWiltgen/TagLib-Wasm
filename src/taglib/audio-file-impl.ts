@@ -98,10 +98,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  protected isPartiallyLoaded(): boolean {
-    return this.backing.kind === "partial";
-  }
-
   /** A fresh library-owned handle over bytes — the partial replay's object. */
   private replayHandle(bytes: Uint8Array): WasmFileHandle {
     if (this.module.createFileHandle === undefined) {

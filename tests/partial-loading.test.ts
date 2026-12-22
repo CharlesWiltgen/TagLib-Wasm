@@ -269,7 +269,7 @@ describe("Partial Loading", () => {
   // Regression: taglib-upg — the partial-load saveToFile branch dropped chapters
   // and ratings. WASI path-opens never partial-load (they use path-mode), so this
   // is exercised on Emscripten, where partial loading actually engages.
-  it.fails("should preserve chapters and ratings set on a partially loaded file (taglib-upg) [taglib-mfmy.14 5]", async () => {
+  it("should preserve chapters and ratings set on a partially loaded file (taglib-upg)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     // Isolated copies in the temp dir — never mutate the shared fixture, and
     // never land inside tests/test-files, which folder-api scans concurrently
@@ -647,7 +647,7 @@ describe("a spliced partial image never escapes as the file", () => {
 // Geometry-dependent chapter state must never be computed from the spliced
 // head+tail image: QuickTime chapter text lives at absolute offsets in an EOF
 // mdat, and MPEG duration is derived from the truncated frame chain.
-describe("partial handles never infer chapter geometry from the spliced image", () => {
+describe("partial handles end the last chapter where the whole file does", () => {
   const BACKENDS = ["wasi", "emscripten"] as const;
   const MP3 = join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
   const ALAC = join(TEST_FILES_DIR, "mp4/alac.m4a");
@@ -757,6 +757,9 @@ describe("partial handles never infer chapter geometry from the spliced image", 
           "partially loaded",
         );
         file.setChapters([{ startTimeMs: 0, title: "Intro" }]);
+        expect(file.getChapters().map((c) => c.endTimeMs)).toStrictEqual([
+          file.audioProperties()?.durationMs,
+        ]);
         await file.saveToFile(dst);
       } finally {
         file.dispose();
@@ -777,7 +780,7 @@ describe("partial handles never infer chapter geometry from the spliced image", 
       }
     });
 
-    it(`[${backend}] partial MP3 rejects an omitted last chapter end`, async () => {
+    it(`[${backend}] a partial MP3 ends the last chapter with the track, as a full one does`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(
         new File([new Uint8Array(await readFile(MP3))], "kiss.mp3"),
@@ -789,11 +792,27 @@ describe("partial handles never infer chapter geometry from the spliced image", 
           FileOperationError,
           "partially loaded",
         );
-        expectThrows(
-          () => file.setChapters([{ startTimeMs: 0, title: "Intro" }]),
-          FileOperationError,
-          "endTimeMs",
-        );
+        const full = await tl.open(MP3, { partial: false });
+        const durationMs = full.audioProperties()?.durationMs;
+        full.dispose();
+        expect(durationMs).toBeGreaterThan(0);
+        file.setChapters([{ startTimeMs: 0, title: "Intro" }]);
+        const ends = () => file.getChapters().map((c) => c.endTimeMs);
+        const before = ends();
+        const dst = await createTempFile(".mp3");
+        try {
+          await file.saveToFile(dst);
+          const saved = await tl.open(dst, { partial: false });
+          const stored = saved.getChapters().map((c) => c.endTimeMs);
+          saved.dispose();
+          expect([before, stored, ends()]).toStrictEqual([
+            [durationMs],
+            [durationMs],
+            [durationMs],
+          ]);
+        } finally {
+          await rm(dst).catch(() => {});
+        }
       } finally {
         file.dispose();
       }
