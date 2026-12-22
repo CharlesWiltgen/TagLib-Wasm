@@ -205,14 +205,7 @@ public:
         const TagLib::ByteVector& data,
         const TagLib::ID3v2::Header* tagHeader) const override {
         note_place(tagHeader);
-        // As FrameFactory::createFrame, with the frame's own bytes only.
-        TagLib::ByteVector bytes =
-            without_discard_flag(data, tagHeader->majorVersion());
-        auto [header, readable] = prepareFrameHeader(bytes, tagHeader);
-        if (header == nullptr) return frame_without_content(bytes, tagHeader);
-        bytes = bytes.mid(0, header->size() + header->frameSize());
-        return readable ? createFrame(bytes, header, tagHeader)
-                        : create_opaque_frame(bytes, header, tagHeader);
+        return read_frame(data, tagHeader);
     }
 
     /** TagLib calls this after the last frame, and also when it read none. */
@@ -264,9 +257,7 @@ protected:
         const bool compressed = header->compression();
         const auto content = unpacked_content(data, header, budget_);
         if (!content) {
-            // Cut short, so that TagLib does not inflate it.
-            return compressed ? create_opaque_frame(data.mid(0, header->size() + 4),
-                                                    header, tagHeader)
+            return compressed ? create_opaque_frame(data, header, tagHeader)
                               : create_plain_frame(data, header, tagHeader);
         }
         // TagLib moves on by the size the frame had in the tag.
@@ -285,6 +276,18 @@ protected:
     }
 
 private:
+    /** As FrameFactory::createFrame, with the frame's own bytes only. */
+    TagLib::ID3v2::Frame* read_frame(const TagLib::ByteVector& data,
+                                     const TagLib::ID3v2::Header* tagHeader) const {
+        TagLib::ByteVector bytes =
+            without_discard_flag(data, tagHeader->majorVersion());
+        auto [header, readable] = prepareFrameHeader(bytes, tagHeader);
+        if (header == nullptr) return frame_without_content(bytes, tagHeader);
+        bytes = bytes.mid(0, header->size() + header->frameSize());
+        return readable ? createFrame(bytes, header, tagHeader)
+                        : create_opaque_frame(bytes, header, tagHeader);
+    }
+
     /**
      * TagLib makes no frame, and so reads none behind it, of one that states the
      * length of its content in fewer bytes than that takes. Such a frame is taken
@@ -320,16 +323,32 @@ private:
         return FrameFactory::updateFrame(&probe);
     }
 
-    /** A frame of unknown content, whatever its ID, with \a header's flags. */
+    /**
+     * A frame of unknown content, whatever its ID, with \a header's flags. It holds
+     * all bytes behind its header: TagLib would inflate them, or take off a length
+     * by the flags, and leave nothing to tell two such frames apart by.
+     */
     TagLib::ID3v2::Frame* create_opaque_frame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const {
         const TagLib::ByteVector id = header->frameID();
+        const unsigned int version = header->version();
+        const unsigned int size = header->frameSize();
+        const bool dropped = header->tagAlterPreservation();
+        const TagLib::ByteVector content = data.mid(header->size(), size);
         // TagLib has no class for this ID.
-        header->setFrameID("ZZZZ");
+        const TagLib::ByteVector plain =
+            TagLib::ByteVector("ZZZZ") +
+            TagLib::ID3v2::SynchData::fromUInt(content.size()) +
+            TagLib::ByteVector(2, '\0') + content;
+        header->setData(plain, 4U);
+        header->setFrameSize(content.size());
         TagLib::ID3v2::Frame* frame = FrameFactory::createFrame(
-            data, header, tagHeader);
+            plain, header, tagHeader);
+        header->setData(data, version);
         header->setFrameID(id);
+        header->setFrameSize(size);
+        header->setTagAlterPreservation(dropped);
         return frame;
     }
 
@@ -369,7 +388,7 @@ private:
         plain.setMajorVersion(version);
         // Adds the frame \a bytes start with, and says how long it was.
         const auto add = [&](const TagLib::ByteVector& bytes) -> unsigned int {
-            auto* frame = FrameFactory::createFrame(bytes, &plain);
+            auto* frame = read_frame(bytes, &plain);
             if (frame == nullptr) return 0;
             const unsigned int size =
                 id3v2_layout::frame_header_size(version) + frame->size();
@@ -403,7 +422,7 @@ private:
         const TagLib::ID3v2::Header* tagHeader) const {
         if (depth_ >= kMaxDepth) {
             // The flag says that the content is not known.
-            TagLib::ByteVector flagged = data.mid(0, header->size() + 4);
+            TagLib::ByteVector flagged = data;
             const unsigned int size = header->frameSize();
             flagged[9] = header->version() == 4 ? '\x08' : '\x80';
             header->setData(flagged, header->version());

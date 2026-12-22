@@ -2634,6 +2634,42 @@ describe("stacked ID3v2 tags fold into the first", () => {
       ).toStrictEqual([["TALB", "TCOM", "TIT2", "TPE1", "XXXX"]]);
     });
 
+    it(`[${backend}] frames of one ID that cannot be read are kept apart by their content`, async () => {
+      // Too short for the length it states, or compressed and damaged: TagLib
+      // gives both no content, so copies counted as one (taglib-mfmy.92).
+      const tl = await init();
+      const forms: Record<string, (mark: string) => Frame> = {
+        short: (mark) => ["XXXX", enc.encode(mark), 0x01],
+        damaged: (mark) => [
+          "XXXX",
+          enc.encode(`\0\0\0\u0009no zlib ${mark}`),
+          0x09,
+        ],
+      };
+      for (const [name, form] of Object.entries(forms)) {
+        const source = cat(
+          id3v2([...FIRST, form("ab")]),
+          id3v2([text("TALB", "Album"), form("cd")]),
+          await audioOf("mp3"),
+        );
+        const file = await tl.open(source.slice());
+        const listed = file
+          .getId3v2Frames("XXXX")
+          .map((f) => Buffer.from(f.data).toString("latin1").slice(-2));
+        file.dispose();
+        const bytes = await edited(tl, source, (f) =>
+          f.setProperty("artist", "New"),
+        );
+        const kept = ["ab", "cd"].map((mark) =>
+          has(bytes, id3v2([form(mark)]).subarray(10)),
+        );
+        expect(
+          { listed, kept, tags: tagsOf(bytes).length },
+          name,
+        ).toStrictEqual({ listed: ["ab", "cd"], kept: [true, true], tags: 1 });
+      }
+    });
+
     it(`[${backend}] a later tag whose size TagLib reads as 0 keeps its bytes`, async () => {
       const tl = await init();
       const audio = await audioOf("mp3");

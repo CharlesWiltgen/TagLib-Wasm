@@ -718,6 +718,30 @@ describe("the frames inside an ID3v2 chapter", () => {
       }
     });
 
+    it(`[${backend}] a frame too short for its stated length is not dropped from a chapter`, async () => {
+      // TagLib makes no frame of it, nor of those behind it (taglib-mfmy.92).
+      const short = frame(4, "XXXX", enc.encode("ab"), 0x01);
+      const subtitle = frame(4, "TIT3", enc.encode("\0sub"));
+      const held = cat(bare("a", 0), short, subtitle);
+      const source = await mp3With(4, [["CHAP", held]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        file.setProperty("artist", "New");
+        file.save();
+        expect(
+          Buffer.from(file.getFileBuffer()).includes(Buffer.from(held)),
+        ).toBe(true);
+        // An edit of the chapter would have to write the frame anew.
+        file.setChapters(
+          file.getChapters().map((each) => ({ ...each, title: "New" })),
+        );
+        expect(() => file.save()).toThrow(/CHAP|XXXX/);
+      } finally {
+        file.dispose();
+      }
+    });
+
     it(`[${backend}] a chapter with neither an ID nor a frame keeps its times`, async () => {
       const source = await mp3With(4, [["CHAP", bare("", 5000)]]);
       const { chapters } = await edited(backend, source);
