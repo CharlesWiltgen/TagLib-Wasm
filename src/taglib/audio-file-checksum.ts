@@ -5,14 +5,12 @@
  * source rule below (what actually gets hashed) is stated exactly once.
  */
 
+import { taglibError } from "../errors/base.ts";
+import { unsupportedOperation } from "../errors/argument-error.ts";
 import { flacStreamInfoMd5, mediaRanges } from "./media-ranges.ts";
 import type { ByteRange } from "./media-ranges.ts";
 import type { PlatformIO } from "../runtime/platform-io.ts";
-import {
-  FileOperationError,
-  MetadataError,
-  UnsupportedFormatError,
-} from "../errors.ts";
+import { FileOperationError } from "../errors.ts";
 import {
   FileIdentityChangedError,
   type FileIdentity,
@@ -132,9 +130,10 @@ async function fileBytes(
     }
   }
   if (source.blob) return new Uint8Array(await source.blob.arrayBuffer());
-  throw new MetadataError(
-    "read",
-    "the handle holds no file bytes and has no readable source; a partial handle's bytes are a spliced image, not the file — checksum the source or saved path instead",
+  throw taglibError(
+    "INTERNAL",
+    "This handle has neither the whole file nor a source to read it from",
+    {},
   );
 }
 
@@ -157,11 +156,12 @@ function joinRanges(
   // export); it exists so a walk added later fails loudly here instead of
   // hashing padding.
   if (overrun || total > bytes.length) {
-    throw new MetadataError(
-      "read",
-      `range walk overran the buffer (${
+    throw taglibError(
+      "INTERNAL",
+      `A range walk overran the buffer (${
         overrun ? `range ${overrun.offset}+${overrun.length}` : `${total} bytes`
       } past the ${bytes.length}-byte buffer)`,
+      {},
     );
   }
   // One range is already a contiguous view of the buffer — the whole-file
@@ -264,14 +264,18 @@ async function pcmChecksum(
   // callers pass the extension ("flac"), and a case-sensitive compare here
   // would reject a FLAC file the walks handle without complaint.
   if (format.toUpperCase() !== "FLAC") {
-    throw new UnsupportedFormatError(format, ["FLAC"], {
-      operation: "media checksum (basis: pcm)",
-    });
+    throw unsupportedOperation('mediaChecksum({ basis: "pcm" })', format, [
+      "FLAC",
+    ]);
   }
   const windowed = await streamInfoWindow(source, getIO);
   const md5 = await streamInfoMd5(source, getIO, windowed);
   if (md5 === undefined) {
-    throw new MetadataError("read", "STREAMINFO digest unavailable");
+    throw taglibError(
+      "INVALID_FORMAT",
+      "The FLAC stream has no STREAMINFO block to take the digest from",
+      {},
+    );
   }
   return {
     source: "flac-streaminfo-md5",

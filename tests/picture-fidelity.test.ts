@@ -23,6 +23,7 @@
  * so pre-save MIME/type is not contractual.
  */
 
+import { withCode } from "./_assert-helpers.ts";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vite-plus/test";
 import { UnsupportedFormatError } from "../src/errors.ts";
@@ -376,11 +377,11 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect(
           () => file.setPictures([TEST_PICTURES.frontCover]),
           `${label}: setPictures`,
-        ).toThrow(UnsupportedFormatError);
+        ).toThrow(withCode("UNSUPPORTED_OPERATION"));
         expect(
           () => file.addPicture(TEST_PICTURES.frontCover),
           `${label}: addPicture`,
-        ).toThrow(UnsupportedFormatError);
+        ).toThrow(withCode("UNSUPPORTED_OPERATION"));
         expect(
           file.getPictures(),
           `${label}: nothing staged by the rejected calls`,

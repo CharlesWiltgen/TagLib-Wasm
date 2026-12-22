@@ -8,6 +8,7 @@
  * round-trip to survive a save. These tests pin that both backends agree.
  */
 
+import { withCode } from "./_assert-helpers.ts";
 import fc from "fast-check";
 import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
@@ -18,7 +19,6 @@ import { TagLib } from "../src/taglib.ts";
 import { clearTags } from "../src/simple.ts";
 import type { MP4FreeformItem } from "../src/types.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
-import { MetadataError, UnsupportedFormatError } from "../src/errors.ts";
 import {
   fromRawFreeformItem,
   toRawFreeformItem,
@@ -1068,9 +1068,11 @@ for (const backend of BACKENDS) {
       new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
     );
     try {
-      expect(() => file.getMP4FreeformItems()).toThrow(UnsupportedFormatError);
+      expect(() => file.getMP4FreeformItems()).toThrow(
+        withCode("UNSUPPORTED_OPERATION"),
+      );
       expect(() => file.setMP4FreeformItems([])).toThrow(
-        UnsupportedFormatError,
+        withCode("UNSUPPORTED_OPERATION"),
       );
     } finally {
       file.dispose();
@@ -1087,12 +1089,12 @@ for (const backend of BACKENDS) {
         file.setMP4FreeformItems([
           { mean: "a:b", name: "X", type: "utf8", value: "x" },
         ]),
-      ).toThrow(MetadataError);
+      ).toThrow(withCode("INVALID_ARGUMENT"));
       expect(() =>
         file.setMP4FreeformItems([
           { mean: "com.apple.iTunes", name: "X", type: "integer", value: 1.5 },
         ]),
-      ).toThrow(MetadataError);
+      ).toThrow(withCode("INVALID_ARGUMENT"));
       expect(() =>
         file.setMP4FreeformItems([
           {
@@ -1102,7 +1104,7 @@ for (const backend of BACKENDS) {
             value: new Uint8Array([1]),
           },
         ]),
-      ).toThrow(MetadataError);
+      ).toThrow(withCode("INVALID_ARGUMENT"));
     } finally {
       file.dispose();
     }
@@ -2159,7 +2161,7 @@ for (const backend of BACKENDS) {
             value: new Uint8Array([1]),
           },
         ]),
-      ).toThrow(MetadataError);
+      ).toThrow(withCode("INVALID_ARGUMENT"));
     } finally {
       file.dispose();
     }
@@ -3577,7 +3579,9 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       const file = await tl.open(seeded);
       let saved: Uint8Array;
       try {
-        expect(() => file.removeMP4Item("covr")).toThrow(MetadataError);
+        expect(() => file.removeMP4Item("covr")).toThrow(
+          withCode("INVALID_ARGUMENT"),
+        );
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
       } finally {
@@ -3599,13 +3603,13 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       try {
         for (const key of ["covr", "stem", "chpl"]) {
           expect(() => file.setMP4Item(key, "x"), `set ${key}`).toThrow(
-            MetadataError,
+            withCode("INVALID_ARGUMENT"),
           );
           expect(() => file.getMP4Item(key), `get ${key}`).toThrow(
-            MetadataError,
+            withCode("INVALID_ARGUMENT"),
           );
           expect(() => file.removeMP4Item(key), `remove ${key}`).toThrow(
-            MetadataError,
+            withCode("INVALID_ARGUMENT"),
           );
         }
       } finally {

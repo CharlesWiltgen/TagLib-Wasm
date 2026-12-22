@@ -4,10 +4,11 @@
  * binding mutates.
  */
 
+import { isTagLibError } from "../src/errors.ts";
+import { withCode } from "./_assert-helpers.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
 import { FIXTURE_PATH, type Format, FORMATS } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -55,8 +56,8 @@ function hasBinaryBarcode(file: {
     );
 }
 
-function expectMetadataError(operation: () => void): void {
-  expect(operation).toThrow(MetadataError);
+function expectInvalidArgument(operation: () => void): void {
+  expect(operation).toThrow(withCode("INVALID_ARGUMENT"));
 }
 
 describe("empty property keys", () => {
@@ -68,10 +69,10 @@ describe("empty property keys", () => {
       let saved: Uint8Array;
       try {
         const before = file.properties();
-        expectMetadataError(() => file.setProperty("", "x"));
+        expectInvalidArgument(() => file.setProperty("", "x"));
         // A rejected batch must leave every earlier edit and the mapped atom
         // untouched on both backends.
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setProperties({ title: ["Changed"], "": ["x"] }),
         );
         expect(file.properties()).toStrictEqual(before);
@@ -103,12 +104,12 @@ describe("ill-formed UTF-16 strings", () => {
         const before = file.properties();
         const titleBefore = file.tag().title;
 
-        expectMetadataError(() => file.tag().setTitle("A\uD800"));
+        expectInvalidArgument(() => file.tag().setTitle("A\uD800"));
         expect(file.tag().title).toStrictEqual(titleBefore);
 
-        expectMetadataError(() => file.setProperty("title", "B\uDC00"));
-        expectMetadataError(() => file.tag().setDate("2020\uD800"));
-        expectMetadataError(() =>
+        expectInvalidArgument(() => file.setProperty("title", "B\uDC00"));
+        expectInvalidArgument(() => file.tag().setDate("2020\uD800"));
+        expectInvalidArgument(() =>
           file.setProperties({ title: ["OK"], artist: ["A\uD800"] }),
         );
         expect(file.properties()).toStrictEqual(before);
@@ -224,7 +225,7 @@ describe("strings with an embedded NUL", () => {
         new Uint8Array(await readFile(FIXTURE_PATH.m4a)),
       );
       try {
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setMP4FreeformItems([
             {
               mean: APPLE_MEAN,
@@ -273,7 +274,7 @@ describe("strings with an embedded NUL", () => {
         results.push([
           label,
           format,
-          error instanceof MetadataError &&
+          isTagLibError(error, "INVALID_ARGUMENT") &&
             error.message.includes("embedded NUL"),
           Buffer.compare(untouched, rejected) === 0,
         ]);

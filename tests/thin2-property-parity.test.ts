@@ -7,7 +7,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
 import { readExtendedTag } from "../src/utils/tag-mapping.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -182,7 +181,7 @@ describe("property transport parity fixes", () => {
             }),
         ];
         for (const operation of rejected) {
-          expectThrows(operation, MetadataError, "embedded NUL");
+          expectThrows(operation, "INVALID_ARGUMENT", "embedded NUL");
         }
 
         expect(file.getProperty("title")).toStrictEqual(beforeTitle);
@@ -337,8 +336,8 @@ describe("embedded NUL property keys fail identically on both backends", () => {
           } catch (error) {
             caught = error;
           }
-          expect(caught).toBeInstanceOf(MetadataError);
-          messages.push((caught as MetadataError).message);
+          expect(caught).toMatchObject({ code: "INVALID_ARGUMENT" });
+          messages.push((caught as Error).message);
         }
         errors[backend] = messages;
       } finally {

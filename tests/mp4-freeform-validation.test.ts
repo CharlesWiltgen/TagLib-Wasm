@@ -7,7 +7,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -17,15 +16,15 @@ function bytesContain(bytes: Uint8Array, text: string): boolean {
   return new TextDecoder("latin1").decode(bytes).includes(text);
 }
 
-function expectMetadataError(operation: () => void): string {
+function expectInvalidArgument(operation: () => void): string {
   let caught: unknown;
   try {
     operation();
   } catch (error) {
     caught = error;
   }
-  expect(caught).toBeInstanceOf(MetadataError);
-  return (caught as MetadataError).message;
+  expect(caught).toMatchObject({ code: "INVALID_ARGUMENT" });
+  return (caught as Error).message;
 }
 
 describe("MP4 embedded-NUL atom names", () => {
@@ -54,14 +53,14 @@ describe("MP4 embedded-NUL atom names", () => {
       const file = await tl.open(seed);
       let saved: Uint8Array;
       try {
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setMP4Item("----:com.apple.iTunes:MOOD\0OTHER", "bad"),
         );
-        expectMetadataError(() => file.setMP4Item("\0abc", "bad"));
-        expectMetadataError(() =>
+        expectInvalidArgument(() => file.setMP4Item("\0abc", "bad"));
+        expectInvalidArgument(() =>
           file.removeMP4Item("----:com.apple.iTunes:MOOD\0OTHER"),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setMP4FreeformItems([
             {
               mean: "com.apple.iTunes",
@@ -77,7 +76,7 @@ describe("MP4 embedded-NUL atom names", () => {
             },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setMP4FreeformItems([
             {
               mean: "com.apple.iTunes\0OTHER",
@@ -124,11 +123,11 @@ describe("MP4 embedded-NUL atom names", () => {
       );
       try {
         errors[backend] = [
-          expectMetadataError(() =>
+          expectInvalidArgument(() =>
             file.setMP4Item("----:com.apple.iTunes:MOOD\0OTHER", "x"),
           ),
-          expectMetadataError(() => file.setMP4Item("\0abc", "x")),
-          expectMetadataError(() =>
+          expectInvalidArgument(() => file.setMP4Item("\0abc", "x")),
+          expectInvalidArgument(() =>
             file.setMP4FreeformItems([
               {
                 mean: "com.apple.iTunes",

@@ -4,6 +4,10 @@
  * class so AudioFileImpl can focus on save/state.
  */
 
+import {
+  unsupportedOperation,
+  invalidArgument,
+} from "../errors/argument-error.ts";
 import type { RawChapter, RawLyrics } from "../wasm.ts";
 import type { Picture } from "../types.ts";
 import { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";
@@ -33,11 +37,7 @@ import {
   assertMp3,
   toPublicFrame,
 } from "./id3v2-frames.ts";
-import {
-  MetadataError,
-  SUPPORTED_FORMATS,
-  UnsupportedFormatError,
-} from "../errors.ts";
+import { SUPPORTED_FORMATS } from "../errors.ts";
 import { normalized, type NormalizedRating } from "../utils/rating.ts";
 import { isWriteBack } from "../utils/same-value.ts";
 import { BaseAudioFileImpl } from "./audio-file-base.ts";
@@ -104,10 +104,7 @@ const PICTURE_FORMATS = SUPPORTED_FORMATS.filter(
 
 function assertPicturesSupported(format: string): void {
   if (!Object.hasOwn(PICTURE_UNSUPPORTED_FORMATS, format)) return;
-  throw new UnsupportedFormatError(format, PICTURE_FORMATS, {
-    operation: "pictures",
-    reason: "The format has no picture-capable tag.",
-  });
+  throw unsupportedOperation("pictures", format, PICTURE_FORMATS);
 }
 
 /** @internal Intermediate base; use AudioFileImpl. */
@@ -206,9 +203,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     // MPEG::File), so "AAC" is admitted alongside "MP3" — the twin of the
     // assertMp3 widening in src/taglib/id3v2-frames.ts (taglib-v4n).
     if (fmt !== "MP3" && fmt !== "AAC" && fmt !== "MP4") {
-      throw new UnsupportedFormatError(fmt, ["MP3", "AAC", "MP4"], {
-        operation: "setChapters",
-      });
+      throw unsupportedOperation("setChapters", fmt, ["MP3", "AAC", "MP4"]);
     }
     for (const chapter of chapters) {
       if (chapter.title !== undefined) {
@@ -350,10 +345,10 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
           r.counter < 0 ||
           r.counter > 0xffffffff)
       ) {
-        throw new MetadataError(
-          "write",
-          `Rating counter must be a non-negative integer: got ${r.counter}`,
+        throw invalidArgument(
           "counter",
+          `Rating counter must be a non-negative integer: got ${r.counter}`,
+          { operation: "write" },
         );
       }
     }

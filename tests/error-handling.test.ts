@@ -21,9 +21,7 @@ import {
   type isMetadataError,
   isTagLibError,
   isUnsupportedFormatError,
-  type MetadataError,
   type TagLibInitializationError,
-  UnsupportedFormatError,
 } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 
@@ -65,13 +63,13 @@ describe("Error Handling", () => {
     try {
       expectThrows(
         () => file.getMP4Item("----:com.apple.iTunes:iTunNORM"),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
         "MP3",
       );
 
       expectThrows(
         () => file.setMP4Item("test", "value"),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
         "MP3",
       );
     } finally {

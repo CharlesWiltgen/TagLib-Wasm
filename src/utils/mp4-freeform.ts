@@ -6,12 +6,12 @@
  * string, `integer` to a number, and leaves every other type as bytes.
  */
 
+import { invalidArgument } from "../errors/argument-error.ts";
 import type {
   MP4FreeformItem,
   MP4FreeformType,
   RawMP4FreeformItem,
 } from "../types/tags.ts";
-import { MetadataError } from "../errors.ts";
 import {
   assertStorableString,
   assertWellFormedString,
@@ -61,9 +61,10 @@ function freeformCode(type: MP4FreeformType, typeCode?: number): number {
       typeCode < 0 ||
       typeCode > 255
     ) {
-      throw new MetadataError(
-        "write",
+      throw invalidArgument(
+        "typeCode",
         'MP4 freeform type "other" requires typeCode 0..255',
+        { operation: "write" },
       );
     }
     return typeCode;
@@ -81,7 +82,9 @@ function atomPartProblem(value: string): string | undefined {
 function validateAtomPart(label: string, value: string): void {
   const problem = atomPartProblem(value);
   if (problem !== undefined) {
-    throw new MetadataError("write", `MP4 freeform ${label} ${problem}`);
+    throw invalidArgument(label, `MP4 freeform ${label} ${problem}`, {
+      operation: "write",
+    });
   }
 }
 
@@ -113,9 +116,10 @@ function encodeFreeformValue(
 ): Uint8Array {
   if (type === "utf8") {
     if (typeof value !== "string") {
-      throw new MetadataError(
-        "write",
+      throw invalidArgument(
+        "value",
         'MP4 freeform type "utf8" requires a string value',
+        { operation: "write" },
       );
     }
     assertWellFormedString(value, "MP4 freeform utf8 value");
@@ -128,9 +132,10 @@ function encodeFreeformValue(
       value < INT32_MIN ||
       value > INT32_MAX
     ) {
-      throw new MetadataError(
-        "write",
+      throw invalidArgument(
+        "value",
         'MP4 freeform type "integer" requires an int32 value',
+        { operation: "write" },
       );
     }
     const bytes = new Uint8Array(4);
@@ -138,9 +143,10 @@ function encodeFreeformValue(
     return bytes;
   }
   if (!(value instanceof Uint8Array)) {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      "value",
       `MP4 freeform type "${type}" requires a Uint8Array value`,
+      { operation: "write" },
     );
   }
   return new Uint8Array(value);
@@ -154,9 +160,10 @@ function decodeUtf8Strictly(bytes: Uint8Array): string {
     encoded.length !== bytes.length ||
     encoded.some((byte, index) => byte !== bytes[index])
   ) {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      "value",
       "Invalid MP4 freeform utf8 value: the bytes are not well-formed UTF-8",
+      { operation: "write" },
     );
   }
   return text;
@@ -187,9 +194,10 @@ export function validateFreeformItems(items: readonly MP4FreeformItem[]): void {
     assertStorableString(item.name, "MP4 freeform name");
     if (item.type === "utf8") {
       if (typeof item.value !== "string") {
-        throw new MetadataError(
-          "write",
+        throw invalidArgument(
+          "value",
           'MP4 freeform type "utf8" requires a string value',
+          { operation: "write" },
         );
       }
       assertStorableString(item.value, "MP4 freeform utf8 value");
@@ -198,9 +206,10 @@ export function validateFreeformItems(items: readonly MP4FreeformItem[]): void {
     const type = freeformCode(item.type, item.typeCode);
     const previous = types.get(atom);
     if (previous !== undefined && previous !== type) {
-      throw new MetadataError(
-        "write",
+      throw invalidArgument(
+        "items",
         `MP4 freeform atom "${item.mean}:${item.name}" cannot mix AtomDataType codes ${previous} and ${type}`,
+        { operation: "write" },
       );
     }
     types.set(atom, type);

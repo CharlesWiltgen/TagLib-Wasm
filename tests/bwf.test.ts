@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { expectThrows } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
-import { UnsupportedFormatError } from "../src/errors.ts";
 import type { BroadcastAudioExtension } from "../src/index.ts";
 
 const FILES = {
@@ -245,12 +244,12 @@ for (const backend of BACKENDS) {
   it(`[${backend}] setBext/setBextData/setIxml throw on MP3`, async () => {
     const f = await open(backend, FILES.mp3);
     try {
-      expectThrows(() => f.setBext(SAMPLE_BEXT), UnsupportedFormatError);
+      expectThrows(() => f.setBext(SAMPLE_BEXT), "UNSUPPORTED_OPERATION");
       expectThrows(
         () => f.setBextData(new Uint8Array(602)),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
       );
-      expectThrows(() => f.setIxml("<x/>"), UnsupportedFormatError);
+      expectThrows(() => f.setIxml("<x/>"), "UNSUPPORTED_OPERATION");
     } finally {
       f.dispose();
     }

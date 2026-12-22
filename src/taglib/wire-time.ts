@@ -8,7 +8,7 @@
  * Nero stores signed 64-bit 100-nanosecond units (`ms * 10000`). "both" uses
  * the intersection of the two.
  */
-import { MetadataError } from "../errors.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
 
 export const ID3_TIME_MAX_MS = 4_294_967_295;
 /** QuickTime: unsigned 32-bit sample times at a fixed timescale of 1000. */
@@ -41,9 +41,10 @@ export function chapterTimeMs(
   label: string,
 ): number {
   if (!Number.isFinite(value)) {
-    throw new MetadataError(
-      "write",
-      `Invalid chapter ${label}: expected a finite number of milliseconds, got ${value}`,
+    throw invalidArgument(
+      label,
+      `The chapter ${label} must be a finite number of milliseconds: got ${value}`,
+      { operation: "write" },
     );
   }
   return Math.min(maxMs, Math.max(0, Math.round(value)));

@@ -3,10 +3,10 @@
  * textual write before either binding sees a mutation, and complete lists are
  * validated before anything is written.
  */
+import { withCode } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { TEST_PICTURES } from "./test-utils.ts";
 
@@ -14,8 +14,8 @@ const BACKENDS = ["wasi", "emscripten"] as const;
 const APPLE = "com.apple.iTunes";
 const ILL = "Before\uD800After";
 
-function expectMetadataError(operation: () => void): void {
-  expect(operation).toThrow(MetadataError);
+function expectInvalidArgument(operation: () => void): void {
+  expect(operation).toThrow(withCode("INVALID_ARGUMENT"));
 }
 
 describe("well-formed string policy for structured writes", () => {
@@ -27,28 +27,28 @@ describe("well-formed string policy for structured writes", () => {
       );
       try {
         file.setMP4Item(`----:${APPLE}:KEEP`, "original");
-        expectMetadataError(() => file.setMP4Item(`----:${APPLE}:KEEP`, ILL));
-        expectMetadataError(() =>
+        expectInvalidArgument(() => file.setMP4Item(`----:${APPLE}:KEEP`, ILL));
+        expectInvalidArgument(() =>
           file.setMP4Item(`----:${APPLE}:\uD800`, "value"),
         );
-        expectMetadataError(() => file.removeMP4Item(`----:${APPLE}:\uD800`));
+        expectInvalidArgument(() => file.removeMP4Item(`----:${APPLE}:\uD800`));
         expect(file.getMP4Item(`----:${APPLE}:KEEP`)).toStrictEqual("original");
 
         file.setMP4FreeformItems([
           { mean: APPLE, name: "BASE", type: "utf8", value: "base" },
         ]);
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setMP4FreeformItems([
             { mean: APPLE, name: "FIRST", type: "utf8", value: "ok" },
             { mean: APPLE, name: "SECOND", type: "utf8", value: ILL },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setMP4FreeformItems([
             { mean: `${APPLE}\uD800`, name: "X", type: "utf8", value: "ok" },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setMP4FreeformItems([
             { mean: APPLE, name: "X\uD800", type: "utf8", value: "ok" },
           ]),
@@ -68,13 +68,13 @@ describe("well-formed string policy for structured writes", () => {
       );
       try {
         file.setChapters([{ startTimeMs: 0, endTimeMs: 1000, title: "KEEP" }]);
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setChapters([
             { startTimeMs: 0, endTimeMs: 1000, title: "NEW" },
             { startTimeMs: 1000, endTimeMs: 2000, title: ILL },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setChapters([
             { startTimeMs: 0, endTimeMs: 1000, title: "OK", id: ILL },
           ]),
@@ -95,18 +95,18 @@ describe("well-formed string policy for structured writes", () => {
       try {
         file.setPictures([TEST_PICTURES.frontCover]);
         const before = file.getPictures().map((p) => p.description);
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setPictures([
             TEST_PICTURES.backCover,
             { ...TEST_PICTURES.frontCover, description: ILL },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setPictures([
             { ...TEST_PICTURES.frontCover, mimeType: `image/\uD800` },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.addPicture({ ...TEST_PICTURES.frontCover, description: ILL }),
         );
         expect(file.getPictures().map((p) => p.description)).toStrictEqual(
@@ -131,7 +131,7 @@ describe("well-formed string policy for structured writes", () => {
           },
         ]);
         const before = file.getSynchronizedLyrics();
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setSynchronizedLyrics([
             {
               language: "eng",
@@ -141,7 +141,7 @@ describe("well-formed string policy for structured writes", () => {
             { language: "eng", description: ILL, lines: [] },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setSynchronizedLyrics([
             {
               language: "eng",
@@ -149,7 +149,7 @@ describe("well-formed string policy for structured writes", () => {
             },
           ]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setSynchronizedLyrics([{ language: ILL, lines: [] }]),
         );
         expect(file.getSynchronizedLyrics()).toStrictEqual(before);
@@ -166,13 +166,13 @@ describe("well-formed string policy for structured writes", () => {
       try {
         file.setLyrics([{ text: "KEEP" }]);
         const before = file.getLyrics();
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setLyrics([{ text: "NEW" }, { text: ILL }]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setLyrics([{ text: "OK", description: ILL }]),
         );
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setLyrics([{ text: "OK", language: ILL }]),
         );
         expect(file.getLyrics()).toStrictEqual(before);
@@ -191,13 +191,13 @@ describe("well-formed string policy for structured writes", () => {
           { rating: 0.5, email: "keep@example.com", counter: 1 },
         ]);
         const before = file.getRatings();
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
           file.setRatings([
             { rating: 0.25, email: "new@example.com", counter: 0 },
             { rating: 0.75, email: ILL, counter: 0 },
           ]),
         );
-        expectMetadataError(() => file.setRating(0.4, ILL));
+        expectInvalidArgument(() => file.setRating(0.4, ILL));
         expect(file.getRatings()).toStrictEqual(before);
       } finally {
         file.dispose();
@@ -211,7 +211,7 @@ describe("well-formed string policy for structured writes", () => {
       );
       try {
         file.setIxml("<x>keep</x>");
-        expectMetadataError(() => file.setIxml("<x>\uD800</x>"));
+        expectInvalidArgument(() => file.setIxml("<x>\uD800</x>"));
         expect(file.getIxml()).toStrictEqual("<x>keep</x>");
 
         const bext = {
@@ -225,8 +225,10 @@ describe("well-formed string policy for structured writes", () => {
           codingHistory: "A=PCM\r\n",
         };
         file.setBext(bext);
-        expectMetadataError(() => file.setBext({ ...bext, description: ILL }));
-        expectMetadataError(() =>
+        expectInvalidArgument(() =>
+          file.setBext({ ...bext, description: ILL }),
+        );
+        expectInvalidArgument(() =>
           file.setBext({ ...bext, codingHistory: `A=PCM\uD800` }),
         );
         expect(file.getBext()?.description).toStrictEqual("KEEP");

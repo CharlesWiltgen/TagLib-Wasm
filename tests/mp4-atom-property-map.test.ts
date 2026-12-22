@@ -7,7 +7,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -60,9 +59,9 @@ describe("MP4 exact-atom mapped handlers", () => {
       try {
         expectThrows(
           () => file.setMP4Item("covr", "not-an-image"),
-          MetadataError,
+          "INVALID_ARGUMENT",
         );
-        expectThrows(() => file.setMP4Item("stem", "1"), MetadataError);
+        expectThrows(() => file.setMP4Item("stem", "1"), "INVALID_ARGUMENT");
       } finally {
         file.dispose();
       }

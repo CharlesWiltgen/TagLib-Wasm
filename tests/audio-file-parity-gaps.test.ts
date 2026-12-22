@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import type { PropertyMap } from "../src/types.ts";
-import { FileOperationError, MetadataError } from "../src/errors.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
@@ -190,14 +190,14 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
                 artist: "Kept back",
                 title: value,
               } as unknown as PropertyMap),
-            MetadataError,
+            "INVALID_ARGUMENT",
             '"title"',
           );
         }
         for (const map of ["title", null, ["title"], 5]) {
           expectThrows(
             () => file.setProperties(map as unknown as PropertyMap),
-            MetadataError,
+            "INVALID_ARGUMENT",
             "property map",
           );
         }
@@ -284,7 +284,7 @@ describe("AudioFile parity: tag() text setters take strings only", () => {
         for (const value of [undefined, null, 123, ["a", "b"]]) {
           expectThrows(
             () => file.tag().setTitle(value as unknown as string),
-            MetadataError,
+            "INVALID_ARGUMENT",
             "must be a string",
           );
         }

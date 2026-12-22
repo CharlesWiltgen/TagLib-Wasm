@@ -17,7 +17,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError, MetadataError } from "../src/errors.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { mergeTagUpdates } from "../src/utils/tag-mapping.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -715,10 +715,10 @@ describe("MP4 freeform key grammar", () => {
         for (const key of INVALID) {
           const setError = expectThrows(
             () => file.setMP4Item(key, "v"),
-            MetadataError,
+            "INVALID_ARGUMENT",
           );
           expect(setError.message).toContain("----:mean:name");
-          expectThrows(() => file.removeMP4Item(key), MetadataError);
+          expectThrows(() => file.removeMP4Item(key), "INVALID_ARGUMENT");
         }
       } finally {
         file.dispose();

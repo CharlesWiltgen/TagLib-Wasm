@@ -24,7 +24,7 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError, MetadataError } from "../src/errors.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import {
@@ -313,7 +313,7 @@ describe("MP4 freeform-list writes are atomic", () => {
                 value: new Uint8Array(1_048_577),
               },
             ]),
-          MetadataError,
+          "INVALID_ARGUMENT",
           "1 MiB",
         );
         expect(

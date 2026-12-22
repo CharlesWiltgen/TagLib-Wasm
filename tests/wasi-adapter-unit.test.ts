@@ -11,7 +11,6 @@ import {
 } from "./_assert-helpers.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/index.ts";
 import { readTagsFromWasm } from "./wasi-test-helpers.ts";
-import { MetadataError } from "../src/errors.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import {
   asciiUpper,

@@ -79,3 +79,8 @@ export async function expectRejects<E extends Error = TagLibError>(
   }
   return expectError(thrown, expected, messageIncludes);
 }
+
+/** For `toThrow()`: a TagLibError with this code. */
+export function withCode(code: TagLibErrorCode): unknown {
+  return expect.objectContaining({ name: "TagLibError", code });
+}

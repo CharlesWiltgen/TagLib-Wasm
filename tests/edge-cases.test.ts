@@ -18,7 +18,6 @@ import {
 import {
   FileOperationError,
   InvalidFormatError,
-  type MetadataError,
   type TagLibInitializationError,
 } from "../src/errors.ts";
 import { TEST_FILES } from "./test-utils.ts";

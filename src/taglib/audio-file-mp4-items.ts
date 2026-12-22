@@ -3,6 +3,11 @@
  * atoms through the property surface, freeform atoms through the item API.
  */
 
+import { taglibError } from "../errors/base.ts";
+import {
+  unsupportedOperation,
+  invalidArgument,
+} from "../errors/argument-error.ts";
 import { isWriteBack } from "../utils/same-value.ts";
 import type { WasmFileHandle } from "../wasm.ts";
 import type { FileType, MP4FreeformItem } from "../types.ts";
@@ -13,13 +18,12 @@ import {
   toRawFreeformItem,
   validateFreeformItems,
 } from "../utils/mp4-freeform.ts";
-import { MetadataError, UnsupportedFormatError } from "../errors.ts";
 import { assertStorableString } from "./string-input.ts";
 
 /** Throw unless the format is MP4/M4A. */
 function assertMp4(handle: WasmFileHandle, format: FileType): void {
   if (!handle.isMP4()) {
-    throw new UnsupportedFormatError(format, ["MP4", "M4A"]);
+    throw unsupportedOperation("MP4 items", format, ["MP4", "M4A"]);
   }
 }
 
@@ -37,16 +41,17 @@ export const REJECTED_MP4_ITEM_ATOMS: ReadonlySet<string> = new Set([
  */
 export function assertItemKey(key: string, operation: "read" | "write"): void {
   if (REJECTED_MP4_ITEM_ATOMS.has(key)) {
-    throw new MetadataError(
-      operation,
+    throw invalidArgument(
+      "key",
       `"${key}" is a complex MP4 atom: use the picture or chapter API`,
+      { operation },
     );
   }
   if (key === "gnre") {
-    throw new MetadataError(
-      operation,
+    throw invalidArgument(
+      "key",
       `"gnre" is the legacy numeric genre atom and cannot round-trip through the exact-item API: use getProperty("genre") or setProperty("genre", ...) instead`,
-      key,
+      { operation },
     );
   }
 }
@@ -54,9 +59,10 @@ export function assertItemKey(key: string, operation: "read" | "write"): void {
 /** `rtng` is the advisory byte: an integer 0-255, or empty to remove it. */
 function assertAdvisoryValue(value: string): void {
   if (value !== "" && (!/^\d+$/.test(value) || Number(value) > 255)) {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      "value",
       `"rtng" must be an integer 0-255 or empty: got "${value}"`,
+      { operation: "write" },
     );
   }
 }
@@ -95,7 +101,9 @@ export function setMP4ItemOnHandle(
   assertStorableString(key, "MP4 atom key");
   assertStorableString(value, "MP4 item value");
   if (new TextEncoder().encode(value).byteLength > MP4_ITEM_VALUE_LIMIT) {
-    throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
+    throw invalidArgument("value", "MP4 item values are limited to 1 MiB", {
+      operation: "write",
+    });
   }
   if (isWriteBack(value, () => getMP4ItemFromHandle(handle, format, key)))
     return;
@@ -132,10 +140,7 @@ export function getMP4FreeformItemsFromHandle(
 ): MP4FreeformItem[] {
   assertMp4(handle, format);
   if (!handle.getMP4FreeformItems) {
-    throw new MetadataError(
-      "read",
-      "MP4 freeform items are unavailable on this backend",
-    );
+    throw taglibError("INTERNAL", "This build has no freeform items", {});
   }
   return handle.getMP4FreeformItems().map(fromRawFreeformItem);
 }
@@ -147,16 +152,15 @@ export function setMP4FreeformItemsOnHandle(
 ): void {
   assertMp4(handle, format);
   if (!handle.setMP4FreeformItems) {
-    throw new MetadataError(
-      "write",
-      "MP4 freeform items are unavailable on this backend",
-    );
+    throw taglibError("INTERNAL", "This build has no freeform items", {});
   }
   validateFreeformItems(items);
   const rawItems = items.map(toRawFreeformItem);
   for (const item of rawItems) {
     if (item.value.byteLength > MP4_ITEM_VALUE_LIMIT) {
-      throw new MetadataError("write", "MP4 item values are limited to 1 MiB");
+      throw invalidArgument("items", "MP4 item values are limited to 1 MiB", {
+        operation: "write",
+      });
     }
   }
   handle.setMP4FreeformItems(rawItems);
@@ -168,24 +172,27 @@ export function setMP4FreeformItemsOnHandle(
  */
 function assertItemKeyForm(key: string): void {
   if (key.includes("\0")) {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      "key",
       `MP4 atom names cannot contain embedded NUL bytes: ${JSON.stringify(key)}`,
+      { operation: "write" },
     );
   }
   if (key.startsWith("----")) {
     if (parseFreeformAtomKey(key) === undefined) {
-      throw new MetadataError(
-        "write",
+      throw invalidArgument(
+        "key",
         `"${key}" is not a valid ----:mean:name MP4 freeform key`,
+        { operation: "write" },
       );
     }
     return;
   }
   if (!isMp4FourCC(key)) {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      "key",
       `"${key}" is not an MP4 4CC atom name or a ----:mean:name freeform key`,
+      { operation: "write" },
     );
   }
 }

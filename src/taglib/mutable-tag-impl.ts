@@ -6,9 +6,9 @@
  * changes every copy of the field exactly as setProperties does.
  */
 
+import { invalidArgument } from "../errors/argument-error.ts";
 import type { FileHandle } from "../wasm.ts";
 import type { MutableTag } from "./mutable-tag.ts";
-import { MetadataError } from "../errors.ts";
 import {
   type BasicTagField,
   basicTagDate,
@@ -28,17 +28,19 @@ const UINT32_MAX = 0xffffffff;
  */
 function normalizeUnsignedInt(value: number, field: string): number {
   if (!Number.isFinite(value)) {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      field,
       `${field} must be a finite number: got ${String(value)}`,
+      { operation: "write" },
     );
   }
   if (value <= 0) return 0;
   const truncated = Math.trunc(value);
   if (truncated > UINT32_MAX) {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      field,
       `${field} is outside TagLib's unsigned 32-bit range: got ${value}`,
+      { operation: "write" },
     );
   }
   return truncated;
@@ -51,9 +53,10 @@ function normalizeUnsignedInt(value: number, field: string): number {
  */
 function requireString(value: unknown, field: string): string {
   if (typeof value !== "string") {
-    throw new MetadataError(
-      "write",
+    throw invalidArgument(
+      field,
       `${field} must be a string: got ${value === null ? "null" : typeof value}`,
+      { operation: "write" },
     );
   }
   return value;

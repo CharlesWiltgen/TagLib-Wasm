@@ -1,5 +1,5 @@
+import { invalidArgument } from "../errors/argument-error.ts";
 import type { Picture, PictureType } from "../types.ts";
-import { InvalidFormatError } from "../errors/classes.ts";
 
 /**
  * Convert a Picture object to a data URL for display in web browsers
@@ -52,7 +52,10 @@ export function dataURLToPicture(
   const regex = /^data:([^;]+);base64,(.+)$/;
   const matches = regex.exec(dataURL);
   if (!matches) {
-    throw new InvalidFormatError("Invalid data URL format");
+    throw invalidArgument(
+      "dataURL",
+      "It must be a base64 data URL, such as data:image/png;base64,…",
+    );
   }
 
   const [, mimeType, base64] = matches;

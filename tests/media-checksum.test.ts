@@ -30,11 +30,7 @@ import type { ByteRange } from "../src/taglib/media-ranges.ts";
 import { mediaChecksum } from "../src/taglib/audio-file-checksum.ts";
 import { getPlatformIO } from "../src/runtime/platform-io.ts";
 import { resolveFileIdentity } from "../src/utils/file.ts";
-import {
-  FileOperationError,
-  MetadataError,
-  UnsupportedFormatError,
-} from "../src/errors.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import { readMediaChecksum } from "../src/simple/index.ts";
 
@@ -145,7 +141,7 @@ forEachBackend("mediaChecksum", (adapter: BackendAdapter) => {
     );
     await expectRejects(
       () => adapter.mediaChecksum(mp3, "mp3", { basis: "pcm" }),
-      UnsupportedFormatError,
+      "UNSUPPORTED_OPERATION",
     );
   });
 
@@ -256,7 +252,7 @@ forEachBackend("mediaChecksum", (adapter: BackendAdapter) => {
     try {
       await expectRejects(
         () => file.mediaChecksum({ basis: "pcm" }),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
       );
     } finally {
       file.dispose();
@@ -308,7 +304,7 @@ it("the source rule prefers the file over the handle's image", async () => {
     await expectRejects(
       () =>
         mediaChecksum({ bytes: image, partiallyLoaded: true }, "mp3", () => io),
-      MetadataError,
+      "INTERNAL",
     );
   } finally {
     await rm(dir, { recursive: true }).catch(() => {});

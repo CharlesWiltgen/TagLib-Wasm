@@ -7,7 +7,6 @@
  */
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
-import { MetadataError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 
@@ -34,7 +33,7 @@ describe("chapter validation and 64-bit bounds", () => {
                 id: "a\0b",
               },
             ]),
-          MetadataError,
+          "INVALID_ARGUMENT",
           "NUL",
         );
         expect(
@@ -65,7 +64,7 @@ describe("chapter validation and 64-bit bounds", () => {
               { startTimeMs: 1000, title: "One" },
               { startTimeMs: Number.POSITIVE_INFINITY, title: "Two" },
             ]),
-          MetadataError,
+          "INVALID_ARGUMENT",
           "finite",
         );
         expect(file.getChapters()).toStrictEqual(existing);
@@ -75,7 +74,7 @@ describe("chapter validation and 64-bit bounds", () => {
               { startTimeMs: Number.NaN, title: "One" },
               { startTimeMs: 1000, title: "Two" },
             ]),
-          MetadataError,
+          "INVALID_ARGUMENT",
           "finite",
         );
         expect(file.getChapters()).toStrictEqual(existing);

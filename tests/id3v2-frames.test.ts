@@ -11,10 +11,7 @@ import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expectThrows } from "./_assert-helpers.ts";
-import {
-  MetadataError,
-  UnsupportedFormatError,
-} from "../src/errors/classes.ts";
+import { UnsupportedFormatError } from "../src/errors/classes.ts";
 import type { ExtendedTag } from "../src/types/tags.ts";
 import type { RawId3v2Frame } from "../src/wasm.ts";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
@@ -325,7 +322,7 @@ for (const backend of BACKENDS) {
     try {
       file.tag().setTitle("T");
       file.save();
-      expectThrows(() => file.getId3v2Frames("TP"), MetadataError);
+      expectThrows(() => file.getId3v2Frames("TP"), "INVALID_ARGUMENT");
     } finally {
       file.dispose();
     }
@@ -370,12 +367,12 @@ for (const backend of BACKENDS) {
     try {
       expectThrows(
         () => file.setId3v2Frames("bad!", [new Uint8Array([1])]),
-        MetadataError,
+        "INVALID_ARGUMENT",
       );
-      expectThrows(() => file.getId3v2Frames("toolong"), MetadataError);
+      expectThrows(() => file.getId3v2Frames("toolong"), "INVALID_ARGUMENT");
       expectThrows(
         () => file.setId3v2Frames("PRIV", [new Uint8Array(0)]),
-        MetadataError,
+        "INVALID_ARGUMENT",
       );
     } finally {
       file.dispose();
@@ -388,10 +385,10 @@ for (const backend of BACKENDS) {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const file = await taglib.open(new Uint8Array(await readFile(OGG_FIXTURE)));
     try {
-      expectThrows(() => file.getId3v2Frames(), UnsupportedFormatError);
+      expectThrows(() => file.getId3v2Frames(), "UNSUPPORTED_OPERATION");
       expectThrows(
         () => file.setId3v2Frames("RGAD", [new Uint8Array([1])]),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
       );
     } finally {
       file.dispose();

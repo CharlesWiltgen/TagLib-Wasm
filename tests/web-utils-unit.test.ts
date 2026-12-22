@@ -151,7 +151,7 @@ describe("dataURLToPicture", () => {
     expectThrows(
       () => dataURLToPicture("image/jpeg;base64,AA=="),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 
@@ -159,19 +159,23 @@ describe("dataURLToPicture", () => {
     expectThrows(
       () => dataURLToPicture("data:image/jpeg,AA=="),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 
   it("should throw on empty string", () => {
-    expectThrows(() => dataURLToPicture(""), Error, "Invalid data URL format");
+    expectThrows(
+      () => dataURLToPicture(""),
+      Error,
+      "It must be a base64 data URL",
+    );
   });
 
   it("should throw on plain text", () => {
     expectThrows(
       () => dataURLToPicture("not a data url at all"),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 
@@ -179,7 +183,7 @@ describe("dataURLToPicture", () => {
     expectThrows(
       () => dataURLToPicture("data:image/jpeg;base64,"),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 });

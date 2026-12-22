@@ -6,7 +6,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, GNRE_GENRE_FIXTURES } from "./shared-fixtures.ts";
 
@@ -23,11 +22,15 @@ describe("MP4 exact-item gnre rejection", () => {
         file.setMP4Item("©gen", "Rock & Roll");
         expectThrows(
           () => file.setMP4Item("gnre", "18"),
-          MetadataError,
+          "INVALID_ARGUMENT",
           "gnre",
         );
-        expectThrows(() => file.removeMP4Item("gnre"), MetadataError, "gnre");
-        expectThrows(() => file.getMP4Item("gnre"), MetadataError, "gnre");
+        expectThrows(
+          () => file.removeMP4Item("gnre"),
+          "INVALID_ARGUMENT",
+          "gnre",
+        );
+        expectThrows(() => file.getMP4Item("gnre"), "INVALID_ARGUMENT", "gnre");
         expect(file.getMP4Item("©gen")).toStrictEqual("Rock & Roll");
       } finally {
         file.dispose();
@@ -41,7 +44,7 @@ describe("MP4 exact-item gnre rejection", () => {
       );
       try {
         expect(file.tag().genre).toStrictEqual("Rock");
-        expectThrows(() => file.getMP4Item("gnre"), MetadataError, "gnre");
+        expectThrows(() => file.getMP4Item("gnre"), "INVALID_ARGUMENT", "gnre");
       } finally {
         file.dispose();
       }

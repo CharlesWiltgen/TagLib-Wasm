@@ -19,7 +19,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError, MetadataError } from "../src/errors.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import type { SaveOptions } from "../src/types/save-options.ts";
@@ -1153,10 +1153,10 @@ describe("MP4 item key grammar reserves ----", () => {
       try {
         const error = expectThrows(
           () => file.setMP4Item("----", "value"),
-          MetadataError,
+          "INVALID_ARGUMENT",
         );
         expect(error.message).toContain("----:mean:name");
-        expectThrows(() => file.removeMP4Item("----"), MetadataError);
+        expectThrows(() => file.removeMP4Item("----"), "INVALID_ARGUMENT");
       } finally {
         file.dispose();
       }

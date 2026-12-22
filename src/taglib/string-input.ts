@@ -12,8 +12,7 @@
  * back. A SYLT language is three raw bytes, not text, and may hold NULs
  * (assertWellFormedString).
  */
-
-import { MetadataError } from "../errors.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
 
 /** True when `value` contains an unpaired UTF-16 surrogate code unit. */
 export function hasUnpairedSurrogate(value: string): boolean {
@@ -33,9 +32,10 @@ export function hasUnpairedSurrogate(value: string): boolean {
 /** Reject a string that cannot cross the UTF-8 boundary losslessly. */
 export function assertWellFormedString(value: string, label: string): void {
   if (hasUnpairedSurrogate(value)) {
-    throw new MetadataError(
-      "write",
-      `Invalid ${label}: contains an unpaired UTF-16 surrogate`,
+    throw invalidArgument(
+      label,
+      `The ${label} contains an unpaired UTF-16 surrogate`,
+      { operation: "write" },
     );
   }
 }
@@ -51,9 +51,10 @@ export function assertStorableString(
 ): void {
   assertWellFormedString(value, label);
   if (value.includes("\0")) {
-    throw new MetadataError(
-      "write",
-      `Invalid ${label}: contains an embedded NUL, which no tag can store${nulRemedy === undefined ? "" : `; ${nulRemedy}`}`,
+    throw invalidArgument(
+      label,
+      `The ${label} contains an embedded NUL, which no tag can store${nulRemedy === undefined ? "" : `; ${nulRemedy}`}`,
+      { operation: "write" },
     );
   }
 }

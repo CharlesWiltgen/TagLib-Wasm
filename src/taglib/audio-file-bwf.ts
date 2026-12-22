@@ -4,10 +4,10 @@
  * plus the already-resolved format string (for the unsupported-format guard).
  */
 
+import { unsupportedOperation } from "../errors/argument-error.ts";
 import type { FileHandle } from "../wasm.ts";
 import type { BroadcastAudioExtension } from "../types/bwf.ts";
 import { decodeBext, encodeBext } from "../bwf/bext.ts";
-import { UnsupportedFormatError } from "../errors.ts";
 import { isWriteBack } from "../utils/same-value.ts";
 import { assertStorableString } from "./string-input.ts";
 
@@ -15,9 +15,7 @@ const BWF_FORMATS = new Set(["WAV", "FLAC"]);
 
 function requireBwf(format: string): void {
   if (!BWF_FORMATS.has(format)) {
-    throw new UnsupportedFormatError(format, ["WAV", "FLAC"], {
-      operation: "BWF metadata",
-    });
+    throw unsupportedOperation("BWF metadata", format, ["WAV", "FLAC"]);
   }
 }
 

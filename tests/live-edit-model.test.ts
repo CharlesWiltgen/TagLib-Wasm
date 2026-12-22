@@ -7,6 +7,7 @@
  * `"both"` chapter style, and a same-file destination's identity).
  */
 
+import { isTagLibError } from "../src/errors.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,11 +20,7 @@ import {
   setBufferMode,
 } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import {
-  FileOperationError,
-  type TagLibError,
-  UnsupportedFormatError,
-} from "../src/errors.ts";
+import { FileOperationError, type TagLibError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
@@ -3140,7 +3137,7 @@ describe("writing back what was read saves the same bytes as no edit", () => {
     try {
       return call();
     } catch (error) {
-      if (error instanceof UnsupportedFormatError) return undefined;
+      if (isTagLibError(error, "UNSUPPORTED_OPERATION")) return undefined;
       throw error;
     }
   };

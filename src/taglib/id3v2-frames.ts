@@ -2,7 +2,10 @@
  * Validation and mapping helpers for the raw ID3v2 frame API (taglib-b67).
  */
 
-import { MetadataError, UnsupportedFormatError } from "../errors/classes.ts";
+import {
+  unsupportedOperation,
+  invalidArgument,
+} from "../errors/argument-error.ts";
 import type { RawId3v2Frame } from "../wasm.ts";
 import type { Id3v2Frame } from "../constants/complex-properties.ts";
 
@@ -13,7 +16,7 @@ export function assertMp3(format: string, operation = "id3v2Frames"): void {
   // ADTS / raw AAC carries ID3v2 as well (TagLib parses both through
   // MPEG::File), so the frame API accepts "AAC" too (taglib-v4n).
   if (format !== "MP3" && format !== "AAC") {
-    throw new UnsupportedFormatError(format, ["MP3", "AAC"], { operation });
+    throw unsupportedOperation(operation, format, ["MP3", "AAC"]);
   }
 }
 
@@ -38,9 +41,7 @@ export function carriesId3v2(format: string): boolean {
 
 export function assertId3v2Format(format: string): void {
   if (!carriesId3v2(format)) {
-    throw new UnsupportedFormatError(format, [...ID3V2_FORMATS], {
-      operation: "id3v2Frames",
-    });
+    throw unsupportedOperation("id3v2Frames", format, [...ID3V2_FORMATS]);
   }
 }
 
@@ -51,10 +52,10 @@ export function assertFrameId(
 ): void {
   const stored = operation !== "write" && STORED_FRAME_ID_PATTERN.test(id);
   if (!stored && !FRAME_ID_PATTERN.test(id)) {
-    throw new MetadataError(
-      operation === "read" ? "read" : "write",
-      `Invalid ID3v2 frame ID: "${id}". Frame IDs must match [A-Z0-9]{4}`,
-      id,
+    throw invalidArgument(
+      "id",
+      `An ID3v2 frame ID matches [A-Z0-9]{4}, and "${id}" does not`,
+      { operation: operation === "read" ? "read" : "write" },
     );
   }
 }
@@ -62,10 +63,10 @@ export function assertFrameId(
 export function assertFrameBodies(id: string, data: Uint8Array[]): void {
   for (const body of data) {
     if (body.length === 0) {
-      throw new MetadataError(
-        "write",
-        "Frame data must not be empty: zero-size ID3v2 frames are invalid",
-        id,
+      throw invalidArgument(
+        "data",
+        `An ID3v2 frame has at least one byte, and one given for ${id} has none`,
+        { operation: "write" },
       );
     }
   }

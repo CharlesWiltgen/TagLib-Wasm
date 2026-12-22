@@ -4,11 +4,11 @@
  * out-of-range inputs).
  */
 
+import { withCode } from "./_assert-helpers.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib.ts";
-import { MetadataError } from "../src/errors.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -37,7 +37,9 @@ describe("mutable tag numeric coercion", () => {
         expect(file.tag().year).toStrictEqual(2024);
         expect(file.getProperty("DATE")).toStrictEqual(["2024"]);
 
-        expect(() => file.tag().setYear(2 ** 32)).toThrow(MetadataError);
+        expect(() => file.tag().setYear(2 ** 32)).toThrow(
+          withCode("INVALID_ARGUMENT"),
+        );
         expect(file.tag().year).toStrictEqual(2024);
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();
@@ -68,8 +70,12 @@ describe("mutable tag numeric coercion", () => {
         expect(file.tag().track).toStrictEqual(7);
         expect(file.getProperty("TRACKNUMBER")).toStrictEqual(["7"]);
 
-        expect(() => file.tag().setTrack(2 ** 32)).toThrow(MetadataError);
-        expect(() => file.tag().setTrack(5, 2 ** 32)).toThrow(MetadataError);
+        expect(() => file.tag().setTrack(2 ** 32)).toThrow(
+          withCode("INVALID_ARGUMENT"),
+        );
+        expect(() => file.tag().setTrack(5, 2 ** 32)).toThrow(
+          withCode("INVALID_ARGUMENT"),
+        );
         expect(file.getProperty("TRACKNUMBER")).toStrictEqual(["7"]);
         expect(file.save()).toStrictEqual(true);
         saved = file.getFileBuffer();

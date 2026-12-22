@@ -25,7 +25,8 @@ describe("the MessagePack codec", () => {
         { depthSize: "small" },
         text,
         fc.integer(),
-        fc.double({ noNaN: true }),
+        // MessagePack has no -0 of an integer.
+        fc.double({ noNaN: true }).map((n) => n + 0),
         fc.boolean(),
         fc.constant(null),
         fc.uint8Array({ maxLength: 300 }),

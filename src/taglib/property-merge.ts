@@ -7,6 +7,7 @@
  * edits all agree on which native keys one field owns.
  */
 
+import { invalidArgument } from "../errors/argument-error.ts";
 import {
   asciiUpper,
   canonicalPropertyKey,
@@ -15,7 +16,6 @@ import {
   propertySpellingRank,
   toTagLibKey,
 } from "../constants/properties.ts";
-import { MetadataError } from "../errors.ts";
 import { propertyNotStored } from "../errors/base.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodeMessagePack } from "../msgpack/encoder.ts";
@@ -25,7 +25,9 @@ import { assertStorableString } from "./string-input.ts";
 /** Reject a property key the native stores cannot represent safely. */
 export function assertValidPropertyKey(key: string): void {
   if (key.length === 0) {
-    throw new MetadataError("write", "Property keys cannot be empty");
+    throw invalidArgument("key", "Property keys cannot be empty", {
+      operation: "write",
+    });
   }
   assertStorableString(key, `property key ${JSON.stringify(key)}`);
 }
@@ -36,9 +38,10 @@ function propertyValueList(key: string, given: unknown): readonly string[] {
   const values: string[] = [];
   for (const value of entries) {
     if (typeof value !== "string") {
-      throw new MetadataError(
-        "write",
-        `Invalid property value for ${JSON.stringify(key)}: Expected a string or a list of strings, got ${value === null ? "null" : typeof value}`,
+      throw invalidArgument(
+        key,
+        `The value of a property is a string or a list of strings: got ${value === null ? "null" : typeof value} for ${JSON.stringify(key)}`,
+        { operation: "write" },
       );
     }
     assertStorableString(
@@ -114,9 +117,10 @@ function settleFieldEdit(
 /** What `update` says about each field it names, by canonical wire key. */
 function settledFields(update: PropertyInput): Map<string, FieldEdit> {
   if (typeof update !== "object" || update === null || Array.isArray(update)) {
-    throw new MetadataError(
-      "write",
-      `Invalid property map: Expected an object of property names and values, got ${Array.isArray(update) ? "a list" : update === null ? "null" : typeof update}`,
+    throw invalidArgument(
+      "properties",
+      `A property map is an object of property names and values: got ${Array.isArray(update) ? "a list" : update === null ? "null" : typeof update}`,
+      { operation: "write" },
     );
   }
   const fields = new Map<string, FieldEdit>();

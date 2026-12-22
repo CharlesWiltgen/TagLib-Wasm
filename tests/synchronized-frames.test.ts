@@ -3,12 +3,12 @@
  * (ETCO) across both Wasm backends (taglib-qmec).
  */
 
+import { withCode } from "./_assert-helpers.ts";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
-import { UnsupportedFormatError } from "../src/errors.ts";
 import type {
   AudioFile,
   EventTimingCodes,
@@ -146,14 +146,16 @@ for (const backend of BACKENDS) {
     const file = await taglib.open(new Uint8Array(await readFile(FLAC)));
     try {
       expect(() => file.getSynchronizedLyrics()).toThrow(
-        UnsupportedFormatError,
+        withCode("UNSUPPORTED_OPERATION"),
       );
-      expect(() => file.getEventTimingCodes()).toThrow(UnsupportedFormatError);
+      expect(() => file.getEventTimingCodes()).toThrow(
+        withCode("UNSUPPORTED_OPERATION"),
+      );
       expect(() => file.setSynchronizedLyrics([])).toThrow(
-        UnsupportedFormatError,
+        withCode("UNSUPPORTED_OPERATION"),
       );
       expect(() => file.setEventTimingCodes(null)).toThrow(
-        UnsupportedFormatError,
+        withCode("UNSUPPORTED_OPERATION"),
       );
     } finally {
       file.dispose();

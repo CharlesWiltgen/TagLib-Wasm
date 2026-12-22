@@ -14,7 +14,6 @@ import { expect, it } from "vite-plus/test";
 import { expectThrows } from "./_assert-helpers.ts";
 import fc from "fast-check";
 import { TagLib } from "../src/taglib.ts";
-import { UnsupportedFormatError } from "../src/errors.ts";
 import type { Chapter, SetChaptersOptions } from "../src/index.ts";
 
 // Compile-time: the public Chapter/SetChaptersOptions shapes.
@@ -273,7 +272,7 @@ for (const backend of BACKENDS) {
     try {
       expectThrows(
         () => file.setChapters([{ startTimeMs: 0, title: "x" }]),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
       );
     } finally {
       file.dispose();
