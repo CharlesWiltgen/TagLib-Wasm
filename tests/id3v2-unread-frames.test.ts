@@ -856,11 +856,13 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       ) => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const file = await tl.open(source);
-        const start = performance.now();
+        // Processor time: the clock also counts what else the machine does.
+        const start = process.cpuUsage();
         edit(file);
         file.save();
         file.dispose();
-        return performance.now() - start;
+        const { user, system } = process.cpuUsage(start);
+        return (user + system) / 1000;
       };
       // 10 s when each frame was looked for among all others.
       const many = await FILES.mp3(

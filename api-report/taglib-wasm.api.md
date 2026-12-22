@@ -151,8 +151,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // (undocumented)
     getFileBuffer(): Uint8Array;
     // (undocumented)
-    protected isPartiallyLoaded(): boolean;
-    // (undocumented)
     mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
     // (undocumented)
     save(options?: SaveOptions): boolean;
