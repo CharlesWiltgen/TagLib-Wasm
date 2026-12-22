@@ -27,7 +27,7 @@ import {
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
-import { encodePropertyMap } from "../src/msgpack/encoder.ts";
+import { encodeMessagePack } from "../src/msgpack/encoder.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { parseYear } from "../src/utils/mirror-fields.ts";
@@ -576,7 +576,7 @@ describe("native property patch decoding agrees on both bindings", () => {
   ];
   /** A patch whose one key is not UTF-8 (FF FF FF FF on the wire). */
   const nonUtf8Key = (() => {
-    const bytes = encodePropertyMap(
+    const bytes = encodeMessagePack(
       toNativePropertyPatch({ "\u0001\u0002\u0003\u0004": ["Bad"] }),
     );
     const at = bytes.findIndex(
@@ -595,7 +595,7 @@ describe("native property patch decoding agrees on both bindings", () => {
   const wire = (patch: unknown): Uint8Array =>
     patch instanceof Uint8Array && !("edits" in patch)
       ? patch
-      : encodePropertyMap(patch as Parameters<typeof encodePropertyMap>[0]);
+      : encodeMessagePack(patch);
 
   it("[wasi] rejects every malformed shape", async () => {
     using wasi = await loadWasiHost({ wasmPath: "build/taglib-wasi.wasm" });

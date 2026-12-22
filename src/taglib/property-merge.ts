@@ -18,7 +18,7 @@ import {
 import { MetadataError } from "../errors.ts";
 import { propertyNotStored } from "../errors/base.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
-import { encodePropertyMap } from "../msgpack/encoder.ts";
+import { encodeMessagePack } from "../msgpack/encoder.ts";
 import type { PropertyInput, PropertyWriteOptions } from "../types/tags.ts";
 import { assertStorableString } from "./string-input.ts";
 
@@ -178,7 +178,7 @@ export function runPropertyEdit(
   const fields = settledFields(update);
   const strict = options?.strict === true;
   const { changed, notStored } = decodeMessagePack<NativePropertyOutcome>(
-    run(encodePropertyMap(nativePatch(fields, strict))),
+    run(encodeMessagePack(nativePatch(fields, strict))),
   );
   const refused = new Set(notStored);
   const keys = [...fields]

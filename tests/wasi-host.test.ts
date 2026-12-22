@@ -13,7 +13,8 @@ import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { join, resolve } from "node:path";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
-import { decodeTagData } from "../src/msgpack/decoder.ts";
+import { remapKeysFromTagLib } from "../src/constants/properties.ts";
+import { decodeMessagePack } from "../src/msgpack/decoder.ts";
 import type { ExtendedTag } from "../src/types.ts";
 
 type RawTag = Record<string, unknown>;
@@ -234,7 +235,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
     const tags = readTagsViaBuffer(wasi, fileData);
     // disc absent from kiss-snippet files
-    expect((tags as Record<string, unknown>).disc).toStrictEqual(undefined);
+    expect(tags.disc).toStrictEqual(undefined);
   });
 
   it("should decode BPM from WASI buffer path", async () => {
@@ -290,7 +291,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     const mp3Path = resolve(TEST_FILES_DIR, FORMAT_FILES.MP3.real);
     const audioData = new Uint8Array(await readFile(mp3Path));
     const msgpackData = readTagsFromWasm(wasi, audioData);
-    const tags = decodeTagData(msgpackData) as unknown as RawTag;
+    const tags = remapKeysFromTagLib(
+      decodeMessagePack<Record<string, unknown>>(msgpackData),
+    ) as unknown as RawTag;
 
     expect(tags.title).toStrictEqual("Kiss");
     expectDefined(tags.artist);

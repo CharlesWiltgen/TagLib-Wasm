@@ -269,12 +269,10 @@ export default defineConfig({
       {
         // Multi-runtime boundary code that necessarily uses `any` for
         // globalThis.Deno / .Bun / .process runtime detection. The old ESLint
-        // config turned the whole `no-unsafe-*` family off for these five
+        // config turned the whole `no-unsafe-*` family off for these three
         // files; oxlint's per-file `overrides` express the same thing.
         files: [
           "src/folder-api/file-processors.ts",
-          "src/msgpack/decoder.ts",
-          "src/msgpack/utils.ts",
           "src/runtime/detector.ts",
           "src/runtime/module-loader.ts",
         ],

@@ -6,7 +6,7 @@
  * parsed TagLib file the handle owns.
  */
 
-import { encodeStructuredWrite } from "../../msgpack/encoder.ts";
+import { encodeMessagePack } from "../../msgpack/encoder.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
@@ -196,7 +196,7 @@ export function applyLiveStructuredWrite(
   data: Record<string, unknown>,
   argument: string,
 ): void {
-  const bytes = encodeStructuredWrite(data);
+  const bytes = encodeMessagePack(data);
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   const result = wasi.tl_live_apply_write(handle, payload.ptr, payload.size);
@@ -214,7 +214,7 @@ export function setLivePictures(
   handle: number,
   pictures: unknown[],
 ): boolean {
-  const bytes = encodeStructuredWrite({ pictures });
+  const bytes = encodeMessagePack({ pictures });
   using arena = new WasmArena(wasi);
   const payload = arena.allocBuffer(bytes);
   const result = wasi.tl_live_set_pictures(handle, payload.ptr, payload.size);

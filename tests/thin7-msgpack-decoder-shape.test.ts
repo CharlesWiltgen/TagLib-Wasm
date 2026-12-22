@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { Decoder } from "@msgpack/msgpack";
 import { decodeMessagePackBytes } from "../src/msgpack/transport-decoder.ts";
 import { decodeMessagePack } from "../src/msgpack/decoder.ts";
-import { MetadataError } from "../src/errors.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 
 describe("msgpack BOM decoder compatibility guard", () => {
   it("fails explicitly when the dependency decoder loses decodeString", () => {
@@ -18,7 +18,7 @@ describe("msgpack BOM decoder compatibility guard", () => {
     try {
       const encoded = new Uint8Array([0xa1, 0x61]);
       expect(() => decodeMessagePackBytes(encoded)).toThrow(/incompatible/i);
-      expect(() => decodeMessagePack(encoded)).toThrow(MetadataError);
+      expectThrows(() => decodeMessagePack(encoded), "INTERNAL");
     } finally {
       proto.decodeString = original;
     }

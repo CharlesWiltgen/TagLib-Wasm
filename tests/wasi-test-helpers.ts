@@ -4,11 +4,12 @@
 
 import { statSync, writeFileSync } from "node:fs";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
-import { decodeTagData } from "../src/msgpack/decoder.ts";
+import { remapKeysFromTagLib } from "../src/constants/properties.ts";
+import { decodeMessagePack } from "../src/msgpack/decoder.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
 import { nativeError } from "../src/runtime/native-error.ts";
 import type { ExtendedTag } from "../src/types.ts";
-import { encodePropertyMap } from "../src/msgpack/encoder.ts";
+import { encodeMessagePack } from "../src/msgpack/encoder.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import { normalizeTagInput } from "../src/utils/tag-mapping.ts";
 
@@ -130,7 +131,7 @@ export function readTagsFromWasm(
 export function readTagsViaPath(
   wasi: WasiModule,
   virtualPath: string,
-): ReturnType<typeof decodeTagData> {
+): Record<string, unknown> {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(virtualPath);
   const handle = wasi.tl_live_open_path(pathAlloc.ptr);
@@ -139,7 +140,9 @@ export function readTagsViaPath(
     throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
   }
   try {
-    return decodeTagData(readLiveState(wasi, handle));
+    return remapKeysFromTagLib(
+      decodeMessagePack<Record<string, unknown>>(readLiveState(wasi, handle)),
+    );
   } finally {
     wasi.tl_live_dispose(handle);
   }
@@ -148,7 +151,7 @@ export function readTagsViaPath(
 export function readTagsViaBuffer(
   wasi: WasiModule,
   fileData: Uint8Array,
-): ReturnType<typeof decodeTagData> {
+): Record<string, unknown> {
   using arena = new WasmArena(wasi);
   const inputBuf = arena.allocBuffer(fileData);
   const handle = wasi.tl_live_open_buffer(inputBuf.ptr, inputBuf.size, 0);
@@ -157,7 +160,9 @@ export function readTagsViaBuffer(
     throw new Error(`tl_live_open_buffer (buffer) failed: ${errMsg}`);
   }
   try {
-    return decodeTagData(readLiveState(wasi, handle));
+    return remapKeysFromTagLib(
+      decodeMessagePack<Record<string, unknown>>(readLiveState(wasi, handle)),
+    );
   } finally {
     wasi.tl_live_dispose(handle);
   }
@@ -177,7 +182,7 @@ export function writeTagsWasi(
     throw new Error(`tl_live_open_path failed for ${virtualPath}: ${errMsg}`);
   }
   try {
-    const tagBytes = encodePropertyMap(
+    const tagBytes = encodeMessagePack(
       toNativePropertyPatch(normalizeTagInput(tags)),
     );
     const tagBuf = arena.allocBuffer(tagBytes);
