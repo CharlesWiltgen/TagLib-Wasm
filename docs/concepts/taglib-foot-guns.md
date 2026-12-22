@@ -572,6 +572,20 @@ full, and leaves such a field as it was. With `{ strict: true }` it throws `PROP
 
 **Tests.** `tests/not-stored.test.ts`.
 
+## FLAC: the first edit loses a track number, or a block that is too large
+
+**TagLib.** `FLAC::File::save()` fills a new Vorbis comment from the other tags, as short
+text and plain numbers. In a file without a Vorbis comment, the first edit lost the track
+number `A1` and the date `Spring 1999`. Where the file had ID3 tags, an edit of the
+composer cut a long title to 30 characters, `1999-05-06` to `1999` and `3/12` to `3`. A
+FLAC block holds 16 MB: `save()` left out a larger one without a word, so one very long
+text took every other field with it.
+
+**TagLib-Wasm.** A new Vorbis comment holds what was edited and nothing else. A save with
+a block that is too large throws, and changes nothing.
+
+**Tests.** `tests/flac-save.test.ts`.
+
 ## MP4: an edit rewrites every other atom
 
 **TagLib.** A save writes the whole list of tag atoms anew from what TagLib has read.

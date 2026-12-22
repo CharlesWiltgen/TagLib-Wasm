@@ -17,10 +17,13 @@
  *     audio was before (taglib_mp4_fragments.h);
  *   - the APEv2 tag is written over whatever size its footer claims
  *     (taglib_ape_tag.h);
- *   - the values of a WMA attribute keep their order (taglib_asf_value_order.h).
+ *   - the values of a WMA attribute keep their order (taglib_asf_value_order.h);
+ *   - a new Vorbis comment of a FLAC gets no copies from the other tags
+ *     (taglib_flac_save.h).
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
- * start cannot be proven (taglib_ape_tag.h), when TagLib does not find all parts of an
+ * start cannot be proven (taglib_ape_tag.h), when a FLAC block would be too large
+ * (taglib_flac_save.h), when TagLib does not find all parts of an
  * MP4 file (taglib_mp4_fragments.h), or when an ID3v2 frame would have
  * to be written anew that carries a header flag TagLib's renderer cannot
  * reproduce (opaque_id3v2_frame in taglib_id3v2_frames.h): the tag changes
@@ -31,6 +34,7 @@
 
 #include "taglib_ape_tag.h"
 #include "taglib_asf_value_order.h"
+#include "taglib_flac_save.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v23_text.h"
@@ -143,7 +147,8 @@ inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
         } else if (!stacked.whole) {
             kept = taglib_wasm::hold_id3v2_frames(file, version);
         }
-        return ref.save();
+        auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
+        return flac != nullptr ? taglib_wasm::save_flac(*flac) : ref.save();
     }
     return save_mpeg(*mpeg, options, keepComment30, version, kept, stacked);
 }
@@ -203,6 +208,16 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             "in a compressed moov or behind user data that ends in zeros, which "
             "QuickTime writes. A save could damage the audio. Nothing was written";
         return outcome;
+    }
+    if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(established)) {
+        const std::string over = taglib_wasm::oversized_flac_block(*flac);
+        if (!over.empty()) {
+            outcome.status = LiveSaveStatus::Refused;
+            outcome.message = "Cannot save: The " + over +
+                              " of this FLAC file would take more than the 16 MB "
+                              "that the format allows. Nothing was written";
+            return outcome;
+        }
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);
     if (ape.refused) {
