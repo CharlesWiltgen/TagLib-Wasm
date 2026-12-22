@@ -411,24 +411,36 @@ struct PartedEdit {
 };
 
 /**
- * Whether each total that \a numbers state is the one \a current shows for that
- * number: its total field, or what stands in the number itself. \a shown is
- * stated_fields(current).
+ * Whether \a numbers, entry by entry, are the ones in \a held, whatever totals stand
+ * beside those. An entry of 0 counts like any other: to drop it is an edit.
+ */
+inline bool same_entries(const TagLib::StringList& numbers,
+                         const TagLib::StringList& held) {
+    if (numbers.size() != held.size()) return false;
+    for (unsigned int i = 0; i < numbers.size(); ++i) {
+        if (numbers[i] != pair_totals_detail::numerator_of(held[i])) return false;
+    }
+    return true;
+}
+
+/**
+ * Whether each total that \a numbers state is one that \a current shows for that
+ * number: what stands in the number itself, or without that the total field. The
+ * first number is read with the total field in any case (own_total).
  */
 inline bool states_shown_totals(const TagLib::StringList& numbers,
                                 const pair_totals_detail::PairKeys& pair,
-                                const TagLib::PropertyMap& current,
-                                const TagLib::PropertyMap& shown) {
+                                const TagLib::PropertyMap& current) {
     using namespace pair_totals_detail;
     const TagLib::StringList held = current.value(pair.numberKey);
-    const TagLib::StringList separate = shown.value(pair.totalKey);
-    const bool apart = shows_total(by_field(current).value(pair.totalKey));
+    const TagLib::StringList separate = by_field(current).value(pair.totalKey);
+    const TagLib::String field = stated(first_non_empty(separate));
     for (unsigned int i = 0; i < numbers.size(); ++i) {
         if (!has_slash(numbers[i])) continue;
-        const TagLib::String total = !apart && i < held.size() && has_slash(held[i])
-                                         ? denominator_of(held[i])
-                                         : first_non_empty(separate);
-        if (stated(denominator_of(numbers[i])) != stated(total)) return false;
+        const TagLib::String total = stated(denominator_of(numbers[i]));
+        const bool own = i < held.size() && has_slash(held[i]);
+        if (total == (own ? stated(denominator_of(held[i])) : field)) continue;
+        if (i != 0 || !shows_total(separate) || total != field) return false;
     }
     return true;
 }
@@ -448,7 +460,9 @@ inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
         if (pair == nullptr || pair_totals_detail::stated_total(values).isEmpty()) {
             // No values is a removal, which every tag takes.
             const bool same =
-                !values.isEmpty() && shown.value(canonical_spelling(key)) == values;
+                !values.isEmpty() &&
+                (pair != nullptr ? same_entries(values, current.value(key))
+                                 : shown.value(canonical_spelling(key)) == values);
             (same ? edit.asShown : edit.changed)[key] = values;
             continue;
         }
@@ -458,8 +472,15 @@ inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
         stated[key] = values;
         stated = stated_fields(stated);
         const TagLib::StringList number = stated.value(key);
-        if (number == shown.value(key) &&
-            states_shown_totals(values, *pair, current, shown)) {
+        TagLib::StringList entries;
+        for (const auto& value : values) {
+            entries.append(pair_totals_detail::numerator_of(value));
+        }
+        const TagLib::StringList held = current.value(key);
+        // A file can hold a total alone, which "0/12" states too.
+        const bool sameNumbers =
+            held.isEmpty() ? number.isEmpty() : same_entries(entries, held);
+        if (sameNumbers && states_shown_totals(values, *pair, current)) {
             edit.asShown[key] = number;
             edit.asShown[pair->totalKey] = stated.value(pair->totalKey);
         } else {

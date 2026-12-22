@@ -3266,6 +3266,74 @@ describe("an edit that differs little from what was read is made", () => {
       }
     });
 
+    it(`[${backend}] a total that a number did not show is an edit`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const { mp3, flac, wma, wv, mka, wav } = FIXTURE_PATH;
+      const cases = [
+        [
+          ["3/12", "4"],
+          ["3/12", "4/12"],
+        ],
+        [
+          ["3", "4/12"],
+          ["3/12", "4/12"],
+        ],
+        [
+          ["3/12", "4"],
+          ["3", "4/12"],
+        ],
+        [
+          ["1/12", "2/12", "3"],
+          ["1/12", "2/12", "3/12"],
+        ],
+      ];
+      // A number of 0 is an entry too: to drop or move it is an edit.
+      cases.push(
+        [["0/0", "4/9"], ["4"]],
+        [["2/9", "0"], ["2/9"]],
+        [
+          ["0", "3/9"],
+          ["3/9", "0"],
+        ],
+      );
+      for (const path of [mp3, flac, wma, wv, mka, wav]) {
+        const source = new Uint8Array(await readFile(path));
+        for (const [held, edited] of cases) {
+          const file = await tl.open(source.slice());
+          file.setProperties({ trackNumber: held, discNumber: held });
+          file.save();
+          const before = file.properties();
+          file.setProperties({ trackNumber: edited, discNumber: edited });
+          file.save();
+          const { trackNumber, discNumber } = file.properties();
+          file.dispose();
+          expect(
+            [before.trackNumber, trackNumber, discNumber],
+            `${path} ${held.join()}`,
+          ).toStrictEqual([held, edited, edited]);
+        }
+      }
+    });
+
+    it(`[${backend}] a later number shows its own total, not the total field`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["TRACKNUMBER", "3/12"],
+          ["TRACKNUMBER", "4/13"],
+          ["TRACKTOTAL", "12"],
+        ],
+        ["TRACKNUMBER", "TRACKTOTAL"],
+      );
+      const file = await tl.open(source.slice());
+      file.setProperties({ trackNumber: ["3/12", "4/12"] });
+      file.save();
+      const { trackNumber } = file.properties();
+      file.dispose();
+      expect(trackNumber).toStrictEqual(["3/12", "4/12"]);
+    });
+
     it(`[${backend}] a pair given as "n/t" reaches every tag as one value`, async () => {
       // taglib-mfmy.49.8, ruling (b): with either half new, each tag that holds
       // a number takes both. A bare number keeps each tag's own total.
