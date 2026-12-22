@@ -563,8 +563,12 @@ who does not look, or a file with several tags, gives no sign that a value is mi
 an artist on a MOD file, a key that APEv2 or a Vorbis comment does not allow, the second
 of two titles on a MOD file.
 
+It returns nothing for a value that it stores as another one: `Größe` on an MP4 file
+gets a garbled name, `COMMENT:foo` there is never written, and Japanese letters in a MOD
+title or in the web addresses of ID3v2 become others.
+
 **TagLib-Wasm.** `setProperties()` returns the keys that no tag of the file holds in
-full. With `{ strict: true }` it throws `PROPERTY_NOT_STORED` before it writes anything.
+full, and leaves such a field as it was. With `{ strict: true }` it throws `PROPERTY_NOT_STORED` before it writes anything.
 
 **Tests.** `tests/not-stored.test.ts`.
 

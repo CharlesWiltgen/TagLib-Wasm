@@ -232,6 +232,15 @@ struct PropertyItem {
     bool isText = false;
 };
 
+/**
+ * Whether TagLib writes \a atom for \a key, and reads it again: it leaves out a
+ * freeform atom with a colon in its name (renderFreeForm), and garbles other letters
+ * than those of ASCII.
+ */
+inline bool is_writable_name(const TagLib::String& key, const TagLib::String& atom) {
+    return !atom.startsWith("----:") || (key.find(":") < 0 && key.isAscii());
+}
+
 inline PropertyItem property_item(const TagLib::String& key,
                                   const TagLib::StringList& values) {
     static const MP4ItemTypeProbe probe;
@@ -245,7 +254,7 @@ inline PropertyItem property_item(const TagLib::String& key,
         if (out.atom.startsWith("----:") || item.type() ==
                                                 TagLib::MP4::Item::Type::StringList) {
             out.isText = true;
-            if (!atom.isEmpty()) out.item = item;
+            if (!atom.isEmpty() && is_writable_name(key, out.atom)) out.item = item;
             return out;
         }
     }

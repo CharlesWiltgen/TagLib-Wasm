@@ -651,6 +651,19 @@ Fit scratch_fit(const TagLib::String& key, const TagLib::StringList& values) {
     return held.isEmpty() ? Fit::None : Fit::Part;
 }
 
+inline bool is_latin1(const TagLib::StringList& values) {
+    return std::all_of(values.begin(), values.end(),
+                       [](const auto& value) { return value.isLatin1(); });
+}
+
+/** Whether TagLib writes \a key as an ID3v2 web address (createTextualFrame). */
+inline bool is_id3v2_url(const TagLib::String& key, const TagLib::StringList& values) {
+    using TagLib::ID3v2::Frame;
+    if (values.size() != 1) return false;
+    const TagLib::ByteVector id = Frame::keyToFrameID(key);
+    return id.isEmpty() ? key.startsWith(Frame::urlPrefix) : id[0] == 'W';
+}
+
 /**
  * How much of the value \a delta has for \a key fits in \a tag, by the same functions
  * that write it (apply_tag_delta).
@@ -687,13 +700,17 @@ inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
         return scratch_fit<TagLib::DSDIFF::DIIN::Tag>(key, values);
     }
     if (dynamic_cast<const TagLib::Mod::Tag*>(tag) != nullptr) {
+        if (!is_latin1(values)) return Fit::None;
         return scratch_fit<TagLib::Mod::Tag>(key, values);
     }
     if (dynamic_cast<const TagLib::Shorten::Tag*>(tag) != nullptr) {
         return scratch_fit<TagLib::Shorten::Tag>(key, values);
     }
-    // ID3v2 and ASF have a place for any text under any name.
-    return Fit::All;
+    if (dynamic_cast<const TagLib::ASF::Tag*>(tag) != nullptr) {
+        return asf_properties_detail::holds_values(key, values) ? Fit::All : Fit::None;
+    }
+    // ID3v2 has a place for any text under any name, but a web address is Latin-1.
+    return is_id3v2_url(key, values) && !is_latin1(values) ? Fit::None : Fit::All;
 }
 
 /** One tag and what an edit writes to it. */
@@ -734,7 +751,8 @@ inline TagLib::StringList settle_fits(std::vector<TagWrite>& writes,
             if (!has_text_value(values)) continue;
             // A total of 0 is no total: to write it is to remove one.
             if (property_read_detail::total_pair_of(field) != nullptr &&
-                !pair_totals_detail::shows_total(values)) {
+                pair_totals_detail::stated(
+                    pair_totals_detail::first_non_empty(values)).isEmpty()) {
                 continue;
             }
             const TagLib::String key = write.key_of(field);

@@ -129,6 +129,36 @@ inline TagLib::StringList content_values(const TagLib::ASF::Tag* tag,
     return values;
 }
 
+/** The attributes that TagLib makes of \a values for \a key, in an empty tag. */
+inline TagLib::ASF::AttributeListMap made_attributes(const TagLib::String& key,
+                                                     const TagLib::StringList& values) {
+    TagLib::ASF::Tag scratch;
+    TagLib::PropertyMap one;
+    one[key] = values;
+    scratch.setProperties(one);
+    return scratch.attributeListMap();
+}
+
+/** Whether the attributes of \a key can hold \a values: a few of them are numbers. */
+inline bool holds_values(const TagLib::String& key, const TagLib::StringList& values) {
+    using TagLib::ASF::Attribute;
+    for (const auto& [name, attributes] : made_attributes(key, values)) {
+        for (unsigned int i = 0; i < attributes.size() && i < values.size(); ++i) {
+            const auto type = attributes[i].type();
+            if (type != Attribute::WordType && type != Attribute::DWordType &&
+                type != Attribute::QWordType) {
+                continue;
+            }
+            const std::string text = values[i].stripWhiteSpace().to8Bit(true);
+            if (text.empty() || text.size() > 19 ||
+                text.find_first_not_of("0123456789") != std::string::npos) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /** Apply one key's edit; see the file comment. */
 inline void apply_key(TagLib::ASF::Tag* tag, const TagLib::String& key,
                       const TagLib::StringList& values) {

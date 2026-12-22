@@ -189,6 +189,35 @@ for (const backend of ["wasi", "emscripten"] as const) {
       );
     });
 
+    it("reports a name, a number and a text that the tag's own encoding lacks", async () => {
+      const kept = async (path: string, edit: PropertyMap) => {
+        const { notStored, shown } = await write(path, edit);
+        return [notStored, Object.values(shown)];
+      };
+      expect({
+        // TagLib writes no freeform atom with a colon in its name.
+        colon: await kept(m4a, { "COMMENT:foo": ["note"] }),
+        nonAscii: await kept(m4a, { Größe: ["12"] }),
+        mp4Total: await kept(m4a, { totalTracks: ["abc"] }),
+        modTotal: await kept(mod, { totalTracks: ["abc"] }),
+        url: await kept(mp3, { ARTISTWEBPAGE: ["http://x/日本"] }),
+        urlLatin1: await kept(mp3, { ARTISTWEBPAGE: ["http://x/é"] }),
+        modTitle: await kept(mod, { title: ["日本"] }),
+        wmaNumber: await kept(wma, { ENCODINGTIME: ["Abc"] }),
+        wmaDigits: await kept(wma, { ENCODINGTIME: ["5"] }),
+      }).toStrictEqual({
+        colon: [["COMMENT:foo"], [undefined]],
+        nonAscii: [["Größe"], [undefined]],
+        mp4Total: [["totalTracks"], [undefined]],
+        modTotal: [["totalTracks"], [undefined]],
+        url: [["ARTISTWEBPAGE"], [undefined]],
+        urlLatin1: [[], [["http://x/é"]]],
+        modTitle: [["title"], [["title of song"]]],
+        wmaNumber: [["ENCODINGTIME"], [undefined]],
+        wmaDigits: [[], [["5"]]],
+      });
+    });
+
     it("lists the keys once, in the caller's order", async () => {
       const file = await open(mod);
       const seen = file.setProperties({
