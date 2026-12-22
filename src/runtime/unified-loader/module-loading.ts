@@ -128,12 +128,11 @@ async function loadEmscriptenModule(
       try {
         // dist/ is gitignored (absent in CI), so this import is untyped there;
         // the build/ twin above is typed by its committed .d.ts (taglib-c9b
-        // lint gate). The whole-result cast types the const and the member
-        // access in one step.
-        const module = (await import("../../../dist/taglib-wrapper.js")) as {
-          default: (config?: unknown) => Promise<TagLibModule>;
-        };
-        createModule = module.default;
+        // lint gate). From unknown, the cast is right whether or not dist/ is there.
+        const module: unknown = await import("../../../dist/taglib-wrapper.js");
+        createModule = (
+          module as { default: (config?: unknown) => Promise<TagLibModule> }
+        ).default;
       } catch {
         throw new ModuleLoadError(
           "Could not load Emscripten module from build or dist",

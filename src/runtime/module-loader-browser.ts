@@ -38,10 +38,8 @@ export async function loadTagLibModule(
     try {
       // dist/ is gitignored (absent in CI), so this import is untyped there;
       // the build/ twin above is typed by its committed .d.ts (taglib-c9b lint gate).
-      const module = (await import("../../dist/taglib-wrapper.js")) as {
-        default: CreateTagLibModule;
-      };
-      createTagLibModule = module.default;
+      const module: unknown = await import("../../dist/taglib-wrapper.js");
+      createTagLibModule = (module as { default: CreateTagLibModule }).default;
     } catch {
       throw new TagLibInitializationError(
         "Could not load taglib-wrapper.js. Ensure it is co-located with the browser bundle.",
