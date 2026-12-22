@@ -95,7 +95,8 @@ const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
 await applyTagsToFile("song.mp3", { title: "New" }); // Writes to disk
 const { bytes } = await applyTags("song.mp3", { title: "New" }); // The modified file
 // Both also resolve notStored: the fields that were not stored in full, by
-// your names (["artist"] for a MOD file), [] when all is stored. A third argument
+// your names (["artist"] for a MOD file, ["ALBUM"] for a name that is no field),
+// [] when all is stored. A third argument
 // { strict: true } throws PROPERTY_NOT_STORED instead and writes nothing. So do
 // updateFile() and copyWithTags(); writeTagsBatch() reports data.notStored per
 // file, and with strict that file's item is the error.
@@ -177,8 +178,10 @@ interface Tag {
 //     applyTags() is converted with round(dB*256) (lossless for values that
 //     came from a file), a string[] passes the raw wire integer verbatim.
 //   appleSoundCheck (iTunNORM), appleGaplessInfo (iTunSMPB): string[]
-//   trackNumber: string | string[]  — RAW track field ("03", "3/12"); wins over
-//     the numeric `track` on write, and is what makes readTags -> applyTags
+//   trackNumber: string | string[]  — RAW track field ("03", "3/12"); counts more
+//     than the numeric `track` on write, as `date` than `year` and `itunesAdvisory`
+//     than `advisory` (a loser that says something else is in notStored; where only
+//     one differs from the file, that one is written), and is what makes readTags -> applyTags
 //     round-trip without destroying a "/total" suffix
 //   discNumber, totalTracks, totalDiscs, bpm: number
 //   compilation: boolean
@@ -666,8 +669,10 @@ for (const item of result.items) {
 import { applyTagsToFile, readTags } from "taglib-wasm/simple";
 const tags = await readTags("song.mp3");
 await applyTagsToFile("song.flac", tags); // Format mapping is automatic
-// Every text field, custom names ("MYCUSTOM") and lyrics go along. Pictures, ratings
-// and chapters do not: write them with setPictures(), setRatings(), setChapters().
+// Every text field, custom names ("MYCUSTOM") and lyrics go along. To change the year in
+// such a copy, set date and leave year out: { ...tags, date: "1999", year: undefined }.
+// Pictures, ratings, chapters, bext and ixml do not go along: write them with
+// setPictures(), setRatings(), setChapters(), setBext(), setIxml().
 // Their text forms (RATING, CHAPTER001NAME) are in notStored, unless the tags also have
 // ratings or chapters.
 // What belongs to the audio stays with it: gapless info and a FLAC's speaker layout.

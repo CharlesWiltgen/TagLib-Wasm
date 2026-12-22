@@ -264,7 +264,7 @@ for (const backend of BACKENDS) {
       code: "PROPERTY_NOT_STORED",
       details: { keys: ["GRößE"], format: "FLAC" },
       message:
-        "The file cannot store every property: Only the ID3v2 tag has a value for GRößE, which TagLib cannot store in a Vorbis comment under that name, so no tag was removed. Leave the listed keys out, or store their values under other names. Ratings and chapters have methods of their own.",
+        "Not every property can be stored: Only the ID3v2 tag has a value for GRößE, which TagLib cannot store in a Vorbis comment under that name, so no tag was removed. Leave the listed keys out, or store their values under other names.",
       held: { v1: false, v2: true },
       shown: before,
     });

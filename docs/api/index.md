@@ -144,13 +144,29 @@ interface AppliedTags {
 #### Returns
 
 Promise resolving to `bytes`, the modified audio file, and `notStored`, the
-fields that the file cannot hold, by the names you used: a MOD file has a title
-but no artist. `notStored` is empty when everything is stored. See
-[`setProperties()`](#setproperties) for what counts.
+fields that were not stored, by the names you used. It is empty when everything is
+stored, and otherwise has:
+
+- what no tag of the file can hold: a MOD file has a title but no artist. See
+  [`setProperties()`](#setproperties) for what counts.
+- a name that is no tag field: `ALBUM` for `album`, or a misspelling.
+- the field that lost where two of the same property say different things.
+
+These are the fields that share a property: `year` and `date`, `track` and `trackNumber`,
+`advisory` and `itunesAdvisory`. `readTags()` gives both. After a change of one, a write to
+the same file takes the one you changed. In a write to **another** file both are new, so the
+second of each pair counts. To copy tags with another year, change `date`, and `year` with it
+or leave it out:
+
+```typescript
+const tags = await readTags("song.mp3");
+await applyTagsToFile("copy.flac", { ...tags, date: "1999", year: undefined });
+```
 
 The result of `readTags()` can be given as it is. Its text fields, custom names and
 lyrics are written; pictures, ratings and chapters have methods of their own
-(`setPictures()`, `setRatings()`, `setChapters()`). Some formats state a rating or chapters
+(`setPictures()`, `setRatings()`, `setChapters()`), and so have the broadcast data of a WAV
+file (`setBext()`, `setIxml()`). Some formats state a rating or chapters
 as text, such as `RATING` or `CHAPTER001NAME`: `notStored` names these unless `tags` also
 has `ratings` or `chapters`, and `setProperty()` writes them. What belongs to the audio of the file it
 was read from is not written either: Apple's gapless information (`iTunSMPB`) and a FLAC's
@@ -2552,8 +2568,7 @@ interface NamedAudioInput {
 
 #### TagInput
 
-Input shape for writing tags; every field accepts a single string or a
-`string[]`.
+Input shape for writing tags. A text field accepts a single string or a `string[]`.
 
 ```typescript
 interface TagInput {

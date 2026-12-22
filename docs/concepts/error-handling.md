@@ -42,12 +42,12 @@ After `isTagLibError(error, "SAVE_REFUSED")`, TypeScript knows the `details` of 
 
 ### `input`: skip or report this file
 
-| Code                    | When                                                                                           |
-| ----------------------- | ---------------------------------------------------------------------------------------------- |
-| `INVALID_FORMAT`        | It is not audio that TagLib can read, or it is damaged. `details.bufferSize`, where known.     |
-| `AMBIGUOUS_FORMAT`      | The data is a valid file of two formats. Open it by path, or as `{ name, data }`.              |
-| `PROPERTY_NOT_STORED`   | With `strict: true`, or from `stripId3Tags()`: no tag of the file can store `details.keys`.    |
-| `UNSUPPORTED_OPERATION` | The operation needs a file of one of `details.supportedFormats`, such as `setBext()` on a WAV. |
+| Code                    | When                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------- |
+| `INVALID_FORMAT`        | It is not audio that TagLib can read, or it is damaged. `details.bufferSize`, where known.            |
+| `AMBIGUOUS_FORMAT`      | The data is a valid file of two formats. Open it by path, or as `{ name, data }`.                     |
+| `PROPERTY_NOT_STORED`   | With `strict: true`, or from `stripId3Tags()`: `details.keys` cannot be stored. The message says why. |
+| `UNSUPPORTED_OPERATION` | The operation needs a file of one of `details.supportedFormats`, such as `setBext()` on a WAV.        |
 
 ### `file`: check the path or the permissions
 
@@ -106,8 +106,8 @@ The reasons of `SAVE_REFUSED`:
 
 - A file without cover art is no error: `exportCoverArt()` and `exportPictureByType()`
   resolve `undefined` and write nothing, and `copyCoverArt()` resolves `0`.
-- A property that no tag of the file can store is reported, not thrown: `applyTags()` and
-  the other writers return it in `notStored`, and `setProperties()` returns its key. Pass
+- A property that is not stored is reported, not thrown: `applyTags()` and the other
+  writers return it in `notStored`, and `setProperties()` returns its key. Pass
   `{ strict: true }` to get `PROPERTY_NOT_STORED` instead.
 - Whatever your own callback throws, such as the one of `edit()`, reaches you unchanged.
   So does the `AbortError` of a signal you passed.

@@ -502,7 +502,7 @@ export interface WriteTagUpdate {
 
 // Warnings were encountered during analysis:
 //
-// src/errors/catalog.ts:62:5 - (ae-forgotten-export) The symbol "SaveRefusal" needs to be exported by the entry point simple.d.ts
+// src/errors/catalog.ts:63:5 - (ae-forgotten-export) The symbol "SaveRefusal" needs to be exported by the entry point simple.d.ts
 
 // (No @packageDocumentation comment for this package)
 

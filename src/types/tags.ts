@@ -106,15 +106,17 @@ export interface TagInput extends Readonly<
   readonly year?: number;
   /**
    * Full release date (e.g. "1975-10-31" or "1975"). Maps to the same DATE tag
-   * as {@link year}; when both are provided, `date` wins (more precise).
+   * as {@link year}; when both are given and differ from what the file has, `date`
+   * counts, and a `year` that says something else is in `notStored`.
    */
   readonly date?: string | string[];
   /** Track number */
   readonly track?: number;
   /**
    * Raw track field (e.g. "03" or "3/12"). Maps to the same TRACKNUMBER tag as
-   * {@link track}; when both are provided, `trackNumber` wins (it preserves
-   * zero-padding and the "/total" suffix that a number cannot).
+   * {@link track}; when both are given and differ from what the file has,
+   * `trackNumber` counts, for it has the zeros and the "/total" that a number
+   * cannot have, and a `track` that says something else is in `notStored`.
    */
   readonly trackNumber?: string | string[];
 
@@ -156,6 +158,7 @@ export interface TagInput extends Readonly<
    * Content advisory tri-state: "explicit" | "clean" | "unspecified". Stored
    * as the ITUNESADVISORY property on every format (TagLib maps it per
    * format). "unspecified" clears the property; undefined leaves it unchanged.
+   * Beside {@link itunesAdvisory} the same holds as for `year` beside `date`.
    */
   readonly advisory?: "explicit" | "clean" | "unspecified";
   readonly replayGainTrackGain?: string | string[];
@@ -393,8 +396,8 @@ export type PropertyInput = {
 export interface PropertyWriteOptions {
   /**
    * Throw an error with the code `PROPERTY_NOT_STORED`, and write nothing, when
-   * no tag of the file can hold one of the values. By default such keys are
-   * returned as `notStored` and the rest is written.
+   * something was not stored. By default the keys of that are returned as
+   * `notStored` and the rest is written.
    */
   strict?: boolean;
 }
@@ -402,9 +405,14 @@ export interface PropertyWriteOptions {
 /** What a write of tags to a file reports. */
 export interface TagWriteResult {
   /**
-   * The fields that were not stored in full, named and ordered as in the call: no tag
-   * of the file can hold them, or they are no name of a field, or they state a rating or
-   * chapters as text. Empty when everything is stored; a removal is never listed.
+   * The fields that were not stored in full, named and ordered as in the call:
+   *   - no tag of the file can hold the value,
+   *   - it is no name of a field (`ALBUM` for `album`, or a misspelling),
+   *   - it differs from another field of the same property: a `year` from `date`, a
+   *     `track` from `trackNumber`, or an `advisory` from `itunesAdvisory`,
+   *   - it states a rating or chapters as text, and the tags have no `ratings` or
+   *     `chapters`.
+   * Empty when everything is stored.
    */
   notStored: string[];
 }

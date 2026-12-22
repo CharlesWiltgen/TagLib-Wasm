@@ -1,12 +1,12 @@
 /**
  * Shared key sets for the typed PropertyMap bridge (taglib-saq6 split).
  *
- * Read and write halves must agree on which camelCase fields are basic and
- * which are numeric; keeping the tables here makes that one definition.
+ * Read and write halves must agree on what the name of a field stands for.
  */
 
 import {
   asciiUpper,
+  canonicalPropertyKey,
   fromTagLibKey,
   PROPERTIES,
   type PropertyKey,
@@ -25,34 +25,21 @@ export const BASIC_PROPERTY_KEYS: Record<string, string> = {
   trackNumber: "track",
 };
 
-export const BASIC_FIELDS: Record<string, true> = {
-  title: true,
-  artist: true,
-  album: true,
-  comment: true,
-  genre: true,
-  year: true,
-  date: true,
-  track: true,
-  trackNumber: true,
-};
-
 export const NUMERIC_FIELDS: Record<string, true> = {
-  year: true,
-  track: true,
   discNumber: true,
   totalTracks: true,
   totalDiscs: true,
   bpm: true,
 };
 
-/** The fields of TagInput that are another form of a property, and not one themselves. */
-const FORMS: { readonly [K in Exclude<keyof TagInput, PropertyKey>]-?: true } =
-  {
-    year: true,
-    track: true,
-    advisory: true,
-  };
+/** The fields of TagInput that are another form of a property, by the key of that one. */
+const FORMS: {
+  readonly [K in Exclude<keyof TagInput, PropertyKey>]-?: string;
+} = {
+  year: toTagLibKey("year"),
+  track: toTagLibKey("track"),
+  advisory: toTagLibKey("itunesAdvisory"),
+};
 
 /**
  * Data that the audio needs to play as it should is a property of the audio, not
@@ -80,7 +67,9 @@ const STRUCTURED_FIELDS: {
   appleGaplessInfo: true,
 };
 
-const OLD_NAMES: readonly string[] = Object.values(LEGACY_SCALAR_KEYS);
+/** The field that has the value of an old name: year for YEAR. */
+const oldNameOf = (field: string): string | undefined =>
+  Object.entries(LEGACY_SCALAR_KEYS).find(([, old]) => old === field)?.[0];
 
 /**
  * What a write of tags does with a field, by its name:
@@ -93,28 +82,45 @@ const OLD_NAMES: readonly string[] = Object.values(LEGACY_SCALAR_KEYS);
  *   - "unknown": it is not. Another spelling of a property ("ALBUM", "YEAR"), or a name in
  *     small letters that is no property, which is likely misspelled.
  */
-export type FieldKind =
-  | "text"
-  | "ratings"
-  | "chapters"
-  | "elsewhere"
-  | "unknown";
+type FieldKind = "text" | "ratings" | "chapters" | "elsewhere" | "unknown";
 
-export function fieldKind(field: string): FieldKind {
+/** What a name stands for: every rule on names of fields is here. */
+export interface ResolvedField {
+  /** The key of the property that the field states, the same for all its spellings. */
+  readonly property: string;
+  readonly kind: FieldKind;
+}
+
+export function resolveField(field: string): ResolvedField {
+  const form = Object.hasOwn(FORMS, field)
+    ? FORMS[field as keyof typeof FORMS]
+    : undefined;
+  const property = form ?? canonicalPropertyKey(field);
+  const isText = form !== undefined || Object.hasOwn(PROPERTIES, field);
+  return { property, kind: kindOf(field, property, isText) };
+}
+
+function kindOf(field: string, property: string, isText: boolean): FieldKind {
   if (field === "RATING") return "ratings";
   if (/^CHAPTER\d+(NAME|URL)?$/.test(field)) return "chapters";
   if (
     Object.hasOwn(STRUCTURED_FIELDS, field) ||
-    INTRINSIC_PROPERTIES.includes(toTagLibKey(field))
+    INTRINSIC_PROPERTIES.includes(property)
   ) {
     return "elsewhere";
   }
-  if (Object.hasOwn(PROPERTIES, field) || Object.hasOwn(FORMS, field)) {
-    return "text";
-  }
+  if (isText) return "text";
   const isOwnName =
     asciiUpper(field) === field &&
     fromTagLibKey(field) === field &&
-    !OLD_NAMES.includes(field);
+    oldNameOf(field) === undefined;
   return isOwnName ? "text" : "unknown";
+}
+
+/** The field to use for a name that is none, where the name leaves no doubt. */
+export function fieldMeantBy(name: string): string | undefined {
+  const field = oldNameOf(name) ?? fromTagLibKey(canonicalPropertyKey(name));
+  return Object.hasOwn(PROPERTIES, field) || Object.hasOwn(FORMS, field)
+    ? field
+    : undefined;
 }

@@ -13,6 +13,7 @@ import {
   readTags,
   writeTagsBatch,
 } from "../src/simple.ts";
+import type { TagLibError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { PropertyMap } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -201,15 +202,27 @@ for (const backend of ["wasi", "emscripten"] as const) {
         const path = join(dir, "a.flac");
         await writeFile(path, await readFile(flac));
         const text = { CHAPTER001NAME: ["Intro"], RATING: ["80"] };
-        const { items } = await writeTagsBatch(
-          [{ path, tags: { title: "New", ...text }, properties: text }],
-          { strict: true },
-        );
-        const { title, ...rest } = await readTags(path);
+        // Another spelling names the same property.
+        const tags = { title: "Old", ALBUM: "No", year: 1, ...text } as object;
+        const properties = {
+          CHAPTER001NAME: ["Intro"],
+          rating: ["80"],
+          TITLE: ["New"],
+          album: ["Yes"],
+          DATE: ["2001"],
+        };
+        const { items } = await writeTagsBatch([{ path, tags, properties }], {
+          strict: true,
+        });
+        const { title, album, date, ...rest } = await readTags(path);
         const { CHAPTER001NAME, RATING } = rest as Record<string, unknown>;
-        expect([items, title, { CHAPTER001NAME, RATING }]).toStrictEqual([
+        expect([
+          items,
+          [title, album, date],
+          { CHAPTER001NAME, RATING },
+        ]).toStrictEqual([
           [{ status: "ok", path, data: { notStored: [] } }],
-          ["New"],
+          [["New"], ["Yes"], "2001"],
           text,
         ]);
       } finally {
@@ -232,6 +245,117 @@ for (const backend of ["wasi", "emscripten"] as const) {
         [["2"], ["09"], ["120"]],
         [undefined, undefined, undefined],
       ]);
+    });
+
+    // Two fields can state one property. The property itself counts, unless only the
+    // other one differs from what the file has.
+    it("name the field that loses against another one of its property", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const { bytes: source } = await applyTags(flac, {
+        date: "1986-05-01",
+        trackNumber: "1/9",
+        itunesAdvisory: ["1"],
+      });
+      const { bytes: target } = await applyTags(flac, {
+        date: "2001",
+        trackNumber: "7",
+        itunesAdvisory: ["2"],
+      });
+      const read = await readTags(source);
+      const pairs = [
+        ["year", 1999, "date", "1999"],
+        ["track", 5, "trackNumber", "5/9"],
+        ["advisory", "unspecified", "itunesAdvisory", undefined],
+      ] as const;
+      const seen: unknown[] = [];
+      for (const [form, value, property] of pairs) {
+        const tags = { ...read, [form]: value };
+        const strict = await applyTags(target, tags, { strict: true }).catch(
+          (error: unknown) => (error as { details?: unknown }).details,
+        );
+        for (const to of [target, source]) {
+          const { bytes, notStored } = await applyTags(to, tags);
+          seen.push([notStored, (await readTags(bytes))[property]]);
+        }
+        seen.push(strict);
+      }
+      expect(seen).toStrictEqual(
+        pairs.flatMap(([form, , property, written]) => [
+          [[form], read[property]],
+          [[], written],
+          { keys: [form], format: "FLAC" },
+        ]),
+      );
+    });
+
+    it("keep both fields of a property where they agree, also on none", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const { bytes } = await applyTags(
+        flac,
+        { itunesAdvisory: ["0"], year: 1999, date: "1999-02-03" },
+        { strict: true },
+      );
+      const read = await readTags(bytes);
+      const copied = await applyTags(ogg, read, { strict: true });
+      const copy = await readTags(copied.bytes);
+      const none = { year: 0, date: "", advisory: "unspecified" } as const;
+      const cleared = await applyTags(
+        bytes,
+        { ...none, itunesAdvisory: [] },
+        { strict: true },
+      );
+      const left = await readTags(cleared.bytes);
+      expect([
+        [read.advisory, read.date, copy.itunesAdvisory, copy.date],
+        [left.advisory, left.date, left.year],
+      ]).toStrictEqual([
+        ["unspecified", "1999-02-03", ["0"], "1999-02-03"],
+        [undefined, undefined, undefined],
+      ]);
+    });
+
+    it("are all named by a strict refusal, with what is wrong with a name", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const mod = "lib/taglib/tests/data/test.mod";
+      const refusal = async (path: string, tags: object) => {
+        const { notStored } = await applyTags(path, tags);
+        const error = await applyTags(path, tags, { strict: true }).catch(
+          (thrown: unknown) => thrown as TagLibError,
+        );
+        return [notStored, (error as TagLibError).message.split(". ")[0]];
+      };
+      expect([
+        await refusal(mod, { artist: "A", foo: "x", year: 1, date: "2001" }),
+        await refusal(flac, {
+          YEAR: "1",
+          track: 5,
+          trackNumber: "6",
+          RATING: "80",
+        }),
+      ]).toStrictEqual([
+        [
+          ["artist", "foo", "year", "date"],
+          "Not every property can be stored: This MOD file did not take artist, foo, year, date: foo is no tag field",
+        ],
+        [
+          ["YEAR", "track", "RATING"],
+          "Not every property can be stored: This FLAC file did not take YEAR, track, RATING: YEAR is named year here, track differs from trackNumber, which counts, RATING states ratings as text, which only setProperty() writes",
+        ],
+      ]);
+    });
+
+    it("write back a rating and chapters that the file has as text", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using file = await tl.open(new Uint8Array(await readFile(flac)));
+      file.setProperties({ RATING: ["80"], CHAPTER001: ["00:00:00.000"] });
+      file.save();
+      const source = file.getFileBuffer();
+      const tags = { ...(await readTags(source)), ratings: undefined };
+      const { bytes, notStored } = await applyTags(source, tags, {
+        strict: true,
+      });
+      expect([notStored, Buffer.compare(bytes, source)]).toStrictEqual([[], 0]);
     });
 
     it("say no to YEAR, another spelling of the date", async () => {

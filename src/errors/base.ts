@@ -293,10 +293,12 @@ export function atPath<E>(error: E, path: string): E {
 export function propertyNotStored(
   keys: readonly string[],
   format: string,
+  reasons: readonly string[] = [],
 ): TagLibError {
+  const why = reasons.length > 0 ? `: ${reasons.join(", ")}` : "";
   return taglibError(
     "PROPERTY_NOT_STORED",
-    `This ${format} file did not take ${keys.join(", ")}`,
+    `This ${format} file did not take ${keys.join(", ")}${why}`,
     { keys, format },
   );
 }
