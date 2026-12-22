@@ -14,7 +14,10 @@ export type SaveDestination = {
   readonly key: string | undefined;
   /** What the file must still be when this save commits. */
   expectation(): PublishExpectation;
-  /** Records what this save left. */
+  /**
+   * Records what this save left. Called right after the write, before anything else
+   * can run: a save noted later must not take this one for a later one.
+   */
   committed(identity: FileIdentity): void;
 };
 

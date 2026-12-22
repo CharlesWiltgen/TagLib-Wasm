@@ -17,11 +17,8 @@ import {
   type TargetRelation,
 } from "../utils/file.ts";
 import { sameFileVersion, type FileIdentity } from "../utils/file-identity.ts";
-import {
-  commitBytesSync,
-  publicationExpectation,
-  type PublishExpectation,
-} from "../utils/publish.ts";
+import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
+import type { SaveDestination } from "../utils/save-destinations.ts";
 import { savePartial, type PartialSaveContext } from "./partial-save.ts";
 import type { RecordedEdit } from "./partial-edits.ts";
 
@@ -70,7 +67,7 @@ export interface Persistence {
   saveToFile(
     target: string,
     options?: SaveOptions,
-    expectation?: PublishExpectation,
+    destination?: SaveDestination,
   ): Promise<SaveOutcome>;
 }
 
@@ -325,18 +322,19 @@ export function commitFullSave(
   backing: Extract<Backing, { kind: "full" }>,
   target: string,
   options: SaveOptions | undefined,
-  capturedExpectation?: PublishExpectation,
+  destination?: SaveDestination,
 ): SaveOutcome {
   const relation = validateFullSaveTarget(backing, target);
   const inPlace = relation.relation === "same";
   const expectation =
-    capturedExpectation ??
+    destination?.expectation() ??
     publicationExpectation(relation, backing.identity, target);
   if (backing.pathBacked) detachPathBackedSource(backing, h, target);
   const rendered = renderLiveSave(h, options, target);
   let committed: FileIdentity;
   try {
     committed = commitBytesSync(target, rendered, expectation);
+    destination?.committed(committed);
     if (backing.pathBacked && h.adoptDetachedBacking?.() !== true) {
       throw new FileOperationError(
         "save",
@@ -366,9 +364,9 @@ async function saveFull(
   backing: Extract<Backing, { kind: "full" }>,
   target: string,
   options: SaveOptions | undefined,
-  expectation?: PublishExpectation,
+  destination?: SaveDestination,
 ): Promise<SaveOutcome> {
-  return commitFullSave(handle(), backing, target, options, expectation);
+  return commitFullSave(handle(), backing, target, options, destination);
 }
 
 /** Refuse every save once a failed save settled the live handle invalid. */
@@ -390,7 +388,7 @@ export function createPersistence(
   createHandle: (bytes: Uint8Array) => WasmFileHandle,
 ): Persistence {
   return {
-    async saveToFile(target, options, expectation) {
+    async saveToFile(target, options, destination) {
       assertSavableHandle(handle(), target);
       const current = backing();
       if (current.kind === "partial") {
@@ -400,11 +398,11 @@ export function createPersistence(
           target,
           options,
           createHandle,
-          ...(expectation !== undefined ? { expectation } : {}),
+          ...(destination !== undefined ? { destination } : {}),
         };
         return await savePartial(context);
       }
-      return await saveFull(handle, current, target, options, expectation);
+      return await saveFull(handle, current, target, options, destination);
     },
   };
 }

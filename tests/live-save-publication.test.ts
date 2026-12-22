@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import {
   chmodSync,
   linkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -857,6 +858,42 @@ describe("WASI path save in-flight state", () => {
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A save of a whole file commits inside its call. What another program does to the
+  // file after that comes before the next call, which notes the file as it is then.
+  it("saves again to a file that was moved or rewritten right after the last save", async () => {
+    for (const backend of ["wasi", "emscripten"] as const) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const meanwhile of ["moved", "rewritten"]) {
+        const dir = await mkdtemp(join(tmpdir(), "taglib-again-"));
+        try {
+          const target = join(dir, "target.mp3");
+          await writeFile(target, await bytesAt(MP3));
+          const file = await tl.open(await bytesAt(MP3));
+          file.setProperty("title", "One");
+          const first = file.saveToFile(target);
+          if (meanwhile === "moved") {
+            renameSync(target, join(dir, "moved.mp3"));
+          } else {
+            writeFileSync(target, "another program's file");
+          }
+          file.setProperty("title", "Two");
+          const second = file.saveToFile(target);
+          const results = await Promise.allSettled([first, second]);
+          file.dispose();
+          expect(
+            results.map(({ status }) => status),
+            `${backend}: ${meanwhile}`,
+          ).toStrictEqual(["fulfilled", "fulfilled"]);
+          const saved = await tl.open(new Uint8Array(await readFile(target)));
+          expect(saved.getProperty("title")).toStrictEqual(["Two"]);
+          saved.dispose();
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
     }
   });
 

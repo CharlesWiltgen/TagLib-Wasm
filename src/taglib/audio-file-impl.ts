@@ -291,9 +291,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       const outcome = await this.persistence.saveToFile(
         entry.targetPath,
         entry.options,
-        entry.destination.expectation(),
+        entry.destination,
       );
-      entry.destination.committed(outcome.committedIdentity);
       this.backing = outcome.backing;
       return outcome.committedIdentity;
     } finally {

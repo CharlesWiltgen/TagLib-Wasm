@@ -20,11 +20,8 @@ import {
   FileIdentityChangedError,
   type FileIdentity,
 } from "../utils/file-identity.ts";
-import {
-  commitBytesSync,
-  publicationExpectation,
-  type PublishExpectation,
-} from "../utils/publish.ts";
+import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
+import type { SaveDestination } from "../utils/save-destinations.ts";
 import {
   metadataFitsInHeader,
   partialGeometryAvailable,
@@ -48,8 +45,8 @@ export type PartialSaveContext = {
   target: string;
   options: SaveOptions | undefined;
   createHandle: (bytes: Uint8Array) => WasmFileHandle;
-  /** Destination expectation captured at the public operation's entry. */
-  expectation?: PublishExpectation;
+  /** The destination, noted at the public operation's entry. */
+  destination?: SaveDestination;
 };
 
 type Windows = { head: Uint8Array; tail: Uint8Array; layout: WindowLayout };
@@ -305,7 +302,7 @@ export async function savePartial(
   }
   const same = relation.relation === "same";
   const expectation =
-    context.expectation ??
+    context.destination?.expectation() ??
     publicationExpectation(relation, backing.identity, target);
 
   // Snapshot the batch before the first await: edits made while this save is
@@ -330,6 +327,7 @@ export async function savePartial(
       ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
       : undefined;
     const committedIdentity = commitBytesSync(target, rendered, expectation);
+    context.destination?.committed(committedIdentity);
     // Take the remaining edits after publication completes: edits recorded
     // while the publication was suspended belong to the next batch.
     const remaining = backing.edits.slice(batch.length);
