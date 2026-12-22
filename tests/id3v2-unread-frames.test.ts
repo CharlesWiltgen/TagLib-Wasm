@@ -1130,6 +1130,38 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       expect([shown, out.includes(hex(title(4)))]).toStrictEqual([["T"], true]);
     });
 
+    it(`[${backend}] a tag of one empty frame is saved with it`, async () => {
+      // TagLib's render drops a frame without content, and with it the one that
+      // kept the room of the frames (taglib-mfmy.94).
+      const empty = frame(4, "COMM", cat());
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const [format, options] of [
+        ["flac", undefined],
+        ["mp3", { id3v2Version: 4 }],
+        ["wav", undefined],
+      ] as const) {
+        for (const behind of [cat(), padding]) {
+          const file = await tl.open(
+            await FILES[format](tag(4, 0, empty, behind)),
+          );
+          try {
+            if (format === "flac") file.setProperty("lyricist", "New");
+            if (format === "wav") file.setIxml("<NEW/>");
+            const ok = file.save(options);
+            expect(
+              [
+                ok,
+                Buffer.from(file.getFileBuffer()).includes(Buffer.from(empty)),
+              ],
+              `${format}, ${behind.length} zeros`,
+            ).toStrictEqual([true, true]);
+          } finally {
+            file.dispose();
+          }
+        }
+      }
+    });
+
     it(`[${backend}] a frame too short for the length it states stops no reading`, async () => {
       // TagLib makes no frame of it, and read none behind it (taglib-mfmy.85).
       const short = frame(4, "XXXX", enc.encode("ab"), { format: V24_LENGTH });

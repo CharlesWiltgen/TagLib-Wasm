@@ -675,13 +675,16 @@ inline constexpr const char* kHeldFrame = "ZZZZ";
 inline std::optional<TagLib::ByteVector> hold_id3v2_frames(
     TagLib::File* file, TagLib::ID3v2::Version version) {
     auto* tag = file_id3v2_tag(file, false);
-    const auto frames = first_id3v2_frames(file, version);
+    auto frames = first_id3v2_frames(file, version);
     if (!frames) {
         if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag);
         return std::nullopt;
     }
     for (auto* frame : frames_of(tag)) tag->removeFrame(frame);
     if (frames->isEmpty()) return std::nullopt;
+    // A single empty frame: TagLib does not write one, so the one that keeps the
+    // room takes a byte of padding along.
+    if (frames->size() == TagLib::ID3v2::Header::size()) frames->append('\0');
     tag->addFrame(new TagLib::ID3v2::UnknownFrame(
         TagLib::ByteVector(kHeldFrame) +
         TagLib::ID3v2::SynchData::fromUInt(frames->size() - 10) +
