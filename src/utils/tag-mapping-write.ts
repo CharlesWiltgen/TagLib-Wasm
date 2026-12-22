@@ -59,7 +59,9 @@ export function writeTagUpdate(
   const edited = fields.filter((f) => !f.isAsRead);
   const changed = normalizeTagInput(inputOf(edited));
   const typed = {
-    ...normalizeTagInput(inputOf(totalsToKeep(changed, fields))),
+    ...normalizeTagInput(
+      inputOf(totalsToKeep([...Object.entries(changed), ...raw], fields)),
+    ),
     ...changed,
   };
   const refused = new Set(
@@ -92,17 +94,22 @@ const inputOf = (fields: readonly GivenField[]): Partial<TagInput> =>
   Object.fromEntries(fields.map(({ field, value }) => [field, value]));
 
 /**
- * The totals given beside a number that `changed` removes. A file can store both as one,
- * so the total would go with the number, though the caller says that there is one.
+ * The totals given beside a number that one of `edits` removes. A file can store both as
+ * one, so the total would go with the number, though the caller says that there is one.
  */
 function totalsToKeep(
-  changed: PropertyMap,
+  edits: readonly (readonly [property: string, values: unknown])[],
   fields: readonly GivenField[],
 ): GivenField[] {
+  const removed = new Set(
+    edits
+      .filter(([, values]) => Array.isArray(values) && !values.some(Boolean))
+      .map(([property]) => canonicalPropertyKey(property)),
+  );
   const totals: string[] = NUMBERS_WITH_TOTAL.filter(([number]) =>
-    changed[number]?.every((text) => text === ""),
+    removed.has(canonicalPropertyKey(number)),
   ).map(([, total]) => total);
-  return fields.filter((f) => f.isAsRead && totals.includes(f.field));
+  return fields.filter((f) => totals.includes(f.field));
 }
 
 function givenFields(

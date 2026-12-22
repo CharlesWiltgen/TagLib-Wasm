@@ -15,6 +15,7 @@ import {
   writeTagsBatch,
 } from "../src/simple.ts";
 import { TagLib } from "../src/taglib.ts";
+import { readExtendedTag, writeTagUpdate } from "../src/utils/tag-mapping.ts";
 import type { PropertyMap, TagInput } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
@@ -463,6 +464,18 @@ for (const backend of ["wasi", "emscripten"] as const) {
             [0, 12],
             [0, undefined],
           ]);
+          // The number can also be removed by its raw name.
+          for (const key of ["trackNumber", "TRACKNUMBER"]) {
+            const tl = await TagLib.initialize({ forceWasmType: backend });
+            const file = await tl.open(source);
+            const notStored = writeTagUpdate(file, {
+              tags: { totalTracks: 12 },
+              properties: { [key]: [] },
+            });
+            const { track = 0, totalTracks } = readExtendedTag(file);
+            file.dispose();
+            expect([notStored, track, totalTracks]).toStrictEqual([[], 0, 12]);
+          }
         }
       }));
 
