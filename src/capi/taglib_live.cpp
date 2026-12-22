@@ -8,7 +8,6 @@
 
 #include "taglib_live.h"
 
-#include "core/switchable_stream.h"
 #include "core/vector_stream.h"
 #include "taglib_holds.h"
 #include "taglib_id3v2_frames.h"
@@ -23,7 +22,6 @@
 #include <mpegfile.h>
 #include <mp4file.h>
 #include <tfile.h>
-#include <tfilestream.h>
 #include <tpropertymap.h>
 #include <tstring.h>
 
@@ -73,7 +71,6 @@ void LiveFile::invalidate() {
     stream_.reset();
     pathStream_.reset();
     window_.reset();
-    detached_ = false;
     format_ = TL_FORMAT_AUTO;
 }
 
@@ -158,10 +155,7 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path,
                                              tl_error_code& error) {
     error = TL_ERROR_READ_FAILED;
     std::unique_ptr<LiveFile> live(new LiveFile());
-    // The stream is caller-owned; SwitchableStream keeps the parsed object
-    // stable while a save detaches the delegate into private bytes.
-    live->pathStream_ = std::make_unique<taglib_wasm::SwitchableStream>(
-        std::make_unique<TagLib::FileStream>(TagLib::FileName(path), true));
+    live->pathStream_ = std::make_unique<taglib_wasm::OverlayStream>(path);
     if (!live->pathStream_->isOpen()) return nullptr;
     error = TL_ERROR_NOT_AUDIO;
     // TagLib's Musepack class takes an empty file for one of its own.
@@ -176,45 +170,21 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path,
     return live;
 }
 
-tl_error_code LiveFile::detachBacking() {
-    if (pathStream_ == nullptr) return TL_ERROR_INTERNAL;
-    if (detached_) return TL_SUCCESS;
-    // Copy through the OPEN stream, not the path: the stream is bound to the
-    // inode the parsed object describes, while the path may name a replacement.
-    const TagLib::offset_t position = pathStream_->tell();
-    const TagLib::offset_t length = pathStream_->length();
-    // An open file has content; its length is not told where it is past 2 GB, which is
-    // more than the memory can take.
-    if (length <= 0) return TL_ERROR_OUT_OF_MEMORY;
-    std::vector<char> bytes(static_cast<size_t>(length));
-    pathStream_->seek(0, TagLib::IOStream::Beginning);
-    size_t got = 0;
-    // Bounded chunks: a read allocates a temporary ByteVector of the
-    // requested size, so asking for the whole recording doubles peak memory.
-    constexpr size_t kDetachChunk = 64 * 1024;
-    while (got < bytes.size()) {
-        const size_t want = std::min(bytes.size() - got, kDetachChunk);
-        const TagLib::ByteVector chunk = pathStream_->read(want);
-        if (chunk.isEmpty()) break;
-        std::memcpy(bytes.data() + got, chunk.data(), chunk.size());
-        got += chunk.size();
-    }
-    pathStream_->seek(position, TagLib::IOStream::Beginning);
-    if (got != bytes.size()) return TL_ERROR_READ_FAILED;
-    pathStream_->switchToMemory(std::move(bytes));
-    detached_ = true;
-    return TL_SUCCESS;
+TagLib::offset_t LiveFile::contentSize() const {
+    return pathStream_ != nullptr ? pathStream_->length() : 0;
 }
 
-std::span<const char> LiveFile::residentBytes() const {
-    if (detached_ && pathStream_ != nullptr) {
-        const auto* memory = pathStream_->memory();
-        if (memory == nullptr) return {};
-        return std::span<const char>(memory->bufData(), memory->bufSize());
-    }
-    if (window_ != nullptr) return {};
-    if (stream_ == nullptr) return {};
-    return std::span<const char>(stream_->bufData(), stream_->bufSize());
+bool LiveFile::copyContent(TagLib::offset_t at, std::span<char> to) {
+    return pathStream_ != nullptr && pathStream_->copy(at, to.data(), to.size());
+}
+
+std::vector<taglib_wasm::OverlayStream::Range> LiveFile::contentRanges() const {
+    if (pathStream_ == nullptr) return {};
+    return pathStream_->ranges();
+}
+
+bool LiveFile::settleSource() {
+    return pathStream_ != nullptr && pathStream_->settle();
 }
 
 bool LiveFile::reparseBuffer() {
@@ -235,11 +205,7 @@ bool LiveFile::reparseBuffer() {
     return true;
 }
 
-bool LiveFile::reparseDetached() {
-    auto* memory = pathStream_ != nullptr ? pathStream_->memory() : nullptr;
-    if (memory == nullptr) return false;
-    // The detached delegate already holds the rendered bytes: reparse through
-    // the same stream in place, no copy and no replacement VectorStream.
+bool LiveFile::reparsePath() {
     std::unique_ptr<TagLib::FileRef> ref =
         taglib_wasm::reselect_file(pathStream_.get(), format_);
     if (ref == nullptr || ref->isNull() || ref->file() == nullptr ||
@@ -291,23 +257,23 @@ tl_error_code LiveFile::readId3v2Frames(const char* id, uint8_t** outBuf,
 
 LiveSaveOutcome LiveFile::save(const SaveOptions& options) {
     if (!isValid()) return {};
-    // Native render writes only into private resident bytes. A path-backed
-    // handle must detach first; the publisher is the sole filesystem write
-    // authority, so a direct native save refuses before rendering.
-    const bool privateResident =
-        detached_ ? (pathStream_ != nullptr &&
-                     pathStream_->memory() != nullptr)
-                  : (stream_ != nullptr && window_ == nullptr);
-    if (!privateResident) return {};
-    auto outcome = save_live_file(
-        ref_, options,
-        [this] { return detached_ ? reparseDetached() : reparseBuffer(); });
+    // A window has not all of the file. A save writes into memory only: what
+    // becomes of the file on disk is the publisher's to decide.
+    if (stream_ == nullptr && pathStream_ == nullptr) return {};
+    auto outcome = save_live_file(ref_, options, [this] {
+        return pathStream_ != nullptr ? reparsePath() : reparseBuffer();
+    });
+    // TagLib takes a read that fails for the end of the file.
+    if (pathStream_ != nullptr && pathStream_->failed()) {
+        outcome.status = LiveSaveStatus::Failed;
+    }
     if (outcome.status == LiveSaveStatus::Failed) invalidate();
     return outcome;
 }
 
 std::span<const char> LiveFile::buffer() const {
-    return residentBytes();
+    if (stream_ == nullptr) return {};
+    return std::span<const char>(stream_->bufData(), stream_->bufSize());
 }
 
 tl_error_code LiveFile::encodeState(uint8_t** outBuf, size_t* outSize) const {

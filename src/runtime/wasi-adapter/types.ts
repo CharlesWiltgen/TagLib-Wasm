@@ -37,7 +37,15 @@ export interface WasiModule {
     filenamePtr: number,
   ): number;
   tl_live_open_path(pathPtr: number): number;
-  tl_live_detach(handle: number): number;
+  tl_live_content_size(handle: number): number;
+  tl_live_copy_content(
+    handle: number,
+    at: number,
+    toPtr: number,
+    size: number,
+  ): number;
+  tl_live_content_ranges(handle: number, outSizePtr: number): number;
+  tl_live_settle_source(handle: number): number;
   tl_live_is_valid(handle: number): number;
   tl_live_invalidate(handle: number): void;
   /** 1 or 0; negative for a bad handle. */

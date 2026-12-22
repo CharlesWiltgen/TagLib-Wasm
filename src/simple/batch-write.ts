@@ -134,9 +134,8 @@ function inOrderPerFile<T extends BoundWriteTarget | FailedWriteTarget>(
  * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
  * chunks (never mid-save), progress per input slot in completion order, and
  * results in input order. Entries for one file run one after another, in input
- * order; with `continueOnError: false`, those behind a failed one do not run. Saves publish atomically except a hard-linked
- * destination, which is rewritten in place through its verified inode and can
- * expose partial bytes if the write fails partway through.
+ * order; with `continueOnError: false`, those behind a failed one do not run. Each save changes
+ * the file where it is, as saveToFile() does.
  */
 async function executeWriteBatch<
   T extends BoundWriteTarget,
@@ -206,9 +205,8 @@ async function executeWriteBatch<
  * {@link BatchOptions} contract (concurrency, continueOnError, onProgress,
  * signal). Each file is updated in ONE save via a single `setProperties`
  * fold: the normalized typed `tags` input (the same semantics as
- * {@link applyTagsToFile}) plus the raw wire-key `properties` entries. Saves
- * publish atomically except a hard-linked destination, which is rewritten in
- * place through its verified inode and can expose partial bytes on failure.
+ * {@link applyTagsToFile}) plus the raw wire-key `properties` entries. Each
+ * file is changed where it is, as by {@link AudioFile.saveToFile}.
  *
  * Each update is a property edit: only the fields it names change, and on MP4
  * a typed or binary freeform atom (an Apple-mean integer `BARCODE`) survives
@@ -253,8 +251,7 @@ export async function writeTagsBatch(
  * from — the pair is a per-invocation contract, so precomputed per-path
  * plans can be looked up without relying on invocation order (taglib-pmhp
  * review). A one-argument mutator keeps working. Changes are saved per file;
- * same {@link BatchOptions} contract and save semantics (atomic publication
- * except a hard-linked destination, written through its inode in place).
+ * same {@link BatchOptions} contract.
  *
  * @param files - File paths on disk, updated in place.
  * @param mutator - Called once per file with the open audio file and its

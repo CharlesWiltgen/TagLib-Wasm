@@ -262,7 +262,7 @@ describe("importPictureWithType", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "preserves the destination file mode through transactional publication",
+    "changes the file itself, which keeps its mode",
     async () => {
       const tempAudio = `${TEMP_DIR}/import-mode.mp3`;
       const tempImage = `${TEMP_DIR}/test-mode.png`;
@@ -278,10 +278,7 @@ describe("importPictureWithType", () => {
 
       const info = await stat(tempAudio);
       expect(info.mode & 0o777).toStrictEqual(0o640);
-      expect(
-        info.ino,
-        "transactional publication replaces the inode atomically",
-      ).not.toStrictEqual(before.ino);
+      expect(info.ino).toStrictEqual(before.ino);
     },
   );
 });

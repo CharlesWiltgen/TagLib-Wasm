@@ -37,7 +37,11 @@ import {
   joinHostPath,
   splitHostPath,
 } from "../src/utils/path.ts";
-import { commitBytesSync } from "../src/utils/publish.ts";
+import {
+  bytesContent,
+  captureDestinationExpectation,
+  commitContent,
+} from "../src/utils/publish.ts";
 import { exportFolderMetadata, scanFolder } from "../src/folder-api/index.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 
@@ -317,7 +321,11 @@ describe.skipIf(process.platform === "win32")(
         await mkdir(join(music, "covers"), { recursive: true });
         const target = `${music}/covers\\song.mp3`;
         const bytes = Uint8Array.from([1, 2, 3, 4]);
-        commitBytesSync(target, bytes, { kind: "absent" });
+        commitContent(
+          target,
+          bytesContent(bytes),
+          captureDestinationExpectation(target),
+        );
         expect(new Uint8Array(await readFile(target))).toStrictEqual(bytes);
         await expectRejects(
           () => stat(join(music, "covers", "song.mp3")),
@@ -335,7 +343,11 @@ describe.skipIf(process.platform === "win32")(
         await mkdir(parent);
         const target = `${parent}/song.mp3`;
         const bytes = Uint8Array.from([5, 6, 7, 8]);
-        commitBytesSync(target, bytes, { kind: "absent" });
+        commitContent(
+          target,
+          bytesContent(bytes),
+          captureDestinationExpectation(target),
+        );
         expect(new Uint8Array(await readFile(target))).toStrictEqual(bytes);
         await expectRejects(() => stat(`${dir}/covers\\song.mp3`), Error);
       } finally {

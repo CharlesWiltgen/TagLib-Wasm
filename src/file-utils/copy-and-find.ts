@@ -10,10 +10,7 @@ import {
   resolveAbsolutePath,
 } from "../utils/file.ts";
 import { joinDisplayPath, joinHostPath, splitHostPath } from "../utils/path.ts";
-import {
-  captureExistingDestinationExpectation,
-  publishExistingFile,
-} from "../utils/publish.ts";
+import { bytesContent, commitContent } from "../utils/publish.ts";
 
 /**
  * Copy cover art from one audio file to another
@@ -46,10 +43,6 @@ export async function copyCoverArt(
   const boundTarget = resolveAbsolutePath(targetPath);
   const sourceIdentity = requireFileIdentity(boundSource);
   const identity = requireFileIdentity(boundTarget);
-  const destinationExpectation = captureExistingDestinationExpectation(
-    boundTarget,
-    identity,
-  );
   // Open the source by path (filename hint preserved) while verifying its
   // descriptor against the generation captured above; anonymous buffer bytes
   // would lose extension-assisted parsing and materialize the source on WASI.
@@ -68,7 +61,10 @@ export async function copyCoverArt(
   );
   const held = (await readPictures({ name: targetPath, data: bytes })).length;
   if (held > 0) {
-    await publishExistingFile(boundTarget, bytes, destinationExpectation);
+    commitContent(boundTarget, bytesContent(bytes), {
+      kind: "existing",
+      identity,
+    });
   }
   return held;
 }

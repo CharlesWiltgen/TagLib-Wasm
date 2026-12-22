@@ -180,15 +180,48 @@ int tl_live_open_path(const char* path) {
     }
 }
 
-int tl_live_detach(int handle) {
+/** The size of a file opened by path; a double, as it can be past 4 GB. */
+double tl_live_content_size(int handle) {
+    const auto* file = liveHandle(handle);
+    return file == nullptr ? 0 : static_cast<double>(file->contentSize());
+}
+
+int tl_live_copy_content(int handle, double at, uint8_t* to, size_t size) {
     auto* file = liveHandle(handle);
     if (file == nullptr) return fail(TL_ERROR_DEAD_HANDLE);
+    const std::span<char> out(reinterpret_cast<char*>(to), size);
+    return file->copyContent(static_cast<TagLib::offset_t>(at), out)
+               ? 0
+               : fail(TL_ERROR_READ_FAILED);
+}
+
+/** Three doubles for each range: where it is, its length, and its place in the source. */
+uint8_t* tl_live_content_ranges(int handle, size_t* outSize) {
+    const auto* file = liveHandle(handle);
+    if (file == nullptr) return failRead(TL_ERROR_DEAD_HANDLE);
+    if (outSize == nullptr) return failRead(TL_ERROR_INTERNAL, "no place for the size");
     try {
-        const tl_error_code rc = file->detachBacking();
-        return rc == TL_SUCCESS ? 0 : fail(rc);
+        const auto ranges = file->contentRanges();
+        const size_t size = ranges.size() * 3 * sizeof(double);
+        auto* out = static_cast<double*>(tl_malloc(size));
+        if (out == nullptr) return failRead(TL_ERROR_OUT_OF_MEMORY);
+        size_t i = 0;
+        for (const auto& range : ranges) {
+            out[i++] = static_cast<double>(range.at);
+            out[i++] = static_cast<double>(range.length);
+            out[i++] = static_cast<double>(range.source);
+        }
+        *outSize = size;
+        return reinterpret_cast<uint8_t*>(out);
     } catch (const std::exception& error) {
-        return fail(taglib_wasm::exception_code(error, TL_ERROR_READ_FAILED));
+        return failRead(taglib_wasm::exception_code(error, TL_ERROR_INTERNAL));
     }
+}
+
+int tl_live_settle_source(int handle) {
+    auto* file = liveHandle(handle);
+    if (file == nullptr) return fail(TL_ERROR_DEAD_HANDLE);
+    return file->settleSource() ? 0 : fail(TL_ERROR_READ_FAILED);
 }
 
 void tl_live_invalidate(int handle) {

@@ -12,7 +12,6 @@ import { fileChanged, identityUnavailable } from "../errors/file-error.ts";
 export type FileIdentity = {
   readonly dev: number | bigint;
   readonly ino: number | bigint;
-  readonly nlink: number;
   readonly size: number;
   readonly mtimeMs: number;
   /** Exact nanosecond timestamp when the platform reports it (bigint stats). */
@@ -22,7 +21,6 @@ export type FileIdentity = {
 export type FileStatSnapshot = {
   dev?: number | bigint | null;
   ino?: number | bigint | null;
-  nlink?: number | bigint | null;
   size?: number | bigint | null;
   mtimeMs?: number | bigint | null;
   mtimeNs?: number | bigint | null;
@@ -70,8 +68,6 @@ export function identityFromStat(
   const dev =
     info.dev === undefined || info.dev === null ? 0 : identityNumber(info.dev);
   if (dev === undefined) return undefined;
-  const nlink =
-    info.nlink === undefined || info.nlink === null ? 1 : Number(info.nlink);
   const size =
     info.size === undefined || info.size === null ? 0 : Number(info.size);
   const mtimeMs = mtimeMilliseconds(info);
@@ -79,7 +75,6 @@ export function identityFromStat(
   return {
     dev,
     ino,
-    nlink: Number.isFinite(nlink) ? nlink : 1,
     size: Number.isFinite(size) ? size : 0,
     mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
     ...(mtimeNs !== undefined ? { mtimeNs } : {}),
@@ -108,8 +103,7 @@ export function sameFileIdentity(
 
 /**
  * Whether two snapshots describe the same unchanged file: inode, size and
- * mtime must all agree. `nlink` is deliberately excluded — creating a hard
- * link changes the publication policy, not the file's contents.
+ * mtime must all agree.
  */
 function sameMtime(a: FileIdentity, b: FileIdentity): boolean {
   if (a.mtimeNs !== undefined && b.mtimeNs !== undefined) {

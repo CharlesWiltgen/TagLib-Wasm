@@ -6,7 +6,6 @@
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
 import { invalidArgument } from "../errors/argument-error.ts";
 import { taglibError } from "../errors/base.ts";
-import { identityUnavailable } from "../errors/file-error.ts";
 import { saveRefused } from "../errors/save-error.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import type { SaveOptions } from "../types/save-options.ts";
@@ -17,7 +16,7 @@ import {
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
-import { readFileIdentitySync, resolveAbsolutePath } from "../utils/file.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
 import {
   assertSavableHandle,
   type Backing,
@@ -25,6 +24,8 @@ import {
   createFullBacking,
   createPersistence,
   type Persistence,
+  readPathContent,
+  savedElsewhere,
   saveInMemory,
 } from "./persistence.ts";
 import {
@@ -87,7 +88,6 @@ export function saveToFileWithTargetExpectation(
  * Use TagLib.open() to create instances.
  */
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
-  private pathModeBuffer: Uint8Array | null = null;
   private backing: Backing;
   private readonly persistence: Persistence;
   private saveTail: Promise<FileIdentity> | null = null;
@@ -146,7 +146,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
 
-    this.pathModeBuffer = null;
     const backing = this.backing;
     const origin = backing.originPath;
     const handle = this.handle;
@@ -159,7 +158,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     }
 
     this.backing = commitFullSave(handle, backing, origin, options).backing;
-    this.pathModeBuffer = null;
     return true;
   }
 
@@ -175,22 +173,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     }
     const buffer = this.handle.getBuffer();
     if (buffer.length > 0) return buffer;
-    // Path-mode WASI: file data lives on disk, not in memory. The cached
-    // generation stays private; every caller receives an independent copy so
-    // mutation or ArrayBuffer transfer cannot corrupt later readback/checksums.
-    if (this.pathModeBuffer) return this.pathModeBuffer.slice();
-    if (this.sourcePath) {
-      const origin = this.backing.originPath ?? this.sourcePath;
-      const identity = this.backing.identity;
-      if (identity === undefined) {
-        throw identityUnavailable(origin, "read");
-      }
-      // taglib-0sv: never swallow read failures into an empty buffer —
-      // consumers write the result back to disk, truncating their file.
-      const bytes = readFileIdentitySync(this.sourcePath, identity);
-      this.pathModeBuffer = bytes;
-      return bytes.slice();
-    }
+    const content = this.handle.pathContent?.();
+    if (content !== undefined) return readPathContent(this.backing, content);
     throw taglibError(
       "INTERNAL",
       "The open file has neither data in memory nor a path",
@@ -201,9 +185,10 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
 
   mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum> {
     const partiallyLoaded = this.backing.kind === "partial";
-    const cachedPathBytes = partiallyLoaded ? null : this.pathModeBuffer;
-    const bytes = cachedPathBytes ?? this.handle.getBuffer();
-    // A complete resident image (or verified cached path bytes) is the live
+    const bytes =
+      savedElsewhere(this.backing, this.handle.pathContent?.()) ??
+      this.handle.getBuffer();
+    // A complete resident image is the live
     // recording the handle describes; only a handle with no complete bytes
     // falls back to its source.
     const useResident = !partiallyLoaded && bytes.length > 0;
@@ -236,18 +221,13 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   private async performSaveToFile(entry: QueuedSave): Promise<FileIdentity> {
-    this.pathModeBuffer = null;
-    try {
-      const outcome = await this.persistence.saveToFile(
-        entry.targetPath,
-        entry.options,
-        entry.destination,
-      );
-      this.backing = outcome.backing;
-      return outcome.committedIdentity;
-    } finally {
-      this.pathModeBuffer = null;
-    }
+    const outcome = await this.persistence.saveToFile(
+      entry.targetPath,
+      entry.options,
+      entry.destination,
+    );
+    this.backing = outcome.backing;
+    return outcome.committedIdentity;
   }
 
   private async enqueueSave(

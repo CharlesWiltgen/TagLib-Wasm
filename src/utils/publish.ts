@@ -1,32 +1,14 @@
 /**
- * Transactional file publication, shared by full and partial saves.
+ * Writing a save into its file (owner decision, 2026-12-22): the file itself is changed,
+ * so it keeps its attributes, permissions, dates and links, and the folder is not touched.
  *
- * The commit itself is synchronous — no `await` separates verification from
- * the rename/write-through, so JavaScript cannot interleave a replacement:
- * canonicalize the destination with filesystem-faithful realpath (preserving
- * the link; a dangling symlink is an error, never a new destination), stat the
- * destination and verify the expected identity and hard-link count, capture
- * its mode, write a temp sibling created exclusively with that mode (0600 for
- * a new destination), fsync, close, verify the temp identity, revalidate the
- * requested path and destination identity, apply the current mode to the temp,
- * then rename atomically over the resolved destination (or write through the
- * verified descriptor when it has hard links — non-atomic by design, so both
- * the link and its aliases see the edit). A missing destination binds a
- * canonical parent path and that parent's identity; an unresolvable parent or
- * an unavailable parent identity is indeterminate and refused. A replacement
- * performed by another process after the final check remains an OS-level race;
- * for absent destinations the same synchronous stat/link check is that
- * boundary.
- *
- * Temp cleanup is ownership-checked on both success and failure: the temp
- * pathname is unlinked only when an lstat shows a regular file whose
- * descriptor-derived identity still matches the publication's own temp; an
- * unowned or unverifiable entry is left alone. The hard-link write-through is
- * the documented exception to atomic publication (it truncates and rewrites
- * the shared inode through a verified descriptor).
+ * The write is synchronous. The open descriptor must be the version of the file that the
+ * save is for, so a file changed or replaced by another program is not overwritten. What
+ * goes beyond the old end is written first: where the disk is full, that fails, and the
+ * file gets its old length back. After that a failure, a crash or a power cut can leave
+ * the file half written.
  */
 import { type TagLibError, taglibError } from "../errors/base.ts";
-import { invalidArgument } from "../errors/argument-error.ts";
 import {
   fileChanged,
   fileError,
@@ -34,873 +16,386 @@ import {
   isFileNotFound,
   noFileSystem,
 } from "../errors/file-error.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
 import { savedButUnusable } from "../errors/save-error.ts";
-import { isDeno } from "../runtime/detector.ts";
 import {
+  type FileIdentity,
   identityFromStat,
   sameFileIdentity,
   sameFileVersion,
-  type FileIdentity,
 } from "./file-identity.ts";
-import { type TargetRelation } from "./file.ts";
-import { getNodeFsSync, type NodeFsLike, nodeRealpathSync } from "./node-fs.ts";
+import type { TargetRelation } from "./file.ts";
 import { joinHostPath, splitHostPath } from "./path.ts";
+import { type SyncFile, type SyncFs, syncFs } from "./sync-fs.ts";
 
-const NEW_FILE_MODE = 0o600;
-
-type StatLike = {
-  nlink?: number | bigint | null;
-  mode?: number | bigint | null;
-  dev?: number | bigint | null;
-  ino?: number | bigint | null;
-  size?: number | bigint | null;
-  mtimeMs?: number | bigint | null;
-  mtimeNs?: number | bigint | null;
+/** A range of the content, and where the file that it is based on has it. */
+export type ContentRange = {
+  readonly at: number;
+  readonly length: number;
+  /** Undefined for what that file does not have. */
+  readonly source: number | undefined;
 };
 
-type DirEntryLike = StatLike & {
-  isSymbolicLink?: boolean;
-  isFile?: boolean;
+/** What a save writes. */
+export type FileContent = {
+  readonly size: number;
+  /** All of the content, in order. The ranges of the source are in the same order there. */
+  ranges(): readonly ContentRange[];
+  /** The bytes of a part, which must not be used after the next read. */
+  read(at: number, length: number): Uint8Array;
 };
 
-type SyncFs = {
-  realpath(path: string): string;
-  lstat(path: string): DirEntryLike;
-  stat(path: string): StatLike;
-  openExclusive(path: string, mode: number): number;
-  openExisting(path: string): number;
-  fstat(fd: number): StatLike;
-  truncate(fd: number): void;
-  write(fd: number, data: Uint8Array): void;
-  fsync(fd: number): void;
-  close(fd: number): void;
-  chmod(path: string, mode: number): void;
-  rename(from: string, to: string): void;
-  link(from: string, to: string): void;
-  unlink(path: string): void;
-};
+const CHUNK_SIZE = 1024 * 1024;
 
-type NodeFs = NodeFsLike & {
-  realpathSync: NonNullable<NodeFsLike["realpathSync"]>;
-  lstatSync: (
-    path: string,
-    options?: unknown,
-  ) => {
-    isSymbolicLink?: boolean | (() => boolean);
-    isFile?: boolean | (() => boolean);
+/** Written ranges this near to each other are written as one. */
+const NEAR = 64 * 1024;
+
+const OPERATION = "write";
+
+/** `content` for a file that has nothing of it. */
+export function wholeContent(content: FileContent): FileContent {
+  const { size } = content;
+  return {
+    size,
+    ranges: () => [{ at: 0, length: size, source: undefined }],
+    read: (at, length) => content.read(at, length),
   };
-  openSync: (path: string, flags: string, mode?: number) => number;
-  fstatSync: (fd: number, options?: unknown) => unknown;
-  ftruncateSync: (fd: number, len: number) => void;
-  writeSync: (fd: number, data: Uint8Array) => number;
-  fsyncSync: (fd: number) => void;
-  closeSync: (fd: number) => void;
-  chmodSync: (path: string, mode: number) => void;
-  renameSync: (oldPath: string, newPath: string) => void;
-  linkSync: (existingPath: string, newPath: string) => void;
-  unlinkSync: (path: string) => void;
-};
+}
 
-type DenoFileSync = {
-  writeSync(data: Uint8Array): number;
-  statSync?: () => unknown;
-  truncateSync?: (len: number) => void;
-  syncSync?: () => void;
-  closeSync?: () => void;
-  close?: () => void;
-};
-
-type DenoSync = {
-  realPathSync?: (path: string) => string;
-  lstatSync?: (path: string) => {
-    isSymbolicLink?: boolean | (() => boolean);
-    isSymlink?: boolean;
-    isFile?: boolean | (() => boolean);
+export function bytesContent(bytes: Uint8Array): FileContent {
+  return {
+    size: bytes.length,
+    ranges: () => [{ at: 0, length: bytes.length, source: undefined }],
+    read: (at, length) => bytes.subarray(at, at + length),
   };
-  statSync(path: string): unknown;
-  openSync(path: string, options: unknown): DenoFileSync;
-  chmodSync?: (path: string, mode: number) => void;
-  renameSync(from: string, to: string): void;
-  removeSync(path: string): void;
-  linkSync?: (existingPath: string, newPath: string) => void;
-};
+}
 
-function isAlreadyExists(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
+/** Whether the file that `content` is based on, of `size` bytes, holds just that. */
+export function isInPlace(content: FileContent, size: number): boolean {
   return (
-    code === "EEXIST" ||
-    (error instanceof Error &&
-      (error.name === "AlreadyExists" || error.name === "Exists"))
+    content.size === size &&
+    content.ranges().every(({ at, source }) => source === at)
   );
 }
 
-function modeOf(stat: StatLike): number {
-  if (stat.mode === undefined || stat.mode === null) return NEW_FILE_MODE;
-  return Number(stat.mode) & 0o777;
+/** All of `content` in memory. */
+export function contentBytes(content: FileContent): Uint8Array {
+  const bytes = new Uint8Array(content.size);
+  for (const { from, to } of forwards(0, content.size)) {
+    bytes.set(content.read(from, to - from), from);
+  }
+  return bytes;
 }
 
-function nlinkOf(stat: StatLike): number {
-  if (stat.nlink === undefined || stat.nlink === null) return 1;
-  return Number(stat.nlink);
+type Span = { readonly from: number; readonly to: number };
+
+function* forwards(from: number, to: number): Generator<Span> {
+  for (let at = from; at < to; at += CHUNK_SIZE) {
+    yield { from: at, to: Math.min(at + CHUNK_SIZE, to) };
+  }
 }
 
-function tempPath(resolved: string): string {
-  const token =
-    globalThis.crypto?.randomUUID?.() ??
-    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  return `${resolved}.taglib-${token}.tmp`;
+function* backwards(from: number, to: number): Generator<Span> {
+  for (let at = to; at > from; at -= CHUNK_SIZE) {
+    yield { from: Math.max(at - CHUNK_SIZE, from), to: at };
+  }
 }
 
-const OPERATION = "write";
+/** Where to write what the file does not have, with the little that lies between. */
+function writtenSpans(ranges: readonly ContentRange[]): Span[] {
+  const spans: Span[] = [];
+  let joins = false;
+  for (const { at, length, source } of ranges) {
+    if (source === undefined) {
+      const last = spans.at(-1);
+      const near = joins && last !== undefined && at - last.to <= NEAR;
+      const from = near ? last.from : at;
+      if (near) spans.pop();
+      spans.push({ from, to: at + length });
+      joins = true;
+    } else if (source !== at) {
+      // By then, the file no longer has it at its source.
+      joins = false;
+    }
+  }
+  return spans;
+}
+
+/**
+ * The parts to write below `end`, in an order in which none overwrites what a later one
+ * is still read from. As the source has its ranges in the order of the content, it is
+ * enough to go forwards through those that move down and backwards through those that
+ * move up. What the source does not have comes last, for it can lie on any of them.
+ */
+function* spansInOrder(
+  ranges: readonly ContentRange[],
+  end: number,
+): Generator<Span> {
+  const below = (at: number, length: number) => Math.min(at + length, end);
+  for (const { at, length, source } of ranges) {
+    if (source !== undefined && source > at) {
+      yield* forwards(at, below(at, length));
+    }
+  }
+  for (let i = ranges.length - 1; i >= 0; i--) {
+    const { at, length, source } = ranges[i];
+    if (source !== undefined && source < at) {
+      yield* backwards(at, below(at, length));
+    }
+  }
+  for (const { from, to } of writtenSpans(ranges)) {
+    yield* forwards(from, Math.min(to, end));
+  }
+}
+
+const stoppedPartway = (target: string, cause: unknown): TagLibError =>
+  taglibError(
+    "SAVE_FAILED",
+    "Writing the file stopped partway",
+    {},
+    { operation: OPERATION, path: target, cause },
+  );
+
+/** Make `file`, which has `oldSize` bytes, hold `content`. */
+function writeInto(
+  file: SyncFile,
+  oldSize: number,
+  content: FileContent,
+  target: string,
+): void {
+  const write = ({ from, to }: Span) =>
+    file.write(content.read(from, to - from), from);
+  const { size } = content;
+  try {
+    for (const span of forwards(oldSize, size)) write(span);
+  } catch (error) {
+    try {
+      file.truncate(oldSize);
+    } catch {
+      throw stoppedPartway(target, error);
+    }
+    throw error;
+  }
+  try {
+    const end = Math.min(oldSize, size);
+    for (const span of spansInOrder(content.ranges(), end)) write(span);
+    if (size < oldSize) file.truncate(size);
+  } catch (error) {
+    throw stoppedPartway(target, error);
+  }
+}
+
+/** The state of a file when a save was called, in which the save must find it. */
+export type PublishExpectation =
+  | {
+      readonly kind: "absent";
+      /** The path of the file to make, with the links in its folder followed. */
+      readonly resolved: string;
+    }
+  | { readonly kind: "existing"; readonly identity: FileIdentity };
 
 const writeError = (error: unknown, path: string): TagLibError =>
   fileError(error, { operation: OPERATION, path });
 
-function hasNodeSyncFs(fs: NodeFsLike | null): fs is NodeFs {
-  if (fs === null) return false;
-  const methods: Record<string, unknown> = fs;
-  return [
-    "realpathSync",
-    "lstatSync",
-    "openSync",
-    "fstatSync",
-    "ftruncateSync",
-    "writeSync",
-    "fsyncSync",
-    "closeSync",
-    "chmodSync",
-    "renameSync",
-    "linkSync",
-    "unlinkSync",
-  ].every((name) => typeof methods[name] === "function");
-}
-
-function writeLoop(
-  write: (chunk: Uint8Array) => number,
-  data: Uint8Array,
-): void {
-  let offset = 0;
-  while (offset < data.length) {
-    const wrote = write(data.subarray(offset));
-    // ast-grep-ignore: one-error-maker
-    if (wrote <= 0) throw new Error("Short write");
-    offset += wrote;
-  }
-}
-
-function nodeSyncFs(): SyncFs | undefined {
-  const fs = getNodeFsSync();
-  if (!hasNodeSyncFs(fs)) return undefined;
-  return {
-    realpath: (p) => {
-      const resolved = nodeRealpathSync(fs, p);
-      if (resolved === undefined) {
-        throw noFileSystem(OPERATION, "It cannot resolve real paths");
-      }
-      return resolved;
-    },
-    lstat: (p) => {
-      const info = fs.lstatSync(p, { bigint: true });
-      const link =
-        typeof info.isSymbolicLink === "function"
-          ? info.isSymbolicLink()
-          : info.isSymbolicLink === true;
-      const file =
-        typeof info.isFile === "function"
-          ? info.isFile()
-          : info.isFile === true;
-      return {
-        ...(info as unknown as StatLike),
-        isSymbolicLink: link,
-        isFile: file,
-      };
-    },
-    stat: (p) => fs.statSync(p, { bigint: true }) as StatLike,
-    openExclusive: (p, mode) => fs.openSync(p, "wx", mode),
-    openExisting: (p) => fs.openSync(p, "r+"),
-    fstat: (fd) => fs.fstatSync(fd, { bigint: true }) as StatLike,
-    truncate: (fd) => fs.ftruncateSync(fd, 0),
-    write: (fd, data) => writeLoop((chunk) => fs.writeSync(fd, chunk), data),
-    fsync: (fd) => fs.fsyncSync(fd),
-    close: (fd) => fs.closeSync(fd),
-    chmod: (p, mode) => fs.chmodSync(p, mode),
-    rename: (a, b) => fs.renameSync(a, b),
-    link: (a, b) => fs.linkSync(a, b),
-    unlink: (p) => fs.unlinkSync(p),
-  };
-}
-
-type DenoStatInfo = {
-  nlink?: number | null;
-  mode?: number | null;
-  dev?: number | null;
-  ino?: number | null;
-  size?: number | null;
-  mtime?: Date | number | null;
-  mtimeMs?: number | null;
-};
-
-function denoStatLike(info: DenoStatInfo): StatLike {
-  return {
-    ...(typeof info.nlink === "number" ? { nlink: info.nlink } : {}),
-    ...(typeof info.mode === "number" ? { mode: info.mode } : {}),
-    dev: typeof info.dev === "number" ? info.dev : 0,
-    ino: typeof info.ino === "number" ? info.ino : 0,
-    size: info.size ?? 0,
-    mtimeMs:
-      typeof info.mtimeMs === "number"
-        ? info.mtimeMs
-        : info.mtime instanceof Date
-          ? info.mtime.getTime()
-          : typeof info.mtime === "number"
-            ? info.mtime
-            : 0,
-  };
-}
-
-function denoSyncFs(): SyncFs | undefined {
-  const deno = (globalThis as { Deno?: unknown }).Deno as DenoSync | undefined;
-  if (deno === undefined || typeof deno.openSync !== "function") {
-    return undefined;
-  }
-  // Deno's sync open returns an object rather than an fd; hand SyncFs a
-  // synthetic descriptor and keep the object in a per-adapter table.
-  const files = new Map<number, DenoFileSync>();
-  let nextFd = 1e6;
-  const fileFor = (fd: number): DenoFileSync => {
-    const file = files.get(fd);
-    // ast-grep-ignore: one-error-maker
-    if (file === undefined) throw new Error("Unknown file descriptor");
-    return file;
-  };
-  return {
-    realpath: (p) => {
-      const real = deno.realPathSync;
-      if (typeof real !== "function") {
-        throw noFileSystem(
-          OPERATION,
-          "It cannot resolve real paths synchronously",
-        );
-      }
-      return real(p);
-    },
-    lstat: (p) => {
-      const info = deno.lstatSync?.(p);
-      if (info === undefined) return { isSymbolicLink: false };
-      const linkFlag = info.isSymbolicLink ?? info.isSymlink;
-      const link =
-        typeof linkFlag === "function"
-          ? linkFlag.call(info)
-          : linkFlag === true;
-      const fileFlag = info.isFile;
-      const file =
-        typeof fileFlag === "function"
-          ? fileFlag.call(info)
-          : fileFlag === true;
-      return {
-        ...denoStatLike(info as DenoStatInfo),
-        isSymbolicLink: link,
-        isFile: file,
-      };
-    },
-    stat: (p) => denoStatLike(deno.statSync(p) as DenoStatInfo),
-    openExclusive: (p, mode) => {
-      const fd = nextFd++;
-      files.set(fd, deno.openSync(p, { write: true, createNew: true, mode }));
-      return fd;
-    },
-    openExisting: (p) => {
-      const fd = nextFd++;
-      files.set(fd, deno.openSync(p, { read: true, write: true }));
-      return fd;
-    },
-    fstat: (fd) => {
-      const file = fileFor(fd);
-      if (typeof file.statSync !== "function") {
-        throw noFileSystem(OPERATION, "It cannot fstat an open file");
-      }
-      return denoStatLike(file.statSync() as DenoStatInfo);
-    },
-    truncate: (fd) => {
-      const file = fileFor(fd);
-      if (typeof file.truncateSync !== "function") {
-        throw noFileSystem(OPERATION, "It cannot truncate an open file");
-      }
-      file.truncateSync(0);
-    },
-    write: (fd, data) => {
-      writeLoop((chunk) => fileFor(fd).writeSync(chunk), data);
-    },
-    fsync: (fd) => {
-      files.get(fd)?.syncSync?.();
-    },
-    close: (fd) => {
-      const file = files.get(fd);
-      files.delete(fd);
-      if (file === undefined) return;
-      if (typeof file.closeSync === "function") {
-        file.closeSync();
-        return;
-      }
-      void Promise.resolve(file.close?.()).catch(() => {});
-    },
-    chmod: (p, mode) => deno.chmodSync?.(p, mode),
-    rename: (a, b) => deno.renameSync(a, b),
-    link: (a, b) => {
-      if (typeof deno.linkSync !== "function") {
-        throw noFileSystem(OPERATION, "It cannot link files synchronously");
-      }
-      deno.linkSync(a, b);
-    },
-    unlink: (p) => deno.removeSync(p),
-  };
-}
-
-function syncFs(): SyncFs | undefined {
-  return isDeno() ? denoSyncFs() : nodeSyncFs();
-}
-
-/** Publication must know what it is replacing: an existing identity or absence. */
-export type PublishExpectation =
-  | {
-      readonly kind: "absent";
-      /** Canonical parent directory captured at validation, when resolvable. */
-      readonly parent?: string;
-      /** Canonical destination spelling captured at validation. */
-      readonly resolved?: string;
-      /** Parent directory identity captured at validation. */
-      readonly parentIdentity?: FileIdentity;
-      /** Why validation could not capture a canonical parent. */
-      readonly indeterminate?: TagLibError;
-    }
-  | {
-      readonly kind: "existing";
-      readonly identity: FileIdentity;
-      /** Expected hard-link count captured at validation. */
-      readonly nlink?: number;
-      /** Canonical target path captured at validation. */
-      readonly resolved?: string;
-      /** Canonical parent directory of the resolved target. */
-      readonly parent?: string;
-      /** Parent directory identity captured at validation. */
-      readonly parentIdentity?: FileIdentity;
-      /** Why validation could not capture the canonical target/parent. */
-      readonly indeterminate?: TagLibError;
-    };
-
-function captureAbsentExpectation(target: string): PublishExpectation {
-  const fs = syncFs();
-  if (fs === undefined) return { kind: "absent" };
+function absentExpectation(fs: SyncFs, target: string): PublishExpectation {
   const { parent, leaf } = splitHostPath(target);
   if (leaf === "") {
-    return { kind: "absent", indeterminate: noFileName(target) };
+    throw invalidArgument("path", "The path names a folder, not a file", {
+      operation: OPERATION,
+      path: target,
+    });
   }
-  const parentPath = parent === "" ? "." : parent;
-  try {
-    const resolvedParent = fs.realpath(parentPath);
-    const parentIdentity = identityFromStat(
-      statExistingSync(fs, resolvedParent),
+  if (isDanglingLink(fs, target)) {
+    throw taglibError(
+      "FILE_NOT_FOUND",
+      "It is a symbolic link to a file that does not exist",
+      {},
+      { operation: OPERATION, path: target },
     );
-    if (parentIdentity === undefined) {
-      return {
-        kind: "absent",
-        indeterminate: identityUnavailable(target, OPERATION),
-      };
-    }
-    return {
-      kind: "absent",
-      parent: resolvedParent,
-      resolved: joinHostPath(resolvedParent, leaf),
-      parentIdentity,
-    };
+  }
+  try {
+    const folder = fs.realpath(parent === "" ? "." : parent);
+    return { kind: "absent", resolved: joinHostPath(folder, leaf) };
   } catch (error) {
-    return { kind: "absent", indeterminate: writeError(error, target) };
+    if (isFileNotFound(error)) throw error;
+    // Deno can give access to a file and not to its folder.
+    return { kind: "absent", resolved: target };
+  }
+}
+
+/** Whether `path`, at which no file was found, is a link all the same. */
+function isDanglingLink(fs: SyncFs, path: string): boolean {
+  try {
+    return fs.isSymbolicLink(path);
+  } catch (error) {
+    if (isFileNotFound(error)) return false;
+    throw error;
   }
 }
 
 /**
- * Split a canonical realpath result with the grammar that produced it. Host
- * realpaths on POSIX start with "/", including when a caller bound a Windows
- * shape on a POSIX host; Windows realpaths are drive/UNC paths.
- */
-function splitResolvedHostPath(path: string): {
-  readonly parent: string;
-  readonly leaf: string;
-} {
-  return splitHostPath(path, { windows: !path.startsWith("/") });
-}
-
-const noFileName = (path: string): TagLibError =>
-  invalidArgument("path", "The path names a folder, not a file", {
-    operation: OPERATION,
-    path,
-  });
-
-function existingExpectation(
-  identity: FileIdentity | undefined,
-  nlink: number | undefined,
-  target: string,
-): PublishExpectation {
-  if (identity === undefined) {
-    throw identityUnavailable(target, OPERATION);
-  }
-  const base = {
-    kind: "existing" as const,
-    identity,
-    nlink: nlink ?? identity.nlink,
-  };
-  const fs = syncFs();
-  if (fs === undefined) return base;
-  let resolved: string;
-  try {
-    resolved = resolvedTargetSync(fs, target);
-  } catch (error) {
-    return { ...base, indeterminate: writeError(error, target) };
-  }
-  const { parent } = splitResolvedHostPath(resolved);
-  const parentPath = parent === "" ? "." : parent;
-  let parentIdentity: FileIdentity | undefined;
-  try {
-    parentIdentity = identityFromStat(statExistingSync(fs, parentPath));
-  } catch (error) {
-    return {
-      ...base,
-      resolved,
-      parent: parentPath,
-      indeterminate: writeError(error, target),
-    };
-  }
-  if (parentIdentity === undefined) {
-    return {
-      ...base,
-      resolved,
-      parent: parentPath,
-      indeterminate: identityUnavailable(target, OPERATION),
-    };
-  }
-  return { ...base, resolved, parent: parentPath, parentIdentity };
-}
-
-/** Capture an existing destination's canonical binding at operation entry. */
-export function captureExistingDestinationExpectation(
-  target: string,
-  identity: FileIdentity,
-): PublishExpectation {
-  return existingExpectation(identity, identity.nlink, target);
-}
-
-/**
- * Capture the destination's generation (or absence) and its canonical target
- * plus parent identity at a public operation's entry, before its first await.
+ * The state of `target` now. A public operation asks for it at its entry, before its
+ * first await.
  */
 export function captureDestinationExpectation(
   target: string,
 ): PublishExpectation {
   const fs = syncFs();
-  if (fs === undefined) return { kind: "absent" };
-  let info: StatLike | undefined;
+  if (fs === undefined) throw noFileSystem(OPERATION, undefined, target);
   try {
-    info = statExistingSync(fs, target);
+    const identity = existingIdentity(fs, target);
+    return identity === undefined
+      ? absentExpectation(fs, target)
+      : { kind: "existing", identity };
   } catch (error) {
     throw writeError(error, target);
   }
-  if (info === undefined) return captureAbsentExpectation(target);
-  return existingExpectation(identityFromStat(info), nlinkOf(info), target);
 }
 
+function existingIdentity(
+  fs: SyncFs,
+  target: string,
+): FileIdentity | undefined {
+  let info;
+  try {
+    info = fs.stat(target);
+  } catch (error) {
+    if (isFileNotFound(error)) return undefined;
+    throw error;
+  }
+  const identity = identityFromStat(info);
+  if (identity === undefined) throw identityUnavailable(target, OPERATION);
+  return identity;
+}
+
+/** What a save that was called just now must find, by how its target was found to be. */
 export function publicationExpectation(
   relation: TargetRelation,
   sourceIdentity: FileIdentity | undefined,
   target: string,
 ): PublishExpectation {
-  if (relation.relation === "same") {
-    const identity = sourceIdentity ?? relation.identity;
-    const observed = relation.identity ?? sourceIdentity;
-    return existingExpectation(identity, observed?.nlink, target);
+  if (relation.relation === "same" && sourceIdentity !== undefined) {
+    return { kind: "existing", identity: sourceIdentity };
   }
-  if (
-    (relation.relation === "different" || relation.relation === "changed") &&
-    relation.exists
-  ) {
-    return existingExpectation(
-      relation.identity,
-      relation.identity?.nlink,
-      target,
-    );
-  }
-  return captureAbsentExpectation(target);
+  return captureDestinationExpectation(target);
 }
 
 const destinationChanged = (path: string): TagLibError =>
   fileChanged(path, "It changed before the save was finished", OPERATION);
 
-const hardLinkRaceError = (path: string): TagLibError =>
-  fileChanged(path, "It got another hard link before the save", OPERATION);
-
-const hardLinkRemovedError = (path: string): TagLibError =>
-  fileChanged(path, "It lost a hard link before the save", OPERATION);
-
-function expectedLinkCount(
-  expectation: PublishExpectation,
-): number | undefined {
-  if (expectation.kind !== "existing") return undefined;
-  return expectation.nlink ?? expectation.identity?.nlink;
-}
-
-function checkLinkCount(
-  expected: number | undefined,
-  current: number,
+/** Run `write`, and close `file`. Gives the identity of the file that was written. */
+function finish(
+  file: SyncFile,
   target: string,
-): void {
-  if (expected === undefined || expected === current) return;
-  if (current > expected) throw hardLinkRaceError(target);
-  throw hardLinkRemovedError(target);
-}
-
-function checkBindingExpectation(
-  fs: SyncFs,
-  expectation: PublishExpectation,
-  resolved: string | undefined,
-  target: string,
-): void {
-  if (expectation.indeterminate !== undefined) {
-    throw expectation.indeterminate;
-  }
-  if (resolved === undefined || expectation.resolved === undefined) return;
-  if (resolved !== expectation.resolved) throw destinationChanged(target);
-  if (expectation.parentIdentity === undefined) {
-    throw identityUnavailable(target, OPERATION);
-  }
-  const parent =
-    expectation.parent ?? splitResolvedHostPath(expectation.resolved).parent;
-  const parentPath = parent === "" ? "." : parent;
-  const currentParent = identityFromStat(statExistingSync(fs, parentPath));
-  if (
-    currentParent === undefined ||
-    !sameFileIdentity(expectation.parentIdentity, currentParent)
-  ) {
-    throw destinationChanged(target);
-  }
-}
-
-function checkExpectation(
-  expectation: PublishExpectation,
-  info: StatLike | undefined,
-  target: string,
-): void {
-  if (expectation.kind === "absent") {
-    if (info !== undefined) throw destinationChanged(target);
-    return;
-  }
-  if (info === undefined) throw destinationChanged(target);
-  const expectedIdentity: FileIdentity | undefined = expectation.identity;
-  if (expectedIdentity === undefined) {
-    throw identityUnavailable(target, OPERATION);
-  }
-  checkLinkCount(expectedLinkCount(expectation), nlinkOf(info), target);
-  const current = identityFromStat(info);
-  if (current === undefined || !sameFileVersion(expectedIdentity, current)) {
-    throw destinationChanged(target);
-  }
-}
-
-function statExistingSync(fs: SyncFs, resolved: string): StatLike | undefined {
+  write: () => void,
+): FileIdentity {
+  let identity: FileIdentity | undefined;
   try {
-    return fs.stat(resolved);
+    write();
+    identity = file.identity();
   } catch (error) {
-    if (isFileNotFound(error)) return undefined;
-    throw error;
-  }
-}
-
-function lstatExistingSync(
-  fs: SyncFs,
-  entriesPath: string,
-): DirEntryLike | undefined {
-  try {
-    return fs.lstat(entriesPath);
-  } catch (error) {
-    if (isFileNotFound(error)) return undefined;
-    throw error;
-  }
-}
-
-/** Canonicalize a missing leaf through its parent directory. */
-function resolvedMissingTargetSync(fs: SyncFs, target: string): string {
-  const { parent, leaf } = splitHostPath(target);
-  if (leaf === "") {
-    throw noFileName(target);
-  }
-  const parentPath = parent === "" ? "." : parent;
-  let realParent: string;
-  try {
-    realParent = fs.realpath(parentPath);
-  } catch (error) {
-    throw writeError(error, target);
-  }
-  return joinHostPath(realParent, leaf);
-}
-
-function resolvedTargetSync(fs: SyncFs, target: string): string {
-  try {
-    return fs.realpath(target);
-  } catch (error) {
-    let link: { isSymbolicLink?: boolean };
     try {
-      link = fs.lstat(target);
-    } catch (statError) {
-      if (isFileNotFound(statError) && isFileNotFound(error)) {
-        return resolvedMissingTargetSync(fs, target);
-      }
-      throw error;
-    }
-    if (link.isSymbolicLink === true) {
-      throw taglibError(
-        "FILE_NOT_FOUND",
-        "It is a symbolic link to a file that does not exist",
-        {},
-        { operation: OPERATION, path: target, cause: error },
-      );
+      file.close();
+    } catch {
+      // The first error is the one to tell.
     }
     throw error;
   }
-}
-
-function ensureResolvedTargetSync(
-  fs: SyncFs,
-  target: string,
-  resolved: string,
-  expectation: PublishExpectation,
-): void {
-  if (resolvedTargetSync(fs, target) !== resolved) {
-    throw destinationChanged(target);
-  }
-  checkBindingExpectation(fs, expectation, resolved, target);
-}
-
-/** Unlink the temp name only while it still names our regular temp inode. */
-function removeOwnedTemp(
-  fs: SyncFs,
-  temp: string,
-  ownedIdentity: FileIdentity,
-): void {
   try {
-    const entry = lstatExistingSync(fs, temp);
-    if (
-      entry === undefined ||
-      entry.isSymbolicLink === true ||
-      entry.isFile !== true
-    ) {
-      return;
-    }
-    const current = identityFromStat(entry);
-    if (current !== undefined && sameFileIdentity(ownedIdentity, current)) {
-      fs.unlink(temp);
-    }
-  } catch {
-    // The temp file is already gone, replaced, or cannot be removed here.
-  }
-}
-
-function writeAtomicSync(
-  fs: SyncFs,
-  resolved: string,
-  target: string,
-  bytes: Uint8Array,
-  mode: number,
-  expectation: PublishExpectation,
-): FileIdentity {
-  const temp = tempPath(resolved);
-  let fd: number | undefined;
-  let ownedIdentity: FileIdentity | undefined;
-  let created = false;
-  try {
-    fd = fs.openExclusive(temp, mode);
-    created = true;
-    ownedIdentity = identityFromStat(fs.fstat(fd));
-    if (ownedIdentity === undefined)
-      throw identityUnavailable(target, OPERATION);
-    fs.write(fd, bytes);
-    fs.fsync(fd);
-    const writtenIdentity = identityFromStat(fs.fstat(fd));
-    if (writtenIdentity === undefined)
-      throw identityUnavailable(target, OPERATION);
-    ownedIdentity = writtenIdentity;
-    fs.close(fd);
-    fd = undefined;
-    // Verify the temp directory entry itself (never following a symlink) is
-    // still the regular file the descriptor wrote before it can become the
-    // destination; return the descriptor-derived identity.
-    const tempEntry = lstatExistingSync(fs, temp);
-    if (tempEntry === undefined) throw identityUnavailable(target, OPERATION);
-    if (tempEntry.isSymbolicLink === true || tempEntry.isFile !== true) {
-      // The pathname no longer names our regular file: do not delete another
-      // owner's replacement during cleanup and never publish a symlink.
-      created = false;
-      throw destinationChanged(target);
-    }
-    const tempPathIdentity = identityFromStat(tempEntry);
-    if (tempPathIdentity === undefined)
-      throw identityUnavailable(target, OPERATION);
-    if (!sameFileVersion(writtenIdentity, tempPathIdentity)) {
-      // The pathname no longer names our file: do not delete another owner's
-      // replacement during cleanup.
-      created = false;
-      throw destinationChanged(target);
-    }
-    // Revalidate the requested path and destination identity in the same
-    // synchronous step immediately before the rename.
-    ensureResolvedTargetSync(fs, target, resolved, expectation);
-    const current = statExistingSync(fs, resolved);
-    checkExpectation(expectation, current, target);
-    if (current !== undefined && nlinkOf(current) > 1) {
-      throw hardLinkRaceError(target);
-    }
-    const finalMode = current !== undefined ? modeOf(current) : mode;
-    fs.chmod(temp, finalMode);
-    if (expectation.kind === "absent") {
-      // No-replace publication: link() fails EEXIST if the destination
-      // appeared after the check, unlike rename() which would overwrite it.
-      try {
-        fs.link(temp, resolved);
-      } catch (linkError) {
-        if (isAlreadyExists(linkError)) throw destinationChanged(target);
-        throw linkError;
-      }
-      removeOwnedTemp(fs, temp, writtenIdentity);
-    } else {
-      fs.rename(temp, resolved);
-    }
-    // The temp inode becomes the destination inode; never re-stat the path.
-    return writtenIdentity;
+    file.close();
   } catch (error) {
-    if (fd !== undefined) {
-      try {
-        fs.close(fd);
-      } catch {
-        // The descriptor was already closed or never usable.
-      }
-    }
-    if (created && ownedIdentity !== undefined) {
-      removeOwnedTemp(fs, temp, ownedIdentity);
-    }
-    throw error;
+    throw stoppedPartway(target, error);
   }
-}
-
-/** Write `bytes` in place of the content of `fd`, and close it. */
-function rewriteSync(
-  fs: SyncFs,
-  fd: number,
-  bytes: Uint8Array,
-  target: string,
-): FileIdentity {
-  let after: FileIdentity | undefined;
-  try {
-    fs.truncate(fd);
-    fs.write(fd, bytes);
-    after = identityFromStat(fs.fstat(fd));
-    fs.close(fd);
-  } catch (cause) {
-    throw taglibError(
-      "SAVE_FAILED",
-      "A file with hard links is written in place, and writing it stopped partway",
-      {},
-      { operation: OPERATION, path: target, cause },
-    );
-  }
-  if (after === undefined) {
+  if (identity === undefined) {
     throw savedButUnusable(
       "the file system does not say which file it is",
       target,
     );
   }
-  return after;
+  return identity;
 }
 
-function writeThroughSync(
+function overwrite(
+  fs: SyncFs,
+  target: string,
+  content: FileContent,
+  expected: FileIdentity,
+): FileIdentity {
+  let file: SyncFile;
+  try {
+    file = fs.open(target);
+  } catch (error) {
+    throw isFileNotFound(error) ? destinationChanged(target) : error;
+  }
+  return finish(file, target, () => {
+    const opened = file.identity();
+    if (opened === undefined) throw identityUnavailable(target, OPERATION);
+    if (!sameFileVersion(expected, opened)) throw destinationChanged(target);
+    writeInto(file, opened.size, content, target);
+  });
+}
+
+function isAlreadyThere(error: unknown): boolean {
+  const { code, name } = (error ?? {}) as { code?: unknown; name?: unknown };
+  return code === "EEXIST" || name === "AlreadyExists";
+}
+
+/** Take away a file that could not be finished, unless another is there by now. */
+function removeUnfinished(
+  fs: SyncFs,
+  path: string,
+  made: FileIdentity | undefined,
+): void {
+  try {
+    if (sameFileIdentity(made, identityFromStat(fs.stat(path)))) {
+      fs.unlink(path);
+    }
+  } catch {
+    // The error of the write is the one to tell.
+  }
+}
+
+function create(
   fs: SyncFs,
   target: string,
   resolved: string,
-  bytes: Uint8Array,
-  expectation: PublishExpectation,
-  info: StatLike,
+  content: FileContent,
 ): FileIdentity {
-  const expected =
-    (expectation.kind === "existing" ? expectation.identity : undefined) ??
-    identityFromStat(info);
-  if (expected === undefined) throw identityUnavailable(target, OPERATION);
-  let fd: number | undefined;
+  let file: SyncFile;
   try {
-    fd = fs.openExisting(resolved);
-    const opened = identityFromStat(fs.fstat(fd));
-    if (opened === undefined || !sameFileVersion(expected, opened)) {
-      throw destinationChanged(target);
-    }
-    checkLinkCount(
-      expectedLinkCount(expectation) ?? expected.nlink,
-      opened.nlink,
-      target,
-    );
-    // The descriptor must still be the destination the requested path names:
-    // comparing only the resolved pathname misses a same-path replacement.
-    ensureResolvedTargetSync(fs, target, resolved, expectation);
-    const pathIdentity = identityFromStat(statExistingSync(fs, resolved));
-    if (pathIdentity === undefined || !sameFileVersion(opened, pathIdentity)) {
-      throw destinationChanged(target);
-    }
-    checkLinkCount(opened.nlink, pathIdentity.nlink, target);
-    const after = rewriteSync(fs, fd, bytes, target);
-    fd = undefined;
-    return after;
+    file = fs.create(resolved);
   } catch (error) {
-    if (fd !== undefined) {
-      try {
-        fs.close(fd);
-      } catch {
-        // The descriptor was already closed or never usable.
-      }
-    }
+    throw isAlreadyThere(error) ? destinationChanged(target) : error;
+  }
+  let made: FileIdentity | undefined;
+  try {
+    return finish(file, target, () => {
+      made = file.identity();
+      if (made === undefined) throw identityUnavailable(target, OPERATION);
+      writeInto(file, 0, content, target);
+    });
+  } catch (error) {
+    removeUnfinished(fs, resolved, made);
     throw error;
   }
 }
 
-/** Commit `bytes` to `target` synchronously (atomic rename or write-through). */
-export function commitBytesSync(
+/**
+ * Write `content` to `target`, which must still be as `expectation` has it. Gives the
+ * identity of the file that was written.
+ */
+export function commitContent(
   target: string,
-  bytes: Uint8Array,
+  content: FileContent,
   expectation: PublishExpectation,
 ): FileIdentity {
   const fs = syncFs();
-  if (fs === undefined) {
-    throw noFileSystem(OPERATION);
-  }
+  if (fs === undefined) throw noFileSystem(OPERATION, undefined, target);
   try {
-    checkBindingExpectation(fs, expectation, undefined, target);
-    const resolved = resolvedTargetSync(fs, target);
-    checkBindingExpectation(fs, expectation, resolved, target);
-    const info = statExistingSync(fs, resolved);
-    checkExpectation(expectation, info, target);
-    if (info !== undefined && nlinkOf(info) > 1) {
-      // Hard links share one inode: rename would split them, so the bytes are
-      // written through the verified inode (non-atomic by design).
-      return writeThroughSync(fs, target, resolved, bytes, expectation, info);
-    }
-    const mode = info !== undefined ? modeOf(info) : NEW_FILE_MODE;
-    return writeAtomicSync(fs, resolved, target, bytes, mode, expectation);
+    return expectation.kind === "existing"
+      ? overwrite(fs, target, content, expectation.identity)
+      : create(fs, target, expectation.resolved, content);
   } catch (error) {
     throw writeError(error, target);
   }
-}
-
-/** Publish bytes in place to an existing file (audio-file utilities). */
-export async function publishExistingFile(
-  target: string,
-  bytes: Uint8Array,
-  expectation: PublishExpectation,
-): Promise<void> {
-  if (expectation.kind !== "existing") {
-    throw identityUnavailable(target, OPERATION);
-  }
-  commitBytesSync(target, bytes, expectation);
 }

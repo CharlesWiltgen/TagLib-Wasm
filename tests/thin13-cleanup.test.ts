@@ -20,10 +20,7 @@ import { join, sep } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
-import {
-  captureDestinationExpectation,
-  commitBytesSync,
-} from "../src/utils/publish.ts";
+import { captureDestinationExpectation } from "../src/utils/publish.ts";
 import { expectRejects, withCode } from "./_assert-helpers.ts";
 
 const MP3 = "tests/test-files/mp3/kiss-snippet.mp3";
@@ -172,7 +169,7 @@ describe("thin13 selector evidence", () => {
 
 describe("thin13 existing destination binding", () => {
   it.skipIf(process.platform === "win32")(
-    "captures and revalidates the canonical target for an existing destination",
+    "writes to the same file where it was moved and its link followed it",
     async () => {
       await withTempDir(async (dir) => {
         const oldDir = join(dir, "old");
@@ -199,17 +196,13 @@ describe("thin13 existing destination binding", () => {
             unlinkSync(alias);
             symlinkSync(newTarget, alias);
             release();
-            await expectRejects(
-              () => save,
-              "FILE_CHANGED",
-              "changed before the save was finished",
-            );
+            await save;
           } finally {
             file.dispose();
           }
-          expect(new Uint8Array(await readFile(newTarget))).toStrictEqual(
-            original,
-          );
+          const saved = await tl.open(newTarget);
+          expect(saved.tag().title).toStrictEqual("Canonical Target");
+          saved.dispose();
         } finally {
           try {
             unlinkSync(alias);
@@ -220,25 +213,6 @@ describe("thin13 existing destination binding", () => {
       });
     },
   );
-
-  it("captures and revalidates the parent directory identity for an existing destination", async () => {
-    await withTempDir(async (dir) => {
-      const parent = join(dir, "parent");
-      const oldParent = join(dir, "parent-old");
-      mkdirSync(parent);
-      const target = join(parent, "out.mp3");
-      const original = new Uint8Array(await readFile(MP3));
-      await writeFile(target, original);
-      const expectation = captureDestinationExpectation(target);
-      renameSync(parent, oldParent);
-      mkdirSync(parent);
-      renameSync(join(oldParent, "out.mp3"), target);
-      expect(() =>
-        commitBytesSync(target, new Uint8Array([1, 2, 3, 4]), expectation),
-      ).toThrow(withCode("FILE_CHANGED"));
-      expect(new Uint8Array(readFileSync(target))).toStrictEqual(original);
-    });
-  });
 });
 
 describe("thin13 queued destination binding", () => {

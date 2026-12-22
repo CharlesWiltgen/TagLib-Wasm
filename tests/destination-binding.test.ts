@@ -7,7 +7,7 @@
  *  - queued saves to one file from one handle apply in call order (each
  *    adopts its predecessor's commit); another writer's change rejects
  */
-import { link, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -228,7 +228,7 @@ describe("queued saves adopt their predecessor's commit", () => {
       });
     });
 
-    it(`[${backend}] rejects a queued save when the destination gains a hard link before commit`, async () => {
+    it(`[${backend}] saves to a file that gets another name before commit`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MP3));
       await withTempDir(async (dir) => {
@@ -245,15 +245,14 @@ describe("queued saves adopt their predecessor's commit", () => {
           await started;
           await link(target, alias);
           release();
-          await expectRejects(
-            () => save,
-            "FILE_CHANGED",
-            "got another hard link",
-          );
+          await save;
         } finally {
           file.dispose();
         }
-        expect(new Uint8Array(await readFile(target))).toStrictEqual(original);
+        const saved = await tl.open(alias);
+        expect(saved.tag().title).toStrictEqual("First");
+        saved.dispose();
+        expect((await stat(alias)).ino).toBe((await stat(target)).ino);
       });
     });
   }

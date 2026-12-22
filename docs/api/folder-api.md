@@ -169,10 +169,8 @@ function writeTagsBatch(
 
 **Returns:** Promise with per-file `ok`/`error` items in input order plus
 `duration`. An `ok` item has `data.notStored`, the fields that this file cannot
-hold. Saves publish atomically (temporary sibling + rename, or no-replace
-hard link for a new destination) except when the destination has hard links:
-that path is rewritten in place through its verified inode, so a failure
-partway through can leave partial bytes visible through every link. Abort is
+hold. Each file is changed where it is, as by
+[`saveToFile()`](./index.md#savetofile). Abort is
 honored between files, never mid-save.
 
 **Example:**
@@ -217,9 +215,8 @@ function editTagsBatch(
   coupling (a one-argument mutator keeps working)
 - `options` - `BatchOptions`
 
-**Returns:** Promise with per-file `ok`/`error` items in input order plus `duration`. Saves publish atomically except a hard-linked
-destination, which is rewritten in place through its verified inode and can
-expose partial bytes if the write fails partway through.
+**Returns:** Promise with per-file `ok`/`error` items in input order plus `duration`. Each file is
+changed where it is, as by [`saveToFile()`](./index.md#savetofile).
 
 ### findDuplicates()
 

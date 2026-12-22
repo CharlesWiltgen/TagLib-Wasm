@@ -1,7 +1,7 @@
 /**
  * Partial-save orchestration: re-read the complete source, replay the
  * mutating calls made on the partial handle against a fresh full handle, save
- * that, publish it transactionally, and then settle the edited handle onto the
+ * that, write it into the file, and then settle the edited handle onto the
  * rendered bytes.
  *
  * Settlement keeps the handle partial only when the rendered bytes' own windows
@@ -22,7 +22,11 @@ import {
 import { savedButUnusable, saveRefused } from "../errors/save-error.ts";
 import { readFileData, resolveTargetRelation } from "../utils/file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
-import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
+import {
+  bytesContent,
+  commitContent,
+  publicationExpectation,
+} from "../utils/publish.ts";
 import type { SaveDestination } from "../utils/save-destinations.ts";
 import {
   metadataFitsInHeader,
@@ -269,7 +273,11 @@ export async function savePartial(
     const windows = same
       ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
       : undefined;
-    const committedIdentity = commitBytesSync(target, rendered, expectation);
+    const committedIdentity = commitContent(
+      target,
+      bytesContent(rendered),
+      expectation,
+    );
     context.destination?.committed(committedIdentity);
     // Take the remaining edits after publication completes: edits recorded
     // while the publication was suspended belong to the next batch.

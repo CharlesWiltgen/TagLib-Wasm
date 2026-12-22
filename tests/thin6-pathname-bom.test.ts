@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/adapter.ts";
+import { contentBytes } from "../src/utils/publish.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BOM = "\uFEFF";
@@ -94,8 +95,7 @@ describe("WASI pathname BOM preservation", () => {
           expect(
             basicTagFromProperties(handle.getProperties()).title,
           ).toStrictEqual(title);
-          expect(handle.detachBacking?.()).toStrictEqual(true);
-          expect(handle.getBuffer()).toStrictEqual(bytes);
+          expect(contentBytes(handle.pathContent!()!)).toStrictEqual(bytes);
         } finally {
           handle.destroy();
         }

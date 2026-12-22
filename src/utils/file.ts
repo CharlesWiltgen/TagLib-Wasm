@@ -234,111 +234,18 @@ export function resolveFileIdentity(path: string): FileIdentity | undefined {
 }
 
 /** Capture a path's identity, refusing when the platform cannot report one. */
-export function requireFileIdentity(path: string): FileIdentity {
+export function requireFileIdentity(
+  path: string,
+  operation = "open",
+): FileIdentity {
   let identity: FileIdentity | undefined;
   try {
     identity = statIdentity(path);
   } catch (error) {
-    throw fileError(error, { operation: "open", path });
+    throw fileError(error, { operation, path });
   }
-  if (identity === undefined) throw identityUnavailable(path, "open");
+  if (identity === undefined) throw identityUnavailable(path, operation);
   return identity;
-}
-
-type DenoSyncFile = {
-  statSync(): unknown;
-  readSync(target: Uint8Array): number | null;
-  close(): void;
-};
-
-type NodeSyncReadFs = {
-  openSync(path: string, flags: string): number;
-  fstatSync(fd: number, options?: unknown): unknown;
-  readFileSync(fd: number): Uint8Array;
-  closeSync(fd: number): void;
-};
-
-function concatChunks(
-  chunks: readonly Uint8Array[],
-  total: number,
-): Uint8Array {
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-  return out;
-}
-
-/**
- * Synchronous source read bound to an opened descriptor. Used by path-mode
- * getFileBuffer(), which cannot await the async PlatformIO; fstat runs before
- * and after the read and both snapshots must match the captured generation.
- */
-export function readFileIdentitySync(
-  path: string,
-  expected: FileIdentity,
-): Uint8Array {
-  if (isDeno()) {
-    const deno = (globalThis as { Deno?: unknown }).Deno as {
-      openSync(path: string, options: { read: boolean }): DenoSyncFile;
-    };
-    let file: DenoSyncFile;
-    try {
-      file = deno.openSync(path, { read: true });
-    } catch (error) {
-      throw fileError(error, { operation: "read", path });
-    }
-    try {
-      const before = identityFromStat(file.statSync() as FileStatSnapshot);
-      verifyDescriptorBefore(path, expected, before);
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      while (true) {
-        const chunk = new Uint8Array(64 * 1024);
-        const n = file.readSync(chunk);
-        if (n === null || n === 0) break;
-        chunks.push(chunk.subarray(0, n));
-        total += n;
-      }
-      const after = identityFromStat(file.statSync() as FileStatSnapshot);
-      verifyDescriptorAfter(path, expected, before, after);
-      return concatChunks(chunks, total);
-    } catch (error) {
-      throw fileError(error, { operation: "read", path });
-    } finally {
-      file.close();
-    }
-  }
-  const fs = getNodeFsSync() as unknown as NodeSyncReadFs | null;
-  if (fs === null) {
-    throw noFileSystem("read", undefined, path);
-  }
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(path, "r");
-    const before = identityFromStat(
-      fs.fstatSync(fd, { bigint: true }) as FileStatSnapshot,
-    );
-    verifyDescriptorBefore(path, expected, before);
-    const data = fs.readFileSync(fd);
-    const after = identityFromStat(
-      fs.fstatSync(fd, { bigint: true }) as FileStatSnapshot,
-    );
-    verifyDescriptorAfter(path, expected, before, after);
-    return new Uint8Array(data);
-  } catch (error) {
-    throw fileError(error, { operation: "read", path });
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // The descriptor was already closed.
-      }
-    }
-  }
 }
 
 /** A path's canonical location (symlinks resolved), or undefined. */

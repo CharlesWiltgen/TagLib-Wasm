@@ -1,18 +1,10 @@
 /**
- * Thin-10: native WASI rendering requires private resident bytes (the
- * publisher is the only filesystem write authority), atomic publication checks
- * the written descriptor's identity against the temp pathname, and a WASI host
- * open failure closes the descriptor it acquired.
+ * Thin-10: a save in the C++ code writes into memory only (the publisher is
+ * the only one that writes files), and a WASI host open failure closes the
+ * descriptor it acquired.
  */
 import { encodeMessagePack } from "../src/msgpack/encoder.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
-import {
-  existsSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,9 +15,6 @@ import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { createNodeFsProvider } from "../src/runtime/wasi-fs-node.ts";
 import type { FileSystemProvider } from "../src/runtime/wasi-fs-provider.ts";
 import { toWasiPath } from "../src/taglib/open-audio-file.ts";
-import { commitBytesSync } from "../src/utils/publish.ts";
-import { getNodeFsSync } from "../src/utils/node-fs.ts";
-import { expectThrows } from "./_assert-helpers.ts";
 
 const MP3 = "tests/test-files/mp3/kiss-snippet.mp3";
 
@@ -37,7 +26,7 @@ function virtualDirFor(dir: string): string {
 }
 
 describe("WASI native save boundary", () => {
-  it("refuses a direct native save on a path-backed handle without touching the source", async () => {
+  it("a direct native save of a file opened by path does not touch the source", async () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-thin10-native-"));
     const source = join(dir, "source.mp3");
     const original = new Uint8Array(await readFile(MP3));
@@ -67,7 +56,7 @@ describe("WASI native save boundary", () => {
             arena.allocUint32().ptr,
           ),
         ).not.toStrictEqual(0);
-        expect(wasi.tl_live_save(handle, 4, 0)).not.toStrictEqual(0);
+        expect(wasi.tl_live_save(handle, 4, 0)).toStrictEqual(0);
       } finally {
         wasi.tl_live_dispose(handle);
       }
@@ -77,7 +66,7 @@ describe("WASI native save boundary", () => {
     }
   });
 
-  it("refuses the exposed WASI FileHandle path save without touching the source", async () => {
+  it("a save of the WASI FileHandle does not touch the source", async () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-thin10-handle-"));
     const source = join(dir, "source.mp3");
     const original = new Uint8Array(await readFile(MP3));
@@ -92,65 +81,10 @@ describe("WASI native save boundary", () => {
     try {
       expect(handle.loadFromPath(guestPath)).toStrictEqual(true);
       handle.setProperties({ TITLE: ["Handle Direct"] });
-      expectThrows(() => handle.save(), "INTERNAL");
+      handle.save();
       expect(new Uint8Array(await readFile(source))).toStrictEqual(original);
     } finally {
       handle.destroy();
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-type PatchableNodeFs = {
-  openSync: (path: string, flags: string | number, mode?: number) => number;
-  closeSync: (fd: number) => void;
-};
-
-describe("atomic publication temp identity", () => {
-  it("refuses a temp replaced after the written descriptor closed", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "taglib-thin10-temp-"));
-    const target = join(dir, "out.mp3");
-    const bytes = new Uint8Array(await readFile(MP3));
-    const sentinel = Uint8Array.from([0xaa, 0xbb, 0xcc]);
-    const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-    const originalOpen = fs.openSync;
-    const originalClose = fs.closeSync;
-    const originalOpenBound = originalOpen.bind(fs);
-    const originalCloseBound = originalClose.bind(fs);
-    let tempPath: string | undefined;
-    let replaced = false;
-    fs.openSync = function (path: string, flags: string | number, mode) {
-      const fd = originalOpenBound(path, flags, mode);
-      if (path.includes(".taglib-") && path.endsWith(".tmp")) tempPath = path;
-      return fd;
-    };
-    fs.closeSync = function (fd: number) {
-      originalCloseBound(fd);
-      if (tempPath !== undefined && !replaced) {
-        replaced = true;
-        const other = `${tempPath}.other`;
-        writeFileSync(other, sentinel);
-        rmSync(tempPath, { force: true });
-        renameSync(other, tempPath);
-      }
-    };
-    try {
-      expectThrows(
-        () => commitBytesSync(target, bytes, { kind: "absent" }),
-        "FILE_CHANGED",
-      );
-      expect(replaced).toStrictEqual(true);
-      expect(tempPath).toBeDefined();
-      expect(existsSync(target), "the replacement must not be published").toBe(
-        false,
-      );
-      expect(
-        new Uint8Array(readFileSync(tempPath!)),
-        "cleanup must not delete another owner's replacement",
-      ).toStrictEqual(sentinel);
-    } finally {
-      fs.openSync = originalOpen;
-      fs.closeSync = originalClose;
       await rm(dir, { recursive: true, force: true });
     }
   });

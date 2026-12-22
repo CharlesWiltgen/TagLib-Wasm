@@ -2,23 +2,40 @@
  * The persistence boundary: the one capability a live handle binds at open.
  *
  * Full handles save their live object directly — no edit journal and no replay.
- * A buffer-backed handle renders its own bytes; a path-backed handle detaches
- * into private bytes, renders, publishes transactionally, then settles to a
- * buffer backing. A partial handle holds only its windows, so its recorded
+ * A buffer-backed handle renders its own bytes; a path-backed handle reads its
+ * file where it is, and holds what a save renders in memory until that is
+ * written into the file. A partial handle holds only its windows, so its recorded
  * edits are replayed onto a fresh full handle instead. See partial-save.ts.
  */
 import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 import { isTagLibError, taglibError } from "../errors/base.ts";
-import { fileChanged, fileError } from "../errors/file-error.ts";
+import {
+  fileChanged,
+  fileError,
+  identityUnavailable,
+} from "../errors/file-error.ts";
 import { savedButUnusable } from "../errors/save-error.ts";
 import {
+  requireFileIdentity,
   resolveFileIdentity,
   resolveTargetRelation,
   type TargetRelation,
 } from "../utils/file.ts";
-import { sameFileVersion, type FileIdentity } from "../utils/file-identity.ts";
-import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
+import {
+  type FileIdentity,
+  sameFileVersion,
+  verifyDescriptorBefore,
+} from "../utils/file-identity.ts";
+import {
+  bytesContent,
+  commitContent,
+  contentBytes,
+  type FileContent,
+  isInPlace,
+  publicationExpectation,
+  wholeContent,
+} from "../utils/publish.ts";
 import type { SaveDestination } from "../utils/save-destinations.ts";
 import { savePartial, type PartialSaveContext } from "./partial-save.ts";
 import type { RecordedEdit } from "./partial-edits.ts";
@@ -99,24 +116,6 @@ export function createWasiPathBacking(
   return fullBacking(sourcePath, true, identity);
 }
 
-/**
- * The full backing a handle describes after a save published its bytes. The
- * identity is the caller's: an in-place save refreshes it to the version it
- * just wrote, while a save-as keeps the generation captured at open so a
- * later `save()` to a source replaced in the meantime still rejects.
- */
-export function createSettledFullBacking(
-  originPath: string | undefined,
-  identity?: FileIdentity,
-): Extract<Backing, { kind: "full" }> {
-  return {
-    kind: "full",
-    pathBacked: false,
-    ...(originPath !== undefined ? { originPath } : {}),
-    ...(identity !== undefined ? { identity } : {}),
-  };
-}
-
 export function createPartialBacking(
   source: string | File | undefined,
   originPath: string | undefined,
@@ -187,34 +186,40 @@ export function validateFullSaveTarget(
   return relation;
 }
 
+function assertReadable({
+  originPath,
+  identity,
+}: Extract<Backing, { kind: "full" }>): void {
+  if (originPath === undefined) return;
+  if (identity === undefined) throw identityUnavailable(originPath, "read");
+  const now = requireFileIdentity(originPath, "read");
+  verifyDescriptorBefore(originPath, identity, now);
+}
+
 /**
- * Detach a path-backed handle into private bytes, then re-check that the
- * source still has its open-time generation (a rewrite racing the copy would
- * otherwise pair old metadata with externally replaced audio).
+ * The bytes of a file opened by path, as they were at the last save. The file is read
+ * where it is, so it must be the version that was opened, also after the read.
  */
-export function detachPathBackedSource(
+export function readPathContent(
   backing: Extract<Backing, { kind: "full" }>,
-  handle: WasmFileHandle,
-  target: string,
-): void {
-  try {
-    if (handle.detachBacking?.() !== true) {
-      throw taglibError(
-        "INTERNAL",
-        "The open file could not be copied into memory",
-        {},
-        { operation: "save" },
-      );
-    }
-  } catch (cause) {
-    throw fileError(cause, { operation: "save", path: target });
-  }
-  try {
-    assertSourceUnchanged(backing);
-  } catch (error) {
-    handle.invalidate?.();
-    throw error;
-  }
+  content: FileContent,
+): Uint8Array {
+  assertReadable(backing);
+  const bytes = contentBytes(content);
+  assertReadable(backing);
+  return bytes;
+}
+
+/** What a file opened by path holds since a save to another path, if there was one. */
+export function savedElsewhere(
+  backing: Backing,
+  content: FileContent | undefined,
+): Uint8Array | undefined {
+  if (backing.kind === "partial" || content === undefined) return undefined;
+  return backing.identity === undefined ||
+    isInPlace(content, backing.identity.size)
+    ? undefined
+    : readPathContent(backing, content);
 }
 
 /** Whether `options` ask for a change of their own. Only MPEG files have them. */
@@ -251,13 +256,7 @@ export function saveInMemory(
   }
 }
 
-/** Save into the bytes in memory, and return them. */
-export function renderSave(
-  handle: WasmFileHandle,
-  options: SaveOptions | undefined,
-  target: string,
-): Uint8Array {
-  saveInMemory(handle, options, target);
+function savedBytes(handle: WasmFileHandle, target: string): Uint8Array {
   try {
     return handle.getBuffer();
   } catch (cause) {
@@ -266,10 +265,50 @@ export function renderSave(
   }
 }
 
+/** Save into the bytes in memory, and return them. */
+export function renderSave(
+  handle: WasmFileHandle,
+  options: SaveOptions | undefined,
+  target: string,
+): Uint8Array {
+  saveInMemory(handle, options, target);
+  return savedBytes(handle, target);
+}
+
+/**
+ * What a save writes to its target. A handle opened by path reads its file while that is
+ * written, and only there it can leave in place what has not changed.
+ */
+function contentToWrite(
+  handle: WasmFileHandle,
+  target: string,
+  inPlace: boolean,
+): FileContent {
+  const content = handle.pathContent?.();
+  if (content === undefined) return bytesContent(savedBytes(handle, target));
+  return inPlace ? content : wholeContent(content);
+}
+
+/** Check that the source of a copy was the same all the time that it was read. */
+function assertCopied(
+  backing: Extract<Backing, { kind: "full" }>,
+  target: string,
+): void {
+  try {
+    assertSourceUnchanged(backing);
+  } catch (cause) {
+    throw taglibError(
+      "SAVE_FAILED",
+      "The opened file changed while it was copied",
+      {},
+      { operation: "save", path: target, cause },
+    );
+  }
+}
+
 /**
  * The one synchronous full-save coordinator shared by save() and saveToFile():
- * validate, detach (path-backed), render, publish transactionally, adopt the
- * detached backing, and return the settled backing.
+ * validate, render, write, and return the settled backing.
  */
 export function commitFullSave(
   h: WasmFileHandle,
@@ -283,43 +322,35 @@ export function commitFullSave(
   const expectation =
     destination?.expectation() ??
     publicationExpectation(relation, backing.identity, target);
-  if (backing.pathBacked) detachPathBackedSource(backing, h, target);
-  const rendered = renderSave(h, options, target);
+  saveInMemory(h, options, target);
   let committed: FileIdentity;
   try {
-    committed = commitBytesSync(target, rendered, expectation);
+    const content = contentToWrite(h, target, inPlace);
+    committed = commitContent(target, content, expectation);
     destination?.committed(committed);
-    if (backing.pathBacked && h.adoptDetachedBacking?.() !== true) {
-      throw savedButUnusable(
-        "the open file could not go on from what was saved",
-        target,
-      );
-    }
+    if (inPlace) settleSource(h, target);
+    else if (backing.pathBacked) assertCopied(backing, target);
   } catch (error) {
     h.invalidate?.();
     throw error;
   }
   const identity = inPlace ? committed : backing.identity;
   return {
-    backing: createSettledFullBacking(backing.originPath, identity),
+    backing: fullBacking(backing.originPath, backing.pathBacked, identity),
     committedIdentity: committed,
   };
 }
 
-/**
- * Save a full handle directly. A buffer-backed handle renders its own live
- * object; a path-backed handle detaches into private bytes first so the source
- * stream is closed before publication and the destination rename never races
- * an open stream (Windows).
- */
-async function saveFull(
-  handle: () => WasmFileHandle,
-  backing: Extract<Backing, { kind: "full" }>,
-  target: string,
-  options: SaveOptions | undefined,
-  destination?: SaveDestination,
-): Promise<SaveOutcome> {
-  return commitFullSave(handle(), backing, target, options, destination);
+function settleSource(handle: WasmFileHandle, target: string): void {
+  try {
+    handle.settleSource?.();
+  } catch (cause) {
+    throw savedButUnusable(
+      "the open file could not go on from what was saved",
+      target,
+      cause,
+    );
+  }
 }
 
 /** Refuse every save once a failed save settled the live handle invalid. */
@@ -356,7 +387,7 @@ export function createPersistence(
         };
         return await savePartial(context);
       }
-      return await saveFull(handle, current, target, options, destination);
+      return commitFullSave(handle(), current, target, options, destination);
     },
   };
 }

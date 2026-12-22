@@ -1,0 +1,425 @@
+/**
+ * @fileoverview A save changes the file itself (owner decision, 2026-12-22): it keeps
+ * what belongs to the file and not to its content, needs nothing of the folder, and
+ * leaves the file as it was where the disk is full.
+ */
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import fc from "fast-check";
+import { describe, expect, it } from "vite-plus/test";
+import { TagLib } from "../src/taglib.ts";
+import { getNodeFsSync } from "../src/utils/node-fs.ts";
+import {
+  captureDestinationExpectation,
+  commitContent,
+  type ContentRange,
+  type FileContent,
+} from "../src/utils/publish.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
+import { FIXTURE_PATH } from "./shared-fixtures.ts";
+
+const BACKENDS = ["wasi", "emscripten"] as const;
+const { mp3: MP3 } = FIXTURE_PATH;
+const posix = process.platform !== "win32";
+const isRoot = process.getuid?.() === 0;
+
+const bytesAt = async (path: string) => new Uint8Array(await readFile(path));
+
+async function inFolder(run: (dir: string) => Promise<void>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "taglib-in-place-"));
+  try {
+    await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** The functions of node:fs that a save writes with, to stand in for a disk. */
+type WritingFs = {
+  openSync: (path: string, flags: string, mode?: number) => number;
+  writeSync: (
+    fd: number,
+    data: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ) => number;
+};
+const nodeFs = getNodeFsSync() as unknown as WritingFs;
+
+/** Run `run` with `before` called ahead of each write, which it can make fail. */
+async function watchingWrites(
+  before: (position: number, length: number) => void,
+  run: () => Promise<void>,
+): Promise<void> {
+  const { writeSync } = nodeFs;
+  nodeFs.writeSync = (fd, data, offset, length, position) => {
+    before(position, length);
+    return writeSync(fd, data, offset, length, position);
+  };
+  try {
+    await run();
+  } finally {
+    nodeFs.writeSync = writeSync;
+  }
+}
+
+const diskFull = () =>
+  Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
+
+/** A name longer than a temporary one beside it could be. */
+const LONG_NAME = `${"n".repeat(240)}.mp3`;
+
+for (const backend of BACKENDS) {
+  describe(`[${backend}] a save by path`, () => {
+    const open = async (path: string, partial = false) =>
+      (await TagLib.initialize({ forceWasmType: backend })).open(path, {
+        partial,
+      });
+    const titleAt = async (path: string) => {
+      const file = await open(path);
+      const { title } = file.tag();
+      file.dispose();
+      return title;
+    };
+
+    it.skipIf(!posix)("keeps what belongs to the file", () =>
+      inFolder(async (dir) => {
+        for (const partial of [false, true]) {
+          const path = join(dir, `${partial}.mp3`);
+          await writeFile(path, await bytesAt(MP3));
+          await chmod(path, 0o640);
+          await utimes(path, new Date(0), new Date(1e12));
+          const mac = process.platform === "darwin";
+          if (mac)
+            execFileSync("xattr", ["-w", "com.example.tag", "red", path]);
+          const { ino, mode, birthtimeMs } = await stat(path);
+          const file = await open(path, partial);
+          file.tag().setTitle("Kept ".repeat(2000));
+          await file.saveToFile();
+          file.dispose();
+          const after = await stat(path);
+          expect([after.ino, after.mode, after.birthtimeMs]).toStrictEqual([
+            ino,
+            mode,
+            birthtimeMs,
+          ]);
+          if (mac) {
+            const read = execFileSync("xattr", ["-p", "com.example.tag", path]);
+            expect(read.toString().trim()).toBe("red");
+          }
+        }
+        expect(await readdir(dir)).toStrictEqual(["false.mp3", "true.mp3"]);
+      }),
+    );
+
+    it.skipIf(!posix || isRoot)("needs no access to the folder", () =>
+      inFolder(async (dir) => {
+        const folder = join(dir, "closed");
+        await mkdir(folder);
+        const path = join(folder, "song.mp3");
+        await writeFile(path, await bytesAt(MP3));
+        await chmod(folder, 0o555);
+        try {
+          const file = await open(path);
+          file.tag().setTitle("In a closed folder");
+          await file.saveToFile();
+          file.dispose();
+          expect(await titleAt(path)).toBe("In a closed folder");
+        } finally {
+          await chmod(folder, 0o755);
+        }
+      }),
+    );
+
+    it.skipIf(!posix || isRoot)("does not write a read-only file", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const bytes = await bytesAt(MP3);
+        await writeFile(path, bytes);
+        await chmod(path, 0o444);
+        const file = await open(path);
+        file.tag().setTitle("Not allowed");
+        await expectRejects(() => file.saveToFile(), "PERMISSION_DENIED");
+        file.dispose();
+        expect(await bytesAt(path)).toStrictEqual(bytes);
+      }),
+    );
+
+    it("takes a long name, for a file that is there and a new one", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, LONG_NAME);
+        const file = await open(MP3);
+        for (const title of ["New", "There"]) {
+          file.tag().setTitle(title);
+          await file.saveToFile(path);
+          expect(await titleAt(path)).toBe(title);
+        }
+        file.dispose();
+      }));
+
+    it("leaves the file as it was where the disk is full", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const bytes = await bytesAt(MP3);
+        await writeFile(path, bytes);
+        const file = await open(path);
+        file.addPicture({
+          mimeType: "image/png",
+          data: new Uint8Array(3_000_000).fill(7),
+          type: "FrontCover",
+        });
+        // The disk takes the first megabyte of what the file grows by.
+        const written: number[] = [];
+        await watchingWrites(
+          (position) => {
+            written.push(position);
+            if (written.length > 1) throw diskFull();
+          },
+          async () => {
+            await expectRejects(() => file.saveToFile(), "IO_FAILED");
+          },
+        );
+        file.dispose();
+        expect(written[0]).toBe(bytes.length);
+        expect(await bytesAt(path)).toStrictEqual(bytes);
+      }));
+
+    it("leaves the open file usable where the new path has no folder", () =>
+      inFolder(async (dir) => {
+        const file = await open(MP3);
+        file.tag().setTitle("Second try");
+        await expectRejects(
+          () => file.saveToFile(join(dir, "missing", "new.mp3")),
+          "FILE_NOT_FOUND",
+        );
+        await file.saveToFile(join(dir, "new.mp3"));
+        file.dispose();
+        expect(await titleAt(join(dir, "new.mp3"))).toBe("Second try");
+      }));
+
+    it("takes away a new file that could not be finished", () =>
+      inFolder(async (dir) => {
+        const file = await open(MP3);
+        await watchingWrites(
+          () => {
+            throw diskFull();
+          },
+          async () => {
+            await expectRejects(
+              () => file.saveToFile(join(dir, "new.mp3")),
+              "IO_FAILED",
+            );
+          },
+        );
+        file.dispose();
+        expect(await readdir(dir)).toStrictEqual([]);
+      }));
+
+    it("says that the file may be half written when the write stops later", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const { length } = await bytesAt(MP3);
+        await writeFile(path, await bytesAt(MP3));
+        const file = await open(path);
+        const full = diskFull();
+        file.tag().setTitle("Stopped ".repeat(500));
+        await watchingWrites(
+          (position) => {
+            if (position < length) throw full;
+          },
+          async () => {
+            const error = expectThrows(() => file.save(), "SAVE_FAILED");
+            expect(error.cause).toBe(full);
+            expect(error.message).not.toContain("Nothing was written");
+            expect(file.isValid()).toBe(false);
+          },
+        );
+        file.dispose();
+      }));
+  });
+}
+
+describe("[wasi] a file that is read and written at the same time", () => {
+  /** Edits that make the start and the end of a file longer, shorter, and longer. */
+  const TITLES = ["x".repeat(70_000), "short", "y".repeat(5000), "", "z"];
+
+  it("gets the bytes that a save in memory gives, in each format", () =>
+    inFolder(async (dir) => {
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      for (const [name, source] of Object.entries(FIXTURE_PATH)) {
+        const path = join(dir, `${name}${extname(source)}`);
+        await writeFile(path, await bytesAt(source));
+        const byPath = await tl.open(path, { partial: false });
+        const inMemory = await tl.open(await bytesAt(source));
+        const differs: string[] = [];
+        for (const title of TITLES) {
+          for (const file of [byPath, inMemory]) {
+            file.setProperties({ title: [title], comment: [title, title] });
+            file.save();
+          }
+          const [written, expected] = [
+            await bytesAt(path),
+            inMemory.getFileBuffer(),
+          ];
+          if (Buffer.compare(written, expected) !== 0) {
+            differs.push(`${title.length}: on disk`);
+          }
+          if (Buffer.compare(byPath.getFileBuffer(), expected) !== 0) {
+            differs.push(`${title.length}: read back`);
+          }
+        }
+        byPath.dispose();
+        inMemory.dispose();
+        expect([name, differs]).toStrictEqual([name, []]);
+      }
+    }));
+
+  it("does not write what stays in its place", () =>
+    inFolder(async (dir) => {
+      const path = join(dir, "song.mp3");
+      await writeFile(path, await bytesAt(MP3));
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const file = await tl.open(path);
+      file.tag().setTitle("Short");
+      await file.saveToFile();
+      const { size } = await stat(path);
+      const saves: number[] = [];
+      for (const title of ["Fits in the padding", "Fits in the padding"]) {
+        let written = 0;
+        file.tag().setTitle(title);
+        await watchingWrites(
+          (_, length) => {
+            written += length;
+          },
+          () => file.saveToFile(),
+        );
+        saves.push(written);
+      }
+      file.dispose();
+      expect((await stat(path)).size).toBe(size);
+      expect(saves[0]).toBeGreaterThan(0);
+      expect(saves[0]).toBeLessThan(size / 2);
+      expect(saves[1]).toBe(0);
+    }));
+});
+
+describe("the order of the writes", () => {
+  /** Content that is read from the file while that is written, as on WASI. */
+  function contentOver(
+    path: string,
+    pieces: readonly {
+      source?: { from: number; to: number };
+      bytes?: number[];
+    }[],
+  ): FileContent {
+    const ranges: ContentRange[] = [];
+    const written: { at: number; bytes: Uint8Array }[] = [];
+    let size = 0;
+    for (const { source, bytes } of pieces) {
+      const length =
+        source === undefined ? (bytes?.length ?? 0) : source.to - source.from;
+      if (length === 0) continue;
+      ranges.push({ at: size, length, source: source?.from });
+      if (source === undefined) {
+        written.push({ at: size, bytes: Uint8Array.from(bytes ?? []) });
+      }
+      size += length;
+    }
+    const fs = getNodeFsSync()!;
+    return {
+      size,
+      ranges: () => ranges,
+      read(at, length) {
+        const file = fs.readFileSync(path);
+        const out = new Uint8Array(length);
+        for (const range of ranges) {
+          const from = Math.max(at, range.at);
+          const to = Math.min(at + length, range.at + range.length);
+          if (from >= to) continue;
+          const part =
+            range.source === undefined
+              ? written
+                  .find((entry) => entry.at === range.at)!
+                  .bytes.subarray(from - range.at, to - range.at)
+              : file.subarray(
+                  range.source + from - range.at,
+                  range.source + to - range.at,
+                );
+          out.set(part, from - at);
+        }
+        return out;
+      },
+    };
+  }
+
+  it("holds for what is longer than one part of a write", () =>
+    inFolder(async (dir) => {
+      const path = join(dir, "file");
+      const length = 3_500_000;
+      const bytes = Uint8Array.from(
+        { length },
+        (_, i) => (i * 31 + (i >> 9)) % 251,
+      );
+      const insert = Array.from({ length: 1000 }, (_, i) => i % 7);
+      for (const pieces of [
+        // Moves up, moves down, and one after the other.
+        [{ bytes: insert }, { source: { from: 0, to: length } }],
+        [{ source: { from: 1000, to: length } }],
+        [
+          { bytes: insert },
+          { source: { from: 0, to: 1_700_000 } },
+          { source: { from: 1_800_000, to: length } },
+        ],
+      ]) {
+        await writeFile(path, bytes);
+        const content = contentOver(path, pieces);
+        const expected = content.read(0, content.size);
+        commitContent(path, content, captureDestinationExpectation(path));
+        expect(Buffer.compare(await bytesAt(path), expected)).toBe(0);
+      }
+    }));
+
+  it("never overwrites what is still to be read", () =>
+    inFolder(async (dir) => {
+      const path = join(dir, "file");
+      const pieces = fc.array(
+        fc.record({
+          skip: fc.nat({ max: 30 }),
+          keep: fc.nat({ max: 60 }),
+          insert: fc.array(fc.nat({ max: 255 }), { maxLength: 40 }),
+        }),
+        { minLength: 1, maxLength: 8 },
+      );
+      await fc.assert(
+        fc.asyncProperty(pieces, async (steps) => {
+          const list: Parameters<typeof contentOver>[1][number][] = [];
+          let from = 0;
+          for (const { skip, keep, insert } of steps) {
+            from += skip;
+            list.push({ source: { from, to: from + keep } }, { bytes: insert });
+            from += keep;
+          }
+          const bytes = Uint8Array.from({ length: from }, (_, i) => i % 251);
+          await writeFile(path, bytes);
+          const content = contentOver(path, list);
+          const expected = content.read(0, content.size);
+          commitContent(path, content, captureDestinationExpectation(path));
+          expect(await bytesAt(path)).toStrictEqual(expected);
+        }),
+        { numRuns: 1000 }, // A wrong order destroys audio.
+      );
+    }));
+});

@@ -31,7 +31,11 @@ import { TagLib } from "../src/taglib.ts";
 import type { WasmFileHandle } from "../src/wasm.ts";
 import { resolveFileIdentity, resolveRealPath } from "../src/utils/file.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
-import { commitBytesSync } from "../src/utils/publish.ts";
+import {
+  bytesContent,
+  captureDestinationExpectation,
+  commitContent,
+} from "../src/utils/publish.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -279,17 +283,33 @@ describe("full handle source identity", () => {
   });
 });
 
+/** Run `run` on a disk that takes nothing more. */
+async function onFullDisk(run: () => Promise<unknown>): Promise<void> {
+  const fs = getNodeFsSync() as unknown as { writeSync: () => number };
+  const { writeSync } = fs;
+  fs.writeSync = () => {
+    throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
+  };
+  try {
+    await run();
+  } finally {
+    fs.writeSync = writeSync;
+  }
+}
+
 describe("publication failure and retry", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] invalidates the handle after a failed publication and recovers on reopen`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-publish-"));
-      const bad = join(dir, "missing", "out.mp3");
+      const bad = join(dir, "bad.mp3");
       const good = join(dir, "out.mp3");
       const file = await tl.open(await bytesAt(MP3), { partial: false });
       try {
         file.addPicture(TEST_PICTURES.frontCover);
-        await expectRejects(() => file.saveToFile(bad), "FILE_NOT_FOUND");
+        await onFullDisk(() =>
+          expectRejects(() => file.saveToFile(bad), "IO_FAILED"),
+        );
         expect(
           file.isValid(),
           "the live object was rendered before publication failed",
@@ -319,7 +339,7 @@ describe("publication failure and retry", () => {
     it(`[${backend}] invalidates a partial handle when publication fails after render`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-partial-fail-"));
-      const bad = join(dir, "missing", "out.mp3");
+      const bad = join(dir, "bad.mp3");
       const good = join(dir, "out.mp3");
       const file = await tl.open(
         new File([await bytesAt(MP3)], "src.mp3"),
@@ -332,7 +352,9 @@ describe("publication failure and retry", () => {
           "the start and the end",
         );
         file.tag().setTitle("Lost On Failure");
-        await expectRejects(() => file.saveToFile(bad), "FILE_NOT_FOUND");
+        await onFullDisk(() =>
+          expectRejects(() => file.saveToFile(bad), "IO_FAILED"),
+        );
         expect(file.isValid()).toStrictEqual(false);
         await expectRejects(
           () => file.saveToFile(good),
@@ -350,7 +372,7 @@ describe("publication failure and retry", () => {
     it(`[${backend}] rejects a queued saveToFile after the first publication fails`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-partial-queued-"));
-      const bad = join(dir, "missing", "out.mp3");
+      const bad = join(dir, "bad.mp3");
       const good = join(dir, "queued.mp3");
       const file = await tl.open(
         new File([await bytesAt(MP3)], "src.mp3"),
@@ -358,16 +380,15 @@ describe("publication failure and retry", () => {
       );
       try {
         file.tag().setTitle("Queued After Failure");
-        const first = expectRejects(
-          () => file.saveToFile(bad),
-          "FILE_NOT_FOUND",
-        );
-        const second = expectRejects(
-          () => file.saveToFile(good),
-          "HANDLE_INVALIDATED",
-        );
-        await first;
-        await second;
+        await onFullDisk(async () => {
+          const first = expectRejects(() => file.saveToFile(bad), "IO_FAILED");
+          const second = expectRejects(
+            () => file.saveToFile(good),
+            "HANDLE_INVALIDATED",
+          );
+          await first;
+          await second;
+        });
         expect(file.isValid()).toStrictEqual(false);
         await expectRejects(() => stat(good), Error);
       } finally {
@@ -379,7 +400,7 @@ describe("publication failure and retry", () => {
     it(`[${backend}] invalidates the handle when a lossy render cannot be published`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-lossy-fail-"));
-      const bad = join(dir, "missing", "out.mp3");
+      const bad = join(dir, "bad.mp3");
       const good = join(dir, "out.mp3");
       const file = await tl.open(withId3v1(await bytesAt(MP3)), {
         partial: false,
@@ -387,9 +408,11 @@ describe("publication failure and retry", () => {
       try {
         // Rendering `{ id3v1: "remove" }` mutates the live object before the
         // publication fails; the handle must settle to an invalid state.
-        await expectRejects(
-          () => file.saveToFile(bad, { id3v1: "remove" }),
-          "FILE_NOT_FOUND",
+        await onFullDisk(() =>
+          expectRejects(
+            () => file.saveToFile(bad, { id3v1: "remove" }),
+            "IO_FAILED",
+          ),
         );
         expect(file.isValid()).toStrictEqual(false);
         await expectRejects(() => file.saveToFile(good), "HANDLE_INVALIDATED");
@@ -466,53 +489,8 @@ describe.skipIf(process.platform === "win32")(
 describe.skipIf(process.platform === "win32")(
   "symlink retargeting and committed identity",
   () => {
-    it("rejects a symlink retargeted during the commit", async () => {
-      const dir = await mkdtemp(join(tmpdir(), "taglib-retarget-"));
-      const targetA = join(dir, "a.mp3");
-      const targetB = join(dir, "b.mp3");
-      const alias = join(dir, "alias.mp3");
-      const originalA = await bytesAt(MP3);
-      const originalB = await bytesAt(FLAC);
-      await writeFile(targetA, originalA);
-      await writeFile(targetB, originalB);
-      await symlink(targetA, alias);
-      const expected = resolveFileIdentity(alias);
-      expect(expected).toBeDefined();
-      const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-      const originalFsync = fs.fsyncSync;
-      let retargeted = false;
-      fs.fsyncSync = (fd: number) => {
-        originalFsync(fd);
-        if (!retargeted) {
-          retargeted = true;
-          rmSync(alias);
-          symlinkSync(targetB, alias);
-        }
-      };
-      try {
-        expectThrows(
-          () =>
-            commitBytesSync(alias, originalA, {
-              kind: "existing",
-              identity: expected!,
-            }),
-          "FILE_CHANGED",
-          "changed",
-        );
-      } finally {
-        fs.fsyncSync = originalFsync;
-      }
-      try {
-        expect(await bytesAt(targetA)).toStrictEqual(originalA);
-        expect(await bytesAt(targetB)).toStrictEqual(originalB);
-        expect(await readlink(alias)).toStrictEqual(targetB);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
     for (const backend of BACKENDS) {
-      it(`[${backend}] settles in place using the publisher's committed identity`, async () => {
+      it(`[${backend}] goes on from the file that it wrote, not from what its path names then`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const dir = await mkdtemp(join(tmpdir(), "taglib-settled-"));
         const targetA = join(dir, "a.mp3");
@@ -525,22 +503,26 @@ describe.skipIf(process.platform === "win32")(
         const file = await tl.open(alias, { partial: false });
         try {
           file.tag().setTitle("Publisher Identity");
-          const resolvedA = resolveRealPath(targetA)!;
           const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-          const originalRename = fs.renameSync;
+          const { openSync, closeSync } = fs;
+          let written: number | undefined;
           let retargeted = false;
-          fs.renameSync = (from: string, to: string) => {
-            originalRename(from, to);
-            if (to === resolvedA) {
-              retargeted = true;
-              rmSync(alias);
-              symlinkSync(targetB, alias);
-            }
+          fs.openSync = (path, flags, mode) => {
+            const fd = openSync(path, flags, mode);
+            if (flags === "r+") written = fd;
+            return fd;
+          };
+          fs.closeSync = (fd) => {
+            closeSync(fd);
+            if (fd !== written || retargeted) return;
+            retargeted = true;
+            rmSync(alias);
+            symlinkSync(targetB, alias);
           };
           try {
             await file.saveToFile();
           } finally {
-            fs.renameSync = originalRename;
+            Object.assign(fs, { openSync, closeSync });
           }
           expect(retargeted).toStrictEqual(true);
           expect(await titleAt(backend, targetA)).toStrictEqual(
@@ -575,34 +557,17 @@ describe.skipIf(process.platform === "win32")(
         const file = await tl.open(src, { partial: false });
         try {
           file.tag().setTitle("Unverified Identity");
-          const fs = getNodeFsSync() as unknown as PatchableNodeFs & {
-            lstatSync: (path: string) => {
-              ino?: number;
-              isFile?: () => boolean;
-              isSymbolicLink?: () => boolean;
-            };
+          const fs = getNodeFsSync() as unknown as PatchableNodeFs;
+          const { openSync, fstatSync } = fs;
+          let written: number | undefined;
+          fs.openSync = (path, flags, mode) => {
+            const fd = openSync(path, flags, mode);
+            if (flags === "r+") written = fd;
+            return fd;
           };
-          const originalStat = fs.statSync;
-          const originalLstat = fs.lstatSync;
-          fs.statSync = (path: string) => {
-            const info = originalStat(path) as { ino?: number };
-            return path.includes(".taglib-") ? { ...info, ino: 0 } : info;
-          };
-          fs.lstatSync = (path: string) => {
-            const info = originalLstat(path);
-            if (!path.includes(".taglib-")) return info;
-            const patched: {
-              ino?: number;
-              isFile?: () => boolean;
-              isSymbolicLink?: () => boolean;
-            } = { ...info, ino: 0 };
-            if (typeof info.isFile === "function") {
-              patched.isFile = info.isFile.bind(info);
-            }
-            if (typeof info.isSymbolicLink === "function") {
-              patched.isSymbolicLink = info.isSymbolicLink.bind(info);
-            }
-            return patched;
+          fs.fstatSync = (fd, options) => {
+            const info = fstatSync(fd, options);
+            return fd === written ? { ...info, ino: 0n } : info;
           };
           try {
             await expectRejects(
@@ -611,8 +576,7 @@ describe.skipIf(process.platform === "win32")(
               "identity",
             );
           } finally {
-            fs.statSync = originalStat;
-            fs.lstatSync = originalLstat;
+            Object.assign(fs, { openSync, fstatSync });
           }
           expect(await bytesAt(src)).toStrictEqual(original);
           expect(file.isValid()).toStrictEqual(false);
@@ -630,52 +594,6 @@ describe.skipIf(process.platform === "win32")(
   },
 );
 
-describe("publication temp cleanup", () => {
-  it("never unlinks a temp path this call did not create", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "taglib-temp-owned-"));
-    const target = join(dir, "out.mp3");
-    const crypto = globalThis.crypto;
-    const originalRandomUUID = Object.getOwnPropertyDescriptor(
-      crypto,
-      "randomUUID",
-    );
-    try {
-      await writeFile(target, await bytesAt(MP3));
-      const resolved = resolveRealPath(target);
-      expect(resolved).toBeDefined();
-      const token = "00000000-0000-4000-8000-000000000000";
-      Object.defineProperty(crypto, "randomUUID", {
-        value: () => token,
-        configurable: true,
-      });
-      const temp = `${resolved}.taglib-${token}.tmp`;
-      const sentinel = Uint8Array.from([0xaa, 0xbb]);
-      await writeFile(temp, sentinel);
-      const bytes = await bytesAt(MP3);
-
-      expectThrows(
-        () =>
-          commitBytesSync(target, bytes, {
-            kind: "existing",
-            identity: resolveFileIdentity(target)!,
-          }),
-        "IO_FAILED",
-      );
-      expect(
-        await bytesAt(temp),
-        "another owner's temp was removed",
-      ).toStrictEqual(sentinel);
-    } finally {
-      if (originalRandomUUID === undefined) {
-        Reflect.deleteProperty(crypto, "randomUUID");
-      } else {
-        Object.defineProperty(crypto, "randomUUID", originalRandomUUID);
-      }
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("publication expected identity", () => {
   it("rejects a destination that changed after validation", async () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-expect-"));
@@ -692,7 +610,7 @@ describe("publication expected identity", () => {
         identity: expected!,
       };
       expectThrows(
-        () => commitBytesSync(target, bytes, expectation),
+        () => commitContent(target, bytesContent(bytes), expectation),
         "FILE_CHANGED",
         "changed",
       );
@@ -710,9 +628,8 @@ describe("publication expected identity", () => {
         const missing = join(dir, "missing.mp3");
         const alias = join(dir, "alias.mp3");
         await symlink(missing, alias);
-        const bytes = await bytesAt(MP3);
         expectThrows(
-          () => commitBytesSync(alias, bytes, { kind: "absent" }),
+          () => captureDestinationExpectation(alias),
           "FILE_NOT_FOUND",
           "symbolic link",
         );
@@ -733,7 +650,11 @@ describe("publication expected identity", () => {
       await writeFile(target, original);
       const bytes = await bytesAt(FLAC);
       expectThrows(
-        () => commitBytesSync(target, bytes, { kind: "absent" }),
+        () =>
+          commitContent(target, bytesContent(bytes), {
+            kind: "absent",
+            resolved: target,
+          }),
         "FILE_CHANGED",
         "changed",
       );
@@ -747,9 +668,8 @@ describe("publication expected identity", () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-expect-parent-"));
     try {
       const target = join(dir, "missing", "out.mp3");
-      const bytes = await bytesAt(MP3);
       expectThrows(
-        () => commitBytesSync(target, bytes, { kind: "absent" }),
+        () => captureDestinationExpectation(target),
         "FILE_NOT_FOUND",
         "ENOENT",
       );
@@ -760,7 +680,7 @@ describe("publication expected identity", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "refuses an absent destination whose symlinked parent is retargeted during a partial save",
+    "makes a new file in the folder that its path named when the save was called",
     async () => {
       const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
       const dir = await mkdtemp(join(tmpdir(), "taglib-expect-parent-link-"));
@@ -800,16 +720,14 @@ describe("publication expected identity", () => {
             "the start and the end",
           );
           file.tag().setTitle("Parent Retargeted");
-          await expectRejects(
-            () => file.saveToFile(target),
-            "FILE_CHANGED",
-            "changed before the save was finished",
-          );
+          await file.saveToFile(target);
         } finally {
           file.dispose();
         }
         expect(moved).toStrictEqual(true);
-        await expectRejects(() => stat(join(parentA, "out.mp3")), Error);
+        expect(await titleAt("emscripten", join(parentA, "out.mp3"))).toBe(
+          "Parent Retargeted",
+        );
         await expectRejects(() => stat(join(parentB, "out.mp3")), Error);
       } finally {
         _resetPlatformIO();
@@ -1109,7 +1027,7 @@ describe("buffer handle native size query", () => {
 });
 
 describe.skipIf(process.platform === "win32")("publication permissions", () => {
-  it("preserves the source mode and creates new files quietly", async () => {
+  it("keeps the mode of a file, and gives a new one that of any new file", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "wasi" });
     const dir = await mkdtemp(join(tmpdir(), "taglib-mode-"));
     const src = join(dir, "src.mp3");
@@ -1123,7 +1041,11 @@ describe.skipIf(process.platform === "win32")("publication permissions", () => {
       expect((await stat(src)).mode & 0o777).toStrictEqual(0o600);
       file.tag().setTitle("New Destination");
       await file.saveToFile(created);
-      expect((await stat(created)).mode & 0o777).toStrictEqual(0o600);
+      const other = join(dir, "other");
+      await writeFile(other, "");
+      expect((await stat(created)).mode).toStrictEqual(
+        (await stat(other)).mode,
+      );
     } finally {
       file.dispose();
       await rm(dir, { recursive: true, force: true });
@@ -1258,49 +1180,8 @@ describe("partial edits during an async save", () => {
   }
 });
 
-// Keep the hard-link import covered by a direct full-handle publication
-// check: linked inodes are written through, never split by rename.
 describe.skipIf(process.platform === "win32")("hard link publication", () => {
-  it("rejects a hard link added during publication", async () => {
-    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
-    const dir = await mkdtemp(join(tmpdir(), "taglib-link-race-"));
-    const src = join(dir, "src.mp3");
-    const alias = join(dir, "alias.mp3");
-    const original = await bytesAt(MP3);
-    await writeFile(src, original);
-    const file = await tl.open(src, { partial: false });
-    try {
-      file.tag().setTitle("Link Race");
-      const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-      const originalFsync = fs.fsyncSync;
-      let linked = false;
-      fs.fsyncSync = (fd: number) => {
-        originalFsync(fd);
-        if (!linked) {
-          linked = true;
-          linkSync(src, alias);
-        }
-      };
-      try {
-        await expectRejects(
-          () => file.saveToFile(),
-          "FILE_CHANGED",
-          "hard link",
-        );
-      } finally {
-        fs.fsyncSync = originalFsync;
-      }
-      expect(linked).toStrictEqual(true);
-      expect(file.isValid()).toStrictEqual(false);
-      expect(await bytesAt(src)).toStrictEqual(original);
-      expect((await stat(alias)).ino).toStrictEqual((await stat(src)).ino);
-    } finally {
-      file.dispose();
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("writes through a verified descriptor for hard links", async () => {
+  it("changes a file under all its names", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "wasi" });
     const dir = await mkdtemp(join(tmpdir(), "taglib-link-verified-"));
     const src = join(dir, "src.mp3");
@@ -1349,52 +1230,6 @@ describe.skipIf(process.platform === "win32")("hard link publication", () => {
     }
   });
 
-  it("rejects a hard-link count change before write-through reaches the inode", async () => {
-    for (const change of ["added", "removed"] as const) {
-      const dir = await mkdtemp(join(tmpdir(), "taglib-link-count-"));
-      const src = join(dir, "src.mp3");
-      const alias = join(dir, "alias.mp3");
-      const extra = join(dir, "extra.mp3");
-      const original = await bytesAt(MP3);
-      await writeFile(src, original);
-      await link(src, alias);
-      const expected = resolveFileIdentity(src);
-      expect(expected).toBeDefined();
-      const resolvedSrc = resolveRealPath(src);
-      const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-      const originalStat = fs.statSync;
-      let stats = 0;
-      fs.statSync = (path: string) => {
-        if (path === src || path === resolvedSrc) {
-          stats += 1;
-          if (stats === 2) {
-            if (change === "added") linkSync(src, extra);
-            else rmSync(alias);
-          }
-        }
-        return originalStat(path);
-      };
-      try {
-        expectThrows(
-          () =>
-            commitBytesSync(src, Uint8Array.from([9, 9, 9]), {
-              kind: "existing",
-              identity: expected!,
-            }),
-          "FILE_CHANGED",
-          "hard link",
-        );
-        expect(await bytesAt(src)).toStrictEqual(original);
-      } finally {
-        fs.statSync = originalStat;
-        await rm(alias).catch(() => {});
-        await rm(extra).catch(() => {});
-        await rm(src).catch(() => {});
-        await rm(dir).catch(() => {});
-      }
-    }
-  });
-
   it("[wasi] writes through a hard-linked destination", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "wasi" });
     const dir = await mkdtemp(join(tmpdir(), "taglib-link-"));
@@ -1421,19 +1256,14 @@ describe.skipIf(process.platform === "win32")("hard link publication", () => {
 });
 
 type PatchableNodeFs = {
-  fsyncSync: (fd: number) => void;
   openSync: (path: string, flags: string, mode?: number) => number;
-  renameSync: (from: string, to: string) => void;
-  linkSync: (from: string, to: string) => void;
-  statSync: (path: string) => unknown;
-  realpathSync: ((path: string) => string) & {
-    native?: (path: string) => string;
-  };
+  closeSync: (fd: number) => void;
+  fstatSync: (fd: number, options?: unknown) => Record<string, unknown>;
 };
 
 describe("synchronous publication commit", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] rejects a destination replaced between verification and rename`, async () => {
+    it(`[${backend}] rejects a destination replaced right before it is opened for writing`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-replace-race-"));
       const src = join(dir, "src.mp3");
@@ -1442,27 +1272,15 @@ describe("synchronous publication commit", () => {
       await writeFile(src, original);
       const file = await tl.open(src, { partial: false });
       const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-      const originalRealpath = fs.realpathSync;
-      const originalNative = originalRealpath.native;
-      let calls = 0;
-      const replaceOnSecond = (path: string): void => {
-        if (path !== src) return;
-        calls += 1;
-        if (calls === 2) writeFileSync(src, replacement);
+      const { openSync } = fs;
+      let replaced = false;
+      fs.openSync = (path, flags, mode) => {
+        if (flags === "r+") {
+          replaced = true;
+          writeFileSync(src, replacement);
+        }
+        return openSync(path, flags, mode);
       };
-      const wrapped = ((path: string) => {
-        const out = originalRealpath(path);
-        replaceOnSecond(path);
-        return out;
-      }) as PatchableNodeFs["realpathSync"];
-      if (originalNative !== undefined) {
-        wrapped.native = (path: string) => {
-          const out = originalNative(path);
-          replaceOnSecond(path);
-          return out;
-        };
-      }
-      fs.realpathSync = wrapped;
       try {
         file.tag().setTitle("Must Not Commit");
         expectThrows(
@@ -1470,9 +1288,9 @@ describe("synchronous publication commit", () => {
           "FILE_CHANGED",
           "changed before the save was finished",
         );
-        expect(calls).toStrictEqual(2);
+        expect(replaced).toStrictEqual(true);
       } finally {
-        fs.realpathSync = originalRealpath;
+        fs.openSync = openSync;
         file.dispose();
       }
       try {
@@ -1482,127 +1300,21 @@ describe("synchronous publication commit", () => {
       }
     });
 
-    it.skipIf(process.platform === "win32")(
-      `[${backend}] adopts a mode restriction applied during synchronous publication`,
-      async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const dir = await mkdtemp(join(tmpdir(), "taglib-mode-race-sync-"));
-        const src = join(dir, "src.mp3");
-        await writeFile(src, await bytesAt(MP3));
-        const file = await tl.open(src, { partial: false });
-        const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-        const originalFsync = fs.fsyncSync;
-        let changed = false;
-        fs.fsyncSync = (fd: number) => {
-          originalFsync(fd);
-          if (!changed) {
-            changed = true;
-            chmodSync(src, 0o600);
-          }
-        };
-        try {
-          file.tag().setTitle("Mode Race Sync");
-          expect(file.save()).toStrictEqual(true);
-          expect(changed).toStrictEqual(true);
-        } finally {
-          fs.fsyncSync = originalFsync;
-          file.dispose();
-        }
-        try {
-          expect((await stat(src)).mode & 0o777).toStrictEqual(0o600);
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      },
-    );
-
-    it.skipIf(process.platform === "win32")(
-      `[${backend}] adopts a mode restriction applied during async saveToFile`,
-      async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const dir = await mkdtemp(join(tmpdir(), "taglib-mode-race-async-"));
-        const src = join(dir, "src.mp3");
-        await writeFile(src, await bytesAt(MP3));
-        const file = await tl.open(src, { partial: false });
-        const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-        const originalFsync = fs.fsyncSync;
-        let changed = false;
-        fs.fsyncSync = (fd: number) => {
-          originalFsync(fd);
-          if (!changed) {
-            changed = true;
-            chmodSync(src, 0o600);
-          }
-        };
-        try {
-          file.tag().setTitle("Mode Race Async");
-          await file.saveToFile();
-          expect(changed).toStrictEqual(true);
-        } finally {
-          fs.fsyncSync = originalFsync;
-          file.dispose();
-        }
-        try {
-          expect((await stat(src)).mode & 0o777).toStrictEqual(0o600);
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      },
-    );
-
-    it.skipIf(process.platform === "win32")(
-      `[${backend}] refuses an absent destination that appears at the no-replace publish link`,
-      async () => {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const dir = await mkdtemp(join(tmpdir(), "taglib-absent-link-race-"));
-        const target = join(dir, "out.mp3");
-        const appeared = await bytesAt(MP3);
-        const file = await tl.open(await bytesAt(MP3), { partial: false });
-        const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-        const originalLink = fs.linkSync;
-        let injected = false;
-        fs.linkSync = (from: string, to: string) => {
-          if (!injected) {
-            injected = true;
-            writeFileSync(target, appeared);
-          }
-          originalLink(from, to);
-        };
-        try {
-          file.tag().setTitle("Must Not Overwrite");
-          await expectRejects(
-            () => file.saveToFile(target),
-            "FILE_CHANGED",
-            "changed before the save was finished",
-          );
-          expect(injected).toStrictEqual(true);
-        } finally {
-          fs.linkSync = originalLink;
-          file.dispose();
-        }
-        try {
-          expect(await bytesAt(target)).toStrictEqual(appeared);
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      },
-    );
-
-    it(`[${backend}] rejects an absent destination that appears during async saveToFile`, async () => {
+    it(`[${backend}] rejects an absent destination that appears right before it is made`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-absent-race-"));
       const target = join(dir, "out.mp3");
       const appeared = await bytesAt(MP3);
       const file = await tl.open(await bytesAt(MP3), { partial: false });
       const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-      const originalFsync = fs.fsyncSync;
+      const { openSync } = fs;
       let changed = false;
-      fs.fsyncSync = (fd: number) => {
-        originalFsync(fd);
-        if (!changed) {
+      fs.openSync = (path, flags, mode) => {
+        if (flags === "wx") {
           changed = true;
           writeFileSync(target, appeared);
         }
+        return openSync(path, flags, mode);
       };
       try {
         file.tag().setTitle("Must Not Overwrite");
@@ -1613,7 +1325,7 @@ describe("synchronous publication commit", () => {
         );
         expect(changed).toStrictEqual(true);
       } finally {
-        fs.fsyncSync = originalFsync;
+        fs.openSync = openSync;
         file.dispose();
       }
       try {
@@ -1623,88 +1335,4 @@ describe("synchronous publication commit", () => {
       }
     });
   }
-
-  it.skipIf(process.platform === "win32")(
-    "rejects a hard-link destination replaced after its descriptor opens",
-    async () => {
-      for (const backend of BACKENDS) {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const dir = await mkdtemp(join(tmpdir(), "taglib-link-replaced-"));
-        const src = join(dir, "src.mp3");
-        const alias = join(dir, "alias.mp3");
-        const original = await bytesAt(MP3);
-        const replacement = await bytesAt(FLAC);
-        await writeFile(src, original);
-        await link(src, alias);
-        const file = await tl.open(src, { partial: false });
-        const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-        const originalOpen = fs.openSync;
-        const resolvedSrc = resolveRealPath(src);
-        let replaced = false;
-        fs.openSync = (path: string, flags: string, mode?: number) => {
-          const fd = originalOpen(path, flags, mode);
-          if (
-            !replaced &&
-            flags === "r+" &&
-            (path === src || path === resolvedSrc)
-          ) {
-            replaced = true;
-            rmSync(src);
-            writeFileSync(src, replacement);
-          }
-          return fd;
-        };
-        try {
-          file.tag().setTitle("Replaced Link Target");
-          expectThrows(() => file.save(), "FILE_CHANGED", "lost a hard link");
-          expect(replaced).toStrictEqual(true);
-          expect(file.isValid()).toStrictEqual(false);
-        } finally {
-          fs.openSync = originalOpen;
-          file.dispose();
-        }
-        try {
-          expect(await bytesAt(alias)).toStrictEqual(original);
-          expect(await bytesAt(src)).toStrictEqual(replacement);
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      }
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "says that a hard-linked file may be half written when the write stops",
-    async () => {
-      for (const backend of BACKENDS) {
-        const tl = await TagLib.initialize({ forceWasmType: backend });
-        const dir = await mkdtemp(join(tmpdir(), "taglib-link-stopped-"));
-        const src = join(dir, "src.mp3");
-        await writeFile(src, await bytesAt(MP3));
-        await link(src, join(dir, "alias.mp3"));
-        const file = await tl.open(src, { partial: false });
-        const fs = getNodeFsSync() as unknown as {
-          writeSync: (...args: unknown[]) => number;
-        };
-        const originalWrite = fs.writeSync;
-        const full = Object.assign(new Error("ENOSPC: no space left"), {
-          code: "ENOSPC",
-        });
-        fs.writeSync = () => {
-          throw full;
-        };
-        try {
-          file.tag().setTitle("Stopped");
-          const error = expectThrows(() => file.save(), "SAVE_FAILED");
-          expect(error.cause).toBe(full);
-          expect(error.message).not.toContain("Nothing was written");
-          expect(file.isValid()).toStrictEqual(false);
-        } finally {
-          fs.writeSync = originalWrite;
-          file.dispose();
-          await rm(dir, { recursive: true, force: true });
-        }
-      }
-    },
-  );
 });

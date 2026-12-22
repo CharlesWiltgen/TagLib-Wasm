@@ -214,7 +214,8 @@
       "vitest-sonar-reporter"
     ],
     "ignoreBinaries": [
-      "vite"
+      "vite",
+      "xattr"
     ],
     "ignoreExportsUsedInFile": true,
     "ignoreIssues": {

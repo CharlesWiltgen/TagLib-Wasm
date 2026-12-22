@@ -633,21 +633,16 @@ A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
 seeks through the file for its tags and ignores `partial` and the window sizes
 unless the path takes the host-buffer fallback (for example a POSIX path with
 `..` or a backslash), where the partial windows do apply.
-A full handle saves in place with `save()` and can write a different path with
-`saveToFile()`. It saves the live TagLib file object directly (a path-backed
-WASI handle detaches into private bytes first), renders it, and writes the
-result — in place through a verified temporary sibling, or to a different
-destination with the source left untouched. The commit step is synchronous: the
-destination is canonicalized with filesystem-faithful realpath, its identity,
-link count and current mode are revalidated immediately before the rename (or
-the verified-descriptor write-through for hard links), and the current mode is
-applied to the temporary file, so no await separates those checks from the
-commit. A partially loaded handle saves with `saveToFile()`: it re-reads the
-complete source, replays the edits the handle accepted onto a fresh full
-handle, and publishes the result the same way.
-A successful save settles the handle to the rendered bytes using the identity
-the publisher committed; a failure after rendering invalidates the handle, and
-later saves reject until it is reopened. `save()` (`SAVE_REFUSED`) and `getFileBuffer()`
+`save()` changes the opened file, and `saveToFile()` can write to a different path and
+leaves the source alone. The file is changed where it is, so it keeps its permissions,
+dates, links and other attributes. If another program changed it since it was opened, the
+save throws `FILE_CHANGED` and writes nothing. If the disk is full, the file stays as it
+was; a crash or a power cut during the write can leave it half written. A WASI path open
+saves in parts, so also files larger than 2 GB can be edited.
+A partially loaded handle saves with `saveToFile()`: it reads the complete source, makes
+the accepted edits again on that, and writes the result.
+A failure while the file is written invalidates the handle, and later saves reject until
+it is reopened. `save()` (`SAVE_REFUSED`) and `getFileBuffer()`
 (`INVALID_ARGUMENT`) throw on a partial handle because only its windows are in
 memory. Partial loading applies when the metadata is provably inside the
 windows and their real positions and file length establish every measurement
@@ -837,10 +832,7 @@ under every bundler:
   accepted edits replayed onto a fresh full handle), but cannot hand back its
   bytes or use `save()`: `getFileBuffer()` (`INVALID_ARGUMENT`)
   and `save()` (`SAVE_REFUSED`) throw, so open with `{ partial: false }`
-  when you need the edited bytes in memory. A save targeting a hard-linked
-  file is rewritten in place through its shared inode via a descriptor whose
-  identity is verified first (non-atomic by design) so every link sees the
-  edit.
+  when you need the edited bytes in memory.
   On Node.js/Deno, a WASI path open seeks through the file instead and ignores
   the window options unless the path takes the host-buffer fallback (for
   example a POSIX path with `..` or a backslash). See the

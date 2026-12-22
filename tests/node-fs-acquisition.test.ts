@@ -12,9 +12,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import { getPreopens } from "../src/runtime/unified-loader/module-loading.ts";
-import { readFileIdentitySync } from "../src/utils/file.ts";
-import type { FileIdentity } from "../src/utils/file-identity.ts";
-import { expectThrows } from "./_assert-helpers.ts";
 
 const g = globalThis as Record<string, unknown>;
 
@@ -187,75 +184,5 @@ describe("getPreopens", () => {
     }
     expect(warnings.length).toStrictEqual(1);
     expect(warnings[0]).toContain("drive detection unavailable");
-  });
-});
-
-describe("descriptor-based identity read", () => {
-  const expectedIdentity: FileIdentity = {
-    dev: 1,
-    ino: 2,
-    nlink: 1,
-    size: 3,
-    mtimeMs: 123,
-  };
-
-  it("reads file bytes through an acquired node:fs descriptor", () => {
-    const expectedBytes = new Uint8Array([1, 2, 3]);
-    const closed: number[] = [];
-    const fakeFs = {
-      statSync(): void {},
-      openSync: () => 7,
-      fstatSync: () => ({
-        dev: 1,
-        ino: 2,
-        nlink: 1,
-        size: expectedBytes.length,
-        mtimeMs: 123,
-      }),
-      readFileSync: () => expectedBytes,
-      closeSync: (fd: number) => {
-        closed.push(fd);
-      },
-    };
-    withFakeNodeRuntime(fakeWindowsProcess(fakeFs), () => {
-      const bytes = readFileIdentitySync("/music/song.mp3", expectedIdentity);
-      expect(bytes).toStrictEqual(expectedBytes);
-      expect(closed).toStrictEqual([7]);
-    });
-  });
-
-  it("refuses a descriptor whose identity differs from the captured generation", () => {
-    const fakeFs = {
-      statSync(): void {},
-      openSync: () => 7,
-      fstatSync: () => ({
-        dev: 1,
-        ino: 99,
-        nlink: 1,
-        size: 3,
-        mtimeMs: 123,
-      }),
-      readFileSync: () => new Uint8Array([9]),
-      closeSync: () => {},
-    };
-    withFakeNodeRuntime(fakeWindowsProcess(fakeFs), () => {
-      expectThrows(
-        () => readFileIdentitySync("/music/song.mp3", expectedIdentity),
-        "FILE_CHANGED",
-      );
-    });
-  });
-
-  // Regression: taglib-0sv — an unavailable node:fs silently produced an
-  // empty buffer instead of an error, feeding the getFileBuffer() data-loss
-  // vector. It must throw with the path in the message.
-  it("throws a coded error with the path when node:fs is unavailable (taglib-0sv)", () => {
-    withFakeNodeRuntime({ platform: "win32" }, () => {
-      expectThrows(
-        () => readFileIdentitySync("/music/song.mp3", expectedIdentity),
-        "ENVIRONMENT",
-        "/music/song.mp3",
-      );
-    });
   });
 });

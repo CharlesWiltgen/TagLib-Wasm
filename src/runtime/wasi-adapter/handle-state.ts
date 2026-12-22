@@ -11,6 +11,8 @@
 import { taglibError } from "../../errors/base.ts";
 import type { WasiModule } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
+import type { FileIdentity } from "../../utils/file-identity.ts";
+import type { FileContent } from "../../utils/publish.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import {
   remapKeysFromTagLib,
@@ -18,7 +20,7 @@ import {
 } from "../../constants/properties.ts";
 import { AUDIO_KEYS, INTERNAL_KEYS } from "./tag-keys.ts";
 import {
-  detachLiveBacking,
+  liveContent,
   openLiveBuffer,
   openLiveBufferLike,
   openLiveWindowLike,
@@ -28,6 +30,7 @@ import {
   readLiveBuffer,
   readLiveBufferSize,
   readLiveState,
+  settleLiveSource,
   saveLiveFile,
 } from "./live-io.ts";
 
@@ -46,10 +49,6 @@ export interface HandleState {
   edited: boolean;
   /** A partial handle holds only its header/footer window stream. */
   partial: boolean;
-  /** The path backing was copied into private memory (save flow); once adopted
-   * after a save, `filePath` is cleared and the handle is buffer-backed.
-   */
-  detached: boolean;
 }
 
 export function createHandleState(wasi: WasiModule): HandleState {
@@ -62,7 +61,6 @@ export function createHandleState(wasi: WasiModule): HandleState {
     stale: true,
     edited: false,
     partial: false,
-    detached: false,
   };
 }
 
@@ -167,7 +165,6 @@ export function loadBuffer(
   }
   state.filePath = null;
   state.partial = false;
-  state.detached = false;
   state.live = next;
   state.stale = true;
   refreshOrRelease(state);
@@ -194,7 +191,6 @@ export function loadPartial(
   }
   state.filePath = null;
   state.partial = true;
-  state.detached = false;
   state.live = next;
   state.stale = true;
   refreshOrRelease(state);
@@ -209,28 +205,21 @@ export function loadPath(
   closeLive(state);
   state.filePath = null;
   state.partial = false;
-  state.detached = false;
   state.live = openLivePath(state.wasi, path, size);
   state.stale = true;
   refreshOrRelease(state);
   state.filePath = path;
 }
 
-/** Detach a path-backed handle into private bytes, closing the source stream. */
-export function detachBacking(state: HandleState): void {
-  detachLiveBacking(state.wasi, state.live);
-  state.detached = true;
+/** The content of a handle opened by path, or undefined for any other. */
+export function pathContent(state: HandleState): FileContent | undefined {
+  if (state.live === 0 || state.filePath === null) return undefined;
+  return liveContent(state.wasi, state.live);
 }
 
-/**
- * After a detached path save the native object was reparsed in place by its
- * save. Keep it (never reload it) and classify the handle as buffer-backed so
- * edits made while the save was in flight survive.
- */
-export function adoptDetached(state: HandleState): boolean {
-  if (state.live === 0 || !state.detached) return false;
-  state.filePath = null;
-  return true;
+/** The content of a handle opened by path was written into its file. */
+export function settleSource(state: HandleState): void {
+  if (state.filePath !== null) settleLiveSource(state.wasi, state.live);
 }
 
 export function isValid(state: HandleState): boolean {
@@ -266,14 +255,8 @@ export function invalidateHandle(state: HandleState): void {
 }
 
 export function save(state: HandleState, options?: SaveOptions): void {
-  // A partial handle holds only its windows, not the file. A path-backed
-  // handle must detach into private resident bytes first; the publisher is the
-  // sole filesystem write authority, so a direct native save refuses here.
-  if (
-    state.live === 0 ||
-    state.partial ||
-    (state.filePath !== null && !state.detached)
-  ) {
+  // A partial handle holds only its windows, not the file.
+  if (state.live === 0 || state.partial) {
     throw taglibError(
       "INTERNAL",
       "The open file has no whole copy in memory to save",
@@ -297,26 +280,20 @@ export function getBuffer(state: HandleState): Uint8Array {
   // Path mode keeps the bytes on disk, matching the previous contract: a
   // pre-save checksum must not copy the whole file out of the guest. A window
   // holds two regions with an opaque middle, never a complete file.
-  if (
-    state.live === 0 ||
-    state.partial ||
-    (state.filePath !== null && !state.detached)
-  ) {
+  if (state.live === 0 || state.partial || state.filePath !== null) {
     return new Uint8Array(0);
   }
   return readLiveBuffer(state.wasi, state.live);
 }
 
-/** Native size of the extractable buffer, mirroring getBuffer's guards. */
+/** The size of the whole file as it is now; 0 where the handle has only a part. */
 export function getBufferSize(state: HandleState): number {
-  if (
-    state.live === 0 ||
-    state.partial ||
-    (state.filePath !== null && !state.detached)
-  ) {
+  if (state.live === 0 || state.partial) {
     return 0;
   }
-  return readLiveBufferSize(state.wasi, state.live);
+  return state.filePath === null
+    ? readLiveBufferSize(state.wasi, state.live)
+    : liveContent(state.wasi, state.live).size;
 }
 
 /** Null the source; the class tracks the destroyed flag. */
@@ -326,6 +303,5 @@ export function destroy(state: HandleState): void {
   state.rawProperties = null;
   state.filePath = null;
   state.partial = false;
-  state.detached = false;
   state.stale = true;
 }

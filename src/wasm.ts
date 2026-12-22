@@ -9,6 +9,7 @@ import type {
 } from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
 import type { FileIdentity } from "./utils/file-identity.ts";
+import type { FileContent } from "./utils/publish.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -143,16 +144,12 @@ export interface FileHandle {
   ): boolean;
   loadFromPath?(path: string, size?: number): boolean;
   /**
-   * WASI path-backed handles only: copy the open path stream's bytes into a
-   * private in-memory vector so the stream closes before publication. Idempotent.
+   * The content of a handle opened by path (WASI): the file on disk, with what the last
+   * save() rendered into it. Undefined for a handle that has its bytes in memory.
    */
-  detachBacking?(): boolean;
-  /**
-   * WASI detached saves only: keep the already-reparsed detached native object
-   * as buffer-backed (clear path mode without reloading, preserving edits made
-   * while an async save was in flight).
-   */
-  adoptDetachedBacking?(): boolean;
+  pathContent?(): FileContent | undefined;
+  /** That content was written into the file of the handle, which has all of it now. */
+  settleSource?(): void;
   /**
    * Load a partial handle from its header and footer windows plus the real
    * source length. The window stream exposes the true file length and tail

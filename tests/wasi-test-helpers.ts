@@ -6,7 +6,9 @@ import { statSync, writeFileSync } from "node:fs";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
 import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { decodeMessagePack } from "../src/msgpack/decoder.ts";
+import { liveContent } from "../src/runtime/wasi-adapter/live-io.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
+import { contentBytes } from "../src/utils/publish.ts";
 import { nativeError } from "../src/runtime/native-error.ts";
 import type { ExtendedTag } from "../src/types.ts";
 import { encodeMessagePack } from "../src/msgpack/encoder.ts";
@@ -200,28 +202,12 @@ export function writeTagsWasi(
         `tl_live_set_properties failed for ${virtualPath}: ${errMsg}`,
       );
     }
-    // Path-backed live handles save into private bytes after detach; publish
-    // the rendered bytes back to the virtual path the way the adapter does.
-    if (wasi.tl_live_detach(handle) !== 0) {
-      const errMsg = lastError(wasi).message;
-      throw new Error(`tl_live_detach failed for ${virtualPath}: ${errMsg}`);
-    }
     if (wasi.tl_live_save(handle, 4, 0) !== 0) {
       const errMsg = lastError(wasi).message;
       throw new Error(`tl_live_save failed for ${virtualPath}: ${errMsg}`);
     }
-    const bufPtr = wasi.tl_live_buffer_ptr(handle);
-    if (bufPtr === 0) {
-      const errMsg = lastError(wasi).message;
-      throw new Error(
-        `tl_live_buffer_ptr failed for ${virtualPath}: ${errMsg}`,
-      );
-    }
-    const size = wasi.tl_live_buffer_size(handle);
-    const bytes = new Uint8Array(wasi.memory.buffer).slice(
-      bufPtr,
-      bufPtr + size,
-    );
+    // The save is held in memory; publish it to the path as the adapter does.
+    const bytes = contentBytes(liveContent(wasi, handle));
     const hostPath = wasi.hostPathFor(virtualPath);
     if (hostPath === undefined) {
       throw new Error(`writeTagsWasi: no host path for ${virtualPath}`);

@@ -323,7 +323,10 @@ done
     -Wl,--export=tl_live_open_window \
     -Wl,--export=tl_live_open_window_like \
     -Wl,--export=tl_live_open_path \
-    -Wl,--export=tl_live_detach \
+    -Wl,--export=tl_live_content_size \
+    -Wl,--export=tl_live_copy_content \
+    -Wl,--export=tl_live_content_ranges \
+    -Wl,--export=tl_live_settle_source \
     -Wl,--export=tl_live_is_valid \
     -Wl,--export=tl_live_invalidate \
     -Wl,--export=tl_live_is_mp4 \

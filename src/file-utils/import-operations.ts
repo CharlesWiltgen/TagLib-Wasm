@@ -6,10 +6,7 @@ import {
   requireFileIdentity,
   resolveAbsolutePath,
 } from "../utils/file.ts";
-import {
-  captureExistingDestinationExpectation,
-  publishExistingFile,
-} from "../utils/publish.ts";
+import { bytesContent, commitContent } from "../utils/publish.ts";
 import { writeFileData } from "../utils/write.ts";
 import { detectMimeType } from "./mime-detection.ts";
 import { basename } from "../utils/path.ts";
@@ -44,10 +41,6 @@ export async function importCoverArt(
   const boundAudio = resolveAbsolutePath(audioPath);
   const boundImage = resolveAbsolutePath(imagePath);
   const identity = requireFileIdentity(boundAudio);
-  const destinationExpectation = captureExistingDestinationExpectation(
-    boundAudio,
-    identity,
-  );
   const imageIdentity = requireFileIdentity(boundImage);
   const imageData = await readFileData(boundImage, imageIdentity);
   const mimeType = detectMimeType(boundImage, options.mimeType);
@@ -66,7 +59,10 @@ export async function importCoverArt(
     },
     identity,
   );
-  await publishExistingFile(boundAudio, modifiedBuffer, destinationExpectation);
+  commitContent(boundAudio, bytesContent(modifiedBuffer), {
+    kind: "existing",
+    identity,
+  });
 }
 
 /**
@@ -104,10 +100,6 @@ export async function importPictureWithType(
   const boundAudio = resolveAbsolutePath(audioPath);
   const boundImage = resolveAbsolutePath(imagePath);
   const identity = requireFileIdentity(boundAudio);
-  const destinationExpectation = captureExistingDestinationExpectation(
-    boundAudio,
-    identity,
-  );
   const imageIdentity = requireFileIdentity(boundImage);
   const imageData = await readFileData(boundImage, imageIdentity);
   const mimeType = detectMimeType(boundImage, options.mimeType);
@@ -131,7 +123,10 @@ export async function importPictureWithType(
     },
     identity,
   );
-  await publishExistingFile(boundAudio, modifiedBuffer, destinationExpectation);
+  commitContent(boundAudio, bytesContent(modifiedBuffer), {
+    kind: "existing",
+    identity,
+  });
 }
 
 /**

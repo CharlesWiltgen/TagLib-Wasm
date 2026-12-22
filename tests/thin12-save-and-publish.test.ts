@@ -39,7 +39,6 @@ import { requireFileIdentity, resolveRealPath } from "../src/utils/file.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import {
   captureDestinationExpectation,
-  commitBytesSync,
   type PublishExpectation,
 } from "../src/utils/publish.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
@@ -259,94 +258,6 @@ describe("thin12 WASI descriptor sampling after parse", () => {
       );
       expect(rewritten).toStrictEqual(true);
       expect(wasi.tl_live_handle_count()).toStrictEqual(0);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("thin12 publication cleanup and absent parent identity", () => {
-  it("leaves an unowned temp replacement after a successful no-replace publish", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "taglib-thin12-temp-"));
-    const target = join(dir, "out.mp3");
-    const bytes = await bytesAt(MP3);
-    const expectation = captureDestinationExpectation(target);
-    const sentinel = Uint8Array.from([0xde, 0xad, 0xbe, 0xef]);
-    const fs = getNodeFsSync() as unknown as {
-      linkSync: (from: string, to: string) => void;
-    };
-    const originalLink = fs.linkSync;
-    let tempPath: string | undefined;
-    let replaced = false;
-    fs.linkSync = (from: string, to: string) => {
-      originalLink(from, to);
-      if (!replaced) {
-        replaced = true;
-        tempPath = from;
-        renameSync(from, `${from}.moved`);
-        writeFileSync(from, sentinel);
-      }
-    };
-    try {
-      const publishedIdentity = commitBytesSync(target, bytes, expectation);
-      expect(publishedIdentity).toBeDefined();
-    } finally {
-      fs.linkSync = originalLink;
-    }
-    try {
-      expect(replaced).toStrictEqual(true);
-      expect(tempPath).toBeDefined();
-      expect(
-        existsSync(tempPath!),
-        "cleanup must not unlink another owner's entry",
-      ).toStrictEqual(true);
-      expect(new Uint8Array(readFileSync(tempPath!))).toStrictEqual(sentinel);
-      expect(await bytesAt(target)).toStrictEqual(bytes);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("refuses a missing destination when its parent identity is unavailable, including same-spelling directory replacement", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "taglib-thin12-parent-"));
-    const parent = join(dir, "parent");
-    mkdirSync(parent);
-    const target = join(parent, "out.mp3");
-    const resolvedParent = resolveRealPath(parent);
-    expect(resolvedParent).toBeDefined();
-    const fs = getNodeFsSync() as unknown as {
-      statSync: (path: string) => unknown;
-    };
-    const originalStat = fs.statSync;
-    let armed = true;
-    fs.statSync = (path: string) => {
-      const info = originalStat.call(fs, path) as Record<string, unknown>;
-      if (armed && path === resolvedParent) {
-        armed = false;
-        return { ...info, ino: 0 };
-      }
-      return info;
-    };
-    let expectation: PublishExpectation;
-    try {
-      expectation = captureDestinationExpectation(target);
-    } finally {
-      fs.statSync = originalStat;
-    }
-    try {
-      // Replace the parent directory at the exact same canonical spelling.
-      renameSync(parent, `${parent}-old`);
-      mkdirSync(parent);
-      const bytes = await bytesAt(MP3);
-      expectThrows(
-        () => commitBytesSync(target, bytes, expectation),
-        "ENVIRONMENT",
-        "which file this is",
-      );
-      expect(
-        existsSync(target),
-        "nothing may be written into the replacement directory",
-      ).toStrictEqual(false);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -14,6 +14,7 @@ import { ID3V1_SAVE_MODES, ID3V1_UPDATE } from "../../types/save-options.ts";
 import { fileError } from "../../errors/file-error.ts";
 import { type NativeCall, nativeError } from "../native-error.ts";
 import { WasmArena } from "../wasi-memory.ts";
+import type { FileContent } from "../../utils/publish.ts";
 import type { WasiModule } from "./types.ts";
 
 /** The native last-error message (a NUL-terminated string in Wasm memory). */
@@ -183,9 +184,43 @@ export function openLivePath(
   );
 }
 
-/** Copy a path-backed handle's bytes into private memory (closes the stream), to save. */
-export function detachLiveBacking(wasi: WasiModule, handle: number): void {
-  nativeStatus(wasi, { operation: "save" }, () => wasi.tl_live_detach(handle));
+/** The content of a file opened by path: the source with what a save rendered into it. */
+export function liveContent(wasi: WasiModule, handle: number): FileContent {
+  let part = new Uint8Array(0);
+  return {
+    size: wasi.tl_live_content_size(handle),
+    ranges() {
+      const bytes = nativeBytes(wasi, { operation: "save" }, (outSize) =>
+        wasi.tl_live_content_ranges(handle, outSize),
+      );
+      const numbers = new Float64Array(bytes.buffer);
+      return Array.from({ length: numbers.length / 3 }, (_, i) => {
+        const source = numbers[i * 3 + 2];
+        return {
+          at: numbers[i * 3],
+          length: numbers[i * 3 + 1],
+          source: source < 0 ? undefined : source,
+        };
+      });
+    },
+    read(at, length) {
+      using arena = new WasmArena(wasi);
+      const copy = arena.alloc(length);
+      nativeStatus(wasi, { operation: "read" }, () =>
+        wasi.tl_live_copy_content(handle, at, copy.ptr, length),
+      );
+      if (part.length < length) part = new Uint8Array(length);
+      part.set(new Uint8Array(wasi.memory.buffer, copy.ptr, length));
+      return part.subarray(0, length);
+    },
+  };
+}
+
+/** The content was written into the source of a file opened by path. */
+export function settleLiveSource(wasi: WasiModule, handle: number): void {
+  nativeStatus(wasi, { operation: "save" }, () =>
+    wasi.tl_live_settle_source(handle),
+  );
 }
 
 export function readLiveState(wasi: WasiModule, handle: number): Uint8Array {

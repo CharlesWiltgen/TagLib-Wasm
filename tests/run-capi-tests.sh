@@ -94,8 +94,8 @@ if ! {
 fi
 echo -e "${GREEN}✅ TagLib $(git -C "$TAGLIB_DIR" describe --tags --always)${NC}"
 
-# run_drift_test <name> <what a failure means>
-run_drift_test() {
+# run_taglib_test <name> <what a failure means>
+run_taglib_test() {
     echo "Compiling $1..."
     $COMPILER \
         "$SCRIPT_DIR/$1.test.cpp" \
@@ -117,8 +117,9 @@ run_drift_test() {
     fi
     echo -e "${GREEN}✅ $1 passed${NC}"
 }
-run_drift_test capi_property_fanout "TagLib's File::setProperties fan-out changed"
-run_drift_test capi_taglib_guards "a guard's TagLib behavior changed; delete that guard"
+run_taglib_test capi_property_fanout "TagLib's File::setProperties fan-out changed"
+run_taglib_test capi_taglib_guards "a guard's TagLib behavior changed; delete that guard"
+run_taglib_test capi_overlay_stream "it does not hold what VectorStream holds"
 
 echo ""
 echo -e "${GREEN}✅ All C++ unit tests passed!${NC}"

@@ -2390,41 +2390,23 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 - `options` (optional): MP3/ID3 save controls — see `SaveOptions` under
   `save()`; ignored for other formats.
 
-A full handle saves its live TagLib object directly. **Smart Save for Partial
-Loading**: when the file was opened with partial loading enabled, `saveToFile()`
-re-reads the complete source, replays the edits the handle accepted onto a
-fresh full handle, and writes the result. Saving in place (no `path`) replaces
-the source through a verified temporary sibling; a different destination
-leaves the source untouched. An absent destination binds its canonical parent
-directory and requires that parent's identity (an unresolvable parent or an
-unavailable parent identity is refused as indeterminate), then is published
-with a no-replace hard link: if a file appears at that path before the link
-commits, the save aborts without overwriting it. A hard-linked destination is
-rewritten in place through its shared inode via a descriptor whose identity is
-verified first (non-atomic by design: a failure partway through can leave
-partial bytes visible through every link). The commit is one synchronous step:
-the temp sibling is created exclusively and written through its descriptor,
-whose post-write fstat identity is checked against the lstat'd temp directory
-entry without following symlinks, and that entry must remain a regular file
-before it can become the destination; the destination is canonicalized with
-filesystem-faithful realpath, its parent directory is captured at validation
-and revalidated with its identity, and the destination's identity, exact link
-count and current mode are revalidated immediately before the rename (or the
-verified-descriptor write-through); the current mode is applied to the temp
-sibling. A replaced temp pathname, retargeted symlink, replaced destination or
-changed hard-link count aborts without writing, and cleanup — on both the
-failure path and the no-replace success path — removes a temp only when lstat
-shows a regular file whose identity still matches the descriptor this
-publication owns; an unowned or unverifiable entry is left in place. No await
-separates the checks from
-the commit (an external process racing the final OS syscall remains an OS-level
-race). A WASI path-backed save-as re-checks the source generation after
-detaching it. Publication returns the descriptor-derived identity the handle
-settles to; a failure after rendering invalidates the handle so later saves
-reject until reopened.
-Failures before rendering leave it at its pre-save state, except a
-source-generation mismatch detected after a path-backed handle detaches, which
-invalidates the handle because the detached stream can no longer be trusted.
+An existing file is changed where it is, so it keeps its permissions, dates, links and
+other attributes; a new one gets the permissions of any new file. A save to another path
+leaves the source untouched. A file that was opened in part is read whole, and the
+accepted edits are made again on that.
+
+What makes the file longer is written first. If the disk is full, the save fails with
+`IO_FAILED` and the file is as it was. After that, a failure of the system throws
+`SAVE_FAILED`, and like a crash or a power cut it can leave the file half written. To be
+safe from that, save to a new path and rename the file yourself.
+
+If another program changed or replaced the file since it was opened, or the target since
+`saveToFile()` was called, the save throws `FILE_CHANGED` and writes nothing. A symbolic
+link is followed; one to a file that does not exist throws `FILE_NOT_FOUND`.
+
+If the save fails while it renders or writes the file, the open file is no longer valid,
+and later saves throw `HANDLE_INVALIDATED` until you reopen it. If it fails before that,
+the open file stays as it was.
 Overlapping `saveToFile()` calls apply in call order, also to one file.
 
 ##### Example

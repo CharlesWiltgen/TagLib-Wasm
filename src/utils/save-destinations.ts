@@ -10,8 +10,8 @@ import type { PublishExpectation } from "./publish.ts";
 
 /** One save's file, as noted when the save was called. */
 export type SaveDestination = {
-  /** The same for every name of one file; `undefined` where it is not known. */
-  readonly key: string | undefined;
+  /** The same for every name of one file. */
+  readonly key: string;
   /** What the file must still be when this save commits. */
   expectation(): PublishExpectation;
   /**
@@ -21,18 +21,13 @@ export type SaveDestination = {
   committed(identity: FileIdentity): void;
 };
 
-/**
- * A file with hard links is written in place, so all its names share the inode.
- * Any other is replaced, which changes the inode: there the path names it.
- */
-function destinationKey(captured: PublishExpectation): string | undefined {
-  if (captured.kind === "existing" && captured.identity.nlink > 1) {
-    return `inode:${captured.identity.dev}:${captured.identity.ino}`;
-  }
-  return captured.resolved === undefined
-    ? undefined
+/** A save writes into the file, so the file stays the same one under all its names. */
+const fileKey = ({ dev, ino }: FileIdentity) => `inode:${dev}:${ino}`;
+
+const destinationKey = (captured: PublishExpectation) =>
+  captured.kind === "existing"
+    ? fileKey(captured.identity)
     : `path:${captured.resolved}`;
-}
 
 /** Starts a queue. Returns the function that notes the file of its next save. */
 export function createSaveDestinations(): (
@@ -41,18 +36,19 @@ export function createSaveDestinations(): (
   const left = new Map<string, FileIdentity>();
   return (captured) => {
     const key = destinationKey(captured);
-    const own = () => (key === undefined ? undefined : left.get(key));
-    const known = own();
+    const known = left.get(key);
     return {
       key,
       expectation() {
-        const identity = own();
+        const identity = left.get(key);
         return identity === undefined || identity === known
           ? captured
-          : { ...captured, kind: "existing", identity, nlink: identity.nlink };
+          : { kind: "existing", identity };
       },
       committed(identity) {
-        if (key !== undefined) left.set(key, identity);
+        left.set(key, identity);
+        // A save noted from now on finds the file that this one made.
+        left.set(fileKey(identity), identity);
       },
     };
   };

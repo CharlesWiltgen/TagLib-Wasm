@@ -57,6 +57,8 @@ declare global {
     writeFileSync(path: string | URL, data: Uint8Array): void;
     renameSync(oldPath: string | URL, newPath: string | URL): void;
     removeSync(path: string | URL): void;
+    realPathSync(path: string | URL): string;
+    lstatSync(path: string | URL): { isSymlink: boolean };
     writeFile(path: string | URL, data: Uint8Array): Promise<void>;
     writeTextFile(path: string | URL, data: string): Promise<void>;
     remove(

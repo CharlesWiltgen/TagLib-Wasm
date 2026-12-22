@@ -106,9 +106,8 @@ const results = await readTagsBatch(files, { concurrency: 8 });
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // Batch writes: same BatchOptions contract (concurrency, continueOnError,
 // onProgress, signal). Per-file ok/error items in input order; onProgress runs
-// in completion order. Saves publish atomically except hard-linked destinations
-// (rewritten in place through the verified inode, so a failure can expose
-// partial bytes); abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
+// in completion order. Each file is changed where it is, as by saveToFile();
+// abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
 // — `tags` is the typed merge; `properties` is a raw WIRE-key map with the
 // SAME shape and rule as the Full API's setProperties (empty array removes
 // the key; no empty-string carrier). Both apply in ONE save. Entries for
@@ -240,18 +239,13 @@ audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only
 // A save writes only what was asked for: without an edit the file keeps its bytes.
 // An MP3 edit writes ID3v2.4 and updates an ID3v1 tag that is there; none is made
 // (id3v1: "write" asks for one). id3v2Version: 4 upgrades also without an edit.
-// saveToFile(): a full handle saves its live TagLib object directly (a WASI
-// path-backed handle detaches into private bytes first and re-checks the
-// source generation after detach, even for a save-as); a partial handle
-// re-reads the complete source and replays the accepted edits onto a fresh
-// full handle. Both can save in place (verified temporary sibling, or a
-// non-atomic verified-descriptor write-through when the destination has hard
-// links) or to a different destination; the commit is one synchronous step
-// (filesystem-faithful realpath, expected identity, link count, current mode,
-// temp write, revalidation, rename/write-through) so JS cannot interleave a
-// replacement, publication returns the committed identity the handle settles
-// to, and a failure after rendering invalidates the handle so later saves
-// reject until it is reopened.
+// saveToFile(): changes the file where it is, so it keeps its permissions, dates,
+// links and other attributes; with a path it writes there and leaves the source
+// alone. A partial handle re-reads the source and makes the accepted edits again.
+// FILE_CHANGED: another program changed the file since it was opened; nothing was
+// written. A full disk leaves the file as it was. After that, a failure (SAVE_FAILED),
+// a crash or a power cut can leave it half written. A save that failed while it was
+// written invalidates the handle, and later saves reject until it is reopened.
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws INVALID_ARGUMENT on a partial load — open with { partial: false } — and a code of the category "file" if WASI path-mode read-back fails; never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
@@ -541,7 +535,9 @@ embed with `deno compile --allow-read --include taglib-web.wasm myapp.ts`.
 **Memory**: Simple API auto-manages. Full API requires `using` (preferred) or `dispose()`; a best-effort
 FinalizationRegistry also releases a forgotten handle when its wrapper is garbage-collected, but that path
 is non-deterministic — explicit disposal is still the contract.
-WASI path mode (Node.js/Bun/Deno with file paths) uses ~1-2MB regardless of file size.
+WASI path mode (Node.js/Bun/Deno with file paths) reads and saves the file in parts, so
+memory use does not grow with the file, only with its tags and pictures. A file can be
+larger than 2 GB.
 Buffer mode (browsers, or when passing Uint8Array) uses ~2x file size.
 
 **Supported formats**: MP3 (ID3v1/v2), ADTS/raw AAC, MP4/M4A, FLAC, OGG (Vorbis,
@@ -899,11 +895,10 @@ that cache, and it is never sent back as write state.
   in-memory `VectorStream`.
 - **WASI**: the handle is an integer id into `src/capi/taglib_live.cpp` —
   `tl_live_open_buffer` parses an in-memory `VectorStream`; `tl_live_open_path`
-  parses a `FileStream` bound to the path (path mode does not load the whole
-  file). A path-backed full save detaches the bytes through the open stream into
-  a `VectorStream`, saves the same object into them, and keeps that reparsed
-  detached object as a buffer-backed handle (clearing path mode without
-  reloading, so edits made while an async save was in flight survive).
+  parses an `OverlayStream` (`src/capi/core/overlay_stream.h`): the file is read
+  where it is, and what TagLib writes is held in memory as pieces between the
+  ranges of the file. A save renders into those pieces. The handle stays bound
+  to its path, and `tl_live_settle_source` marks the pieces as written.
 - **Property writes share one merge boundary**: `src/taglib/property-merge.ts`
   resolves public/alias keys to the same field identity and merges a caller's
   partial update onto the live native property map, preserving untouched wire
@@ -918,29 +913,21 @@ that cache, and it is never sent back as write state.
   nothing. Every mutation the physical owner accepts is recorded as the
   caller's own call (`src/taglib/partial-edits.ts`); a call that returns false
   is not. A save re-reads the complete source, opens a fresh full handle,
-  replays the recorded calls through TagLib's setters, saves, and publishes
-  atomically.
+  replays the recorded calls through TagLib's setters, saves, and writes the
+  result.
   Full handles never replay: they save the live object directly.
-- **Publication** goes through one synchronous commit (`commitBytesSync` in
-  `src/utils/publish.ts`; async saves only render/read first): the destination
-  is canonicalized with filesystem-faithful realpath (traversal through
-  symlinked directories included; a dangling symlink is an error, never a new
-  destination), its expected identity and link count are verified, its current
-  mode is captured, a checked temp sibling is written and fsynced, and the
-  requested path, destination identity, link count and current mode are
-  revalidated immediately before the rename (a symlink retargeted, destination
-  replaced or hard link added aborts without writing); hard links are written
-  through the shared inode via a descriptor whose identity and pathname
-  identity are verified before truncating (non-atomic by design). No `await`
-  separates those checks from the rename/write-through; a replacement by an
-  external process after the final check remains an OS-level race. Publication
-  returns the committed identity (the temp inode's stat before rename, or the
-  verified descriptor's stat) and callers settle to that identity rather than
-  re-statting the path. A string open path is bound once before the first
-  await, and in-place Simple API writers call `saveToFile()` with no path; a
-  save-as keeps the open-time identity as its generation, so a later `save()`
-  to a source replaced in the meantime rejects. A path-backed save-as also
-  re-checks the source generation after detaching the source stream.
+- **Writing** goes through one synchronous function (`commitContent` in
+  `src/utils/publish.ts`), so no other code of the program runs between the
+  check and the write. The file itself is changed (owner decision, 2026-12-22):
+  it is opened for writing, and the descriptor must be the version of the file
+  that the save is for, else `FILE_CHANGED`. What goes beyond the old end is
+  written first; if the disk is full, the file gets its old length back. Then
+  the ranges that move are written in an order in which none overwrites what is
+  still to be read, and last what TagLib wrote. A new file is made exclusively,
+  and taken away if it cannot be finished; a dangling symlink is an error. The
+  handle settles to the identity of the descriptor, never of the path. A string
+  open path is bound once before the first await; a save-as keeps the open-time
+  identity, so a later `save()` to a source replaced in the meantime rejects.
 - **Save failure policy**: once rendering starts, any failure (native save,
   failed partial fresh render, publication, or settlement/replay) invalidates
   the live handle, and every later `save()`/`saveToFile()` rejects until the

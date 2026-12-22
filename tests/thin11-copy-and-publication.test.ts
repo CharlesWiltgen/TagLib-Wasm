@@ -42,7 +42,7 @@ import {
   resolveTargetRelation,
 } from "../src/utils/file.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
-import { commitBytesSync } from "../src/utils/publish.ts";
+import { captureDestinationExpectation } from "../src/utils/publish.ts";
 import { RED_PNG } from "./test-utils.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 
@@ -288,178 +288,6 @@ type PatchableNodeFs = {
   statSync: (path: string) => { ino?: number; [key: string]: unknown };
 };
 
-describe("thin11 temp verification and cleanup", () => {
-  it("rejects a temp replaced by a symlink to the moved written file, leaving the destination intact", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-tmp-link-"));
-    const target = join(dir, "out.mp3");
-    const original = new Uint8Array(await readFile(MP3));
-    const replacement = new Uint8Array(await readFile(FLAC));
-    await writeFile(target, original);
-    const expectation = {
-      kind: "existing" as const,
-      identity: resolveFileIdentity(target)!,
-    };
-    const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-    const originalOpen = fs.openSync;
-    const originalClose = fs.closeSync;
-    let tempPath: string | undefined;
-    let replaced = false;
-    fs.openSync = function (path: string, flags: string | number, mode) {
-      const fd = originalOpen.call(fs, path, flags, mode);
-      if (String(path).includes(".taglib-") && String(path).endsWith(".tmp")) {
-        tempPath = String(path);
-      }
-      return fd;
-    };
-    fs.closeSync = function (fd: number) {
-      originalClose.call(fs, fd);
-      if (tempPath !== undefined && !replaced) {
-        replaced = true;
-        const moved = `${tempPath}.moved`;
-        renameSync(tempPath, moved);
-        symlinkSync(moved, tempPath);
-      }
-    };
-    try {
-      expectThrows(
-        () => commitBytesSync(target, replacement, expectation),
-        "FILE_CHANGED",
-        "changed before the save was finished",
-      );
-      expect(replaced).toStrictEqual(true);
-      expect(
-        lstatSync(target).isFile(),
-        "destination must remain the original regular file",
-      ).toStrictEqual(true);
-      expect(new Uint8Array(readFileSync(target))).toStrictEqual(original);
-      expect(tempPath).toBeDefined();
-      expect(
-        lstatSync(tempPath!).isSymbolicLink(),
-        "unowned replacement entry must not be unlinked",
-      ).toStrictEqual(true);
-    } finally {
-      fs.openSync = originalOpen;
-      fs.closeSync = originalClose;
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects a temp replaced by a regular file and leaves that replacement alone", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-tmp-file-"));
-    const target = join(dir, "out.mp3");
-    const original = new Uint8Array(await readFile(MP3));
-    const replacement = new Uint8Array(await readFile(FLAC));
-    const sentinel = Uint8Array.from([0xaa, 0xbb, 0xcc]);
-    await writeFile(target, original);
-    const expectation = {
-      kind: "existing" as const,
-      identity: resolveFileIdentity(target)!,
-    };
-    const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-    const originalOpen = fs.openSync;
-    const originalClose = fs.closeSync;
-    let tempPath: string | undefined;
-    let replaced = false;
-    fs.openSync = function (path: string, flags: string | number, mode) {
-      const fd = originalOpen.call(fs, path, flags, mode);
-      if (String(path).includes(".taglib-") && String(path).endsWith(".tmp")) {
-        tempPath = String(path);
-      }
-      return fd;
-    };
-    fs.closeSync = function (fd: number) {
-      originalClose.call(fs, fd);
-      if (tempPath !== undefined && !replaced) {
-        replaced = true;
-        const other = `${tempPath}.other`;
-        writeFileSync(other, sentinel);
-        rmSync(tempPath, { force: true });
-        renameSync(other, tempPath);
-      }
-    };
-    try {
-      expectThrows(
-        () => commitBytesSync(target, replacement, expectation),
-        "FILE_CHANGED",
-        "changed before the save was finished",
-      );
-      expect(replaced).toStrictEqual(true);
-      expect(new Uint8Array(readFileSync(target))).toStrictEqual(original);
-      expect(
-        new Uint8Array(readFileSync(tempPath!)),
-        "replacement temp must not be unlinked",
-      ).toStrictEqual(sentinel);
-    } finally {
-      fs.openSync = originalOpen;
-      fs.closeSync = originalClose;
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("leaves the temp entry when its pathname identity cannot be captured", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-tmp-id-"));
-    const target = join(dir, "out.mp3");
-    const bytes = new Uint8Array(await readFile(MP3));
-    const fs = getNodeFsSync() as unknown as PatchableNodeFs;
-    const originalOpen = fs.openSync;
-    const originalStat = fs.statSync;
-    const originalLstat = fs.lstatSync;
-    let tempPath: string | undefined;
-    fs.openSync = function (path: string, flags: string | number, mode) {
-      const fd = originalOpen.call(fs, path, flags, mode);
-      if (String(path).includes(".taglib-") && String(path).endsWith(".tmp")) {
-        tempPath = String(path);
-      }
-      return fd;
-    };
-    fs.statSync = (path: string) =>
-      path === tempPath
-        ? { ...originalStat.call(fs, path), ino: 0 }
-        : originalStat.call(fs, path);
-    fs.lstatSync = (path: string) => {
-      const info = originalLstat.call(fs, path);
-      if (path !== tempPath) return info;
-      const isFile = info.isFile;
-      const isSymbolicLink = info.isSymbolicLink;
-      const patched: {
-        ino?: number;
-        isFile?: boolean | (() => boolean);
-        isSymbolicLink?: boolean | (() => boolean);
-        [key: string]: unknown;
-      } = { ...info, ino: 0 };
-      if (isFile !== undefined) {
-        patched.isFile =
-          typeof isFile === "function" ? isFile.bind(info) : isFile;
-      }
-      if (isSymbolicLink !== undefined) {
-        patched.isSymbolicLink =
-          typeof isSymbolicLink === "function"
-            ? isSymbolicLink.bind(info)
-            : isSymbolicLink;
-      }
-      return patched;
-    };
-    try {
-      expectThrows(
-        () => commitBytesSync(target, bytes, { kind: "absent" }),
-        "ENVIRONMENT",
-        "which file this is",
-      );
-      expect(tempPath).toBeDefined();
-      expect(
-        existsSync(tempPath!),
-        "cleanup must not unlink a temp whose ownership cannot be proven",
-      ).toStrictEqual(true);
-      expect(existsSync(target)).toStrictEqual(false);
-    } finally {
-      fs.openSync = originalOpen;
-      fs.statSync = originalStat;
-      fs.lstatSync = originalLstat;
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("thin11 existing destination identity requirement", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] refuses save-as when an existing destination has no verified identity (full and partial)`, async () => {
@@ -543,7 +371,7 @@ describe("thin11 existing destination identity requirement", () => {
     }
   });
 
-  it("treats an existing destination without identity as indeterminate and refuses a direct commit", async () => {
+  it("treats an existing destination without identity as indeterminate and refuses to note it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "taglib-thin11-relation-id-"));
     try {
       const target = join(dir, "out.mp3");
@@ -555,16 +383,12 @@ describe("thin11 existing destination identity requirement", () => {
         path === target
           ? { ...originalStat.call(fs, path), ino: 0 }
           : originalStat.call(fs, path);
-      const replacement = new Uint8Array(await readFile(FLAC));
       try {
         expect(
           resolveTargetRelation(undefined, undefined, target).relation,
         ).toStrictEqual("indeterminate");
         expectThrows(
-          () =>
-            commitBytesSync(target, replacement, {
-              kind: "existing",
-            } as never),
+          () => captureDestinationExpectation(target),
           "ENVIRONMENT",
           "which file this is",
         );

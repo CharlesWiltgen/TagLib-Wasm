@@ -16,6 +16,8 @@ import type {
   RawMP4FreeformItem,
 } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
+import type { FileIdentity } from "../../utils/file-identity.ts";
+import type { FileContent } from "../../utils/publish.ts";
 import type { WasiModule } from "./types.ts";
 import { taglibError } from "../../errors/base.ts";
 import {
@@ -23,9 +25,7 @@ import {
   refusableArgument,
 } from "../../taglib/partial-edits.ts";
 import {
-  adoptDetached,
   destroy,
-  detachBacking,
   ensureFresh,
   getBuffer,
   getBufferSize as getBufferSizeState,
@@ -39,6 +39,8 @@ import {
   loadBuffer,
   loadPartial as loadPartialState,
   loadPath,
+  pathContent,
+  settleSource,
   save,
 } from "./handle-state.ts";
 import * as audio from "./audio-properties.ts";
@@ -115,15 +117,14 @@ export class WasiFileHandle implements FileHandle {
     return true;
   }
 
-  detachBacking(): boolean {
+  pathContent(): FileContent | undefined {
     this.checkNotDestroyed();
-    detachBacking(this.state);
-    return true;
+    return pathContent(this.state);
   }
 
-  adoptDetachedBacking(): boolean {
+  settleSource(): void {
     this.checkNotDestroyed();
-    return adoptDetached(this.state);
+    settleSource(this.state);
   }
 
   loadPartial(

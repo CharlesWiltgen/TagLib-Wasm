@@ -95,56 +95,44 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       expectDefined(props.sampleRate);
     });
 
-    // POSIX-only provocation: `chmod(0o200)` makes the path writable but not
-    // readable after open. The path-backed save detaches through the already
-    // open stream (never a fresh path read), so the footer bytes stay readable;
-    // publication preserves the source mode, and the 30-byte v1.0 comment
-    // keeps its last two bytes (taglib_id3v1_render.h).
-    it.skipIf(process.platform === "win32")(
-      "save() reads the detached open stream and keeps a v1.0 comment",
-      async () => {
-        const tmpPath = resolve(TEST_FILES_DIR, "../path-save-unreadable.mp3");
-        const taglib = await TagLib.initialize();
-        try {
-          await writeFile(
-            tmpPath,
-            withId3v1Comment30(
-              new Uint8Array(
-                await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
-              ),
+    // The footer is read from the file while that is written, and the 30-byte v1.0
+    // comment keeps its last two bytes (taglib_id3v1_render.h).
+    it("save() keeps a v1.0 comment of a file opened by path", async () => {
+      const tmpPath = resolve(TEST_FILES_DIR, "../path-save-comment.mp3");
+      const taglib = await TagLib.initialize();
+      try {
+        await writeFile(
+          tmpPath,
+          withId3v1Comment30(
+            new Uint8Array(
+              await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
             ),
-          );
-          const file = await taglib.open(tmpPath);
-          try {
-            file.tag().setTitle("Must Persist");
-            await chmod(tmpPath, 0o200);
-            expect(
-              () => file.save(),
-              "the open stream is still readable",
-            ).not.toThrow();
-          } finally {
-            file.dispose();
-          }
-          await chmod(tmpPath, 0o600);
-          const saved = new Uint8Array(await readFile(tmpPath));
-          const footer = saved.subarray(saved.length - 128);
-          expect(latin1.decode(footer.subarray(0, 3))).toStrictEqual("TAG");
-          expect(
-            latin1.decode(footer.subarray(97, 97 + 30)),
-            "the footer was read from the open stream, all 30 comment bytes",
-          ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123");
-          const reopened = await taglib.open(tmpPath);
-          try {
-            expect(reopened.tag().title).toStrictEqual("Must Persist");
-          } finally {
-            reopened.dispose();
-          }
+          ),
+        );
+        const file = await taglib.open(tmpPath);
+        try {
+          file.tag().setTitle("Must Persist");
+          file.save();
         } finally {
-          await chmod(tmpPath, 0o600).catch(() => undefined);
-          await rm(tmpPath, { force: true });
+          file.dispose();
         }
-      },
-    );
+        const saved = new Uint8Array(await readFile(tmpPath));
+        const footer = saved.subarray(saved.length - 128);
+        expect(latin1.decode(footer.subarray(0, 3))).toStrictEqual("TAG");
+        expect(
+          latin1.decode(footer.subarray(97, 97 + 30)),
+          "all 30 comment bytes",
+        ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123");
+        const reopened = await taglib.open(tmpPath);
+        try {
+          expect(reopened.tag().title).toStrictEqual("Must Persist");
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(tmpPath, { force: true });
+      }
+    });
 
     it("save() keeps a path-opened leading-APEv2 MP3 valid after reparse", async () => {
       const tmpPath = resolve(TEST_FILES_DIR, "../path-save-leading-apev2.mp3");
@@ -283,28 +271,4 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       "INVALID_FORMAT",
     );
   });
-
-  // Windows does not make the file sparse.
-  it.skipIf(process.platform === "win32")(
-    "a file too large for the memory of the module is OUT_OF_MEMORY",
-    async () => {
-      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
-      const path = resolve(TEST_FILES_DIR, "test-too-large.mp3");
-      await copyFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3"), path);
-      const size = 2 ** 31 + 1_000_000;
-      try {
-        await truncate(path, size);
-        using file = await tl.open(path, { partial: false });
-        file.tag().setTitle("New");
-        const error = expectThrows(() => file.save(), "OUT_OF_MEMORY", path);
-        expect([
-          error.path,
-          error.operation,
-          fs.statSync(path).size,
-        ]).toStrictEqual([path, "save", size]);
-      } finally {
-        await rm(path, { force: true });
-      }
-    },
-  );
 });

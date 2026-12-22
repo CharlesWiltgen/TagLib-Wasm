@@ -16,6 +16,7 @@
 #ifndef TAGLIB_LIVE_H
 #define TAGLIB_LIVE_H
 
+#include "core/overlay_stream.h"
 #include "core/taglib_core.h"
 #include "taglib_live_save.h"
 
@@ -32,7 +33,6 @@ class FileStream;
 }
 
 namespace taglib_wasm {
-class SwitchableStream;
 class VectorStream;
 class WindowStream;
 }
@@ -104,11 +104,16 @@ public:
                                   size_t* outSize) const;
 
     LiveSaveOutcome save(const SaveOptions& options);
+
     /**
-     * Copy the open path stream's bytes into a private in-memory vector and
-     * switch the handle to it, preserving the cursor. Idempotent.
+     * A file opened by path is read where it is, and its saves are held in
+     * memory (overlay_stream.h). The publisher reads the content in parts and
+     * writes it. Where that was into the source, the source is settled after.
      */
-    tl_error_code detachBacking();
+    TagLib::offset_t contentSize() const;
+    bool copyContent(TagLib::offset_t at, std::span<char> to);
+    std::vector<taglib_wasm::OverlayStream::Range> contentRanges() const;
+    bool settleSource();
 
     /** Borrowed view of the resident file bytes (empty for a path-backed handle). */
     std::span<const char> buffer() const;
@@ -123,9 +128,7 @@ public:
 private:
     LiveFile() = default;
     bool reparseBuffer();
-    bool reparseDetached();
-    /** Complete resident bytes, empty for path mode. */
-    std::span<const char> residentBytes() const;
+    bool reparsePath();
 
     /** The native class selected at open; reparse keeps this parser. */
     tl_format format_ = TL_FORMAT_AUTO;
@@ -135,9 +138,8 @@ private:
      * one of them.
      */
     std::unique_ptr<taglib_wasm::VectorStream> stream_;
-    std::unique_ptr<taglib_wasm::SwitchableStream> pathStream_;
+    std::unique_ptr<taglib_wasm::OverlayStream> pathStream_;
     std::unique_ptr<taglib_wasm::WindowStream> window_;
-    bool detached_ = false;
     std::unique_ptr<TagLib::FileRef> ref_;
 };
 

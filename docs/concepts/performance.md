@@ -243,16 +243,13 @@ themselves. A file that falls back to a full load is not capped.
 
 ### Smart Save Behavior
 
-A full handle saves its live TagLib object directly (a path-backed WASI handle
-detaches into private bytes first). A partial handle keeps only the metadata
-windows in memory: `saveToFile()` re-reads the complete source, replays the
-edits the handle accepted onto a fresh full handle, and writes the result.
-Saving **in place** (no `path`) replaces the source through a verified
-temporary sibling; saving to a **different destination** leaves the source
-untouched. The commit is synchronous (no await between the final identity,
-link-count and mode checks and the rename or verified-descriptor write-through),
-and a permission change made before that final check is carried onto the temp
-sibling. `save()` (`SAVE_REFUSED`) and `getFileBuffer()` (`INVALID_ARGUMENT`) still throw
+A save changes the file where it is. A WASI path open reads and writes it in parts: if the
+new tags fit in the old space, only they are written, and otherwise the audio is moved. So
+the memory does not grow with the file. The Emscripten backend writes the whole file. A
+partial handle keeps only the metadata windows in memory: `saveToFile()` reads the
+complete source, makes the accepted edits again on that, and writes the result. A save to
+a **different destination** leaves the source untouched.
+`save()` (`SAVE_REFUSED`) and `getFileBuffer()` (`INVALID_ARGUMENT`) still throw
 because the middle of the file is not in memory.
 
 ```typescript
@@ -261,8 +258,7 @@ using file = await taglib.open(fileInput);
 file.tag().setTitle("New Title");
 await file.saveToFile("/music/large-edited.mp3");
 
-// Path input (Emscripten backend): in place replaces the source through a
-// verified temporary sibling
+// Path input: the file itself is changed
 using pathFile = await taglib.open("/music/large.mp3");
 pathFile.tag().setTitle("New Title");
 await pathFile.saveToFile();
@@ -289,11 +285,9 @@ Files no larger than the windows load in full and never become partial.
 
 ### Limitations
 
-1. **Hard links are written through**: replacing a hard-linked file atomically
-   would split its links, so a save targeting a source with extra links writes
-   through the shared inode through a descriptor whose identity is verified
-   first instead. That preserves every link but is non-atomic by design; a
-   hard link added just before a rename commit is refused instead.
+1. **A crash can damage the file**: the file itself is changed, so a crash or a power cut
+   during the write can leave it half written. To be safe from that, save to a new path
+   and rename the file yourself.
 2. **Not for streaming**: requires random access to the file.
 3. **Format dependent**: partial loading applies when a container walker can
    prove the metadata sits inside the windows and the windows establish the
